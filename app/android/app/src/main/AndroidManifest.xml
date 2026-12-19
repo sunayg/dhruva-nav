@@ -20,6 +20,11 @@
          by file path, so charts stay where the user keeps them. This needs
          "All files access"; the app explains why before asking. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- MANAGE_EXTERNAL_STORAGE exists from Android 11 (API 30). On Android
+         8 to 10 the plain storage permission gives the same path access. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
     <application
         android:label="Dhruva"
         android:name="${applicationName}"

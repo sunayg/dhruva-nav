@@ -22,8 +22,8 @@ const simulatorWhileArmed =
 
 const _allFilesExplanation =
     'Chart files are large and are read straight from where you keep them. '
-    'Android needs "All files access" for that. The next screen asks for '
-    'it.';
+    'Android needs storage access for that ("All files access" on Android '
+    '11 and later). The next screen asks for it.';
 
 /// Chart folders, Boat GPS, simulator, colour mode and About.
 class SettingsScreen extends StatefulWidget {
@@ -34,7 +34,7 @@ class SettingsScreen extends StatefulWidget {
     required this.mode,
     required this.onModeChanged,
     required this.mapCentre,
-    this.platform = const DefaultSettingsPlatform(),
+    this.platform,
   });
 
   final EngineApi api;
@@ -46,7 +46,7 @@ class SettingsScreen extends StatefulWidget {
 
   /// Where the simulator starts: the centre of the chart.
   final LatLng Function() mapCentre;
-  final SettingsPlatform platform;
+  final SettingsPlatform? platform;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -69,21 +69,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _course = TextEditingController(text: '0');
   String? _simError;
 
-  late final Future<String> _version = widget.platform.version();
+  late final Future<String> _version = _platform.version();
 
   EngineApi get _api => widget.api;
+  late final SettingsPlatform _platform =
+      widget.platform ?? DefaultSettingsPlatform();
+  int _chartCount = 0;
 
   @override
   void initState() {
     super.initState();
     _dirs = _api.chartDirs();
     _errors = _api.chartErrors();
+    _chartCount = _countCharts();
+    final running = _api.simConfig;
+    if (running != null) {
+      _speed.text = _fmt(running.sogKn);
+      _course.text = _fmt(running.cogDeg);
+    }
     try {
       _boat = _api.boatGps() ?? false;
     } on BridgeError {
       _boat = false;
     }
   }
+
+  int _countCharts() =>
+      _api.charts().where((c) => c.kind != ChartKindDto.basemap).length;
+
+  String _fmt(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
 
   @override
   void dispose() {
@@ -100,7 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _addFolder() async {
     setState(() => _folderError = null);
-    final platform = widget.platform;
+    final platform = _platform;
     if (platform.needsAllFilesAccess && !await platform.hasAllFilesAccess()) {
       if (!mounted) return;
       final go = await _confirm(
@@ -128,25 +142,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _typing = true;
         _folderError =
-            'The folder picker is not available on this computer (it needs '
-            'zenity or kdialog). Type the path of the folder instead.';
+            "The folder picker isn't available here. Type the folder path "
+            'instead.';
       });
       return;
     }
-    if (!mounted || picked == null) return;
-    await _applyDirs([..._dirs, picked]);
+    if (!mounted) return;
+    if (picked == null) {
+      if (platform.needsAllFilesAccess) {
+        setState(
+          () => _folderError =
+              'No folder was chosen. A folder on an SD card or USB drive '
+              'may not be readable this way: use "Type a path instead".',
+        );
+      }
+      return;
+    }
+    await _addPath(picked);
   }
 
   Future<void> _addTyped() async {
     final path = _pathController.text.trim();
     if (path.isEmpty) return;
-    await _applyDirs([..._dirs, path]);
+    await _addPath(path);
     if (mounted && _folderError == null) {
       setState(() {
         _typing = false;
         _pathController.clear();
       });
     }
+  }
+
+  Future<void> _addPath(String path) async {
+    if (_dirs.contains(path)) {
+      setState(() => _folderError = 'Already in the list');
+      return;
+    }
+    await _applyDirs([..._dirs, path]);
   }
 
   Future<void> _removeFolder(int i) => _applyDirs([..._dirs]..removeAt(i));
@@ -166,6 +198,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _dirs = _api.chartDirs();
         _errors = errors;
+        _chartCount = _countCharts();
       });
     } on BridgeError catch (e) {
       if (!mounted) return;
@@ -365,10 +398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
 
   List<Widget> _folders(ThemeData theme) {
-    final count = _api
-        .charts()
-        .where((c) => c.kind != ChartKindDto.basemap)
-        .length;
+    final count = _chartCount;
     return [
       if (_dirs.isEmpty)
         Padding(
@@ -409,6 +439,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           label: const Text('Add chart folder'),
         ),
       ),
+      if (!_typing)
+        SizedBox(
+          height: 56,
+          child: TextButton(
+            key: const Key('typePathButton'),
+            onPressed: _scanning ? null : () => setState(() => _typing = true),
+            child: const Text('Type a path instead'),
+          ),
+        ),
       if (_folderError != null)
         _notice(theme, _folderError!, key: const Key('folderError')),
       if (_typing) ...[

@@ -84,6 +84,7 @@ class FakeEngineApi extends EngineApi {
   @override
   void setSimulator(SimConfigDto? cfg) {
     sim = cfg;
+    simConfig = cfg;
     simulating.value = cfg != null;
   }
 

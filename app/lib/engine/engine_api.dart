@@ -16,6 +16,10 @@ abstract class EngineApi {
   /// [setSimulator] records it here. Drives the SIMULATOR banner.
   final ValueNotifier<bool> simulating = ValueNotifier(false);
 
+  /// The running simulator's settings (null when off), kept with
+  /// [simulating] so the settings screen can show them.
+  SimConfigDto? simConfig;
+
   Stream<EngineEventDto> events();
 
   // Charts.
@@ -98,6 +102,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   void setSimulator(SimConfigDto? cfg) {
     _engine.setSimulator(cfg: cfg);
+    simConfig = cfg;
     simulating.value = cfg != null;
   }
 

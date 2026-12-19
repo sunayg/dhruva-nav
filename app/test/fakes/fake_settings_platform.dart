@@ -19,7 +19,7 @@ class FakeSettingsPlatform implements SettingsPlatform {
   @override
   Future<String?> pickDirectory() async {
     calls.add('pick');
-    if (pickerMissing) throw const PickerUnavailable('no zenity');
+    if (pickerMissing) throw const PickerUnavailable('no portal');
     return picked;
   }
 

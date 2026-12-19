@@ -3,12 +3,14 @@
 import 'package:dhruva/anchor/anchor_sheet.dart' show boatGpsQuestion;
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
@@ -153,7 +155,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.byKey(const Key('folderPathField')), findsOneWidget);
-    expect(find.textContaining('folder picker'), findsOneWidget);
+    expect(
+      find.textContaining("The folder picker isn't available here"),
+      findsOneWidget,
+    );
     await tester.enterText(
       find.byKey(const Key('folderPathField')),
       '/home/a/Typed',
@@ -173,7 +178,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     // Explained first; nothing asked yet.
-    expect(find.textContaining('All files access'), findsWidgets);
+    expect(find.textContaining('storage access'), findsWidgets);
     expect(platform.calls, isEmpty);
     await tester.tap(find.byKey(const Key('allFilesContinue')));
     await tester.pump(const Duration(milliseconds: 100));
@@ -354,5 +359,91 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Not for primary navigation'), findsOneWidget);
+  });
+
+  testWidgets('type_a_path_instead_is_always_offered', (tester) async {
+    await pumpSettings(tester);
+    await tester.tap(find.byKey(const Key('typePathButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(find.byKey(const Key('folderPathField')), '/sd/C');
+    await tester.tap(find.byKey(const Key('folderPathAdd')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.setChartDirsCalls, [
+      ['/sd/C'],
+    ]);
+  });
+
+  testWidgets('android_null_pick_shows_a_hint', (tester) async {
+    platform.needsAllFilesAccess = true;
+    platform.allFilesGranted = true;
+    platform.picked = null;
+    await pumpSettings(tester);
+    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SD card'), findsOneWidget);
+    expect(api.setChartDirsCalls, isEmpty);
+  });
+
+  testWidgets('duplicate_folder_is_not_added_or_rescanned', (tester) async {
+    api.dirs = ['/a'];
+    platform.picked = '/a';
+    await pumpSettings(tester);
+    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Already in the list'), findsOneWidget);
+    expect(api.setChartDirsCalls, isEmpty);
+  });
+
+  testWidgets('running_simulator_shows_its_speed_and_course', (tester) async {
+    api.setSimulator(
+      const SimConfigDto(
+        start: LatLonDto(lat: 1, lon: 2),
+        sogKn: 7.5,
+        cogDeg: 250,
+      ),
+    );
+    await pumpSettings(tester);
+    expect(find.text('7.5'), findsOneWidget);
+    expect(find.text('250'), findsOneWidget);
+  });
+
+  test('picker_failure_of_any_kind_becomes_picker_unavailable', () async {
+    final p = DefaultSettingsPlatform(
+      picker: () async => throw StateError('D-Bus: no portal'),
+    );
+    await expectLater(p.pickDirectory(), throwsA(isA<PickerUnavailable>()));
+    final q = DefaultSettingsPlatform(picker: () => throw 'plain string');
+    await expectLater(q.pickDirectory(), throwsA(isA<PickerUnavailable>()));
+  });
+
+  group('storage permission by Android version', () {
+    Future<List<Permission>> askAt(int sdk) async {
+      final used = <Permission>[];
+      final p = DefaultSettingsPlatform(
+        isAndroid: true,
+        sdkInt: () async => sdk,
+        isGranted: (perm) async {
+          used.add(perm);
+          return false;
+        },
+        request: (perm) async {
+          used.add(perm);
+          return true;
+        },
+      );
+      await p.hasAllFilesAccess();
+      await p.requestAllFilesAccess();
+      return used;
+    }
+
+    test('api_29_uses_plain_storage', () async {
+      expect(await askAt(29), [Permission.storage, Permission.storage]);
+    });
+    test('api_30_uses_all_files_access', () async {
+      expect(await askAt(30), [
+        Permission.manageExternalStorage,
+        Permission.manageExternalStorage,
+      ]);
+    });
   });
 }
