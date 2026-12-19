@@ -24,8 +24,8 @@
 //!   fix reaches it, also while the simulator runs, so a forgotten simulator
 //!   can never hide the real boat. Simulator fixes reach it only until the
 //!   first device fix since the watch was armed or the simulator was
-//!   (re)started, whichever is later; from then on they are latched out
-//!   until the next `arm_anchor` or `set_simulator(Some(..))`. On land, with
+//!   started (off to on), whichever is later; from then on they are latched
+//!   out until the next `arm_anchor` or simulator start. On land, with
 //!   no GPS, the simulator can still drive the watch. No time window, so a
 //!   clock step cannot let the simulator back in.
 //! * Everything else (`last_fix`, `Fix` events, route follower, track):
@@ -381,11 +381,17 @@ impl Engine {
 
     /// Start (`Some`) or stop (`None`) the simulator. Not saved: it is off
     /// after a restart. Stopping it clears a simulated `last_fix`.
+    ///
+    /// Only going from off to on is a start, which lets simulator fixes into
+    /// the anchor watch again until the next device fix. Sending a config
+    /// (the same or a changed one) while it already runs restarts the run
+    /// from the new config but is not a start: the latch stays.
     pub fn set_simulator(&self, cfg: Option<SimConfig>) {
         let now = (self.inner.clock)();
         let mut core = lock(&self.inner.core);
+        let was_off = core.sim.is_none();
         core.sim = cfg.map(|c| Simulator::new(c, now));
-        if core.sim.is_some() {
+        if was_off && core.sim.is_some() {
             core.sim_latched_out = false;
         }
         if core.sim.is_none()

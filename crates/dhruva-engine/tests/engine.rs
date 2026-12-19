@@ -582,12 +582,43 @@ fn restarting_simulator_or_rearming_resets_latch() {
     e.arm_anchor(Some(start()), 30.0).unwrap();
     assert!(ticks_until_drag(&e, &clock).is_some());
 
-    // Latch again, then restart the simulator: it counts again.
+    // Latch again, then restart the simulator (off, then on): it counts again.
     e.arm_anchor(Some(start()), 30.0).unwrap();
     e.push_fix(device_fix_east(5.0, &clock));
     assert_eq!(ticks_until_drag(&e, &clock), None);
+    e.set_simulator(None);
     e.set_simulator(parked_sim(away()));
     assert!(ticks_until_drag(&e, &clock).is_some());
+}
+
+/// The UI may send the same simulator config again while it runs (screen
+/// rebuild, app resume). That is not a start and must not let simulator
+/// fixes back into the watch.
+#[test]
+fn resending_simulator_config_does_not_reset_latch() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    e.set_simulator(parked_sim(start()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    let mut alarmed = false;
+    for s in 1..=600i64 {
+        clock.advance(1);
+        if s % 45 == 1 {
+            e.push_fix(device_fix_east(200.0, &clock));
+        }
+        if s % 10 == 0 {
+            e.set_simulator(parked_sim(start()));
+        }
+        e.tick();
+        let st = e.anchor_state();
+        alarmed |= st.is_alarm();
+        if s >= 120 {
+            assert!(st.is_alarm(), "t={s} {st:?}");
+        }
+    }
+    assert!(alarmed);
 }
 
 #[test]
