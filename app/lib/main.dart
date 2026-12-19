@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
+import 'settings/colour_mode_store.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
 
@@ -53,7 +54,12 @@ ExternalLibrary? _nativeLibrary() {
 }
 
 /// What the app needs once the engine is open.
-typedef _Started = ({EngineApi api, DeviceGps gps});
+typedef _Started = ({
+  EngineApi api,
+  DeviceGps gps,
+  ColourModeDto mode,
+  ColourModeStore modeStore,
+});
 
 Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
@@ -77,7 +83,15 @@ Future<_Started> _openEngine() async {
   }
   final gps = DeviceGps(api);
   unawaited(gps.start());
-  return (api: api, gps: gps);
+  // Read before the first frame, so a launch at night never flashes Day.
+  final modeFile = File('$dataDir/colour_mode');
+  final mode = await FileColourModeStore.load(modeFile) ?? ColourModeDto.day;
+  return (
+    api: api,
+    gps: gps,
+    mode: mode,
+    modeStore: FileColourModeStore(modeFile),
+  );
 }
 
 /// Opens the engine behind a dark screen, then shows the chart. Opening
@@ -97,7 +111,12 @@ class _BootAppState extends State<BootApp> {
     future: _engine,
     builder: (context, snap) {
       if (snap.data case final started?) {
-        return DhruvaApp(api: started.api, gpsOff: started.gps.off);
+        return DhruvaApp(
+          api: started.api,
+          gpsOff: started.gps.off,
+          initialMode: started.mode,
+          modeStore: started.modeStore,
+        );
       }
       return MaterialApp(
         debugShowCheckedModeBanner: false,

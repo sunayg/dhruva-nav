@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
+import 'settings/colour_mode_store.dart';
 import 'theme.dart';
 
 /// The app once the engine is open. Owns the colour mode, since it sets
@@ -21,7 +24,15 @@ class DhruvaApp extends StatefulWidget {
     this.alarmService,
     this.alarmPlayer,
     this.gpsOff,
+    this.initialMode = ColourModeDto.day,
+    this.modeStore,
   });
+
+  /// The colour mode to open in (the one saved last time).
+  final ColourModeDto initialMode;
+
+  /// Where a changed colour mode is saved; none in tests.
+  final ColourModeStore? modeStore;
 
   final EngineApi api;
 
@@ -37,8 +48,8 @@ class DhruvaApp extends StatefulWidget {
 }
 
 class _DhruvaAppState extends State<DhruvaApp> {
-  ColourModeDto _mode = ColourModeDto.day;
-  final _modeNotifier = ValueNotifier(ColourModeDto.day);
+  late ColourModeDto _mode = widget.initialMode;
+  late final _modeNotifier = ValueNotifier(widget.initialMode);
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -65,6 +76,14 @@ class _DhruvaAppState extends State<DhruvaApp> {
   void _setMode(ColourModeDto m) {
     setState(() => _mode = m);
     _modeNotifier.value = m;
+    final store = widget.modeStore;
+    if (store != null) {
+      unawaited(
+        store.save(m).catchError((Object e) {
+          debugPrint('Colour mode not saved: $e');
+        }),
+      );
+    }
   }
 
   void _cycleMode() => _setMode(switch (_mode) {
