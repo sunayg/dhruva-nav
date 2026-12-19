@@ -111,6 +111,25 @@ void main() {
     expect(find.text('2 charts loaded'), findsOneWidget);
   });
 
+  testWidgets('chart_count_follows_the_background_scan', (tester) async {
+    // The engine opens with no charts and scans in the background.
+    await pumpSettings(tester);
+    expect(find.text('0 charts loaded'), findsOneWidget);
+
+    api.chartList = [
+      chart('base', ChartKindDto.basemap),
+      chart('one', ChartKindDto.bsb),
+    ];
+    api.chartErrorList = [
+      const ChartErrorDto(path: '/c/bad.kap', message: 'bad header'),
+    ];
+    api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('1 chart loaded'), findsOneWidget);
+    expect(find.text('/c/bad.kap'), findsOneWidget);
+  });
+
   testWidgets('chart_errors_are_listed_by_file', (tester) async {
     api.chartList = [chart('one', ChartKindDto.bsb)];
     api.chartErrorList = [

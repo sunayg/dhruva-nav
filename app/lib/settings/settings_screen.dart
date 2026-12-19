@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -75,10 +77,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final SettingsPlatform _platform =
       widget.platform ?? DefaultSettingsPlatform();
   int _chartCount = 0;
+  StreamSubscription<EngineEventDto>? _sub;
 
   @override
   void initState() {
     super.initState();
+    // The engine scans charts in the background after it opens: follow
+    // ChartsChanged. Subscribe first, then read (as the chart screen does).
+    _sub = _api.events().listen((e) {
+      if (e.kind != EngineEventKind.chartsChanged || !mounted) return;
+      setState(() {
+        _errors = _api.chartErrors();
+        _chartCount = _countCharts();
+      });
+    });
     _dirs = _api.chartDirs();
     _errors = _api.chartErrors();
     _chartCount = _countCharts();
@@ -101,6 +113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _sub?.cancel();
     _pathController.dispose();
     _speed.dispose();
     _course.dispose();
