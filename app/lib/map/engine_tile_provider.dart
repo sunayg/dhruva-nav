@@ -135,9 +135,15 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     EngineTileImage key,
     ImageDecoderCallback decode,
   ) async {
-    Future<ui.Codec> blank() async {
-      // Never shown: the tile is gone or failed. Keep it out of the cache.
-      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+    // A transparent stand-in, never shown: the tile was dropped or its
+    // render failed.
+    Future<ui.Codec> blank({required bool evict}) async {
+      // A failed render must not stay cached. A dropped tile was already
+      // evicted when it was dropped; evicting again could remove a newer
+      // request's entry for the same tile, so don't.
+      if (evict) {
+        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+      }
       return decode(
         await ui.ImmutableBuffer.fromUint8List(TileProvider.transparentImage),
       );
@@ -149,11 +155,11 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     await queue?.acquire();
     Uint8List png;
     try {
-      if (cancelled) return await blank();
+      if (cancelled) return await blank(evict: false);
       png = await api.renderTile(z, x, y, mode);
     } catch (e) {
       debugPrint('Tile $z/$x/$y (${mode.name}) failed: $e');
-      return blank();
+      return blank(evict: true);
     } finally {
       queue?.release();
     }

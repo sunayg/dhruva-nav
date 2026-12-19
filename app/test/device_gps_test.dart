@@ -40,13 +40,14 @@ void main() {
     expect(f.accuracyM, isNull);
   });
 
-  test('device_fix_course_unknown_when_slow_or_no_bearing', () {
-    // Android: heading 0 and no bearing accuracy means "no bearing".
-    expect(DeviceGps.toFix(pos(heading: 0, headingAccuracy: 0)).cogDeg, isNull);
-    // 0.1 m/s is about 0.19 kn: too slow for a course.
-    expect(DeviceGps.toFix(pos(speed: 0.1)).cogDeg, isNull);
+  test('device_fix_course_known_only_when_moving', () {
+    // Moving at 5 kn due north, no bearing accuracy reported: COG 000°.
+    final north = DeviceGps.toFix(
+      pos(speed: 5 * 1852 / 3600, heading: 0, headingAccuracy: 0),
+    );
+    expect(north.cogDeg, 0);
+    // About 0.1 kn: stationary, the course is noise.
+    expect(DeviceGps.toFix(pos(speed: 0.05, heading: 0)).cogDeg, isNull);
     expect(DeviceGps.toFix(pos(speed: -1)).cogDeg, isNull);
-    // Moving with a real bearing: kept.
-    expect(DeviceGps.toFix(pos(speed: 0.2, heading: 10)).cogDeg, 10);
   });
 }

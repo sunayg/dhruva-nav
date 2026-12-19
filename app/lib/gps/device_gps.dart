@@ -54,19 +54,15 @@ class DeviceGps {
   }
 
   /// A geolocator position as an engine fix. Unknown speed, course or
-  /// accuracy (negative or not finite) become null. Android reports a
-  /// heading of 0 when it has no bearing, so COG is also null unless the
-  /// heading has a known accuracy (> 0) and the boat moves at least
-  /// [minCourseSpeedKn].
+  /// accuracy (negative or not finite) become null. COG counts only while
+  /// the boat moves at least [minCourseSpeedKn]: at rest the GPS course is
+  /// noise (Android reports heading 0 when it has no bearing). Heading
+  /// accuracy is ignored, as many chipsets never report it.
   static PositionFixDto toFix(Position p) {
     double? known(double v) => v.isFinite && v >= 0 ? v : null;
     final speed = known(p.speed);
     final sogKn = speed == null ? null : speed * _knotsPerMs;
-    final courseKnown =
-        sogKn != null &&
-        sogKn >= minCourseSpeedKn &&
-        p.headingAccuracy.isFinite &&
-        p.headingAccuracy > 0;
+    final courseKnown = sogKn != null && sogKn >= minCourseSpeedKn;
     return PositionFixDto(
       pos: LatLonDto(lat: p.latitude, lon: p.longitude),
       sogKn: sogKn,
