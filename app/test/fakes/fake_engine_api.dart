@@ -81,8 +81,21 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void pushFix(PositionFixDto fix) => pushed.add(fix);
+  /// Checks the config like the engine does (`InvalidInput`).
   @override
   void setSimulator(SimConfigDto? cfg) {
+    if (cfg != null &&
+        !(cfg.sogKn.isFinite &&
+            cfg.sogKn >= 0 &&
+            cfg.cogDeg >= 0 &&
+            cfg.cogDeg <= 360 &&
+            cfg.start.lat.abs() <= 90 &&
+            cfg.start.lon.abs() <= 180)) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'bad simulator config',
+      );
+    }
     sim = cfg;
     simConfig = cfg;
     simulating.value = cfg != null;
@@ -218,6 +231,13 @@ class FakeEngineApi extends EngineApi {
   void deleteRoute(String id) {
     deletedRoutes.add(id);
     routes.remove(id);
+    // Like the engine: deleting the followed route stops following it.
+    if (activeId == id) {
+      activeId = null;
+      followedCopy = null;
+      follow = null;
+      emit(const EngineEventDto(kind: EngineEventKind.follow));
+    }
   }
 
   /// The route the fake "engine" follows (a copy, like the real one).

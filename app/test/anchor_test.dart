@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
+import 'package:dhruva/anchor/anchor_watch.dart' show alarmReason;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -257,6 +258,15 @@ void main() {
     await tester.tap(find.byKey(const Key('backButton')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('restoreErrorBanner')), findsNothing);
+  });
+
+  test('poor_accuracy_without_a_figure_says_unknown', () {
+    const unknown = AnchorStateDto(
+      kind: AnchorStateKind.poorAccuracy,
+      isAlarm: true,
+    );
+    expect(alarmReason(unknown), contains('accuracy unknown'));
+    expect(alarmReason(poorAccuracy), contains('±45 m'));
   });
 
   // Amendment 5: every alarm state sounds and none looks OK.

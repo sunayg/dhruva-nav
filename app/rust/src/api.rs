@@ -157,6 +157,37 @@ pub struct SimConfigDto {
     pub cog_deg: f64,
 }
 
+impl TryFrom<SimConfigDto> for SimConfig {
+    type Error = BridgeError;
+    /// Rejects a speed that is not a finite number of at least 0, a course
+    /// outside 0 to 360 degrees, and a start off the globe.
+    fn try_from(c: SimConfigDto) -> Result<Self, BridgeError> {
+        if !(c.sog_kn.is_finite() && c.sog_kn >= 0.0) {
+            return Err(invalid(format!(
+                "simulator speed must be 0 kn or more, got {}",
+                c.sog_kn
+            )));
+        }
+        if !(0.0..=360.0).contains(&c.cog_deg) {
+            return Err(invalid(format!(
+                "simulator course must be 0 to 360 degrees, got {}",
+                c.cog_deg
+            )));
+        }
+        if !((-90.0..=90.0).contains(&c.start.lat) && (-180.0..=180.0).contains(&c.start.lon)) {
+            return Err(invalid(format!(
+                "simulator start {}, {} is not a position",
+                c.start.lat, c.start.lon
+            )));
+        }
+        Ok(SimConfig {
+            start: c.start.into(),
+            sog_kn: c.sog_kn,
+            cog_deg: c.cog_deg,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorStateKind {
     Disarmed,
@@ -168,7 +199,8 @@ pub enum AnchorStateKind {
 
 /// Anchor watch state. Which fields are set depends on `kind`:
 /// Watching: `distance_m`, `bearing_deg`; Dragging: `distance_m`;
-/// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m`.
+/// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m` (`None` when the GPS
+/// reported no usable accuracy).
 #[derive(Debug, Clone)]
 pub struct AnchorStateDto {
     pub kind: AnchorStateKind,
@@ -210,7 +242,8 @@ impl From<AnchorState> for AnchorStateDto {
             }
             AnchorState::PoorAccuracy { accuracy_m } => {
                 d.kind = AnchorStateKind::PoorAccuracy;
-                d.accuracy_m = Some(accuracy_m);
+                // The engine uses f64::MAX for "no accuracy reported".
+                d.accuracy_m = Some(accuracy_m).filter(|a| a.is_finite() && *a < f64::MAX);
             }
         }
         d
@@ -489,6 +522,28 @@ impl From<EngineEvent> for EngineEventDto {
     }
 }
 
+/// Forward events from `rx` to `send` on a thread made by `builder`, until
+/// the engine goes away or `send` returns false.
+fn forward_events(
+    builder: std::thread::Builder,
+    rx: std::sync::mpsc::Receiver<EngineEvent>,
+    mut send: impl FnMut(EngineEventDto) -> bool + Send + 'static,
+) -> Result<(), BridgeError> {
+    builder
+        .spawn(move || {
+            while let Ok(ev) = rx.recv() {
+                if !send(ev.into()) {
+                    return;
+                }
+            }
+        })
+        .map(drop)
+        .map_err(|e| BridgeError {
+            kind: BridgeErrorKind::Store,
+            message: format!("cannot start the engine events thread: {e}"),
+        })
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -510,19 +565,15 @@ impl DhruvaEngine {
     }
 
     /// Forward every engine event to `sink` until the engine or the Dart
-    /// stream goes away.
+    /// stream goes away. Fails if the forwarding thread cannot start (then
+    /// no event would ever arrive: the anchor watch is unmonitored).
     #[frb(sync)]
-    pub fn events(&self, sink: StreamSink<EngineEventDto>) {
-        let rx = self.engine.subscribe();
-        let _ = std::thread::Builder::new()
-            .name("dhruva-events".into())
-            .spawn(move || {
-                while let Ok(ev) = rx.recv() {
-                    if sink.add(ev.into()).is_err() {
-                        return;
-                    }
-                }
-            });
+    pub fn events(&self, sink: StreamSink<EngineEventDto>) -> Result<(), BridgeError> {
+        forward_events(
+            std::thread::Builder::new().name("dhruva-events".into()),
+            self.engine.subscribe(),
+            move |ev| sink.add(ev).is_ok(),
+        )
     }
 
     // Charts.
@@ -580,13 +631,14 @@ impl DhruvaEngine {
         Ok(())
     }
 
+    /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
+    /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
+    /// start off the globe.
     #[frb(sync)]
-    pub fn set_simulator(&self, cfg: Option<SimConfigDto>) {
-        self.engine.set_simulator(cfg.map(|c| SimConfig {
-            start: c.start.into(),
-            sog_kn: c.sog_kn,
-            cog_deg: c.cog_deg,
-        }));
+    pub fn set_simulator(&self, cfg: Option<SimConfigDto>) -> Result<(), BridgeError> {
+        let cfg = cfg.map(SimConfig::try_from).transpose()?;
+        self.engine.set_simulator(cfg);
+        Ok(())
     }
 
     #[frb(sync)]
@@ -737,5 +789,82 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn delete_track(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.delete_track(parse_id(&id)?)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_poor_accuracy_is_none() {
+        for a in [f64::MAX, f64::INFINITY, f64::NAN] {
+            let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: a });
+            assert_eq!(d.kind, AnchorStateKind::PoorAccuracy);
+            assert!(d.is_alarm);
+            assert_eq!(d.accuracy_m, None, "{a}");
+        }
+        let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: 45.0 });
+        assert_eq!(d.accuracy_m, Some(45.0));
+    }
+
+    #[test]
+    fn events_thread_that_cannot_start_is_an_error() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        // No system can give a thread this much stack.
+        let builder = std::thread::Builder::new().stack_size(1 << 60);
+        let r = forward_events(builder, rx, |_| true);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn events_are_forwarded() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        forward_events(std::thread::Builder::new(), rx, move |e| {
+            out_tx.send(e.kind).is_ok()
+        })
+        .unwrap();
+        tx.send(EngineEvent::ChartsChanged).unwrap();
+        let k = out_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(k, EngineEventKind::ChartsChanged);
+    }
+
+    fn sim(lat: f64, lon: f64, sog_kn: f64, cog_deg: f64) -> SimConfigDto {
+        SimConfigDto {
+            start: LatLonDto { lat, lon },
+            sog_kn,
+            cog_deg,
+        }
+    }
+
+    #[test]
+    fn simulator_config_is_checked() {
+        for ok in [
+            sim(15.0, 73.8, 0.0, 0.0),
+            sim(-90.0, -180.0, 30.0, 360.0),
+            sim(90.0, 180.0, 6.0, 359.9),
+        ] {
+            assert!(SimConfig::try_from(ok).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            sim(15.0, 73.8, f64::NAN, 0.0),
+            sim(15.0, 73.8, f64::INFINITY, 0.0),
+            sim(15.0, 73.8, -1.0, 0.0),
+            sim(15.0, 73.8, 5.0, -0.1),
+            sim(15.0, 73.8, 5.0, 360.1),
+            sim(15.0, 73.8, 5.0, f64::NAN),
+            sim(90.1, 73.8, 5.0, 0.0),
+            sim(15.0, -180.1, 5.0, 0.0),
+            sim(f64::NAN, 73.8, 5.0, 0.0),
+            sim(15.0, f64::INFINITY, 5.0, 0.0),
+        ] {
+            match SimConfig::try_from(bad) {
+                Err(e) => assert_eq!(e.kind, BridgeErrorKind::InvalidInput, "{bad:?}"),
+                Ok(_) => panic!("accepted {bad:?}"),
+            }
+        }
     }
 }

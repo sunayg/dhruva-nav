@@ -784,7 +784,7 @@ fn wire__crate__api__DhruvaEngine_events_impl(
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, crate::api::BridgeError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -799,9 +799,7 @@ fn wire__crate__api__DhruvaEngine_events_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>({
-                    crate::api::DhruvaEngine::events(&*api_that_guard, api_sink);
-                })?;
+                let output_ok = crate::api::DhruvaEngine::events(&*api_that_guard, api_sink)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1539,7 +1537,7 @@ fn wire__crate__api__DhruvaEngine_set_simulator_impl(
             >>::sse_decode(&mut deserializer);
             let api_cfg = <Option<crate::api::SimConfigDto>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, crate::api::BridgeError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1554,9 +1552,7 @@ fn wire__crate__api__DhruvaEngine_set_simulator_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>({
-                    crate::api::DhruvaEngine::set_simulator(&*api_that_guard, api_cfg);
-                })?;
+                let output_ok = crate::api::DhruvaEngine::set_simulator(&*api_that_guard, api_cfg)?;
                 std::result::Result::Ok(output_ok)
             })())
         },

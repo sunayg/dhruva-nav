@@ -81,8 +81,17 @@ class BridgeEngineApi extends EngineApi {
     await DhruvaEngine.open(dataDir: dataDir, chartDirs: chartDirs),
   );
 
+  /// If the engine cannot start forwarding events, the stream ends at
+  /// once: the anchor watch treats that as unmonitored and sounds.
   @override
-  Stream<EngineEventDto> events() => _engine.events();
+  Stream<EngineEventDto> events() {
+    try {
+      return _engine.events();
+    } on BridgeError catch (e) {
+      debugPrint('Dhruva: no engine events: ${e.message}');
+      return const Stream.empty();
+    }
+  }
 
   @override
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
@@ -99,6 +108,8 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   void pushFix(PositionFixDto fix) => _engine.pushFix(fix: fix);
+  /// Throws [BridgeError] (invalidInput) for a speed below 0, a course
+  /// outside 0 to 360 or a start off the globe; nothing changes then.
   @override
   void setSimulator(SimConfigDto? cfg) {
     _engine.setSimulator(cfg: cfg);

@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `from_ms`, `invalid`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>>
 abstract class DhruvaEngine implements RustOpaqueInterface {
@@ -45,7 +45,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   void disarmAnchor();
 
   /// Forward every engine event to `sink` until the engine or the Dart
-  /// stream goes away.
+  /// stream goes away. Fails if the forwarding thread cannot start (then
+  /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
 
   FollowStatusDto? followStatus();
@@ -93,6 +94,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
 
+  /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
+  /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
+  /// start off the globe.
   void setSimulator({SimConfigDto? cfg});
 
   String startTrack({required String name});
@@ -120,7 +124,8 @@ class AnchorConfigDto {
 
 /// Anchor watch state. Which fields are set depends on `kind`:
 /// Watching: `distance_m`, `bearing_deg`; Dragging: `distance_m`;
-/// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m`.
+/// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m` (`None` when the GPS
+/// reported no usable accuracy).
 class AnchorStateDto {
   final AnchorStateKind kind;
 

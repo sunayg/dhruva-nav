@@ -53,8 +53,9 @@ String alarmReason(AnchorStateDto s) => switch (s.kind) {
 
 String _metres(double? m) => m == null ? '? m' : '${m.round()} m';
 
+/// The engine sends no accuracy when the GPS reported none usable.
 String _accuracy(double? m) =>
-    m == null || !m.isFinite || m > 1e6 ? 'accuracy unknown' : '±${_metres(m)}';
+    m == null || !m.isFinite ? 'accuracy unknown' : '±${_metres(m)}';
 
 String _bearing(double? deg) => deg == null
     ? ''

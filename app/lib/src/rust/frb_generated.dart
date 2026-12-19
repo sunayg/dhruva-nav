@@ -710,7 +710,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
+          decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineEventsConstMeta,
         argValues: [that, sink],
@@ -1240,7 +1240,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
+          decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineSetSimulatorConstMeta,
         argValues: [that, cfg],
@@ -3238,7 +3238,8 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
       RustLib.instance.api.crateApiDhruvaEngineDisarmAnchor(that: this);
 
   /// Forward every engine event to `sink` until the engine or the Dart
-  /// stream goes away.
+  /// stream goes away. Fails if the forwarding thread cannot start (then
+  /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events() =>
       RustLib.instance.api.crateApiDhruvaEngineEvents(that: this);
 
@@ -3299,6 +3300,9 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
         dirs: dirs,
       );
 
+  /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
+  /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
+  /// start off the globe.
   void setSimulator({SimConfigDto? cfg}) => RustLib.instance.api
       .crateApiDhruvaEngineSetSimulator(that: this, cfg: cfg);
 
