@@ -795,6 +795,30 @@ void main() {
       expect(api.disarms, 0, reason: 'the new alarm is not disarmed unseen');
     });
 
+    testWidgets('stop_tapped_for_a_new_alarm_during_a_stop_still_works', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(gpsLost);
+      await tester.pump(const Duration(milliseconds: 100));
+      player.holdStop = Completer<void>();
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      // The new alarm shows Stop; a tap now must not be lost.
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      final hold = player.holdStop!;
+      player.holdStop = null;
+      hold.complete();
+      await tester.pumpAndSettle();
+
+      expect(player.playing, isFalse);
+      expect(api.disarms, 1);
+      expect(find.byKey(const Key('rearmHereButton')), findsOneWidget);
+    });
+
     testWidgets('quick_rearm_after_stop_keeps_the_service', (tester) async {
       await armed(tester);
       api.emitAnchor(dragging);

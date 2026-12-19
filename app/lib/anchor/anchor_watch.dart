@@ -182,6 +182,9 @@ class AnchorWatch extends ChangeNotifier {
   /// A Stop is in flight: the alarm screen says "Stopping…".
   bool stopping = false;
 
+  /// Stop was tapped for a new alarm while an earlier stop was in flight.
+  bool _stopAgain = false;
+
   /// While the engine holds GpsLost or PoorAccuracy: the distance of the
   /// latest good fix since, if it was outside the circle (see
   /// [alarmReason]). Cleared by every anchor state change.
@@ -486,8 +489,12 @@ class AnchorWatch extends ChangeNotifier {
   /// re-arm. After a stop that failed, the same button only tries to
   /// silence the sound again.
   Future<void> stopAlarm() async {
-    // One Stop at a time: a second tap must not disarm twice.
-    if (stopping) return;
+    // One Stop at a time: a second tap must not disarm twice. A tap for a
+    // new alarm that came during the stop is kept and done right after.
+    if (stopping) {
+      if (sounding) _stopAgain = true;
+      return;
+    }
     final retry = !sounding && stopFailed;
     if (!retry) stoppedConfig = config ?? stoppedConfig;
     sounding = false;
@@ -500,10 +507,16 @@ class AnchorWatch extends ChangeNotifier {
     }
     if (sounding) {
       // A new alarm came while stopping: it sounds now, and is not
-      // disarmed unseen. The next Stop deals with it.
+      // disarmed unseen. The next Stop deals with it (at once if it was
+      // tapped meanwhile).
       notifyListeners();
+      if (_stopAgain) {
+        _stopAgain = false;
+        await stopAlarm();
+      }
       return;
     }
+    _stopAgain = false;
     unawaited(service.clearAlarm());
     if (retry) {
       notifyListeners();
