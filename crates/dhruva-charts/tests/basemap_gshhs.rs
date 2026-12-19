@@ -327,3 +327,22 @@ fn real_data_mumbai_is_land_and_sea() {
     assert!(is_land(&bm, 19.2, 72.9, 10), "inland Mumbai");
     assert!(!is_land(&bm, 18.9, 72.2, 10), "sea west of Mumbai");
 }
+
+/// A cell claiming a contour far over the size cap, in a file big enough to
+/// hold it, is refused by the cap (not by the file-length check) before any
+/// buffer for it is made.
+#[test]
+fn oversized_cell_is_corrupt_without_allocating() {
+    let d = island_dir();
+    let p = d.path().join("poly-c-1.dat");
+    let off = write_gshhs(&p, &island())[&(10, 70)];
+    let mut b = std::fs::read(&p).unwrap();
+    // 2 million vertices = 32 MB, over the 8 MB cap; pad the file to hold it.
+    b[off + 8..off + 12].copy_from_slice(&2_000_000i32.to_le_bytes());
+    b.resize(b.len() + 33_000_000, 0);
+    std::fs::write(&p, b).unwrap();
+    match render_err(d.path(), 10.5, 70.5, 6) {
+        Some(ChartError::Corrupt(m)) => assert!(m.contains("too large"), "{m}"),
+        other => panic!("expected Corrupt, got {other:?}"),
+    }
+}

@@ -35,7 +35,6 @@ use dhruva_core::{
 use lru::LruCache;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
@@ -61,8 +60,10 @@ const SCL: f64 = 1.0e-6;
 /// runs into the next cell's data; see the notes in the task report).
 const LISTS_PER_CELL: usize = 4;
 const MAX_RENDER_ZOOM: u8 = 22;
-/// Decoded cells kept per level.
-const CACHE_CELLS: usize = 512;
+/// Largest decoded cell accepted (the real maximum is about 190 KB).
+const MAX_CELL_BYTES: u64 = 8 << 20;
+/// Memory budget for decoded cells kept per level.
+const CACHE_BYTES: usize = 64 << 20;
 const MAX_LAT: f64 = 90.0;
 const CELL_MARGIN: f64 = 1e-9;
 
@@ -79,13 +80,21 @@ fn corrupt(file: &Path, msg: &str) -> ChartError {
 /// lon in 0..360.
 struct Cell {
     contours: Vec<Vec<[f64; 2]>>,
+    /// Approximate memory held, for the cache budget.
+    bytes: usize,
+}
+
+/// Decoded cells, bounded by total bytes rather than count.
+struct Cache {
+    lru: LruCache<u32, Arc<Cell>>,
+    bytes: usize,
 }
 
 /// An open file: the handle, its length, and decoded cells.
 struct Loaded {
     file: Mutex<BufReader<File>>,
     len: u64,
-    cache: Mutex<LruCache<u32, Arc<Cell>>>,
+    cache: Mutex<Cache>,
 }
 
 enum State {
@@ -160,7 +169,10 @@ impl Level {
         Ok(Loaded {
             file: Mutex::new(BufReader::with_capacity(64 << 10, f)),
             len,
-            cache: Mutex::new(LruCache::new(NonZeroUsize::new(CACHE_CELLS).unwrap())),
+            cache: Mutex::new(Cache {
+                lru: LruCache::unbounded(),
+                bytes: 0,
+            }),
         })
     }
 }
@@ -170,6 +182,8 @@ struct Cursor<'a> {
     r: &'a mut BufReader<File>,
     /// Bytes left in the file after the current position.
     left: u64,
+    /// Decoded bytes accepted so far for this cell.
+    decoded: u64,
     path: &'a Path,
 }
 
@@ -193,7 +207,14 @@ impl Cursor<'_> {
     fn count(&mut self, item_bytes: u64) -> Result<usize, ChartError> {
         let n = self.i32()?;
         match u64::try_from(n) {
-            Ok(n) if n.saturating_mul(item_bytes) <= self.left => Ok(n as usize),
+            Ok(n) if n.saturating_mul(item_bytes) <= self.left => {
+                // Checked before anything is allocated for the items.
+                self.decoded += n * item_bytes.max(24);
+                if self.decoded > MAX_CELL_BYTES {
+                    return Err(corrupt(self.path, "cell too large"));
+                }
+                Ok(n as usize)
+            }
             _ => Err(corrupt(self.path, "bad contour or vertex count")),
         }
     }
@@ -205,15 +226,24 @@ impl Loaded {
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .lru
             .get(&idx)
         {
             return Ok(Arc::clone(c));
         }
         let cell = Arc::new(self.read_cell(idx, path)?);
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .put(idx, Arc::clone(&cell));
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = c.lru.put(idx, Arc::clone(&cell)) {
+            c.bytes -= old.bytes;
+        }
+        c.bytes += cell.bytes;
+        // Evict least recently used cells, but never the one just added.
+        while c.bytes > CACHE_BYTES && c.lru.len() > 1 {
+            if let Some((_, old)) = c.lru.pop_lru() {
+                c.bytes -= old.bytes;
+            }
+        }
+        drop(c);
         Ok(cell)
     }
 
@@ -233,6 +263,7 @@ impl Loaded {
         let mut cur = Cursor {
             r: &mut f,
             left: self.len - off,
+            decoded: 0,
             path,
         };
         let mut contours = Vec::new();
@@ -257,7 +288,10 @@ impl Loaded {
                 contours.push(pts);
             }
         }
-        Ok(Cell { contours })
+        Ok(Cell {
+            contours,
+            bytes: cur.decoded as usize,
+        })
     }
 }
 
