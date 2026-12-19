@@ -17,6 +17,7 @@ class RoutesScreen extends StatefulWidget {
     required this.onEdit,
     required this.onNew,
     required this.onStopFollowing,
+    required this.onRouteDeleted,
   });
 
   final EngineApi api;
@@ -27,6 +28,7 @@ class RoutesScreen extends StatefulWidget {
   final void Function(RouteDto route) onEdit;
   final VoidCallback onNew;
   final VoidCallback onStopFollowing;
+  final void Function(String id) onRouteDeleted;
 
   @override
   State<RoutesScreen> createState() => _RoutesScreenState();
@@ -54,6 +56,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     if (!ok || !mounted) return;
     _run(() {
       widget.api.deleteRoute(r.id);
+      widget.onRouteDeleted(r.id);
       _routes = widget.api.listRoutes();
     });
   }

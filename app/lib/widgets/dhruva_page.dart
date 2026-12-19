@@ -76,6 +76,7 @@ Future<bool> confirmDelete(
   BuildContext context, {
   required String title,
   required String body,
+  String confirmLabel = 'Delete',
 }) async {
   final ok = await showDialog<bool>(
     context: context,
@@ -93,7 +94,7 @@ Future<bool> confirmDelete(
           key: const Key('confirmDeleteButton'),
           style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
           onPressed: () => Navigator.of(dialog).pop(true),
-          child: const Text('Delete'),
+          child: Text(confirmLabel),
         ),
       ],
     ),

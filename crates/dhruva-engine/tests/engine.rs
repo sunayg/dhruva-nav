@@ -346,6 +346,32 @@ fn route_follow_status_and_events() {
 }
 
 #[test]
+fn active_route_id_follows_activate_and_deactivate() {
+    use dhruva_engine::{Route, Waypoint};
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let r = Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: vec![Waypoint {
+            id: uuid::Uuid::new_v4(),
+            name: "A".into(),
+            pos: LatLon {
+                lat: 15.5,
+                lon: 73.8,
+            },
+        }],
+    };
+    e.save_route(&r).unwrap();
+    assert_eq!(e.active_route_id(), None);
+    e.activate_route(r.id).unwrap();
+    assert_eq!(e.active_route_id(), Some(r.id));
+    e.deactivate_route();
+    assert_eq!(e.active_route_id(), None);
+}
+
+#[test]
 fn render_tile_returns_png() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();

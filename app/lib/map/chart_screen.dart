@@ -103,7 +103,28 @@ class _ChartScreenState extends State<ChartScreen> {
     _anchor = widget.api.anchorState();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
-    _marks = widget.api.listWaypoints();
+    // Not through [_try]: no snackbar is possible before the first build.
+    try {
+      _marks = widget.api.listWaypoints();
+    } on BridgeError {
+      _marks = const [];
+    }
+    try {
+      final id = widget.api.activeRouteId();
+      _activeRoute = id == null ? null : widget.api.getRoute(id);
+    } on BridgeError {
+      _activeRoute = null;
+    }
+  }
+
+  /// The marks as the engine has them now; the old list if that fails.
+  void _reloadMarks() {
+    try {
+      final marks = widget.api.listWaypoints();
+      setState(() => _marks = marks);
+    } on BridgeError catch (e) {
+      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+    }
   }
 
   void _say(String message) {
@@ -197,7 +218,7 @@ class _ChartScreenState extends State<ChartScreen> {
       pos: LatLonDto(lat: at.latitude, lon: at.longitude),
     );
     if (!_try(() => widget.api.saveWaypoint(mark))) return;
-    setState(() => _marks = widget.api.listWaypoints());
+    _reloadMarks();
     _say('${mark.name} dropped');
   }
 
@@ -264,7 +285,7 @@ class _ChartScreenState extends State<ChartScreen> {
     )) {
       return;
     }
-    setState(() => _marks = widget.api.listWaypoints());
+    _reloadMarks();
   }
 
   Future<void> _deleteMark(WaypointDto mark) async {
@@ -275,7 +296,7 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     if (!ok || !mounted) return;
     if (!_try(() => widget.api.deleteWaypoint(mark.id))) return;
-    setState(() => _marks = widget.api.listWaypoints());
+    _reloadMarks();
   }
 
   /// A one-point route from the boat to [mark], activated at once.
@@ -289,10 +310,10 @@ class _ChartScreenState extends State<ChartScreen> {
       name: 'Go to ${mark.name}',
       points: [WaypointDto(id: newId(), name: mark.name, pos: mark.pos)],
     );
-    if (!_try(() {
-      widget.api.saveRoute(route);
-      widget.api.activateRoute(route.id);
-    })) {
+    if (!_try(() => widget.api.saveRoute(route))) return;
+    if (!_try(() => widget.api.activateRoute(route.id))) {
+      // Do not leave a route the user never made in the list.
+      _try(() => widget.api.deleteRoute(route.id));
       return;
     }
     setState(() => _activeRoute = route);
@@ -335,35 +356,66 @@ class _ChartScreenState extends State<ChartScreen> {
     if (edit == null) return;
     final route = edit.toRoute(DateTime.now());
     if (!_try(() => widget.api.saveRoute(route))) return;
+    // The engine follows its own copy of the route: after editing the
+    // active route, hand it the new points.
     final wasActive = _activeRoute?.id == route.id;
+    var stillActive = wasActive;
+    if (wasActive && !_try(() => widget.api.activateRoute(route.id))) {
+      stillActive = false;
+    }
     setState(() {
       _edit = null;
-      if (wasActive) _activeRoute = route;
+      if (wasActive) _activeRoute = stillActive ? route : null;
     });
     edit.dispose();
     _say('${route.name} saved');
   }
 
-  void _cancelEdit() {
+  /// Leave edit mode, asking first if a route of 2 or more points would
+  /// be lost.
+  Future<void> _cancelEdit() async {
     final edit = _edit;
+    if (edit == null) return;
+    if (edit.points.length >= 2) {
+      final ok = await confirmDelete(
+        context,
+        title: 'Discard route?',
+        body: 'The route you are drawing will be lost.',
+        confirmLabel: 'Discard',
+      );
+      if (!ok || !mounted || _edit != edit) return;
+    }
     setState(() => _edit = null);
-    edit?.dispose();
+    edit.dispose();
   }
 
   void _stopFollowing() {
-    widget.api.deactivateRoute();
+    _try(widget.api.deactivateRoute);
     setState(() {
       _activeRoute = null;
       _follow = null;
     });
   }
 
+  /// A route was deleted from the list: stop following it if active.
+  void _routeDeleted(String id) {
+    if (_activeRoute?.id != id) return;
+    _stopFollowing();
+  }
+
   // Tracks.
 
+  bool _isRecording() {
+    try {
+      return widget.api.recordingTrack() != null;
+    } on BridgeError {
+      return false;
+    }
+  }
+
   void _toggleRecording() {
-    if (widget.api.recordingTrack() != null) {
-      _try(widget.api.stopTrack);
-      _say('Recording stopped');
+    if (_isRecording()) {
+      if (_try(widget.api.stopTrack)) _say('Recording stopped');
     } else {
       final name = 'Track ${dateStamp(DateTime.now())}';
       if (_try(() => widget.api.startTrack(name))) _say('Recording $name');
@@ -371,7 +423,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openMenu() {
-    final recording = widget.api.recordingTrack() != null;
+    final recording = _isRecording();
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -427,6 +479,7 @@ class _ChartScreenState extends State<ChartScreen> {
             Navigator.of(page).pop();
             _startEdit();
           },
+          onRouteDeleted: _routeDeleted,
           onStopFollowing: () {
             _stopFollowing();
             Navigator.of(page).pop();
@@ -462,119 +515,127 @@ class _ChartScreenState extends State<ChartScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final initial = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: DhruvaTheme.overlay(widget.mode),
-      child: Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        body: Column(
-          children: [
-            ValueListenableBuilder<bool>(
-              valueListenable: widget.api.simulating,
-              builder: (context, on, _) =>
-                  on ? const SimulatorBanner() : const SizedBox.shrink(),
-            ),
-            Expanded(
-              child: Stack(
-                children: [
-                  FlutterMap(
-                    mapController: _map,
-                    options: MapOptions(
-                      initialCenter: initial,
-                      initialZoom: ChartScreen.homeZoom,
-                      minZoom: 2,
-                      maxZoom: 20,
-                      backgroundColor: theme.scaffoldBackgroundColor,
-                      interactionOptions: const InteractionOptions(
-                        flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                      ),
-                      onMapReady: () => _mapReady = true,
-                      onPositionChanged: _onMapMoved,
-                      onTap: (_, at) => _addEditPoint(at),
-                      onLongPress: (_, at) => _dropMark(at),
-                    ),
-                    children: [
-                      TileLayer(
-                        // A new layer per mode and chart set: no tile of the
-                        // old mode or old charts stays on screen.
-                        key: ValueKey((widget.mode, _chartsGeneration)),
-                        tileProvider: _tiles,
-                        maxNativeZoom: 20,
-                        tileDisplay: const TileDisplay.instantaneous(),
-                      ),
-                      if (_shownTrack != null) TrackLayer(track: _shownTrack!),
-                      if (_activeRoute != null)
-                        ActiveRouteLayer(
-                          route: _activeRoute!,
-                          nextIndex: _follow?.nextIndex,
+    return PopScope(
+      // Back in edit mode leaves edit mode, not the app.
+      canPop: _edit == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _cancelEdit();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: DhruvaTheme.overlay(widget.mode),
+        child: Scaffold(
+          backgroundColor: theme.scaffoldBackgroundColor,
+          body: Column(
+            children: [
+              ValueListenableBuilder<bool>(
+                valueListenable: widget.api.simulating,
+                builder: (context, on, _) =>
+                    on ? const SimulatorBanner() : const SizedBox.shrink(),
+              ),
+              Expanded(
+                child: Stack(
+                  children: [
+                    FlutterMap(
+                      mapController: _map,
+                      options: MapOptions(
+                        initialCenter: initial,
+                        initialZoom: ChartScreen.homeZoom,
+                        minZoom: 2,
+                        maxZoom: 20,
+                        backgroundColor: theme.scaffoldBackgroundColor,
+                        interactionOptions: const InteractionOptions(
+                          flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
                         ),
-                      MarksLayer(marks: _marks, onTap: _openMark),
-                      if (_edit != null)
-                        ListenableBuilder(
-                          listenable: _edit!,
-                          builder: (context, _) => RouteEditLayer(
-                            edit: _edit!,
-                            onTapPoint: _tapEditPoint,
+                        onMapReady: () => _mapReady = true,
+                        onPositionChanged: _onMapMoved,
+                        onTap: (_, at) => _addEditPoint(at),
+                        onLongPress: (_, at) => _dropMark(at),
+                      ),
+                      children: [
+                        TileLayer(
+                          // A new layer per mode and chart set: no tile of the
+                          // old mode or old charts stays on screen.
+                          key: ValueKey((widget.mode, _chartsGeneration)),
+                          tileProvider: _tiles,
+                          maxNativeZoom: 20,
+                          tileDisplay: const TileDisplay.instantaneous(),
+                        ),
+                        if (_shownTrack != null)
+                          TrackLayer(track: _shownTrack!),
+                        if (_activeRoute != null)
+                          ActiveRouteLayer(
+                            route: _activeRoute!,
+                            nextIndex: _follow?.nextIndex,
+                          ),
+                        MarksLayer(marks: _marks, onTap: _openMark),
+                        if (_edit != null)
+                          ListenableBuilder(
+                            listenable: _edit!,
+                            builder: (context, _) => RouteEditLayer(
+                              edit: _edit!,
+                              onTapPoint: _tapEditPoint,
+                            ),
+                          ),
+                        BoatLayer(fix: _fix),
+                      ],
+                    ),
+                    if (_edit == null)
+                      Positioned(
+                        right: 16,
+                        bottom: 16,
+                        child: SafeArea(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              FloatingActionButton(
+                                key: const Key('menuButton'),
+                                heroTag: null,
+                                tooltip: 'Menu',
+                                onPressed: _openMenu,
+                                child: const Icon(Icons.menu),
+                              ),
+                              const SizedBox(height: 16),
+                              FloatingActionButton(
+                                key: const Key('colourModeButton'),
+                                heroTag: null,
+                                tooltip: 'Colour: ${widget.mode.name}',
+                                onPressed: widget.onCycleMode,
+                                child: Icon(switch (widget.mode) {
+                                  ColourModeDto.day => Icons.light_mode,
+                                  ColourModeDto.dusk => Icons.wb_twilight,
+                                  ColourModeDto.night => Icons.dark_mode,
+                                }),
+                              ),
+                              const SizedBox(height: 16),
+                              FloatingActionButton(
+                                key: const Key('centreButton'),
+                                heroTag: null,
+                                tooltip: _following
+                                    ? 'Following boat'
+                                    : 'Centre on boat',
+                                onPressed: _onCentrePressed,
+                                child: Icon(
+                                  _following
+                                      ? Icons.my_location
+                                      : Icons.location_searching,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      BoatLayer(fix: _fix),
-                    ],
-                  ),
-                  if (_edit == null)
-                    Positioned(
-                      right: 16,
-                      bottom: 16,
-                      child: SafeArea(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            FloatingActionButton(
-                              key: const Key('menuButton'),
-                              heroTag: null,
-                              tooltip: 'Menu',
-                              onPressed: _openMenu,
-                              child: const Icon(Icons.menu),
-                            ),
-                            const SizedBox(height: 16),
-                            FloatingActionButton(
-                              key: const Key('colourModeButton'),
-                              heroTag: null,
-                              tooltip: 'Colour: ${widget.mode.name}',
-                              onPressed: widget.onCycleMode,
-                              child: Icon(switch (widget.mode) {
-                                ColourModeDto.day => Icons.light_mode,
-                                ColourModeDto.dusk => Icons.wb_twilight,
-                                ColourModeDto.night => Icons.dark_mode,
-                              }),
-                            ),
-                            const SizedBox(height: 16),
-                            FloatingActionButton(
-                              key: const Key('centreButton'),
-                              heroTag: null,
-                              tooltip: _following
-                                  ? 'Following boat'
-                                  : 'Centre on boat',
-                              onPressed: _onCentrePressed,
-                              child: Icon(
-                                _following
-                                    ? Icons.my_location
-                                    : Icons.location_searching,
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            if (_edit != null)
-              RouteEditBar(
-                edit: _edit!,
-                onDone: _finishEdit,
-                onCancel: _cancelEdit,
-              ),
-            InstrumentStrip(fix: _fix, follow: _follow),
-          ],
+              if (_edit != null)
+                RouteEditBar(
+                  edit: _edit!,
+                  onDone: _finishEdit,
+                  onCancel: _cancelEdit,
+                ),
+              InstrumentStrip(fix: _fix, follow: _follow),
+            ],
+          ),
         ),
       ),
     );

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
@@ -96,16 +97,23 @@ class RouteEditLayer extends StatelessWidget {
                 point: toLatLng(pts[i].pos),
                 width: 48,
                 height: 48,
-                child: GestureDetector(
+                child: RawGestureDetector(
                   key: Key('editPoint$i'),
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => onTapPoint(i),
-                  // Axis-wise drag recognisers, like the map's own, so this
-                  // point wins the arena over the map pan.
-                  onHorizontalDragUpdate: (d) =>
-                      _drag(camera, i, Offset(d.delta.dx, 0)),
-                  onVerticalDragUpdate: (d) =>
-                      _drag(camera, i, Offset(0, d.delta.dy)),
+                  gestures: {
+                    TapGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          TapGestureRecognizer
+                        >(TapGestureRecognizer.new, (t) {
+                          t.onTap = () => onTapPoint(i);
+                        }),
+                    _PointDragRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          _PointDragRecognizer
+                        >(_PointDragRecognizer.new, (r) {
+                          r.onUpdate = (d) => _drag(camera, i, d.delta);
+                        }),
+                  },
                   child: NumberedDot(number: i + 1),
                 ),
               ),
@@ -173,5 +181,34 @@ class RouteEditBar extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// A free (both axes) drag that claims the gesture after the same 18 px as
+/// the map's own axis-wise recognisers. A stock [PanGestureRecognizer]
+/// needs twice that and so always loses to the map pan.
+class _PointDragRecognizer extends PanGestureRecognizer {
+  Offset? _down;
+  Offset? _last;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _down = _last = event.position;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    _last = event.position;
+    super.handleEvent(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final d = _down, l = _last;
+    return d != null && l != null && (l - d).distance > kTouchSlop;
   }
 }

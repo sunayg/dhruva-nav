@@ -529,6 +529,15 @@ impl Engine {
         self.inner.emit(EngineEvent::Follow(None));
     }
 
+    /// Id of the route being followed, if any. Survives no restart: the
+    /// follower itself is not stored.
+    pub fn active_route_id(&self) -> Option<Uuid> {
+        lock(&self.inner.core)
+            .follower
+            .as_ref()
+            .map(RouteFollower::route_id)
+    }
+
     pub fn follow_status(&self) -> Option<FollowStatus> {
         lock(&self.inner.core).follow_status.clone()
     }

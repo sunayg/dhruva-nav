@@ -52,6 +52,7 @@ abstract class EngineApi {
   void activateRoute(String id);
   void deactivateRoute();
   FollowStatusDto? followStatus();
+  String? activeRouteId();
 
   // Tracks.
   String startTrack(String name);
@@ -140,6 +141,8 @@ class BridgeEngineApi extends EngineApi {
   void deactivateRoute() => _engine.deactivateRoute();
   @override
   FollowStatusDto? followStatus() => _engine.followStatus();
+  @override
+  String? activeRouteId() => _engine.activeRouteId();
 
   @override
   String startTrack(String name) => _engine.startTrack(name: name);

@@ -202,4 +202,148 @@ void main() {
     await openMenuItem(tester, 'Routes');
     expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
   });
+
+  testWidgets('diagonal_drag_moves_point_on_both_axes', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c);
+    await tester.drag(
+      find.byKey(const Key('editPoint0')),
+      const Offset(100, 100),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byKey(const Key('doneButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final p = api.savedRoutes.single.points.single.pos;
+    expect(p.lon, greaterThan(72.83 + 0.01));
+    expect(p.lat, lessThan(18.92 - 0.01));
+  });
+
+  RouteDto twoPoints() => RouteDto(
+    id: 'r1',
+    name: 'Harbour',
+    points: [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)],
+  );
+
+  testWidgets('editing_the_active_route_reactivates_it', (tester) async {
+    api.routes['r1'] = twoPoints();
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(api.followedCopy!.points, hasLength(2));
+
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('edit_r1')));
+    await tester.pumpAndSettle();
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c + const Offset(0, 200));
+    await tester.tap(find.byKey(const Key('doneButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(api.activated, ['r1', 'r1']);
+    expect(api.followedCopy!.points, hasLength(3));
+  });
+
+  testWidgets('deleting_the_active_route_stops_following', (tester) async {
+    api.routes['r1'] = twoPoints();
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('delete_r1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('backButton')));
+    await tester.pumpAndSettle();
+
+    expect(api.deactivations, 1);
+    expect(api.activeId, isNull);
+    expect(find.byKey(const Key('routePoint0')), findsNothing);
+  });
+
+  testWidgets('active_route_is_drawn_after_restart', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+  });
+
+  testWidgets('failed_stop_recording_is_not_reported_as_success', (
+    tester,
+  ) async {
+    api.recording = 'rec0';
+    api.failStopTrack = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'disk full',
+    );
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Stop recording');
+    await tester.pump();
+
+    expect(find.text('disk full'), findsOneWidget);
+    expect(find.text('Recording stopped'), findsNothing);
+  });
+
+  testWidgets('go_to_removes_its_route_if_activation_fails', (tester) async {
+    api.fix = PositionFixDto(
+      pos: const LatLonDto(lat: 18.92, lon: 72.83),
+      sogKn: 1,
+      cogDeg: 0,
+      accuracyM: 5,
+      timeMs: 1766000000000,
+      source: FixSourceDto.device,
+    );
+    api.waypoints.add(wp('m1', 'Mark 1', 18.92, 72.83));
+    api.failActivate = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'nope',
+    );
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const Key('mark_m1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('markGoTo')));
+    await tester.pumpAndSettle();
+
+    expect(api.savedRoutes, hasLength(1));
+    expect(api.deletedRoutes, [api.savedRoutes.single.id]);
+    expect(api.routes, isEmpty);
+  });
+
+  testWidgets('back_in_edit_mode_cancels_edit_not_app', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c);
+
+    // One point: leaves edit mode without asking.
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doneButton')), findsNothing);
+    expect(api.savedRoutes, isEmpty);
+
+    // Two points: asks first.
+    await openMenuItem(tester, 'New route');
+    await tapChart(tester, c + const Offset(-100, 0));
+    await tapChart(tester, c + const Offset(100, 0));
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text('Discard route?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cancelButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doneButton')), findsNothing);
+    expect(api.savedRoutes, isEmpty);
+  });
 }

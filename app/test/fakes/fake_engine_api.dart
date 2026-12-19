@@ -110,7 +110,11 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  List<WaypointDto> listWaypoints() => List.of(waypoints);
+  List<WaypointDto> listWaypoints() {
+    if (failListWaypoints != null) throw failListWaypoints!;
+    return List.of(waypoints);
+  }
+
   @override
   void deleteWaypoint(String id) {
     deletedWaypoints.add(id);
@@ -149,10 +153,31 @@ class FakeEngineApi extends EngineApi {
     routes.remove(id);
   }
 
+  /// The route the fake "engine" follows (a copy, like the real one).
+  String? activeId;
+  RouteDto? followedCopy;
+
+  /// When set, these calls throw it.
+  BridgeError? failStopTrack;
+  BridgeError? failActivate;
+  BridgeError? failListWaypoints;
   @override
-  void activateRoute(String id) => activated.add(id);
+  void activateRoute(String id) {
+    if (failActivate != null) throw failActivate!;
+    activated.add(id);
+    activeId = id;
+    followedCopy = routes[id];
+  }
+
   @override
-  void deactivateRoute() => deactivations++;
+  void deactivateRoute() {
+    deactivations++;
+    activeId = null;
+    followedCopy = null;
+  }
+
+  @override
+  String? activeRouteId() => activeId;
   @override
   FollowStatusDto? followStatus() => follow;
 
@@ -172,6 +197,7 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void stopTrack() {
+    if (failStopTrack != null) throw failStopTrack!;
     stops++;
     recording = null;
   }

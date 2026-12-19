@@ -693,6 +693,11 @@ impl DhruvaEngine {
     }
 
     #[frb(sync)]
+    pub fn active_route_id(&self) -> Option<String> {
+        self.engine.active_route_id().map(|id| id.to_string())
+    }
+
+    #[frb(sync)]
     pub fn follow_status(&self) -> Option<FollowStatusDto> {
         self.engine.follow_status().map(Into::into)
     }

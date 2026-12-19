@@ -14,6 +14,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 abstract class DhruvaEngine implements RustOpaqueInterface {
   void activateRoute({required String id});
 
+  String? activeRouteId();
+
   AnchorConfigDto? anchorConfig();
 
   /// Why the anchor watch saved before the last shutdown could not be
