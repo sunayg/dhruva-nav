@@ -245,3 +245,41 @@ fn wrong_canvas_size_is_unsupported() {
         Err(ChartError::Unsupported(_))
     ));
 }
+
+/// Clockwise ring of `n` points round (lat, lon) with radius `r` degrees.
+fn circle(lat: f64, lon: f64, r: f64, n: usize) -> Vec<Point> {
+    let mut v: Vec<Point> = (0..n)
+        .map(|i| {
+            let a = -(i as f64) / n as f64 * std::f64::consts::TAU;
+            pt(lat + r * a.sin(), lon + r * a.cos())
+        })
+        .collect();
+    v.push(v[0]);
+    v
+}
+
+#[test]
+fn record_cache_is_bounded_by_bytes() {
+    let d = TempDir::new().unwrap();
+    // 100 records of 2000 points (about 32 KB each) all in one tile.
+    let polys = (0..100)
+        .map(|i| {
+            Polygon::new(PolygonRing::Outer(circle(
+                10.0 + f64::from(i) * 0.01,
+                70.0,
+                0.5,
+                2000,
+            )))
+        })
+        .collect();
+    write_level(d.path(), "low", polys);
+    let budget = 1 << 20;
+    let bm = ShapeBasemap::open_with_cache_budget(d.path(), budget).unwrap();
+    let (t, _, _) = tile_at(10.5, 70.0, 3);
+    let first = render(&bm, t, ColourMode::Day);
+    let held = bm.cached_record_bytes();
+    assert!(held > 0);
+    assert!(held <= budget, "{held} bytes of records cached");
+    // Records dropped from the cache are read again: the tile draws the same.
+    assert_eq!(render(&bm, t, ColourMode::Day).data(), first.data());
+}

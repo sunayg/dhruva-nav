@@ -8,7 +8,7 @@
 //! of a file the `.shx` is read and each record's bounding box is taken from
 //! its 44-byte header in the `.shp`; that index (about 24 bytes a record) is
 //! all that stays in memory. Rendering a tile then reads only the records whose
-//! box meets the tile, through a bounded LRU of decoded records. The `.dbf` is
+//! box meets the tile, through an LRU of decoded records bounded by bytes. The `.dbf` is
 //! not used (OpenCPN only uses its `x`/`y` cell columns to pick records, which
 //! the record boxes make unnecessary).
 
@@ -21,7 +21,6 @@ use dhruva_core::{
 use lru::LruCache;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
@@ -44,8 +43,10 @@ const MAX_RENDER_ZOOM: u8 = 22;
 const MAX_RECORD_BYTES: u64 = 64 << 20;
 /// Largest `.shx` accepted (records are 8 bytes; this is 16 M records).
 const MAX_SHX_BYTES: u64 = 128 << 20;
-/// Decoded records kept per file.
-const CACHE_RECORDS: usize = 2048;
+/// Memory budget for decoded records of all five files together.
+const CACHE_BYTES: usize = 64 << 20;
+/// Bookkeeping per cached record, counted against the budget.
+const RECORD_OVERHEAD: usize = 64;
 /// Margin for f32 rounding of stored record boxes, in degrees.
 const BBOX_MARGIN: f64 = 1e-4;
 const MAX_LAT: f64 = 90.0;
@@ -73,10 +74,24 @@ struct Record {
     parts: Vec<usize>,
 }
 
+impl Record {
+    /// Approximate memory held, for the cache budget.
+    fn bytes(&self) -> usize {
+        self.pts.len() * 16 + self.parts.len() * 8 + RECORD_OVERHEAD
+    }
+}
+
+/// Decoded records keyed by (level, record), bounded by total bytes rather
+/// than count: one real record can be megabytes.
+struct Cache {
+    lru: LruCache<(u8, u32), Arc<Record>>,
+    bytes: usize,
+    budget: usize,
+}
+
 struct Loaded {
     index: Vec<Entry>,
     file: Mutex<File>,
-    cache: Mutex<LruCache<u32, Arc<Record>>>,
 }
 
 struct Level {
@@ -90,6 +105,7 @@ pub struct ShapeBasemap {
     info: ChartInfo,
     /// Parallel to [`LEVELS`].
     levels: [Option<Level>; 5],
+    cache: Mutex<Cache>,
 }
 
 fn be_i32(b: &[u8]) -> i32 {
@@ -221,18 +237,24 @@ impl Level {
         Ok(Loaded {
             index,
             file: Mutex::new(file),
-            cache: Mutex::new(LruCache::new(NonZeroUsize::new(CACHE_RECORDS).unwrap())),
         })
     }
 }
 
 impl Loaded {
-    fn record(&self, i: usize, shp: &Path) -> Result<Arc<Record>, ChartError> {
-        let key = i as u32;
-        if let Some(r) = self
-            .cache
+    /// Record `i` of level `level`, through the shared cache.
+    fn record(
+        &self,
+        cache: &Mutex<Cache>,
+        level: u8,
+        i: usize,
+        shp: &Path,
+    ) -> Result<Arc<Record>, ChartError> {
+        let key = (level, i as u32);
+        if let Some(r) = cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .lru
             .get(&key)
         {
             return Ok(Arc::clone(r));
@@ -245,10 +267,25 @@ impl Loaded {
             read_exact_at(&mut f, u64::from(e.offset_words) * 2, &mut buf)?;
         }
         let rec = Arc::new(decode(&buf[8..], shp)?);
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .put(key, Arc::clone(&rec));
+        let mut evicted = Vec::new();
+        {
+            let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(old) = c.lru.put(key, Arc::clone(&rec)) {
+                c.bytes -= old.bytes();
+            }
+            c.bytes += rec.bytes();
+            // Evict least recently used records, never the one just added.
+            while c.bytes > c.budget && c.lru.len() > 1 {
+                match c.lru.pop_lru() {
+                    Some((_, old)) => {
+                        c.bytes -= old.bytes();
+                        evicted.push(old);
+                    }
+                    None => break,
+                }
+            }
+        }
+        drop(evicted); // freed outside the lock
         Ok(rec)
     }
 }
@@ -293,6 +330,15 @@ impl ShapeBasemap {
     /// Open a directory holding any of the five `basemap_*.shp` files. Only the
     /// headers are read here. At least one file is required.
     pub fn open(dir: &Path) -> Result<ShapeBasemap, ChartError> {
+        Self::open_with_cache_budget(dir, CACHE_BYTES)
+    }
+
+    /// [`ShapeBasemap::open`] with a different record cache budget. Test hook.
+    #[doc(hidden)]
+    pub fn open_with_cache_budget(
+        dir: &Path,
+        cache_bytes: usize,
+    ) -> Result<ShapeBasemap, ChartError> {
         let mut levels: [Option<Level>; 5] = [None, None, None, None, None];
         for (slot, (stem, _)) in levels.iter_mut().zip(LEVELS) {
             let shp = dir.join(format!("basemap_{stem}.shp"));
@@ -321,12 +367,23 @@ impl ShapeBasemap {
                 scale: u32::MAX,
             },
             levels,
+            cache: Mutex::new(Cache {
+                lru: LruCache::unbounded(),
+                bytes: 0,
+                budget: cache_bytes,
+            }),
         })
+    }
+
+    /// Approximate bytes of decoded records held in memory. Test hook.
+    #[doc(hidden)]
+    pub fn cached_record_bytes(&self) -> usize {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).bytes
     }
 
     /// The file for zoom `z`: OpenCPN's pick for the tile's scale, or else the
     /// next coarser file present, or failing that the next finer one.
-    fn level_for(&self, z: u8) -> &Level {
+    fn level_for(&self, z: u8) -> (u8, &Level) {
         // Finest level whose min_scale zoom has been reached; crude otherwise.
         let ideal = (1..LEVELS.len())
             .rev()
@@ -335,9 +392,15 @@ impl ShapeBasemap {
         let pick = (0..=ideal)
             .rev()
             .chain(ideal + 1..LEVELS.len())
-            .find_map(|i| self.levels[i].as_ref());
+            .find_map(|i| self.levels[i].as_ref().map(|l| (i as u8, l)));
         // `open` guarantees at least one level.
-        pick.unwrap_or_else(|| self.levels.iter().flatten().next().expect("one level"))
+        pick.unwrap_or_else(|| {
+            self.levels
+                .iter()
+                .enumerate()
+                .find_map(|(i, l)| l.as_ref().map(|l| (i as u8, l)))
+                .expect("one level")
+        })
     }
 }
 
@@ -362,7 +425,7 @@ impl ChartSource for ShapeBasemap {
         if tile.x >= n || tile.y >= n {
             return Ok(());
         }
-        let level = self.level_for(tile.z);
+        let (level_no, level) = self.level_for(tile.z);
         let loaded = level.loaded()?;
         let tb = tile_bounds(tile);
         let (w, s, e, nn) = (
@@ -381,7 +444,7 @@ impl ChartSource for ShapeBasemap {
             if bw > e || be < w || bs > nn || bn < s {
                 continue;
             }
-            let rec = loaded.record(i, &level.shp)?;
+            let rec = loaded.record(&self.cache, level_no, i, &level.shp)?;
             for (k, &start) in rec.parts.iter().enumerate() {
                 let end = rec.parts.get(k + 1).copied().unwrap_or(rec.pts.len());
                 let mut last: Option<(f32, f32)> = None;
