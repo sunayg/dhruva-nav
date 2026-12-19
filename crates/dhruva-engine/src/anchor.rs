@@ -18,6 +18,11 @@
 //!   `disarm` or a new `arm`.
 //! * `GpsLost` when no fix of any quality has been received for 30 s.
 //!   `PoorAccuracy` when fixes arrive but none is good for 30 s.
+//! * Once raised, `GpsLost` or `PoorAccuracy` is *held* until a good fix
+//!   inside the radius (or until it turns into `Dragging`). A good fix
+//!   outside the radius does not clear it: with sparse fixes a dragging boat
+//!   may never collect a drag run between losses, and the alarm must not
+//!   silence itself while the boat is outside the circle.
 //!
 //! # Time
 //! One clock only: the *receive time* `now` passed to `arm`, `on_fix` and
@@ -34,8 +39,11 @@
 //! 2. `Dragging` (latched): an active alarm is never replaced by another
 //!    state, so a later `GpsLost` or good fix back inside the radius does not
 //!    change it. Its distance keeps following the latest good fix.
-//! 3. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition).
-//! 4. `Watching`.
+//! 3. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition), as
+//!    the timers find them now.
+//! 4. The held `GpsLost` or `PoorAccuracy` (the latest one raised), until a
+//!    good fix inside the radius.
+//! 5. `Watching`.
 //!
 //! Only the config is persisted by the engine. After a restart the engine
 //! re-arms with it; a drag latch is not persisted, but a boat that is still
@@ -99,6 +107,9 @@ pub struct AnchorWatch {
     /// Distance and bearing of the latest good fix.
     last_good_pos: Option<(f64, f64)>,
     latched: bool,
+    /// The latest `GpsLost` or `PoorAccuracy` raised, kept until a good fix
+    /// inside the radius.
+    held: Option<AnchorState>,
 }
 
 impl Default for AnchorWatch {
@@ -120,6 +131,7 @@ impl AnchorWatch {
             run: None,
             last_good_pos: None,
             latched: false,
+            held: None,
         }
     }
 
@@ -144,7 +156,7 @@ impl AnchorWatch {
         self.cfg = Some(cfg);
         self.armed_at = now;
         self.clock = now;
-        self.state = self.evaluate();
+        self.update_state();
         Ok(())
     }
 
@@ -183,6 +195,7 @@ impl AnchorWatch {
                 self.run = Some((start, count + 1));
             } else {
                 self.run = None;
+                self.held = None;
             }
             if self
                 .run
@@ -197,7 +210,7 @@ impl AnchorWatch {
                 _ => f64::MAX,
             });
         }
-        self.state = self.evaluate();
+        self.update_state();
         self.state()
     }
 
@@ -208,7 +221,7 @@ impl AnchorWatch {
             return AnchorState::Disarmed;
         }
         self.advance(now);
-        self.state = self.evaluate();
+        self.update_state();
         self.state()
     }
 
@@ -221,11 +234,25 @@ impl AnchorWatch {
             self.last_fix = self.last_fix.map(|t| t - step);
             self.last_good = self.last_good.map(|t| t - step);
             self.run = self.run.map(|(t, n)| (t - step, n));
+            if let Some(AnchorState::GpsLost { since }) = &mut self.held {
+                *since -= step;
+            }
         }
         self.clock = now;
     }
 
-    /// Pure function of the stored history and `clock`; see the precedence
+    /// Re-evaluate, and hold a signal alarm that has just been raised.
+    fn update_state(&mut self) {
+        self.state = self.evaluate();
+        if matches!(
+            self.state,
+            AnchorState::GpsLost { .. } | AnchorState::PoorAccuracy { .. }
+        ) {
+            self.held = Some(self.state.clone());
+        }
+    }
+
+    /// Pure function of the stored history (with the held alarm) and `clock`; see the precedence
     /// list in the module docs.
     fn evaluate(&self) -> AnchorState {
         if self.cfg.is_none() {
@@ -244,6 +271,9 @@ impl AnchorWatch {
             return AnchorState::PoorAccuracy {
                 accuracy_m: self.last_poor_accuracy_m.unwrap_or(f64::MAX),
             };
+        }
+        if let Some(held) = &self.held {
+            return held.clone();
         }
         AnchorState::Watching {
             distance_m,
@@ -763,5 +793,58 @@ mod tests {
         w.on_fix(&good(6, 200.0), at(6));
         assert!(!w.on_fix(&good(8, 200.0), at(8)).is_alarm());
         assert!(w.on_fix(&good(9, 200.0), at(9)).is_alarm());
+    }
+
+    #[test]
+    fn good_fix_outside_radius_after_gps_lost_keeps_alarming() {
+        // A dragging boat with sparse fixes, 45 s apart, all outside.
+        let mut w = armed();
+        w.on_fix(&good(0, 10.0), at(0));
+        assert!(matches!(w.on_tick(at(30)), AnchorState::GpsLost { .. }));
+        let mut t = 45;
+        for k in 0..3 {
+            let st = w.on_fix(&good(t, 120.0 + f64::from(k) * 30.0), at(t));
+            assert!(st.is_alarm(), "fix at t={t}: {st:?}");
+            for s in t + 1..t + 45 {
+                assert!(w.on_tick(at(s)).is_alarm(), "tick at t={s}");
+            }
+            t += 45;
+        }
+        // The third outside fix completes a drag run.
+        assert!(
+            matches!(w.state(), AnchorState::Dragging { .. }),
+            "{:?}",
+            w.state()
+        );
+    }
+
+    #[test]
+    fn good_fix_outside_radius_after_poor_accuracy_keeps_alarming() {
+        let mut w = armed();
+        w.on_fix(&good(0, 10.0), at(0));
+        for s in (5..=30).step_by(5) {
+            w.on_fix(&fix(s, 10.0, Some(80.0)), at(s));
+        }
+        assert!(matches!(w.state(), AnchorState::PoorAccuracy { .. }));
+        let st = w.on_fix(&good(31, 200.0), at(31));
+        assert_eq!(st, AnchorState::PoorAccuracy { accuracy_m: 80.0 });
+        assert!(w.on_tick(at(32)).is_alarm());
+        // A good fix inside the radius ends the alarm.
+        assert!(matches!(
+            w.on_fix(&good(33, 10.0), at(33)),
+            AnchorState::Watching { .. }
+        ));
+    }
+
+    #[test]
+    fn held_alarm_gives_way_to_a_fresher_one() {
+        let mut w = armed();
+        w.on_fix(&good(0, 10.0), at(0));
+        for s in (5..=30).step_by(5) {
+            w.on_fix(&fix(s, 10.0, Some(80.0)), at(s));
+        }
+        w.on_fix(&good(31, 200.0), at(31));
+        // Then the GPS goes silent: GpsLost replaces the held PoorAccuracy.
+        assert_eq!(w.on_tick(at(61)), AnchorState::GpsLost { since: at(31) });
     }
 }
