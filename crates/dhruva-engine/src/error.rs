@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Errors from the engine.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    /// The database failed or holds unreadable data.
+    #[error("store error: {0}")]
+    Store(String),
+    /// A chart could not be read.
+    #[error("chart error: {0}")]
+    Chart(String),
+    /// The requested route, track or other item does not exist.
+    #[error("not found")]
+    NotFound,
+    /// The device that sent the fix is not marked "Boat GPS".
+    #[error("fix is not from the Boat GPS")]
+    NotBoatGps,
+    /// No position fix is available.
+    #[error("no position fix")]
+    NoFix,
+}
+
+impl From<rusqlite::Error> for EngineError {
+    fn from(e: rusqlite::Error) -> Self {
+        EngineError::Store(e.to_string())
+    }
+}

@@ -3,3 +3,14 @@ name = "dhruva-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+dhruva-core = { path = "../dhruva-core" }
+serde.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
