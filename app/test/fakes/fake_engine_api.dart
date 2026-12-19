@@ -96,6 +96,7 @@ class FakeEngineApi extends EngineApi {
     }
     pushed.add(fix);
   }
+
   /// Checks the config like the engine does (`InvalidInput`).
   @override
   void setSimulator(SimConfigDto? cfg) {
@@ -137,6 +138,7 @@ class FakeEngineApi extends EngineApi {
   /// emits Watching at 0 m (no fix yet) and saves the config.
   final arms = <(LatLonDto?, double)>[];
   int disarms = 0;
+
   /// Thrown by these calls when set: a BridgeError, or anything else
   /// (e.g. a flutter_rust_bridge PanicException).
   Object? failArm;
@@ -238,6 +240,7 @@ class FakeEngineApi extends EngineApi {
   RouteDto getRoute(String id) =>
       routes[id] ??
       (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+
   /// When set, [listRoutes] and [listTracks] throw it.
   Object? failListRoutes;
   Object? failListTracks;

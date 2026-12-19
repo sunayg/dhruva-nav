@@ -8,7 +8,8 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show PanicException;
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
+    show PanicException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -775,9 +776,7 @@ void main() {
       expect(find.byKey(const Key('rearmHereButton')), findsOneWidget);
     });
 
-    testWidgets('new_alarm_during_stop_stays_over_lock_screen', (
-      tester,
-    ) async {
+    testWidgets('new_alarm_during_stop_stays_over_lock_screen', (tester) async {
       await armed(tester);
       api.emitAnchor(gpsLost);
       await tester.pump(const Duration(milliseconds: 100));

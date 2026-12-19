@@ -79,9 +79,7 @@ void main() {
       await api.close();
     });
 
-    testWidgets('engine_error_on_a_fix_does_not_end_the_feed', (
-      tester,
-    ) async {
+    testWidgets('engine_error_on_a_fix_does_not_end_the_feed', (tester) async {
       await gps.start();
       api.failPushFix = const BridgeError(
         kind: BridgeErrorKind.invalidInput,

@@ -198,8 +198,7 @@ class AnchorWatch extends ChangeNotifier {
       alarmScreenError != null;
 
   /// The alarm screen may offer Close although the sound may be on.
-  bool get mayCloseAnyway =>
-      stopFailed && failedStops >= closeAfterFailedStops;
+  bool get mayCloseAnyway => stopFailed && failedStops >= closeAfterFailedStops;
 
   String _reason(AnchorStateDto s) =>
       alarmReason(s, outsideM: s == state ? outsideM : null);

@@ -109,6 +109,7 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   void pushFix(PositionFixDto fix) => _engine.pushFix(fix: fix);
+
   /// Throws [BridgeError] (invalidInput) for a speed below 0, a course
   /// outside 0 to 360 or a start off the globe; nothing changes then.
   @override

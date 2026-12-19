@@ -149,9 +149,7 @@ void main() {
     expect(find.text('not a database'), findsOneWidget);
   });
 
-  testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (
-    tester,
-  ) async {
+  testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (tester) async {
     api.dirs = ['/a', '/b'];
     await pumpSettings(tester);
     await tester.tap(find.byKey(const Key('removeFolder0')));
