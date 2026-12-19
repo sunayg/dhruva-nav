@@ -536,6 +536,15 @@ class _Attempt {
   final settled = Completer<void>();
 }
 
+/// The native player no longer exists (audioplayers_android's
+/// `getPlayer`: "Player has not yet been created or has already been
+/// disposed."), so it cannot be sounding.
+bool isPlayerGone(Object e) =>
+    e is PlatformException &&
+    (e.message ?? '').contains(
+      'has not yet been created or has already been disposed',
+    );
+
 /// A native player the [AndroidAlarmPlayer] made, until it is disposed.
 class _Held {
   _Held(this.sound);
@@ -555,12 +564,19 @@ class _Held {
         },
       );
 
+  /// A player that is already gone ([isPlayerGone]) counts as stopped and
+  /// disposed: otherwise Stop would fail for ever and keep the alarm
+  /// screen up.
   Future<bool> _silence(void Function() onGone) async {
     var silent = false;
     try {
       await sound.stop();
       silent = true;
     } catch (e) {
+      if (isPlayerGone(e)) {
+        onGone();
+        return true;
+      }
       debugPrint('Alarm player: stop failed: $e');
     }
     try {
@@ -568,6 +584,10 @@ class _Held {
       onGone();
       return true;
     } catch (e) {
+      if (isPlayerGone(e)) {
+        onGone();
+        return true;
+      }
       debugPrint('Alarm player: dispose failed: $e');
     }
     _silencing = null;

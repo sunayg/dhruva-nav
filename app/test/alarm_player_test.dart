@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:dhruva/anchor/alarm_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// One native player, in memory.
@@ -472,5 +473,22 @@ void main() {
     audio.holdPrepare!.complete();
     await tester.pump();
     expect(audio.sounding, isFalse);
+  });
+
+  // Final review: a native player that is already gone is silent. Its
+  // stop and dispose fail with audioplayers' "not created or disposed".
+  testWidgets('stop_of_a_player_that_is_gone_counts_as_stopped', (
+    tester,
+  ) async {
+    player = AndroidAlarmPlayer(audio: audio, checkEvery: every);
+    await player.play();
+    audio.failStop = PlatformException(
+      code: 'AndroidAudioError',
+      message: 'Player has not yet been created or has already been disposed.',
+    );
+    await player.stop(); // must not throw: nothing can be sounding
+    await player.stop(); // and nothing is left over to retry
+    expect(isPlayerGone(audio.failStop!), isTrue);
+    expect(isPlayerGone(StateError('player hung')), isFalse);
   });
 }
