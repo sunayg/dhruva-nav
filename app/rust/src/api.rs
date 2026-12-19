@@ -568,7 +568,8 @@ impl DhruvaEngine {
 
     // Position.
 
-    /// A fix from the device GPS (the source is always Device).
+    /// A fix from the device GPS (the source is always Device). Accepted
+    /// also while the simulator runs; it always reaches the anchor watch.
     #[frb(sync)]
     pub fn push_fix(&self, fix: PositionFixDto) -> Result<(), BridgeError> {
         self.engine.push_fix(PositionFix {
@@ -623,6 +624,13 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn anchor_state(&self) -> AnchorStateDto {
         self.engine.anchor_state().into()
+    }
+
+    /// Why the anchor watch saved before the last shutdown could not be
+    /// restored (the engine started disarmed). Show it to the user.
+    #[frb(sync)]
+    pub fn anchor_restore_error(&self) -> Option<String> {
+        self.engine.anchor_restore_error()
     }
 
     #[frb(sync)]

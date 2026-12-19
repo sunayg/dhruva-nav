@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>

@@ -448,3 +448,157 @@ fn engine_is_send_and_sync() {
         radius_m: 1.0,
     };
 }
+
+/// A device fix `dist_m` east of `start()`.
+fn device_fix_east(dist_m: f64, clock: &FakeClock) -> PositionFix {
+    fix_at(
+        dhruva_core::destination(start(), 90.0, dist_m / dhruva_core::M_PER_NM),
+        clock,
+    )
+}
+
+fn parked_sim(at: LatLon) -> Option<SimConfig> {
+    Some(SimConfig {
+        start: at,
+        sog_kn: 0.0,
+        cog_deg: 0.0,
+    })
+}
+
+#[test]
+fn device_fix_reaches_anchor_while_simulator_on() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    // A forgotten simulator parked on the anchor, inside the radius.
+    e.set_simulator(parked_sim(start()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    // The real boat drags 200 m away.
+    let mut dragged = false;
+    for _ in 0..10 {
+        clock.advance(1);
+        e.push_fix(device_fix_east(200.0, &clock));
+        e.tick();
+        dragged |= matches!(e.anchor_state(), AnchorState::Dragging { .. });
+    }
+    assert!(dragged, "{:?}", e.anchor_state());
+    // The display keeps showing the simulator.
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+}
+
+/// Device fixes stop: for 30 s simulator fixes are still kept from the
+/// anchor watch; after that they count (so the watch follows the simulator
+/// and does not go GpsLost while the simulator runs).
+#[test]
+fn sim_fix_ignored_by_anchor_when_device_recent() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    // Simulator parked 200 m away: it would drag within 5 s if it counted.
+    e.set_simulator(parked_sim(dhruva_core::destination(
+        start(),
+        90.0,
+        200.0 / dhruva_core::M_PER_NM,
+    )));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    for _ in 0..10 {
+        clock.advance(1);
+        e.push_fix(device_fix_east(5.0, &clock));
+        e.tick();
+        assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
+    }
+    // Device fixes stop at t = 10. Up to t = 39 the simulator still does not count.
+    for s in 11..40 {
+        clock.advance(1);
+        e.tick();
+        assert!(
+            matches!(e.anchor_state(), AnchorState::Watching { .. }),
+            "t={s} {:?}",
+            e.anchor_state()
+        );
+    }
+    // From t = 40 it does: Dragging after 3 fixes over 5 s.
+    for _ in 40..=45 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(
+        matches!(e.anchor_state(), AnchorState::Dragging { .. }),
+        "{:?}",
+        e.anchor_state()
+    );
+}
+
+#[test]
+fn simulator_off_clears_simulated_last_fix() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    e.set_simulator(parked_sim(start()));
+    clock.advance(1);
+    e.tick();
+    assert!(e.last_fix().is_some());
+    e.set_simulator(None);
+    assert_eq!(e.last_fix(), None);
+    // So arming at "here" cannot use the fake spot.
+    assert!(matches!(e.arm_anchor(None, 30.0), Err(EngineError::NoFix)));
+    // A device fix after that is used again.
+    e.push_fix(fix_at(start(), &clock));
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Device);
+    // Stopping a simulator that is not running keeps a device fix.
+    e.set_simulator(None);
+    assert!(e.last_fix().is_some());
+}
+
+#[test]
+fn simulator_not_persisted() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = Engine::open(config(dir.path(), &clock)).unwrap();
+        e.set_simulator(parked_sim(start()));
+        clock.advance(1);
+        e.tick();
+        assert!(e.last_fix().is_some());
+    }
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let rx = e.subscribe();
+    for _ in 0..3 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert_eq!(e.last_fix(), None);
+    assert!(
+        !drain(&rx)
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::Fix(_)))
+    );
+}
+
+#[test]
+fn anchor_restore_error_reported() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = Engine::open(config(dir.path(), &clock)).unwrap();
+        assert_eq!(e.anchor_restore_error(), None);
+        e.set_boat_gps(true).unwrap();
+        e.arm_anchor(Some(start()), 40.0).unwrap();
+    }
+    {
+        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
+        store.set_setting("anchor", "{not json").unwrap();
+    }
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.anchor_restore_error().is_some());
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    // Disarming removes the bad setting and clears the error.
+    e.disarm_anchor().unwrap();
+    assert_eq!(e.anchor_restore_error(), None);
+    drop(e);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert_eq!(e.anchor_restore_error(), None);
+}

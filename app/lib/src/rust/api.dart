@@ -16,6 +16,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   AnchorConfigDto? anchorConfig();
 
+  /// Why the anchor watch saved before the last shutdown could not be
+  /// restored (the engine started disarmed). Show it to the user.
+  String? anchorRestoreError();
+
   AnchorStateDto anchorState();
 
   void armAnchor({LatLonDto? at, required double radiusM});
@@ -66,7 +70,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     chartDirs: chartDirs,
   );
 
-  /// A fix from the device GPS (the source is always Device).
+  /// A fix from the device GPS (the source is always Device). Accepted
+  /// also while the simulator runs; it always reaches the anchor watch.
   void pushFix({required PositionFixDto fix});
 
   String? recordingTrack();

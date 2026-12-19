@@ -18,12 +18,19 @@
 //!   Dropping the engine closes its stop channel, which wakes it at once.
 //!
 //! # Fixes
-//! Device fixes (`push_fix`) and simulator fixes (from the tick) take the
-//! same path. While the simulator runs, device fixes are ignored so the two
-//! never mix. Every fix updates `last_fix` and is sent as an event. It feeds
-//! the anchor watch only while the device is marked Boat GPS. A fix with
-//! accuracy worse than 100 m, or a non-finite accuracy or position, is not
-//! given to the route follower or the track recorder.
+//! Device fixes (`push_fix`) and simulator fixes (from the tick).
+//!
+//! * Anchor watch (only while the device is marked Boat GPS): every device
+//!   fix reaches it, also while the simulator runs, so a forgotten simulator
+//!   can never hide the real boat. A simulator fix reaches it only when no
+//!   device fix has arrived in the last 30 s (engine clock); on land, with no
+//!   GPS, the simulator can still drive the watch.
+//! * Everything else (`last_fix`, `Fix` events, route follower, track):
+//!   while the simulator runs it uses only simulator fixes (land testing);
+//!   otherwise device fixes. Stopping the simulator clears a simulated
+//!   `last_fix`. The simulator is never saved, so it is off after a restart.
+//! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
+//!   position, is not given to the route follower or the track recorder.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -60,6 +67,9 @@ const MAX_NAV_ACCURACY_M: f64 = 100.0;
 const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
 const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
+/// While a device fix is this recent, simulator fixes do not reach the
+/// anchor watch.
+const DEVICE_FIX_PRIORITY: Duration = Duration::seconds(30);
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct EngineConfig {
@@ -107,6 +117,10 @@ struct Core {
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
+    /// Engine-clock time of the latest device fix.
+    last_device_fix_at: Option<DateTime<Utc>>,
+    /// Why the stored anchor watch could not be restored on open.
+    anchor_restore_error: Option<String>,
     sim: Option<Simulator>,
     follower: Option<RouteFollower>,
     follow_status: Option<FollowStatus>,
@@ -196,6 +210,7 @@ impl Engine {
         };
 
         let mut anchor = AnchorWatch::new();
+        let mut anchor_restore_error = None;
         if let Some(json) = store.get_setting(KEY_ANCHOR)? {
             // On failure the setting is kept (so nothing is lost) and the
             // engine starts disarmed; the error goes to stderr.
@@ -203,10 +218,16 @@ impl Engine {
                 Ok(c) => {
                     // With no fix yet, the watch goes GpsLost after 30 s.
                     if let Err(e) = anchor.arm(c, now) {
-                        eprintln!("dhruva: stored anchor watch not restored: {e}");
+                        let msg = format!("stored anchor watch not restored: {e}");
+                        eprintln!("dhruva: {msg}");
+                        anchor_restore_error = Some(msg);
                     }
                 }
-                Err(e) => eprintln!("dhruva: stored anchor watch is unreadable ({e}): {json}"),
+                Err(e) => {
+                    let msg = format!("stored anchor watch is unreadable ({e}): {json}");
+                    eprintln!("dhruva: {msg}");
+                    anchor_restore_error = Some(msg);
+                }
             }
         }
 
@@ -242,6 +263,8 @@ impl Engine {
                 anchor,
                 anchor_sent,
                 last_fix: None,
+                last_device_fix_at: None,
+                anchor_restore_error,
                 sim: None,
                 follower: None,
                 follow_status: None,
@@ -347,21 +370,28 @@ impl Engine {
 
     // Position.
 
-    /// A fix from the device GPS. Ignored while the simulator runs.
+    /// A fix from the device GPS. Always reaches the anchor watch (when
+    /// Boat GPS); see the module docs for the rest while simulating.
     pub fn push_fix(&self, fix: PositionFix) {
         let now = (self.inner.clock)();
         let mut core = lock(&self.inner.core);
-        if core.sim.is_some() && fix.source == FixSource::Device {
-            return;
-        }
         self.inner.handle_fix(&mut core, fix, now);
     }
 
-    /// Start (`Some`) or stop (`None`) the simulator. Its fixes are used
-    /// exactly like device fixes.
+    /// Start (`Some`) or stop (`None`) the simulator. Not saved: it is off
+    /// after a restart. Stopping it clears a simulated `last_fix`.
     pub fn set_simulator(&self, cfg: Option<SimConfig>) {
         let now = (self.inner.clock)();
-        lock(&self.inner.core).sim = cfg.map(|c| Simulator::new(c, now));
+        let mut core = lock(&self.inner.core);
+        core.sim = cfg.map(|c| Simulator::new(c, now));
+        if core.sim.is_none()
+            && core
+                .last_fix
+                .as_ref()
+                .is_some_and(|f| f.source == FixSource::Simulator)
+        {
+            core.last_fix = None;
+        }
     }
 
     pub fn last_fix(&self) -> Option<PositionFix> {
@@ -408,6 +438,7 @@ impl Engine {
         let json = serde_json::to_string(&cfg).map_err(|e| EngineError::Store(e.to_string()))?;
         core.store.set_setting(KEY_ANCHOR, &json)?;
         core.anchor = watch;
+        core.anchor_restore_error = None;
         self.inner.send_anchor(&mut core, true);
         Ok(())
     }
@@ -419,12 +450,20 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.store.delete_setting(KEY_ANCHOR)?;
         core.anchor.disarm();
+        core.anchor_restore_error = None;
         self.inner.send_anchor(&mut core, true);
         Ok(())
     }
 
     pub fn anchor_state(&self) -> AnchorState {
         lock(&self.inner.core).anchor.state()
+    }
+
+    /// Set when the anchor watch saved before the last shutdown could not be
+    /// restored on open (the engine then started disarmed and the setting
+    /// was kept). Cleared by `arm_anchor` and `disarm_anchor`.
+    pub fn anchor_restore_error(&self) -> Option<String> {
+        lock(&self.inner.core).anchor_restore_error.clone()
     }
 
     pub fn anchor_config(&self) -> Option<AnchorConfig> {
@@ -564,13 +603,34 @@ impl Inner {
     }
 
     fn handle_fix(&self, core: &mut Core, fix: PositionFix, now: DateTime<Utc>) {
-        core.last_fix = Some(fix.clone());
-        self.emit(EngineEvent::Fix(fix.clone()));
+        let simulated = fix.source == FixSource::Simulator;
+        if !simulated {
+            core.last_device_fix_at = Some(now);
+        }
 
-        if core.boat_gps == Some(true) {
+        // Anchor path: see the module docs.
+        let to_anchor = !simulated || {
+            match core.last_device_fix_at {
+                None => true,
+                Some(t) if now < t => {
+                    // The clock stepped back: restart the 30 s from now.
+                    core.last_device_fix_at = Some(now);
+                    false
+                }
+                Some(t) => now - t >= DEVICE_FIX_PRIORITY,
+            }
+        };
+        if to_anchor && core.boat_gps == Some(true) {
             core.anchor.on_fix(&fix, now);
             self.send_anchor(core, false);
         }
+
+        // Display and navigation: simulator fixes only while it runs.
+        if core.sim.is_some() != simulated {
+            return;
+        }
+        core.last_fix = Some(fix.clone());
+        self.emit(EngineEvent::Fix(fix.clone()));
 
         if !usable_for_nav(&fix) {
             return;
