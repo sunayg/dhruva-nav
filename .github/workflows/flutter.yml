@@ -7,8 +7,9 @@ on:
 jobs:
   app:
     runs-on: ubuntu-latest
-    # A hung test or build must fail the run, not hold a runner for 6 hours.
-    timeout-minutes: 60
+    # A hung step must fail the run, not hold a runner for 6 hours. Loose:
+    # the job also builds the Rust engine for three Android ABIs.
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: app
@@ -37,5 +38,6 @@ jobs:
       - run: flutter analyze
       # One test file at a time: in parallel the widget tests hang.
       - run: flutter test -j 1
+        timeout-minutes: 20
       - run: flutter build linux
       - run: flutter build apk --debug
