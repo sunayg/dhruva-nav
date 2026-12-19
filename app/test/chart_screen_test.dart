@@ -80,6 +80,28 @@ void main() {
     expect(api.tileRequests.any((r) => r.$4 == ColourModeDto.dusk), isTrue);
   });
 
+  testWidgets('charts_changed_requests_fresh_tiles', (tester) async {
+    await pumpApp(tester);
+    final before = api.tileRequests.length;
+    expect(before, greaterThan(0));
+    final visible = api.tileRequests.toSet();
+
+    api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final after = api.tileRequests.sublist(before).toSet();
+    expect(after, containsAll(visible));
+  });
+
+  testWidgets('subscribes_to_events_before_reading_state', (tester) async {
+    await pumpApp(tester);
+    final first = api.calls.indexOf('events');
+    expect(first, isNonNegative);
+    expect(api.calls.indexOf('anchorState'), greaterThan(first));
+    expect(api.calls.indexOf('lastFix'), greaterThan(first));
+  });
+
   testWidgets('centre_button_recentres_map_on_fix', (tester) async {
     final controller = MapController();
     await pumpApp(tester, controller: controller);

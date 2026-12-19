@@ -43,6 +43,7 @@ class _ChartScreenState extends State<ChartScreen> {
   late final EngineTileProvider _tiles = EngineTileProvider(
     widget.api,
     () => widget.mode,
+    () => _chartsGeneration,
   );
   StreamSubscription<EngineEventDto>? _sub;
   bool _mapReady = false;
@@ -63,13 +64,23 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void initState() {
     super.initState();
-    // There is no initial event for the current state: read it first, then
-    // listen for changes.
+    // There is no initial event for the current state, so it is read
+    // directly; events() then only brings changes. Subscribe FIRST, then
+    // read: the bridge's events() registers the engine subscription
+    // synchronously and buffers until listened to, so any change made
+    // after that point arrives as an event, and anything earlier is in the
+    // read. A change racing the read may arrive as an event too; events
+    // come in order, so the newest state always wins. Task 13's anchor
+    // alarm relies on this: no Anchor state change is ever missed.
+    _sub = widget.api.events().listen(_onEvent);
+    _readState();
+    _applySystemUi();
+  }
+
+  void _readState() {
     _anchor = widget.api.anchorState();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
-    _sub = widget.api.events().listen(_onEvent);
-    _applySystemUi();
   }
 
   @override
@@ -107,8 +118,8 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.anchor:
         setState(() => _anchor = e.anchor);
       case EngineEventKind.chartsChanged:
-        // Tiles are cached per (z, x, y, mode); new charts need fresh ones.
-        PaintingBinding.instance.imageCache.clear();
+        // The generation is part of every tile's image key, so the new
+        // tile layer renders afresh instead of reusing old-chart images.
         setState(() => _chartsGeneration++);
     }
   }

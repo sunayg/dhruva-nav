@@ -17,6 +17,9 @@ class FakeEngineApi extends EngineApi {
   FollowStatusDto? follow;
   SimConfigDto? sim;
   final pushed = <PositionFixDto>[];
+
+  /// Order of the state reads and the events() subscription.
+  final calls = <String>[];
   final tileRequests = <(int, int, int, ColourModeDto)>[];
 
   /// A valid 1x1 transparent PNG.
@@ -40,7 +43,10 @@ class FakeEngineApi extends EngineApi {
   Future<void> close() => _events.close();
 
   @override
-  Stream<EngineEventDto> events() => _events.stream;
+  Stream<EngineEventDto> events() {
+    calls.add('events');
+    return _events.stream;
+  }
 
   @override
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) {
@@ -67,7 +73,10 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  PositionFixDto? lastFix() => fix;
+  PositionFixDto? lastFix() {
+    calls.add('lastFix');
+    return fix;
+  }
 
   @override
   bool? boatGps() => null;
@@ -79,7 +88,11 @@ class FakeEngineApi extends EngineApi {
   @override
   void disarmAnchor() {}
   @override
-  AnchorStateDto anchorState() => anchor;
+  AnchorStateDto anchorState() {
+    calls.add('anchorState');
+    return anchor;
+  }
+
   @override
   String? anchorRestoreError() => null;
   @override
