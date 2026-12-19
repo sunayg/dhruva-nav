@@ -9,6 +9,8 @@ dhruva-core = { path = "../dhruva-core" }
 tiny-skia.workspace = true
 thiserror.workspace = true
 lru.workspace = true
+rusqlite.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
