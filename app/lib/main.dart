@@ -52,17 +52,20 @@ ExternalLibrary? _nativeLibrary() {
   return so.existsSync() ? ExternalLibrary.open(so.path) : null;
 }
 
-Future<EngineApi> _openEngine() async {
+/// What the app needs once the engine is open.
+typedef _Started = ({EngineApi api, DeviceGps gps});
+
+Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
   final dataDir = (await getApplicationSupportDirectory()).path;
   final api = await BridgeEngineApi.open(
     dataDir: dataDir,
     chartDirs: _defaultChartDirs(),
   );
-  debugPrint(
-    'Dhruva: engine open; ${api.charts().length} charts, '
-    '${api.chartErrors().length} chart errors',
-  );
+  // The chart folders are scanned in the background after open; the
+  // charts arrive with a ChartsChanged event (the chart screen redraws
+  // its tiles then).
+  debugPrint('Dhruva: engine open; scanning chart folders');
   if (_simRequested) {
     api.setSimulator(
       const SimConfigDto(
@@ -72,12 +75,13 @@ Future<EngineApi> _openEngine() async {
       ),
     );
   }
-  unawaited(DeviceGps(api).start());
-  return api;
+  final gps = DeviceGps(api);
+  unawaited(gps.start());
+  return (api: api, gps: gps);
 }
 
-/// Opens the engine (which can take a few seconds while charts are
-/// scanned) behind a dark screen, then shows the chart.
+/// Opens the engine behind a dark screen, then shows the chart. Opening
+/// is quick: charts are scanned afterwards, in the background.
 class BootApp extends StatefulWidget {
   const BootApp({super.key});
 
@@ -86,14 +90,15 @@ class BootApp extends StatefulWidget {
 }
 
 class _BootAppState extends State<BootApp> {
-  final Future<EngineApi> _engine = _openEngine();
+  final Future<_Started> _engine = _openEngine();
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<EngineApi>(
+  Widget build(BuildContext context) => FutureBuilder<_Started>(
     future: _engine,
     builder: (context, snap) {
-      final api = snap.data;
-      if (api != null) return DhruvaApp(api: api);
+      if (snap.data case final started?) {
+        return DhruvaApp(api: started.api, gpsOff: started.gps.off);
+      }
       return MaterialApp(
         debugShowCheckedModeBanner: false,
         // Dark while starting: the app may be opened at night.

@@ -39,9 +39,13 @@ class ChartScreen extends StatefulWidget {
     required this.modeListenable,
     required this.onSetMode,
     this.mapController,
+    this.gpsOff,
   });
 
   final EngineApi api;
+
+  /// Why the device GPS is off, if it is: shown above the chart.
+  final ValueListenable<String?>? gpsOff;
 
   /// The app-wide anchor watch (owned by DhruvaApp).
   final AnchorWatch watch;
@@ -591,11 +595,13 @@ class _ChartScreenState extends State<ChartScreen> {
                     on ? const SimulatorBanner() : const SizedBox.shrink(),
               ),
               ListenableBuilder(
-                listenable: widget.watch,
+                listenable: Listenable.merge([widget.watch, widget.gpsOff]),
                 builder: (context, _) => Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.gpsOff?.value case final why?)
+                      GpsOffBanner(why: why),
                     RestoreErrorBanner(
                       watch: widget.watch,
                       onOpen: _openAnchor,
@@ -733,6 +739,46 @@ class _ChartScreenState extends State<ChartScreen> {
               InstrumentStrip(fix: _fix, follow: _follow),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// No device GPS (location off, permission refused, stream failed): the
+/// boat position and the anchor watch get nothing from this device.
+class GpsOffBanner extends StatelessWidget {
+  const GpsOffBanner({super.key, required this.why});
+
+  final String why;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('gpsOffBanner'),
+      color: scheme.surface,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.gps_off, color: scheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'NO DEVICE GPS — $why',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

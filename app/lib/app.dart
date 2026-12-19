@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -19,9 +20,14 @@ class DhruvaApp extends StatefulWidget {
     this.mapController,
     this.alarmService,
     this.alarmPlayer,
+    this.gpsOff,
   });
 
   final EngineApi api;
+
+  /// Why the device GPS is off, if it is (DeviceGps.off); shown on the
+  /// chart. Null in tests that do not use it.
+  final ValueListenable<String?>? gpsOff;
   final AlarmService? alarmService;
   final AlarmPlayer? alarmPlayer;
   final MapController? mapController;
@@ -89,6 +95,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
       modeListenable: _modeNotifier,
       onSetMode: _setMode,
       mapController: widget.mapController,
+      gpsOff: widget.gpsOff,
     ),
   );
 }

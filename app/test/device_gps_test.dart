@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/gps/device_gps.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+
+import 'fakes/fake_engine_api.dart';
 
 Position pos({
   double speed = 3.0,
@@ -49,5 +53,99 @@ void main() {
     // About 0.1 kn: stationary, the course is noise.
     expect(DeviceGps.toFix(pos(speed: 0.05, heading: 0)).cogDeg, isNull);
     expect(DeviceGps.toFix(pos(speed: -1)).cogDeg, isNull);
+  });
+
+  // Final review: the feed never just stops.
+  group('feed', () {
+    late FakeEngineApi api;
+    late List<StreamController<Position>> feeds;
+    late DeviceGps gps;
+
+    setUp(() {
+      api = FakeEngineApi();
+      feeds = [];
+      gps = DeviceGps(
+        api,
+        permission: () async => null,
+        positions: () {
+          final c = StreamController<Position>();
+          feeds.add(c);
+          return c.stream;
+        },
+      );
+    });
+    tearDown(() async {
+      await gps.stop();
+      await api.close();
+    });
+
+    testWidgets('engine_error_on_a_fix_does_not_end_the_feed', (
+      tester,
+    ) async {
+      await gps.start();
+      api.failPushFix = const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'bad fix',
+      );
+      feeds.last.add(pos());
+      await tester.pump();
+      feeds.last.add(pos());
+      await tester.pump();
+      expect(api.pushed, hasLength(1));
+      expect(feeds, hasLength(1), reason: 'still on the first subscription');
+      expect(gps.off.value, isNull, reason: 'the GPS itself is fine');
+    });
+
+    testWidgets('error_says_gps_off_and_resubscribes_with_back_off', (
+      tester,
+    ) async {
+      await gps.start();
+      var cancelled = false;
+      feeds.last.onCancel = () => cancelled = true;
+      feeds.last.addError(const LocationServiceDisabledException());
+      await tester.pump();
+      expect(gps.off.value, contains('Location is turned off'));
+      expect(cancelled, isTrue, reason: 'the old stream is let go');
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(2));
+      feeds.last.addError(const LocationServiceDisabledException());
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(2), reason: 'waits longer each time');
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(3));
+
+      feeds.last.add(pos());
+      await tester.pump();
+      expect(gps.off.value, isNull);
+      expect(api.pushed, hasLength(1));
+    });
+
+    testWidgets('stream_that_ends_resubscribes', (tester) async {
+      await gps.start();
+      await feeds.last.close();
+      await tester.pump();
+      expect(gps.off.value, isNotNull);
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(2));
+    });
+
+    testWidgets('permission_refused_says_so_and_does_not_retry', (
+      tester,
+    ) async {
+      gps = DeviceGps(
+        api,
+        permission: () async => 'Location permission refused',
+        positions: () {
+          final c = StreamController<Position>();
+          feeds.add(c);
+          return c.stream;
+        },
+      );
+      await gps.start();
+      await tester.pump(const Duration(minutes: 5));
+      expect(gps.off.value, 'Location permission refused');
+      expect(feeds, isEmpty);
+    });
   });
 }

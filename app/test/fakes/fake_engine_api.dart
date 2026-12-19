@@ -84,8 +84,18 @@ class FakeEngineApi extends EngineApi {
   @override
   List<ChartErrorDto> chartErrors() => chartErrorList;
 
+  /// When set, the next [pushFix] throws it (once).
+  Object? failPushFix;
+
   @override
-  void pushFix(PositionFixDto fix) => pushed.add(fix);
+  void pushFix(PositionFixDto fix) {
+    final fail = failPushFix;
+    if (fail != null) {
+      failPushFix = null;
+      throw fail;
+    }
+    pushed.add(fix);
+  }
   /// Checks the config like the engine does (`InvalidInput`).
   @override
   void setSimulator(SimConfigDto? cfg) {

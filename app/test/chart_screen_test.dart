@@ -171,4 +171,20 @@ void main() {
     // The page stays open and shows the new mode as chosen.
     expect(find.byType(FilledButton), findsWidgets);
   });
+
+  // Final review: no device GPS is shown, not silent.
+  testWidgets('gps_off_is_shown_on_the_chart', (tester) async {
+    final off = ValueNotifier<String?>(null);
+    await tester.pumpWidget(DhruvaApp(api: api, gpsOff: off));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('gpsOffBanner')), findsNothing);
+
+    off.value = 'Location is turned off on this device';
+    await tester.pump();
+    expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
+    expect(
+      find.textContaining('Location is turned off on this device'),
+      findsOneWidget,
+    );
+  });
 }
