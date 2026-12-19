@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
+import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -497,5 +500,104 @@ void main() {
       expect(platformCalls, contains('SystemNavigator.pop'));
       expect(service.backgrounds, 0);
     });
+  });
+
+  // Fix round 1.
+  testWidgets('player_interrupted_mid_alarm_plays_again', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 1);
+
+    player.interrupt(); // e.g. another app took audio focus
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 2);
+    expect(player.playing, isTrue);
+  });
+
+  testWidgets('player_restart_failure_shows_sound_failed', (tester) async {
+    await armed(tester);
+    api.emitAnchor(gpsLost);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.failPlay = StateError('no audio');
+    player.interrupt();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+  });
+
+  testWidgets('player_interrupt_when_silent_does_not_play', (tester) async {
+    await armed(tester);
+    player.interrupt();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 0);
+  });
+
+  testWidgets('shows_over_lock_screen_only_while_alarm_is_up', (tester) async {
+    await armed(tester);
+    expect(service.lockScreen, isEmpty);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(service.lockScreen, [true]);
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(service.lockScreen, [true, false]);
+  });
+
+  testWidgets('failed_disarm_resounds_after_2_minutes', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    api.failDisarm = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'disk full',
+    );
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+
+    await tester.pump(const Duration(seconds: 100));
+    expect(player.plays, 1, reason: 'quiet for 2 minutes');
+    await tester.pump(const Duration(seconds: 21));
+    expect(player.plays, 2);
+    expect(player.playing, isTrue);
+    expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+  });
+
+  testWidgets('failed_disarm_resounds_when_alarm_kind_changes', (tester) async {
+    await armed(tester);
+    api.emitAnchor(gpsLost);
+    await tester.pump(const Duration(milliseconds: 100));
+    api.failDisarm = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'disk full',
+    );
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+
+    api.emitAnchor(poorAccuracy);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 2);
+    expect(find.textContaining('POOR GPS ACCURACY'), findsWidgets);
+  });
+
+  testWidgets('notifications_off_warning_on_anchor_page', (tester) async {
+    service.notificationWarning = notificationsOffText;
+    await armed(tester);
+    expect(
+      find.text(
+        "Notifications are off — the alarm can't show on the lock screen",
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('engine_events_ending_shows_warning', (tester) async {
+    await armed(tester);
+    // Not awaited: its future waits on the fake clock.
+    unawaited(api.close());
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('NOT MONITORED'), findsWidgets);
   });
 }

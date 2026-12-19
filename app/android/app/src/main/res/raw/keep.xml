@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- anchor_alarm.ogg is only named from Dart (the alarm notification's
+     channel sound), so resource shrinking must not drop it. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/anchor_alarm" />

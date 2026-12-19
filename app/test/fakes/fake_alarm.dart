@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/anchor/alarm_service.dart';
 
 /// Records what the anchor watch asked of the background service.
@@ -36,6 +38,16 @@ class FakeAlarmService implements AlarmService {
   int backgrounds = 0;
   @override
   Future<void> moveToBackground() async => backgrounds++;
+
+  /// Every showOverLockScreen call, in order.
+  final lockScreen = <bool>[];
+  @override
+  Future<void> showOverLockScreen(bool on) async => lockScreen.add(on);
+
+  /// What [notificationProblem] reports.
+  String? notificationWarning;
+  @override
+  Future<String?> notificationProblem() async => notificationWarning;
 }
 
 /// Records play and stop instead of making a sound.
@@ -44,9 +56,24 @@ class FakeAlarmPlayer implements AlarmPlayer {
   int stops = 0;
   bool playing = false;
 
+  /// When set, [play] throws it.
+  Object? failPlay;
+
+  final _interrupted = StreamController<void>.broadcast();
+
+  /// The player reports it stopped by itself (e.g. lost audio focus).
+  void interrupt() {
+    playing = false;
+    _interrupted.add(null);
+  }
+
+  @override
+  Stream<void> get interrupted => _interrupted.stream;
+
   @override
   Future<void> play() async {
     plays++;
+    if (failPlay != null) throw failPlay!;
     playing = true;
   }
 

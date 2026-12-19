@@ -576,6 +576,24 @@ class _ChartScreenState extends State<ChartScreen> {
                       watch: widget.watch,
                       onOpen: _openAnchor,
                     ),
+                    if (widget.watch.monitorLost)
+                      Material(
+                        color: Theme.of(context).colorScheme.primary,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                            monitorLostText,
+                            key: const Key('monitorLost'),
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimary,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                        ),
+                      ),
                     if (widget.watch.armed)
                       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
                   ],

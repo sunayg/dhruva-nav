@@ -32,16 +32,28 @@ abstract class AlarmService {
 
   /// Send the app to the background without ending it (Back while armed).
   Future<void> moveToBackground();
+
+  /// Let the app show over the lock screen (only while the alarm is up).
+  Future<void> showOverLockScreen(bool on);
+
+  /// Why the alarm cannot show as a notification, or null.
+  Future<String?> notificationProblem();
 }
 
 /// The alarm sound: [alarmAsset], looped, at alarm volume.
 abstract class AlarmPlayer {
+  /// Fires when the sound stopped by itself.
+  Stream<void> get interrupted;
+
   /// Throws if the sound cannot be started.
   Future<void> play();
   Future<void> stop();
 }
 
 const alarmAsset = 'assets/sounds/alarm.ogg';
+
+const notificationsOffText =
+    "Notifications are off — the alarm can't show on the lock screen";
 
 /// What this platform cannot do in the background, told on the anchor
 /// sheet. Null when the watch keeps working with the screen off.
@@ -62,12 +74,19 @@ const _serviceId = 4100;
 const _alarmNotificationId = 4101;
 const _watchdogNotificationId = 4102;
 const _heartbeat = 'heartbeat';
+
+/// MainActivity.kt: alarm volume and showing over the lock screen.
+const _alarmChannel = MethodChannel('org.dhruvanav.dhruva/alarm_volume');
 const _heartbeatEvery = Duration(seconds: 5);
 
 /// No heartbeat from the main isolate for this long: the watch is dead.
 const _watchdogTimeout = Duration(seconds: 30);
 
-const _alarmDetails = AndroidNotificationDetails(
+/// The alarm notification makes its own noise too, as a backup to the
+/// app's tone (AndroidAlarmPlayer): the same tone as a raw resource
+/// (res/raw/anchor_alarm.ogg) on the alarm stream, repeated until the
+/// notification goes (FLAG_INSISTENT = 4), with vibration.
+final _alarmDetails = AndroidNotificationDetails(
   'anchor_alarm',
   'Anchor alarm',
   channelDescription: 'Wakes you when the anchor drags or GPS fails.',
@@ -77,8 +96,13 @@ const _alarmDetails = AndroidNotificationDetails(
   fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
-  // The sound is the app's own looped tone (AndroidAlarmPlayer).
-  playSound: false,
+  channelBypassDnd: true,
+  playSound: true,
+  sound: const RawResourceAndroidNotificationSound('anchor_alarm'),
+  audioAttributesUsage: AudioAttributesUsage.alarm,
+  enableVibration: true,
+  vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
+  additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
 );
 
@@ -209,6 +233,27 @@ class AndroidAlarmService implements AlarmService {
   }
 
   @override
+  Future<void> showOverLockScreen(bool on) async {
+    try {
+      await _alarmChannel.invokeMethod<void>('showOverLockScreen', on);
+    } catch (e) {
+      debugPrint('Anchor watch: lock screen setting failed: $e');
+    }
+  }
+
+  @override
+  Future<String?> notificationProblem() async {
+    try {
+      final perm = await FlutterForegroundTask.checkNotificationPermission();
+      return perm == NotificationPermission.granted
+          ? null
+          : notificationsOffText;
+    } catch (e) {
+      return notificationsOffText;
+    }
+  }
+
+  @override
   Future<void> moveToBackground() async {
     try {
       FlutterForegroundTask.minimizeApp();
@@ -300,10 +345,49 @@ class _WatchdogHandler extends TaskHandler {
 /// which needs the GStreamer development files to build.
 class AndroidAlarmPlayer implements AlarmPlayer {
   static const _id = 'dhruva-anchor-alarm';
-  static const _volume = MethodChannel('org.dhruvanav.dhruva/alarm_volume');
+  static const _volume = _alarmChannel;
+
+  /// How often a sounding player is checked to be still playing.
+  static const _checkEvery = Duration(seconds: 3);
 
   final _p = AudioplayersPlatformInterface.instance;
   bool _ready = false;
+  bool _playing = false;
+  Timer? _check;
+  int? _lastPosition;
+  int _unknownPositions = 0;
+  final _interrupted = StreamController<void>.broadcast();
+
+  /// The player ended, failed or stopped moving while it should sound.
+  /// The native player reports no pause, so a position that does not
+  /// advance between checks counts as stopped.
+  @override
+  Stream<void> get interrupted => _interrupted.stream;
+
+  void _interrupt(String why) {
+    if (!_playing) return;
+    debugPrint('Alarm player stopped by itself: $why');
+    _interrupted.add(null);
+  }
+
+  Future<void> _checkPlaying() async {
+    if (!_playing) return;
+    int? pos;
+    try {
+      pos = await _p.getCurrentPosition(_id);
+    } catch (e) {
+      _interrupt('position unreadable: $e');
+      return;
+    }
+    if (pos == null) {
+      // Not prepared yet; give it two checks.
+      if (++_unknownPositions >= 2) _interrupt('never started');
+      return;
+    }
+    _unknownPositions = 0;
+    if (pos == _lastPosition) _interrupt('position stuck at $pos ms');
+    _lastPosition = pos;
+  }
 
   Future<void> _prepare() async {
     if (_ready) return;
@@ -311,7 +395,18 @@ class AndroidAlarmPlayer implements AlarmPlayer {
     await _p.create(_id);
     _p
         .getEventStream(_id)
-        .listen((_) {}, onError: (Object e) => debugPrint('Alarm player: $e'));
+        .listen(
+          (e) {
+            if (e.eventType == AudioEventType.complete) {
+              _interrupt('completed');
+            }
+          },
+          onError: (Object e) {
+            // Build a fresh player on the next play().
+            _ready = false;
+            _interrupt('$e');
+          },
+        );
     // The usage must be set before the source is prepared.
     await _p.setAudioContext(
       _id,
@@ -319,7 +414,10 @@ class AndroidAlarmPlayer implements AlarmPlayer {
         android: const AudioContextAndroid(
           usageType: AndroidUsageType.alarm,
           contentType: AndroidContentType.sonification,
-          audioFocus: AndroidAudioFocus.gain,
+          // No focus: with focus the player pauses for good when another
+          // app (a call, a media app) takes it, or never starts if the
+          // request is refused. An alarm must not yield.
+          audioFocus: AndroidAudioFocus.none,
           stayAwake: true,
         ),
       ),
@@ -345,10 +443,17 @@ class AndroidAlarmPlayer implements AlarmPlayer {
     }
     await _prepare();
     await _p.resume(_id);
+    _playing = true;
+    _lastPosition = null;
+    _unknownPositions = 0;
+    _check ??= Timer.periodic(_checkEvery, (_) => _checkPlaying());
   }
 
   @override
   Future<void> stop() async {
+    _playing = false;
+    _check?.cancel();
+    _check = null;
     try {
       if (_ready) await _p.stop(_id);
     } finally {
@@ -375,6 +480,10 @@ class DesktopAlarmService implements AlarmService {
   Future<void> clearAlarm() async {}
   @override
   Future<void> moveToBackground() async {}
+  @override
+  Future<void> showOverLockScreen(bool on) async {}
+  @override
+  Future<String?> notificationProblem() async => null;
 }
 
 /// Loops the tone through a sound player found on the system (PipeWire,
@@ -389,6 +498,9 @@ class DesktopAlarmPlayer implements AlarmPlayer {
   bool _playing = false;
   Process? _process;
   String? _file;
+
+  @override
+  Stream<void> get interrupted => const Stream.empty();
 
   /// The command in use; moves on when one fails.
   int _cmd = 0;

@@ -17,6 +17,14 @@ const defaultRadiusM = 40.0;
 const minRadiusM = 10.0;
 const maxRadiusM = 300.0;
 
+/// After a Stop whose disarm failed, the alarm sounds again after this
+/// long if the watch is still in alarm.
+const resoundAfter = Duration(minutes: 2);
+
+const monitorLostText =
+    "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
+    'Restart Dhruva.';
+
 const _disarmed = AnchorStateDto(
   kind: AnchorStateKind.disarmed,
   isAlarm: false,
@@ -70,6 +78,7 @@ class AnchorWatch extends ChangeNotifier {
   final AlarmPlayer player;
 
   StreamSubscription<EngineEventDto>? _sub;
+  StreamSubscription<void>? _playerSub;
 
   /// The engine's latest anchor state.
   AnchorStateDto state = _disarmed;
@@ -97,8 +106,20 @@ class AnchorWatch extends ChangeNotifier {
   AnchorStateDto? alarm;
 
   /// The user stopped this alarm but the watch could not be disarmed: do
-  /// not start the sound again for the same alarm.
+  /// not start the sound again for the same alarm kind until
+  /// [resoundAfter] has passed.
   bool _acked = false;
+  AnchorStateKind? _ackedKind;
+  Timer? _resound;
+
+  /// The app is allowed over the lock screen (only while sounding).
+  bool _overLockScreen = false;
+
+  /// The engine's event stream ended: nothing updates the watch any more.
+  bool monitorLost = false;
+
+  /// Why the alarm cannot show as a notification (e.g. notifications off).
+  String? notificationWarning;
 
   /// Shown after Stop alarm: the watch is off, offer to re-arm.
   bool offerRearm = false;
@@ -136,7 +157,8 @@ class AnchorWatch extends ChangeNotifier {
   /// Subscribe to engine events FIRST, then read the state (there is no
   /// initial Anchor event), as on the chart screen.
   void start() {
-    _sub = api.events().listen(_onEvent);
+    _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
+    _playerSub = player.interrupted.listen((_) => _onPlayerInterrupted());
     try {
       restoreError = api.anchorRestoreError();
     } on BridgeError catch (e) {
@@ -152,7 +174,27 @@ class AnchorWatch extends ChangeNotifier {
   @override
   void dispose() {
     _sub?.cancel();
+    _playerSub?.cancel();
+    _resound?.cancel();
     super.dispose();
+  }
+
+  void _onEventsDone() {
+    debugPrint('Anchor watch: engine events ended; the watch is unmonitored');
+    monitorLost = true;
+    notifyListeners();
+  }
+
+  /// The sound stopped by itself (audio focus, a player error): while the
+  /// alarm is on, start it again; if that fails, say so on the alarm screen.
+  Future<void> _onPlayerInterrupted() async {
+    if (!sounding) return;
+    try {
+      await player.play();
+    } catch (e) {
+      soundError = 'THE ALARM SOUND FAILED ($e). Stay on watch.';
+      notifyListeners();
+    }
   }
 
   void _onEvent(EngineEventDto e) {
@@ -205,12 +247,13 @@ class AnchorWatch extends ChangeNotifier {
       if (sounding) {
         if (alarm?.kind != s.kind) unawaited(service.showAlarm(alarmReason(s)));
         alarm = s;
-      } else if (!_acked) {
+      } else if (!_acked || s.kind != _ackedKind) {
+        _clearAck();
         alarm = s;
         unawaited(_startSound(s));
       }
     } else if (!sounding) {
-      _acked = false;
+      _clearAck();
     }
     notifyListeners();
   }
@@ -218,8 +261,10 @@ class AnchorWatch extends ChangeNotifier {
   Future<void> _startService() async {
     _serviceOn = true;
     final err = await service.start();
-    if (err != serviceError) {
+    final warning = await service.notificationProblem();
+    if (err != serviceError || warning != notificationWarning) {
       serviceError = err;
+      notificationWarning = warning;
       notifyListeners();
     }
   }
@@ -237,6 +282,7 @@ class AnchorWatch extends ChangeNotifier {
     offerRearm = false;
     alarmScreenError = null;
     notifyListeners();
+    _setOverLockScreen(true);
     unawaited(service.showAlarm(alarmReason(s)));
     try {
       await player.play();
@@ -257,7 +303,7 @@ class AnchorWatch extends ChangeNotifier {
     restoreError = null;
     hasFix = false;
     _awaitArmEvent = true;
-    _acked = false;
+    _clearAck();
     offerRearm = false;
     alarmScreenError = null;
     try {
@@ -285,6 +331,7 @@ class AnchorWatch extends ChangeNotifier {
   Future<void> stopAlarm() async {
     stoppedConfig = config ?? stoppedConfig;
     sounding = false;
+    _setOverLockScreen(false);
     notifyListeners();
     try {
       await player.stop();
@@ -297,14 +344,39 @@ class AnchorWatch extends ChangeNotifier {
       offerRearm = true;
       alarmScreenError = null;
     } on BridgeError catch (e) {
-      // Still armed and maybe still in alarm: do not sound again for this
-      // alarm, but say so plainly and keep the service.
+      // Still armed and maybe still in alarm: quiet for now, but sound
+      // again after [resoundAfter], or at once if the alarm changes. Say so
+      // plainly and keep the service.
       _acked = true;
+      _ackedKind = state.kind;
+      _resound?.cancel();
+      _resound = Timer(resoundAfter, _resoundIfStillAlarm);
       alarmScreenError =
           'Could not turn the anchor watch off: ${_bridgeText(e)}. '
           'It is still on.';
     }
     notifyListeners();
+  }
+
+  void _clearAck() {
+    _acked = false;
+    _ackedKind = null;
+    _resound?.cancel();
+    _resound = null;
+  }
+
+  void _resoundIfStillAlarm() {
+    _resound = null;
+    if (!armed || !state.isAlarm || sounding) return;
+    _clearAck();
+    alarm = state;
+    unawaited(_startSound(state));
+  }
+
+  void _setOverLockScreen(bool on) {
+    if (_overLockScreen == on) return;
+    _overLockScreen = on;
+    unawaited(service.showOverLockScreen(on));
   }
 
   /// After Stop: arm again with the same radius, at the boat.

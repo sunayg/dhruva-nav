@@ -40,7 +40,10 @@ class FakeEngineApi extends EngineApi {
   void emitFix(PositionFixDto f) =>
       emit(EngineEventDto(kind: EngineEventKind.fix, fix: f));
 
-  Future<void> close() => _events.close();
+  /// End the event stream. A second call does nothing (its future would
+  /// wait on a fake clock that has stopped).
+  Future<void> close() =>
+      _events.isClosed ? Future<void>.value() : _events.close();
 
   @override
   Stream<EngineEventDto> events() {

@@ -141,7 +141,10 @@ class _AnchorSheetState extends State<AnchorSheet> {
       children: [
         if (_watch.restoreError != null)
           RestoreErrorBanner(watch: _watch, margin: EdgeInsets.zero),
+        if (_watch.monitorLost) notice(monitorLostText),
         if (_watch.serviceError != null) notice(_watch.serviceError!),
+        if (_watch.notificationWarning != null)
+          notice(_watch.notificationWarning!),
         if (widget.limitation != null) notice(widget.limitation!),
         Container(
           key: const Key('anchorStatus'),
