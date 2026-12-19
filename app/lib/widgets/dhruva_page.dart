@@ -71,6 +71,14 @@ class DhruvaPage extends StatelessWidget {
   );
 }
 
+/// A failed engine call in words (a BridgeError's message, or anything
+/// else, e.g. a Rust panic).
+String errorText(Object e) => switch (e) {
+  BridgeError(message: '') => 'engine error: ${e.kind.name}',
+  BridgeError() => e.message,
+  _ => '$e',
+};
+
 /// Ask before deleting. True only if the user confirms.
 Future<bool> confirmDelete(
   BuildContext context, {
@@ -107,32 +115,54 @@ Future<String?> askText(
   BuildContext context, {
   required String title,
   required String initial,
-}) {
-  final controller = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        key: const Key('nameField'),
-        controller: controller,
-        autofocus: true,
-        style: Theme.of(dialog).textTheme.titleLarge,
-        onSubmitted: (v) => Navigator.of(dialog).pop(v),
-      ),
-      actions: [
-        TextButton(
-          style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
-          onPressed: () => Navigator.of(dialog).pop(),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          key: const Key('okButton'),
-          style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
-          onPressed: () => Navigator.of(dialog).pop(controller.text),
-          child: const Text('OK'),
-        ),
-      ],
+}) => showDialog<String>(
+  context: context,
+  builder: (dialog) => _AskTextDialog(title: title, initial: initial),
+);
+
+/// Owns its text controller, so it is disposed with the dialog (after the
+/// closing animation, which still shows the field).
+class _AskTextDialog extends StatefulWidget {
+  const _AskTextDialog({required this.title, required this.initial});
+
+  final String title;
+  final String initial;
+
+  @override
+  State<_AskTextDialog> createState() => _AskTextDialogState();
+}
+
+class _AskTextDialogState extends State<_AskTextDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      key: const Key('nameField'),
+      controller: _controller,
+      autofocus: true,
+      style: Theme.of(context).textTheme.titleLarge,
+      onSubmitted: (v) => Navigator.of(context).pop(v),
     ),
+    actions: [
+      TextButton(
+        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      TextButton(
+        key: const Key('okButton'),
+        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        onPressed: () => Navigator.of(context).pop(_controller.text),
+        child: const Text('OK'),
+      ),
+    ],
   );
 }

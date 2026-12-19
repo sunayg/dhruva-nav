@@ -20,7 +20,8 @@ const boatGpsOffWhileArmed =
     'The anchor alarm is on. Turning this off will set off the GPS lost '
     'alarm. Turn off?';
 const simulatorWhileArmed =
-    'The anchor alarm is on and will keep using the real GPS.';
+    'The anchor alarm is on. It will keep using the real GPS once it has '
+    'a fix.';
 
 const _allFilesExplanation =
     'Chart files are large and are read straight from where you keep them. '
@@ -194,7 +195,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _applyDirs([..._dirs, path]);
   }
 
-  Future<void> _removeFolder(int i) => _applyDirs([..._dirs]..removeAt(i));
+  /// Asks first: the folder's charts leave the chart at once.
+  Future<void> _removeFolder(int i) async {
+    final dir = _dirs[i];
+    final ok = await confirmDelete(
+      context,
+      title: 'Remove chart folder?',
+      body:
+          'Charts in "$dir" will no longer be shown. The files themselves '
+          'are not deleted.',
+      confirmLabel: 'Remove',
+    );
+    if (!ok || !mounted) return;
+    final i2 = _dirs.indexOf(dir); // the list may have changed meanwhile
+    if (i2 < 0) return;
+    await _applyDirs([..._dirs]..removeAt(i2));
+  }
 
   Future<void> _applyDirs(List<String> dirs) async {
     final unique = <String>[

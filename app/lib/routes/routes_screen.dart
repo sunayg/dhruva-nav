@@ -35,8 +35,19 @@ class RoutesScreen extends StatefulWidget {
 }
 
 class _RoutesScreenState extends State<RoutesScreen> {
-  late List<RouteSummaryDto> _routes = widget.api.listRoutes();
+  List<RouteSummaryDto> _routes = const [];
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // An unreadable list is told on the page, never a red screen.
+    try {
+      _routes = widget.api.listRoutes();
+    } catch (e) {
+      _error = 'Could not read the routes: ${errorText(e)}';
+    }
+  }
 
   void _run(void Function() action) {
     try {

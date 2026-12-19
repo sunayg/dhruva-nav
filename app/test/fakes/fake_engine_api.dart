@@ -238,8 +238,13 @@ class FakeEngineApi extends EngineApi {
   RouteDto getRoute(String id) =>
       routes[id] ??
       (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  /// When set, [listRoutes] and [listTracks] throw it.
+  Object? failListRoutes;
+  Object? failListTracks;
+
   @override
   List<RouteSummaryDto> listRoutes() => [
+    if (failListRoutes != null) throw failListRoutes!,
     for (final r in routes.values)
       RouteSummaryDto(
         id: r.id,
@@ -323,6 +328,7 @@ class FakeEngineApi extends EngineApi {
       (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   @override
   List<TrackSummaryDto> listTracks() => [
+    if (failListTracks != null) throw failListTracks!,
     for (final t in tracks.values)
       TrackSummaryDto(
         id: t.id,

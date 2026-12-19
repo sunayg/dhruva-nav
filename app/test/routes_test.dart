@@ -365,4 +365,24 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('routePoint0')), findsNothing);
   });
+
+  // Final review: a list that cannot be read is told, not a red screen.
+  for (final (item, fail) in [
+    ('Routes', (FakeEngineApi a) => a.failListRoutes = _storeError),
+    ('Tracks', (FakeEngineApi a) => a.failListTracks = _storeError),
+  ]) {
+    testWidgets('${item.toLowerCase()}_list_error_is_shown', (tester) async {
+      await pumpApp(tester);
+      fail(api);
+      await openMenuItem(tester, item);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('database locked'), findsOneWidget);
+      expect(find.byKey(const Key('backButton')), findsOneWidget);
+    });
+  }
 }
+
+const _storeError = BridgeError(
+  kind: BridgeErrorKind.store,
+  message: 'database locked',
+);

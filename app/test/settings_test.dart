@@ -149,11 +149,22 @@ void main() {
     expect(find.text('not a database'), findsOneWidget);
   });
 
-  testWidgets('removing_folder_calls_set_chart_dirs', (tester) async {
+  testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (
+    tester,
+  ) async {
     api.dirs = ['/a', '/b'];
     await pumpSettings(tester);
     await tester.tap(find.byKey(const Key('removeFolder0')));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove chart folder?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cancelButton')));
+    await tester.pumpAndSettle();
+    expect(api.setChartDirsCalls, isEmpty, reason: 'cancelled');
+
+    await tester.tap(find.byKey(const Key('removeFolder0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
     expect(api.setChartDirsCalls, [
       ['/b'],
     ]);
@@ -340,7 +351,10 @@ void main() {
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(
-      find.text('The anchor alarm is on and will keep using the real GPS.'),
+      find.text(
+        'The anchor alarm is on. It will keep using the real GPS once it '
+        'has a fix.',
+      ),
       findsOneWidget,
     );
     expect(api.sim, isNull);

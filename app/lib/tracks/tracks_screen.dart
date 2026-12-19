@@ -31,8 +31,19 @@ class TracksScreen extends StatefulWidget {
 }
 
 class _TracksScreenState extends State<TracksScreen> {
-  late List<TrackSummaryDto> _tracks = widget.api.listTracks();
+  List<TrackSummaryDto> _tracks = const [];
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // An unreadable list is told on the page, never a red screen.
+    try {
+      _tracks = widget.api.listTracks();
+    } catch (e) {
+      _error = 'Could not read the tracks: ${errorText(e)}';
+    }
+  }
 
   Future<void> _delete(TrackSummaryDto t) async {
     final ok = await confirmDelete(
