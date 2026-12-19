@@ -487,48 +487,147 @@ fn device_fix_reaches_anchor_while_simulator_on() {
     assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
 }
 
-/// Device fixes stop: for 30 s simulator fixes are still kept from the
-/// anchor watch; after that they count (so the watch follows the simulator
-/// and does not go GpsLost while the simulator runs).
+/// Once a device fix has reached the engine, simulator fixes never reach
+/// the anchor watch again: with only simulator fixes after that the watch
+/// goes GpsLost (30 s) and stays there.
 #[test]
-fn sim_fix_ignored_by_anchor_when_device_recent() {
+fn sim_fixes_latched_out_after_device_fix() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
     e.set_boat_gps(true).unwrap();
-    // Simulator parked 200 m away: it would drag within 5 s if it counted.
-    e.set_simulator(parked_sim(dhruva_core::destination(
-        start(),
-        90.0,
-        200.0 / dhruva_core::M_PER_NM,
-    )));
+    // Simulator parked on the anchor: if it counted, the watch would stay
+    // Watching for ever.
+    e.set_simulator(parked_sim(start()));
     e.arm_anchor(Some(start()), 30.0).unwrap();
-    for _ in 0..10 {
-        clock.advance(1);
-        e.push_fix(device_fix_east(5.0, &clock));
-        e.tick();
-        assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
-    }
-    // Device fixes stop at t = 10. Up to t = 39 the simulator still does not count.
-    for s in 11..40 {
+    clock.advance(1);
+    e.push_fix(device_fix_east(5.0, &clock));
+    e.tick();
+    let mut lost_at = None;
+    for s in 2..=600 {
         clock.advance(1);
         e.tick();
-        assert!(
-            matches!(e.anchor_state(), AnchorState::Watching { .. }),
-            "t={s} {:?}",
-            e.anchor_state()
-        );
+        let st = e.anchor_state();
+        if lost_at.is_none() {
+            if matches!(st, AnchorState::GpsLost { .. }) {
+                lost_at = Some(s);
+            } else {
+                assert!(s < 31, "t={s} {st:?}");
+            }
+        } else {
+            assert!(matches!(st, AnchorState::GpsLost { .. }), "t={s} {st:?}");
+        }
     }
-    // From t = 40 it does: Dragging after 3 fixes over 5 s.
-    for _ in 40..=45 {
+    // Last device fix at t = 1.
+    assert_eq!(lost_at, Some(31));
+}
+
+/// A forgotten simulator parked at the anchor, and a real boat 200 m away
+/// whose fixes come only every 45 s (throttled background GPS): the watch
+/// must alarm (Dragging or GpsLost), never stay silent.
+#[test]
+fn sparse_device_fixes_with_sim_still_alarm() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    e.set_simulator(parked_sim(start()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    let (mut dragged, mut first_alarm) = (false, None);
+    for s in 1..=600i64 {
         clock.advance(1);
+        if s % 45 == 0 {
+            e.push_fix(device_fix_east(200.0, &clock));
+        }
         e.tick();
+        let st = e.anchor_state();
+        dragged |= matches!(st, AnchorState::Dragging { .. });
+        if st.is_alarm() && first_alarm.is_none() {
+            first_alarm = Some(s);
+        }
+        // Once alarmed, never back to silence (GpsLost/Dragging latch or recur).
+        if s >= 120 {
+            assert!(st.is_alarm(), "t={s} {st:?}");
+        }
     }
-    assert!(
-        matches!(e.anchor_state(), AnchorState::Dragging { .. }),
-        "{:?}",
-        e.anchor_state()
-    );
+    assert!(first_alarm.is_some_and(|s| s <= 90), "{first_alarm:?}");
+    assert!(dragged);
+}
+
+#[test]
+fn restarting_simulator_or_rearming_resets_latch() {
+    let away = || dhruva_core::destination(start(), 90.0, 200.0 / dhruva_core::M_PER_NM);
+    let ticks_until_drag = |e: &Engine, clock: &FakeClock| {
+        for s in 1..=10 {
+            clock.advance(1);
+            e.tick();
+            if matches!(e.anchor_state(), AnchorState::Dragging { .. }) {
+                return Some(s);
+            }
+        }
+        None
+    };
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_boat_gps(true).unwrap();
+    // Simulator 200 m out: it drags within about 5 s when it counts.
+    e.set_simulator(parked_sim(away()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    e.push_fix(device_fix_east(5.0, &clock));
+    // Latched out: no drag from the simulator.
+    assert_eq!(ticks_until_drag(&e, &clock), None);
+
+    // Re-arming resets the latch.
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    assert!(ticks_until_drag(&e, &clock).is_some());
+
+    // Latch again, then restart the simulator: it counts again.
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    e.push_fix(device_fix_east(5.0, &clock));
+    assert_eq!(ticks_until_drag(&e, &clock), None);
+    e.set_simulator(parked_sim(away()));
+    assert!(ticks_until_drag(&e, &clock).is_some());
+}
+
+#[test]
+fn restore_error_set_when_stored_config_rejected() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    drop(Engine::open(config(dir.path(), &clock)).unwrap());
+    {
+        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
+        let bad = AnchorConfig {
+            anchor: start(),
+            radius_m: -5.0,
+        };
+        store
+            .set_setting("anchor", &serde_json::to_string(&bad).unwrap())
+            .unwrap();
+    }
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.anchor_restore_error().is_some());
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+}
+
+#[test]
+fn arm_clears_restore_error() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    drop(Engine::open(config(dir.path(), &clock)).unwrap());
+    {
+        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
+        store.set_setting("anchor", "{not json").unwrap();
+    }
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.anchor_restore_error().is_some());
+    e.set_boat_gps(true).unwrap();
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    assert_eq!(e.anchor_restore_error(), None);
+    drop(e);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert_eq!(e.anchor_restore_error(), None);
+    assert!(e.anchor_config().is_some());
 }
 
 #[test]

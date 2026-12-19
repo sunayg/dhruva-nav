@@ -22,9 +22,12 @@
 //!
 //! * Anchor watch (only while the device is marked Boat GPS): every device
 //!   fix reaches it, also while the simulator runs, so a forgotten simulator
-//!   can never hide the real boat. A simulator fix reaches it only when no
-//!   device fix has arrived in the last 30 s (engine clock); on land, with no
-//!   GPS, the simulator can still drive the watch.
+//!   can never hide the real boat. Simulator fixes reach it only until the
+//!   first device fix since the watch was armed or the simulator was
+//!   (re)started, whichever is later; from then on they are latched out
+//!   until the next `arm_anchor` or `set_simulator(Some(..))`. On land, with
+//!   no GPS, the simulator can still drive the watch. No time window, so a
+//!   clock step cannot let the simulator back in.
 //! * Everything else (`last_fix`, `Fix` events, route follower, track):
 //!   while the simulator runs it uses only simulator fixes (land testing);
 //!   otherwise device fixes. Stopping the simulator clears a simulated
@@ -67,9 +70,6 @@ const MAX_NAV_ACCURACY_M: f64 = 100.0;
 const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
 const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
-/// While a device fix is this recent, simulator fixes do not reach the
-/// anchor watch.
-const DEVICE_FIX_PRIORITY: Duration = Duration::seconds(30);
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct EngineConfig {
@@ -117,8 +117,9 @@ struct Core {
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
-    /// Engine-clock time of the latest device fix.
-    last_device_fix_at: Option<DateTime<Utc>>,
+    /// A device fix has arrived since the watch was armed or the simulator
+    /// was started: simulator fixes no longer reach the anchor watch.
+    sim_latched_out: bool,
     /// Why the stored anchor watch could not be restored on open.
     anchor_restore_error: Option<String>,
     sim: Option<Simulator>,
@@ -263,7 +264,7 @@ impl Engine {
                 anchor,
                 anchor_sent,
                 last_fix: None,
-                last_device_fix_at: None,
+                sim_latched_out: false,
                 anchor_restore_error,
                 sim: None,
                 follower: None,
@@ -384,6 +385,9 @@ impl Engine {
         let now = (self.inner.clock)();
         let mut core = lock(&self.inner.core);
         core.sim = cfg.map(|c| Simulator::new(c, now));
+        if core.sim.is_some() {
+            core.sim_latched_out = false;
+        }
         if core.sim.is_none()
             && core
                 .last_fix
@@ -439,6 +443,7 @@ impl Engine {
         core.store.set_setting(KEY_ANCHOR, &json)?;
         core.anchor = watch;
         core.anchor_restore_error = None;
+        core.sim_latched_out = false;
         self.inner.send_anchor(&mut core, true);
         Ok(())
     }
@@ -605,21 +610,11 @@ impl Inner {
     fn handle_fix(&self, core: &mut Core, fix: PositionFix, now: DateTime<Utc>) {
         let simulated = fix.source == FixSource::Simulator;
         if !simulated {
-            core.last_device_fix_at = Some(now);
+            core.sim_latched_out = true;
         }
 
         // Anchor path: see the module docs.
-        let to_anchor = !simulated || {
-            match core.last_device_fix_at {
-                None => true,
-                Some(t) if now < t => {
-                    // The clock stepped back: restart the 30 s from now.
-                    core.last_device_fix_at = Some(now);
-                    false
-                }
-                Some(t) => now - t >= DEVICE_FIX_PRIORITY,
-            }
-        };
+        let to_anchor = !simulated || !core.sim_latched_out;
         if to_anchor && core.boat_gps == Some(true) {
             core.anchor.on_fix(&fix, now);
             self.send_anchor(core, false);
