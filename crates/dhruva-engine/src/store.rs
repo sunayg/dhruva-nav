@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dhruva_core::{LatLon, distance_nm};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::error::EngineError;
@@ -84,6 +84,29 @@ fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     total
 }
 
+/// Switch to WAL (stored in the file, so later opens find it on). The
+/// switch needs an exclusive lock and SQLite does not call the busy handler
+/// for it, so while another connection opens the same new file it is
+/// retried for up to the busy timeout.
+fn enable_wal(conn: &Connection) -> Result<String> {
+    let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+    loop {
+        // journal_mode returns a row, so query it rather than execute it.
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => return Ok(r?),
+        }
+    }
+}
+
+/// How long to wait for another connection's lock.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Persistent storage in one SQLite file (WAL mode).
 ///
 /// `Send` but not `Sync`: the engine keeps it behind a `Mutex`.
@@ -95,10 +118,9 @@ impl Store {
     /// Open or create the database at `path`, migrating the schema.
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        // journal_mode returns a row, so query it rather than execute it.
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        let mode = enable_wal(&conn)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(EngineError::Store(format!(
                 "could not enable WAL (journal mode is {mode})"
@@ -109,26 +131,29 @@ impl Store {
         // the `anchor` setting after a crash or power loss, so a lost commit
         // could leave the boat unwatched.
         conn.pragma_update(None, "synchronous", "FULL")?;
-        let store = Store { conn };
+        let mut store = Store { conn };
         store.migrate()?;
         Ok(store)
     }
 
-    fn migrate(&self) -> Result<()> {
-        let version: i64 = self
+    /// Read the schema version and upgrade it in one IMMEDIATE transaction
+    /// (the write lock is taken first), so two processes opening a new file
+    /// at once cannot both see version 0 and both create the tables.
+    fn migrate(&mut self) -> Result<()> {
+        let tx = self
             .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(EngineError::Store(format!(
                 "database schema version {version} is newer than this app supports ({SCHEMA_VERSION})"
             )));
         }
         if version < 1 {
-            let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(SCHEMA_V1)?;
             tx.pragma_update(None, "user_version", 1)?;
-            tx.commit()?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -176,9 +201,13 @@ impl Store {
 
     // Routes.
 
-    /// Insert or replace a route and all its points, atomically.
-    pub fn save_route(&self, r: &Route) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+    /// Insert or replace a route and all its points, atomically. IMMEDIATE:
+    /// the write lock is taken at the start, so another process cannot
+    /// slip in between and make the upgrade from read to write fail.
+    pub fn save_route(&mut self, r: &Route) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = r.id.to_string();
         tx.execute(
             "INSERT INTO routes (id, name) VALUES (?1, ?2)
@@ -452,7 +481,7 @@ mod tests {
 
     #[test]
     fn route_round_trip_keeps_point_order() {
-        let (_d, s) = open();
+        let (_d, mut s) = open();
         let r = Route {
             id: Uuid::new_v4(),
             name: "Home".into(),
@@ -477,7 +506,7 @@ mod tests {
 
     #[test]
     fn list_routes_reports_length() {
-        let (_d, s) = open();
+        let (_d, mut s) = open();
         let r = Route {
             id: Uuid::new_v4(),
             name: "Equator".into(),
@@ -498,7 +527,7 @@ mod tests {
 
     #[test]
     fn delete_route_then_get_is_not_found() {
-        let (_d, s) = open();
+        let (_d, mut s) = open();
         let r = Route {
             id: Uuid::new_v4(),
             name: "Gone".into(),
@@ -616,5 +645,30 @@ mod tests {
     fn store_is_send() {
         fn needs_send<T: Send>() {}
         needs_send::<Store>();
+    }
+
+    #[test]
+    fn concurrent_opens_of_a_new_database_all_succeed() {
+        // Two engines are plausible (the app swiped away while its engine
+        // still runs). Both must migrate a fresh file without clashing.
+        for round in 0..20 {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("d.sqlite");
+            let n = 8;
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+            let handles: Vec<_> = (0..n)
+                .map(|_| {
+                    let (b, p) = (barrier.clone(), path.clone());
+                    std::thread::spawn(move || {
+                        b.wait();
+                        Store::open(&p).map(|_| ())
+                    })
+                })
+                .collect();
+            for h in handles {
+                let r = h.join().unwrap();
+                assert!(r.is_ok(), "round {round}: {r:?}");
+            }
+        }
     }
 }
