@@ -5,13 +5,14 @@
 //! pack's highest zoom are drawn by magnifying the parent tile.
 
 use crate::error::ChartError;
+use crate::handles::{HandlePool, MBTILES_DBS, lock, next_chart_id};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{Bounds, ColourMode, TileId, tile_bounds};
 use image::{ImageReader, Limits};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::io::Cursor;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Scale denominator at zoom 0 (see `dhruva_core::zoom_for_scale`).
 const Z0_SCALE: u32 = 559_082_264;
@@ -21,11 +22,30 @@ const MAX_RENDER_ZOOM: u8 = 30;
 const MAX_TILE_EDGE: u32 = 4096;
 const MAX_LAT: f64 = 85.051_128_779_8;
 
+/// Open databases shared by all MBTiles charts (`Connection` is `Send` but
+/// not `Sync`, so each sits behind a mutex).
+static DBS: LazyLock<HandlePool<Connection>> = LazyLock::new(|| HandlePool::new(MBTILES_DBS));
+
 pub struct MbTilesChart {
     info: ChartInfo,
     max_zoom: u8,
-    /// `rusqlite::Connection` is `Send` but not `Sync`.
-    db: Mutex<Connection>,
+    /// Key into the shared database handles.
+    id: u64,
+    path: PathBuf,
+}
+
+impl Drop for MbTilesChart {
+    fn drop(&mut self) {
+        DBS.remove(self.id);
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection, ChartError> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(sql_err)
 }
 
 fn sql_err(e: rusqlite::Error) -> ChartError {
@@ -67,11 +87,8 @@ impl MbTilesChart {
     pub fn open(path: &Path) -> Result<MbTilesChart, ChartError> {
         // Report a missing/unreadable file as I/O, not as corruption.
         std::fs::File::open(path)?;
-        let db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(sql_err)?;
+        // Closed again at the end: reads go through the shared handles.
+        let db = connect(path)?;
 
         // First real read: fails with "not a database" on junk files.
         let mut meta = std::collections::HashMap::new();
@@ -129,14 +146,16 @@ impl MbTilesChart {
                 scale: Z0_SCALE >> max_zoom,
             },
             max_zoom,
-            db: Mutex::new(db),
+            id: next_chart_id(),
+            path: path.to_path_buf(),
         })
     }
 
     /// Raw image bytes of the XYZ tile `(z, x, y)`, if the pack has it.
     fn tile_blob(&self, z: u8, x: u32, y: u32) -> Result<Option<Vec<u8>>, ChartError> {
         let row = (1u64 << z) - 1 - u64::from(y);
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let db = DBS.get(self.id, || connect(&self.path))?;
+        let db = lock(&db);
         let mut st = db
             .prepare_cached(
                 "SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",

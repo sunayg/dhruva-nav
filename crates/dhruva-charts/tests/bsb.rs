@@ -609,3 +609,69 @@ fn real_chart_opens() {
     assert!(n > 0, "no .kap files found");
     eprintln!("opened {n} charts");
 }
+
+/// A very wide chart of one colour: a few bytes a row on disk.
+fn wide_chart(dir: &Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let pal = palette(2);
+    let b = dhruva_core::Bounds {
+        south: 10.0,
+        west: 20.0,
+        north: 11.0,
+        east: 21.0,
+    };
+    let refs = corner_refs(w, h, b);
+    let mut s = Spec::new(w, h, 1, &pal, &[], &refs);
+    s.uniform = Some(1);
+    let path = dir.join(name);
+    write_bsb_spec(&path, &s);
+    path
+}
+
+#[test]
+fn row_cache_stays_within_its_byte_budget() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (w, h) = (1u32 << 17, 2048);
+    let c = BsbChart::open(&wide_chart(dir.path(), "wide.kap", w, h)).unwrap();
+    for y in 0..h {
+        assert!(c.pixel_rgba(w - 1, y, ColourMode::Day).is_some());
+    }
+    let held = c.cached_row_bytes();
+    assert!(
+        held <= dhruva_charts::bsb::ROW_CACHE_BYTES,
+        "{held} bytes of rows cached"
+    );
+}
+
+#[test]
+fn row_cache_budget_is_shared_by_all_charts() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (w, h) = (1u32 << 15, 2048);
+    let charts: Vec<BsbChart> = (0..4)
+        .map(|i| BsbChart::open(&wide_chart(dir.path(), &format!("c{i}.kap"), w, h)).unwrap())
+        .collect();
+    for c in &charts {
+        for y in 0..h {
+            assert!(c.pixel_rgba(0, y, ColourMode::Day).is_some());
+        }
+    }
+    let held: usize = charts.iter().map(BsbChart::cached_row_bytes).sum();
+    assert!(
+        held <= dhruva_charts::bsb::ROW_CACHE_BYTES,
+        "{held} bytes of rows cached"
+    );
+}
+
+#[test]
+fn image_wider_than_limit_is_rejected() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let ok = wide_chart(dir.path(), "ok.kap", 1 << 17, 4);
+    assert!(BsbChart::open(&ok).is_ok());
+    for (w, h) in [((1u32 << 17) + 1, 4), (4, (1u32 << 17) + 1)] {
+        let p = wide_chart(dir.path(), "big.kap", w, h);
+        match BsbChart::open(&p) {
+            Err(ChartError::Corrupt(m)) => assert!(m.contains("image size"), "{m}"),
+            Err(e) => panic!("{w}x{h}: {e}"),
+            Ok(_) => panic!("{w}x{h} accepted"),
+        }
+    }
+}

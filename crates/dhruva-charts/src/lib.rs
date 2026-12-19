@@ -5,6 +5,7 @@ pub mod basemap_shp;
 pub mod bsb;
 pub mod catalog;
 pub mod error;
+mod handles;
 pub mod mbtiles;
 pub mod palette;
 pub mod render;
@@ -18,3 +19,7 @@ pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
 pub use render::TileRenderer;
 pub use source::{ChartInfo, ChartKind, ChartSource};
+
+/// Most chart files (KAP files and MBTiles databases together) held open at
+/// once; others are closed and reopened when next needed.
+pub const MAX_OPEN_CHART_FILES: usize = handles::BSB_FILES + handles::MBTILES_DBS;

@@ -4,6 +4,7 @@
 //! offset table at the end of the file, and the `polytrans` polynomials.
 
 use crate::error::ChartError;
+use crate::handles::{BSB_FILES, HandlePool, lock, next_chart_id};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{
     Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat,
@@ -11,16 +12,40 @@ use dhruva_core::{
 use lru::LruCache;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::num::NonZeroUsize;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
-/// Decoded rows kept in memory.
-const ROW_CACHE: usize = 2048;
+/// Memory budget for decoded rows of all charts together. A row costs its
+/// width in bytes (plus [`ROW_OVERHEAD`]).
+#[doc(hidden)]
+pub const ROW_CACHE_BYTES: usize = 64 << 20;
+/// Bookkeeping per cached row, counted against the budget so that very
+/// narrow rows cannot pile up without limit.
+const ROW_OVERHEAD: usize = 64;
 /// Header text larger than this is not a BSB header.
 const MAX_HEADER: usize = 4 << 20;
-/// Sanity limit on either image dimension.
-const MAX_DIM: u32 = 1 << 20;
+/// Sanity limit on either image dimension (real charts are under 20 000
+/// pixels). Keeps a single row at most 128 KiB.
+const MAX_DIM: u32 = 1 << 17;
+
+/// Decoded rows of every chart, least recently used dropped first.
+struct RowCache {
+    lru: LruCache<(u64, u32), Arc<Vec<u8>>>,
+    bytes: usize,
+}
+
+fn row_cost(r: &[u8]) -> usize {
+    r.len() + ROW_OVERHEAD
+}
+
+static ROWS: LazyLock<Mutex<RowCache>> = LazyLock::new(|| {
+    Mutex::new(RowCache {
+        lru: LruCache::unbounded(),
+        bytes: 0,
+    })
+});
+
+static FILES: LazyLock<HandlePool<File>> = LazyLock::new(|| HandlePool::new(BSB_FILES));
 
 fn corrupt<T>(msg: impl Into<String>) -> Result<T, ChartError> {
     Err(ChartError::Corrupt(msg.into()))
@@ -176,8 +201,27 @@ pub struct BsbChart {
     /// `height + 1` file offsets; the last is the start of the index table.
     offsets: Vec<u32>,
     depth: u8,
-    file: Mutex<File>,
-    rows: Mutex<LruCache<u32, Arc<Vec<u8>>>>,
+    /// Key into the shared row cache and file handles.
+    id: u64,
+    path: PathBuf,
+}
+
+impl Drop for BsbChart {
+    fn drop(&mut self) {
+        FILES.remove(self.id);
+        let mut c = lock(&ROWS);
+        let mine: Vec<(u64, u32)> = c
+            .lru
+            .iter()
+            .filter(|((id, _), _)| *id == self.id)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in mine {
+            if let Some(r) = c.lru.pop(&k) {
+                c.bytes -= row_cost(&r);
+            }
+        }
+    }
 }
 
 fn parse_num<T: std::str::FromStr>(s: &str, what: &str) -> Result<T, ChartError> {
@@ -587,11 +631,20 @@ impl BsbChart {
             ply_px,
             offsets,
             depth,
-            file: Mutex::new(file),
-            rows: Mutex::new(LruCache::new(
-                NonZeroUsize::new(ROW_CACHE).expect("nonzero"),
-            )),
+            id: next_chart_id(),
+            path: path.to_path_buf(),
         })
+    }
+
+    /// Bytes of this chart's decoded rows held in memory. Test hook.
+    #[doc(hidden)]
+    pub fn cached_row_bytes(&self) -> usize {
+        lock(&ROWS)
+            .lru
+            .iter()
+            .filter(|((id, _), _)| *id == self.id)
+            .map(|(_, r)| r.len())
+            .sum()
     }
 
     pub fn width(&self) -> u32 {
@@ -632,19 +685,39 @@ impl BsbChart {
 
     /// Decoded palette indices of row `y` (cached).
     fn row(&self, y: u32) -> Result<Arc<Vec<u8>>, ChartError> {
-        if let Some(r) = self.rows.lock().expect("row cache").get(&y) {
+        let key = (self.id, y);
+        if let Some(r) = lock(&ROWS).lru.get(&key) {
             return Ok(r.clone());
         }
         let start = u64::from(self.offsets[y as usize]);
         let end = u64::from(self.offsets[y as usize + 1]);
         let mut raw = vec![0u8; (end - start) as usize];
         {
-            let mut f = self.file.lock().expect("chart file");
+            let file = FILES.get(self.id, || Ok(File::open(&self.path)?))?;
+            let mut f = lock(&file);
             f.seek(SeekFrom::Start(start))?;
             f.read_exact(&mut raw).map_err(io_err)?;
         }
         let row = Arc::new(decode_row(&raw, self.width as usize, self.depth)?);
-        self.rows.lock().expect("row cache").put(y, row.clone());
+        let mut evicted = Vec::new();
+        {
+            let mut c = lock(&ROWS);
+            if let Some(old) = c.lru.put(key, row.clone()) {
+                c.bytes -= row_cost(&old);
+            }
+            c.bytes += row_cost(&row);
+            // Never evict the row just added.
+            while c.bytes > ROW_CACHE_BYTES && c.lru.len() > 1 {
+                match c.lru.pop_lru() {
+                    Some((_, old)) => {
+                        c.bytes -= row_cost(&old);
+                        evicted.push(old);
+                    }
+                    None => break,
+                }
+            }
+        }
+        drop(evicted); // freed outside the lock
         Ok(row)
     }
 

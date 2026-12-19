@@ -26,6 +26,9 @@ pub struct Spec<'a> {
     pub extra: Vec<String>,
     /// Write `1A 0D 0A 1A 00` instead of `1A 00`.
     pub long_terminator: bool,
+    /// Every pixel is this index and `pixels` is ignored (one run per row,
+    /// so very wide charts stay a few bytes a row).
+    pub uniform: Option<u8>,
 }
 
 impl<'a> Spec<'a> {
@@ -51,6 +54,7 @@ impl<'a> Spec<'a> {
             projection: "MERCATOR",
             extra: Vec::new(),
             long_terminator: false,
+            uniform: None,
         }
     }
 }
@@ -73,7 +77,9 @@ pub fn write_bsb(
 
 /// Bytes of a KAP file.
 pub fn bsb_bytes(s: &Spec) -> Vec<u8> {
-    assert_eq!(s.pixels.len(), (s.w * s.h) as usize);
+    if s.uniform.is_none() {
+        assert_eq!(s.pixels.len(), (s.w * s.h) as usize);
+    }
     let mut out: Vec<u8> = Vec::new();
     let line = |out: &mut Vec<u8>, l: &str| {
         out.extend_from_slice(l.as_bytes());
@@ -132,6 +138,11 @@ pub fn bsb_bytes(s: &Spec) -> Vec<u8> {
     for y in 0..s.h {
         offsets.push(out.len() as u32);
         write_varint(&mut out, y + 1);
+        if let Some(v) = s.uniform {
+            write_run(&mut out, s.depth, v, s.w - 1);
+            out.push(0);
+            continue;
+        }
         let row = &s.pixels[(y * s.w) as usize..((y + 1) * s.w) as usize];
         let mut x = 0;
         while x < row.len() {
