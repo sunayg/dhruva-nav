@@ -14,3 +14,4 @@ image.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+shapefile.workspace = true
