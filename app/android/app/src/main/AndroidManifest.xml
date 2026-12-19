@@ -25,10 +25,15 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!-- requestLegacyExternalStorage: on Android 10 (API 29) scoped storage
+         would hide chart files from plain file paths even with
+         READ_EXTERNAL_STORAGE; this opts out. Android 11 and later ignore it
+         and use MANAGE_EXTERNAL_STORAGE above. -->
     <application
         android:label="Dhruva"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:requestLegacyExternalStorage="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

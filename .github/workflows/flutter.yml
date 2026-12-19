@@ -7,6 +7,8 @@ on:
 jobs:
   app:
     runs-on: ubuntu-latest
+    # A hung test or build must fail the run, not hold a runner for 6 hours.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: app
@@ -33,6 +35,7 @@ jobs:
           flutter-version: 3.50.3
       - run: flutter pub get
       - run: flutter analyze
-      - run: flutter test
+      # One test file at a time: in parallel the widget tests hang.
+      - run: flutter test -j 1
       - run: flutter build linux
       - run: flutter build apk --debug

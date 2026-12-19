@@ -61,10 +61,14 @@ android {
 // Needs `cargo install cargo-ndk` and the Rust Android targets (listed in
 // rust-toolchain.toml).
 
+// The NDK for `ndkVersion`, through the new variant API (the old
+// `android.ndkDirectory` needs the legacy DSL). Read when the task runs.
+val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+
 val buildRust by tasks.registering(Exec::class) {
     description = "Builds libdhruva_bridge.so for every Android ABI with cargo-ndk."
     workingDir = repoRoot
-    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath) }
     environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
     commandLine(
         "cargo", "ndk",

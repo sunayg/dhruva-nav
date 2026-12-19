@@ -11,6 +11,8 @@ builds and its single page shows "Dhruva" in 64 px centred text.
 ## Build
 
     cd watch
+    npm install       # editor type definitions only (@zeppos/device-types);
+                      # not needed to build
     zeus build        # writes a .zab under dist/
 
 ## Open risk (spec 5.3)
