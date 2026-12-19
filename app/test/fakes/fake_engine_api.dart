@@ -57,15 +57,27 @@ class FakeEngineApi extends EngineApi {
     return Future.value(tilePng);
   }
 
+  /// Chart folders as the "engine" holds them, every [setChartDirs] call,
+  /// and what the next scan finds.
+  List<String> dirs = [];
+  final setChartDirsCalls = <List<String>>[];
+  List<ChartInfoDto> chartList = [];
+  List<ChartErrorDto> chartErrorList = [];
+  BridgeError? failSetChartDirs;
   @override
-  List<String> chartDirs() => const [];
+  List<String> chartDirs() => List.of(dirs);
   @override
-  Future<List<ChartErrorDto>> setChartDirs(List<String> dirs) =>
-      Future.value(const []);
+  Future<List<ChartErrorDto>> setChartDirs(List<String> d) async {
+    if (failSetChartDirs != null) throw failSetChartDirs!;
+    setChartDirsCalls.add(List.of(d));
+    dirs = List.of(d);
+    return chartErrorList;
+  }
+
   @override
-  List<ChartInfoDto> charts() => const [];
+  List<ChartInfoDto> charts() => chartList;
   @override
-  List<ChartErrorDto> chartErrors() => const [];
+  List<ChartErrorDto> chartErrors() => chartErrorList;
 
   @override
   void pushFix(PositionFixDto fix) => pushed.add(fix);

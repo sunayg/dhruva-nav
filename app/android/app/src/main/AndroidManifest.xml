@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Raise the alarm stream to full volume while the alarm sounds. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Settings (Task 14): chart sets are large and the engine reads them
+         by file path, so charts stay where the user keeps them. This needs
+         "All files access"; the app explains why before asking. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application
         android:label="Dhruva"
         android:name="${applicationName}"

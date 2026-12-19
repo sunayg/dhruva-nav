@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:flutter/foundation.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
+import '../anchor/anchor_watch.dart';
+import '../engine/engine_api.dart';
+import '../widgets/dhruva_page.dart';
+import 'settings_platform.dart';
+
+const appName = 'Dhruva: Marine Navigator';
+const licenceLine = 'Free software under the GNU GPL v3 or later';
+const notForNavigation = 'Not for primary navigation';
+
+const boatGpsOffWhileArmed =
+    'The anchor alarm is on. Turning this off will set off the GPS lost '
+    'alarm. Turn off?';
+const simulatorWhileArmed =
+    'The anchor alarm is on and will keep using the real GPS.';
+
+const _allFilesExplanation =
+    'Chart files are large and are read straight from where you keep them. '
+    'Android needs "All files access" for that. The next screen asks for '
+    'it.';
+
+/// Chart folders, Boat GPS, simulator, colour mode and About.
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({
+    super.key,
+    required this.api,
+    required this.watch,
+    required this.mode,
+    required this.onModeChanged,
+    required this.mapCentre,
+    this.platform = const DefaultSettingsPlatform(),
+  });
+
+  final EngineApi api;
+  final AnchorWatch watch;
+
+  /// The colour mode now; the app sets the theme from it.
+  final ValueListenable<ColourModeDto> mode;
+  final ValueChanged<ColourModeDto> onModeChanged;
+
+  /// Where the simulator starts: the centre of the chart.
+  final LatLng Function() mapCentre;
+  final SettingsPlatform platform;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late List<String> _dirs;
+  late List<ChartErrorDto> _errors;
+  bool _scanning = false;
+  String? _folderError;
+
+  /// The folder picker is missing; the user types a path instead.
+  bool _typing = false;
+  final _pathController = TextEditingController();
+
+  bool _boat = false;
+  String? _boatError;
+
+  final _speed = TextEditingController(text: '5');
+  final _course = TextEditingController(text: '0');
+  String? _simError;
+
+  late final Future<String> _version = widget.platform.version();
+
+  EngineApi get _api => widget.api;
+
+  @override
+  void initState() {
+    super.initState();
+    _dirs = _api.chartDirs();
+    _errors = _api.chartErrors();
+    try {
+      _boat = _api.boatGps() ?? false;
+    } on BridgeError {
+      _boat = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pathController.dispose();
+    _speed.dispose();
+    _course.dispose();
+    super.dispose();
+  }
+
+  String _say(BridgeError e) =>
+      e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message;
+
+  // ---- Chart folders ----
+
+  Future<void> _addFolder() async {
+    setState(() => _folderError = null);
+    final platform = widget.platform;
+    if (platform.needsAllFilesAccess && !await platform.hasAllFilesAccess()) {
+      if (!mounted) return;
+      final go = await _confirm(
+        title: 'All files access',
+        body: _allFilesExplanation,
+        okKey: const Key('allFilesContinue'),
+        okLabel: 'Continue',
+      );
+      if (!go || !mounted) return;
+      if (!await platform.requestAllFilesAccess()) {
+        if (!mounted) return;
+        setState(
+          () => _folderError =
+              'Without "All files access" the charts cannot be read. Turn '
+              'it on for Dhruva in the Android settings, then try again.',
+        );
+        return;
+      }
+    }
+    String? picked;
+    try {
+      picked = await platform.pickDirectory();
+    } on PickerUnavailable {
+      if (!mounted) return;
+      setState(() {
+        _typing = true;
+        _folderError =
+            'The folder picker is not available on this computer (it needs '
+            'zenity or kdialog). Type the path of the folder instead.';
+      });
+      return;
+    }
+    if (!mounted || picked == null) return;
+    await _applyDirs([..._dirs, picked]);
+  }
+
+  Future<void> _addTyped() async {
+    final path = _pathController.text.trim();
+    if (path.isEmpty) return;
+    await _applyDirs([..._dirs, path]);
+    if (mounted && _folderError == null) {
+      setState(() {
+        _typing = false;
+        _pathController.clear();
+      });
+    }
+  }
+
+  Future<void> _removeFolder(int i) => _applyDirs([..._dirs]..removeAt(i));
+
+  Future<void> _applyDirs(List<String> dirs) async {
+    final unique = <String>[
+      for (final d in dirs)
+        if (!dirs.sublist(0, dirs.indexOf(d)).contains(d)) d,
+    ];
+    setState(() {
+      _scanning = true;
+      _folderError = null;
+    });
+    try {
+      final errors = await _api.setChartDirs(unique);
+      if (!mounted) return;
+      setState(() {
+        _dirs = _api.chartDirs();
+        _errors = errors;
+      });
+    } on BridgeError catch (e) {
+      if (!mounted) return;
+      setState(() => _folderError = _say(e));
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
+  // ---- Boat GPS ----
+
+  Future<void> _setBoat(bool on) async {
+    setState(() => _boatError = null);
+    if (!on && widget.watch.armed) {
+      final ok = await _confirm(
+        title: 'Turn off Boat GPS?',
+        body: boatGpsOffWhileArmed,
+        okLabel: 'Turn off',
+      );
+      if (!ok || !mounted) return;
+    }
+    try {
+      _api.setBoatGps(on);
+      setState(() => _boat = on);
+    } on BridgeError catch (e) {
+      setState(() => _boatError = _say(e));
+    }
+  }
+
+  // ---- Simulator ----
+
+  double? _number(String text) =>
+      double.tryParse(text.trim().replaceAll(',', '.'));
+
+  Future<void> _setSimulator(bool on) async {
+    setState(() => _simError = null);
+    if (!on) {
+      _try(() => _api.setSimulator(null));
+      return;
+    }
+    final speed = _number(_speed.text);
+    final course = _number(_course.text);
+    if (speed == null || speed < 0 || speed > 99) {
+      setState(() => _simError = 'Speed must be 0 to 99 knots.');
+      return;
+    }
+    if (course == null || course < 0 || course > 360) {
+      setState(() => _simError = 'Course must be 0 to 360 degrees.');
+      return;
+    }
+    if (widget.watch.armed) {
+      final ok = await _confirm(
+        title: 'Start the simulator?',
+        body: simulatorWhileArmed,
+        okLabel: 'Start',
+      );
+      if (!ok || !mounted) return;
+    }
+    final at = widget.mapCentre();
+    _try(
+      () => _api.setSimulator(
+        SimConfigDto(
+          start: LatLonDto(lat: at.latitude, lon: at.longitude),
+          sogKn: speed,
+          cogDeg: course % 360,
+        ),
+      ),
+    );
+  }
+
+  void _try(void Function() action) {
+    try {
+      action();
+    } on BridgeError catch (e) {
+      setState(() => _simError = _say(e));
+    }
+  }
+
+  // ---- Shared ----
+
+  Future<bool> _confirm({
+    required String title,
+    required String body,
+    required String okLabel,
+    Key okKey = const Key('confirmOk'),
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            key: const Key('confirmCancel'),
+            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            onPressed: () => Navigator.of(dialog).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: okKey,
+            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            onPressed: () => Navigator.of(dialog).pop(true),
+            child: Text(okLabel),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final heading = theme.textTheme.headlineSmall?.copyWith(
+      fontWeight: FontWeight.w800,
+    );
+    return DhruvaPage(
+      api: _api,
+      title: 'Settings',
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          Text('Chart folders', style: heading),
+          const SizedBox(height: 8),
+          ..._folders(theme),
+          const SizedBox(height: 32),
+          Text('Boat GPS', style: heading),
+          const SizedBox(height: 8),
+          _switchRow(
+            theme,
+            switchKey: const Key('boatGpsSwitch'),
+            title: 'This device is the boat GPS',
+            subtitle: boatGpsQuestion,
+            value: _boat,
+            onChanged: _setBoat,
+          ),
+          if (_boatError != null) _notice(theme, _boatError!),
+          const SizedBox(height: 32),
+          Text('Simulator', style: heading),
+          const SizedBox(height: 8),
+          ..._simulator(theme),
+          const SizedBox(height: 32),
+          Text('Colour mode', style: heading),
+          const SizedBox(height: 8),
+          _modes(),
+          const SizedBox(height: 32),
+          Text('About', key: const Key('aboutSection'), style: heading),
+          const SizedBox(height: 8),
+          ..._about(theme),
+        ],
+      ),
+    );
+  }
+
+  Widget _notice(ThemeData theme, String text, {Key? key}) => Container(
+    key: key,
+    margin: const EdgeInsets.symmetric(vertical: 8),
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      border: Border.all(color: theme.colorScheme.primary, width: 3),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Text(text, style: theme.textTheme.titleMedium),
+  );
+
+  Widget _switchRow(
+    ThemeData theme, {
+    required Key switchKey,
+    required String title,
+    String? subtitle,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) => InkWell(
+    onTap: onChanged == null ? null : () => onChanged(!value),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 64),
+      child: Row(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: theme.textTheme.titleLarge),
+                  if (subtitle != null)
+                    Text(subtitle, style: theme.textTheme.bodyLarge),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Switch(key: switchKey, value: value, onChanged: onChanged),
+        ],
+      ),
+    ),
+  );
+
+  List<Widget> _folders(ThemeData theme) {
+    final count = _api
+        .charts()
+        .where((c) => c.kind != ChartKindDto.basemap)
+        .length;
+    return [
+      if (_dirs.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            'No chart folders yet.',
+            style: theme.textTheme.bodyLarge,
+          ),
+        ),
+      for (var i = 0; i < _dirs.length; i++)
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 56),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(_dirs[i], style: theme.textTheme.titleMedium),
+              ),
+              IconButton(
+                key: Key('removeFolder$i'),
+                tooltip: 'Remove folder',
+                constraints: const BoxConstraints.tightFor(
+                  width: 56,
+                  height: 56,
+                ),
+                onPressed: _scanning ? null : () => _removeFolder(i),
+                icon: const Icon(Icons.delete),
+              ),
+            ],
+          ),
+        ),
+      const SizedBox(height: 8),
+      SizedBox(
+        height: 56,
+        child: FilledButton.icon(
+          key: const Key('addFolderButton'),
+          onPressed: _scanning ? null : _addFolder,
+          icon: const Icon(Icons.create_new_folder),
+          label: const Text('Add chart folder'),
+        ),
+      ),
+      if (_folderError != null)
+        _notice(theme, _folderError!, key: const Key('folderError')),
+      if (_typing) ...[
+        const SizedBox(height: 8),
+        TextField(
+          key: const Key('folderPathField'),
+          controller: _pathController,
+          style: theme.textTheme.titleLarge,
+          decoration: const InputDecoration(
+            labelText: 'Folder path',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => _addTyped(),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 56,
+          child: OutlinedButton(
+            key: const Key('folderPathAdd'),
+            onPressed: _scanning ? null : _addTyped,
+            child: const Text('Add this path'),
+          ),
+        ),
+      ],
+      const SizedBox(height: 16),
+      if (_scanning)
+        Text('Reading charts…', style: theme.textTheme.titleLarge)
+      else ...[
+        Text(
+          count == 1 ? '1 chart loaded' : '$count charts loaded',
+          key: const Key('chartCount'),
+          style: theme.textTheme.titleLarge,
+        ),
+        if (_errors.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            _errors.length == 1
+                ? '1 file failed'
+                : '${_errors.length} files failed',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          for (final e in _errors)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(e.path, style: theme.textTheme.titleMedium),
+                  Text(e.message, style: theme.textTheme.bodyLarge),
+                ],
+              ),
+            ),
+        ],
+      ],
+    ];
+  }
+
+  List<Widget> _simulator(ThemeData theme) => [
+    ValueListenableBuilder<bool>(
+      valueListenable: _api.simulating,
+      builder: (context, on, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _switchRow(
+            theme,
+            switchKey: const Key('simulatorSwitch'),
+            title: 'Simulator',
+            subtitle:
+                'A pretend boat that starts at the centre of the chart. '
+                'It is off again after the app restarts.',
+            value: on,
+            onChanged: _setSimulator,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('simSpeedField'),
+                  controller: _speed,
+                  enabled: !on,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  style: theme.textTheme.titleLarge,
+                  decoration: const InputDecoration(
+                    labelText: 'Speed (kn)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: TextField(
+                  key: const Key('simCourseField'),
+                  controller: _course,
+                  enabled: !on,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  style: theme.textTheme.titleLarge,
+                  decoration: const InputDecoration(
+                    labelText: 'Course (°)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_simError != null)
+            _notice(theme, _simError!, key: const Key('simError')),
+        ],
+      ),
+    ),
+  ];
+
+  Widget _modes() => ValueListenableBuilder<ColourModeDto>(
+    valueListenable: widget.mode,
+    builder: (context, current, _) => Row(
+      children: [
+        for (final m in ColourModeDto.values) ...[
+          if (m != ColourModeDto.values.first) const SizedBox(width: 12),
+          Expanded(
+            child: SizedBox(
+              height: 56,
+              child: m == current
+                  ? FilledButton(
+                      key: Key('mode_${m.name}'),
+                      onPressed: () => widget.onModeChanged(m),
+                      child: Text(_modeName(m)),
+                    )
+                  : OutlinedButton(
+                      key: Key('mode_${m.name}'),
+                      onPressed: () => widget.onModeChanged(m),
+                      child: Text(_modeName(m)),
+                    ),
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  String _modeName(ColourModeDto m) => switch (m) {
+    ColourModeDto.day => 'Day',
+    ColourModeDto.dusk => 'Dusk',
+    ColourModeDto.night => 'Night',
+  };
+
+  List<Widget> _about(ThemeData theme) => [
+    Text(appName, style: theme.textTheme.titleLarge),
+    FutureBuilder<String>(
+      future: _version,
+      builder: (context, snap) => Text(
+        snap.hasData ? 'Version ${snap.data}' : '',
+        style: theme.textTheme.bodyLarge,
+      ),
+    ),
+    const SizedBox(height: 8),
+    Text(licenceLine, style: theme.textTheme.bodyLarge),
+    const SizedBox(height: 16),
+    Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.colorScheme.primary, width: 3),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        notForNavigation,
+        style: theme.textTheme.headlineSmall?.copyWith(
+          fontWeight: FontWeight.w900,
+        ),
+      ),
+    ),
+    const SizedBox(height: 24),
+  ];
+}

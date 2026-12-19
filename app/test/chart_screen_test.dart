@@ -150,4 +150,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('SIMULATOR — not real GPS'), findsNothing);
   });
+
+  testWidgets('menu_opens_settings_and_mode_change_themes_the_app', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chart folders'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('mode_night')));
+    await settle(tester);
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+    expect(scaffold.backgroundColor, const Color(0xFF000000));
+    // The page stays open and shows the new mode as chosen.
+    expect(find.byType(FilledButton), findsWidgets);
+  });
 }

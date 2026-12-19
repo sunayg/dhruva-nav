@@ -21,8 +21,8 @@ void main() {
 
 /// Developer switch: `DHRUVA_SIM=1` in the environment (Linux) or
 /// `--dart-define=DHRUVA_SIM=1` (any platform) starts the simulator at
-/// launch: 6 kn heading 250° off Mumbai. Real simulator controls come with
-/// the settings screen.
+/// launch: 6 kn heading 250° off Mumbai. The settings screen has the
+/// everyday simulator controls.
 bool get _simRequested =>
     const bool.fromEnvironment('DHRUVA_SIM') ||
     Platform.environment['DHRUVA_SIM'] == '1';

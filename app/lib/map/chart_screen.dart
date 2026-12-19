@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -14,6 +15,7 @@ import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../settings/settings_screen.dart';
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -34,6 +36,8 @@ class ChartScreen extends StatefulWidget {
     required this.watch,
     required this.mode,
     required this.onCycleMode,
+    required this.modeListenable,
+    required this.onSetMode,
     this.mapController,
   });
 
@@ -43,6 +47,11 @@ class ChartScreen extends StatefulWidget {
   final AnchorWatch watch;
   final ColourModeDto mode;
   final VoidCallback onCycleMode;
+
+  /// The same colour mode as a listenable, for pages that stay open while
+  /// it changes, and the way to set it directly.
+  final ValueListenable<ColourModeDto> modeListenable;
+  final ValueChanged<ColourModeDto> onSetMode;
   final MapController? mapController;
 
   /// Where the chart opens before any fix: Mumbai.
@@ -461,7 +470,6 @@ class _ChartScreenState extends State<ChartScreen> {
           title: Text(name),
           onTap: () => choose(onTap),
         );
-        void soon(String name) => _say('$name: not available yet');
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
@@ -475,11 +483,27 @@ class _ChartScreenState extends State<ChartScreen> {
                 _toggleRecording,
               ),
               item(Icons.anchor, 'Anchor', _openAnchor),
-              item(Icons.settings, 'Settings', () => soon('Settings')),
+              item(Icons.settings, 'Settings', _openSettings),
             ],
           ),
         );
       },
+    );
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (page) => SettingsScreen(
+          api: widget.api,
+          watch: widget.watch,
+          mode: widget.modeListenable,
+          onModeChanged: widget.onSetMode,
+          mapCentre: () => _mapReady
+              ? _map.camera.center
+              : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos)),
+        ),
+      ),
     );
   }
 

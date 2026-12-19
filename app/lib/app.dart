@@ -32,6 +32,7 @@ class DhruvaApp extends StatefulWidget {
 
 class _DhruvaAppState extends State<DhruvaApp> {
   ColourModeDto _mode = ColourModeDto.day;
+  final _modeNotifier = ValueNotifier(ColourModeDto.day);
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -51,15 +52,19 @@ class _DhruvaAppState extends State<DhruvaApp> {
   @override
   void dispose() {
     _watch.dispose();
+    _modeNotifier.dispose();
     super.dispose();
   }
 
-  void _cycleMode() => setState(() {
-    _mode = switch (_mode) {
-      ColourModeDto.day => ColourModeDto.dusk,
-      ColourModeDto.dusk => ColourModeDto.night,
-      ColourModeDto.night => ColourModeDto.day,
-    };
+  void _setMode(ColourModeDto m) {
+    setState(() => _mode = m);
+    _modeNotifier.value = m;
+  }
+
+  void _cycleMode() => _setMode(switch (_mode) {
+    ColourModeDto.day => ColourModeDto.dusk,
+    ColourModeDto.dusk => ColourModeDto.night,
+    ColourModeDto.night => ColourModeDto.day,
   });
 
   @override
@@ -81,6 +86,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
       watch: _watch,
       mode: _mode,
       onCycleMode: _cycleMode,
+      modeListenable: _modeNotifier,
+      onSetMode: _setMode,
       mapController: widget.mapController,
     ),
   );
