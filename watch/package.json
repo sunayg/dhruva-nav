@@ -1,0 +1,11 @@
+{
+  "name": "dhruva-watch",
+  "version": "0.1.0",
+  "description": "Dhruva Zepp OS watch app (skeleton)",
+  "main": "app.js",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "devDependencies": {
+    "@zeppos/device-types": "^3.0.0"
+  }
+}
