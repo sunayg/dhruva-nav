@@ -10,7 +10,7 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
-use crate::error::ChartError;
+use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{TileId, tile_bounds, zoom_for_scale};
@@ -27,6 +27,10 @@ const MAX_OVERZOOM_SKIP: u8 = 4;
 
 const SHP_STEMS: [&str; 5] = ["crude_10x10", "low", "medium", "high", "full"];
 const GSHHS_LETTERS: [&str; 5] = ["c", "l", "i", "h", "f"];
+
+/// Opens one file as a chart; `None` if it is not a chart file.
+#[doc(hidden)]
+pub type FileOpener = dyn Fn(&Path) -> Option<Result<Arc<dyn ChartSource>, ChartError>>;
 
 struct Entry {
     source: Arc<dyn ChartSource>,
@@ -54,11 +58,32 @@ impl Catalog {
     /// Scan `dirs` recursively. A file that fails to open is reported in
     /// `errors` and scanning goes on.
     pub fn scan(dirs: &[PathBuf]) -> ScanReport {
+        Self::scan_with(dirs, &Catalog::open_file)
+    }
+
+    /// Open one file as a chart by its extension; `None` if it is not a
+    /// chart file. What [`Catalog::scan`] uses.
+    #[doc(hidden)]
+    pub fn open_file(p: &Path) -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        Some(match ext.as_deref() {
+            Some("kap") => BsbChart::open(p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
+            Some("mbtiles") => MbTilesChart::open(p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
+            _ => return None,
+        })
+    }
+
+    /// [`Catalog::scan`] with another way to open files. Test hook.
+    #[doc(hidden)]
+    pub fn scan_with(dirs: &[PathBuf], open: &FileOpener) -> ScanReport {
         let mut cat = Catalog::default();
         let mut errors = Vec::new();
         let mut seen = HashSet::new();
         for d in dirs {
-            walk(d, 0, &mut cat, &mut errors, &mut seen);
+            walk(d, 0, open, &mut cat, &mut errors, &mut seen);
         }
         // Stable order whatever the file system returned.
         cat.entries
@@ -113,6 +138,7 @@ impl Catalog {
 fn walk(
     dir: &Path,
     depth: usize,
+    open: &FileOpener,
     cat: &mut Catalog,
     errors: &mut Vec<(PathBuf, ChartError)>,
     seen: &mut HashSet<PathBuf>,
@@ -155,7 +181,7 @@ fn walk(
         .iter()
         .any(|l| has_file(dir, &format!("poly-{l}-1.dat")));
     if is_shp_dir {
-        match ShapeBasemap::open(dir) {
+        match catch_panic(|| ShapeBasemap::open(dir)) {
             Ok(b) => cat.entries.push(Entry {
                 source: Arc::new(b),
                 shapefile_basemap: true,
@@ -164,7 +190,7 @@ fn walk(
         }
     }
     if is_gshhs_dir {
-        match GshhsBasemap::open(dir) {
+        match catch_panic(|| GshhsBasemap::open(dir)) {
             Ok(b) => cat.entries.push(Entry {
                 source: Arc::new(b),
                 shapefile_basemap: false,
@@ -185,17 +211,14 @@ fn walk(
         // `metadata` follows symlinks; a dangling link is simply skipped.
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {
-            walk(&p, depth + 1, cat, errors, seen);
+            walk(&p, depth + 1, open, cat, errors, seen);
             continue;
         }
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        let opened: Result<Arc<dyn ChartSource>, ChartError> = match ext.as_deref() {
-            Some("kap") => BsbChart::open(&p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
-            Some("mbtiles") => MbTilesChart::open(&p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
-            _ => continue,
+        // A reader bug in one file must not stop the scan (or every launch).
+        let opened = match catch_panic(|| Ok(open(&p))) {
+            Ok(None) => continue,
+            Ok(Some(r)) => r,
+            Err(e) => Err(e),
         };
         match opened {
             Ok(source) => cat.entries.push(Entry {

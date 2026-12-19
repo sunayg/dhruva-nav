@@ -3,7 +3,7 @@
 //! Stacks charts into 256 px PNG tiles, with a cache.
 
 use crate::catalog::Catalog;
-use crate::error::ChartError;
+use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use dhruva_core::{ColourMode, TileId};
 use image::codecs::png::PngEncoder;
@@ -43,7 +43,7 @@ impl TileRenderer {
     }
 
     /// PNG bytes of `tile`. Sea first, then each chart coarse to fine. A chart
-    /// that fails is skipped for that tile.
+    /// that fails (or panics) is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
         if tile.z > MAX_ZOOM
             || u64::from(tile.x) >= 1u64 << tile.z
@@ -62,7 +62,8 @@ impl TileRenderer {
         canvas.fill(tiny_skia::Color::from_rgba8(s[0], s[1], s[2], s[3]));
         let mut all_ok = true;
         for chart in self.catalog.charts_for(tile) {
-            if chart.render_into(tile, mode, &mut canvas).is_err() {
+            // A panic in one chart's reader skips that chart, like an error.
+            if catch_panic(|| chart.render_into(tile, mode, &mut canvas)).is_err() {
                 self.chart_failures.fetch_add(1, Ordering::Relaxed);
                 all_ok = false;
             }

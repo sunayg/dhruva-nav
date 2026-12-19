@@ -449,3 +449,84 @@ fn cache_holds_at_most_512_tiles() {
         "oldest entry should be evicted"
     );
 }
+
+#[test]
+fn a_chart_that_panics_while_opening_is_reported_and_scanning_goes_on() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let b = Bounds {
+        south: 10.0,
+        west: 70.0,
+        north: 11.0,
+        east: 71.0,
+    };
+    solid_kap(&dir.path().join("a.kap"), b, [200, 0, 0], 50_000);
+    solid_kap(&dir.path().join("boom.kap"), b, [0, 200, 0], 50_000);
+    solid_kap(&dir.path().join("c.kap"), b, [0, 0, 200], 50_000);
+    let open = |p: &Path| {
+        if p.ends_with("boom.kap") {
+            panic!("reader bug");
+        }
+        Catalog::open_file(p)
+    };
+    let report = Catalog::scan_with(&[dir.path().to_path_buf()], &open);
+    assert_eq!(report.catalog.charts().len(), 2);
+    assert_eq!(report.errors.len(), 1);
+    let (p, e) = &report.errors[0];
+    assert!(p.ends_with("boom.kap"), "{p:?}");
+    assert!(e.to_string().contains("reader bug"), "{e}");
+}
+
+/// Draws nothing; panics instead.
+struct Panicky(ChartInfo);
+
+impl ChartSource for Panicky {
+    fn info(&self) -> &ChartInfo {
+        &self.0
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        panic!("render bug")
+    }
+}
+
+#[test]
+fn a_chart_that_panics_while_drawing_is_skipped() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let b = Bounds {
+        south: 10.0,
+        west: 70.0,
+        north: 11.0,
+        east: 71.0,
+    };
+    solid_kap(&dir.path().join("a.kap"), b, [200, 0, 0], 50_000);
+    let mut cat = scan(dir.path()).catalog;
+    cat.add(Arc::new(Panicky(ChartInfo {
+        path: dir.path().join("panicky"),
+        name: "panicky".into(),
+        kind: ChartKind::Bsb,
+        bounds: b,
+        scale: 50_000,
+    })));
+    let r = TileRenderer::new(Arc::new(cat));
+    let (x, y) = lonlat_to_world_px(
+        LatLon {
+            lat: 10.5,
+            lon: 70.5,
+        },
+        9,
+    );
+    let t = TileId {
+        z: 9,
+        x: (x / 256.0) as u32,
+        y: (y / 256.0) as u32,
+    };
+    let png = r.render_png(t, ColourMode::Day).unwrap();
+    let img = decode(&png);
+    let (px, py) = ((x % 256.0) as u32, (y % 256.0) as u32);
+    assert_eq!(img.get_pixel(px, py).0, [200, 0, 0, 255]);
+    assert_eq!(r.chart_failures(), 1);
+}
