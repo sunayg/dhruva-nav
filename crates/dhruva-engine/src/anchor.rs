@@ -24,8 +24,10 @@
 //! `on_tick` (system time). Every timer (5 s drag span, 30 s GpsLost, 30 s
 //! PoorAccuracy) uses it. `fix.time` (GPS time) is never used, so GPS clock
 //! skew, a future-stamped fix or an out-of-order timestamp cannot delay or
-//! cause an alarm. The clock only moves forward: a `now` older than one
-//! already seen is treated as the latest one seen.
+//! cause an alarm. If `now` steps backwards (NTP or manual clock change),
+//! every stored receive time is shifted back by the same step and the clock
+//! is set to `now`: elapsed times are preserved and all timers keep running.
+//! A forward step can raise a false `GpsLost` (loud, never silent).
 //!
 //! # Precedence
 //! 1. `Disarmed` (not armed).
@@ -83,7 +85,7 @@ pub struct AnchorWatch {
     cfg: Option<AnchorConfig>,
     state: AnchorState,
     armed_at: DateTime<Utc>,
-    /// Latest receive time seen; never decreases.
+    /// Receive time of the latest call (re-based if the system clock stepped back).
     clock: DateTime<Utc>,
     /// Receive time of the newest fix of any quality.
     last_fix: Option<DateTime<Utc>>,
@@ -164,8 +166,8 @@ impl AnchorWatch {
         let Some(cfg) = self.cfg else {
             return AnchorState::Disarmed;
         };
-        self.clock = self.clock.max(now);
-        let rx = self.clock;
+        self.advance(now);
+        let rx = now;
         self.last_fix = Some(rx);
 
         let accuracy_ok = fix.accuracy_m.is_none_or(|a| a <= cfg.radius_m / 2.0);
@@ -205,9 +207,22 @@ impl AnchorWatch {
         if self.cfg.is_none() {
             return AnchorState::Disarmed;
         }
-        self.clock = self.clock.max(now);
+        self.advance(now);
         self.state = self.evaluate();
         self.state()
+    }
+
+    /// Move the clock to `now`. On a backward step, shift every stored
+    /// receive time back by the step so elapsed durations are unchanged.
+    fn advance(&mut self, now: DateTime<Utc>) {
+        if now < self.clock {
+            let step = self.clock - now;
+            self.armed_at -= step;
+            self.last_fix = self.last_fix.map(|t| t - step);
+            self.last_good = self.last_good.map(|t| t - step);
+            self.run = self.run.map(|(t, n)| (t - step, n));
+        }
+        self.clock = now;
     }
 
     /// Pure function of the stored history and `clock`; see the precedence
@@ -659,11 +674,11 @@ mod tests {
     }
 
     #[test]
-    fn clock_never_goes_backwards() {
+    fn clock_step_back_keeps_elapsed_time() {
         let mut w = armed();
         w.on_fix(&good(0, 10.0), at(0));
         assert!(w.on_tick(at(40)).is_alarm());
-        // An older `now` must not clear GpsLost.
+        // A backward step must not clear GpsLost (elapsed time is kept).
         assert!(w.on_tick(at(10)).is_alarm());
         assert!(matches!(
             w.on_fix(&good(2, 10.0), at(2)),
@@ -694,5 +709,59 @@ mod tests {
             radius_m: R,
         };
         assert!(w.arm(bad, t0()).is_err());
+    }
+
+    #[test]
+    fn backward_clock_step_during_drag_run_still_alarms() {
+        let mut w = armed();
+        let hour = Duration::hours(1);
+        w.on_fix(&good(0, 200.0), at(0));
+        w.on_fix(&good(1, 200.0), at(1));
+        w.on_fix(&good(2, 200.0), at(2));
+        // System clock steps back one hour; fixes keep coming at 1 Hz.
+        let mut first = None;
+        for k in 3..20 {
+            let now = at(k) - hour;
+            if w.on_fix(&good(k, 200.0), now).is_alarm() && first.is_none() {
+                first = Some(k);
+            }
+        }
+        // The step swallows the 1 s between fixes 2 and 3, so the run
+        // reaches 5 s one fix later than without a step.
+        assert_eq!(first, Some(6));
+    }
+
+    #[test]
+    fn backward_clock_step_during_gps_loss_still_alarms() {
+        let mut w = armed();
+        let hour = Duration::hours(1);
+        w.on_fix(&good(0, 10.0), at(0));
+        assert!(!w.on_tick(at(10) - hour).is_alarm());
+        // The step itself counts as 0 s; 30 s of tick time must follow.
+        assert!(!w.on_tick(at(39) - hour).is_alarm());
+        assert!(matches!(
+            w.on_tick(at(40) - hour),
+            AnchorState::GpsLost { .. }
+        ));
+    }
+
+    #[test]
+    fn rearm_mid_run_clears_run() {
+        let mut w = armed();
+        w.on_fix(&good(0, 200.0), at(0));
+        w.on_fix(&good(2, 200.0), at(2));
+        w.arm(
+            AnchorConfig {
+                anchor: anchor(),
+                radius_m: R,
+            },
+            at(3),
+        )
+        .unwrap();
+        // Old run is gone: needs a fresh 3 fixes spanning 5 s.
+        w.on_fix(&good(4, 200.0), at(4));
+        w.on_fix(&good(6, 200.0), at(6));
+        assert!(!w.on_fix(&good(8, 200.0), at(8)).is_alarm());
+        assert!(w.on_fix(&good(9, 200.0), at(9)).is_alarm());
     }
 }
