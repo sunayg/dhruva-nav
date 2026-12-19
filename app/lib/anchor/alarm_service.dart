@@ -292,24 +292,49 @@ void anchorWatchdogCallback() {
   FlutterForegroundTask.setTaskHandler(_WatchdogHandler());
 }
 
+/// Whether the main isolate's heartbeats have stopped, timed on a
+/// monotonic clock (a [Stopwatch]): a wall-clock change (NTP, the user,
+/// a time zone) must not raise a false warning or hide a real one.
+class HeartbeatMonitor {
+  /// [elapsed] replaces the stopwatch in tests: time since an arbitrary
+  /// start, never going backwards.
+  HeartbeatMonitor({Duration Function()? elapsed})
+    : _elapsed = elapsed ?? _stopwatch() {
+    beat();
+  }
+
+  final Duration Function() _elapsed;
+  late Duration _lastBeat;
+
+  static Duration Function() _stopwatch() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
+
+  void beat() => _lastBeat = _elapsed();
+
+  /// No beat for [_watchdogTimeout].
+  bool get overdue => _elapsed() - _lastBeat >= _watchdogTimeout;
+}
+
 /// The main isolate sends a heartbeat every 5 s while the anchor is armed.
 /// If they stop for 30 s (the app was swiped away, or its isolate died)
 /// nothing is watching the anchor any more: sound the system alarm and say
 /// so. It stops when heartbeats come back or the service stops.
 class _WatchdogHandler extends TaskHandler {
-  DateTime _lastBeat = DateTime.now();
+  final _beats = HeartbeatMonitor();
   bool _warned = false;
   AndroidFlutterLocalNotificationsPlugin? _notes;
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
-    _lastBeat = DateTime.now();
+    _beats.beat();
   }
 
   @override
   void onReceiveData(Object data) {
     if (data != _heartbeat) return;
-    _lastBeat = DateTime.now();
+    _beats.beat();
     if (_warned) {
       _warned = false;
       unawaited(_notes?.cancel(id: _watchdogNotificationId));
@@ -318,9 +343,7 @@ class _WatchdogHandler extends TaskHandler {
 
   @override
   void onRepeatEvent(DateTime timestamp) {
-    if (_warned || DateTime.now().difference(_lastBeat) < _watchdogTimeout) {
-      return;
-    }
+    if (_warned || !_beats.overdue) return;
     _warned = true;
     unawaited(_warn());
   }
