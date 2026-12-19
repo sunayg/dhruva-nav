@@ -21,6 +21,9 @@ const maxRadiusM = 300.0;
 /// long if the watch is still in alarm.
 const resoundAfter = Duration(minutes: 2);
 
+/// The longest the watch waits for the alarm player to stop.
+const playerCallTimeout = Duration(seconds: 10);
+
 const monitorLostText =
     "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
     'Restart Dhruva.';
@@ -362,7 +365,8 @@ class AnchorWatch extends ChangeNotifier {
     _setOverLockScreen(false);
     notifyListeners();
     try {
-      await player.stop();
+      // Bounded: a stop that never answers must not block the disarm.
+      await player.stop().timeout(playerCallTimeout);
     } catch (e) {
       soundError = 'The alarm sound could not be stopped: $e';
     }

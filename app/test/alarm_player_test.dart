@@ -33,12 +33,22 @@ class FakeAlarmAudio implements AlarmAudio {
   Future<void> raiseVolume() async => raises++;
   @override
   Future<void> restoreVolume() async => restores++;
+
+  /// Two prepares were running at once.
+  bool overlapped = false;
+  int _preparing = 0;
+
   @override
   Future<void> prepare({required bool fresh}) async {
     prepares++;
     if (fresh) freshPrepares++;
-    final hold = holdPrepare;
-    if (hold != null) await hold.future;
+    if (++_preparing > 1) overlapped = true;
+    try {
+      final hold = holdPrepare;
+      if (hold != null) await hold.future;
+    } finally {
+      _preparing--;
+    }
   }
 
   @override
@@ -101,7 +111,10 @@ void main() {
     unawaited(player.play());
     await tester.pump();
     await tester.pump(every); // baseline
-    await tester.pump(every); // stuck
+    await tester.pump(every); // stuck once: could be a slow check
+    await tester.pump();
+    expect(audio.freshPrepares, 0, reason: 'one stuck reading is not enough');
+    await tester.pump(every); // stuck twice
     await tester.pump();
     expect(audio.freshPrepares, 1, reason: 'a real rebuild, not a no-op');
     expect(audio.resumes, 2);
@@ -118,11 +131,12 @@ void main() {
     audio.advancing = false;
     unawaited(player.play());
     await tester.pump();
-    for (var i = 0; i < 4; i++) {
+    // Each failure: a baseline reading, then two stuck ones.
+    for (var i = 0; i < 7; i++) {
       await tester.pump(every);
     }
     expect(errors, isEmpty, reason: 'two failures so far');
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 2; i++) {
       await tester.pump(every);
     }
     expect(errors, isNotEmpty, reason: 'third failed restart is told');
@@ -180,12 +194,11 @@ void main() {
     await player.stop();
   });
 
-  testWidgets('play_after_stop_during_pending_play_starts_again', (
-    tester,
-  ) async {
+  testWidgets('new_play_waits_for_stale_play_from_before_stop', (tester) async {
     // Built inside the test so its listeners run on the fake clock.
     player = AndroidAlarmPlayer(audio: audio, checkEvery: every);
-    audio.holdPrepare = Completer<void>();
+    final first = Completer<void>();
+    audio.holdPrepare = first;
     unawaited(player.play());
     await tester.pump();
     await player.stop();
@@ -193,10 +206,54 @@ void main() {
     audio.holdPrepare = second;
     unawaited(player.play());
     await tester.pump();
+    expect(audio.prepares, 1, reason: 'waits for the stale play to end');
+
+    first.complete(); // completes AFTER the second play began
+    await tester.pump();
+    expect(audio.prepares, 2);
     second.complete();
     await tester.pump();
+    expect(audio.overlapped, isFalse);
     expect(audio.sounding, isTrue);
     expect(audio.resumes, 1);
+    expect(player.playingForTest, isTrue);
+    await player.stop();
+  });
+
+  testWidgets('play_that_never_answers_times_out_and_reports', (tester) async {
+    // Built inside the test so its listeners run on the fake clock.
+    player = AndroidAlarmPlayer(audio: audio, checkEvery: every);
+    audio.holdPrepare = Completer<void>(); // never completes
+    player.play().catchError((Object e) => errors.add(e));
+    await tester.pump(const Duration(seconds: 9));
+    expect(errors, isEmpty);
+    await tester.pump(const Duration(seconds: 2));
+    expect(errors, hasLength(1), reason: 'SOUND FAILED, not silence');
+
+    audio.holdPrepare = null;
+    unawaited(player.play());
+    await tester.pump();
+    expect(audio.freshPrepares, 1, reason: 'rebuilt after the timeout');
+    expect(audio.sounding, isTrue);
+    await player.stop();
+  });
+
+  testWidgets('no_position_check_while_a_play_is_in_flight', (tester) async {
+    // Built inside the test so its listeners run on the fake clock.
+    player = AndroidAlarmPlayer(audio: audio, checkEvery: every);
+    listenLikeTheWatch();
+    audio.advancing = false;
+    unawaited(player.play());
+    await tester.pump();
+    await tester.pump(every * 2);
+    audio.holdPrepare = Completer<void>(); // the rebuild will hang a while
+    await tester.pump(every); // third reading: first failure, rebuild starts
+    await tester.pump();
+    expect(player.failuresForTest, 1);
+    await tester.pump(const Duration(seconds: 8));
+    expect(player.failuresForTest, 1, reason: 'no checks during the rebuild');
+    audio.holdPrepare!.complete();
+    await tester.pump();
     await player.stop();
   });
 }

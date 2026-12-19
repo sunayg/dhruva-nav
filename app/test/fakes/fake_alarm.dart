@@ -85,9 +85,14 @@ class FakeAlarmPlayer implements AlarmPlayer {
     playing = true;
   }
 
+  /// When set, [stop] waits for it.
+  Completer<void>? holdStop;
+
   @override
   Future<void> stop() async {
     stops++;
     playing = false;
+    final hold = holdStop;
+    if (hold != null) await hold.future;
   }
 }

@@ -651,4 +651,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('SOUND FAILED'), findsNothing);
   });
+
+  // Fix round 3.
+  testWidgets('stop_that_never_returns_still_disarms', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.holdStop = Completer<void>(); // never completes
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pump(const Duration(seconds: 11));
+    expect(api.disarms, 1);
+    expect(find.textContaining('could not be stopped'), findsOneWidget);
+  });
 }
