@@ -553,8 +553,17 @@ impl Engine {
         lock(&self.inner.core).store.list_routes()
     }
 
+    /// Delete a route; deleting the one being followed stops following it
+    /// (after the delete succeeded).
     pub fn delete_route(&self, id: Uuid) -> Result<()> {
-        lock(&self.inner.core).store.delete_route(id)
+        let mut core = lock(&self.inner.core);
+        core.store.delete_route(id)?;
+        if core.follower.as_ref().is_some_and(|f| f.route_id() == id) {
+            core.follower = None;
+            core.follow_status = None;
+            self.inner.emit(EngineEvent::Follow(None));
+        }
+        Ok(())
     }
 
     /// Follow route `id` from its first point. The status is available from

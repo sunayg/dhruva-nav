@@ -380,6 +380,45 @@ fn active_route_id_follows_activate_and_deactivate() {
 }
 
 #[test]
+fn deleting_the_followed_route_stops_following_it() {
+    use dhruva_engine::{Route, Waypoint};
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let route = |name: &str| Route {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        points: vec![Waypoint {
+            id: uuid::Uuid::new_v4(),
+            name: "A".into(),
+            pos: LatLon {
+                lat: 15.5,
+                lon: 73.8,
+            },
+        }],
+    };
+    let (followed, other) = (route("North"), route("South"));
+    e.save_route(&followed).unwrap();
+    e.save_route(&other).unwrap();
+    e.activate_route(followed.id).unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    assert!(e.follow_status().is_some());
+
+    // Deleting another route leaves the follower alone.
+    e.delete_route(other.id).unwrap();
+    assert_eq!(e.active_route_id(), Some(followed.id));
+
+    let rx = e.subscribe();
+    e.delete_route(followed.id).unwrap();
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_status(), None);
+    assert!(drain(&rx).contains(&EngineEvent::Follow(None)));
+    // Later fixes produce no status for the deleted route.
+    e.push_fix(fix_at(start(), &clock));
+    assert_eq!(e.follow_status(), None);
+}
+
+#[test]
 fn render_tile_returns_png() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
