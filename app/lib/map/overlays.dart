@@ -243,3 +243,44 @@ class TrackLayer extends StatelessWidget {
     );
   }
 }
+
+/// The anchor and its alarm circle, drawn to scale in metres; thicker
+/// while the alarm is on. Two map layers, to put among the map's children.
+List<Widget> anchorLayers(
+  BuildContext context,
+  AnchorConfigDto config, {
+  required bool alarm,
+}) {
+  final colour = Theme.of(context).colorScheme.primary;
+  final at = toLatLng(config.anchor);
+  return [
+    CircleLayer(
+      key: const Key('anchorCircle'),
+      circles: [
+        CircleMarker(
+          point: at,
+          radius: config.radiusM,
+          useRadiusInMeter: true,
+          color: colour.withAlpha(alarm ? 0x50 : 0x20),
+          borderColor: colour,
+          borderStrokeWidth: alarm ? 6 : 3,
+        ),
+      ],
+    ),
+    MarkerLayer(
+      markers: [
+        Marker(
+          point: at,
+          width: 36,
+          height: 36,
+          child: Icon(
+            Icons.anchor,
+            key: const Key('anchorMarker'),
+            color: colour,
+            size: 32,
+          ),
+        ),
+      ],
+    ),
+  ];
+}

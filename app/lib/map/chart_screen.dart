@@ -7,6 +7,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../anchor/alarm_service.dart' show alarmLimitation;
+import '../anchor/anchor_sheet.dart';
+import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../routes/route_edit_mode.dart';
@@ -28,12 +31,16 @@ class ChartScreen extends StatefulWidget {
   const ChartScreen({
     super.key,
     required this.api,
+    required this.watch,
     required this.mode,
     required this.onCycleMode,
     this.mapController,
   });
 
   final EngineApi api;
+
+  /// The app-wide anchor watch (owned by DhruvaApp).
+  final AnchorWatch watch;
   final ColourModeDto mode;
   final VoidCallback onCycleMode;
   final MapController? mapController;
@@ -61,9 +68,6 @@ class _ChartScreenState extends State<ChartScreen> {
 
   PositionFixDto? _fix;
   FollowStatusDto? _follow;
-  // Read now and kept current for the anchor alarm UI (Task 13).
-  // ignore: unused_field
-  AnchorStateDto? _anchor;
 
   /// While true the map keeps the boat in the centre. A pan by hand ends
   /// it; the centre button turns it back on.
@@ -92,15 +96,14 @@ class _ChartScreenState extends State<ChartScreen> {
     // synchronously and buffers until listened to, so any change made
     // after that point arrives as an event, and anything earlier is in the
     // read. A change racing the read may arrive as an event too; events
-    // come in order, so the newest state always wins. Task 13's anchor
-    // alarm relies on this: no Anchor state change is ever missed.
+    // come in order, so the newest state always wins. The anchor watch
+    // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
     _readState();
     _applySystemUi();
   }
 
   void _readState() {
-    _anchor = widget.api.anchorState();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     // Not through [_try]: no snackbar is possible before the first build.
@@ -181,7 +184,8 @@ class _ChartScreenState extends State<ChartScreen> {
           if (e.follow?.finished ?? false) _activeRoute = null;
         });
       case EngineEventKind.anchor:
-        setState(() => _anchor = e.anchor);
+        // Followed by AnchorWatch; this screen listens to that.
+        break;
       case EngineEventKind.chartsChanged:
         // The generation is part of every tile's image key, so the new
         // tile layer renders afresh instead of reusing old-chart images.
@@ -452,12 +456,24 @@ class _ChartScreenState extends State<ChartScreen> {
                 recording ? 'Stop recording' : 'Start recording',
                 _toggleRecording,
               ),
-              item(Icons.anchor, 'Anchor', () => soon('Anchor')),
+              item(Icons.anchor, 'Anchor', _openAnchor),
               item(Icons.settings, 'Settings', () => soon('Settings')),
             ],
           ),
         );
       },
+    );
+  }
+
+  void _openAnchor() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (page) => AnchorSheet(
+          api: widget.api,
+          watch: widget.watch,
+          limitation: alarmLimitation,
+        ),
+      ),
     );
   }
 
@@ -532,6 +548,21 @@ class _ChartScreenState extends State<ChartScreen> {
                 builder: (context, on, _) =>
                     on ? const SimulatorBanner() : const SizedBox.shrink(),
               ),
+              ListenableBuilder(
+                listenable: widget.watch,
+                builder: (context, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    RestoreErrorBanner(
+                      watch: widget.watch,
+                      onOpen: _openAnchor,
+                    ),
+                    if (widget.watch.armed)
+                      AnchorStrip(watch: widget.watch, onTap: _openAnchor),
+                  ],
+                ),
+              ),
               Expanded(
                 child: Stack(
                   children: [
@@ -568,6 +599,12 @@ class _ChartScreenState extends State<ChartScreen> {
                             nextIndex: _follow?.nextIndex,
                           ),
                         MarksLayer(marks: _marks, onTap: _openMark),
+                        if (widget.watch.config case final cfg?)
+                          ...anchorLayers(
+                            context,
+                            cfg,
+                            alarm: widget.watch.state.isAlarm,
+                          ),
                         if (_edit != null)
                           ListenableBuilder(
                             listenable: _edit!,
@@ -634,6 +671,54 @@ class _ChartScreenState extends State<ChartScreen> {
                   onCancel: _cancelEdit,
                 ),
               InstrumentStrip(fix: _fix, follow: _follow),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The anchor watch's state across the top of the chart while armed. Tap
+/// for the anchor page.
+class AnchorStrip extends StatelessWidget {
+  const AnchorStrip({super.key, required this.watch, required this.onTap});
+
+  final AnchorWatch watch;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final alarm = watch.state.isAlarm;
+    final problem = watch.serviceError;
+    return Material(
+      color: alarm ? scheme.primary : scheme.surface,
+      child: InkWell(
+        key: const Key('anchorStrip'),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 56),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.anchor, color: alarm ? scheme.onPrimary : null),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  problem == null
+                      ? watch.statusText
+                      : '${watch.statusText}\n$problem',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: alarm ? scheme.onPrimary : null,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
             ],
           ),
         ),

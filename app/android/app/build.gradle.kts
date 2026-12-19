@@ -20,6 +20,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // flutter_local_notifications (anchor alarm) needs desugaring.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     defaultConfig {
@@ -74,6 +76,11 @@ val buildRust by tasks.registering(Exec::class) {
 }
 
 tasks.named("preBuild") { dependsOn(buildRust) }
+
+dependencies {
+    // flutter_local_notifications README, version 23.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+}
 
 kotlin {
     compilerOptions {

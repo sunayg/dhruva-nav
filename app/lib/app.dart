@@ -3,6 +3,9 @@
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'anchor/alarm_screen.dart';
+import 'anchor/alarm_service.dart';
+import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
 import 'theme.dart';
@@ -10,9 +13,17 @@ import 'theme.dart';
 /// The app once the engine is open. Owns the colour mode, since it sets
 /// the whole theme.
 class DhruvaApp extends StatefulWidget {
-  const DhruvaApp({super.key, required this.api, this.mapController});
+  const DhruvaApp({
+    super.key,
+    required this.api,
+    this.mapController,
+    this.alarmService,
+    this.alarmPlayer,
+  });
 
   final EngineApi api;
+  final AlarmService? alarmService;
+  final AlarmPlayer? alarmPlayer;
   final MapController? mapController;
 
   @override
@@ -21,6 +32,27 @@ class DhruvaApp extends StatefulWidget {
 
 class _DhruvaAppState extends State<DhruvaApp> {
   ColourModeDto _mode = ColourModeDto.day;
+
+  /// Lives as long as the app, whichever page is open, so the alarm sounds
+  /// from anywhere. Started at once, not at first use: a restored armed
+  /// watch must restart the background service and sound any alarm.
+  late final AnchorWatch _watch;
+
+  @override
+  void initState() {
+    super.initState();
+    _watch = AnchorWatch(
+      api: widget.api,
+      service: widget.alarmService ?? defaultAlarmService(),
+      player: widget.alarmPlayer ?? defaultAlarmPlayer(),
+    )..start();
+  }
+
+  @override
+  void dispose() {
+    _watch.dispose();
+    super.dispose();
+  }
 
   void _cycleMode() => setState(() {
     _mode = switch (_mode) {
@@ -35,8 +67,18 @@ class _DhruvaAppState extends State<DhruvaApp> {
     title: 'Dhruva',
     debugShowCheckedModeBanner: false,
     theme: DhruvaTheme.of(_mode),
+    // The alarm screen sits above every page and dialog.
+    builder: (context, child) => Stack(
+      children: [
+        ?child,
+        Positioned.fill(
+          child: AlarmOverlay(watch: _watch, api: widget.api, mode: _mode),
+        ),
+      ],
+    ),
     home: ChartScreen(
       api: widget.api,
+      watch: _watch,
       mode: _mode,
       onCycleMode: _cycleMode,
       mapController: widget.mapController,

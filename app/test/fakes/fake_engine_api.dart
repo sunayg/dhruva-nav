@@ -78,15 +78,62 @@ class FakeEngineApi extends EngineApi {
     return fix;
   }
 
+  /// The Boat GPS mark, and every value set.
+  bool? boat;
+  final boatGpsSet = <bool>[];
   @override
-  bool? boatGps() => null;
+  bool? boatGps() => boat;
   @override
-  void setBoatGps(bool v) {}
+  void setBoatGps(bool v) {
+    boatGpsSet.add(v);
+    boat = v;
+  }
+
+  /// Every arm call as (at, radius). Like the engine, a successful arm
+  /// emits Watching at 0 m (no fix yet) and saves the config.
+  final arms = <(LatLonDto?, double)>[];
+  int disarms = 0;
+  BridgeError? failArm;
+  BridgeError? failDisarm;
+  AnchorConfigDto? config;
+  String? restoreError;
+
+  /// Set the anchor state and send it as an event.
+  void emitAnchor(AnchorStateDto s) {
+    anchor = s;
+    emit(EngineEventDto(kind: EngineEventKind.anchor, anchor: s));
+  }
 
   @override
-  void armAnchor(LatLonDto? at, double radiusM) {}
+  void armAnchor(LatLonDto? at, double radiusM) {
+    if (failArm != null) throw failArm!;
+    arms.add((at, radiusM));
+    final pos = at ?? fix?.pos;
+    if (pos == null) {
+      throw const BridgeError(kind: BridgeErrorKind.noFix, message: '');
+    }
+    config = AnchorConfigDto(anchor: pos, radiusM: radiusM);
+    restoreError = null;
+    emitAnchor(
+      const AnchorStateDto(
+        kind: AnchorStateKind.watching,
+        isAlarm: false,
+        distanceM: 0,
+        bearingDeg: 0,
+      ),
+    );
+  }
+
   @override
-  void disarmAnchor() {}
+  void disarmAnchor() {
+    if (failDisarm != null) throw failDisarm!;
+    disarms++;
+    config = null;
+    emitAnchor(
+      const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+    );
+  }
+
   @override
   AnchorStateDto anchorState() {
     calls.add('anchorState');
@@ -94,9 +141,13 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  String? anchorRestoreError() => null;
+  String? anchorRestoreError() {
+    calls.add('anchorRestoreError');
+    return restoreError;
+  }
+
   @override
-  AnchorConfigDto? anchorConfig() => null;
+  AnchorConfigDto? anchorConfig() => config;
 
   /// Stand-alone marks, and every call that changed them.
   final waypoints = <WaypointDto>[];
