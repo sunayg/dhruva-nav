@@ -600,4 +600,55 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('NOT MONITORED'), findsWidgets);
   });
+
+  // Fix round 2.
+  testWidgets('monitor_lost_while_armed_sounds_alarm', (tester) async {
+    await armed(tester);
+    unawaited(api.close());
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 1);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('alarmScreen')),
+        matching: find.textContaining('NOT MONITORED'),
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('monitor_lost_while_disarmed_does_not_sound', (tester) async {
+    await pumpApp(tester);
+    unawaited(api.close());
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 0);
+    expect(find.textContaining('NOT MONITORED'), findsWidgets);
+  });
+
+  testWidgets('sound_error_clears_after_successful_play', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.failPlay = StateError('stuck');
+    player.interrupt();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+
+    player.failPlay = null;
+    player.interrupt();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SOUND FAILED'), findsNothing);
+  });
+
+  testWidgets('sound_error_clears_when_player_recovers', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.failPlay = StateError('stuck');
+    player.interrupt();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    player.recover();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('SOUND FAILED'), findsNothing);
+  });
 }

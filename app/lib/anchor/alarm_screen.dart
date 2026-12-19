@@ -88,7 +88,7 @@ class _AlarmScreen extends StatelessWidget {
     final alarm = watch.alarm;
     final children = <Widget>[
       if (watch.sounding) ...[
-        Text(alarm == null ? 'ANCHOR ALARM' : alarmReason(alarm), style: big),
+        Text(watch.alarmText, style: big),
         // The alarm is latched; say when the engine now reports otherwise.
         if (alarm != null && watch.state.kind != alarm.kind)
           Padding(

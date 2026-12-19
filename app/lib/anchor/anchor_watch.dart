@@ -79,6 +79,7 @@ class AnchorWatch extends ChangeNotifier {
 
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
+  StreamSubscription<void>? _recoveredSub;
 
   /// The engine's latest anchor state.
   AnchorStateDto state = _disarmed;
@@ -159,6 +160,11 @@ class AnchorWatch extends ChangeNotifier {
   void start() {
     _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
     _playerSub = player.interrupted.listen((_) => _onPlayerInterrupted());
+    _recoveredSub = player.recovered.listen((_) {
+      if (soundError == null) return;
+      soundError = null;
+      notifyListeners();
+    });
     try {
       restoreError = api.anchorRestoreError();
     } on BridgeError catch (e) {
@@ -175,6 +181,7 @@ class AnchorWatch extends ChangeNotifier {
   void dispose() {
     _sub?.cancel();
     _playerSub?.cancel();
+    _recoveredSub?.cancel();
     _resound?.cancel();
     super.dispose();
   }
@@ -182,16 +189,41 @@ class AnchorWatch extends ChangeNotifier {
   void _onEventsDone() {
     debugPrint('Anchor watch: engine events ended; the watch is unmonitored');
     monitorLost = true;
+    // Nothing tells the watch about a drag or GPS loss any more: wake the
+    // crew rather than show a banner nobody sees.
+    if (armed && !sounding) {
+      _clearAck();
+      unawaited(_startSound(state));
+    }
     notifyListeners();
+  }
+
+  /// What the alarm screen says: the alarm state's reason, or that the
+  /// watch is no longer monitored.
+  String get alarmText {
+    final a = alarm;
+    if (a != null && a.isAlarm) return alarmReason(a);
+    if (monitorLost) return monitorLostText;
+    return a == null ? 'ANCHOR ALARM' : alarmReason(a);
   }
 
   /// The sound stopped by itself (audio focus, a player error): while the
   /// alarm is on, start it again; if that fails, say so on the alarm screen.
   Future<void> _onPlayerInterrupted() async {
     if (!sounding) return;
+    await _play();
+  }
+
+  /// Play, and tell the alarm screen whether it worked.
+  Future<void> _play() async {
     try {
       await player.play();
+      if (soundError != null && sounding) {
+        soundError = null;
+        notifyListeners();
+      }
     } catch (e) {
+      if (!sounding) return;
       soundError = 'THE ALARM SOUND FAILED ($e). Stay on watch.';
       notifyListeners();
     }
@@ -278,18 +310,14 @@ class AnchorWatch extends ChangeNotifier {
 
   Future<void> _startSound(AnchorStateDto s) async {
     sounding = true;
+    alarm = s;
     soundError = null;
     offerRearm = false;
     alarmScreenError = null;
     notifyListeners();
     _setOverLockScreen(true);
-    unawaited(service.showAlarm(alarmReason(s)));
-    try {
-      await player.play();
-    } catch (e) {
-      soundError = 'THE ALARM SOUND FAILED ($e). Stay on watch.';
-      notifyListeners();
-    }
+    unawaited(service.showAlarm(alarmText));
+    await _play();
   }
 
   /// Arm at [at], or at the boat when null. Null on success, else the
@@ -343,6 +371,13 @@ class AnchorWatch extends ChangeNotifier {
       api.disarmAnchor();
       offerRearm = true;
       alarmScreenError = null;
+      // Read back rather than wait for the event, which may never come if
+      // the engine's event stream has ended.
+      try {
+        _apply(api.anchorState());
+      } on BridgeError {
+        // The Disarmed event will follow.
+      }
     } on BridgeError catch (e) {
       // Still armed and maybe still in alarm: quiet for now, but sound
       // again after [resoundAfter], or at once if the alarm changes. Say so
@@ -367,7 +402,7 @@ class AnchorWatch extends ChangeNotifier {
 
   void _resoundIfStillAlarm() {
     _resound = null;
-    if (!armed || !state.isAlarm || sounding) return;
+    if (!armed || !(state.isAlarm || monitorLost) || sounding) return;
     _clearAck();
     alarm = state;
     unawaited(_startSound(state));

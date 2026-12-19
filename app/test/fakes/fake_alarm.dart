@@ -70,6 +70,14 @@ class FakeAlarmPlayer implements AlarmPlayer {
   @override
   Stream<void> get interrupted => _interrupted.stream;
 
+  final _recovered = StreamController<void>.broadcast();
+
+  /// The player reports its sound is going again after a failure.
+  void recover() => _recovered.add(null);
+
+  @override
+  Stream<void> get recovered => _recovered.stream;
+
   @override
   Future<void> play() async {
     plays++;
