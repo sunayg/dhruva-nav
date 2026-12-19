@@ -10,6 +10,11 @@
 //! * `charts` (a `Mutex`) only guards a swap of the chart set. Tiles are
 //!   rendered with no engine lock held: the method clones the
 //!   `Arc<TileRenderer>` and lets go. Chart scans also run without a lock.
+//! * The first chart scan runs on its own thread, started after the anchor
+//!   watch is restored and the tick thread runs, so a slow or huge chart
+//!   folder never delays the watch. Until it ends the chart set is empty;
+//!   it then sends `ChartsChanged`. A `set_chart_dirs` meanwhile wins: the
+//!   first scan's result is dropped if the chart set changed under it.
 //! * `subscribers` is a leaf lock: nothing else is taken while it is held.
 //!   Events are sent while `core` is held so that every subscriber sees them
 //!   in the order they happened (sending on an unbounded channel never
@@ -38,7 +43,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
@@ -133,6 +138,12 @@ struct Charts {
     renderer: Arc<TileRenderer>,
     catalog: Arc<Catalog>,
     errors: Vec<(PathBuf, String)>,
+    /// Counts installed chart sets (the first scan's result is installed
+    /// only if this has not moved since it started).
+    generation: u64,
+    /// The first scan has finished (installed or dropped) and its event
+    /// has been sent.
+    first_scan_done: bool,
 }
 
 struct Inner {
@@ -140,6 +151,8 @@ struct Inner {
     db_path: PathBuf,
     core: Mutex<Core>,
     charts: Mutex<Charts>,
+    /// Signalled when `first_scan_done` is set.
+    first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
@@ -193,8 +206,9 @@ fn warm(renderer: Arc<TileRenderer>) {
 }
 
 impl Engine {
-    /// Open the database in `cfg.data_dir`, scan the chart folders, restore
-    /// an armed anchor watch and a running track, and start the tick thread.
+    /// Open the database in `cfg.data_dir`, restore an armed anchor watch and
+    /// a running track, start the tick thread, then start scanning the chart
+    /// folders in the background (`ChartsChanged` follows when done).
     pub fn open(cfg: EngineConfig) -> Result<Engine> {
         let clock: Clock = cfg.clock.unwrap_or_else(|| Arc::new(Utc::now));
         std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
@@ -251,8 +265,9 @@ impl Engine {
             }),
             None => cfg.chart_dirs.clone(),
         };
-        let (catalog, renderer, errors) = scan(&dirs);
-        warm(renderer.clone());
+        // Charts come from a background scan started below.
+        let catalog = Arc::new(Catalog::default());
+        let renderer = Arc::new(TileRenderer::new(catalog.clone()));
 
         let anchor_sent = anchor.state();
         let inner = Arc::new(Inner {
@@ -272,11 +287,14 @@ impl Engine {
                 recording,
             }),
             charts: Mutex::new(Charts {
-                dirs,
+                dirs: dirs.clone(),
                 renderer,
                 catalog,
-                errors,
+                errors: Vec::new(),
+                generation: 0,
+                first_scan_done: false,
             }),
+            first_scan: Condvar::new(),
             rescan: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
         });
@@ -292,11 +310,37 @@ impl Engine {
                 .map_err(|e| EngineError::Store(format!("cannot start tick thread: {e}")))?;
             (Some(tx), Some(handle))
         };
+
+        // Only now, with the watch restored and ticking, read the charts.
+        let weak = Arc::downgrade(&inner);
+        let spawned = std::thread::Builder::new()
+            .name("dhruva-scan".into())
+            .spawn(move || first_scan(weak, dirs));
+        if let Err(e) = spawned {
+            let msg = format!("cannot start chart scan: {e}");
+            eprintln!("dhruva: {msg}");
+            let mut c = lock(&inner.charts);
+            c.errors.push((PathBuf::new(), msg));
+            c.first_scan_done = true;
+        }
         Ok(Engine {
             inner,
             stop,
             ticker,
         })
+    }
+
+    /// Wait until the first chart scan after `open` has finished and its
+    /// `ChartsChanged` (if any) has been sent. Test hook. False on timeout.
+    #[doc(hidden)]
+    pub fn wait_for_first_chart_scan(&self, timeout: std::time::Duration) -> bool {
+        let c = lock(&self.inner.charts);
+        let (c, _) = self
+            .inner
+            .first_scan
+            .wait_timeout_while(c, timeout, |c| !c.first_scan_done)
+            .unwrap_or_else(|e| e.into_inner());
+        c.first_scan_done
     }
 
     /// Run one tick now (simulator fix, anchor timers). Test hook; the tick
@@ -349,12 +393,14 @@ impl Engine {
         let (catalog, renderer, scan_errors) = scan(&dirs);
         errors.extend(scan_errors.iter().cloned());
         warm(renderer.clone());
-        *lock(&self.inner.charts) = Charts {
-            dirs,
-            renderer,
-            catalog,
-            errors: scan_errors,
-        };
+        {
+            let mut c = lock(&self.inner.charts);
+            c.dirs = dirs;
+            c.renderer = renderer;
+            c.catalog = catalog;
+            c.errors = scan_errors;
+            c.generation += 1;
+        }
         self.inner.emit(EngineEvent::ChartsChanged);
         errors
     }
@@ -592,6 +638,31 @@ impl Drop for Engine {
             let _ = t.join();
         }
     }
+}
+
+/// The chart scan started by `open`. Holds no engine reference while
+/// scanning, so dropping the engine is not delayed by it.
+fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>) {
+    let (catalog, renderer, errors) = scan(&dirs);
+    let Some(inner) = weak.upgrade() else { return };
+    let installed = {
+        let mut c = lock(&inner.charts);
+        // A `set_chart_dirs` since `open` has installed newer charts.
+        let fresh = c.generation == 0;
+        if fresh {
+            c.renderer = renderer.clone();
+            c.catalog = catalog;
+            c.errors = errors;
+            c.generation += 1;
+        }
+        fresh
+    };
+    if installed {
+        warm(renderer);
+        inner.emit(EngineEvent::ChartsChanged);
+    }
+    lock(&inner.charts).first_scan_done = true;
+    inner.first_scan.notify_all();
 }
 
 fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
