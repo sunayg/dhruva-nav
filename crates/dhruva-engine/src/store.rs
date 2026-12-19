@@ -104,6 +104,11 @@ impl Store {
                 "could not enable WAL (journal mode is {mode})"
             )));
         }
+        // Set explicitly (WAL's default is NORMAL): with FULL every commit is
+        // on disk before it returns. The armed anchor watch is restored from
+        // the `anchor` setting after a crash or power loss, so a lost commit
+        // could leave the boat unwatched.
+        conn.pragma_update(None, "synchronous", "FULL")?;
         let store = Store { conn };
         store.migrate()?;
         Ok(store)
@@ -584,6 +589,16 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "wal");
         assert_eq!(ver, 1);
+    }
+
+    #[test]
+    fn open_sets_synchronous_full() {
+        let (_d, s) = open();
+        let v: i64 = s
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2, "2 = FULL");
     }
 
     #[test]

@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
+dhruva-charts = { path = "../dhruva-charts" }
+serde_json.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
@@ -14,4 +16,3 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json.workspace = true

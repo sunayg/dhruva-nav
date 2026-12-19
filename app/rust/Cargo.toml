@@ -1,0 +1,19 @@
+[package]
+name = "dhruva_bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+dhruva-engine = { path = "../../crates/dhruva-engine" }
+dhruva-core = { path = "../../crates/dhruva-core" }
+dhruva-charts = { path = "../../crates/dhruva-charts" }
+flutter_rust_bridge = "=2.13.0"
+chrono.workspace = true
+uuid.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

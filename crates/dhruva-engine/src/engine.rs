@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The engine facade: one object the app talks to.
+//!
+//! # Threads and locks
+//! * `core` (one `Mutex`) holds the store, anchor watch, simulator, route
+//!   follower, track recorder, latest fix and the cached Boat GPS answer.
+//!   Every fix and tick runs under it, so they are handled one at a time in
+//!   order.
+//! * `charts` (a `Mutex`) only guards a swap of the chart set. Tiles are
+//!   rendered with no engine lock held: the method clones the
+//!   `Arc<TileRenderer>` and lets go. Chart scans also run without a lock.
+//! * `subscribers` is a leaf lock: nothing else is taken while it is held.
+//!   Events are sent while `core` is held so that every subscriber sees them
+//!   in the order they happened (sending on an unbounded channel never
+//!   blocks).
+//! * A tick thread holds only a `Weak` to the engine and wakes once a second.
+//!   Dropping the engine closes its stop channel, which wakes it at once.
+//!
+//! # Fixes
+//! Device fixes (`push_fix`) and simulator fixes (from the tick) take the
+//! same path. While the simulator runs, device fixes are ignored so the two
+//! never mix. Every fix updates `last_fix` and is sent as an event. It feeds
+//! the anchor watch only while the device is marked Boat GPS. A fix with
+//! accuracy worse than 100 m, or a non-finite accuracy or position, is not
+//! given to the route follower or the track recorder.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::thread::JoinHandle;
+
+use chrono::{DateTime, Duration, Utc};
+use dhruva_charts::{Catalog, ChartInfo, TileRenderer};
+use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
+use uuid::Uuid;
+
+use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
+use crate::error::EngineError;
+use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
+use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
+use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
+use crate::store::Store;
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+/// Source of "now" for every timer in the engine.
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+const DB_FILE: &str = "dhruva.sqlite";
+const KEY_ANCHOR: &str = "anchor";
+const KEY_BOAT_GPS: &str = "boat_gps";
+const KEY_CHART_DIRS: &str = "chart_dirs";
+const KEY_RECORDING: &str = "recording_track";
+
+/// Fixes worse than this are not used for route following or tracks.
+const MAX_NAV_ACCURACY_M: f64 = 100.0;
+/// A track point is added when the boat has moved this far ...
+const TRACK_MIN_DIST_M: f64 = 10.0;
+/// ... or this much time has passed since the last point.
+const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
+const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub struct EngineConfig {
+    /// Folder for `dhruva.sqlite`; created if missing.
+    pub data_dir: PathBuf,
+    /// Chart folders used until the user picks some with `set_chart_dirs`
+    /// (a saved `chart_dirs` setting wins over this).
+    pub chart_dirs: Vec<PathBuf>,
+    /// Test hook: replaces the system clock.
+    #[doc(hidden)]
+    pub clock: Option<Clock>,
+    /// Test hook: no background tick; the test calls `Engine::tick`.
+    #[doc(hidden)]
+    pub no_tick_thread: bool,
+}
+
+impl EngineConfig {
+    pub fn new(data_dir: PathBuf, chart_dirs: Vec<PathBuf>) -> Self {
+        Self {
+            data_dir,
+            chart_dirs,
+            clock: None,
+            no_tick_thread: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    Fix(PositionFix),
+    Anchor(AnchorState),
+    Follow(Option<FollowStatus>),
+    ChartsChanged,
+}
+
+struct Recording {
+    id: Uuid,
+    last: Option<TrackPoint>,
+}
+
+struct Core {
+    store: Store,
+    boat_gps: Option<bool>,
+    anchor: AnchorWatch,
+    /// Last anchor state sent as an event.
+    anchor_sent: AnchorState,
+    last_fix: Option<PositionFix>,
+    sim: Option<Simulator>,
+    follower: Option<RouteFollower>,
+    follow_status: Option<FollowStatus>,
+    recording: Option<Recording>,
+}
+
+struct Charts {
+    dirs: Vec<PathBuf>,
+    renderer: Arc<TileRenderer>,
+    catalog: Arc<Catalog>,
+    errors: Vec<(PathBuf, String)>,
+}
+
+struct Inner {
+    clock: Clock,
+    db_path: PathBuf,
+    core: Mutex<Core>,
+    charts: Mutex<Charts>,
+    /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
+    rescan: Mutex<()>,
+    subscribers: Mutex<Vec<Sender<EngineEvent>>>,
+}
+
+/// The engine. `Send + Sync`; every method takes `&self`.
+pub struct Engine {
+    inner: Arc<Inner>,
+    stop: Option<Sender<()>>,
+    ticker: Option<JoinHandle<()>>,
+}
+
+/// Lock, recovering from a poisoned mutex: a panic elsewhere must not stop
+/// the anchor watch.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn finite_pos(p: LatLon) -> bool {
+    p.lat.is_finite() && p.lon.is_finite()
+}
+
+/// Good enough for route following and tracks.
+fn usable_for_nav(fix: &PositionFix) -> bool {
+    finite_pos(fix.pos)
+        && fix
+            .accuracy_m
+            .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
+}
+
+fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Arc<TileRenderer>, Vec<(PathBuf, String)>) {
+    let report = Catalog::scan(dirs);
+    let errors = report
+        .errors
+        .into_iter()
+        .map(|(p, e)| (p, e.to_string()))
+        .collect();
+    let catalog = Arc::new(report.catalog);
+    let renderer = Arc::new(TileRenderer::new(catalog.clone()));
+    (catalog, renderer, errors)
+}
+
+/// Draw one small-scale tile on a background thread so the base map's
+/// indexes are loaded before the user first looks at the chart.
+fn warm(renderer: Arc<TileRenderer>) {
+    let _ = std::thread::Builder::new()
+        .name("dhruva-warm".into())
+        .spawn(move || {
+            let _ = renderer.render_png(TileId { z: 3, x: 5, y: 3 }, ColourMode::Day);
+        });
+}
+
+impl Engine {
+    /// Open the database in `cfg.data_dir`, scan the chart folders, restore
+    /// an armed anchor watch and a running track, and start the tick thread.
+    pub fn open(cfg: EngineConfig) -> Result<Engine> {
+        let clock: Clock = cfg.clock.unwrap_or_else(|| Arc::new(Utc::now));
+        std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
+            EngineError::Store(format!("cannot create {}: {e}", cfg.data_dir.display()))
+        })?;
+        let db_path = cfg.data_dir.join(DB_FILE);
+        let store = Store::open(&db_path)?;
+        let now = clock();
+
+        let boat_gps = match store.get_setting(KEY_BOAT_GPS)?.as_deref() {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        };
+
+        let mut anchor = AnchorWatch::new();
+        if let Some(json) = store.get_setting(KEY_ANCHOR)? {
+            // On failure the setting is kept (so nothing is lost) and the
+            // engine starts disarmed; the error goes to stderr.
+            match serde_json::from_str::<AnchorConfig>(&json) {
+                Ok(c) => {
+                    // With no fix yet, the watch goes GpsLost after 30 s.
+                    if let Err(e) = anchor.arm(c, now) {
+                        eprintln!("dhruva: stored anchor watch not restored: {e}");
+                    }
+                }
+                Err(e) => eprintln!("dhruva: stored anchor watch is unreadable ({e}): {json}"),
+            }
+        }
+
+        let recording = match store.get_setting(KEY_RECORDING)? {
+            Some(s) => match Uuid::parse_str(&s) {
+                Ok(id) => Some(Recording { id, last: None }),
+                Err(e) => {
+                    eprintln!("dhruva: stored recording track id is unreadable ({e}): {s}");
+                    store.delete_setting(KEY_RECORDING)?;
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let dirs = match store.get_setting(KEY_CHART_DIRS)? {
+            Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json).unwrap_or_else(|e| {
+                eprintln!("dhruva: stored chart folders are unreadable ({e}): {json}");
+                cfg.chart_dirs.clone()
+            }),
+            None => cfg.chart_dirs.clone(),
+        };
+        let (catalog, renderer, errors) = scan(&dirs);
+        warm(renderer.clone());
+
+        let anchor_sent = anchor.state();
+        let inner = Arc::new(Inner {
+            clock,
+            db_path,
+            core: Mutex::new(Core {
+                store,
+                boat_gps,
+                anchor,
+                anchor_sent,
+                last_fix: None,
+                sim: None,
+                follower: None,
+                follow_status: None,
+                recording,
+            }),
+            charts: Mutex::new(Charts {
+                dirs,
+                renderer,
+                catalog,
+                errors,
+            }),
+            rescan: Mutex::new(()),
+            subscribers: Mutex::new(Vec::new()),
+        });
+
+        let (stop, ticker) = if cfg.no_tick_thread {
+            (None, None)
+        } else {
+            let (tx, rx) = mpsc::channel::<()>();
+            let weak = Arc::downgrade(&inner);
+            let handle = std::thread::Builder::new()
+                .name("dhruva-tick".into())
+                .spawn(move || tick_loop(weak, rx))
+                .map_err(|e| EngineError::Store(format!("cannot start tick thread: {e}")))?;
+            (Some(tx), Some(handle))
+        };
+        Ok(Engine {
+            inner,
+            stop,
+            ticker,
+        })
+    }
+
+    /// Run one tick now (simulator fix, anchor timers). Test hook; the tick
+    /// thread calls the same code once a second.
+    #[doc(hidden)]
+    pub fn tick(&self) {
+        self.inner.tick();
+    }
+
+    pub fn subscribe(&self) -> Receiver<EngineEvent> {
+        let (tx, rx) = mpsc::channel();
+        lock(&self.inner.subscribers).push(tx);
+        rx
+    }
+
+    // Charts.
+
+    /// PNG bytes of one 256 px Web-Mercator tile.
+    pub fn render_tile(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
+        let renderer = lock(&self.inner.charts).renderer.clone();
+        renderer
+            .render_png(TileId { z, x, y }, mode)
+            .map(|png| png.as_ref().clone())
+            .map_err(|e| EngineError::Chart(e.to_string()))
+    }
+
+    pub fn chart_dirs(&self) -> Vec<PathBuf> {
+        lock(&self.inner.charts).dirs.clone()
+    }
+
+    /// Save the chart folders, rescan them and return every file or folder
+    /// that failed. A failure to save the setting is returned in the list too
+    /// (against the database path).
+    pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
+        let _rescan = lock(&self.inner.rescan);
+        let mut errors = Vec::new();
+        let saved = serde_json::to_string(&dirs)
+            .map_err(|e| EngineError::Store(e.to_string()))
+            .and_then(|json| {
+                lock(&self.inner.core)
+                    .store
+                    .set_setting(KEY_CHART_DIRS, &json)
+            });
+        if let Err(e) = saved {
+            errors.push((
+                self.inner.db_path.clone(),
+                format!("could not save chart folders: {e}"),
+            ));
+        }
+        let (catalog, renderer, scan_errors) = scan(&dirs);
+        errors.extend(scan_errors.iter().cloned());
+        warm(renderer.clone());
+        *lock(&self.inner.charts) = Charts {
+            dirs,
+            renderer,
+            catalog,
+            errors: scan_errors,
+        };
+        self.inner.emit(EngineEvent::ChartsChanged);
+        errors
+    }
+
+    pub fn charts(&self) -> Vec<ChartInfo> {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        catalog.charts().into_iter().cloned().collect()
+    }
+
+    /// Files and folders that failed in the latest chart scan.
+    pub fn chart_errors(&self) -> Vec<(PathBuf, String)> {
+        lock(&self.inner.charts).errors.clone()
+    }
+
+    // Position.
+
+    /// A fix from the device GPS. Ignored while the simulator runs.
+    pub fn push_fix(&self, fix: PositionFix) {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        if core.sim.is_some() && fix.source == FixSource::Device {
+            return;
+        }
+        self.inner.handle_fix(&mut core, fix, now);
+    }
+
+    /// Start (`Some`) or stop (`None`) the simulator. Its fixes are used
+    /// exactly like device fixes.
+    pub fn set_simulator(&self, cfg: Option<SimConfig>) {
+        let now = (self.inner.clock)();
+        lock(&self.inner.core).sim = cfg.map(|c| Simulator::new(c, now));
+    }
+
+    pub fn last_fix(&self) -> Option<PositionFix> {
+        lock(&self.inner.core).last_fix.clone()
+    }
+
+    // Boat GPS.
+
+    /// Whether this device's GPS is the boat's GPS; `None` until the user
+    /// has answered.
+    pub fn boat_gps(&self) -> Option<bool> {
+        lock(&self.inner.core).boat_gps
+    }
+
+    /// Setting this to `false` while the anchor watch is armed does not
+    /// disarm it: fixes stop reaching it and it raises GpsLost after 30 s.
+    pub fn set_boat_gps(&self, v: bool) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        core.store
+            .set_setting(KEY_BOAT_GPS, if v { "true" } else { "false" })?;
+        core.boat_gps = Some(v);
+        Ok(())
+    }
+
+    // Anchor watch.
+
+    /// Arm at `at`, or at the latest fix when `None`. Checks, in order:
+    /// Boat GPS (`NotBoatGps`), a fix (`NoFix`), the radius and position
+    /// (`InvalidInput`). The config is saved before the watch is armed; if
+    /// saving fails, the watch is left as it was and the error returned.
+    pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        if core.boat_gps != Some(true) {
+            return Err(EngineError::NotBoatGps);
+        }
+        let anchor = match at {
+            Some(p) => p,
+            None => core.last_fix.as_ref().ok_or(EngineError::NoFix)?.pos,
+        };
+        let cfg = AnchorConfig { anchor, radius_m };
+        let mut watch = AnchorWatch::new();
+        watch.arm(cfg, now)?;
+        let json = serde_json::to_string(&cfg).map_err(|e| EngineError::Store(e.to_string()))?;
+        core.store.set_setting(KEY_ANCHOR, &json)?;
+        core.anchor = watch;
+        self.inner.send_anchor(&mut core, true);
+        Ok(())
+    }
+
+    /// Disarm and forget the saved config. If the setting cannot be deleted
+    /// the watch stays armed (so a restart cannot bring back a watch the user
+    /// thinks is off) and the error is returned.
+    pub fn disarm_anchor(&self) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        core.store.delete_setting(KEY_ANCHOR)?;
+        core.anchor.disarm();
+        self.inner.send_anchor(&mut core, true);
+        Ok(())
+    }
+
+    pub fn anchor_state(&self) -> AnchorState {
+        lock(&self.inner.core).anchor.state()
+    }
+
+    pub fn anchor_config(&self) -> Option<AnchorConfig> {
+        lock(&self.inner.core).anchor.config()
+    }
+
+    // Waypoints and routes.
+
+    pub fn save_waypoint(&self, w: &Waypoint) -> Result<()> {
+        lock(&self.inner.core).store.save_waypoint(w)
+    }
+
+    pub fn list_waypoints(&self) -> Result<Vec<Waypoint>> {
+        lock(&self.inner.core).store.list_waypoints()
+    }
+
+    pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
+        lock(&self.inner.core).store.delete_waypoint(id)
+    }
+
+    pub fn save_route(&self, r: &Route) -> Result<()> {
+        lock(&self.inner.core).store.save_route(r)
+    }
+
+    pub fn get_route(&self, id: Uuid) -> Result<Route> {
+        lock(&self.inner.core).store.get_route(id)
+    }
+
+    pub fn list_routes(&self) -> Result<Vec<RouteSummary>> {
+        lock(&self.inner.core).store.list_routes()
+    }
+
+    pub fn delete_route(&self, id: Uuid) -> Result<()> {
+        lock(&self.inner.core).store.delete_route(id)
+    }
+
+    /// Follow route `id` from its first point. The status is available from
+    /// the next usable fix on.
+    pub fn activate_route(&self, id: Uuid) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        let route = core.store.get_route(id)?;
+        core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
+        core.follow_status = None;
+        self.inner.emit(EngineEvent::Follow(None));
+        Ok(())
+    }
+
+    pub fn deactivate_route(&self) {
+        let mut core = lock(&self.inner.core);
+        core.follower = None;
+        core.follow_status = None;
+        self.inner.emit(EngineEvent::Follow(None));
+    }
+
+    pub fn follow_status(&self) -> Option<FollowStatus> {
+        lock(&self.inner.core).follow_status.clone()
+    }
+
+    // Tracks.
+
+    /// Start recording a new track (stopping any running one).
+    pub fn start_track(&self, name: &str) -> Result<Uuid> {
+        let mut core = lock(&self.inner.core);
+        let id = core.store.start_track(name)?;
+        core.store.set_setting(KEY_RECORDING, &id.to_string())?;
+        core.recording = Some(Recording { id, last: None });
+        Ok(id)
+    }
+
+    pub fn stop_track(&self) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        core.store.delete_setting(KEY_RECORDING)?;
+        core.recording = None;
+        Ok(())
+    }
+
+    pub fn recording_track(&self) -> Option<Uuid> {
+        lock(&self.inner.core).recording.as_ref().map(|r| r.id)
+    }
+
+    pub fn get_track(&self, id: Uuid) -> Result<Track> {
+        lock(&self.inner.core).store.get_track(id)
+    }
+
+    pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
+        lock(&self.inner.core).store.list_tracks()
+    }
+
+    /// Delete a track; deleting the one being recorded stops recording.
+    pub fn delete_track(&self, id: Uuid) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        if core.recording.as_ref().is_some_and(|r| r.id == id) {
+            core.store.delete_setting(KEY_RECORDING)?;
+            core.recording = None;
+        }
+        core.store.delete_track(id)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Closing the channel wakes the tick thread at once; at most one
+        // tick in progress is waited for.
+        self.stop.take();
+        if let Some(t) = self.ticker.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
+    loop {
+        match stop.recv_timeout(TICK) {
+            Err(RecvTimeoutError::Timeout) => {}
+            // Disconnected (engine dropped) or an explicit stop.
+            _ => return,
+        }
+        let Some(inner) = weak.upgrade() else { return };
+        // A panic in one tick must not end the ticks: the GpsLost alarm
+        // depends on them.
+        if catch_unwind(AssertUnwindSafe(|| inner.tick())).is_err() {
+            eprintln!("dhruva: engine tick panicked");
+        }
+        drop(inner);
+    }
+}
+
+impl Inner {
+    fn tick(&self) {
+        let now = (self.clock)();
+        let mut core = lock(&self.core);
+        if let Some(fix) = core.sim.as_ref().map(|s| s.fix_at(now)) {
+            self.handle_fix(&mut core, fix, now);
+        }
+        core.anchor.on_tick(now);
+        self.send_anchor(&mut core, false);
+    }
+
+    fn handle_fix(&self, core: &mut Core, fix: PositionFix, now: DateTime<Utc>) {
+        core.last_fix = Some(fix.clone());
+        self.emit(EngineEvent::Fix(fix.clone()));
+
+        if core.boat_gps == Some(true) {
+            core.anchor.on_fix(&fix, now);
+            self.send_anchor(core, false);
+        }
+
+        if !usable_for_nav(&fix) {
+            return;
+        }
+        if let Some(f) = core.follower.as_mut() {
+            let st = f.update(&fix);
+            core.follow_status = Some(st.clone());
+            self.emit(EngineEvent::Follow(Some(st)));
+        }
+        record_track_point(core, &fix);
+    }
+
+    /// Send the anchor state if it changed since the last event (or always
+    /// when `force`).
+    fn send_anchor(&self, core: &mut Core, force: bool) {
+        let st = core.anchor.state();
+        if force || st != core.anchor_sent {
+            core.anchor_sent = st.clone();
+            self.emit(EngineEvent::Anchor(st));
+        }
+    }
+
+    fn emit(&self, ev: EngineEvent) {
+        lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
+    }
+}
+
+fn record_track_point(core: &mut Core, fix: &PositionFix) {
+    let Some(rec) = core.recording.as_mut() else {
+        return;
+    };
+    let due = match &rec.last {
+        None => true,
+        Some(last) => {
+            distance_nm(last.pos, fix.pos) * M_PER_NM >= TRACK_MIN_DIST_M
+                || (fix.time - last.time).abs() >= TRACK_MIN_INTERVAL
+        }
+    };
+    if !due {
+        return;
+    }
+    let p = TrackPoint {
+        pos: fix.pos,
+        time: fix.time,
+    };
+    match core.store.append_track_point(rec.id, p.clone()) {
+        Ok(()) => rec.last = Some(p),
+        Err(EngineError::NotFound) => {
+            // The track was deleted under us: stop recording.
+            eprintln!("dhruva: recording track {} no longer exists", rec.id);
+            core.recording = None;
+            if let Err(e) = core.store.delete_setting(KEY_RECORDING) {
+                eprintln!("dhruva: could not clear recording track: {e}");
+            }
+        }
+        Err(e) => eprintln!("dhruva: could not save track point: {e}"),
+    }
+}
