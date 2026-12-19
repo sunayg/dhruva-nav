@@ -8,22 +8,24 @@
 //! # Rules
 //! * A fix is *poor* when `accuracy_m > radius_m / 2`, or when its accuracy
 //!   or position is not a finite number. Poor fixes never count toward drag
-//!   and never reset the drag window. A fix with `accuracy_m: None` counts as
+//!   and never reset the drag run. A fix with `accuracy_m: None` counts as
 //!   *good*: device GPS always reports accuracy and the simulator reports
 //!   5 m, so `None` means "no accuracy information", not "unknown quality".
-//! * `Dragging` when the 3 most recent good fixes are all strictly beyond
-//!   `radius_m` and their timestamps span at least 5 s. It latches until
+//! * Drag run: the current run of consecutive good fixes beyond `radius_m`.
+//!   A good fix inside the radius ends the run; poor fixes neither count nor
+//!   end it. `Dragging` when the run has at least 3 fixes and the latest
+//!   fix was received at least 5 s after the run started. It latches until
 //!   `disarm` or a new `arm`.
-//! * `GpsLost` when no fix of any quality has arrived for 30 s.
+//! * `GpsLost` when no fix of any quality has been received for 30 s.
 //!   `PoorAccuracy` when fixes arrive but none is good for 30 s.
 //!
 //! # Time
-//! `on_fix` takes its time from `fix.time`; `on_tick` and `arm` use the
-//! `now` they are given. Both are UTC wall-clock. The watch keeps a clock
-//! that only moves forward, so a late tick can never un-lose the GPS. A fix
-//! timestamped earlier than the newest fix already seen (out of order or
-//! replayed) is ignored entirely: it cannot add to the 5 s span, reorder the
-//! drag window or refresh the 30 s timers.
+//! One clock only: the *receive time* `now` passed to `arm`, `on_fix` and
+//! `on_tick` (system time). Every timer (5 s drag span, 30 s GpsLost, 30 s
+//! PoorAccuracy) uses it. `fix.time` (GPS time) is never used, so GPS clock
+//! skew, a future-stamped fix or an out-of-order timestamp cannot delay or
+//! cause an alarm. The clock only moves forward: a `now` older than one
+//! already seen is treated as the latest one seen.
 //!
 //! # Precedence
 //! 1. `Disarmed` (not armed).
@@ -37,16 +39,15 @@
 //! re-arms with it; a drag latch is not persisted, but a boat that is still
 //! adrift is detected again within about 5 s of good fixes.
 
+use crate::error::EngineError;
+use crate::position::PositionFix;
 use chrono::{DateTime, Duration, Utc};
 use dhruva_core::{LatLon, M_PER_NM, bearing_deg, distance_nm};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
-use crate::position::PositionFix;
-
-/// Good fixes that must all be outside the radius to declare dragging.
-const DRAG_FIXES: usize = 3;
-/// The outside fixes must span at least this long.
+/// Consecutive good fixes outside the radius needed to declare dragging.
+const DRAG_FIXES: u32 = 3;
+/// The run of outside fixes must have lasted at least this long.
 const DRAG_MIN_SPAN: Duration = Duration::seconds(5);
 /// No fix (GPS lost) or no good fix (poor accuracy) for this long raises an alarm.
 const SIGNAL_TIMEOUT: Duration = Duration::seconds(30);
@@ -82,16 +83,17 @@ pub struct AnchorWatch {
     cfg: Option<AnchorConfig>,
     state: AnchorState,
     armed_at: DateTime<Utc>,
-    /// Latest time seen from `arm`, `on_fix` or `on_tick`; never decreases.
+    /// Latest receive time seen; never decreases.
     clock: DateTime<Utc>,
-    /// Newest fix time of any quality.
+    /// Receive time of the newest fix of any quality.
     last_fix: Option<DateTime<Utc>>,
-    /// Newest good fix time.
+    /// Receive time of the newest good fix.
     last_good: Option<DateTime<Utc>>,
     /// Accuracy of the latest poor fix since the last good one.
     last_poor_accuracy_m: Option<f64>,
-    /// Last three good fixes: (time, distance from anchor in metres).
-    window: VecDeque<(DateTime<Utc>, f64)>,
+    /// Current run of good fixes outside the radius: (receive time of the
+    /// first, count).
+    run: Option<(DateTime<Utc>, u32)>,
     /// Distance and bearing of the latest good fix.
     last_good_pos: Option<(f64, f64)>,
     latched: bool,
@@ -113,7 +115,7 @@ impl AnchorWatch {
             last_fix: None,
             last_good: None,
             last_poor_accuracy_m: None,
-            window: VecDeque::with_capacity(DRAG_FIXES),
+            run: None,
             last_good_pos: None,
             latched: false,
         }
@@ -122,14 +124,26 @@ impl AnchorWatch {
     /// Start watching. Clears any earlier alarm and history. `now` starts
     /// the 30 s timers, so a GPS that never delivers a fix still alarms.
     ///
-    /// A non-finite radius is not rejected: every fix then counts as poor,
-    /// so the watch alarms (`PoorAccuracy`) instead of staying silent.
-    pub fn arm(&mut self, cfg: AnchorConfig, now: DateTime<Utc>) {
+    /// Rejects a radius that is not finite or not above zero, and an anchor
+    /// position that is not finite; the watch is left as it was.
+    pub fn arm(&mut self, cfg: AnchorConfig, now: DateTime<Utc>) -> Result<(), EngineError> {
+        if !cfg.radius_m.is_finite() || cfg.radius_m <= 0.0 {
+            return Err(EngineError::InvalidInput(format!(
+                "anchor radius must be a finite number above 0, got {}",
+                cfg.radius_m
+            )));
+        }
+        if !cfg.anchor.lat.is_finite() || !cfg.anchor.lon.is_finite() {
+            return Err(EngineError::InvalidInput(
+                "anchor position is not finite".into(),
+            ));
+        }
         *self = Self::new();
         self.cfg = Some(cfg);
         self.armed_at = now;
         self.clock = now;
         self.state = self.evaluate();
+        Ok(())
     }
 
     pub fn disarm(&mut self) {
@@ -144,30 +158,34 @@ impl AnchorWatch {
         self.state.clone()
     }
 
-    /// Feed a position fix; its `time` is the clock for this call.
-    pub fn on_fix(&mut self, fix: &PositionFix) -> AnchorState {
+    /// Feed a position fix received at `now` (system time). `fix.time` is
+    /// not used for any timer.
+    pub fn on_fix(&mut self, fix: &PositionFix, now: DateTime<Utc>) -> AnchorState {
         let Some(cfg) = self.cfg else {
             return AnchorState::Disarmed;
         };
-        if self.last_fix.is_some_and(|t| fix.time < t) {
-            // Out of order or replayed: must not touch spans or timers.
-            return self.state();
-        }
-        self.last_fix = Some(fix.time);
-        self.clock = self.clock.max(fix.time);
+        self.clock = self.clock.max(now);
+        let rx = self.clock;
+        self.last_fix = Some(rx);
 
         let accuracy_ok = fix.accuracy_m.is_none_or(|a| a <= cfg.radius_m / 2.0);
         let pos_ok = fix.pos.lat.is_finite() && fix.pos.lon.is_finite();
         if accuracy_ok && pos_ok {
-            self.last_good = Some(fix.time);
+            self.last_good = Some(rx);
             self.last_poor_accuracy_m = None;
             let dist_m = distance_nm(cfg.anchor, fix.pos) * M_PER_NM;
             self.last_good_pos = Some((dist_m, bearing_deg(cfg.anchor, fix.pos)));
-            if self.window.len() == DRAG_FIXES {
-                self.window.pop_front();
+            // The radius is finite (checked in `arm`) and so is `dist_m`.
+            if dist_m > cfg.radius_m {
+                let (start, count) = self.run.unwrap_or((rx, 0));
+                self.run = Some((start, count + 1));
+            } else {
+                self.run = None;
             }
-            self.window.push_back((fix.time, dist_m));
-            if self.drag_detected(cfg.radius_m) {
+            if self
+                .run
+                .is_some_and(|(start, n)| n >= DRAG_FIXES && rx - start >= DRAG_MIN_SPAN)
+            {
                 self.latched = true;
             }
         } else {
@@ -190,17 +208,6 @@ impl AnchorWatch {
         self.clock = self.clock.max(now);
         self.state = self.evaluate();
         self.state()
-    }
-
-    fn drag_detected(&self, radius_m: f64) -> bool {
-        if self.window.len() < DRAG_FIXES {
-            return false;
-        }
-        // Window entries come from good fixes only, so `d` and the radius
-        // are finite here (a NaN radius makes every fix poor).
-        let all_outside = self.window.iter().all(|&(_, d)| d > radius_m);
-        let span = self.window[DRAG_FIXES - 1].0 - self.window[0].0;
-        all_outside && span >= DRAG_MIN_SPAN
     }
 
     /// Pure function of the stored history and `clock`; see the precedence
@@ -259,7 +266,8 @@ mod tests {
                 radius_m: R,
             },
             t0(),
-        );
+        )
+        .unwrap();
         w
     }
     /// Fix `dist_m` metres from the anchor (bearing 90) at t0 + `s` seconds.
@@ -282,7 +290,7 @@ mod tests {
         let mut w = AnchorWatch::new();
         assert_eq!(w.state(), AnchorState::Disarmed);
         assert_eq!(w.config(), None);
-        assert_eq!(w.on_fix(&good(0, 500.0)), AnchorState::Disarmed);
+        assert_eq!(w.on_fix(&good(0, 500.0), at(0)), AnchorState::Disarmed);
         assert_eq!(w.on_tick(at(100)), AnchorState::Disarmed);
         assert!(!w.state().is_alarm());
     }
@@ -290,7 +298,7 @@ mod tests {
     #[test]
     fn inside_radius_is_watching() {
         let mut w = armed();
-        match w.on_fix(&good(1, 20.0)) {
+        match w.on_fix(&good(1, 20.0), at(1)) {
             AnchorState::Watching {
                 distance_m,
                 bearing_deg,
@@ -314,23 +322,11 @@ mod tests {
     }
 
     #[test]
-    fn single_outlier_does_not_alarm() {
-        let mut w = armed();
-        w.on_fix(&good(0, 10.0));
-        w.on_fix(&good(2, 200.0));
-        assert!(!w.on_fix(&good(4, 10.0)).is_alarm());
-        w.on_fix(&good(6, 200.0));
-        w.on_fix(&good(8, 10.0));
-        assert!(!w.on_fix(&good(10, 200.0)).is_alarm());
-        assert!(!w.state().is_alarm());
-    }
-
-    #[test]
     fn three_fixes_outside_over_5s_is_dragging() {
         let mut w = armed();
-        w.on_fix(&good(0, 60.0));
-        w.on_fix(&good(3, 70.0));
-        match w.on_fix(&good(6, 80.0)) {
+        w.on_fix(&good(0, 60.0), at(0));
+        w.on_fix(&good(3, 70.0), at(3));
+        match w.on_fix(&good(6, 80.0), at(6)) {
             AnchorState::Dragging { distance_m } => {
                 assert!((distance_m - 80.0).abs() < 0.5)
             }
@@ -340,44 +336,29 @@ mod tests {
     }
 
     #[test]
-    fn three_fixes_outside_within_2s_is_not_yet_dragging() {
-        let mut w = armed();
-        w.on_fix(&good(0, 200.0));
-        w.on_fix(&good(1, 200.0));
-        assert!(matches!(
-            w.on_fix(&good(2, 200.0)),
-            AnchorState::Watching { .. }
-        ));
-        assert!(!w.on_fix(&good(4, 200.0)).is_alarm());
-        // Window 1,2,4 spans 3 s; 2,4,6 spans 4 s; 4,6,9 spans 5 s.
-        assert!(!w.on_fix(&good(6, 200.0)).is_alarm());
-        assert!(w.on_fix(&good(9, 200.0)).is_alarm());
-    }
-
-    #[test]
     fn exactly_5s_span_is_dragging_and_exactly_radius_is_inside() {
         let mut w = armed();
-        w.on_fix(&good(0, 60.0));
-        w.on_fix(&good(2, 60.0));
-        assert!(w.on_fix(&good(5, 60.0)).is_alarm());
+        w.on_fix(&good(0, 60.0), at(0));
+        w.on_fix(&good(2, 60.0), at(2));
+        assert!(w.on_fix(&good(5, 60.0), at(5)).is_alarm());
 
         // Exactly at the radius is not beyond it.
         let mut w = armed();
-        w.on_fix(&good(0, 49.9));
-        w.on_fix(&good(3, 49.9));
-        assert!(!w.on_fix(&good(6, 49.9)).is_alarm());
+        w.on_fix(&good(0, 49.9), at(0));
+        w.on_fix(&good(3, 49.9), at(3));
+        assert!(!w.on_fix(&good(6, 49.9), at(6)).is_alarm());
     }
 
     #[test]
     fn dragging_latches_until_disarm() {
         let mut w = armed();
-        w.on_fix(&good(0, 60.0));
-        w.on_fix(&good(3, 60.0));
-        assert!(w.on_fix(&good(6, 60.0)).is_alarm());
+        w.on_fix(&good(0, 60.0), at(0));
+        w.on_fix(&good(3, 60.0), at(3));
+        assert!(w.on_fix(&good(6, 60.0), at(6)).is_alarm());
         // Back inside the radius: still dragging.
         for s in 7..20 {
             assert!(
-                matches!(w.on_fix(&good(s, 5.0)), AnchorState::Dragging { .. }),
+                matches!(w.on_fix(&good(s, 5.0), at(s)), AnchorState::Dragging { .. }),
                 "t={s}"
             );
         }
@@ -391,12 +372,12 @@ mod tests {
             radius_m: R,
         };
         let mut w2 = armed();
-        w2.on_fix(&good(0, 60.0));
-        w2.on_fix(&good(3, 60.0));
-        w2.on_fix(&good(6, 60.0));
-        w2.arm(cfg, at(7));
+        w2.on_fix(&good(0, 60.0), at(0));
+        w2.on_fix(&good(3, 60.0), at(3));
+        w2.on_fix(&good(6, 60.0), at(6));
+        w2.arm(cfg, at(7)).unwrap();
         assert!(!w2.state().is_alarm());
-        assert!(!w2.on_fix(&good(8, 5.0)).is_alarm());
+        assert!(!w2.on_fix(&good(8, 5.0), at(8)).is_alarm());
     }
 
     #[test]
@@ -404,7 +385,7 @@ mod tests {
         let mut w = armed();
         // 200 m away but accuracy 80 m (> 25 m = radius/2): not Dragging.
         for s in [0, 3, 6, 9, 12] {
-            let st = w.on_fix(&fix(s, 200.0, Some(80.0)));
+            let st = w.on_fix(&fix(s, 200.0, Some(80.0)), at(s));
             assert!(!matches!(st, AnchorState::Dragging { .. }), "t={s} {st:?}");
         }
     }
@@ -412,42 +393,42 @@ mod tests {
     #[test]
     fn poor_fixes_do_not_reset_the_drag_counter() {
         let mut w = armed();
-        w.on_fix(&good(0, 200.0));
-        w.on_fix(&fix(2, 5.0, Some(80.0))); // poor "inside" fix: ignored
-        w.on_fix(&good(4, 200.0));
-        w.on_fix(&fix(5, 5.0, Some(80.0)));
-        assert!(w.on_fix(&good(6, 200.0)).is_alarm());
+        w.on_fix(&good(0, 200.0), at(0));
+        w.on_fix(&fix(2, 5.0, Some(80.0)), at(2)); // poor "inside" fix: ignored
+        w.on_fix(&good(4, 200.0), at(4));
+        w.on_fix(&fix(5, 5.0, Some(80.0)), at(5));
+        assert!(w.on_fix(&good(6, 200.0), at(6)).is_alarm());
     }
 
     #[test]
     fn accuracy_threshold_is_half_the_radius() {
         let mut w = armed();
         // accuracy exactly radius/2 is still good.
-        w.on_fix(&fix(0, 200.0, Some(25.0)));
-        w.on_fix(&fix(3, 200.0, Some(25.0)));
-        assert!(w.on_fix(&fix(6, 200.0, Some(25.0))).is_alarm());
+        w.on_fix(&fix(0, 200.0, Some(25.0)), at(0));
+        w.on_fix(&fix(3, 200.0, Some(25.0)), at(3));
+        assert!(w.on_fix(&fix(6, 200.0, Some(25.0)), at(6)).is_alarm());
     }
 
     #[test]
     fn missing_accuracy_counts_as_good() {
         let mut w = armed();
-        w.on_fix(&fix(0, 200.0, None));
-        w.on_fix(&fix(3, 200.0, None));
-        assert!(w.on_fix(&fix(6, 200.0, None)).is_alarm());
+        w.on_fix(&fix(0, 200.0, None), at(0));
+        w.on_fix(&fix(3, 200.0, None), at(3));
+        assert!(w.on_fix(&fix(6, 200.0, None), at(6)).is_alarm());
     }
 
     #[test]
     fn nan_accuracy_or_position_is_poor_not_good() {
         let mut w = armed();
         for s in [0, 3, 6] {
-            let st = w.on_fix(&fix(s, 200.0, Some(f64::NAN)));
+            let st = w.on_fix(&fix(s, 200.0, Some(f64::NAN)), at(s));
             assert!(!matches!(st, AnchorState::Dragging { .. }));
         }
         let mut w = armed();
         for s in [0, 3, 6] {
             let mut f = good(s, 10.0);
             f.pos.lat = f64::NAN;
-            assert!(!matches!(w.on_fix(&f), AnchorState::Dragging { .. }));
+            assert!(!matches!(w.on_fix(&f, at(s)), AnchorState::Dragging { .. }));
         }
         // ... and they do not refresh the good-fix timer.
         assert!(matches!(
@@ -461,17 +442,17 @@ mod tests {
         let mut w = armed();
         let mut s = 0;
         while s < 29 {
-            let st = w.on_fix(&fix(s, 10.0, Some(80.0)));
+            let st = w.on_fix(&fix(s, 10.0, Some(80.0)), at(s));
             assert!(!st.is_alarm(), "t={s} {st:?}");
             s += 5;
         }
-        match w.on_fix(&fix(30, 10.0, Some(80.0))) {
+        match w.on_fix(&fix(30, 10.0, Some(80.0)), at(30)) {
             AnchorState::PoorAccuracy { accuracy_m } => assert_eq!(accuracy_m, 80.0),
             st => panic!("{st:?}"),
         }
         // Recovers on a good fix.
         assert!(matches!(
-            w.on_fix(&good(31, 10.0)),
+            w.on_fix(&good(31, 10.0), at(31)),
             AnchorState::Watching { .. }
         ));
     }
@@ -479,7 +460,7 @@ mod tests {
     #[test]
     fn gps_lost_after_30s_without_fix() {
         let mut w = armed();
-        w.on_fix(&good(0, 10.0));
+        w.on_fix(&good(0, 10.0), at(0));
         assert!(!w.on_tick(at(29)).is_alarm());
         assert_eq!(w.on_tick(at(30)), AnchorState::GpsLost { since: at(0) });
         assert!(w.state().is_alarm());
@@ -496,10 +477,10 @@ mod tests {
     #[test]
     fn gps_recovers_on_good_fix() {
         let mut w = armed();
-        w.on_fix(&good(0, 10.0));
+        w.on_fix(&good(0, 10.0), at(0));
         assert!(w.on_tick(at(40)).is_alarm());
         assert!(matches!(
-            w.on_fix(&good(41, 12.0)),
+            w.on_fix(&good(41, 12.0), at(41)),
             AnchorState::Watching { .. }
         ));
         assert!(!w.on_tick(at(42)).is_alarm());
@@ -508,66 +489,30 @@ mod tests {
     #[test]
     fn poor_fix_after_gps_lost_keeps_alarming() {
         let mut w = armed();
-        w.on_fix(&good(0, 10.0));
+        w.on_fix(&good(0, 10.0), at(0));
         assert!(w.on_tick(at(40)).is_alarm());
         // Poor fix: GPS is back but unusable; must not fall silent.
-        assert!(w.on_fix(&fix(41, 10.0, Some(80.0))).is_alarm());
+        assert!(w.on_fix(&fix(41, 10.0, Some(80.0)), at(41)).is_alarm());
         assert!(w.on_tick(at(42)).is_alarm());
     }
 
     #[test]
     fn dragging_wins_over_gps_lost_and_poor_accuracy() {
         let mut w = armed();
-        w.on_fix(&good(0, 60.0));
-        w.on_fix(&good(3, 60.0));
+        w.on_fix(&good(0, 60.0), at(0));
+        w.on_fix(&good(3, 60.0), at(3));
         assert!(matches!(
-            w.on_fix(&good(6, 60.0)),
+            w.on_fix(&good(6, 60.0), at(6)),
             AnchorState::Dragging { .. }
         ));
         // GPS then goes away: still Dragging, not GpsLost.
         assert!(matches!(w.on_tick(at(60)), AnchorState::Dragging { .. }));
         // Then only poor fixes: still Dragging.
         assert!(matches!(
-            w.on_fix(&fix(61, 5.0, Some(80.0))),
+            w.on_fix(&fix(61, 5.0, Some(80.0)), at(61)),
             AnchorState::Dragging { .. }
         ));
         assert!(matches!(w.on_tick(at(200)), AnchorState::Dragging { .. }));
-    }
-
-    #[test]
-    fn out_of_order_fixes_are_ignored() {
-        let mut w = armed();
-        w.on_fix(&good(10, 200.0));
-        w.on_fix(&good(12, 200.0));
-        // Old fixes arrive late: must not stretch the span to >= 5 s.
-        assert!(!w.on_fix(&good(3, 200.0)).is_alarm());
-        assert!(!w.on_fix(&good(2, 200.0)).is_alarm());
-        assert!(!w.state().is_alarm());
-        // A real third fix at 13 s is only a 3 s span.
-        assert!(!w.on_fix(&good(13, 200.0)).is_alarm());
-        assert!(!w.on_fix(&good(15, 200.0)).is_alarm()); // 12,13,15
-        assert!(w.on_fix(&good(18, 200.0)).is_alarm()); // 13,15,18
-    }
-
-    #[test]
-    fn stale_fix_does_not_refresh_gps_timer() {
-        let mut w = armed();
-        w.on_fix(&good(20, 10.0));
-        w.on_fix(&good(5, 10.0)); // stale
-        assert!(w.on_tick(at(50)).is_alarm());
-        // A stale fix after the alarm does not clear it either.
-        assert!(w.on_fix(&good(6, 10.0)).is_alarm());
-    }
-
-    #[test]
-    fn clock_never_goes_backwards() {
-        let mut w = armed();
-        w.on_fix(&good(0, 10.0));
-        assert!(w.on_tick(at(40)).is_alarm());
-        // A tick with an older clock must not clear GpsLost.
-        assert!(w.on_tick(at(10)).is_alarm());
-        // Nor may it hide a timeout from a fix stamped in the past.
-        assert!(w.on_fix(&good(2, 10.0)).is_alarm());
     }
 
     #[test]
@@ -577,11 +522,11 @@ mod tests {
         // "Restart": a fresh watch re-armed from the persisted config.
         let cfg: AnchorConfig = serde_json::from_str(&json).unwrap();
         let mut w2 = AnchorWatch::new();
-        w2.arm(cfg, at(3600));
+        w2.arm(cfg, at(3600)).unwrap();
         assert_eq!(w2.config(), w.config());
         assert!(matches!(w2.state(), AnchorState::Watching { .. }));
         assert!(matches!(
-            w2.on_fix(&good(3601, 10.0)),
+            w2.on_fix(&good(3601, 10.0), at(3601)),
             AnchorState::Watching { .. }
         ));
     }
@@ -604,17 +549,150 @@ mod tests {
     }
 
     #[test]
-    fn nan_radius_fails_loud() {
-        let mut w = AnchorWatch::new();
-        w.arm(
-            AnchorConfig {
+    fn single_outlier_does_not_alarm() {
+        let mut w = armed();
+        for (s, d) in [
+            (0, 10.0),
+            (2, 200.0),
+            (4, 10.0),
+            (6, 200.0),
+            (8, 10.0),
+            (10, 200.0),
+        ] {
+            assert!(!w.on_fix(&good(s, d), at(s)).is_alarm(), "t={s}");
+        }
+    }
+
+    #[test]
+    fn two_outside_fixes_far_apart_are_not_dragging() {
+        let mut w = armed();
+        w.on_fix(&good(0, 200.0), at(0));
+        assert!(!w.on_fix(&good(10, 200.0), at(10)).is_alarm());
+    }
+
+    #[test]
+    fn three_fixes_outside_within_2s_is_not_yet_dragging() {
+        let mut w = armed();
+        w.on_fix(&good(0, 200.0), at(0));
+        w.on_fix(&good(1, 200.0), at(1));
+        assert!(matches!(
+            w.on_fix(&good(2, 200.0), at(2)),
+            AnchorState::Watching { .. }
+        ));
+        assert!(!w.on_fix(&good(4, 200.0), at(4)).is_alarm());
+        assert!(w.on_fix(&good(5, 200.0), at(5)).is_alarm());
+    }
+
+    #[test]
+    fn drag_at_1hz() {
+        let mut w = armed();
+        let mut first = None;
+        for s in 0..120 {
+            if w.on_fix(&good(s, 300.0), at(s)).is_alarm() && first.is_none() {
+                first = Some(s);
+            }
+        }
+        assert_eq!(first, Some(5));
+    }
+
+    #[test]
+    fn drag_at_10hz() {
+        let mut w = armed();
+        let mut first = None;
+        for k in 0..100 {
+            let now = t0() + Duration::milliseconds(k * 100);
+            let mut f = good(0, 300.0);
+            f.time = now;
+            if w.on_fix(&f, now).is_alarm() && first.is_none() {
+                first = Some(k);
+            }
+        }
+        assert_eq!(first, Some(50));
+    }
+
+    #[test]
+    fn inside_fix_resets_drag_run() {
+        let mut w = armed();
+        w.on_fix(&good(0, 200.0), at(0));
+        w.on_fix(&good(2, 200.0), at(2));
+        w.on_fix(&good(4, 200.0), at(4));
+        // Back inside just before the 5 s span: run restarts.
+        assert!(!w.on_fix(&good(4, 10.0), at(4)).is_alarm());
+        w.on_fix(&good(5, 200.0), at(5));
+        w.on_fix(&good(8, 200.0), at(8));
+        assert!(!w.on_fix(&good(9, 200.0), at(9)).is_alarm());
+        assert!(w.on_fix(&good(10, 200.0), at(10)).is_alarm());
+    }
+
+    #[test]
+    fn future_stamped_fix_does_not_silence() {
+        let mut w = armed();
+        w.on_fix(&good(0, 10.0), at(0));
+        w.on_fix(&good(3600, 10.0), at(1)); // GPS time wildly ahead
+        let mut s = 2;
+        while s <= 58 {
+            w.on_fix(&good(s, 300.0), at(s));
+            w.on_tick(at(s));
+            s += 2;
+        }
+        assert!(matches!(w.on_tick(at(120)), AnchorState::Dragging { .. }));
+    }
+
+    #[test]
+    fn future_stamped_fix_does_not_hide_gps_lost() {
+        let mut w = armed();
+        w.on_fix(&good(3600, 10.0), at(1));
+        assert!(matches!(w.on_tick(at(40)), AnchorState::GpsLost { .. }));
+    }
+
+    #[test]
+    fn gps_time_skew_does_not_cause_gps_lost() {
+        let mut w = armed();
+        let mut s = 0;
+        while s <= 300 {
+            let mut f = good(0, 10.0);
+            f.time = at(s - 60); // GPS clock 60 s behind
+            assert!(!w.on_fix(&f, at(s)).is_alarm(), "t={s}");
+            assert!(!w.on_tick(at(s)).is_alarm(), "t={s}");
+            s += 5;
+        }
+    }
+
+    #[test]
+    fn clock_never_goes_backwards() {
+        let mut w = armed();
+        w.on_fix(&good(0, 10.0), at(0));
+        assert!(w.on_tick(at(40)).is_alarm());
+        // An older `now` must not clear GpsLost.
+        assert!(w.on_tick(at(10)).is_alarm());
+        assert!(matches!(
+            w.on_fix(&good(2, 10.0), at(2)),
+            AnchorState::Watching { .. }
+        ));
+    }
+
+    #[test]
+    fn arm_rejects_bad_radius() {
+        for r in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -5.0] {
+            let mut w = AnchorWatch::new();
+            let cfg = AnchorConfig {
                 anchor: anchor(),
-                radius_m: f64::NAN,
+                radius_m: r,
+            };
+            assert!(
+                matches!(w.arm(cfg, t0()), Err(EngineError::InvalidInput(_))),
+                "r={r}"
+            );
+            assert_eq!(w.state(), AnchorState::Disarmed);
+        }
+        let mut w = AnchorWatch::new();
+        let bad = AnchorConfig {
+            anchor: LatLon {
+                lat: f64::NAN,
+                lon: 1.0,
             },
-            t0(),
-        );
-        // Every fix is poor (NaN threshold) -> PoorAccuracy alarm, not silence.
-        w.on_fix(&good(0, 10.0));
-        assert!(w.on_tick(at(31)).is_alarm());
+            radius_m: R,
+        };
+        assert!(w.arm(bad, t0()).is_err());
     }
 }

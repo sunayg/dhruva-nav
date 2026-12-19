@@ -15,6 +15,9 @@ pub enum EngineError {
     /// The device that sent the fix is not marked "Boat GPS".
     #[error("fix is not from the Boat GPS")]
     NotBoatGps,
+    /// An argument is out of range or not a finite number.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     /// No position fix is available.
     #[error("no position fix")]
     NoFix,
