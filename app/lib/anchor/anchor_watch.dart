@@ -21,8 +21,13 @@ const maxRadiusM = 300.0;
 /// long if the watch is still in alarm.
 const resoundAfter = Duration(minutes: 2);
 
-/// The longest the watch waits for the alarm player to stop.
+/// The longest the watch waits for the alarm player to stop. The player
+/// bounds its own stop the same way and throws; either way the failure is
+/// told.
 const playerCallTimeout = Duration(seconds: 10);
+
+/// Told on the alarm screen when stopping the sound failed.
+const soundMayBeOnText = 'Sound may still be on — tap Stop again.';
 
 const monitorLostText =
     "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
@@ -139,11 +144,15 @@ class AnchorWatch extends ChangeNotifier {
 
   bool _serviceOn = false;
 
+  /// Stopping the sound failed or did not answer: it may still be on. The
+  /// alarm screen stays up with a Stop button that tries again.
+  bool stopFailed = false;
+
   bool get armed => state.kind != AnchorStateKind.disarmed;
 
   /// The full-screen alarm is up.
   bool get showAlarmScreen =>
-      sounding || offerRearm || alarmScreenError != null;
+      sounding || stopFailed || offerRearm || alarmScreenError != null;
 
   /// One line for the sheet and the chart: never "OK" in an alarm state and
   /// never a placeholder distance before a fix.
@@ -313,6 +322,7 @@ class AnchorWatch extends ChangeNotifier {
 
   Future<void> _startSound(AnchorStateDto s) async {
     sounding = true;
+    stopFailed = false;
     alarm = s;
     soundError = null;
     offerRearm = false;
@@ -358,19 +368,19 @@ class AnchorWatch extends ChangeNotifier {
   }
 
   /// The big Stop button: silence, then disarm (the brief), then offer to
-  /// re-arm.
+  /// re-arm. After a stop that failed, the same button only tries to
+  /// silence the sound again.
   Future<void> stopAlarm() async {
-    stoppedConfig = config ?? stoppedConfig;
+    final retry = !sounding && stopFailed;
+    if (!retry) stoppedConfig = config ?? stoppedConfig;
     sounding = false;
-    _setOverLockScreen(false);
     notifyListeners();
-    try {
-      // Bounded: a stop that never answers must not block the disarm.
-      await player.stop().timeout(playerCallTimeout);
-    } catch (e) {
-      soundError = 'The alarm sound could not be stopped: $e';
-    }
+    await _stopSound();
     unawaited(service.clearAlarm());
+    if (retry) {
+      notifyListeners();
+      return;
+    }
     try {
       api.disarmAnchor();
       offerRearm = true;
@@ -395,6 +405,22 @@ class AnchorWatch extends ChangeNotifier {
           'It is still on.';
     }
     notifyListeners();
+  }
+
+  /// Stop the sound. If that fails or does not answer, say so and keep the
+  /// alarm screen (over the lock screen too) until a Stop works.
+  Future<void> _stopSound() async {
+    try {
+      // Bounded: a stop that never answers must not block the disarm.
+      await player.stop().timeout(playerCallTimeout);
+      stopFailed = false;
+      soundError = null;
+      _setOverLockScreen(false);
+    } catch (e) {
+      stopFailed = true;
+      soundError =
+          'The alarm sound could not be stopped ($e). $soundMayBeOnText';
+    }
   }
 
   void _clearAck() {

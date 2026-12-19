@@ -663,4 +663,61 @@ void main() {
     expect(api.disarms, 1);
     expect(find.textContaining('could not be stopped'), findsOneWidget);
   });
+
+  // Fix round 4.
+  testWidgets('stop_failure_keeps_alarm_screen_and_retries_stop', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.failStop = StateError('player hung');
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(api.disarms, 1, reason: 'disarm still goes ahead');
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(
+      find.textContaining('Sound may still be on — tap Stop again'),
+      findsOneWidget,
+    );
+    final again = find.byKey(const Key('stopAlarmButton'));
+    expect(again, findsOneWidget);
+    expect(tester.getSize(again).height, greaterThanOrEqualTo(72));
+    expect(
+      find.byKey(const Key('closeAlarmButton')),
+      findsNothing,
+      reason: 'the screen cannot be closed while the sound may be on',
+    );
+    expect(
+      find.text('Alarm stopped'),
+      findsNothing,
+      reason: 'must not look stopped while it may still be playing',
+    );
+    expect(
+      find.byKey(const Key('rearmHereButton')),
+      findsOneWidget,
+      reason: 'disarmed: re-arming must stay possible',
+    );
+
+    player.failStop = null;
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(player.stops, 2, reason: 'the tap retried the stop');
+    expect(api.disarms, 1, reason: 'not disarmed twice');
+    expect(find.textContaining('Sound may still be on'), findsNothing);
+    expect(find.byKey(const Key('stopAlarmButton')), findsNothing);
+    expect(find.byKey(const Key('rearmHereButton')), findsOneWidget);
+  });
+
+  testWidgets('stop_that_hangs_says_sound_may_still_be_on', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    player.holdStop = Completer<void>(); // never completes
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pump(const Duration(seconds: 13));
+    expect(api.disarms, 1);
+    expect(find.textContaining('Sound may still be on'), findsOneWidget);
+    expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+  });
 }

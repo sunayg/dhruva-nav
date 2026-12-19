@@ -95,6 +95,18 @@ class _AlarmScreen extends StatelessWidget {
             padding: const EdgeInsets.only(top: 16),
             child: Text('Now: ${watch.statusText}', style: body),
           ),
+      ] else if (watch.stopFailed) ...[
+        // Never "Alarm stopped" while the tone may still be playing.
+        Text('SOUND MAY STILL BE ON', style: big),
+        if (watch.offerRearm)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Text(
+              'The anchor watch is OFF. Nothing will wake you until you '
+              're-arm it.',
+              style: body,
+            ),
+          ),
       ] else if (watch.offerRearm) ...[
         Text('Alarm stopped', style: big),
         Padding(
@@ -113,14 +125,15 @@ class _AlarmScreen extends StatelessWidget {
             child: Text(err, style: body.copyWith(fontWeight: FontWeight.w900)),
           ),
       const SizedBox(height: 16),
-      if (watch.sounding)
+      // Also after a stop that failed: the sound may still be on.
+      if (watch.sounding || watch.stopFailed)
         button(
           const Key('stopAlarmButton'),
           'Stop alarm',
           watch.stopAlarm,
           height: 96,
-        )
-      else ...[
+        ),
+      if (!watch.sounding) ...[
         if (watch.offerRearm && watch.stoppedConfig != null)
           button(
             const Key('rearmSameButton'),
@@ -129,11 +142,13 @@ class _AlarmScreen extends StatelessWidget {
           ),
         if (watch.offerRearm)
           button(const Key('rearmHereButton'), 'Re-arm here', watch.rearmHere),
-        button(
-          const Key('closeAlarmButton'),
-          watch.offerRearm ? 'Leave the watch off' : 'Close',
-          watch.closeAlarmScreen,
-        ),
+        // Not while the sound may still be on: only Stop may end that.
+        if (!watch.stopFailed)
+          button(
+            const Key('closeAlarmButton'),
+            watch.offerRearm ? 'Leave the watch off' : 'Close',
+            watch.closeAlarmScreen,
+          ),
       ],
     ];
 
