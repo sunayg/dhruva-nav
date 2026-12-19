@@ -164,30 +164,31 @@ class _AlarmScreen extends StatelessWidget {
     return Material(
       key: const Key('alarmScreen'),
       color: bg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: api.simulating,
-            builder: (context, on, _) =>
-                on ? const SimulatorBanner() : const SizedBox.shrink(),
-          ),
-          Expanded(
-            child: SafeArea(
-              top: false,
-              child: Container(
-                margin: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  border: Border.all(color: fg, width: 6),
-                ),
-                child: ListView(
-                  padding: const EdgeInsets.all(24),
-                  children: children,
+      // The banner keeps clear of the status bar itself; without it the
+      // alarm text must.
+      child: ValueListenableBuilder<bool>(
+        valueListenable: api.simulating,
+        builder: (context, simulating, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (simulating) const SimulatorBanner(),
+            Expanded(
+              child: SafeArea(
+                top: !simulating,
+                child: Container(
+                  margin: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: fg, width: 6),
+                  ),
+                  child: ListView(
+                    padding: const EdgeInsets.all(24),
+                    children: children,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -194,7 +194,13 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.follow:
         setState(() {
           _follow = e.follow;
-          if (e.follow?.finished ?? false) _activeRoute = null;
+          if (e.follow?.finished ?? false) {
+            _activeRoute = null;
+          } else if (e.follow == null && !_stillFollowed()) {
+            // No status: activation (still followed) or the engine
+            // stopped following, e.g. the route was deleted.
+            _activeRoute = null;
+          }
         });
       case EngineEventKind.anchor:
         // Followed by AnchorWatch; this screen listens to that.
@@ -203,6 +209,17 @@ class _ChartScreenState extends State<ChartScreen> {
         // The generation is part of every tile's image key, so the new
         // tile layer renders afresh instead of reusing old-chart images.
         setState(() => _chartsGeneration++);
+    }
+  }
+
+  /// The engine still follows the route drawn as active.
+  bool _stillFollowed() {
+    final drawn = _activeRoute;
+    if (drawn == null) return false;
+    try {
+      return widget.api.activeRouteId() == drawn.id;
+    } catch (_) {
+      return true; // unknown: keep the line rather than hide a route
     }
   }
 
@@ -595,17 +612,22 @@ class _ChartScreenState extends State<ChartScreen> {
                     on ? const SimulatorBanner() : const SizedBox.shrink(),
               ),
               ListenableBuilder(
-                listenable: Listenable.merge([widget.watch, widget.gpsOff]),
-                builder: (context, _) => Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                listenable: Listenable.merge([
+                  widget.watch,
+                  widget.gpsOff,
+                  widget.api.simulating,
+                ]),
+                builder: (context, _) => _TopStrips(
+                  // The banner keeps clear of the status bar itself.
+                  clearStatusBar: !widget.api.simulating.value,
                   children: [
                     if (widget.gpsOff?.value case final why?)
                       GpsOffBanner(why: why),
-                    RestoreErrorBanner(
-                      watch: widget.watch,
-                      onOpen: _openAnchor,
-                    ),
+                    if (widget.watch.restoreError != null)
+                      RestoreErrorBanner(
+                        watch: widget.watch,
+                        onOpen: _openAnchor,
+                      ),
                     if (widget.watch.monitorLost)
                       Material(
                         color: Theme.of(context).colorScheme.primary,
@@ -740,6 +762,29 @@ class _ChartScreenState extends State<ChartScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The strips across the top of the chart, clear of the status bar.
+/// Nothing at all when there are none, so the chart then reaches the top.
+class _TopStrips extends StatelessWidget {
+  const _TopStrips({required this.clearStatusBar, required this.children});
+
+  final bool clearStatusBar;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return SafeArea(
+      top: clearStatusBar,
+      bottom: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
       ),
     );
   }

@@ -346,4 +346,23 @@ void main() {
     expect(find.byKey(const Key('doneButton')), findsNothing);
     expect(api.savedRoutes, isEmpty);
   });
+
+  // Final review: the engine stops following a deleted route (Follow
+  // with no status, no active route): the chart drops its line.
+  testWidgets('route_no_longer_followed_is_no_longer_drawn', (tester) async {
+    api.routes['r1'] = twoPoints();
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('routePoint0')),
+      findsOneWidget,
+      reason: 'the Follow event of the activation keeps the line',
+    );
+
+    api.deleteRoute('r1'); // not through the chart's Routes callbacks
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('routePoint0')), findsNothing);
+  });
 }

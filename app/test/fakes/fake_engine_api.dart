@@ -275,6 +275,9 @@ class FakeEngineApi extends EngineApi {
     activated.add(id);
     activeId = id;
     followedCopy = routes[id];
+    // Like the engine: no status until the next fix.
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
   }
 
   @override
@@ -282,6 +285,8 @@ class FakeEngineApi extends EngineApi {
     deactivations++;
     activeId = null;
     followedCopy = null;
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
   }
 
   @override

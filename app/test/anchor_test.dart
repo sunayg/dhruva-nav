@@ -879,4 +879,52 @@ void main() {
       expect(find.textContaining('OUTSIDE ANCHOR CIRCLE'), findsNothing);
     });
   });
+
+  // Final review: nothing under the status bar when there is no banner.
+  group('safe area', () {
+    Future<void> withStatusBar(WidgetTester tester) async {
+      tester.view.padding = const FakeViewPadding(top: 50);
+      addTearDown(tester.view.resetPadding);
+    }
+
+    testWidgets('alarm_text_clears_the_status_bar', (tester) async {
+      await armed(tester);
+      await withStatusBar(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      final text = find.descendant(
+        of: find.byKey(const Key('alarmScreen')),
+        matching: find.textContaining('DRAGGING'),
+      );
+      expect(tester.getTopLeft(text).dy, greaterThanOrEqualTo(50));
+    });
+
+    testWidgets('chart_strips_clear_the_status_bar', (tester) async {
+      api.restoreError = 'settings unreadable';
+      await pumpApp(tester);
+      await withStatusBar(tester);
+      await tester.pump();
+      final banner = find.byKey(const Key('restoreErrorBanner'));
+      expect(tester.getTopLeft(banner).dy, greaterThanOrEqualTo(50));
+    });
+
+    testWidgets('chart_strips_sit_right_under_the_simulator_banner', (
+      tester,
+    ) async {
+      api.restoreError = 'settings unreadable';
+      api.setSimulator(
+        const SimConfigDto(
+          start: LatLonDto(lat: 15, lon: 73.8),
+          sogKn: 0,
+          cogDeg: 0,
+        ),
+      );
+      await pumpApp(tester);
+      await withStatusBar(tester);
+      await tester.pump();
+      final sim = find.byType(SimulatorBanner);
+      final banner = find.byKey(const Key('restoreErrorBanner'));
+      expect(tester.getTopLeft(banner).dy, tester.getBottomLeft(sim).dy);
+    });
+  });
 }
