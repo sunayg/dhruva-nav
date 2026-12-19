@@ -62,7 +62,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
-  static DhruvaEngine open({
+  static Future<DhruvaEngine> open({
     required String dataDir,
     required List<String> chartDirs,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
@@ -76,7 +76,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   String? recordingTrack();
 
-  Uint8List renderTile({
+  Future<Uint8List> renderTile({
     required int z,
     required int x,
     required int y,
@@ -89,7 +89,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void setBoatGps({required bool v});
 
-  List<ChartErrorDto> setChartDirs({required List<String> dirs});
+  Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
 
   void setSimulator({SimConfigDto? cfg});
 

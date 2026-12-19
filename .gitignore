@@ -7,6 +7,7 @@
 /app/.flutter-plugins
 /app/.flutter-plugins-dependencies
 /app/android/.gradle/
+/app/android/build/
 /app/android/local.properties
 .dart_tool/
 .flutter-plugins

@@ -6,10 +6,16 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Where the Rust engine is built from and to (see "Rust engine" below).
+val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
+val rustJniLibs = layout.buildDirectory.dir("rustJniLibs").get().asFile
+val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
+
 android {
     namespace = "org.dhruvanav.dhruva"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // The NDK that cargo-ndk builds the Rust engine with, too.
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -17,11 +23,10 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "org.dhruvanav.dhruva"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -29,6 +34,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(rustJniLibs)
+        }
     }
 
     buildTypes {
@@ -39,6 +50,30 @@ android {
         }
     }
 }
+
+// === Rust engine ===
+// Build the bridge crate (app/rust, in the repo-root Cargo workspace) for
+// each Android ABI with cargo-ndk into build/rustJniLibs/<abi>/, which is
+// packed into the APK as jniLibs. The Dart loader opens libdhruva_bridge.so
+// by name. Always a release build: debug-built tile rendering is too slow.
+// Needs `cargo install cargo-ndk` and the Rust Android targets (listed in
+// rust-toolchain.toml).
+
+val buildRust by tasks.registering(Exec::class) {
+    description = "Builds libdhruva_bridge.so for every Android ABI with cargo-ndk."
+    workingDir = repoRoot
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
+    commandLine(
+        "cargo", "ndk",
+        "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64",
+        "--platform", "26",
+        "-o", rustJniLibs.absolutePath,
+        "build", "--release", "-p", "dhruva_bridge",
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildRust) }
 
 kotlin {
     compilerOptions {

@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The app's view of the Rust engine. Widgets only ever see [EngineApi], so
+/// tests can swap in a fake without loading the native library.
+library;
+
+import 'package:flutter/foundation.dart';
+
+import '../src/rust/api.dart';
+
+export '../src/rust/api.dart';
+
+/// Dart equivalent of every bridge method (see `app/rust/src/api.rs`).
+abstract class EngineApi {
+  /// True while the simulator is on. The engine has no query for this, so
+  /// [setSimulator] records it here. Drives the SIMULATOR banner.
+  final ValueNotifier<bool> simulating = ValueNotifier(false);
+
+  Stream<EngineEventDto> events();
+
+  // Charts.
+  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
+  List<String> chartDirs();
+  Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
+  List<ChartInfoDto> charts();
+  List<ChartErrorDto> chartErrors();
+
+  // Position.
+  void pushFix(PositionFixDto fix);
+  void setSimulator(SimConfigDto? cfg);
+  PositionFixDto? lastFix();
+
+  // Boat GPS.
+  bool? boatGps();
+  void setBoatGps(bool v);
+
+  // Anchor watch.
+  void armAnchor(LatLonDto? at, double radiusM);
+  void disarmAnchor();
+  AnchorStateDto anchorState();
+  String? anchorRestoreError();
+  AnchorConfigDto? anchorConfig();
+
+  // Waypoints and routes.
+  void saveWaypoint(WaypointDto w);
+  List<WaypointDto> listWaypoints();
+  void deleteWaypoint(String id);
+  void saveRoute(RouteDto r);
+  RouteDto getRoute(String id);
+  List<RouteSummaryDto> listRoutes();
+  void deleteRoute(String id);
+  void activateRoute(String id);
+  void deactivateRoute();
+  FollowStatusDto? followStatus();
+
+  // Tracks.
+  String startTrack(String name);
+  void stopTrack();
+  String? recordingTrack();
+  TrackDto getTrack(String id);
+  List<TrackSummaryDto> listTracks();
+  void deleteTrack(String id);
+}
+
+/// [EngineApi] over the real engine through flutter_rust_bridge.
+class BridgeEngineApi extends EngineApi {
+  BridgeEngineApi._(this._engine);
+
+  final DhruvaEngine _engine;
+
+  /// Open the engine off the UI thread. `RustLib.init` must have run.
+  static Future<BridgeEngineApi> open({
+    required String dataDir,
+    required List<String> chartDirs,
+  }) async => BridgeEngineApi._(
+    await DhruvaEngine.open(dataDir: dataDir, chartDirs: chartDirs),
+  );
+
+  @override
+  Stream<EngineEventDto> events() => _engine.events();
+
+  @override
+  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
+      _engine.renderTile(z: z, x: x, y: y, mode: mode);
+  @override
+  List<String> chartDirs() => _engine.chartDirs();
+  @override
+  Future<List<ChartErrorDto>> setChartDirs(List<String> dirs) =>
+      _engine.setChartDirs(dirs: dirs);
+  @override
+  List<ChartInfoDto> charts() => _engine.charts();
+  @override
+  List<ChartErrorDto> chartErrors() => _engine.chartErrors();
+
+  @override
+  void pushFix(PositionFixDto fix) => _engine.pushFix(fix: fix);
+  @override
+  void setSimulator(SimConfigDto? cfg) {
+    _engine.setSimulator(cfg: cfg);
+    simulating.value = cfg != null;
+  }
+
+  @override
+  PositionFixDto? lastFix() => _engine.lastFix();
+
+  @override
+  bool? boatGps() => _engine.boatGps();
+  @override
+  void setBoatGps(bool v) => _engine.setBoatGps(v: v);
+
+  @override
+  void armAnchor(LatLonDto? at, double radiusM) =>
+      _engine.armAnchor(at: at, radiusM: radiusM);
+  @override
+  void disarmAnchor() => _engine.disarmAnchor();
+  @override
+  AnchorStateDto anchorState() => _engine.anchorState();
+  @override
+  String? anchorRestoreError() => _engine.anchorRestoreError();
+  @override
+  AnchorConfigDto? anchorConfig() => _engine.anchorConfig();
+
+  @override
+  void saveWaypoint(WaypointDto w) => _engine.saveWaypoint(w: w);
+  @override
+  List<WaypointDto> listWaypoints() => _engine.listWaypoints();
+  @override
+  void deleteWaypoint(String id) => _engine.deleteWaypoint(id: id);
+  @override
+  void saveRoute(RouteDto r) => _engine.saveRoute(r: r);
+  @override
+  RouteDto getRoute(String id) => _engine.getRoute(id: id);
+  @override
+  List<RouteSummaryDto> listRoutes() => _engine.listRoutes();
+  @override
+  void deleteRoute(String id) => _engine.deleteRoute(id: id);
+  @override
+  void activateRoute(String id) => _engine.activateRoute(id: id);
+  @override
+  void deactivateRoute() => _engine.deactivateRoute();
+  @override
+  FollowStatusDto? followStatus() => _engine.followStatus();
+
+  @override
+  String startTrack(String name) => _engine.startTrack(name: name);
+  @override
+  void stopTrack() => _engine.stopTrack();
+  @override
+  String? recordingTrack() => _engine.recordingTrack();
+  @override
+  TrackDto getTrack(String id) => _engine.getTrack(id: id);
+  @override
+  List<TrackSummaryDto> listTracks() => _engine.listTracks();
+  @override
+  void deleteTrack(String id) => _engine.deleteTrack(id: id);
+}

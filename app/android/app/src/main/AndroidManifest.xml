@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Device GPS for the boat position. No INTERNET: the app is offline. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <application
-        android:label="dhruva"
+        android:label="Dhruva"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

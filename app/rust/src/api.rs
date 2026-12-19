@@ -499,7 +499,6 @@ pub struct DhruvaEngine {
 impl DhruvaEngine {
     /// Open the engine with its database in `data_dir`. `chart_dirs` is used
     /// until the user saves chart folders with `set_chart_dirs`.
-    #[frb(sync)]
     pub fn open(data_dir: String, chart_dirs: Vec<String>) -> Result<DhruvaEngine, BridgeError> {
         let cfg = EngineConfig::new(
             PathBuf::from(data_dir),
@@ -528,7 +527,6 @@ impl DhruvaEngine {
 
     // Charts.
 
-    #[frb(sync)]
     pub fn render_tile(
         &self,
         z: u8,
@@ -548,7 +546,6 @@ impl DhruvaEngine {
             .collect()
     }
 
-    #[frb(sync)]
     pub fn set_chart_dirs(&self, dirs: Vec<String>) -> Vec<ChartErrorDto> {
         chart_errors(
             self.engine
