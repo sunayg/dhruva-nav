@@ -8,6 +8,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
 import 'alarm_service.dart';
@@ -38,11 +39,26 @@ const _disarmed = AnchorStateDto(
   isAlarm: false,
 );
 
+/// Stops that failed in a row before the alarm screen also offers Close,
+/// so a player that cannot be stopped never traps the user on it.
+const closeAfterFailedStops = 3;
+
 /// Why the alarm sounds, in capitals so it reads from across a cabin.
-String alarmReason(AnchorStateDto s) => switch (s.kind) {
+///
+/// [outsideM]: the engine holds GpsLost or PoorAccuracy until a good fix
+/// inside the circle, so fixes may be back while it still says so. When
+/// a good fix since then was outside the circle, this is its distance and
+/// the reason says the boat is outside.
+String alarmReason(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
   AnchorStateKind.dragging =>
     'ANCHOR DRAGGING — boat ${_metres(s.distanceM)} from the anchor',
+  AnchorStateKind.gpsLost when outsideM != null =>
+    'OUTSIDE ANCHOR CIRCLE — GPS was lost; boat ${_metres(outsideM)} '
+        'from the anchor',
   AnchorStateKind.gpsLost => 'GPS LOST — no position for 30 seconds',
+  AnchorStateKind.poorAccuracy when outsideM != null =>
+    'OUTSIDE ANCHOR CIRCLE — GPS accuracy was poor; boat '
+        '${_metres(outsideM)} from the anchor',
   AnchorStateKind.poorAccuracy =>
     'POOR GPS ACCURACY — ${_accuracy(s.accuracyM)}, '
         'too poor to watch the anchor',
@@ -76,8 +92,13 @@ String armErrorText(BridgeError e) => switch (e.kind) {
         '${e.message.isEmpty ? ' (${e.kind.name})' : ': ${e.message}'}.',
 };
 
-String _bridgeText(BridgeError e) =>
-    e.message.isEmpty ? 'engine error: ${e.kind.name}' : e.message;
+/// A failed engine call in words. Not only [BridgeError]: a Rust panic
+/// arrives as flutter_rust_bridge's PanicException.
+String _errorText(Object e) => switch (e) {
+  BridgeError(message: '') => 'engine error: ${e.kind.name}',
+  BridgeError() => e.message,
+  _ => '$e',
+};
 
 class AnchorWatch extends ChangeNotifier {
   AnchorWatch({required this.api, required this.service, required this.player});
@@ -143,22 +164,50 @@ class AnchorWatch extends ChangeNotifier {
   String? soundError;
   String? alarmScreenError;
 
+  /// The service was last asked to start (true) or stop (false). Set
+  /// when asked, not on success, so a failed start is not retried on
+  /// every state change.
   bool _serviceOn = false;
+
+  /// Starts and stops of the service run one after another on this chain.
+  Future<void> _serviceChain = Future<void>.value();
 
   /// Stopping the sound failed or did not answer: it may still be on. The
   /// alarm screen stays up with a Stop button that tries again.
   bool stopFailed = false;
 
+  /// Stops that failed in a row (reset by one that works, or a new alarm).
+  int failedStops = 0;
+
+  /// A Stop is in flight: the alarm screen says "Stopping…".
+  bool stopping = false;
+
+  /// While the engine holds GpsLost or PoorAccuracy: the distance of the
+  /// latest good fix since, if it was outside the circle (see
+  /// [alarmReason]). Cleared by every anchor state change.
+  double? outsideM;
+
   bool get armed => state.kind != AnchorStateKind.disarmed;
 
   /// The full-screen alarm is up.
   bool get showAlarmScreen =>
-      sounding || stopFailed || offerRearm || alarmScreenError != null;
+      sounding ||
+      stopping ||
+      stopFailed ||
+      offerRearm ||
+      alarmScreenError != null;
+
+  /// The alarm screen may offer Close although the sound may be on.
+  bool get mayCloseAnyway =>
+      stopFailed && failedStops >= closeAfterFailedStops;
+
+  String _reason(AnchorStateDto s) =>
+      alarmReason(s, outsideM: s == state ? outsideM : null);
 
   /// One line for the sheet and the chart: never "OK" in an alarm state and
   /// never a placeholder distance before a fix.
   String get statusText {
-    if (state.isAlarm) return alarmReason(state);
+    if (state.isAlarm) return _reason(state);
     return switch (state.kind) {
       AnchorStateKind.disarmed => 'Anchor watch off',
       _ when !hasFix => 'Waiting for GPS…',
@@ -170,8 +219,17 @@ class AnchorWatch extends ChangeNotifier {
 
   /// Subscribe to engine events FIRST, then read the state (there is no
   /// initial Anchor event), as on the chart screen.
+  ///
+  /// Never throws: any engine failure (a BridgeError, or a Rust panic) is
+  /// told on the chart instead.
   void start() {
-    _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
+    try {
+      _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
+    } catch (e) {
+      debugPrint('Anchor watch: no engine events: $e');
+      // Treated as an event stream that ended at once.
+      scheduleMicrotask(_onEventsDone);
+    }
     _playerSub = player.interrupted.listen((_) => _onPlayerInterrupted());
     _recoveredSub = player.recovered.listen((_) {
       if (soundError == null) return;
@@ -180,18 +238,22 @@ class AnchorWatch extends ChangeNotifier {
     });
     try {
       restoreError = api.anchorRestoreError();
-    } on BridgeError catch (e) {
-      restoreError = _bridgeText(e);
+    } catch (e) {
+      restoreError = _errorText(e);
     }
     try {
       _apply(api.anchorState());
-    } on BridgeError catch (e) {
-      serviceError = 'Could not read the anchor watch: ${_bridgeText(e)}';
+    } catch (e) {
+      final why = 'Could not read the anchor watch: ${_errorText(e)}';
+      serviceError = why;
+      // Shown on the chart until dismissed: the watch may be armed.
+      restoreError ??= why;
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
@@ -215,9 +277,9 @@ class AnchorWatch extends ChangeNotifier {
   /// watch is no longer monitored.
   String get alarmText {
     final a = alarm;
-    if (a != null && a.isAlarm) return alarmReason(a);
+    if (a != null && a.isAlarm) return _reason(a);
     if (monitorLost) return monitorLostText;
-    return a == null ? 'ANCHOR ALARM' : alarmReason(a);
+    return a == null ? 'ANCHOR ALARM' : _reason(a);
   }
 
   /// The sound stopped by itself (audio focus, a player error): while the
@@ -249,7 +311,7 @@ class AnchorWatch extends ChangeNotifier {
         if (s != null) _apply(s);
       case EngineEventKind.fix:
         final f = e.fix;
-        if (f == null || !armed || _awaitArmEvent || hasFix) return;
+        if (f == null || !armed || _awaitArmEvent) return;
         // Simulator fixes stop reaching the watch once a device fix has
         // (engine latch); they count only through a Watching distance.
         if (f.source == FixSourceDto.simulator) return;
@@ -257,27 +319,55 @@ class AnchorWatch extends ChangeNotifier {
         final r = config?.radiusM;
         final acc = f.accuracyM;
         if (acc != null && r != null && !(acc <= r / 2)) return;
+        var changed = !hasFix;
         hasFix = true;
-        notifyListeners();
+        if (_heldOutside(f) case final m when m != outsideM) {
+          final nowOutside = outsideM == null && m != null;
+          outsideM = m;
+          changed = true;
+          // The notification says the same as the screen; updated once,
+          // not on every fix (each update would alert again).
+          if (nowOutside && sounding && alarm == state) {
+            unawaited(service.showAlarm(alarmText));
+          }
+        }
+        if (changed) notifyListeners();
       case EngineEventKind.follow:
       case EngineEventKind.chartsChanged:
         break;
     }
   }
 
+  /// The distance of good fix [f] from the anchor, if the engine holds a
+  /// GpsLost or PoorAccuracy alarm and [f] is outside the circle.
+  double? _heldOutside(PositionFixDto f) {
+    final cfg = config;
+    if (cfg == null ||
+        (state.kind != AnchorStateKind.gpsLost &&
+            state.kind != AnchorStateKind.poorAccuracy)) {
+      return null;
+    }
+    final m = const Distance().as(
+      LengthUnit.Meter,
+      LatLng(cfg.anchor.lat, cfg.anchor.lon),
+      LatLng(f.pos.lat, f.pos.lon),
+    );
+    return m > cfg.radiusM ? m : null;
+  }
+
   void _apply(AnchorStateDto s) {
+    if (s != state) outsideM = null;
     state = s;
     if (s.kind == AnchorStateKind.disarmed) {
       hasFix = false;
       _awaitArmEvent = false;
       config = null;
-      if (_serviceOn) unawaited(_stopService());
     } else {
       _awaitArmEvent = false;
       if (config == null) {
         try {
           config = api.anchorConfig();
-        } on BridgeError {
+        } catch (_) {
           config = null;
         }
       }
@@ -286,8 +376,8 @@ class AnchorWatch extends ChangeNotifier {
           ((s.distanceM ?? 0) != 0 || (s.bearingDeg ?? 0) != 0)) {
         hasFix = true;
       }
-      if (!_serviceOn) unawaited(_startService());
     }
+    _syncService();
     if (s.isAlarm) {
       if (sounding) {
         if (alarm?.kind != s.kind) unawaited(service.showAlarm(alarmReason(s)));
@@ -303,27 +393,50 @@ class AnchorWatch extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _startService() async {
-    _serviceOn = true;
-    final err = await service.start();
-    final warning = await service.notificationProblem();
-    if (err != serviceError || warning != notificationWarning) {
-      serviceError = err;
-      notificationWarning = warning;
-      notifyListeners();
+  /// Bring the service in line with [armed], after any start or stop
+  /// already under way. Without the chain a stop still in flight from
+  /// Stop could land after a quick re-arm's start, leaving the watch armed
+  /// with no service (no wake lock, no watchdog).
+  void _syncService() {
+    if (_serviceOn == armed) return;
+    _serviceChain = _serviceChain.then((_) => _reconcileService());
+  }
+
+  /// Checks [armed] again after every await: it may have changed since.
+  Future<void> _reconcileService() async {
+    while (!_disposed && _serviceOn != armed) {
+      try {
+        if (armed) {
+          _serviceOn = true;
+          final err = await service.start();
+          final warning = await service.notificationProblem();
+          if (err != serviceError || warning != notificationWarning) {
+            serviceError = err;
+            notificationWarning = warning;
+            _notify();
+          }
+        } else {
+          _serviceOn = false;
+          serviceError = null;
+          await service.stop();
+          _notify();
+        }
+      } catch (e) {
+        debugPrint('Anchor watch: service start/stop failed: $e');
+      }
     }
   }
 
-  Future<void> _stopService() async {
-    _serviceOn = false;
-    serviceError = null;
-    await service.stop();
-    notifyListeners();
+  bool _disposed = false;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> _startSound(AnchorStateDto s) async {
     sounding = true;
     stopFailed = false;
+    failedStops = 0;
     alarm = s;
     soundError = null;
     offerRearm = false;
@@ -341,6 +454,8 @@ class AnchorWatch extends ChangeNotifier {
       api.armAnchor(at, radiusM);
     } on BridgeError catch (e) {
       return armErrorText(e);
+    } catch (e) {
+      return 'Could not set the anchor alarm: $e.';
     }
     restoreError = null;
     hasFix = false;
@@ -350,7 +465,7 @@ class AnchorWatch extends ChangeNotifier {
     alarmScreenError = null;
     try {
       config = api.anchorConfig();
-    } on BridgeError {
+    } catch (_) {
       config = null;
     }
     notifyListeners();
@@ -362,8 +477,8 @@ class AnchorWatch extends ChangeNotifier {
     try {
       api.disarmAnchor();
       return null;
-    } on BridgeError catch (e) {
-      return 'Could not turn the anchor watch off: ${_bridgeText(e)}. '
+    } catch (e) {
+      return 'Could not turn the anchor watch off: ${_errorText(e)}. '
           'It is still on.';
     }
   }
@@ -372,11 +487,24 @@ class AnchorWatch extends ChangeNotifier {
   /// re-arm. After a stop that failed, the same button only tries to
   /// silence the sound again.
   Future<void> stopAlarm() async {
+    // One Stop at a time: a second tap must not disarm twice.
+    if (stopping) return;
     final retry = !sounding && stopFailed;
     if (!retry) stoppedConfig = config ?? stoppedConfig;
     sounding = false;
+    stopping = true;
     notifyListeners();
-    await _stopSound();
+    try {
+      await _stopSound();
+    } finally {
+      stopping = false;
+    }
+    if (sounding) {
+      // A new alarm came while stopping: it sounds now, and is not
+      // disarmed unseen. The next Stop deals with it.
+      notifyListeners();
+      return;
+    }
     unawaited(service.clearAlarm());
     if (retry) {
       notifyListeners();
@@ -390,10 +518,10 @@ class AnchorWatch extends ChangeNotifier {
       // the engine's event stream has ended.
       try {
         _apply(api.anchorState());
-      } on BridgeError {
+      } catch (_) {
         // The Disarmed event will follow.
       }
-    } on BridgeError catch (e) {
+    } catch (e) {
       // Still armed and maybe still in alarm: quiet for now, but sound
       // again after [resoundAfter], or at once if the alarm changes. Say so
       // plainly and keep the service.
@@ -402,7 +530,7 @@ class AnchorWatch extends ChangeNotifier {
       _resound?.cancel();
       _resound = Timer(resoundAfter, _resoundIfStillAlarm);
       alarmScreenError =
-          'Could not turn the anchor watch off: ${_bridgeText(e)}. '
+          'Could not turn the anchor watch off: ${_errorText(e)}. '
           'It is still on.';
     }
     notifyListeners();
@@ -415,10 +543,17 @@ class AnchorWatch extends ChangeNotifier {
       // Bounded: a stop that never answers must not block the disarm.
       await player.stop().timeout(playerCallTimeout);
       stopFailed = false;
-      soundError = null;
-      _setOverLockScreen(false);
+      failedStops = 0;
+      // A new alarm may have started while this stop was in flight: leave
+      // its screen and its sound error alone.
+      if (!sounding) {
+        soundError = null;
+        _setOverLockScreen(false);
+      }
     } catch (e) {
+      if (sounding) return; // a new alarm took over; its Stop will retry
       stopFailed = true;
+      failedStops++;
       soundError =
           'The alarm sound could not be stopped ($e). $soundMayBeOnText';
     }
@@ -457,8 +592,23 @@ class AnchorWatch extends ChangeNotifier {
     if (err != null) notifyListeners();
   }
 
-  /// Close the alarm screen after Stop, leaving the watch as it is.
+  /// Close the alarm screen after Stop, leaving the watch as it is. After
+  /// [closeAfterFailedStops] failed stops this closes it although the
+  /// sound may still be on (one more quiet try to stop it).
   void closeAlarmScreen() {
+    if (stopFailed) {
+      if (!mayCloseAnyway) return;
+      stopFailed = false;
+      failedStops = 0;
+      soundError = null;
+      _setOverLockScreen(false);
+      unawaited(
+        player
+            .stop()
+            .timeout(playerCallTimeout)
+            .catchError((Object e) => debugPrint('Alarm stop on Close: $e')),
+      );
+    }
     offerRearm = false;
     alarmScreenError = null;
     notifyListeners();

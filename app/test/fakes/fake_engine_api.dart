@@ -45,9 +45,14 @@ class FakeEngineApi extends EngineApi {
   Future<void> close() =>
       _events.isClosed ? Future<void>.value() : _events.close();
 
+  /// When set, [events] returns a stream that has already ended (as
+  /// BridgeEngineApi does when the engine cannot forward events).
+  bool endEventsAtOnce = false;
+
   @override
   Stream<EngineEventDto> events() {
     calls.add('events');
+    if (endEventsAtOnce) return const Stream.empty();
     return _events.stream;
   }
 
@@ -122,8 +127,12 @@ class FakeEngineApi extends EngineApi {
   /// emits Watching at 0 m (no fix yet) and saves the config.
   final arms = <(LatLonDto?, double)>[];
   int disarms = 0;
-  BridgeError? failArm;
-  BridgeError? failDisarm;
+  /// Thrown by these calls when set: a BridgeError, or anything else
+  /// (e.g. a flutter_rust_bridge PanicException).
+  Object? failArm;
+  Object? failDisarm;
+  Object? failAnchorState;
+  Object? failRestoreError;
   AnchorConfigDto? config;
   String? restoreError;
 
@@ -166,12 +175,14 @@ class FakeEngineApi extends EngineApi {
   @override
   AnchorStateDto anchorState() {
     calls.add('anchorState');
+    if (failAnchorState != null) throw failAnchorState!;
     return anchor;
   }
 
   @override
   String? anchorRestoreError() {
     calls.add('anchorRestoreError');
+    if (failRestoreError != null) throw failRestoreError!;
     return restoreError;
   }
 

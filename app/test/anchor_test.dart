@@ -8,6 +8,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show PanicException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -729,5 +730,153 @@ void main() {
     expect(api.disarms, 1);
     expect(find.textContaining('Sound may still be on'), findsOneWidget);
     expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+  });
+
+  // Final review.
+  group('final review', () {
+    testWidgets('three_failed_stops_offer_close', (tester) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      player.failStop = StateError('player hung');
+      final stop = find.byKey(const Key('stopAlarmButton'));
+      final close = find.byKey(const Key('closeAlarmButton'));
+      for (var i = 1; i <= 2; i++) {
+        await tester.tap(stop);
+        await tester.pumpAndSettle();
+        expect(close, findsNothing, reason: 'after $i failed stops');
+      }
+      await tester.tap(stop);
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget, reason: 'never trapped on the screen');
+      expect(tester.getSize(close).height, greaterThanOrEqualTo(56));
+
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+      expect(service.lockScreen.last, isFalse);
+    });
+
+    testWidgets('alarm_screen_says_stopping_while_stop_is_in_flight', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      player.holdStop = Completer<void>();
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+      expect(find.text('Stopping…'), findsOneWidget);
+
+      player.holdStop!.complete();
+      await tester.pumpAndSettle();
+      expect(api.disarms, 1);
+      expect(find.byKey(const Key('rearmHereButton')), findsOneWidget);
+    });
+
+    testWidgets('new_alarm_during_stop_stays_over_lock_screen', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(gpsLost);
+      await tester.pump(const Duration(milliseconds: 100));
+      player.holdStop = Completer<void>();
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      api.emitAnchor(dragging); // a new alarm while the stop is in flight
+      await tester.pump(const Duration(milliseconds: 100));
+      player.holdStop!.complete();
+      await tester.pumpAndSettle();
+
+      expect(service.lockScreen.last, isTrue);
+      expect(player.playing, isTrue);
+      expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+      expect(find.textContaining('DRAGGING'), findsWidgets);
+      expect(api.disarms, 0, reason: 'the new alarm is not disarmed unseen');
+    });
+
+    testWidgets('quick_rearm_after_stop_keeps_the_service', (tester) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      service.holdStop = Completer<void>(); // the service stop is slow
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      api.emitFix(fixAt(15.001, 73.8));
+      await tester.tap(find.byKey(const Key('rearmHereButton')));
+      await tester.pumpAndSettle();
+      service.holdStop!.complete();
+      await tester.pumpAndSettle();
+
+      expect(api.arms, hasLength(2));
+      expect(service.running, isTrue, reason: 'armed: service must run');
+    });
+
+    testWidgets('panic_in_disarm_keeps_watch_and_resounds', (tester) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      api.failDisarm = PanicException('engine panicked');
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('engine panicked'), findsWidgets);
+      expect(service.stops, 0);
+      await tester.pump(const Duration(seconds: 121));
+      expect(player.plays, 2, reason: 'sounds again after 2 minutes');
+    });
+
+    testWidgets('panic_reading_the_watch_at_start_is_shown', (tester) async {
+      api.failRestoreError = PanicException('restore panicked');
+      api.failAnchorState = PanicException('state panicked');
+      await pumpApp(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('restoreErrorBanner')), findsOneWidget);
+    });
+
+    testWidgets('events_that_end_at_once_sound_when_armed', (tester) async {
+      api.endEventsAtOnce = true;
+      api.boat = true;
+      api.anchor = watchingAt(12, 90);
+      api.config = const AnchorConfigDto(
+        anchor: LatLonDto(lat: 15, lon: 73.8),
+        radiusM: 40,
+      );
+      await pumpApp(tester);
+      expect(player.plays, 1);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('alarmScreen')),
+          matching: find.textContaining('NOT MONITORED'),
+        ),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('held_gps_lost_with_fixes_outside_says_outside_circle', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(gpsLost);
+      await tester.pump(const Duration(milliseconds: 100));
+      // Fixes come back, outside the circle: the engine holds GpsLost.
+      api.emitFix(fixAt(15.001, 73.8));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.textContaining('OUTSIDE ANCHOR CIRCLE — GPS was lost'),
+        findsWidgets,
+      );
+      expect(find.textContaining('111 m'), findsWidgets);
+      expect(find.textContaining('no position for 30 seconds'), findsNothing);
+    });
+
+    testWidgets('fix_inside_circle_does_not_say_outside', (tester) async {
+      await armed(tester);
+      api.emitAnchor(gpsLost);
+      await tester.pump(const Duration(milliseconds: 100));
+      api.emitFix(fixAt(15.0001, 73.8)); // about 11 m
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('OUTSIDE ANCHOR CIRCLE'), findsNothing);
+    });
   });
 }

@@ -95,6 +95,9 @@ class _AlarmScreen extends StatelessWidget {
             padding: const EdgeInsets.only(top: 16),
             child: Text('Now: ${watch.statusText}', style: body),
           ),
+      ] else if (watch.stopping) ...[
+        // Not gone yet: the screen stays until the stop has answered.
+        Text('Stopping…', style: big),
       ] else if (watch.stopFailed) ...[
         // Never "Alarm stopped" while the tone may still be playing.
         Text('SOUND MAY STILL BE ON', style: big),
@@ -125,15 +128,16 @@ class _AlarmScreen extends StatelessWidget {
             child: Text(err, style: body.copyWith(fontWeight: FontWeight.w900)),
           ),
       const SizedBox(height: 16),
-      // Also after a stop that failed: the sound may still be on.
-      if (watch.sounding || watch.stopFailed)
+      // Also after a stop that failed: the sound may still be on. Not
+      // while a stop is in flight (it is bounded and answers either way).
+      if (watch.sounding || (watch.stopFailed && !watch.stopping))
         button(
           const Key('stopAlarmButton'),
           'Stop alarm',
           watch.stopAlarm,
           height: 96,
         ),
-      if (!watch.sounding) ...[
+      if (!watch.sounding && !watch.stopping) ...[
         if (watch.offerRearm && watch.stoppedConfig != null)
           button(
             const Key('rearmSameButton'),
@@ -142,11 +146,16 @@ class _AlarmScreen extends StatelessWidget {
           ),
         if (watch.offerRearm)
           button(const Key('rearmHereButton'), 'Re-arm here', watch.rearmHere),
-        // Not while the sound may still be on: only Stop may end that.
-        if (!watch.stopFailed)
+        // Not while the sound may still be on, unless Stop has failed
+        // again and again: then the user must not be trapped here.
+        if (!watch.stopFailed || watch.mayCloseAnyway)
           button(
             const Key('closeAlarmButton'),
-            watch.offerRearm ? 'Leave the watch off' : 'Close',
+            watch.stopFailed
+                ? 'Close — the sound may still be on'
+                : watch.offerRearm
+                ? 'Leave the watch off'
+                : 'Close',
             watch.closeAlarmScreen,
           ),
       ],

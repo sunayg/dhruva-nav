@@ -81,14 +81,15 @@ class BridgeEngineApi extends EngineApi {
     await DhruvaEngine.open(dataDir: dataDir, chartDirs: chartDirs),
   );
 
-  /// If the engine cannot start forwarding events, the stream ends at
-  /// once: the anchor watch treats that as unmonitored and sounds.
+  /// If the engine cannot start forwarding events (a BridgeError, or a
+  /// Rust panic), the stream ends at once: the anchor watch treats that as
+  /// unmonitored and sounds.
   @override
   Stream<EngineEventDto> events() {
     try {
       return _engine.events();
-    } on BridgeError catch (e) {
-      debugPrint('Dhruva: no engine events: ${e.message}');
+    } catch (e) {
+      debugPrint('Dhruva: no engine events: $e');
       return const Stream.empty();
     }
   }

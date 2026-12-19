@@ -23,9 +23,14 @@ class FakeAlarmService implements AlarmService {
     return null;
   }
 
+  /// When set, [stop] waits for it before the service stops.
+  Completer<void>? holdStop;
+
   @override
   Future<void> stop() async {
     stops++;
+    final hold = holdStop;
+    if (hold != null) await hold.future;
     running = false;
   }
 
