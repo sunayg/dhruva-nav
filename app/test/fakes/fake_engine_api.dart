@@ -98,39 +98,103 @@ class FakeEngineApi extends EngineApi {
   @override
   AnchorConfigDto? anchorConfig() => null;
 
+  /// Stand-alone marks, and every call that changed them.
+  final waypoints = <WaypointDto>[];
+  final savedWaypoints = <WaypointDto>[];
+  final deletedWaypoints = <String>[];
   @override
-  void saveWaypoint(WaypointDto w) {}
+  void saveWaypoint(WaypointDto w) {
+    savedWaypoints.add(w);
+    waypoints.removeWhere((x) => x.id == w.id);
+    waypoints.add(w);
+  }
+
   @override
-  List<WaypointDto> listWaypoints() => const [];
+  List<WaypointDto> listWaypoints() => List.of(waypoints);
   @override
-  void deleteWaypoint(String id) {}
+  void deleteWaypoint(String id) {
+    deletedWaypoints.add(id);
+    waypoints.removeWhere((x) => x.id == id);
+  }
+
+  /// Routes by id, and every call that changed or used them.
+  final routes = <String, RouteDto>{};
+  final savedRoutes = <RouteDto>[];
+  final deletedRoutes = <String>[];
+  final activated = <String>[];
+  int deactivations = 0;
   @override
-  void saveRoute(RouteDto r) {}
+  void saveRoute(RouteDto r) {
+    savedRoutes.add(r);
+    routes[r.id] = r;
+  }
+
   @override
   RouteDto getRoute(String id) =>
-      throw const BridgeError(kind: BridgeErrorKind.notFound, message: '');
+      routes[id] ??
+      (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   @override
-  List<RouteSummaryDto> listRoutes() => const [];
+  List<RouteSummaryDto> listRoutes() => [
+    for (final r in routes.values)
+      RouteSummaryDto(
+        id: r.id,
+        name: r.name,
+        lengthNm: r.points.length * 1.5,
+        points: r.points.length,
+      ),
+  ];
   @override
-  void deleteRoute(String id) {}
+  void deleteRoute(String id) {
+    deletedRoutes.add(id);
+    routes.remove(id);
+  }
+
   @override
-  void activateRoute(String id) {}
+  void activateRoute(String id) => activated.add(id);
   @override
-  void deactivateRoute() {}
+  void deactivateRoute() => deactivations++;
   @override
   FollowStatusDto? followStatus() => follow;
 
+  /// Tracks by id, the one being recorded, and the calls made.
+  final tracks = <String, TrackDto>{};
+  final trackStartedMs = <String, int>{};
+  String? recording;
+  final startedTracks = <String>[];
+  int stops = 0;
+  final deletedTracks = <String>[];
   @override
-  String startTrack(String name) => 'track';
+  String startTrack(String name) {
+    startedTracks.add(name);
+    recording = 'rec${startedTracks.length}';
+    return recording!;
+  }
+
   @override
-  void stopTrack() {}
+  void stopTrack() {
+    stops++;
+    recording = null;
+  }
+
   @override
-  String? recordingTrack() => null;
+  String? recordingTrack() => recording;
   @override
   TrackDto getTrack(String id) =>
-      throw const BridgeError(kind: BridgeErrorKind.notFound, message: '');
+      tracks[id] ??
+      (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   @override
-  List<TrackSummaryDto> listTracks() => const [];
+  List<TrackSummaryDto> listTracks() => [
+    for (final t in tracks.values)
+      TrackSummaryDto(
+        id: t.id,
+        name: t.name,
+        startedMs: trackStartedMs[t.id] ?? 1766000000000,
+        lengthNm: 2.5,
+      ),
+  ];
   @override
-  void deleteTrack(String id) {}
+  void deleteTrack(String id) {
+    deletedTracks.add(id);
+    tracks.remove(id);
+  }
 }

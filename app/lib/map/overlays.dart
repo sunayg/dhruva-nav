@@ -93,3 +93,153 @@ class _BoatPainter extends CustomPainter {
   bool shouldRepaint(_BoatPainter old) =>
       old.fill != fill || old.outline != outline || old.hasCourse != hasCourse;
 }
+
+/// A round numbered marker, at least 32 dp wide inside a 48 dp target.
+class NumberedDot extends StatelessWidget {
+  const NumberedDot({
+    super.key,
+    required this.number,
+    this.highlighted = false,
+  });
+
+  final int number;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final d = highlighted ? 44.0 : 32.0;
+    return Center(
+      child: Container(
+        width: d,
+        height: d,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: highlighted ? scheme.primary : scheme.surface,
+          border: Border.all(color: scheme.primary, width: highlighted ? 4 : 3),
+        ),
+        child: Text(
+          '$number',
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            fontSize: 16,
+            color: highlighted ? scheme.onPrimary : scheme.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Stand-alone waypoints (marks). Each is a 48 dp target.
+class MarksLayer extends StatelessWidget {
+  const MarksLayer({super.key, required this.marks, required this.onTap});
+
+  final List<WaypointDto> marks;
+  final void Function(WaypointDto mark) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return MarkerLayer(
+      markers: [
+        for (final m in marks)
+          Marker(
+            point: toLatLng(m.pos),
+            width: 120,
+            height: 72,
+            alignment: Alignment.topCenter,
+            child: GestureDetector(
+              key: Key('mark_${m.id}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => onTap(m),
+              child: Column(
+                children: [
+                  Icon(Icons.place, size: 44, color: scheme.primary),
+                  Text(
+                    m.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                      backgroundColor: scheme.surface.withAlpha(0xB0),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The route being followed: thick line, the next waypoint highlighted.
+class ActiveRouteLayer extends StatelessWidget {
+  const ActiveRouteLayer({super.key, required this.route, this.nextIndex});
+
+  final RouteDto route;
+  final int? nextIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final pts = route.points;
+    return Stack(
+      children: [
+        if (pts.length > 1)
+          PolylineLayer(
+            polylines: [
+              Polyline(
+                points: [for (final p in pts) toLatLng(p.pos)],
+                strokeWidth: 8,
+                color: scheme.primary,
+                borderStrokeWidth: 2,
+                borderColor: scheme.surface,
+              ),
+            ],
+          ),
+        MarkerLayer(
+          markers: [
+            for (var i = 0; i < pts.length; i++)
+              Marker(
+                point: toLatLng(pts[i].pos),
+                width: 48,
+                height: 48,
+                child: NumberedDot(
+                  key: Key('routePoint$i'),
+                  number: i + 1,
+                  highlighted: i == nextIndex,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// A recorded track shown on the chart.
+class TrackLayer extends StatelessWidget {
+  const TrackLayer({super.key, required this.track});
+
+  final TrackDto track;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (track.points.length < 2) return const SizedBox.shrink();
+    return PolylineLayer(
+      polylines: [
+        Polyline(
+          points: [for (final p in track.points) toLatLng(p.pos)],
+          strokeWidth: 4,
+          color: scheme.outline,
+          pattern: StrokePattern.dotted(),
+        ),
+      ],
+    );
+  }
+}

@@ -8,10 +8,18 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../engine/ids.dart';
+import '../routes/route_edit_mode.dart';
+import '../routes/routes_screen.dart';
 import '../theme.dart';
+import '../tracks/tracks_screen.dart';
+import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
+import '../widgets/simulator_banner.dart';
 import 'engine_tile_provider.dart';
 import 'overlays.dart';
+
+export '../widgets/simulator_banner.dart';
 
 /// The main screen: a full-screen chart with the boat, big instrument
 /// numbers along the bottom and a few large buttons. No menu bar, no
@@ -61,6 +69,20 @@ class _ChartScreenState extends State<ChartScreen> {
   /// it; the centre button turns it back on.
   bool _following = true;
 
+  /// Marks (stand-alone waypoints), read once and kept in step by hand: the
+  /// engine sends no event for them.
+  List<WaypointDto> _marks = const [];
+
+  /// The route being followed, drawn thick. Set when the user activates a
+  /// route; cleared when following stops or the route is finished.
+  RouteDto? _activeRoute;
+
+  /// Non-null while the chart is in route edit mode.
+  RouteEdit? _edit;
+
+  /// A recorded track the user chose to show.
+  TrackDto? _shownTrack;
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +103,24 @@ class _ChartScreenState extends State<ChartScreen> {
     _anchor = widget.api.anchorState();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
+    _marks = widget.api.listWaypoints();
+  }
+
+  void _say(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Run an engine call; a bridge error is told to the user, not thrown.
+  bool _try(void Function() action) {
+    try {
+      action();
+      return true;
+    } on BridgeError catch (e) {
+      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      return false;
+    }
   }
 
   @override
@@ -92,6 +132,7 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
   }
@@ -114,7 +155,10 @@ class _ChartScreenState extends State<ChartScreen> {
         setState(() => _fix = f);
         if (_following) _centreOn(f);
       case EngineEventKind.follow:
-        setState(() => _follow = e.follow);
+        setState(() {
+          _follow = e.follow;
+          if (e.follow?.finished ?? false) _activeRoute = null;
+        });
       case EngineEventKind.anchor:
         setState(() => _anchor = e.anchor);
       case EngineEventKind.chartsChanged:
@@ -143,31 +187,272 @@ class _ChartScreenState extends State<ChartScreen> {
     if (hasGesture && _following) setState(() => _following = false);
   }
 
-  void _openMenu() {
+  // Marks.
+
+  Future<void> _dropMark(LatLng at) async {
+    if (_edit != null) return;
+    final mark = WaypointDto(
+      id: newId(),
+      name: 'Mark ${_marks.length + 1}',
+      pos: LatLonDto(lat: at.latitude, lon: at.longitude),
+    );
+    if (!_try(() => widget.api.saveWaypoint(mark))) return;
+    setState(() => _marks = widget.api.listWaypoints());
+    _say('${mark.name} dropped');
+  }
+
+  void _openMark(WaypointDto mark) {
+    if (_edit != null) return;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
-            for (final (icon, name) in const [
-              (Icons.route, 'Routes'),
-              (Icons.timeline, 'Tracks'),
-              (Icons.anchor, 'Anchor'),
-              (Icons.settings, 'Settings'),
-            ])
-              ListTile(
-                leading: Icon(icon),
-                title: Text(name),
-                onTap: () {
-                  Navigator.of(sheet).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('$name: not available yet')),
-                  );
-                },
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                mark.name,
+                style: Theme.of(sheet).textTheme.headlineSmall,
               ),
+            ),
+            ListTile(
+              key: const Key('markGoTo'),
+              leading: const Icon(Icons.navigation),
+              title: const Text('Go to'),
+              onTap: () {
+                Navigator.of(sheet).pop();
+                _goTo(mark);
+              },
+            ),
+            ListTile(
+              key: const Key('markRename'),
+              leading: const Icon(Icons.edit),
+              title: const Text('Rename'),
+              onTap: () {
+                Navigator.of(sheet).pop();
+                _renameMark(mark);
+              },
+            ),
+            ListTile(
+              key: const Key('markDelete'),
+              leading: const Icon(Icons.delete),
+              title: const Text('Delete'),
+              onTap: () {
+                Navigator.of(sheet).pop();
+                _deleteMark(mark);
+              },
+            ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _renameMark(WaypointDto mark) async {
+    final name = await askText(
+      context,
+      title: 'Rename mark',
+      initial: mark.name,
+    );
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    if (!_try(
+      () => widget.api.saveWaypoint(
+        WaypointDto(id: mark.id, name: name.trim(), pos: mark.pos),
+      ),
+    )) {
+      return;
+    }
+    setState(() => _marks = widget.api.listWaypoints());
+  }
+
+  Future<void> _deleteMark(WaypointDto mark) async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Delete mark?',
+      body: '"${mark.name}" will be deleted.',
+    );
+    if (!ok || !mounted) return;
+    if (!_try(() => widget.api.deleteWaypoint(mark.id))) return;
+    setState(() => _marks = widget.api.listWaypoints());
+  }
+
+  /// A one-point route from the boat to [mark], activated at once.
+  void _goTo(WaypointDto mark) {
+    if (_fix == null) {
+      _say('No position yet');
+      return;
+    }
+    final route = RouteDto(
+      id: newId(),
+      name: 'Go to ${mark.name}',
+      points: [WaypointDto(id: newId(), name: mark.name, pos: mark.pos)],
+    );
+    if (!_try(() {
+      widget.api.saveRoute(route);
+      widget.api.activateRoute(route.id);
+    })) {
+      return;
+    }
+    setState(() => _activeRoute = route);
+  }
+
+  // Routes.
+
+  void _startEdit([RouteDto? route]) {
+    setState(() {
+      _following = false;
+      _edit = RouteEdit(
+        id: route?.id,
+        name: route?.name,
+        points: route?.points ?? const [],
+      );
+    });
+  }
+
+  void _addEditPoint(LatLng at) => _edit?.add(at);
+
+  Future<void> _tapEditPoint(int i) async {
+    final edit = _edit;
+    if (edit == null) return;
+    final choice = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: ListTile(
+          leading: const Icon(Icons.delete),
+          title: const Text('Delete point'),
+          onTap: () => Navigator.of(sheet).pop(true),
+        ),
+      ),
+    );
+    if (choice ?? false) edit.removeAt(i);
+  }
+
+  void _finishEdit() {
+    final edit = _edit;
+    if (edit == null) return;
+    final route = edit.toRoute(DateTime.now());
+    if (!_try(() => widget.api.saveRoute(route))) return;
+    final wasActive = _activeRoute?.id == route.id;
+    setState(() {
+      _edit = null;
+      if (wasActive) _activeRoute = route;
+    });
+    edit.dispose();
+    _say('${route.name} saved');
+  }
+
+  void _cancelEdit() {
+    final edit = _edit;
+    setState(() => _edit = null);
+    edit?.dispose();
+  }
+
+  void _stopFollowing() {
+    widget.api.deactivateRoute();
+    setState(() {
+      _activeRoute = null;
+      _follow = null;
+    });
+  }
+
+  // Tracks.
+
+  void _toggleRecording() {
+    if (widget.api.recordingTrack() != null) {
+      _try(widget.api.stopTrack);
+      _say('Recording stopped');
+    } else {
+      final name = 'Track ${dateStamp(DateTime.now())}';
+      if (_try(() => widget.api.startTrack(name))) _say('Recording $name');
+    }
+  }
+
+  void _openMenu() {
+    final recording = widget.api.recordingTrack() != null;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) {
+        void choose(VoidCallback then) {
+          Navigator.of(sheet).pop();
+          then();
+        }
+
+        Widget item(IconData icon, String name, VoidCallback onTap) => ListTile(
+          leading: Icon(icon),
+          title: Text(name),
+          onTap: () => choose(onTap),
+        );
+        void soon(String name) => _say('$name: not available yet');
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              item(Icons.route, 'Routes', _openRoutes),
+              item(Icons.add_location_alt, 'New route', _startEdit),
+              item(Icons.timeline, 'Tracks', _openTracks),
+              item(
+                recording ? Icons.stop_circle : Icons.fiber_manual_record,
+                recording ? 'Stop recording' : 'Start recording',
+                _toggleRecording,
+              ),
+              item(Icons.anchor, 'Anchor', () => soon('Anchor')),
+              item(Icons.settings, 'Settings', () => soon('Settings')),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _openRoutes() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (page) => RoutesScreen(
+          api: widget.api,
+          activeId: _activeRoute?.id,
+          onActivate: (route) {
+            setState(() => _activeRoute = route);
+            Navigator.of(page).pop();
+          },
+          onEdit: (route) {
+            Navigator.of(page).pop();
+            _startEdit(route);
+          },
+          onNew: () {
+            Navigator.of(page).pop();
+            _startEdit();
+          },
+          onStopFollowing: () {
+            _stopFollowing();
+            Navigator.of(page).pop();
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openTracks() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (page) => TracksScreen(
+          api: widget.api,
+          shownId: _shownTrack?.id,
+          onShow: (track) {
+            setState(() => _shownTrack = track);
+            Navigator.of(page).pop();
+          },
+          onHide: () {
+            setState(() => _shownTrack = null);
+            Navigator.of(page).pop();
+          },
+          onDeleted: (id) {
+            if (_shownTrack?.id == id) setState(() => _shownTrack = null);
+          },
         ),
       ),
     );
@@ -204,6 +489,8 @@ class _ChartScreenState extends State<ChartScreen> {
                       ),
                       onMapReady: () => _mapReady = true,
                       onPositionChanged: _onMapMoved,
+                      onTap: (_, at) => _addEditPoint(at),
+                      onLongPress: (_, at) => _dropMark(at),
                     ),
                     children: [
                       TileLayer(
@@ -214,96 +501,80 @@ class _ChartScreenState extends State<ChartScreen> {
                         maxNativeZoom: 20,
                         tileDisplay: const TileDisplay.instantaneous(),
                       ),
+                      if (_shownTrack != null) TrackLayer(track: _shownTrack!),
+                      if (_activeRoute != null)
+                        ActiveRouteLayer(
+                          route: _activeRoute!,
+                          nextIndex: _follow?.nextIndex,
+                        ),
+                      MarksLayer(marks: _marks, onTap: _openMark),
+                      if (_edit != null)
+                        ListenableBuilder(
+                          listenable: _edit!,
+                          builder: (context, _) => RouteEditLayer(
+                            edit: _edit!,
+                            onTapPoint: _tapEditPoint,
+                          ),
+                        ),
                       BoatLayer(fix: _fix),
                     ],
                   ),
-                  Positioned(
-                    right: 16,
-                    bottom: 16,
-                    child: SafeArea(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FloatingActionButton(
-                            key: const Key('menuButton'),
-                            heroTag: null,
-                            tooltip: 'Menu',
-                            onPressed: _openMenu,
-                            child: const Icon(Icons.menu),
-                          ),
-                          const SizedBox(height: 16),
-                          FloatingActionButton(
-                            key: const Key('colourModeButton'),
-                            heroTag: null,
-                            tooltip: 'Colour: ${widget.mode.name}',
-                            onPressed: widget.onCycleMode,
-                            child: Icon(switch (widget.mode) {
-                              ColourModeDto.day => Icons.light_mode,
-                              ColourModeDto.dusk => Icons.wb_twilight,
-                              ColourModeDto.night => Icons.dark_mode,
-                            }),
-                          ),
-                          const SizedBox(height: 16),
-                          FloatingActionButton(
-                            key: const Key('centreButton'),
-                            heroTag: null,
-                            tooltip: _following
-                                ? 'Following boat'
-                                : 'Centre on boat',
-                            onPressed: _onCentrePressed,
-                            child: Icon(
-                              _following
-                                  ? Icons.my_location
-                                  : Icons.location_searching,
+                  if (_edit == null)
+                    Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: SafeArea(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FloatingActionButton(
+                              key: const Key('menuButton'),
+                              heroTag: null,
+                              tooltip: 'Menu',
+                              onPressed: _openMenu,
+                              child: const Icon(Icons.menu),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 16),
+                            FloatingActionButton(
+                              key: const Key('colourModeButton'),
+                              heroTag: null,
+                              tooltip: 'Colour: ${widget.mode.name}',
+                              onPressed: widget.onCycleMode,
+                              child: Icon(switch (widget.mode) {
+                                ColourModeDto.day => Icons.light_mode,
+                                ColourModeDto.dusk => Icons.wb_twilight,
+                                ColourModeDto.night => Icons.dark_mode,
+                              }),
+                            ),
+                            const SizedBox(height: 16),
+                            FloatingActionButton(
+                              key: const Key('centreButton'),
+                              heroTag: null,
+                              tooltip: _following
+                                  ? 'Following boat'
+                                  : 'Centre on boat',
+                              onPressed: _onCentrePressed,
+                              child: Icon(
+                                _following
+                                    ? Icons.my_location
+                                    : Icons.location_searching,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
+            if (_edit != null)
+              RouteEditBar(
+                edit: _edit!,
+                onDone: _finishEdit,
+                onCancel: _cancelEdit,
+              ),
             InstrumentStrip(fix: _fix, follow: _follow),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Shown at the top of the chart whenever the simulator is on, so a
-/// simulated position is never taken for a real one.
-class SimulatorBanner extends StatelessWidget {
-  const SimulatorBanner({super.key});
-
-  static const text = 'SIMULATOR — not real GPS';
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).extension<DhruvaColors>()!;
-    return Material(
-      color: colors.bannerBackground,
-      child: SafeArea(
-        bottom: false,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(color: colors.bannerText, width: 3),
-            ),
-          ),
-          child: Text(
-            text,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colors.bannerText,
-              fontSize: 24,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 1,
-            ),
-          ),
         ),
       ),
     );
