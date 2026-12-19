@@ -32,6 +32,10 @@ class FakeAlarmService implements AlarmService {
 
   @override
   Future<void> clearAlarm() async => clears++;
+
+  int backgrounds = 0;
+  @override
+  Future<void> moveToBackground() async => backgrounds++;
 }
 
 /// Records play and stop instead of making a sound.

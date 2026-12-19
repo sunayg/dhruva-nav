@@ -163,6 +163,9 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.fix:
         final f = e.fix;
         if (f == null || !armed || _awaitArmEvent || hasFix) return;
+        // Simulator fixes stop reaching the watch once a device fix has
+        // (engine latch); they count only through a Watching distance.
+        if (f.source == FixSourceDto.simulator) return;
         // Display only; mirrors the engine's "good fix" rule.
         final r = config?.radiusM;
         final acc = f.accuracyM;
@@ -322,6 +325,9 @@ class AnchorWatch extends ChangeNotifier {
     alarmScreenError = null;
     notifyListeners();
   }
+
+  /// Back while armed: keep running in the background.
+  void moveToBackground() => unawaited(service.moveToBackground());
 
   void dismissRestoreError() {
     restoreError = null;

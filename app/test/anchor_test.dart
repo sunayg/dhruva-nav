@@ -3,6 +3,7 @@
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -433,5 +434,68 @@ void main() {
       expect(c, isNot(white), reason: '"${t.data}" is white');
       expect(c?.r, greaterThan(c?.g ?? 1), reason: '"${t.data}" not red');
     }
+  });
+
+  // Back on the chart must not end the app (and its watch) while armed.
+  group('system back', () {
+    late List<String> platformCalls;
+
+    Future<void> back(WidgetTester tester) async {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+
+    setUp(() => platformCalls = []);
+
+    Future<void> mockPlatform(WidgetTester tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          platformCalls.add(call.method);
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+    }
+
+    testWidgets('back_while_armed_moves_to_background', (tester) async {
+      await armed(tester);
+      await mockPlatform(tester);
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      await back(tester);
+
+      expect(platformCalls, isNot(contains('SystemNavigator.pop')));
+      expect(service.backgrounds, 1);
+      expect(api.disarms, 0);
+    });
+
+    testWidgets('back_while_alarming_does_nothing', (tester) async {
+      await armed(tester);
+      await mockPlatform(tester);
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      await back(tester);
+
+      expect(platformCalls, isNot(contains('SystemNavigator.pop')));
+      expect(service.backgrounds, 0);
+      expect(player.playing, isTrue);
+      expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    });
+
+    testWidgets('back_when_disarmed_leaves_app', (tester) async {
+      await pumpApp(tester);
+      await mockPlatform(tester);
+      await back(tester);
+      expect(platformCalls, contains('SystemNavigator.pop'));
+      expect(service.backgrounds, 0);
+    });
   });
 }

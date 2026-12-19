@@ -393,6 +393,24 @@ class _ChartScreenState extends State<ChartScreen> {
     edit.dispose();
   }
 
+  /// System Back on the chart. Leaving the app ends its Flutter engine on
+  /// Android, and with it the alarm sound and the watch, so:
+  /// * in route edit mode, leave edit mode;
+  /// * while the alarm screen is up, do nothing (only Stop silences it);
+  /// * while armed, go to the background and keep watching;
+  /// * otherwise leave the app.
+  void _onBack() {
+    if (_edit != null) {
+      _cancelEdit();
+    } else if (widget.watch.showAlarmScreen) {
+      return;
+    } else if (widget.watch.armed) {
+      widget.watch.moveToBackground();
+    } else {
+      SystemNavigator.pop();
+    }
+  }
+
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
     setState(() {
@@ -532,10 +550,10 @@ class _ChartScreenState extends State<ChartScreen> {
     final theme = Theme.of(context);
     final initial = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
     return PopScope(
-      // Back in edit mode leaves edit mode, not the app.
-      canPop: _edit == null,
+      // Back is decided in _onBack, never by a canPop that could be stale.
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _cancelEdit();
+        if (!didPop) _onBack();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: DhruvaTheme.overlay(widget.mode),

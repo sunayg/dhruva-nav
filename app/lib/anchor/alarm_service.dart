@@ -29,6 +29,9 @@ abstract class AlarmService {
   /// Show the alarm over everything (lock screen too), with [reason].
   Future<void> showAlarm(String reason);
   Future<void> clearAlarm();
+
+  /// Send the app to the background without ending it (Back while armed).
+  Future<void> moveToBackground();
 }
 
 /// The alarm sound: [alarmAsset], looped, at alarm volume.
@@ -206,6 +209,15 @@ class AndroidAlarmService implements AlarmService {
   }
 
   @override
+  Future<void> moveToBackground() async {
+    try {
+      FlutterForegroundTask.minimizeApp();
+    } catch (e) {
+      debugPrint('Anchor watch: could not move to the background: $e');
+    }
+  }
+
+  @override
   Future<void> clearAlarm() async {
     try {
       await (await _n()).cancel(id: _alarmNotificationId);
@@ -361,6 +373,8 @@ class DesktopAlarmService implements AlarmService {
   Future<void> showAlarm(String reason) async {}
   @override
   Future<void> clearAlarm() async {}
+  @override
+  Future<void> moveToBackground() async {}
 }
 
 /// Loops the tone through a sound player found on the system (PipeWire,
@@ -415,7 +429,19 @@ class DesktopAlarmPlayer implements AlarmPlayer {
   Future<void> _run(List<String> cmd, String file) async {
     final p = await Process.start(cmd.first, cmd.sublist(1));
     _process = p;
-    unawaited(p.exitCode.then((code) => _ended(p, code, file)));
+    final started = DateTime.now();
+    unawaited(
+      p.exitCode.then(
+        (code) => _ended(
+          p,
+          // A run far shorter than the 2 s tone did not play it.
+          DateTime.now().difference(started) < const Duration(seconds: 1)
+              ? (code == 0 ? 1 : code)
+              : code,
+          file,
+        ),
+      ),
+    );
   }
 
   /// One play-through ended: play again while the alarm is on. A player
