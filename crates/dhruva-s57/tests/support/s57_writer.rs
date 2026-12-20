@@ -48,6 +48,12 @@ pub struct CellSpec {
     /// Add feature 10, an `M_COVR` with CATCOV 2 over [`NO_COVERAGE`]
     /// (node 9, edge 8).
     pub no_coverage_area: bool,
+    /// Add feature 11, an `M_COVR` with CATCOV 2 over [`BESIDE`], east of
+    /// the square (node 10, edge 9).
+    pub no_coverage_beside: bool,
+    /// Add feature 12, an `M_COVR` with CATCOV 2 filling [`COVER_HOLE`]
+    /// exactly (edge 7, shared with the hole). Needs `coverage_hole`.
+    pub no_coverage_in_hole: bool,
 }
 
 impl Default for CellSpec {
@@ -69,6 +75,8 @@ impl Default for CellSpec {
             edge_quapos: Vec::new(),
             coverage_hole: false,
             no_coverage_area: false,
+            no_coverage_beside: false,
+            no_coverage_in_hole: false,
         }
     }
 }
@@ -109,6 +117,15 @@ pub const NO_COVERAGE: [(f64, f64); 5] = [
     (40.07, -73.915),
     (40.07, -73.935),
 ];
+/// The CATCOV 2 area of `spec.no_coverage_beside`, east of [`SQUARE`]:
+/// one closed edge, clockwise.
+pub const BESIDE: [(f64, f64); 5] = [
+    (40.0, -73.9),
+    (40.1, -73.9),
+    (40.1, -73.8),
+    (40.0, -73.8),
+    (40.0, -73.9),
+];
 /// The DEPCNT edge as written, begin node to end node. The feature uses it
 /// reversed (ORNT 2).
 pub const CONTOUR: [(f64, f64); 4] = [
@@ -143,6 +160,8 @@ pub const C_AGGR_RCID: u32 = 7;
 pub const UNKNOWN_RCID: u32 = 8;
 pub const COALNE_RCID: u32 = 9;
 pub const NO_COVERAGE_RCID: u32 = 10;
+pub const BESIDE_RCID: u32 = 11;
+pub const IN_HOLE_RCID: u32 = 12;
 /// The isolated node of the soundings.
 pub const SOUNDINGS_NODE_RCID: u32 = 1;
 /// The isolated node of the buoy (BOYLAT and the unknown-class feature).
@@ -425,7 +444,9 @@ impl Writer<'_> {
 /// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy;
 /// 9 `COALNE` along edges 2 and 3, only with `spec.coastline`;
 /// 10 `M_COVR` (CATCOV 2) over [`NO_COVERAGE`], only with
-/// `spec.no_coverage_area`. With `spec.coverage_hole` feature 1 has the
+/// `spec.no_coverage_area`; 11 `M_COVR` (CATCOV 2) over [`BESIDE`], only
+/// with `spec.no_coverage_beside`; 12 `M_COVR` (CATCOV 2) over
+/// [`COVER_HOLE`], only with `spec.no_coverage_in_hole`. With `spec.coverage_hole` feature 1 has the
 /// hole [`COVER_HOLE`].
 pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut w = Writer {
@@ -489,6 +510,9 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     if spec.no_coverage_area {
         w.node(RCNM_VC, 9, NO_COVERAGE[0]);
     }
+    if spec.no_coverage_beside {
+        w.node(RCNM_VC, 10, BESIDE[0]);
+    }
 
     // Edges: 1-4 the square's sides, 5 the hole, 6 the contour.
     for i in 0..4u32 {
@@ -501,6 +525,9 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     }
     if spec.no_coverage_area {
         w.edge(8, 9, 9, &NO_COVERAGE[1..4]);
+    }
+    if spec.no_coverage_beside {
+        w.edge(9, 10, 10, &BESIDE[1..4]);
     }
 
     let square: Vec<(u8, u32, u8, u8)> = (1..=4).map(|e| (RCNM_VE, e, 1, 1)).collect();
@@ -567,6 +594,26 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
             &[(18, "2")],
             &[],
             &[(RCNM_VE, 8, 1, 1)],
+        );
+    }
+    if spec.no_coverage_beside {
+        w.feature(
+            BESIDE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 9, 1, 1)],
+        );
+    }
+    if spec.no_coverage_in_hole {
+        w.feature(
+            IN_HOLE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 7, 1, 1)],
         );
     }
 

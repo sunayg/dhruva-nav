@@ -6,8 +6,8 @@ mod s57_writer;
 use dhruva_core::LatLon;
 use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
 use s57_writer::{
-    BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE, UNKNOWN_ATTR,
-    UNKNOWN_CLASS, cell_bytes, write_cell,
+    BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
+    UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes, write_cell,
 };
 use std::path::{Path, PathBuf};
 
@@ -179,6 +179,46 @@ fn coverage_has_holes_and_catcov2() {
     // The bounds are still the CATCOV=1 square's.
     assert!((c.bounds.south - 40.0).abs() < EPS && (c.bounds.north - 40.1).abs() < EPS);
     assert!((c.bounds.west + 74.0).abs() < EPS && (c.bounds.east + 73.9).abs() < EPS);
+}
+
+#[test]
+fn catcov2_outside_or_filling_hole_stays_uncovered() {
+    // CATCOV=2 beside the CATCOV=1 square, and one filling its hole
+    // exactly: neither lies inside the CATCOV=1 coverage, so both are
+    // left out (read even-odd they would count as covered).
+    let c = open(CellSpec {
+        coverage_hole: true,
+        no_coverage_beside: true,
+        no_coverage_in_hole: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(
+        c.features
+            .iter()
+            .filter(
+                |f| f.class == "M_COVR" && f.attrs.get("CATCOV").map(String::as_str) == Some("2")
+            )
+            .count(),
+        2
+    );
+    assert_eq!(c.coverage.len(), 2, "{:?}", c.coverage);
+    for want in [&SQUARE, &COVER_HOLE] {
+        assert!(
+            c.coverage.iter().any(|r| same_ring(r, want)
+                || same_ring(&r.iter().rev().copied().collect::<Vec<_>>(), want)),
+            "{want:?} not in {:?}",
+            c.coverage
+        );
+    }
+    // In the hole and beside the square: not covered.
+    assert!(!in_rings(&c.coverage, 40.02, -73.92));
+    let beside = (
+        (BESIDE[0].0 + BESIDE[2].0) / 2.0,
+        (BESIDE[0].1 + BESIDE[2].1) / 2.0,
+    );
+    assert!(!in_rings(&c.coverage, beside.0, beside.1));
+    // Elsewhere inside the square: covered.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
 }
 
 #[test]

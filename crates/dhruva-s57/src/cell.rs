@@ -84,9 +84,11 @@ pub struct S57Cell {
     pub compilation_scale: u32,
     /// Where the cell has data, as rings read even-odd: every ring (outer
     /// rings and holes) of the `M_COVR` areas with `CATCOV=1`, then the
-    /// outer rings of those with `CATCOV=2` (no coverage). Empty when the
-    /// cell has no `CATCOV=1` area (`CATCOV=2` rings alone would read as
-    /// covered).
+    /// outer rings of those with `CATCOV=2` (no coverage) that lie inside
+    /// the `CATCOV=1` rings (a point inside the ring is inside them,
+    /// even-odd). A `CATCOV=2` ring beside the `CATCOV=1` areas or filling
+    /// one of their holes is already uncovered and is left out: added, it
+    /// would read as covered. Empty when the cell has no `CATCOV=1` area.
     pub coverage: Vec<Vec<LatLon>>,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
@@ -356,9 +358,12 @@ impl S57Cell {
                 .ok_or_else(|| corrupt("cell has no features"))?,
         };
 
-        if !coverage.is_empty() {
-            coverage.extend(no_coverage);
-        }
+        // Only CATCOV=2 rings inside the CATCOV=1 coverage cut it.
+        let inside: Vec<Vec<LatLon>> = no_coverage
+            .into_iter()
+            .filter(|r| inner_point(r).is_some_and(|p| in_rings(&coverage, p)))
+            .collect();
+        coverage.extend(inside);
 
         Ok(S57Cell {
             name,
@@ -378,4 +383,54 @@ fn read_raw(path: &Path) -> Result<Raw, S57Error> {
     let bytes = std::fs::read(path)?;
     let (iso, records) = Iso8211::open(&bytes)?;
     Raw::read(&iso, &records)
+}
+
+/// Even-odd test of `p` against `rings` (longitude as x).
+fn in_rings(rings: &[Vec<LatLon>], p: LatLon) -> bool {
+    let mut odd = false;
+    for r in rings {
+        let n = r.len();
+        for i in 0..n {
+            let (a, b) = (r[i], r[(i + 1) % n]);
+            if (a.lat > p.lat) != (b.lat > p.lat) {
+                let x = a.lon + (p.lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
+                if p.lon < x {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
+
+/// A point strictly inside `ring`: the middle of the widest stretch of
+/// the ring's middle latitude that lies inside it. None for a ring with
+/// no area.
+fn inner_point(ring: &[LatLon]) -> Option<LatLon> {
+    let (lo, hi) = ring.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+        (lo.min(p.lat), hi.max(p.lat))
+    });
+    let lat = (lo + hi) / 2.0;
+    if !(lat.is_finite() && lo < hi) {
+        return None;
+    }
+    let n = ring.len();
+    let mut xs: Vec<f64> = (0..n)
+        .filter_map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            ((a.lat > lat) != (b.lat > lat))
+                .then(|| a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon))
+        })
+        .filter(|x| x.is_finite())
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    xs.as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[a, b]| b > a)
+        .max_by(|[a0, a1], [b0, b1]| (a1 - a0).total_cmp(&(b1 - b0)))
+        .map(|[a, b]| LatLon {
+            lat,
+            lon: (a + b) / 2.0,
+        })
 }
