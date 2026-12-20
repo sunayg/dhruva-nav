@@ -484,7 +484,8 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     // Coverage of the finer cells drawn so far.
     let mut finer: Vec<Vec<P>> = Vec::new();
     for cell in cells.iter().rev() {
-        let scale = cell.cell.compilation_scale;
+        // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
+        let scale = cell.cell.scale();
         // Rasters more detailed than this cell win over it.
         let wins = |s: u32| s < scale;
         let mut covered = finer.clone();

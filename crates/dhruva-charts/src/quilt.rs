@@ -15,10 +15,12 @@
 //! are worked out per chart, not per tile: see [`Quilt`].
 //!
 //! ENC cells are treated as KAPs: the same ranges, and they join KAPs as
-//! candidates for the reference chart (OpenCPN quilts raster and vector
-//! charts of one family together the same way). Charts are compared by
-//! scale whatever their kind; which of a KAP and an ENC draws where is
-//! decided when drawing (see [`crate::TileRenderer`]).
+//! candidates for the reference chart. This is Dhruva's design, not
+//! OpenCPN's: OpenCPN quilts raster and vector charts separately, and
+//! gives vector charts a zoom-out limit of native x 4 x modifier, where
+//! here they get a KAP's native x modifier (the plan asks for KAP ranges).
+//! Charts are compared by scale whatever their kind; which of a KAP and an
+//! ENC draws where is decided when drawing (see [`crate::TileRenderer`]).
 
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use std::collections::{HashMap, HashSet};

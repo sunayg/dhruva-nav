@@ -26,9 +26,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Default budget of a [`PreparedCache`]: 256 MiB.
 pub const PREPARED_CACHE_BYTES: usize = 256 << 20;
 
-/// Scale used for a cell that gives none (as a KAP without `SC`).
-const NO_SCALE: u32 = 100_000_000;
-
 impl From<S57Error> for ChartError {
     fn from(e: S57Error) -> Self {
         match e {
@@ -197,11 +194,8 @@ impl EncChart {
                 name,
                 kind: ChartKind::Enc,
                 bounds: cell.bounds,
-                scale: if cell.compilation_scale == 0 {
-                    NO_SCALE
-                } else {
-                    cell.compilation_scale
-                },
+                // 0 (not given) is S57Cell::NO_SCALE, as in the builder.
+                scale: cell.scale(),
             },
             coverage,
             cache: cache.clone(),

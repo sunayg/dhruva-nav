@@ -773,6 +773,37 @@ fn tile_inside_finer_cell_skips_coarser_cell() {
 }
 
 #[test]
+fn scale_zero_cell_is_cut_by_finer_raster() {
+    // A cell without a compilation scale counts as 1:100 000 000 (ruling
+    // R23), as in the quilt: any raster is more detailed and cuts it.
+    let w = written(CellSpec {
+        compilation_scale: 0,
+        ..CellSpec::default()
+    });
+    assert_eq!(w.cell.cell.compilation_scale, 0);
+    let t = tile_at(ll(40.05, -73.95), 10);
+    let ring = square(ll(40.02, -73.98), 0.01);
+    let list = build_draw_list(
+        &[&w.cell],
+        &VectorRequest {
+            clip_out: vec![RasterClip {
+                scale: 5_000_000,
+                rings: vec![ring],
+            }],
+            ..request(t)
+        },
+        lib(),
+    );
+    assert!(
+        matches!(list.items[0], DrawItem::ClipOut { .. }),
+        "first item is {:?}",
+        list.items[0]
+    );
+    assert!(visible_triangles_at(&list, units(ll(40.02, -73.98), t)).is_empty());
+    assert!(!visible_triangles_at(&list, units(ll(40.08, -73.92), t)).is_empty());
+}
+
+#[test]
 fn raster_clip_out_cuts_only_coarser_cells() {
     let w = written(CellSpec::default()); // 1:22 000
     // z16 over the buoy, so its SCAMIN (22 000) lets it show.

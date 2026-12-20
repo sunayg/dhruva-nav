@@ -514,6 +514,21 @@ impl Builder<'_> {
 }
 
 impl S57Cell {
+    /// Scale used for a cell whose compilation scale is 0 (not given): as
+    /// a KAP without one, less detailed than any real chart.
+    pub const NO_SCALE: u32 = 100_000_000;
+
+    /// The scale (1:N) to compare this cell with other charts by: the
+    /// compilation scale, or [`S57Cell::NO_SCALE`] if it is 0. Everything
+    /// that ranks or clips charts by scale uses this, so they agree.
+    pub fn scale(&self) -> u32 {
+        if self.compilation_scale == 0 {
+            Self::NO_SCALE
+        } else {
+            self.compilation_scale
+        }
+    }
+
     /// Read a base cell (`.000`). Update files are not applied.
     pub fn open(path: &Path) -> Result<S57Cell, S57Error> {
         let bytes = std::fs::read(path)?;

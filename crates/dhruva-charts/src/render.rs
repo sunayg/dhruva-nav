@@ -58,8 +58,8 @@ impl TileRenderer {
 
     /// The vector charts `tile` draws, coarse to fine, and where raster
     /// charts win over some of them: the coverage and scale of each
-    /// selected raster chart strictly more detailed than the coarsest of
-    /// them (the draw list's `clip_out`; the builder cuts only the cells
+    /// selected KAP strictly more detailed than the coarsest of them (tile
+    /// packs and base maps never cut vector charts) (the draw list's `clip_out`; the builder cuts only the cells
     /// coarser than each raster). Both empty when no ENC is selected.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
@@ -73,9 +73,12 @@ impl TileRenderer {
         };
         let clip_out = charts
             .iter()
+            // Tile packs and base maps are an underlay (ruling R22): a pack's
+            // bounds say little of where it has tiles, so it never cuts the
+            // vector layer, which draws over it.
             .filter(|c| {
                 c.as_vector().is_none()
-                    && c.info().kind != ChartKind::Basemap
+                    && !matches!(c.info().kind, ChartKind::Basemap | ChartKind::MbTiles)
                     && c.info().scale < coarsest
             })
             .map(|c| RasterClip {

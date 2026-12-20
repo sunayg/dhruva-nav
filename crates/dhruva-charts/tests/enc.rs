@@ -578,3 +578,40 @@ fn evicted_cell_reloads() {
     assert!(err.to_string().contains("C1.000"), "{err}");
     assert!(a.prepared().is_ok());
 }
+
+/// A z16-only MBTiles pack with no bounds metadata (so it claims the whole
+/// world) and one tile, at the world's top left corner.
+fn sparse_pack(path: &Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 255, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let row = (1u32 << 16) - 1; // TMS row of XYZ y = 0
+    db.execute(
+        "INSERT INTO tiles VALUES (16, 0, ?1, ?2)",
+        rusqlite::params![row, png.into_inner()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn sparse_tile_pack_does_not_cut_enc() {
+    let d = tempfile::tempdir().unwrap();
+    enc(&d.path().join("cell.000"), "CELL", 20_000);
+    sparse_pack(&d.path().join("sparse.mbtiles"));
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (tile, _) = edge_tile();
+    // The pack (1:8 530) is finer than the ENC, but a tile pack is an
+    // underlay (ruling R22): it never cuts the vector layer.
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    let kinds: Vec<ChartKind> = cells.iter().map(|c| c.info().kind).collect();
+    assert_eq!(kinds, [ChartKind::Enc]);
+    assert!(clip_out.is_empty(), "{clip_out:?}");
+}
