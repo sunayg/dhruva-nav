@@ -622,3 +622,25 @@ fn corrupt_child_is_skipped_others_drawn_and_error_reported() {
     assert_eq!(px(&c, 10, 10), RED);
     assert_eq!(px(&c, 200, 200), SENTINEL);
 }
+
+#[test]
+fn partly_covered_finer_level_is_underlaid_with_coarser_one() {
+    let dir = TempDir::new().unwrap();
+    // The gap pack without z=16 (32003, 19203): the bottom-right block of
+    // z=14 tile (8000, 4800) must come from level 10, not be left as sea.
+    let mut tiles = vec![(10, 500, 300, encode(&solid(GREEN), ImageFormat::Png))];
+    let orange = encode(&solid(ORANGE), ImageFormat::Png);
+    for x in 32000..32004u32 {
+        for y in 19200..19204u32 {
+            if (x, y) != (32003, 19203) {
+                tiles.push((16, x, y, orange.clone()));
+            }
+        }
+    }
+    let p = make(&dir, &[("minzoom", "10"), ("maxzoom", "16")], &tiles);
+    let chart = MbTilesChart::open(&p).unwrap();
+    let c = render_on(&chart, 14, 8000, 4800, ColourMode::Day);
+    assert_eq!(px(&c, 10, 10), ORANGE);
+    assert_eq!(px(&c, 250, 10), ORANGE);
+    assert_eq!(px(&c, 250, 250), GREEN);
+}

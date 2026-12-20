@@ -235,6 +235,15 @@ fn mul255(a: u32, b: u32) -> u32 {
 /// One 256 x 256 tile's worth of premultiplied RGBA, before blending.
 type Layer = Vec<[u8; 4]>;
 
+/// A tile drawn from one zoom level of the pack.
+struct Drawn {
+    layer: Layer,
+    /// Every source tile was found and decoded (always so when magnifying).
+    complete: bool,
+    /// First child that failed to decode, reported after drawing the rest.
+    err: Option<ChartError>,
+}
+
 fn empty_layer() -> Layer {
     vec![[0; 4]; 256 * 256]
 }
@@ -318,11 +327,7 @@ impl MbTilesChart {
     /// `l > tile.z` (d <= `MAX_ZOOM_GAP`) with a box filter, one decoded child
     /// at a time. `Ok(None)` if the pack has none of them. A child that fails
     /// to decode is skipped and its error returned after the others are drawn.
-    fn underzoom(
-        &self,
-        tile: TileId,
-        l: u8,
-    ) -> Result<Option<(Layer, Option<ChartError>)>, ChartError> {
+    fn underzoom(&self, tile: TileId, l: u8) -> Result<Option<Drawn>, ChartError> {
         let d = l - tile.z;
         let n = 1i64 << l;
         let (x0, y0) = (i64::from(tile.x) << d, i64::from(tile.y) << d);
@@ -369,6 +374,7 @@ impl MbTilesChart {
         let mut layer = empty_layer();
         let mut first_err = None;
         let mut pixels = 0u64;
+        let mut drawn = 0i64;
         for (cx, cy, data) in blobs {
             if pixels >= MAX_UNDERZOOM_PIXELS {
                 break;
@@ -385,6 +391,7 @@ impl MbTilesChart {
             if w == 0 || h == 0 {
                 continue;
             }
+            drawn += 1;
             let (ox, oy) = (((cx - x0) as u32) * s, ((cy - y0) as u32) * s);
             let src = img.as_raw();
             for ty in 0..s {
@@ -410,7 +417,11 @@ impl MbTilesChart {
                 }
             }
         }
-        Ok(Some((layer, first_err)))
+        Ok(Some(Drawn {
+            layer,
+            complete: drawn == k * k,
+            err: first_err,
+        }))
     }
 }
 
@@ -443,17 +454,41 @@ impl ChartSource for MbTilesChart {
         if tile.x >= n || tile.y >= n || !self.info.bounds.intersects(&tile_bounds(tile)) {
             return Ok(());
         }
-        for l in self.candidate_levels(tile.z) {
-            if l <= tile.z {
-                if let Some(layer) = self.overzoom(tile, l)? {
-                    blend(&layer, mode, canvas);
-                    return Ok(());
+        let levels = self.candidate_levels(tile.z);
+        for (i, &l) in levels.iter().enumerate() {
+            let Some(top) = self.layer_at(tile, l)? else {
+                continue;
+            };
+            let mut err = top.err;
+            if !top.complete {
+                // A finer level covering only part of the tile: fill the rest
+                // from the nearest coarser level, drawn underneath.
+                for &u in levels[i + 1..].iter().filter(|&&u| u < l) {
+                    if let Some(under) = self.layer_at(tile, u)? {
+                        blend(&under.layer, mode, canvas);
+                        err = err.or(under.err);
+                        break;
+                    }
                 }
-            } else if let Some((layer, err)) = self.underzoom(tile, l)? {
-                blend(&layer, mode, canvas);
-                return err.map_or(Ok(()), Err);
             }
+            blend(&top.layer, mode, canvas);
+            return err.map_or(Ok(()), Err);
         }
         Ok(())
+    }
+}
+
+impl MbTilesChart {
+    /// `tile` drawn from level `l`; `None` if the pack has nothing there.
+    fn layer_at(&self, tile: TileId, l: u8) -> Result<Option<Drawn>, ChartError> {
+        if l <= tile.z {
+            Ok(self.overzoom(tile, l)?.map(|layer| Drawn {
+                layer,
+                complete: true,
+                err: None,
+            }))
+        } else {
+            self.underzoom(tile, l)
+        }
     }
 }
