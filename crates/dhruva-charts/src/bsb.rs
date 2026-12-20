@@ -198,6 +198,9 @@ pub struct BsbChart {
     wrap: bool,
     /// PLY polygon in chart pixel coordinates (empty: whole image).
     ply_px: Vec<(f64, f64)>,
+    /// PLY polygon in lat/lon; longitudes run past 180 on a chart that
+    /// crosses it (empty: no PLY).
+    ply_geo: Vec<LatLon>,
     /// `height + 1` file offsets; the last is the start of the index table.
     offsets: Vec<u32>,
     depth: u8,
@@ -583,6 +586,17 @@ impl BsbChart {
         } else {
             Vec::new()
         };
+        let ply_geo: Vec<LatLon> = if hd.ply.len() >= 3 {
+            hd.ply
+                .iter()
+                .map(|&(lat, lon)| LatLon {
+                    lat,
+                    lon: if wrap && lon < 0.0 { lon + 360.0 } else { lon },
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let bounds = geo_bounds(&geo_pts, wrap);
 
         // Palettes.
@@ -629,6 +643,7 @@ impl BsbChart {
             georef,
             wrap,
             ply_px,
+            ply_geo,
             offsets,
             depth,
             id: next_chart_id(),
@@ -809,6 +824,14 @@ fn decode_row(raw: &[u8], width: usize, depth: u8) -> Result<Vec<u8>, ChartError
 impl ChartSource for BsbChart {
     fn info(&self) -> &ChartInfo {
         &self.info
+    }
+
+    /// The PLY polygon; without one, the bounds rectangle.
+    fn coverage(&self) -> Vec<Vec<LatLon>> {
+        if self.ply_geo.is_empty() {
+            return vec![crate::source::bounds_ring(&self.info.bounds)];
+        }
+        vec![self.ply_geo.clone()]
     }
 
     fn render_into(

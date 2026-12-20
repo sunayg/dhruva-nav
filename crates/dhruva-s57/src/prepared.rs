@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Prepared cells: an [`S57Cell`] kept on disk in a compact binary form
+//! (`.dpc`), so reopening a cell does not parse the ISO 8211 file again,
+//! plus a grid index over its features.
+//!
+//! A `.dpc` is only a cache: it can always be rebuilt from the source, and a
+//! failure to read or write it never fails the open.
+
+use crate::{Feature, Geometry, S57Cell, S57Error};
+use dhruva_core::{Bounds, LatLon};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Bump when the `.dpc` layout or the meaning of [`S57Cell`] changes.
+pub const PREPARED_VERSION: u32 = 1;
+
+const MAGIC: [u8; 8] = *b"DHRUVAPC";
+/// Grid cells along each axis.
+const GRID: usize = 64;
+
+/// What the source file looked like when the `.dpc` was made.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Header {
+    magic: [u8; 8],
+    version: u32,
+    /// Source size in bytes.
+    size: u64,
+    /// Source modification time, nanoseconds since the epoch (0 if unknown).
+    mtime_ns: u64,
+    edition: u32,
+}
+
+/// A cell with a spatial index over its features.
+pub struct PreparedCell {
+    pub cell: S57Cell,
+    index: FeatureGrid,
+    /// Every DEPCNT VALDCO, sorted, without repeats (see
+    /// [`PreparedCell::depth_contours_m`]).
+    contours_m: Vec<f64>,
+}
+
+impl PreparedCell {
+    /// Indexes a cell already in memory (one read by [`S57Cell::open`], or
+    /// one built by hand in tests).
+    pub fn new(cell: S57Cell) -> PreparedCell {
+        let index = FeatureGrid::new(&cell);
+        let contours_m = depth_contours(&cell.features);
+        PreparedCell {
+            cell,
+            index,
+            contours_m,
+        }
+    }
+
+    /// The depth contour values (every DEPCNT's VALDCO) of the cell, in
+    /// metres, sorted, without repeats; unreadable values left out. Made
+    /// once with the cell, so a drawing of each tile need not search the
+    /// features for them.
+    pub fn depth_contours_m(&self) -> &[f64] {
+        &self.contours_m
+    }
+
+    /// The features whose bounds intersect `b`, each once, in file order.
+    pub fn features_in(&self, b: &Bounds) -> impl Iterator<Item = &Feature> {
+        self.index
+            .candidates(b)
+            .into_iter()
+            .map(|i| &self.cell.features[i as usize])
+            .filter(move |f| f.bounds.intersects(b))
+    }
+
+    /// Rough heap and inline size of the cell and its index, in bytes: what
+    /// a memory cache should count it as. Counts vector capacities, string
+    /// lengths and a fixed overhead per attribute entry.
+    pub fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        /// Per-entry overhead of a `BTreeMap` node, besides keys and values.
+        const MAP_ENTRY: usize = 16;
+        let rings = |r: &Vec<Vec<LatLon>>| -> usize {
+            r.capacity() * size_of::<Vec<LatLon>>()
+                + r.iter()
+                    .map(|v| v.capacity() * size_of::<LatLon>())
+                    .sum::<usize>()
+        };
+        let c = &self.cell;
+        let mut n = size_of::<PreparedCell>()
+            + c.name.capacity()
+            + rings(&c.coverage)
+            + self.contours_m.capacity() * size_of::<f64>();
+        n += c.features.capacity() * size_of::<Feature>();
+        for f in &c.features {
+            n += f.class.capacity();
+            n += f
+                .attrs
+                .iter()
+                .map(|(k, v)| MAP_ENTRY + 2 * size_of::<String>() + k.capacity() + v.capacity())
+                .sum::<usize>();
+            n += match &f.geometry {
+                Geometry::Point(_) => 0,
+                Geometry::Soundings(s) => s.capacity() * size_of::<(LatLon, f64)>(),
+                Geometry::Line(r) | Geometry::Area(r) => rings(r),
+            };
+        }
+        n += self.index.buckets.capacity() * size_of::<Vec<u32>>()
+            + self
+                .index
+                .buckets
+                .iter()
+                .map(|b| b.capacity() * size_of::<u32>())
+                .sum::<usize>();
+        n
+    }
+}
+
+/// Every DEPCNT VALDCO of `features`, sorted, without repeats.
+pub fn depth_contours(features: &[Feature]) -> Vec<f64> {
+    let mut v: Vec<f64> = features
+        .iter()
+        .filter(|f| f.class == "DEPCNT")
+        .filter_map(|f| f.attrs.get("VALDCO")?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup();
+    v
+}
+
+/// 64 x 64 buckets over the cell bounds, each listing the features whose
+/// bounds touch it. A feature spanning several buckets is listed in each.
+struct FeatureGrid {
+    south: f64,
+    west: f64,
+    height: f64,
+    width: f64,
+    /// Longitude wraps past 180 inside the grid.
+    wraps: bool,
+    buckets: Vec<Vec<u32>>,
+}
+
+/// Longitude intervals (start <= end) covering a box, split at 180.
+fn lon_ranges(b: &Bounds) -> [(f64, f64); 2] {
+    if b.west <= b.east {
+        [(b.west, b.east), (1.0, 0.0)] // second is empty
+    } else {
+        [(b.west, 180.0), (-180.0, b.east)]
+    }
+}
+
+impl FeatureGrid {
+    fn new(cell: &S57Cell) -> FeatureGrid {
+        let b = cell.bounds;
+        let wraps = b.west > b.east;
+        let mut grid = FeatureGrid {
+            south: b.south,
+            west: b.west,
+            height: b.north - b.south,
+            width: if wraps {
+                b.east + 360.0 - b.west
+            } else {
+                b.east - b.west
+            },
+            wraps,
+            buckets: vec![Vec::new(); GRID * GRID],
+        };
+        for (i, f) in cell.features.iter().enumerate() {
+            let (rows, cols) = grid.span(&f.bounds);
+            for (c0, c1) in cols {
+                for r in rows.0..=rows.1 {
+                    for c in c0..=c1 {
+                        grid.buckets[r * GRID + c].push(i as u32);
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    fn row(&self, lat: f64) -> usize {
+        Self::slot((lat - self.south) / self.height)
+    }
+
+    fn col(&self, lon: f64) -> usize {
+        let off = if self.wraps {
+            (lon - self.west).rem_euclid(360.0)
+        } else {
+            lon - self.west
+        };
+        Self::slot(off / self.width)
+    }
+
+    /// Bucket number of a fraction of the span, clamped to the grid.
+    fn slot(frac: f64) -> usize {
+        if frac.is_nan() {
+            return 0; // a zero-size span
+        }
+        ((frac * GRID as f64).floor().max(0.0) as usize).min(GRID - 1)
+    }
+
+    /// Row range and column ranges (one or two) that `b` touches. A range
+    /// that cannot be placed (it straddles the grid's own seam) becomes the
+    /// whole axis: more candidates, never fewer.
+    fn span(&self, b: &Bounds) -> ((usize, usize), Vec<(usize, usize)>) {
+        let rows = (self.row(b.south), self.row(b.north));
+        let cols = lon_ranges(b)
+            .into_iter()
+            .filter(|&(a, z)| a <= z)
+            .map(|(a, z)| {
+                let (c0, c1) = (self.col(a), self.col(z));
+                if c0 <= c1 { (c0, c1) } else { (0, GRID - 1) }
+            })
+            .collect();
+        (rows, cols)
+    }
+
+    /// Indexes of the features in the buckets `b` touches, sorted, no repeats.
+    fn candidates(&self, b: &Bounds) -> Vec<u32> {
+        let (rows, cols) = self.span(b);
+        let mut out = Vec::new();
+        for (c0, c1) in cols {
+            for r in rows.0..=rows.1 {
+                for c in c0..=c1 {
+                    out.extend_from_slice(&self.buckets[r * GRID + c]);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// FNV-1a, 64 bit: stable across Rust versions, unlike `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn dpc_path(source: &Path, cache_dir: &Path) -> Result<PathBuf, S57Error> {
+    let canonical = std::fs::canonicalize(source)?;
+    let hash = fnv1a(canonical.to_string_lossy().as_bytes());
+    Ok(cache_dir.join(format!("{hash:016x}.dpc")))
+}
+
+/// Size and mtime of the source, as the header records them.
+fn source_stat(source: &Path) -> Result<(u64, u64), S57Error> {
+    let meta = std::fs::metadata(source)?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(0));
+    Ok((meta.len(), mtime_ns))
+}
+
+/// The cell in a `.dpc`, if it is intact and made from this very source.
+fn read_dpc(path: &Path, size: u64, mtime_ns: u64) -> Option<S57Cell> {
+    let bytes = std::fs::read(path).ok()?;
+    let (header, rest) = postcard::take_from_bytes::<Header>(&bytes).ok()?;
+    let want = Header {
+        magic: MAGIC,
+        version: PREPARED_VERSION,
+        size,
+        mtime_ns,
+        edition: header.edition,
+    };
+    if header != want {
+        return None;
+    }
+    let (cell, trailing) = postcard::take_from_bytes::<S57Cell>(rest).ok()?;
+    if !trailing.is_empty() {
+        return None;
+    }
+    (cell.edition == header.edition).then_some(cell)
+}
+
+/// Write the `.dpc` through a temp file in the same directory and a rename,
+/// so a reader never sees half a file.
+fn write_dpc(path: &Path, header: &Header, cell: &S57Cell) -> std::io::Result<()> {
+    let to_io = |e: postcard::Error| std::io::Error::other(e);
+    let mut bytes = postcard::to_stdvec(header).map_err(to_io)?;
+    bytes.extend(postcard::to_stdvec(cell).map_err(to_io)?);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    // Unique per call: threads preparing the same cell must not share a file.
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
+    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Open a cell through its prepared copy in `cache_dir`.
+///
+/// The `.dpc` is used when it was made from a source of the same size and
+/// modification time (a re-issued cell changes one of them, and so its
+/// edition) by the same [`PREPARED_VERSION`]. Otherwise, or if it cannot be
+/// decoded, the source is read and the `.dpc` rewritten. If the `.dpc` cannot
+/// be written the cell is still returned.
+pub fn open_prepared(path: &Path, cache_dir: &Path) -> Result<PreparedCell, S57Error> {
+    let dpc = dpc_path(path, cache_dir)?;
+    let (size, mtime_ns) = source_stat(path)?;
+    if let Some(cell) = read_dpc(&dpc, size, mtime_ns) {
+        return Ok(PreparedCell::new(cell));
+    }
+    let cell = S57Cell::open(path)?;
+    let header = Header {
+        magic: MAGIC,
+        version: PREPARED_VERSION,
+        size,
+        mtime_ns,
+        edition: cell.edition,
+    };
+    // A cache that cannot be written only costs the next open some time.
+    if let Err(e) = write_dpc(&dpc, &header, &cell) {
+        eprintln!(
+            "dhruva: prepared copy {} not written ({e}); the cell is read again next time",
+            dpc.display()
+        );
+    }
+    Ok(PreparedCell::new(cell))
+}

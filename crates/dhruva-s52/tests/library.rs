@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use dhruva_core::ColourMode;
+use dhruva_s52::{DisplayCategory, Library, LookupTable};
+use dhruva_s57::Prim;
+
+const MODES: [ColourMode; 3] = [ColourMode::Day, ColourMode::Dusk, ColourMode::Night];
+
+#[test]
+fn parses_colour_tables() {
+    let lib = Library::builtin();
+    // chartsymbols.xml: DAY_BRIGHT DEPDW r="212" g="234" b="238".
+    assert_eq!(lib.colour("DEPDW", ColourMode::Day), [212, 234, 238, 255]);
+    assert_eq!(lib.colour_tokens().len(), 63);
+    assert_eq!(lib.colour_tokens()[0], "NODTA");
+    assert!(lib.colour_tokens().iter().any(|t| t == "DEPDW"));
+    // Every token resolves in every mode, alpha opaque.
+    for mode in MODES {
+        for token in lib.colour_tokens() {
+            assert_eq!(lib.colour(token, mode)[3], 255, "{token} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn night_has_no_white() {
+    let lib = Library::builtin();
+    for token in lib.colour_tokens() {
+        let [r, g, b, _] = lib.colour(token, ColourMode::Night);
+        assert!(
+            r < 180 || g < 180 || b < 180,
+            "{token} is white at night: {r},{g},{b}"
+        );
+    }
+}
+
+#[test]
+fn night_rule_scales_light_colours() {
+    // A colour with all channels >= 180 is scaled so its largest is 120.
+    let xml = br#"<chartsymbols><color-tables>
+        <color-table name="DAY_BRIGHT"><graphics-file name="rastersymbols-day.png"/>
+          <color name="AAAAA" r="200" g="220" b="240"/><color name="BBBBB" r="10" g="20" b="30"/></color-table>
+        <color-table name="DUSK"><graphics-file name="rastersymbols-dusk.png"/>
+          <color name="AAAAA" r="200" g="220" b="240"/><color name="BBBBB" r="10" g="20" b="30"/></color-table>
+        <color-table name="NIGHT"><graphics-file name="rastersymbols-dark.png"/>
+          <color name="AAAAA" r="200" g="220" b="240"/><color name="BBBBB" r="179" g="250" b="250"/></color-table>
+        </color-tables><lookups/><line-styles/><patterns/><symbols/></chartsymbols>"#;
+    let lib = Library::from_xml(xml).expect("parses");
+    assert_eq!(lib.colour("AAAAA", ColourMode::Night), [100, 110, 120, 255]);
+    assert_eq!(lib.colour("BBBBB", ColourMode::Night), [179, 250, 250, 255]);
+    assert_eq!(lib.colour("AAAAA", ColourMode::Day), [200, 220, 240, 255]);
+}
+
+#[test]
+fn unknown_colour_token_does_not_panic() {
+    let lib = Library::builtin();
+    let c = lib.colour("NOSUCH", ColourMode::Day);
+    assert_eq!(c[3], 255);
+}
+
+#[test]
+fn lookup_for_depare() {
+    let lib = Library::builtin();
+    let lups = lib.lookups("DEPARE", LookupTable::PlainBoundaries);
+    assert!(!lups.is_empty());
+    // File order is kept: the first Plain DEPARE entry is the one for a
+    // depth area with unknown depths (DRVAL1? DRVAL2?).
+    assert_eq!(
+        lups[0].attr_match,
+        vec![
+            ("DRVAL1".to_string(), "?".to_string()),
+            ("DRVAL2".to_string(), "?".to_string())
+        ]
+    );
+    // The fallback (first entry with no attribute conditions) runs CS(DEPARE).
+    let fallback = lups
+        .iter()
+        .find(|l| l.attr_match.is_empty())
+        .expect("fallback");
+    assert!(
+        fallback.instruction.contains("CS(DEPARE"),
+        "{}",
+        fallback.instruction
+    );
+    assert_eq!(fallback.class, "DEPARE");
+    assert_eq!(fallback.prim, Prim::Area);
+    assert_eq!(fallback.table, LookupTable::PlainBoundaries);
+    assert_eq!(fallback.category, DisplayCategory::Base);
+    assert_eq!(fallback.priority, 1); // "Group 1"
+    assert!(!fallback.radar); // "Suppressed"
+    assert_eq!(fallback.group, 13030);
+}
+
+#[test]
+fn lookup_fields_and_tables() {
+    let lib = Library::builtin();
+    // ACHARE / Plain, first entry: CATACH8, "Area 2", Standard, 26220.
+    let a = &lib.lookups("ACHARE", LookupTable::PlainBoundaries)[0];
+    assert_eq!(a.attr_match, vec![("CATACH".to_string(), "8".to_string())]);
+    assert_eq!(a.instruction, "SY(ACHARE02);LS(DASH,2,CHMGF);CS(RESTRN01)");
+    assert_eq!(a.priority, 3);
+    assert_eq!(a.category, DisplayCategory::Standard);
+    assert_eq!(a.group, 26220);
+    for table in [
+        LookupTable::Simplified,
+        LookupTable::PaperChart,
+        LookupTable::Lines,
+        LookupTable::PlainBoundaries,
+        LookupTable::SymbolizedBoundaries,
+    ] {
+        assert!(lib.lookup_count(table) > 0, "{table:?}");
+    }
+    let total: usize = [
+        LookupTable::Simplified,
+        LookupTable::PaperChart,
+        LookupTable::Lines,
+        LookupTable::PlainBoundaries,
+        LookupTable::SymbolizedBoundaries,
+    ]
+    .iter()
+    .map(|t| lib.lookup_count(*t))
+    .sum();
+    assert_eq!(total, 3057);
+    assert!(lib.lookups("NOSUCH", LookupTable::Lines).is_empty());
+}
+
+#[test]
+fn symbol_boylat_exists() {
+    let lib = Library::builtin();
+    let s = lib.symbol("BOYLAT13").expect("BOYLAT13");
+    let [_, _, w, h] = s.atlas_rect;
+    assert!(w > 0 && h > 0);
+    assert!(s.size_mm[0] > 0.0 && s.size_mm[1] > 0.0);
+    assert!(lib.symbol("NOSUCH01").is_none());
+    assert_eq!(lib.symbols()[s.id as usize].atlas_rect, s.atlas_rect);
+}
+
+#[test]
+fn symbol_geometry_matches_xml() {
+    let lib = Library::builtin();
+    // ACHARE02: bitmap 13x16 at (10,10), pivot (6,8); vector 402x503,
+    // definition V. Drawn from the bitmap, one bitmap pixel to one logical
+    // pixel (1/96 inch) as OpenCPN draws it (ruling R30).
+    let px_mm = 25.4 / 96.0;
+    let s = lib.symbol("ACHARE02").expect("ACHARE02");
+    assert_eq!(s.atlas_rect, [10, 10, 13, 16]);
+    assert_eq!(s.pivot, [6, 8]);
+    assert!((s.size_mm[0] - 13.0 * px_mm).abs() < 1e-4);
+    assert!((s.size_mm[1] - 16.0 * px_mm).abs() < 1e-4);
+    assert!(s.rotates);
+    // BCNGEN01 is defined twice; the later definition wins (as in OpenCPN):
+    // bitmap 10x18 at (147,415), pivot (4,15), no vector: 10 x 18 logical px.
+    let b = lib.symbol("BCNGEN01").expect("BCNGEN01");
+    assert_eq!(b.atlas_rect, [147, 415, 10, 18]);
+    assert_eq!(b.pivot, [4, 15]);
+    assert!((b.size_mm[0] - 10.0 * px_mm).abs() < 1e-4);
+    assert!((b.size_mm[1] - 18.0 * px_mm).abs() < 1e-4);
+    // The later BCNGEN01 is definition R: OpenCPN never turns it.
+    assert!(!b.rotates);
+}
+
+#[test]
+fn raster_only_symbols_do_not_rotate() {
+    let lib = Library::builtin();
+    // definition R in chartsymbols.xml, used as SY(name,ORIENT).
+    for name in ["NMKINF40", "NMKPRH14", "SOUNDG10"] {
+        assert!(!lib.symbol(name).unwrap().rotates, "{name}");
+    }
+    for name in ["TSSLPT51", "DIRBOY01", "LIGHTS11", "BOYLAT13"] {
+        assert!(lib.symbol(name).unwrap().rotates, "{name}");
+    }
+}
+
+/// One logical pixel in millimetres (1/96 inch).
+const PX_MM: f32 = 25.4 / 96.0;
+
+#[test]
+fn symbol_size_is_bitmap_pixels() {
+    let lib = Library::builtin();
+    for s in lib.symbols() {
+        let [_, _, w, h] = s.atlas_rect;
+        if w > 0 && h > 0 {
+            assert!((s.size_mm[0] - f32::from(w) * PX_MM).abs() < 1e-4, "{s:?}");
+            assert!((s.size_mm[1] - f32::from(h) * PX_MM).abs() < 1e-4, "{s:?}");
+        }
+    }
+    // The flare: 22 px, so 5.82 mm (its vector is only 2.85 mm wide).
+    assert!((lib.symbol("LIGHTS11").unwrap().size_mm[0] - 22.0 * PX_MM).abs() < 1e-4);
+}
+
+/// Atlas pixels of a symbol with some colour, as offsets from its pivot.
+fn inked(lib: &Library, name: &str) -> Vec<(i32, i32)> {
+    let atlas = image::load_from_memory(lib.atlas_png(ColourMode::Day))
+        .unwrap()
+        .to_rgba8();
+    let s = lib.symbol(name).unwrap();
+    let [x, y, w, h] = s.atlas_rect.map(u32::from);
+    let mut out = Vec::new();
+    for dy in 0..h {
+        for dx in 0..w {
+            if atlas.get_pixel(x + dx, y + dy)[3] > 0 {
+                out.push((
+                    dx as i32 - i32::from(s.pivot[0]),
+                    dy as i32 - i32::from(s.pivot[1]),
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn flare_bitmaps_are_pre_rotated() {
+    let lib = Library::builtin();
+    // The flares' vectors point up; their bitmaps are drawn already turned.
+    // LIGHTS11/12/13 point to 135 degrees: every coloured pixel lies right
+    // of and below the pivot. LIGHTDEF points to 45: right of and above.
+    for (name, want_deg, quadrant) in [
+        ("LIGHTS11", 135.0, (1, 1)),
+        ("LIGHTS12", 135.0, (1, 1)),
+        ("LIGHTS13", 135.0, (1, 1)),
+        ("LIGHTDEF", 45.0, (1, -1)),
+    ] {
+        let ink = inked(lib, name);
+        assert!(ink.len() > 20, "{name}: {} pixels", ink.len());
+        assert!(
+            ink.iter()
+                .all(|&(dx, dy)| dx * quadrant.0 >= 0 && dy * quadrant.1 >= 0),
+            "{name}: {ink:?}"
+        );
+        // Mean direction of the ink from the pivot, clockwise from up.
+        let (sx, sy) = ink.iter().fold((0.0f64, 0.0f64), |(a, b), &(dx, dy)| {
+            (a + f64::from(dx), b + f64::from(dy))
+        });
+        let deg = sx.atan2(-sy).to_degrees().rem_euclid(360.0);
+        assert!((deg - want_deg).abs() < 10.0, "{name}: ink points to {deg}");
+        let got = lib.symbol(name).unwrap().bitmap_angle_deg;
+        assert_eq!(f64::from(got), want_deg, "{name}");
+    }
+    // Every other bitmap is drawn upright, as its vector is.
+    for s in lib.symbols() {
+        let pre = ["LIGHTS11", "LIGHTS12", "LIGHTS13", "LIGHTDEF"]
+            .iter()
+            .any(|n| lib.symbol(n).unwrap().id == s.id);
+        if !pre {
+            assert_eq!(s.bitmap_angle_deg, 0.0, "{s:?}");
+        }
+    }
+}
+
+#[test]
+fn line_styles_and_patterns() {
+    let lib = Library::builtin();
+    let ls = lib.line_style("ACHARE51").expect("ACHARE51 line style");
+    assert!((ls.size_mm[0] - 30.30).abs() < 1e-4 && (ls.size_mm[1] - 5.03).abs() < 1e-4);
+    assert!(ls.hpgl.starts_with("SPA;SW1;"));
+    assert_eq!(ls.colour_ref, "ACHMGD");
+    let p = lib.pattern("DIAMOND1").expect("DIAMOND1 pattern");
+    assert!(p.atlas_rect.is_none());
+    assert_eq!(p.colour_ref, "\\DEPCN");
+    let f = lib.pattern("FSHFAC04").expect("FSHFAC04 pattern");
+    assert_eq!(f.atlas_rect, Some([257, 1007, 40, 40]));
+    assert!(f.staggered);
+    assert!(lib.line_style("NOSUCH").is_none());
+}
+
+#[test]
+fn atlas_png_decodes() {
+    let lib = Library::builtin();
+    for mode in MODES {
+        let img = image::load_from_memory_with_format(lib.atlas_png(mode), image::ImageFormat::Png)
+            .expect("atlas decodes");
+        let (w, h) = (img.width(), img.height());
+        // The XML gives no atlas size; every bitmap it places must fit.
+        let rects = lib
+            .symbols()
+            .iter()
+            .map(|s| s.atlas_rect)
+            .chain(lib.patterns().iter().filter_map(|p| p.atlas_rect));
+        for [x, y, rw, rh] in rects {
+            assert!(
+                u32::from(x) + u32::from(rw) <= w && u32::from(y) + u32::from(rh) <= h,
+                "{mode:?}: rect {x},{y},{rw},{rh} outside {w}x{h}"
+            );
+        }
+    }
+    assert_ne!(
+        lib.atlas_png(ColourMode::Day).as_ptr(),
+        lib.atlas_png(ColourMode::Night).as_ptr()
+    );
+}
+
+#[test]
+fn bad_xml_is_an_error() {
+    assert!(Library::from_xml(b"<chartsymbols><color-tables>").is_err());
+    assert!(Library::from_xml(b"not xml at all <<<").is_err());
+    assert!(Library::from_xml(b"<chartsymbols></chartsymbols>").is_err());
+}

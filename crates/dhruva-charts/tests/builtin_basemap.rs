@@ -18,8 +18,10 @@ fn covered(src: &dyn ChartSource, tile: TileId, mode: ColourMode) -> Vec<[u8; 4]
     let mut px = tiny_skia::Pixmap::new(256, 256).unwrap();
     src.render_into(tile, mode, &mut px).unwrap();
     px.data()
-        .chunks_exact(4)
-        .map(|c| [c[0], c[1], c[2], c[3]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
         .filter(|c| c[3] > 0)
         .collect()
 }

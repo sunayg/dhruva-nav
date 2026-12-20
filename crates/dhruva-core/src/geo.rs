@@ -13,8 +13,19 @@ pub struct LatLon {
     pub lon: f64,
 }
 
+/// Where a raster chart covers, with its scale: vector charts strictly
+/// coarser than `scale` do not draw inside `rings` (the raster chart is
+/// more detailed there). Shared by the chart catalog and the S-52 builder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterClip {
+    /// The raster chart's scale, 1:N.
+    pub scale: u32,
+    /// Rings of lat/lon, closed whether or not the first point is repeated.
+    pub rings: Vec<Vec<LatLon>>,
+}
+
 /// Axis-aligned lat/lon box. `west > east` means the box crosses 180 degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bounds {
     pub south: f64,
     pub west: f64,

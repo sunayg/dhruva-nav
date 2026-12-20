@@ -1,0 +1,21 @@
+S-52 presentation library data
+
+chartsymbols.xml, rastersymbols-day.png, rastersymbols-dusk.png and
+rastersymbols-dark.png are copied unchanged from OpenCPN's data/s57data/
+directory (OpenCPN 5.14.2, as installed by the Debian package opencpn-data).
+
+OpenCPN: https://opencpn.org/
+Copyright (C) David S. Register and the OpenCPN contributors.
+Licensed under the GNU General Public License, version 2 or (at your option)
+any later version (GPL-2.0-or-later). Dhruva uses these files under
+GPL-3.0-or-later, as that licence allows.
+
+The S-52 presentation library content in these files (colour tables, look-up
+tables, symbols, line styles and patterns) derives from IHO S-52,
+"Specifications for Chart Content and Display Aspects of ECDIS", published by
+the International Hydrographic Organization.
+
+font/DejaVuSans.ttf is DejaVu Sans, copied unchanged from the Debian package
+fonts-dejavu-core (https://dejavu-fonts.github.io/). It is the engine
+painter's label font. Its licence (Bitstream Vera licence, DejaVu changes in
+the public domain) is in font/LICENSE, copied from that package.

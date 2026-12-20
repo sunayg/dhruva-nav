@@ -1,0 +1,21 @@
+[package]
+name = "dhruva-s52"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dhruva-core = { path = "../dhruva-core" }
+dhruva-s57 = { path = "../dhruva-s57" }
+thiserror.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+log.workspace = true
+lyon_tessellation.workspace = true
+lru.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+tempfile.workspace = true

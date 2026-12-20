@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/vector/draw_list.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/fake_engine_api.dart';
@@ -138,6 +142,51 @@ void main() {
   // BridgeEngineApi.setChartDetail (range check before the i8 bridge call)
   // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
   // native library that unit tests cannot load.
+
+  test('fake vector tile is the draw list fixture', () async {
+    final ppm = logicalPxPerMm();
+    final bytes = await api.vectorTile(16, 19300, 24630, ppm);
+    expect(bytes, File('test/fixtures/draw_list_sample.bin').readAsBytesSync());
+    expect(api.vectorTileRequests, [(16, 19300, 24630, ppm)]);
+    api.vectorTileBytes = null;
+    expect(await api.vectorTile(16, 0, 0, 1), isNull);
+  });
+
+  // R24: a cache miss builds on the bridge's worker thread, never on the
+  // UI thread, so the call hands back a Future.
+  test('vector tile is fetched asynchronously', () {
+    final EngineApi engine = api;
+    final Object pending = engine.vectorTile(16, 0, 0, 1);
+    expect(pending, isA<Future<Uint8List?>>());
+  });
+
+  test('fake_matches_rules: S-52 settings checked, saved, announced', () async {
+    S52SettingsDto s(double shallow, double safety, double deep) =>
+        S52SettingsDto(
+          shallowM: shallow,
+          safetyM: safety,
+          deepM: deep,
+          category: DisplayCategoryDto.standard,
+          text: true,
+        );
+    expect(api.s52Settings(), s(2, 3, 6));
+    for (final bad in [
+      s(4, 3, 6),
+      s(2, 7, 6),
+      s(-1, 3, 6),
+      s(double.nan, 3, 6),
+      s(2, 3, double.infinity),
+      s(2, 3, 1000.5),
+    ]) {
+      expectInvalid(() => api.setS52Settings(bad));
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, isEmpty);
+    api.setS52Settings(s(2, 10, 12));
+    expect(api.s52Settings(), s(2, 10, 12));
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, [EngineEventKind.chartsChanged]);
+  });
 
   test('new ids differ', () {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));

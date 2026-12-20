@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -664501728;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2132464559;
 
 // Section: executor
 
@@ -1607,6 +1607,309 @@ fn wire__crate__api__DhruvaEngine_render_tile_impl(
         },
     )
 }
+fn wire__crate__api__DhruvaEngine_render_tile_with_vectors_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_render_tile_with_vectors",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_z = <u8>::sse_decode(&mut deserializer);
+            let api_x = <u32>::sse_decode(&mut deserializer);
+            let api_y = <u32>::sse_decode(&mut deserializer);
+            let api_mode = <crate::api::ColourModeDto>::sse_decode(&mut deserializer);
+            let api_px_per_mm = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::BridgeError>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::DhruvaEngine::render_tile_with_vectors(
+                        &*api_that_guard,
+                        api_z,
+                        api_x,
+                        api_y,
+                        api_mode,
+                        api_px_per_mm,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_s52_atlas_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_s52_atlas",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_mode = <crate::api::ColourModeDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>(crate::api::DhruvaEngine::s52_atlas(
+                    &*api_that_guard,
+                    api_mode,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_s52_colours_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_s52_colours",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_mode = <crate::api::ColourModeDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>(crate::api::DhruvaEngine::s52_colours(
+                    &*api_that_guard,
+                    api_mode,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_s52_restore_error_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_s52_restore_error",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>(crate::api::DhruvaEngine::s52_restore_error(
+                    &*api_that_guard,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_s52_settings_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_s52_settings",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    Ok::<_, ()>(crate::api::DhruvaEngine::s52_settings(&*api_that_guard))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_s52_symbols_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_s52_symbols",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    Ok::<_, ()>(crate::api::DhruvaEngine::s52_symbols(&*api_that_guard))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__DhruvaEngine_save_chart_group_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1697,6 +2000,53 @@ fn wire__crate__api__DhruvaEngine_save_route_impl(
                 }
                 let api_that_guard = api_that_guard.unwrap();
                 let output_ok = crate::api::DhruvaEngine::save_route(&*api_that_guard, api_r)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_save_s52_depths_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_save_s52_depths",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_s = <crate::api::S52SettingsDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::api::BridgeError>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = crate::api::DhruvaEngine::save_s52_depths(&*api_that_guard, api_s)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1997,6 +2347,54 @@ fn wire__crate__api__DhruvaEngine_set_chart_hidden_impl(
         },
     )
 }
+fn wire__crate__api__DhruvaEngine_set_s52_settings_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_set_s52_settings",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_s = <crate::api::S52SettingsDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::api::BridgeError>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    crate::api::DhruvaEngine::set_s52_settings(&*api_that_guard, api_s)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__DhruvaEngine_set_simulator_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2134,6 +2532,65 @@ fn wire__crate__api__DhruvaEngine_stop_track_impl(
                 let output_ok = crate::api::DhruvaEngine::stop_track(&*api_that_guard)?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_vector_tile_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_vector_tile",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_z = <u8>::sse_decode(&mut deserializer);
+            let api_x = <u32>::sse_decode(&mut deserializer);
+            let api_y = <u32>::sse_decode(&mut deserializer);
+            let api_px_per_mm = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::BridgeError>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::DhruvaEngine::vector_tile(
+                        &*api_that_guard,
+                        api_z,
+                        api_x,
+                        api_y,
+                        api_px_per_mm,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
         },
     )
 }
@@ -2395,6 +2852,7 @@ impl SseDecode for crate::api::ChartKindDto {
             0 => crate::api::ChartKindDto::Bsb,
             1 => crate::api::ChartKindDto::MbTiles,
             2 => crate::api::ChartKindDto::Basemap,
+            3 => crate::api::ChartKindDto::Enc,
             _ => unreachable!("Invalid variant for ChartKindDto: {}", inner),
         };
     }
@@ -2409,6 +2867,19 @@ impl SseDecode for crate::api::ColourModeDto {
             1 => crate::api::ColourModeDto::Dusk,
             2 => crate::api::ColourModeDto::Night,
             _ => unreachable!("Invalid variant for ColourModeDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::DisplayCategoryDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::DisplayCategoryDto::Base,
+            1 => crate::api::DisplayCategoryDto::Standard,
+            2 => crate::api::DisplayCategoryDto::Other,
+            _ => unreachable!("Invalid variant for DisplayCategoryDto: {}", inner),
         };
     }
 }
@@ -2440,6 +2911,13 @@ impl SseDecode for crate::api::EngineEventKind {
             3 => crate::api::EngineEventKind::ChartsChanged,
             _ => unreachable!("Invalid variant for EngineEventKind: {}", inner),
         };
+    }
+}
+
+impl SseDecode for f32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_f32::<NativeEndian>().unwrap()
     }
 }
 
@@ -2493,6 +2971,13 @@ impl SseDecode for crate::api::GroupElementDto {
             path: var_path,
             excluded: var_excluded,
         };
+    }
+}
+
+impl SseDecode for i16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_i16::<NativeEndian>().unwrap()
     }
 }
 
@@ -2608,6 +3093,18 @@ impl SseDecode for Vec<crate::api::RouteSummaryDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::RouteSummaryDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::S52SymbolDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::S52SymbolDto>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -2759,6 +3256,17 @@ impl SseDecode for Option<crate::api::SimConfigDto> {
     }
 }
 
+impl SseDecode for Option<Vec<u8>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<Vec<u8>>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for crate::api::PositionFixDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2805,6 +3313,54 @@ impl SseDecode for crate::api::RouteSummaryDto {
             name: var_name,
             length_nm: var_lengthNm,
             points: var_points,
+        };
+    }
+}
+
+impl SseDecode for crate::api::S52SettingsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_shallowM = <f64>::sse_decode(deserializer);
+        let mut var_safetyM = <f64>::sse_decode(deserializer);
+        let mut var_deepM = <f64>::sse_decode(deserializer);
+        let mut var_category = <crate::api::DisplayCategoryDto>::sse_decode(deserializer);
+        let mut var_text = <bool>::sse_decode(deserializer);
+        let mut var_showNames = <bool>::sse_decode(deserializer);
+        let mut var_showLightDescriptions = <bool>::sse_decode(deserializer);
+        return crate::api::S52SettingsDto {
+            shallow_m: var_shallowM,
+            safety_m: var_safetyM,
+            deep_m: var_deepM,
+            category: var_category,
+            text: var_text,
+            show_names: var_showNames,
+            show_light_descriptions: var_showLightDescriptions,
+        };
+    }
+}
+
+impl SseDecode for crate::api::S52SymbolDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <u16>::sse_decode(deserializer);
+        let mut var_x = <u16>::sse_decode(deserializer);
+        let mut var_y = <u16>::sse_decode(deserializer);
+        let mut var_w = <u16>::sse_decode(deserializer);
+        let mut var_h = <u16>::sse_decode(deserializer);
+        let mut var_pivotX = <i16>::sse_decode(deserializer);
+        let mut var_pivotY = <i16>::sse_decode(deserializer);
+        let mut var_widthMm = <f32>::sse_decode(deserializer);
+        let mut var_heightMm = <f32>::sse_decode(deserializer);
+        return crate::api::S52SymbolDto {
+            id: var_id,
+            x: var_x,
+            y: var_y,
+            w: var_w,
+            h: var_h,
+            pivot_x: var_pivotX,
+            pivot_y: var_pivotY,
+            width_mm: var_widthMm,
+            height_mm: var_heightMm,
         };
     }
 }
@@ -2865,6 +3421,13 @@ impl SseDecode for crate::api::TrackSummaryDto {
     }
 }
 
+impl SseDecode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u16::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2916,8 +3479,15 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         30 => wire__crate__api__DhruvaEngine_open_impl(port, ptr, rust_vec_len, data_len),
         33 => wire__crate__api__DhruvaEngine_render_tile_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__DhruvaEngine_set_chart_dirs_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__DhruvaEngine_render_tile_with_vectors_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        47 => wire__crate__api__DhruvaEngine_set_chart_dirs_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2961,19 +3531,26 @@ fn pde_ffi_dispatcher_sync_impl(
         29 => wire__crate__api__DhruvaEngine_list_waypoints_impl(ptr, rust_vec_len, data_len),
         31 => wire__crate__api__DhruvaEngine_push_fix_impl(ptr, rust_vec_len, data_len),
         32 => wire__crate__api__DhruvaEngine_recording_track_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__DhruvaEngine_save_chart_group_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__DhruvaEngine_save_route_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__DhruvaEngine_save_waypoint_impl(ptr, rust_vec_len, data_len),
-        37 => {
+        35 => wire__crate__api__DhruvaEngine_s52_atlas_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__DhruvaEngine_s52_colours_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__DhruvaEngine_s52_restore_error_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__DhruvaEngine_s52_settings_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__DhruvaEngine_s52_symbols_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__DhruvaEngine_save_chart_group_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__DhruvaEngine_save_route_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__DhruvaEngine_save_s52_depths_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__DhruvaEngine_save_waypoint_impl(ptr, rust_vec_len, data_len),
+        44 => {
             wire__crate__api__DhruvaEngine_set_active_chart_group_impl(ptr, rust_vec_len, data_len)
         }
-        38 => wire__crate__api__DhruvaEngine_set_boat_gps_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__DhruvaEngine_set_chart_detail_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__DhruvaEngine_set_chart_hidden_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__DhruvaEngine_start_track_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__DhruvaEngine_set_boat_gps_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__DhruvaEngine_set_chart_detail_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__DhruvaEngine_set_chart_hidden_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__DhruvaEngine_set_s52_settings_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__DhruvaEngine_start_track_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3154,6 +3731,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartKindDto {
             Self::Bsb => 0.into_dart(),
             Self::MbTiles => 1.into_dart(),
             Self::Basemap => 2.into_dart(),
+            Self::Enc => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -3178,6 +3756,28 @@ impl flutter_rust_bridge::IntoDart for crate::api::ColourModeDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::ColourModeDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::ColourModeDto> for crate::api::ColourModeDto {
     fn into_into_dart(self) -> crate::api::ColourModeDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::DisplayCategoryDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Base => 0.into_dart(),
+            Self::Standard => 1.into_dart(),
+            Self::Other => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::DisplayCategoryDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::DisplayCategoryDto>
+    for crate::api::DisplayCategoryDto
+{
+    fn into_into_dart(self) -> crate::api::DisplayCategoryDto {
         self
     }
 }
@@ -3346,6 +3946,50 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::RouteSummaryDto>
     for crate::api::RouteSummaryDto
 {
     fn into_into_dart(self) -> crate::api::RouteSummaryDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::S52SettingsDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.shallow_m.into_into_dart().into_dart(),
+            self.safety_m.into_into_dart().into_dart(),
+            self.deep_m.into_into_dart().into_dart(),
+            self.category.into_into_dart().into_dart(),
+            self.text.into_into_dart().into_dart(),
+            self.show_names.into_into_dart().into_dart(),
+            self.show_light_descriptions.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::S52SettingsDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::S52SettingsDto> for crate::api::S52SettingsDto {
+    fn into_into_dart(self) -> crate::api::S52SettingsDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::S52SymbolDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+            self.w.into_into_dart().into_dart(),
+            self.h.into_into_dart().into_dart(),
+            self.pivot_x.into_into_dart().into_dart(),
+            self.pivot_y.into_into_dart().into_dart(),
+            self.width_mm.into_into_dart().into_dart(),
+            self.height_mm.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::S52SymbolDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::S52SymbolDto> for crate::api::S52SymbolDto {
+    fn into_into_dart(self) -> crate::api::S52SymbolDto {
         self
     }
 }
@@ -3591,6 +4235,7 @@ impl SseEncode for crate::api::ChartKindDto {
                 crate::api::ChartKindDto::Bsb => 0,
                 crate::api::ChartKindDto::MbTiles => 1,
                 crate::api::ChartKindDto::Basemap => 2,
+                crate::api::ChartKindDto::Enc => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -3608,6 +4253,23 @@ impl SseEncode for crate::api::ColourModeDto {
                 crate::api::ColourModeDto::Day => 0,
                 crate::api::ColourModeDto::Dusk => 1,
                 crate::api::ColourModeDto::Night => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::DisplayCategoryDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::DisplayCategoryDto::Base => 0,
+                crate::api::DisplayCategoryDto::Standard => 1,
+                crate::api::DisplayCategoryDto::Other => 2,
                 _ => {
                     unimplemented!("");
                 }
@@ -3642,6 +4304,13 @@ impl SseEncode for crate::api::EngineEventKind {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for f32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_f32::<NativeEndian>(self).unwrap();
     }
 }
 
@@ -3686,6 +4355,13 @@ impl SseEncode for crate::api::GroupElementDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.path, serializer);
         <Vec<String>>::sse_encode(self.excluded, serializer);
+    }
+}
+
+impl SseEncode for i16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_i16::<NativeEndian>(self).unwrap();
     }
 }
 
@@ -3784,6 +4460,16 @@ impl SseEncode for Vec<crate::api::RouteSummaryDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::RouteSummaryDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::S52SymbolDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::S52SymbolDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -3918,6 +4604,16 @@ impl SseEncode for Option<crate::api::SimConfigDto> {
     }
 }
 
+impl SseEncode for Option<Vec<u8>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <Vec<u8>>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for crate::api::PositionFixDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3946,6 +4642,34 @@ impl SseEncode for crate::api::RouteSummaryDto {
         <String>::sse_encode(self.name, serializer);
         <f64>::sse_encode(self.length_nm, serializer);
         <u32>::sse_encode(self.points, serializer);
+    }
+}
+
+impl SseEncode for crate::api::S52SettingsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f64>::sse_encode(self.shallow_m, serializer);
+        <f64>::sse_encode(self.safety_m, serializer);
+        <f64>::sse_encode(self.deep_m, serializer);
+        <crate::api::DisplayCategoryDto>::sse_encode(self.category, serializer);
+        <bool>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.show_names, serializer);
+        <bool>::sse_encode(self.show_light_descriptions, serializer);
+    }
+}
+
+impl SseEncode for crate::api::S52SymbolDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u16>::sse_encode(self.id, serializer);
+        <u16>::sse_encode(self.x, serializer);
+        <u16>::sse_encode(self.y, serializer);
+        <u16>::sse_encode(self.w, serializer);
+        <u16>::sse_encode(self.h, serializer);
+        <i16>::sse_encode(self.pivot_x, serializer);
+        <i16>::sse_encode(self.pivot_y, serializer);
+        <f32>::sse_encode(self.width_mm, serializer);
+        <f32>::sse_encode(self.height_mm, serializer);
     }
 }
 
@@ -3982,6 +4706,13 @@ impl SseEncode for crate::api::TrackSummaryDto {
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.started_ms, serializer);
         <f64>::sse_encode(self.length_nm, serializer);
+    }
+}
+
+impl SseEncode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u16::<NativeEndian>(self).unwrap();
     }
 }
 

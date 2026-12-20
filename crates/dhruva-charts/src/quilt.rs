@@ -13,6 +13,14 @@
 //! such memory, so a zoom that falls in a gap uses the most detailed chart
 //! not yet too zoomed out for (a coarser chart, overzoomed) instead. Ranges
 //! are worked out per chart, not per tile: see [`Quilt`].
+//!
+//! ENC cells are treated as KAPs: the same ranges, and they join KAPs as
+//! candidates for the reference chart. This is Dhruva's design, not
+//! OpenCPN's: OpenCPN quilts raster and vector charts separately, and
+//! gives vector charts a zoom-out limit of native x 4 x modifier, where
+//! here they get a KAP's native x modifier (the plan asks for KAP ranges).
+//! Charts are compared by scale whatever their kind; which of a KAP and an
+//! ENC draws where is decided when drawing (see [`crate::TileRenderer`]).
 
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +65,17 @@ pub struct QuiltSettings {
     pub hidden: HashSet<PathBuf>,
 }
 
+/// KAPs and ENCs: single-scale charts that quilt together (OpenCPN's
+/// reference kinds). Tile packs and base maps are not.
+fn fixed_scale(k: ChartKind) -> bool {
+    matches!(k, ChartKind::Bsb | ChartKind::Enc)
+}
+
+/// Charts of one quilting family: KAPs and ENCs together, else by kind.
+fn same_family(a: ChartKind, b: ChartKind) -> bool {
+    a == b || (fixed_scale(a) && fixed_scale(b))
+}
+
 /// Scale (1:N) of a tile at zoom `z`.
 pub fn view_scale(z: u8) -> f64 {
     Z0_SCALE / 2f64.powi(i32::from(z))
@@ -87,8 +106,9 @@ impl Range {
 /// own, so a chart has the same range in every tile and tiles join without
 /// seams:
 /// - the zoomed-out x24 goes to a chart with no coarser chart of its kind
-///   overlapping it; a tile pack also needs no KAP overlapping it (beside
-///   KAPs only the KAPs, OpenCPN's reference kind, get it);
+///   overlapping it; a tile pack also needs no KAP or ENC overlapping it
+///   (beside them only they, OpenCPN's reference kinds, get it). KAPs and
+///   ENCs count as one kind here;
 /// - unlimited overzoom goes to a chart with no more detailed chart of any
 ///   kind overlapping it;
 /// - hole filling stretches a chart's range against the next coarser and
@@ -115,12 +135,12 @@ impl Quilt {
             .powf(f64::from(settings.detail) / 5.0)
             .clamp(0.2, 16.0);
         let near = |a: &ChartInfo, b: &ChartInfo| a.bounds.intersects(&b.bounds);
-        // Overlapping charts of the same kind, other than `c` itself.
+        // Overlapping charts of the same family, other than `c` itself.
         let kin = |c: &ChartInfo| -> Vec<usize> {
             (0..charts.len())
                 .filter(|&j| {
                     let o = charts[j];
-                    o.kind == c.kind && !std::ptr::eq(o, c) && near(o, c)
+                    same_family(o.kind, c.kind) && !std::ptr::eq(o, c) && near(o, c)
                 })
                 .collect()
         };
@@ -136,9 +156,7 @@ impl Quilt {
                 let finer = charts.iter().any(|o| o.scale < c.scale && near(o, c));
                 let coarser = nb.iter().any(|&j| charts[j].scale > c.scale);
                 let kap_beside = c.kind == ChartKind::MbTiles
-                    && charts
-                        .iter()
-                        .any(|o| o.kind == ChartKind::Bsb && near(o, c));
+                    && charts.iter().any(|o| fixed_scale(o.kind) && near(o, c));
                 let mut min = match c.kind {
                     // OpenCPN applies no modifier to MBTiles: its renderer
                     // changes level instead.
@@ -217,21 +235,23 @@ impl Quilt {
             .collect();
         // Most detailed first; stable, so equal scales keep the caller's order.
         charts.sort_by_key(|(c, _)| c.info().scale);
-        let of_kind = |k: ChartKind| -> Vec<(&Arc<dyn ChartSource>, Range)> {
+        let of = |f: &dyn Fn(ChartKind) -> bool| -> Vec<(&Arc<dyn ChartSource>, Range)> {
             charts
                 .iter()
                 .copied()
-                .filter(|(c, _)| c.info().kind == k)
+                .filter(|(c, _)| f(c.info().kind))
                 .collect()
         };
-        let (bsb, mbt) = (of_kind(ChartKind::Bsb), of_kind(ChartKind::MbTiles));
+        // KAPs and ENCs together.
+        let fixed = of(&fixed_scale);
+        let mbt = of(&|k| k == ChartKind::MbTiles);
 
         let mut out: Vec<Arc<dyn ChartSource>> = Vec::new();
-        if let Some(rs) = reference(&bsb, v) {
-            out.extend(coarser_than(&bsb, rs));
-            // Beside KAPs a pack stays while not too far zoomed out for it,
-            // however far in (OpenCPN keeps any pack whose zoom factor is
-            // above 0.2).
+        if let Some(rs) = reference(&fixed, v) {
+            out.extend(coarser_than(&fixed, rs));
+            // Beside KAPs or ENCs a pack stays while not too far zoomed out
+            // for it, however far in (OpenCPN keeps any pack whose zoom
+            // factor is above 0.2).
             out.extend(
                 mbt.iter()
                     .filter(|(_, r)| r.fits_out(v))

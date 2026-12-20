@@ -6,12 +6,13 @@ license.workspace = true
 
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
+dhruva-s57 = { path = "../dhruva-s57" }
 tiny-skia.workspace = true
 thiserror.workspace = true
 lru.workspace = true
 rusqlite.workspace = true
 image.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 shapefile.workspace = true

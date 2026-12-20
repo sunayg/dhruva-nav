@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
@@ -83,6 +84,112 @@ class FakeEngineApi extends EngineApi {
   List<ChartInfoDto> charts() => chartList;
   @override
   List<ChartErrorDto> chartErrors() => chartErrorList;
+
+  /// The draw list fixture of the S-52 crate (Task 7), read from the file
+  /// the first time a test asks for it: `flutter test` runs in `app/`, and
+  /// a sync read works in widget tests (no pubspec asset, so it never
+  /// ships in the app).
+  static final Uint8List drawListSample = File(
+    'test/fixtures/draw_list_sample.bin',
+  ).readAsBytesSync();
+
+  /// What [vectorTile] returns (null: no vector chart), and every request.
+  /// Lazy: a test that never asks for a vector tile never reads the file.
+  late Uint8List? vectorTileBytes = drawListSample;
+  final vectorTileRequests = <(int, int, int, double)>[];
+
+  /// When set, [vectorTile] returns what this gives (to hold a request
+  /// open, or to fail it).
+  Future<Uint8List?> Function(int z, int x, int y)? onVectorTile;
+  S52SettingsDto s52 = const S52SettingsDto(
+    shallowM: 2,
+    safetyM: 3,
+    deepM: 6,
+    category: DisplayCategoryDto.standard,
+    text: true,
+    showNames: false,
+    showLightDescriptions: false,
+  );
+
+  @override
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm) {
+    vectorTileRequests.add((z, x, y, pxPerMm));
+    final hook = onVectorTile;
+    if (hook != null) return hook(z, x, y);
+    return Future.value(vectorTileBytes);
+  }
+
+  /// Every [s52Colours] and [s52Atlas] call, by mode.
+  final s52ColourRequests = <ColourModeDto>[];
+  final s52AtlasRequests = <ColourModeDto>[];
+
+  /// The colour table: by default two colours, black and grey.
+  Uint8List s52ColourTable = Uint8List.fromList(const [
+    0, 0, 0, 255, 128, 128, 128, 255, //
+  ]);
+
+  /// The symbol table [s52Symbols] returns.
+  List<S52SymbolDto> s52SymbolList = const [];
+
+  @override
+  Uint8List s52Colours(ColourModeDto mode) {
+    s52ColourRequests.add(mode);
+    return s52ColourTable;
+  }
+
+  @override
+  Uint8List s52Atlas(ColourModeDto mode) {
+    s52AtlasRequests.add(mode);
+    return tilePng;
+  }
+
+  @override
+  List<S52SymbolDto> s52Symbols() => s52SymbolList;
+  @override
+  S52SettingsDto s52Settings() => s52;
+
+  /// Checks the depths as the engine does (`InvalidInput`).
+  @override
+  void setS52Settings(S52SettingsDto s) => _saveS52(s, depthsConfirmed: false);
+
+  @override
+  void saveS52Depths(S52SettingsDto s) => _saveS52(s, depthsConfirmed: true);
+
+  /// As the engine: a save that leaves the depths as they are does not
+  /// clear a restore error unless it comes from "Save depths".
+  void _saveS52(S52SettingsDto s, {required bool depthsConfirmed}) {
+    final ok =
+        s.shallowM.isFinite &&
+        s.safetyM.isFinite &&
+        s.deepM.isFinite &&
+        0 <= s.shallowM &&
+        s.shallowM <= s.safetyM &&
+        s.safetyM <= s.deepM &&
+        s.deepM <= 1000;
+    if (!ok) throw _invalid('contour depths out of order or range');
+    final sameDepths =
+        s.shallowM == s52.shallowM &&
+        s.safetyM == s52.safetyM &&
+        s.deepM == s52.deepM;
+    if (depthsConfirmed || !sameDepths) s52RestoreErrorText = null;
+    s52 = s;
+    _chartsChanged();
+  }
+
+  /// What [s52RestoreError] returns; a save clears it, as in the engine.
+  String? s52RestoreErrorText;
+
+  @override
+  String? s52RestoreError() => s52RestoreErrorText;
+
+  @override
+  Future<Uint8List> renderTileWithVectors(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+    double pxPerMm,
+  ) => Future.value(tilePng);
 
   /// Chart groups in order, the active one, detail and hidden paths, held
   /// as the engine holds them (paths normalised lexically, names trimmed).

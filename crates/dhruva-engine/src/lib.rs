@@ -9,7 +9,7 @@ pub mod position;
 pub mod store;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
-pub use engine::{Clock, Engine, EngineConfig, EngineEvent};
+pub use engine::{Clock, Engine, EngineConfig, EngineEvent, S52Symbol};
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
 pub use model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};

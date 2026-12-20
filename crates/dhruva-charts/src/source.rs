@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::enc::EncChart;
 use crate::error::ChartError;
-use dhruva_core::{Bounds, ColourMode, TileId};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId};
 use std::path::PathBuf;
 
 /// MBTiles packs shrink their tiles at most this many zoom levels
@@ -13,6 +14,8 @@ pub enum ChartKind {
     Bsb,
     MbTiles,
     Basemap,
+    /// S-57 ENC base cell, drawn from draw lists, not into raster tiles.
+    Enc,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +53,20 @@ pub trait ChartSource: Send + Sync {
         self.info().scale
     }
 
+    /// Where the chart has data: rings of lat/lon, closed whether or not
+    /// the first point is repeated, in any winding. By default the bounds
+    /// rectangle (see [`bounds_ring`]).
+    fn coverage(&self) -> Vec<Vec<LatLon>> {
+        vec![bounds_ring(&self.info().bounds)]
+    }
+
+    /// The vector chart behind this source, if it is one. Vector charts
+    /// draw nothing in [`ChartSource::render_into`]; they are drawn from
+    /// draw lists.
+    fn as_vector(&self) -> Option<&EncChart> {
+        None
+    }
+
     /// Draw the covered pixels of `tile` into `canvas` (256x256, premultiplied
     /// RGBA). Pixels this chart does not cover are left untouched.
     fn render_into(
@@ -58,4 +75,21 @@ pub trait ChartSource: Send + Sync {
         mode: ColourMode,
         canvas: &mut tiny_skia::Pixmap,
     ) -> Result<(), ChartError>;
+}
+
+/// The ring around `b`: SW, NW, NE, SE. A box crossing 180 degrees runs its
+/// east side past 180.
+pub fn bounds_ring(b: &Bounds) -> Vec<LatLon> {
+    let east = if b.west > b.east {
+        b.east + 360.0
+    } else {
+        b.east
+    };
+    let p = |lat, lon| LatLon { lat, lon };
+    vec![
+        p(b.south, b.west),
+        p(b.north, b.west),
+        p(b.north, east),
+        p(b.south, east),
+    ]
 }

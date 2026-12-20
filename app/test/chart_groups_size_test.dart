@@ -251,6 +251,13 @@ void main() {
             ),
             view: view,
           );
+          // The page keeps its scroll offset from the last view: start at
+          // the top, as the rows below are looked for by scrolling down.
+          tester
+              .state<ScrollableState>(find.byType(Scrollable).first)
+              .position
+              .jumpTo(0);
+          await tester.pump();
           final sizes = DhruvaSizes.forDensity(density);
           for (final k in [
             'chartGroupsButton',

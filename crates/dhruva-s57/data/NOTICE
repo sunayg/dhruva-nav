@@ -1,0 +1,10 @@
+s57objectclasses.csv and s57attributes.csv are copied unchanged from
+OpenCPN 5.14.2, data/s57data/ (https://github.com/OpenCPN/OpenCPN).
+
+Copyright: 2010 Pavel Kalian, 2010 David S. Register,
+           2000-2001 Sylvain Duclos
+Licence: GNU General Public License, version 2 or (at your option) any
+later version (GPL-2.0-or-later). Dhruva uses them under GPL-3.0-or-later.
+
+They list the S-57 object class and attribute codes with their acronyms
+(IHO S-57 Edition 3.1, Appendix A).

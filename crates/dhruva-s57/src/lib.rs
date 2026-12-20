@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reader for S-57 electronic navigational charts (ISO/IEC 8211 files).
+
+pub mod catalogue;
+mod cell;
+mod error;
+mod geometry;
+pub mod iso8211;
+mod prepared;
+
+pub use cell::{Feature, Geometry, Prim, S57Cell};
+pub use error::S57Error;
+pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
+pub use prepared::{PREPARED_VERSION, PreparedCell, depth_contours, open_prepared};

@@ -257,6 +257,18 @@ void main() {
     expect(api.hidden, isNot(contains('/c/B/coast.mbtiles')));
   });
 
+  testWidgets('chart_list_names_vector_charts', (tester) async {
+    api.dirs = ['/c'];
+    api.chartList = [
+      chartAt('/c/US5NY1DE.000', kind: ChartKindDto.enc, scale: 10000),
+      chartAt('/c/harbour.kap', scale: 12000),
+    ];
+    await pumpSettings(tester);
+    await tapKey(tester, const Key('chartListButton'));
+    expect(find.textContaining('S-57 vector · 1:10000'), findsOneWidget);
+    expect(find.textContaining('BSB raster · 1:12000'), findsOneWidget);
+  });
+
   testWidgets('chart_list_search_filters', (tester) async {
     api.dirs = ['/c'];
     api.chartList = [

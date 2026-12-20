@@ -8,7 +8,9 @@ mod gshhs_writer;
 use bsb_writer::{Ref, write_bsb};
 use dhruva_charts::palette::{land, sea};
 use dhruva_charts::quilt::QuiltSettings;
-use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource, TileRenderer};
+use dhruva_charts::{
+    Catalog, ChartError, ChartInfo, ChartKind, ChartSource, PreparedCache, TileRenderer,
+};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
 use shapefile::{Point, Polygon, PolygonRing, ShapeWriter};
 use std::fs;
@@ -497,11 +499,12 @@ fn a_chart_that_panics_while_opening_is_reported_and_scanning_goes_on() {
     solid_kap(&dir.path().join("a.kap"), b, [200, 0, 0], 50_000);
     solid_kap(&dir.path().join("boom.kap"), b, [0, 200, 0], 50_000);
     solid_kap(&dir.path().join("c.kap"), b, [0, 0, 200], 50_000);
-    let open = |p: &Path| {
+    let cells = PreparedCache::new(dir.path().to_path_buf(), 1 << 20);
+    let open = move |p: &Path| {
         if p.ends_with("boom.kap") {
             panic!("reader bug");
         }
-        Catalog::open_file(p)
+        Catalog::open_file(p, &cells)
     };
     let report = Catalog::scan_with(&[dir.path().to_path_buf()], &open);
     assert_eq!(report.catalog.charts().len(), 2);

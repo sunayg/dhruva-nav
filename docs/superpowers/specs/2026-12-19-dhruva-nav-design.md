@@ -214,13 +214,9 @@ available; `dhruvad` on a Raspberry Pi is the expected place to connect it.
 
 ## 9. Open items
 
-- **Vector chart drawing (decide before stage 2).** Stage 1 draws charts as north-up Web-Mercator
-  PNG tiles in the engine. That suits raster charts, but for S-57 vector charts it means text and
-  symbols turn sideways and blur when the map rotates course-up, and Web Mercator cannot show
-  areas beyond about 85° latitude. OpenCPN avoids this by drawing charts straight onto the screen
-  for the current view. Before stage 2, decide whether the app draws vector charts itself (the
-  engine sends vector features, the app renders them upright) while keeping engine-drawn tiles for
-  raster charts and for headless chart images. (Added 2026-12-19.)
+- **Vector chart drawing: decided 2026-12-20.** The engine applies S-52 and produces draw lists;
+  the app paints them on the GPU, and the engine paints the same lists for headless images. See
+  `2026-12-20-vector-chart-drawing-design.md`.
 
 - **Shared or independent route points.** OpenCPN lets one waypoint belong to several routes;
   the stage 0–1 plan copies points into each route. Left open. (Added 2026-12-19.)

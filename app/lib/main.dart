@@ -5,6 +5,9 @@ import 'dart:io';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
+import 'package:flutter/foundation.dart'
+    show LicenseEntry, LicenseEntryWithLineBreaks, LicenseRegistry;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -18,7 +21,17 @@ import 'theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(_fontLicence);
   runApp(const BootApp());
+}
+
+/// The chart font's licence (Bitstream Vera, DejaVu changes public
+/// domain), for the licences page.
+Stream<LicenseEntry> _fontLicence() async* {
+  final text = await rootBundle.loadString(
+    'assets/fonts/DejaVuSans-LICENSE.txt',
+  );
+  yield LicenseEntryWithLineBreaks(const ['DejaVu Sans'], text);
 }
 
 /// Developer switch: `DHRUVA_SIM=1` in the environment (Linux) or

@@ -15,6 +15,7 @@ use dhruva_engine::{
     FollowStatus, PositionFix, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
     Waypoint,
 };
+use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
 use uuid::Uuid;
 
@@ -296,6 +297,8 @@ pub enum ChartKindDto {
     Bsb,
     MbTiles,
     Basemap,
+    /// An S-57 vector chart (ENC base cell).
+    Enc,
 }
 
 #[derive(Debug, Clone)]
@@ -320,12 +323,123 @@ impl From<ChartInfo> for ChartInfoDto {
                 ChartKind::Bsb => ChartKindDto::Bsb,
                 ChartKind::MbTiles => ChartKindDto::MbTiles,
                 ChartKind::Basemap => ChartKindDto::Basemap,
+                ChartKind::Enc => ChartKindDto::Enc,
             },
             south: c.bounds.south,
             west: c.bounds.west,
             north: c.bounds.north,
             east: c.bounds.east,
             scale: c.scale,
+        }
+    }
+}
+
+/// S-52 display category: the most detailed category drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayCategoryDto {
+    Base,
+    Standard,
+    Other,
+}
+
+impl From<DisplayCategory> for DisplayCategoryDto {
+    fn from(c: DisplayCategory) -> Self {
+        match c {
+            DisplayCategory::Base => DisplayCategoryDto::Base,
+            DisplayCategory::Standard => DisplayCategoryDto::Standard,
+            DisplayCategory::Other => DisplayCategoryDto::Other,
+        }
+    }
+}
+
+impl From<DisplayCategoryDto> for DisplayCategory {
+    fn from(c: DisplayCategoryDto) -> Self {
+        match c {
+            DisplayCategoryDto::Base => DisplayCategory::Base,
+            DisplayCategoryDto::Standard => DisplayCategory::Standard,
+            DisplayCategoryDto::Other => DisplayCategory::Other,
+        }
+    }
+}
+
+/// The S-52 display settings: contour depths in metres, the display
+/// category and which text is drawn.
+///
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
+#[frb]
+#[derive(Debug, Clone, PartialEq)]
+pub struct S52SettingsDto {
+    pub shallow_m: f64,
+    pub safety_m: f64,
+    pub deep_m: f64,
+    pub category: DisplayCategoryDto,
+    pub text: bool,
+    /// Buoy and beacon names. Optional in Dart (default off), so callers
+    /// written before it still build.
+    #[frb(default = false)]
+    pub show_names: bool,
+    /// Light descriptions. Optional in Dart (default off).
+    #[frb(default = false)]
+    pub show_light_descriptions: bool,
+}
+
+impl From<S52Settings> for S52SettingsDto {
+    fn from(s: S52Settings) -> Self {
+        S52SettingsDto {
+            shallow_m: s.shallow_m,
+            safety_m: s.safety_m,
+            deep_m: s.deep_m,
+            category: s.category.into(),
+            text: s.text,
+            show_names: s.show_names,
+            show_light_descriptions: s.show_light_descriptions,
+        }
+    }
+}
+
+impl From<S52SettingsDto> for S52Settings {
+    fn from(s: S52SettingsDto) -> Self {
+        S52Settings {
+            shallow_m: s.shallow_m,
+            safety_m: s.safety_m,
+            deep_m: s.deep_m,
+            category: s.category.into(),
+            text: s.text,
+            show_names: s.show_names,
+            show_light_descriptions: s.show_light_descriptions,
+        }
+    }
+}
+
+/// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas
+/// pixels); the pivot (pixels from the rect's top-left) goes on the
+/// symbol's point; the sprite is drawn `width_mm` by `height_mm` (times
+/// px_per_mm for pixels). Draw lists give symbols already turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct S52SymbolDto {
+    pub id: u16,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub pivot_x: i16,
+    pub pivot_y: i16,
+    pub width_mm: f32,
+    pub height_mm: f32,
+}
+
+impl From<(u16, [u16; 4], [i16; 2], [f32; 2])> for S52SymbolDto {
+    fn from((id, rect, pivot, size_mm): (u16, [u16; 4], [i16; 2], [f32; 2])) -> Self {
+        S52SymbolDto {
+            id,
+            x: rect[0],
+            y: rect[1],
+            w: rect[2],
+            h: rect[3],
+            pivot_x: pivot[0],
+            pivot_y: pivot[1],
+            width_mm: size_mm[0],
+            height_mm: size_mm[1],
         }
     }
 }
@@ -646,6 +760,91 @@ impl DhruvaEngine {
         mode: ColourModeDto,
     ) -> Result<Vec<u8>, BridgeError> {
         Ok(self.engine.render_tile(z, x, y, mode.into())?)
+    }
+
+    /// The encoded draw list of one tile, or null when no vector chart is
+    /// drawn there. Async (ruling R24): a cache miss builds the list, and
+    /// may load a cell from disk, on the bridge's worker thread, never on
+    /// the UI thread. A cache hit costs only the copy to Dart.
+    pub fn vector_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        // The bridge needs the bytes by value: one copy of the cached list.
+        Ok(self
+            .engine
+            .vector_tile(z, x, y, px_per_mm)?
+            .map(|b| b.as_ref().clone()))
+    }
+
+    /// The S-52 colour table of `mode`, 4 bytes (R, G, B, A) per colour id.
+    #[frb(sync)]
+    pub fn s52_colours(&self, mode: ColourModeDto) -> Vec<u8> {
+        self.engine
+            .s52_colours(mode.into())
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The S-52 symbol atlas of `mode`, as PNG bytes.
+    #[frb(sync)]
+    pub fn s52_atlas(&self, mode: ColourModeDto) -> Vec<u8> {
+        self.engine.s52_atlas(mode.into())
+    }
+
+    /// Every S-52 symbol, indexed by id.
+    #[frb(sync)]
+    pub fn s52_symbols(&self) -> Vec<S52SymbolDto> {
+        self.engine
+            .s52_symbols()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    #[frb(sync)]
+    pub fn s52_settings(&self) -> S52SettingsDto {
+        self.engine.s52_settings().into()
+    }
+
+    /// Why the S-52 settings saved before the last shutdown could not be
+    /// read (the defaults are in use until the user saves). Show it.
+    #[frb(sync)]
+    pub fn s52_restore_error(&self) -> Option<String> {
+        self.engine.s52_restore_error()
+    }
+
+    /// Depths out of order, below 0, above 1000 m or not finite are
+    /// invalidInput and change nothing.
+    #[frb(sync)]
+    pub fn set_s52_settings(&self, s: S52SettingsDto) -> Result<(), BridgeError> {
+        Ok(self.engine.set_s52_settings(s.into())?)
+    }
+
+    /// As set_s52_settings, from the user's "Save depths": the depths
+    /// count as confirmed even when unchanged, clearing a restore error.
+    #[frb(sync)]
+    pub fn save_s52_depths(&self, s: S52SettingsDto) -> Result<(), BridgeError> {
+        Ok(self.engine.save_s52_depths(s.into())?)
+    }
+
+    /// PNG bytes of one tile with its vector charts painted over the
+    /// raster charts (the headless image path).
+    pub fn render_tile_with_vectors(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourModeDto,
+        px_per_mm: f32,
+    ) -> Result<Vec<u8>, BridgeError> {
+        Ok(self
+            .engine
+            .render_tile_with_vectors(z, x, y, mode.into(), px_per_mm)?)
     }
 
     #[frb(sync)]
@@ -1012,6 +1211,64 @@ mod tests {
         assert_eq!(g.elements[0].excluded.len(), 2);
         let back = ChartGroupDto::from(g);
         assert_eq!(back, dto);
+    }
+
+    #[test]
+    fn s52_dtos_round_trip() {
+        for category in [
+            DisplayCategory::Base,
+            DisplayCategory::Standard,
+            DisplayCategory::Other,
+        ] {
+            let s = S52Settings {
+                shallow_m: 1.5,
+                safety_m: 4.0,
+                deep_m: 12.0,
+                category,
+                text: false,
+                show_names: true,
+                show_light_descriptions: false,
+            };
+            assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
+            let s = S52Settings {
+                show_names: false,
+                show_light_descriptions: true,
+                ..s
+            };
+            assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
+        }
+        let d = S52SymbolDto::from((7, [1, 2, 3, 4], [-5, 6], [0.96, 1.28]));
+        assert_eq!(
+            d,
+            S52SymbolDto {
+                id: 7,
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 4,
+                pivot_x: -5,
+                pivot_y: 6,
+                width_mm: 0.96,
+                height_mm: 1.28,
+            }
+        );
+    }
+
+    #[test]
+    fn enc_has_its_own_kind() {
+        let info = ChartInfo {
+            path: PathBuf::from("/c/US5NY1DE.000"),
+            name: "US5NY1DE".into(),
+            kind: ChartKind::Enc,
+            bounds: dhruva_core::Bounds {
+                south: 40.0,
+                west: -74.0,
+                north: 40.1,
+                east: -73.9,
+            },
+            scale: 22_000,
+        };
+        assert_eq!(ChartInfoDto::from(info).kind, ChartKindDto::Enc);
     }
 
     #[test]

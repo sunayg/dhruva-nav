@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-engine", "app/rust"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "app/rust"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,3 +19,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+quick-xml = "0.38"
+log = "0.4"
+lyon_tessellation = "1"
+fontdue = "0.9"

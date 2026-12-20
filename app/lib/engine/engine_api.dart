@@ -30,6 +30,46 @@ abstract class EngineApi {
   List<ChartInfoDto> charts();
   List<ChartErrorDto> chartErrors();
 
+  // Vector charts (S-52). The engine chooses what is drawn; the app only
+  // paints the draw lists.
+
+  /// Encoded draw list of one tile; null when no vector chart is drawn
+  /// there. A tile off the world is invalidInput. Async (ruling R24): a
+  /// cache miss is built off the UI thread.
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm);
+
+  /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
+  Uint8List s52Colours(ColourModeDto mode);
+
+  /// The symbol atlas of [mode], as PNG bytes.
+  Uint8List s52Atlas(ColourModeDto mode);
+
+  /// Every symbol, indexed by id.
+  List<S52SymbolDto> s52Symbols();
+  S52SettingsDto s52Settings();
+
+  /// Depths out of order, below 0, above 1000 m or not finite are
+  /// invalidInput. Sends chartsChanged.
+  void setS52Settings(S52SettingsDto s);
+
+  /// [setS52Settings] from the user's "Save depths": the depths count as
+  /// confirmed even when unchanged, which clears [s52RestoreError]. A
+  /// plain [setS52Settings] that leaves the depths as they are does not.
+  void saveS52Depths(S52SettingsDto s);
+
+  /// Why the S-52 settings saved before the last shutdown could not be
+  /// read: the defaults are in use until the user saves. Null when fine.
+  String? s52RestoreError();
+
+  /// A raster tile with its vector charts painted over (headless images).
+  Future<Uint8List> renderTileWithVectors(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+    double pxPerMm,
+  );
+
   // Chart groups and quilt settings. Errors are BridgeError (invalidInput).
   List<ChartGroupDto> listChartGroups();
 
@@ -134,6 +174,57 @@ class BridgeEngineApi extends EngineApi {
   List<ChartInfoDto> charts() => _engine.charts();
   @override
   List<ChartErrorDto> chartErrors() => _engine.chartErrors();
+
+  /// The bridge sends z as a u8 and x, y as u32, keeping only the low
+  /// bits, so a wrong tile could arrive as a right one. Check here, as the
+  /// engine does.
+  static void _checkTile(int z, int x, int y) {
+    if (z < 0 || z > 22 || x < 0 || y < 0 || x >= 1 << z || y >= 1 << z) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'tile $z/$x/$y is off the world',
+      );
+    }
+  }
+
+  @override
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm) async {
+    _checkTile(z, x, y);
+    return _engine.vectorTile(z: z, x: x, y: y, pxPerMm: pxPerMm);
+  }
+
+  @override
+  Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);
+  @override
+  Uint8List s52Atlas(ColourModeDto mode) => _engine.s52Atlas(mode: mode);
+  @override
+  List<S52SymbolDto> s52Symbols() => _engine.s52Symbols();
+  @override
+  S52SettingsDto s52Settings() => _engine.s52Settings();
+  @override
+  void setS52Settings(S52SettingsDto s) => _engine.setS52Settings(s: s);
+  @override
+  void saveS52Depths(S52SettingsDto s) => _engine.saveS52Depths(s: s);
+  @override
+  String? s52RestoreError() => _engine.s52RestoreError();
+
+  @override
+  Future<Uint8List> renderTileWithVectors(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+    double pxPerMm,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.renderTileWithVectors(
+      z: z,
+      x: x,
+      y: y,
+      mode: mode,
+      pxPerMm: pxPerMm,
+    );
+  }
 
   @override
   List<ChartGroupDto> listChartGroups() => _engine.listChartGroups();

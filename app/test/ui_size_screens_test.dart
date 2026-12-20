@@ -6,6 +6,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/settings/vector_settings_section.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/foundation.dart';
@@ -171,6 +172,97 @@ void main() {
       DhruvaSizes.compact,
     );
   });
+
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets(
+        'depth_settings_strip_${size.name}_${linux ? 'linux' : 'android'}',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = linux
+              ? TargetPlatform.linux
+              : TargetPlatform.android;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              initialSize: size,
+              alarmService: FakeAlarmService(),
+              alarmPlayer: FakeAlarmPlayer(),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          final strip = find.byKey(const Key('s52RestoreStrip'));
+          expect(strip, findsOneWidget);
+          expect(find.text(s52RestoreNotice), findsOneWidget);
+          final sizes = DhruvaSizes.of(tester.element(strip));
+          expect(
+            sizes,
+            size == UiSize.compact
+                ? DhruvaSizes.compact
+                : DhruvaSizes.comfortable,
+          );
+          expect(
+            tester.getSize(strip).height,
+            greaterThanOrEqualTo(sizes.bannerMin),
+          );
+          // A tap opens Settings, where the depths are fixed.
+          await tester.tap(strip);
+          await tester.pumpAndSettle();
+          expect(find.byType(SettingsScreen), findsOneWidget);
+          // Saving the depths clears it; back on the chart the strip is gone.
+          api.saveS52Depths(api.s52);
+          await tester.pump(const Duration(milliseconds: 100));
+          Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
+        },
+      );
+    }
+  }
+
+  for (final size in [UiSize.compact, UiSize.comfortable]) {
+    testWidgets('depth_settings_strip_night_has_no_white_${size.name}', (
+      tester,
+    ) async {
+      const white = Color(0xFFFFFFFF);
+      api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          initialSize: size,
+          initialMode: ColourModeDto.night,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: FakeAlarmPlayer(),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      final strip = find.byKey(const Key('s52RestoreStrip'));
+      expect(strip, findsOneWidget);
+      expect(tester.widget<Material>(strip).color, isNot(white));
+      for (final t in tester.widgetList<RichText>(
+        find.descendant(of: strip, matching: find.byType(RichText)),
+      )) {
+        expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+      }
+      for (final e
+          in find
+              .descendant(of: strip, matching: find.byType(Icon))
+              .evaluate()) {
+        final icon = e.widget as Icon;
+        expect(icon.color ?? IconTheme.of(e).color, isNot(white));
+      }
+      for (final c in tester.widgetList<Container>(
+        find.descendant(of: strip, matching: find.byType(Container)),
+      )) {
+        final d = c.decoration;
+        if (d is BoxDecoration) {
+          expect(d.color, isNot(white));
+          expect(d.border?.bottom.color, isNot(white));
+        }
+      }
+    });
+  }
 
   // Final review: desktop platforms default to VisualDensity.compact,
   // which took another 8 px off every Compact button on Linux.

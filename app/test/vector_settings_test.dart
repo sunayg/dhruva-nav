@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The "Vector charts" section of Settings, in both UI sizes, as Linux and
+// as Android.
+
+import 'package:dhruva/anchor/anchor_watch.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/settings/vector_settings_section.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'chart_groups_size_test.dart' show expectTargetsAtLeast, floorFor;
+import 'fakes/fake_alarm.dart';
+import 'fakes/fake_engine_api.dart';
+import 'fakes/fake_settings_platform.dart';
+
+/// An engine that refuses every save, as a value over 1000 m would.
+class RefusingApi extends FakeEngineApi {
+  int attempts = 0;
+
+  @override
+  void setS52Settings(S52SettingsDto s) {
+    attempts++;
+    throw const BridgeError(
+      kind: BridgeErrorKind.invalidInput,
+      message: 'depth over 1000 m',
+    );
+  }
+
+  @override
+  void saveS52Depths(S52SettingsDto s) => setS52Settings(s);
+}
+
+const _shallow = Key('vectorShallowField');
+const _safety = Key('vectorSafetyField');
+const _deep = Key('vectorDeepField');
+const _save = Key('vectorSaveButton');
+const _error = Key('vectorError');
+const _names = Key('vectorNamesSwitch');
+const _lights = Key('vectorLightsSwitch');
+
+void main() {
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      final name = '${density.name}_${linux ? 'linux' : 'android'}';
+
+      group(name, () {
+        late FakeEngineApi api;
+
+        setUp(() {
+          api = FakeEngineApi();
+        });
+        tearDown(() => api.close());
+
+        Future<void> pumpSection(
+          WidgetTester tester, {
+          EngineApi? engine,
+          Size view = const Size(800, 1600),
+          ColourModeDto mode = ColourModeDto.day,
+        }) async {
+          debugDefaultTargetPlatformOverride = linux
+              ? TargetPlatform.linux
+              : TargetPlatform.android;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          tester.view.physicalSize = view;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: density),
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: VectorSettingsSection(api: engine ?? api),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        String text(WidgetTester tester, Key k) =>
+            tester.widget<TextField>(find.byKey(k)).controller!.text;
+
+        Future<void> type(WidgetTester tester, Key k, String v) async {
+          await tester.enterText(find.byKey(k), v);
+          await tester.pump();
+        }
+
+        Future<void> tapKey(WidgetTester tester, Key k) async {
+          await tester.tap(find.byKey(k));
+          await tester.pump();
+        }
+
+        testWidgets('shows_engine_settings', (tester) async {
+          api.s52 = const S52SettingsDto(
+            shallowM: 1.5,
+            safetyM: 4,
+            deepM: 12.25,
+            category: DisplayCategoryDto.other,
+            text: false,
+            showNames: true,
+          );
+          await pumpSection(tester);
+          expect(tester.takeException(), isNull);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isFalse);
+          expect(text(tester, _shallow), '1.5');
+          expect(text(tester, _safety), '4');
+          expect(text(tester, _deep), '12.25');
+          expect(
+            tester
+                .widget<Switch>(find.byKey(const Key('vectorTextSwitch')))
+                .value,
+            isFalse,
+          );
+          // The current category is the filled button.
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_other'))),
+            isA<FilledButton>(),
+          );
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_base'))),
+            isA<OutlinedButton>(),
+          );
+        });
+
+        testWidgets('restore_error_notice_shows_until_saved', (tester) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          for (final view in const [Size(800, 1600), Size(360, 640)]) {
+            await pumpSection(tester, view: view);
+            expect(tester.takeException(), isNull, reason: '$view');
+            final notice = find.byKey(const Key('s52RestoreNotice'));
+            expect(notice, findsOneWidget);
+            expect(find.text(s52RestoreNotice), findsOneWidget);
+            // Whole, inside the view.
+            final r = tester.getRect(notice);
+            expect(r.right, lessThanOrEqualTo(view.width));
+            expect(r.height, greaterThan(0));
+          }
+          // Saving (even the defaults as they are) clears it.
+          await tapKey(tester, _save);
+          expect(api.s52RestoreErrorText, isNull);
+          expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
+        testWidgets('restore_error_survives_category_change', (tester) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await pumpSection(tester);
+          final notice = find.byKey(const Key('s52RestoreNotice'));
+          expect(notice, findsOneWidget);
+          // Category and text saves send the engine's (default) depths:
+          // they do not confirm them.
+          await tapKey(tester, const Key('vectorCategory_other'));
+          expect(api.s52.category, DisplayCategoryDto.other);
+          await tapKey(tester, const Key('vectorTextSwitch'));
+          expect(api.s52.text, isFalse);
+          expect(api.s52RestoreErrorText, isNotNull);
+          expect(notice, findsOneWidget);
+          // "Save depths", even unchanged, confirms them.
+          await tapKey(tester, _save);
+          expect(api.s52RestoreErrorText, isNull);
+          expect(notice, findsNothing);
+        });
+
+        testWidgets('no_notice_without_restore_error', (tester) async {
+          await pumpSection(tester);
+          expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
+        testWidgets('names_and_lights_are_off_by_default', (tester) async {
+          await pumpSection(tester);
+          expect(find.text('Buoy and beacon names'), findsOneWidget);
+          expect(find.text('Light descriptions'), findsOneWidget);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isFalse);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isFalse);
+        });
+
+        testWidgets('names_and_lights_switches_save_at_once', (tester) async {
+          await pumpSection(tester);
+          await tapKey(tester, _names);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isFalse);
+          await tapKey(tester, _lights);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isTrue);
+          // The row's label toggles it too.
+          await tester.tap(find.text('Buoy and beacon names'));
+          await tester.pump();
+          expect(api.s52.showNames, isFalse);
+          // Nothing else changed.
+          expect(api.s52.text, isTrue);
+          expect(api.s52.category, DisplayCategoryDto.standard);
+          expect(api.s52.safetyM, 3);
+        });
+
+        testWidgets('other_saves_keep_names_and_lights', (tester) async {
+          api.s52 = const S52SettingsDto(
+            shallowM: 2,
+            safetyM: 3,
+            deepM: 6,
+            category: DisplayCategoryDto.standard,
+            text: true,
+            showNames: true,
+            showLightDescriptions: true,
+          );
+          await pumpSection(tester);
+          await type(tester, _safety, '4');
+          await tapKey(tester, _save);
+          await tapKey(tester, const Key('vectorCategory_other'));
+          await tapKey(tester, const Key('vectorTextSwitch'));
+          expect(api.s52.safetyM, 4);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+        });
+
+        testWidgets('names_and_lights_apply_but_keep_restore_error', (
+          tester,
+        ) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await pumpSection(tester);
+          final notice = find.byKey(const Key('s52RestoreNotice'));
+          await tapKey(tester, _names);
+          await tapKey(tester, _lights);
+          // Applied, but not stored: the error stays until depths are saved.
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+          expect(api.s52RestoreErrorText, isNotNull);
+          expect(notice, findsOneWidget);
+        });
+
+        testWidgets('names_and_lights_refused_shows_error', (tester) async {
+          final refusing = RefusingApi();
+          addTearDown(refusing.close);
+          await pumpSection(tester, engine: refusing);
+          await tapKey(tester, _names);
+          expect(refusing.attempts, 1);
+          expect(find.text('depth over 1000 m'), findsOneWidget);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isFalse);
+        });
+
+        testWidgets('changing_safety_depth_saves', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '5.5');
+          await tapKey(tester, _save);
+          expect(api.s52.safetyM, 5.5);
+          expect(api.s52.shallowM, 2);
+          expect(api.s52.deepM, 6);
+          expect(find.byKey(_error), findsNothing);
+        });
+
+        testWidgets('wrong_order_is_refused', (tester) async {
+          await pumpSection(tester);
+          const before = S52SettingsDto(
+            shallowM: 2,
+            safetyM: 3,
+            deepM: 6,
+            category: DisplayCategoryDto.standard,
+            text: true,
+          );
+          await type(tester, _safety, '8');
+          await tapKey(tester, _save);
+          expect(api.s52, before);
+          expect(find.text('Shallow ≤ safety ≤ deep'), findsOneWidget);
+          // Typed values stay.
+          expect(text(tester, _safety), '8');
+
+          // A word is not a number.
+          await type(tester, _safety, 'NaN');
+          await tapKey(tester, _save);
+          expect(api.s52, before);
+          expect(find.byKey(_error), findsOneWidget);
+          expect(find.text('Shallow ≤ safety ≤ deep'), findsNothing);
+        });
+
+        testWidgets('comma_decimal_accepted', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _shallow, '1,5');
+          await type(tester, _safety, '2,75');
+          await tapKey(tester, _save);
+          expect(api.s52.shallowM, 1.5);
+          expect(api.s52.safetyM, 2.75);
+          expect(find.byKey(_error), findsNothing);
+        });
+
+        testWidgets('engine_error_is_shown_and_nothing_saved', (tester) async {
+          final refusing = RefusingApi();
+          addTearDown(refusing.close);
+          await pumpSection(tester, engine: refusing);
+          await type(tester, _deep, '2000');
+          await tapKey(tester, _save);
+          expect(refusing.attempts, 1);
+          expect(find.byKey(_error), findsOneWidget);
+          expect(find.text('depth over 1000 m'), findsOneWidget);
+          expect(refusing.s52.deepM, 6);
+          // The typed value stays for the user to fix.
+          expect(text(tester, _deep), '2000');
+          expect(tester.takeException(), isNull);
+
+          // A category change that the engine refuses is shown too.
+          await tapKey(tester, const Key('vectorCategory_base'));
+          expect(refusing.attempts, 2);
+          expect(find.text('depth over 1000 m'), findsOneWidget);
+        });
+
+        testWidgets('category_choice_saves', (tester) async {
+          await pumpSection(tester);
+          await tapKey(tester, const Key('vectorCategory_base'));
+          expect(api.s52.category, DisplayCategoryDto.base);
+          await tapKey(tester, const Key('vectorCategory_other'));
+          expect(api.s52.category, DisplayCategoryDto.other);
+          await tapKey(tester, const Key('vectorTextSwitch'));
+          expect(api.s52.text, isFalse);
+          // Depths were not touched.
+          expect(api.s52.safetyM, 3);
+        });
+
+        testWidgets('category_does_not_save_unsaved_depths', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '5');
+          await tapKey(tester, const Key('vectorCategory_base'));
+          expect(api.s52.category, DisplayCategoryDto.base);
+          expect(api.s52.safetyM, 3);
+          expect(text(tester, _safety), '5');
+        });
+
+        testWidgets('unsaved_depths_show_hint', (tester) async {
+          await pumpSection(tester);
+          const hint = Key('vectorUnsavedHint');
+          expect(find.byKey(hint), findsNothing);
+          await type(tester, _safety, '5');
+          expect(find.byKey(hint), findsOneWidget);
+          // A category change does not save the typed depth: the hint stays.
+          await tapKey(tester, const Key('vectorCategory_base'));
+          expect(api.s52.safetyM, 3);
+          expect(find.byKey(hint), findsOneWidget);
+          // Typing the saved value back clears it.
+          await type(tester, _safety, '3.0');
+          expect(find.byKey(hint), findsNothing);
+          await type(tester, _safety, '5');
+          await tapKey(tester, _save);
+          expect(api.s52.safetyM, 5);
+          expect(find.byKey(hint), findsNothing);
+        });
+
+        testWidgets('fields_refresh_when_settings_change_elsewhere', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          api.setS52Settings(
+            const S52SettingsDto(
+              shallowM: 1,
+              safetyM: 2.5,
+              deepM: 20,
+              category: DisplayCategoryDto.base,
+              text: true,
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(text(tester, _shallow), '1');
+          expect(text(tester, _safety), '2.5');
+          expect(text(tester, _deep), '20');
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_base'))),
+            isA<FilledButton>(),
+          );
+        });
+
+        testWidgets('typed_depths_survive_outside_change', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '4.5');
+          api.setS52Settings(
+            const S52SettingsDto(
+              shallowM: 1,
+              safetyM: 2.5,
+              deepM: 20,
+              category: DisplayCategoryDto.base,
+              text: true,
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(text(tester, _safety), '4.5');
+          expect(text(tester, _shallow), '2');
+          expect(find.byKey(const Key('vectorUnsavedHint')), findsOneWidget);
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_base'))),
+            isA<FilledButton>(),
+          );
+        });
+
+        testWidgets('editing_clears_the_error', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '8');
+          await tapKey(tester, _save);
+          expect(find.byKey(_error), findsOneWidget);
+          await type(tester, _safety, '5');
+          expect(find.byKey(_error), findsNothing);
+        });
+
+        testWidgets('selected_category_is_marked', (tester) async {
+          await pumpSection(tester);
+          bool? selected(String c) => tester
+              .widget<Semantics>(
+                find
+                    .ancestor(
+                      of: find.byKey(Key('vectorCategory_$c')),
+                      matching: find.byType(Semantics),
+                    )
+                    .first,
+              )
+              .properties
+              .selected;
+          expect(selected('standard'), isTrue);
+          expect(selected('base'), isFalse);
+          expect(selected('other'), isFalse);
+        });
+
+        testWidgets('targets_at_least_40px', (tester) async {
+          for (final view in const [Size(800, 1600), Size(360, 640)]) {
+            await pumpSection(tester, view: view);
+            expect(tester.takeException(), isNull, reason: '$view');
+            expectTargetsAtLeast(tester, floorFor(density), 'vector $view');
+            final sizes = DhruvaSizes.of(tester.element(find.byKey(_save)));
+            expect(tester.getSize(find.byKey(_save)).height, sizes.button);
+            expect(
+              tester
+                  .getSize(find.byKey(const Key('vectorCategory_base')))
+                  .height,
+              sizes.button,
+            );
+            expect(
+              tester.getSize(find.byKey(_safety)).height,
+              greaterThanOrEqualTo(40),
+            );
+            for (final k in [_names, _lights]) {
+              await tester.ensureVisible(find.byKey(k));
+              await tester.pump();
+              final r = tester.getRect(find.byKey(k));
+              expect(
+                r.height,
+                greaterThanOrEqualTo(sizes.button),
+                reason: '$k',
+              );
+              expect(r.width, greaterThanOrEqualTo(sizes.button), reason: '$k');
+              expect(r.right, lessThanOrEqualTo(view.width), reason: '$k');
+            }
+          }
+        });
+
+        testWidgets('night_has_no_white', (tester) async {
+          const white = Color(0xFFFFFFFF);
+          final refusing = RefusingApi();
+          addTearDown(refusing.close);
+          await pumpSection(
+            tester,
+            engine: refusing,
+            mode: ColourModeDto.night,
+          );
+          await tapKey(tester, _save);
+          expect(find.byKey(_error), findsOneWidget);
+          await type(tester, _safety, '99');
+          await tapKey(tester, _save);
+          final root = find.byType(VectorSettingsSection);
+          for (final t in tester.widgetList<RichText>(
+            find.descendant(of: root, matching: find.byType(RichText)),
+          )) {
+            expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+          }
+          for (final e
+              in find
+                  .descendant(of: root, matching: find.byType(EditableText))
+                  .evaluate()) {
+            expect((e.widget as EditableText).style.color, isNot(white));
+          }
+          for (final e
+              in find
+                  .descendant(of: root, matching: find.byType(Icon))
+                  .evaluate()) {
+            final icon = e.widget as Icon;
+            expect(icon.color ?? IconTheme.of(e).color, isNot(white));
+          }
+          final bg = tester
+              .widget<Scaffold>(find.byType(Scaffold))
+              .backgroundColor;
+          expect(bg, isNot(white));
+        });
+      });
+    }
+  }
+
+  testWidgets('settings_screen_has_the_section', (tester) async {
+    final api = FakeEngineApi();
+    addTearDown(api.close);
+    final watch = AnchorWatch(
+      api: api,
+      service: FakeAlarmService(),
+      player: FakeAlarmPlayer(),
+    )..start();
+    addTearDown(watch.dispose);
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: SettingsScreen(
+          api: api,
+          watch: watch,
+          mode: ValueNotifier(ColourModeDto.day),
+          onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
+          mapCentre: () => const LatLng(10, 70),
+          platform: FakeSettingsPlatform(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.scrollUntilVisible(
+      find.byKey(_save),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Vector charts'), findsOneWidget);
+    expect(find.byType(VectorSettingsSection), findsOneWidget);
+  });
+}

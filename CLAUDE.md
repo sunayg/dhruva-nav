@@ -77,8 +77,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
   sound may be on), the alarm screen and the SIMULATOR banner never fold
   or hide.
 - The alarm's Stop button stays full size (56 px).
-- Night mode: red on black, no white anywhere. Day, Dusk and Night apply
-  to every screen and to chart tiles.
+- Night mode: no white anywhere. Screens are red on black; vector charts
+  use the S-52 night colours. Day, Dusk and Night apply to every screen
+  and to every chart.
 
 ## Safety and failure
 - Fail safe: a lost GPS or lost contact raises an alarm, never silence.
@@ -101,6 +102,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
   hang). CI also builds `flutter build linux` and `flutter build apk --debug`.
 - Real-chart tests are `#[ignore]`d unless `DHRUVA_TEST_CHARTS` points at a
   chart folder.
+- Real ENC tests are `#[ignore]`d unless `DHRUVA_TEST_ENC` points at a
+  folder of S-57 cells laid out as NOAA zips unpack
+  (`<CELL>/ENC_ROOT/<CELL>/<CELL>.000`). Run timing tests with `--release`:
+  `cargo test --release -p dhruva-s52 --test perf -- --ignored`.
 - No network access at runtime in engine or app code, unless a design
   allows it for that feature.
 
@@ -110,3 +115,12 @@ Every screen, tool and control must work in both Compact and Comfortable.
 - Work on a branch and open a pull request into `main`. Push, open PRs and
   merge only when the user asks.
 - Plain, short English in docs, UI text and messages.
+
+## Design docs and notes
+- Notes, research and small doc changes live in the repo
+  (`docs/superpowers/`) and go in with the ongoing work branch's PR.
+  No PR just for a note.
+- A big design (a new stage or subsystem, e.g. the plugin system) gets
+  its own design doc in `docs/superpowers/specs/`, approved before any
+  code is written; the plan and code then follow.
+- Small changes need no design doc; the why goes in the commit or PR.

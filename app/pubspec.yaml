@@ -52,6 +52,9 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  # Tablet performance check on a device (integration_test/).
+  integration_test:
+    sdk: flutter
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
@@ -73,6 +76,15 @@ flutter:
 
   assets:
     - assets/sounds/alarm.ogg
+    # The licence of the chart font, shown on the licences page.
+    - assets/fonts/DejaVuSans-LICENSE.txt
+
+  # The chart font: the engine's DejaVu Sans (crates/dhruva-s52/data/font),
+  # so vector chart text boxes match the engine's de-overlap.
+  fonts:
+    - family: DejaVuSans
+      fonts:
+        - asset: assets/fonts/DejaVuSans.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

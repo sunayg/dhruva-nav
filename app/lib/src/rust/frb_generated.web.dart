@@ -99,6 +99,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteDto dco_decode_box_autoadd_route_dto(dynamic raw);
 
   @protected
+  S52SettingsDto dco_decode_box_autoadd_s_52_settings_dto(dynamic raw);
+
+  @protected
   SimConfigDto dco_decode_box_autoadd_sim_config_dto(dynamic raw);
 
   @protected
@@ -126,10 +129,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
 
   @protected
+  DisplayCategoryDto dco_decode_display_category_dto(dynamic raw);
+
+  @protected
   EngineEventDto dco_decode_engine_event_dto(dynamic raw);
 
   @protected
   EngineEventKind dco_decode_engine_event_kind(dynamic raw);
+
+  @protected
+  double dco_decode_f_32(dynamic raw);
 
   @protected
   double dco_decode_f_64(dynamic raw);
@@ -142,6 +151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupElementDto dco_decode_group_element_dto(dynamic raw);
+
+  @protected
+  int dco_decode_i_16(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -175,6 +187,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<RouteSummaryDto> dco_decode_list_route_summary_dto(dynamic raw);
+
+  @protected
+  List<S52SymbolDto> dco_decode_list_s_52_symbol_dto(dynamic raw);
 
   @protected
   List<TrackPointDto> dco_decode_list_track_point_dto(dynamic raw);
@@ -216,6 +231,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SimConfigDto? dco_decode_opt_box_autoadd_sim_config_dto(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
   PositionFixDto dco_decode_position_fix_dto(dynamic raw);
 
   @protected
@@ -223,6 +241,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RouteSummaryDto dco_decode_route_summary_dto(dynamic raw);
+
+  @protected
+  S52SettingsDto dco_decode_s_52_settings_dto(dynamic raw);
+
+  @protected
+  S52SymbolDto dco_decode_s_52_symbol_dto(dynamic raw);
 
   @protected
   SimConfigDto dco_decode_sim_config_dto(dynamic raw);
@@ -235,6 +259,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TrackSummaryDto dco_decode_track_summary_dto(dynamic raw);
+
+  @protected
+  int dco_decode_u_16(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -333,6 +360,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteDto sse_decode_box_autoadd_route_dto(SseDeserializer deserializer);
 
   @protected
+  S52SettingsDto sse_decode_box_autoadd_s_52_settings_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SimConfigDto sse_decode_box_autoadd_sim_config_dto(
     SseDeserializer deserializer,
   );
@@ -362,10 +394,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
 
   @protected
+  DisplayCategoryDto sse_decode_display_category_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   EngineEventDto sse_decode_engine_event_dto(SseDeserializer deserializer);
 
   @protected
   EngineEventKind sse_decode_engine_event_kind(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
@@ -378,6 +418,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupElementDto sse_decode_group_element_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_i_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -419,6 +462,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<RouteSummaryDto> sse_decode_list_route_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<S52SymbolDto> sse_decode_list_s_52_symbol_dto(
     SseDeserializer deserializer,
   );
 
@@ -478,6 +526,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
   PositionFixDto sse_decode_position_fix_dto(SseDeserializer deserializer);
 
   @protected
@@ -485,6 +536,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RouteSummaryDto sse_decode_route_summary_dto(SseDeserializer deserializer);
+
+  @protected
+  S52SettingsDto sse_decode_s_52_settings_dto(SseDeserializer deserializer);
+
+  @protected
+  S52SymbolDto sse_decode_s_52_symbol_dto(SseDeserializer deserializer);
 
   @protected
   SimConfigDto sse_decode_sim_config_dto(SseDeserializer deserializer);
@@ -497,6 +554,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TrackSummaryDto sse_decode_track_summary_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -625,6 +685,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_s_52_settings_dto(
+    S52SettingsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_sim_config_dto(
     SimConfigDto self,
     SseSerializer serializer,
@@ -661,6 +727,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_display_category_dto(
+    DisplayCategoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_engine_event_dto(
     EngineEventDto self,
     SseSerializer serializer,
@@ -671,6 +743,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     EngineEventKind self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
@@ -689,6 +764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     GroupElementDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_i_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -738,6 +816,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_route_summary_dto(
     List<RouteSummaryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_s_52_symbol_dto(
+    List<S52SymbolDto> self,
     SseSerializer serializer,
   );
 
@@ -811,6 +895,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_position_fix_dto(
     PositionFixDto self,
     SseSerializer serializer,
@@ -826,6 +916,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_s_52_settings_dto(
+    S52SettingsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_s_52_symbol_dto(S52SymbolDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_sim_config_dto(SimConfigDto self, SseSerializer serializer);
 
   @protected
@@ -839,6 +938,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     TrackSummaryDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

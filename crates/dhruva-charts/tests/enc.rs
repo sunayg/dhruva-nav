@@ -1,0 +1,617 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! ENC (S-57 base cell) charts in the catalog, the quilt and the raster
+//! tile renderer.
+
+#[path = "support/bsb_writer.rs"]
+mod bsb_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
+use bsb_writer::{Ref, Spec, write_bsb, write_bsb_spec};
+use dhruva_charts::palette::sea;
+use dhruva_charts::quilt::{Quilt, QuiltSettings};
+use dhruva_charts::{
+    BsbChart, Catalog, ChartError, ChartInfo, ChartKind, ChartSource, EncChart, ScanOptions,
+    TileRenderer,
+};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
+use s57_writer::{CellSpec, cell_bytes, write_cell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The test cell's M_COVR square (see `s57_writer::SQUARE`).
+const ENC_SOUTH: f64 = 40.0;
+const ENC_NORTH: f64 = 40.1;
+const ENC_WEST: f64 = -74.0;
+const ENC_EAST: f64 = -73.9;
+
+fn corner_refs(w: u32, h: u32, b: Bounds) -> Vec<Ref> {
+    let (w, h) = (f64::from(w), f64::from(h));
+    vec![
+        (0.0, 0.0, b.north, b.west),
+        (w, 0.0, b.north, b.east),
+        (w, h, b.south, b.east),
+        (0.0, h, b.south, b.west),
+    ]
+}
+
+/// One-colour KAP covering `b`.
+fn solid_kap(path: &Path, b: Bounds, rgb: [u8; 3], scale: u32) {
+    let pal = [[0, 0, 0], rgb];
+    let px = vec![1u8; 16];
+    write_bsb(path, 4, 4, 1, &pal, &px, &corner_refs(4, 4, b), scale);
+}
+
+fn enc(path: &Path, name: &str, scale: u32) {
+    write_cell(
+        path,
+        CellSpec {
+            name: name.into(),
+            compilation_scale: scale,
+            ..CellSpec::default()
+        },
+    );
+}
+
+fn decode(png: &[u8]) -> image::RgbaImage {
+    image::load_from_memory(png).unwrap().to_rgba8()
+}
+
+fn scan(dir: &Path) -> dhruva_charts::ScanReport {
+    Catalog::scan(&[dir.to_path_buf()])
+}
+
+/// A z16 tile the ENC square's east edge (-73.9) crosses, and the pixel
+/// column of that edge in it.
+fn edge_tile() -> (TileId, u32) {
+    edge_tile_at(LatLon {
+        lat: 40.05,
+        lon: ENC_EAST,
+    })
+}
+
+/// The z16 tile holding `p`, and the pixel column of `p.lon` in it.
+fn edge_tile_at(p: LatLon) -> (TileId, u32) {
+    let (wx, wy) = lonlat_to_world_px(p, 16);
+    let tile = TileId {
+        z: 16,
+        x: (wx / 256.0) as u32,
+        y: (wy / 256.0) as u32,
+    };
+    let col = (wx - f64::from(tile.x) * 256.0) as u32;
+    assert!(
+        (8..248).contains(&col),
+        "edge too near the tile side: {col}"
+    );
+    (tile, col)
+}
+
+fn ring_bounds(ring: &[LatLon]) -> Bounds {
+    ring.iter().fold(
+        Bounds {
+            south: f64::MAX,
+            west: f64::MAX,
+            north: f64::MIN,
+            east: f64::MIN,
+        },
+        |b, p| Bounds {
+            south: b.south.min(p.lat),
+            west: b.west.min(p.lon),
+            north: b.north.max(p.lat),
+            east: b.east.max(p.lon),
+        },
+    )
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn scan_finds_enc() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    let sub = charts.join("ENC_ROOT").join("DH5TEST1");
+    fs::create_dir_all(&sub).unwrap();
+    enc(&sub.join("DH5TEST1.000"), "DH5TEST1", 22_000);
+    // Update files are part 2: ignored, and not errors.
+    fs::write(sub.join("DH5TEST1.001"), b"not read yet").unwrap();
+    fs::write(sub.join("DH5TEST1.002"), b"not read yet").unwrap();
+    fs::write(charts.join("ENC_ROOT").join("CATALOG.031"), b"x").unwrap();
+    let prepared = d.path().join("prepared");
+
+    let rep = Catalog::scan_with_options(
+        std::slice::from_ref(&charts),
+        &ScanOptions::new(prepared.clone()),
+    );
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let infos = rep.catalog.charts();
+    assert_eq!(infos.len(), 1);
+    let i = infos[0];
+    assert_eq!(i.kind, ChartKind::Enc);
+    assert_eq!(i.name, "DH5TEST1");
+    assert_eq!(i.scale, 22_000);
+    assert!(close(i.bounds.south, ENC_SOUTH) && close(i.bounds.east, ENC_EAST));
+    // The prepared copy went to the folder asked for.
+    let dpc = fs::read_dir(&prepared)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "dpc")
+        })
+        .count();
+    assert_eq!(dpc, 1);
+
+    // `scan` alone finds it too.
+    let rep = scan(&charts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+
+    // A tile over the cell offers it as a vector chart, with its coverage.
+    let (tile, _) = edge_tile();
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert!(clip_out.is_empty());
+    assert_eq!(cells.len(), 1);
+    let v = cells[0].as_vector().expect("an ENC is a vector chart");
+    assert_eq!(v.prepared().unwrap().cell.name, "DH5TEST1");
+    let cov = cells[0].coverage();
+    assert_eq!(cov.len(), 1);
+    let cb = ring_bounds(&cov[0]);
+    assert!(close(cb.south, ENC_SOUTH) && close(cb.north, ENC_NORTH));
+    assert!(close(cb.west, ENC_WEST) && close(cb.east, ENC_EAST));
+    // An ENC draws nothing into a raster tile.
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(1, 1).0, sea(ColourMode::Day));
+}
+
+#[test]
+fn bad_enc_is_reported_and_others_load() {
+    let d = tempfile::tempdir().unwrap();
+    let full = cell_bytes(&CellSpec::default());
+    fs::write(d.path().join("bad.000"), &full[..full.len() / 3]).unwrap();
+    fs::write(d.path().join("junk.000"), b"not an ISO 8211 file").unwrap();
+    enc(&d.path().join("good.000"), "GOOD", 22_000);
+    let (tile, _) = edge_tile();
+    solid_kap(
+        &d.path().join("k.kap"),
+        tile_bounds(tile),
+        [0, 0, 255],
+        50_000,
+    );
+
+    let rep = scan(d.path());
+    let mut names: Vec<_> = rep.catalog.charts().iter().map(|c| c.kind).collect();
+    names.sort_by_key(|k| format!("{k:?}"));
+    assert_eq!(names, vec![ChartKind::Bsb, ChartKind::Enc]);
+    let mut bad: Vec<String> = rep
+        .errors
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    bad.sort();
+    assert_eq!(bad, vec!["bad.000", "junk.000"]);
+    assert!(
+        rep.errors
+            .iter()
+            .all(|(_, e)| !matches!(e, ChartError::Panicked(_)))
+    );
+}
+
+#[test]
+fn enc_open_error_names_no_panic() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("empty.000");
+    fs::write(&p, b"").unwrap();
+    assert!(EncChart::open(&p, d.path()).is_err());
+    assert!(EncChart::open(&d.path().join("missing.000"), d.path()).is_err());
+}
+
+#[test]
+fn finer_kap_wins_over_enc() {
+    let d = tempfile::tempdir().unwrap();
+    let (tile, _) = edge_tile();
+    let tb = tile_bounds(tile);
+    // The KAP covers the west half of the tile, all inside the ENC square.
+    let mid_lon = (tb.west + tb.east) / 2.0;
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: mid_lon.min(ENC_EAST - 0.001),
+    };
+    solid_kap(&d.path().join("fine.kap"), kap_b, [0, 0, 255], 10_000);
+    enc(&d.path().join("cell.000"), "CELL", 20_000);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(cells.len(), 1, "the ENC is drawn beside the finer KAP");
+    assert_eq!(clip_out.len(), 1, "the KAP's area is cut from the ENC");
+    assert_eq!(clip_out[0].scale, 10_000);
+    assert_eq!(clip_out[0].rings.len(), 1);
+    let cb = ring_bounds(&clip_out[0].rings[0]);
+    assert!((cb.west - kap_b.west).abs() < 1e-3 && (cb.east - kap_b.east).abs() < 1e-3);
+
+    // The KAP draws in its area: it is not clipped by a coarser ENC.
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(4, 128).0, [0, 0, 255, 255]);
+}
+
+#[test]
+fn equal_scale_enc_wins() {
+    let d = tempfile::tempdir().unwrap();
+    let (tile, col) = edge_tile();
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&d.path().join("same.kap"), kap_b, [0, 0, 255], 20_000);
+    enc(&d.path().join("cell.000"), "CELL", 20_000);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(cells.len(), 1);
+    assert!(
+        clip_out.is_empty(),
+        "an equal-scale KAP does not cut the ENC"
+    );
+
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    // West of the edge the ENC covers: the KAP is clipped out to sea.
+    assert_eq!(img.get_pixel(col - 4, 128).0, sea(ColourMode::Day));
+    assert_eq!(img.get_pixel(2, 2).0, sea(ColourMode::Day));
+    // East of it the KAP still draws.
+    assert_eq!(img.get_pixel(col + 4, 128).0, [0, 0, 255, 255]);
+    assert_eq!(img.get_pixel(253, 253).0, [0, 0, 255, 255]);
+}
+
+#[test]
+fn coarser_kap_is_clipped_by_finer_enc_and_base_map_too() {
+    let d = tempfile::tempdir().unwrap();
+    let (tile, col) = edge_tile();
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&d.path().join("coarse.kap"), kap_b, [0, 0, 255], 80_000);
+    enc(&d.path().join("cell.000"), "CELL", 20_000);
+    let rep = scan(d.path());
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(col - 4, 128).0, sea(ColourMode::Day));
+    assert_eq!(img.get_pixel(col + 4, 128).0, [0, 0, 255, 255]);
+}
+
+/// A chart of any kind that draws nothing (quilt choice only).
+struct Fake(ChartInfo);
+
+impl ChartSource for Fake {
+    fn info(&self) -> &ChartInfo {
+        &self.0
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        Ok(())
+    }
+}
+
+fn fake(kind: ChartKind, scale: u32) -> Arc<dyn ChartSource> {
+    Arc::new(Fake(ChartInfo {
+        path: PathBuf::from(format!("/charts/{scale}.{kind:?}")),
+        name: format!("{scale}"),
+        kind,
+        bounds: Bounds {
+            south: -80.0,
+            west: -180.0,
+            north: 80.0,
+            east: 180.0,
+        },
+        scale,
+    }))
+}
+
+#[test]
+fn enc_takes_part_in_reference_choice() {
+    let all = [
+        fake(ChartKind::Bsb, 80_000),
+        fake(ChartKind::Enc, 20_000),
+        fake(ChartKind::Bsb, 5_000),
+    ];
+    let q = Quilt::new(&all, QuiltSettings::default());
+    let at = |z: u8| -> Vec<u32> {
+        q.select(&all, z)
+            .iter()
+            .map(|c| c.info().scale)
+            .collect::<Vec<_>>()
+    };
+    // Zoomed out: the 1:80k KAP is the reference; the finer ENC waits.
+    assert_eq!(at(13), vec![80_000]);
+    // In the ENC's range it is the reference, drawn over the coarser KAP.
+    assert_eq!(at(15), vec![80_000, 20_000]);
+    // The finer KAP then takes over, over both.
+    assert_eq!(at(17), vec![80_000, 20_000, 5_000]);
+    // Alone, the least detailed ENC gets the x24 zoom-out, as a KAP does.
+    let lone = [fake(ChartKind::Enc, 20_000)];
+    let q = Quilt::new(&lone, QuiltSettings::default());
+    assert_eq!(q.select(&lone, 11).len(), 1);
+    assert_eq!(q.select(&lone, 10).len(), 0);
+}
+
+#[test]
+fn bsb_coverage_is_its_ply_polygon() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("ply.kap");
+    let b = Bounds {
+        south: 40.0,
+        west: -74.0,
+        north: 40.1,
+        east: -73.9,
+    };
+    let pal = [[0, 0, 0], [0, 0, 255]];
+    let px = vec![1u8; 16];
+    let refs = corner_refs(4, 4, b);
+    let mut s = Spec::new(4, 4, 1, &pal, &px, &refs);
+    let ply = vec![(40.0, -74.0), (40.1, -74.0), (40.05, -73.9)];
+    s.ply = Some(ply.clone());
+    write_bsb_spec(&p, &s);
+    let c = BsbChart::open(&p).unwrap();
+    let cov = c.coverage();
+    assert_eq!(cov.len(), 1);
+    let got: Vec<(f64, f64)> = cov[0].iter().map(|q| (q.lat, q.lon)).collect();
+    assert_eq!(got, ply);
+}
+
+#[test]
+fn default_coverage_is_the_bounds_rectangle() {
+    let f = fake(ChartKind::MbTiles, 50_000);
+    let cov = f.coverage();
+    assert_eq!(cov.len(), 1);
+    assert_eq!(cov[0].len(), 4);
+    let b = ring_bounds(&cov[0]);
+    assert_eq!(b, f.info().bounds);
+    assert!(f.as_vector().is_none());
+}
+
+/// Real NOAA cells: `DHRUVA_TEST_ENC` points at a folder holding
+/// US3NY1AE, US4NY1AQ, US5NY1BE and US5NY1DE (any depth).
+#[test]
+#[ignore = "needs DHRUVA_TEST_ENC"]
+fn real_cells_are_picked_per_zoom() {
+    let dir = PathBuf::from(std::env::var("DHRUVA_TEST_ENC").expect("DHRUVA_TEST_ENC"));
+    let prepared = tempfile::tempdir().unwrap();
+    let rep = Catalog::scan_with_options(&[dir], &ScanOptions::new(prepared.path().to_path_buf()));
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let mut names: Vec<(String, u32)> = rep
+        .catalog
+        .charts()
+        .iter()
+        .filter(|c| c.kind == ChartKind::Enc)
+        .map(|c| (c.name.clone(), c.scale))
+        .collect();
+    names.sort();
+    println!("cells: {names:?}");
+    assert_eq!(names.len(), 4);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    // Inside US5NY1BE (Jamaica Bay), US4NY1AQ and US3NY1AE.
+    let at = LatLon {
+        lat: 40.61,
+        lon: -73.91,
+    };
+    let mut picked = Vec::new();
+    for z in [10u8, 12, 14, 16] {
+        let (wx, wy) = lonlat_to_world_px(at, z);
+        let tile = TileId {
+            z,
+            x: (wx / 256.0) as u32,
+            y: (wy / 256.0) as u32,
+        };
+        let (cells, clip) = r.vector_cells_for(tile);
+        let got: Vec<String> = cells.iter().map(|c| c.info().name.clone()).collect();
+        println!(
+            "z{z} {tile:?} view 1:{:.0}: {got:?} clip_out {:?}",
+            dhruva_charts::quilt::view_scale(z),
+            clip.iter()
+                .map(|c| (c.scale, c.rings.len()))
+                .collect::<Vec<_>>()
+        );
+        picked.push(got);
+    }
+    assert!(picked[3].iter().any(|n| n == "US5NY1BE"), "{picked:?}");
+    assert!(picked.iter().all(|p| !p.is_empty()), "{picked:?}");
+}
+
+#[test]
+fn middle_kap_between_two_encs_leaves_no_hole() {
+    let d = tempfile::tempdir().unwrap();
+    // Coarse cell on the test square; fine cell moved 0.05 deg north-east,
+    // so its west edge (-73.95) crosses this tile.
+    enc(&d.path().join("coarse.000"), "COARSE", 80_000);
+    write_cell(
+        &d.path().join("fine.000"),
+        CellSpec {
+            name: "FINE".into(),
+            compilation_scale: 10_000,
+            shift_deg: (0.05, 0.05),
+            ..CellSpec::default()
+        },
+    );
+    let (tile, col) = edge_tile_at(LatLon {
+        lat: 40.07,
+        lon: -73.95,
+    });
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&d.path().join("middle.kap"), kap_b, [0, 0, 255], 20_000);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    let names: Vec<&str> = cells.iter().map(|c| c.info().name.as_str()).collect();
+    assert_eq!(names, ["COARSE", "FINE"]);
+    // The KAP cuts only cells coarser than 1:20 000.
+    assert_eq!(clip_out.len(), 1);
+    assert_eq!(clip_out[0].scale, 20_000);
+
+    // The raster tile: the KAP where the fine cell does not cover, sea
+    // (the fine cell's place) where it does.
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(col - 4, 128).0, [0, 0, 255, 255]);
+    assert_eq!(img.get_pixel(col + 4, 128).0, sea(ColourMode::Day));
+}
+
+fn many_cells(dir: &Path, n: usize) {
+    for i in 0..n {
+        write_cell(
+            &dir.join(format!("C{i}.000")),
+            CellSpec {
+                name: format!("C{i}"),
+                shift_deg: (i as f64 * 0.2, 0.0),
+                ..CellSpec::default()
+            },
+        );
+    }
+}
+
+/// The z14 tile over cell `i` of [`many_cells`].
+fn cell_tile(i: usize) -> TileId {
+    let at = LatLon {
+        lat: 40.05 + i as f64 * 0.2,
+        lon: -73.95,
+    };
+    let (wx, wy) = lonlat_to_world_px(at, 14);
+    TileId {
+        z: 14,
+        x: (wx / 256.0) as u32,
+        y: (wy / 256.0) as u32,
+    }
+}
+
+#[test]
+fn prepared_cell_cache_is_bounded() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    many_cells(&charts, 8);
+    // Find the size of one cell first.
+    let one = EncChart::open(&charts.join("C0.000"), &d.path().join("p0")).unwrap();
+    let cell_bytes = one.prepared().unwrap().estimated_bytes();
+    assert!(cell_bytes > 0);
+    let budget = cell_bytes * 5 / 2;
+
+    let mut opts = ScanOptions::new(d.path().join("prepared"));
+    opts.cell_cache_bytes = budget;
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 8);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let mut cache = None;
+    for i in 0..8 {
+        let (cells, _) = r.vector_cells_for(cell_tile(i));
+        assert_eq!(cells.len(), 1, "cell {i}");
+        let v = cells[0].as_vector().unwrap();
+        assert_eq!(v.prepared().unwrap().cell.name, format!("C{i}"));
+        let c = v.cache();
+        assert!(c.held_bytes() <= budget, "{} > {budget}", c.held_bytes());
+        assert!(c.held_bytes() >= cell_bytes);
+        cache = Some(c.clone());
+    }
+    let cache = cache.unwrap();
+    assert_eq!(cache.budget_bytes(), budget);
+    assert!(cache.held_cells() <= 2);
+}
+
+#[test]
+fn evicted_cell_reloads() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    many_cells(&charts, 2);
+    let one = EncChart::open(&charts.join("C0.000"), &d.path().join("p0")).unwrap();
+    let cell_bytes = one.prepared().unwrap().estimated_bytes();
+    // Room for one cell only.
+    let mut opts = ScanOptions::new(d.path().join("prepared"));
+    opts.cell_cache_bytes = cell_bytes * 3 / 2;
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let chart = |i: usize| r.vector_cells_for(cell_tile(i)).0[0].clone();
+    let (a, b) = (chart(0), chart(1));
+    let (a, b) = (a.as_vector().unwrap(), b.as_vector().unwrap());
+    let a1 = a.prepared().unwrap();
+    let b1 = b.prepared().unwrap();
+    assert_eq!(b1.cell.name, "C1");
+    assert_eq!(a.cache().held_cells(), 1, "loading C1 evicted C0");
+    let a2 = a.prepared().unwrap();
+    assert!(!Arc::ptr_eq(&a1, &a2), "C0 was loaded again");
+    assert_eq!(a1.cell, a2.cell);
+    // A cell that can no longer be loaded is an error naming the file, not
+    // a panic; the other cell still loads.
+    fs::remove_file(charts.join("C1.000")).unwrap();
+    let Err(err) = b.prepared() else {
+        panic!("C1 loaded without its file");
+    };
+    assert!(err.to_string().contains("C1.000"), "{err}");
+    assert!(a.prepared().is_ok());
+}
+
+/// A z16-only MBTiles pack with no bounds metadata (so it claims the whole
+/// world) and one tile, at the world's top left corner.
+fn sparse_pack(path: &Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 255, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let row = (1u32 << 16) - 1; // TMS row of XYZ y = 0
+    db.execute(
+        "INSERT INTO tiles VALUES (16, 0, ?1, ?2)",
+        rusqlite::params![row, png.into_inner()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn sparse_tile_pack_does_not_cut_enc() {
+    let d = tempfile::tempdir().unwrap();
+    enc(&d.path().join("cell.000"), "CELL", 20_000);
+    sparse_pack(&d.path().join("sparse.mbtiles"));
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (tile, _) = edge_tile();
+    // The pack (1:8 530) is finer than the ENC, but a tile pack is an
+    // underlay (ruling R22): it never cuts the vector layer.
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    let kinds: Vec<ChartKind> = cells.iter().map(|c| c.info().kind).collect();
+    assert_eq!(kinds, [ChartKind::Enc]);
+    assert!(clip_out.is_empty(), "{clip_out:?}");
+}

@@ -1,0 +1,2170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The draw-list builder: S-57 cells to one tile's draw list.
+
+// The S-57 test cell writer of dhruva-s57, shared rather than copied.
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
+use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat};
+use dhruva_s52::{
+    CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DisplayCategory,
+    DrawItem, DrawList, DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings,
+    VectorRequest, build_draw_list, view_scale,
+};
+use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
+use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, SQUARE, write_cell};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const TILE_UNITS: f64 = 4096.0;
+
+fn lib() -> &'static Library {
+    Library::builtin()
+}
+
+fn ll(lat: f64, lon: f64) -> LatLon {
+    LatLon { lat, lon }
+}
+
+/// The tile at zoom `z` that holds `p`.
+fn tile_at(p: LatLon, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(p, z);
+    TileId {
+        z,
+        x: (x / 256.0).floor() as u32,
+        y: (y / 256.0).floor() as u32,
+    }
+}
+
+/// `p` in the tile units of `t`.
+fn units(p: LatLon, t: TileId) -> [f64; 2] {
+    let (x, y) = lonlat_to_world_px(p, t.z);
+    [
+        (x - f64::from(t.x) * 256.0) * 16.0,
+        (y - f64::from(t.y) * 256.0) * 16.0,
+    ]
+}
+
+fn request(tile: TileId) -> VectorRequest {
+    VectorRequest {
+        tile,
+        settings: S52Settings::default(),
+        px_per_mm: LOGICAL_PX_PER_MM,
+        clip_out: Vec::new(),
+    }
+}
+
+/// A request for `tile` with buoy and beacon names on (they are off by
+/// default, ruling R32).
+fn named(tile: TileId) -> VectorRequest {
+    VectorRequest {
+        settings: S52Settings {
+            show_names: true,
+            ..S52Settings::default()
+        },
+        ..request(tile)
+    }
+}
+
+fn other() -> S52Settings {
+    S52Settings {
+        category: DisplayCategory::Other,
+        ..S52Settings::default()
+    }
+}
+
+struct Written {
+    _dir: tempfile::TempDir,
+    cell: PreparedCell,
+}
+
+/// The writer's cell, opened through the prepared-cell path.
+fn written(spec: CellSpec) -> Written {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{}.000", spec.name));
+    write_cell(&path, spec);
+    let cell = open_prepared(&path, &dir.path().join("cache")).unwrap();
+    Written { _dir: dir, cell }
+}
+
+fn bounds_of(points: &[LatLon]) -> Bounds {
+    let mut b = Bounds {
+        south: f64::MAX,
+        west: f64::MAX,
+        north: f64::MIN,
+        east: f64::MIN,
+    };
+    for p in points {
+        b.south = b.south.min(p.lat);
+        b.north = b.north.max(p.lat);
+        b.west = b.west.min(p.lon);
+        b.east = b.east.max(p.lon);
+    }
+    b
+}
+
+fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
+    let (prim, points): (Prim, Vec<LatLon>) = match &geometry {
+        Geometry::Point(p) => (Prim::Point, vec![*p]),
+        Geometry::Soundings(s) => (Prim::Point, s.iter().map(|(p, _)| *p).collect()),
+        Geometry::Line(l) => (Prim::Line, l.concat()),
+        Geometry::Area(a) => (Prim::Area, a.concat()),
+    };
+    Feature {
+        class: class.to_string(),
+        prim,
+        attrs: attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+        bounds: bounds_of(&points),
+        geometry,
+        scamin: None,
+    }
+}
+
+/// A cell built by hand, covering `coverage` (one closed ring).
+fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5HAND1".into(),
+        edition: 1,
+        update: 0,
+        compilation_scale: scale,
+        bounds: bounds_of(&coverage),
+        coverage: vec![coverage],
+        features,
+    })
+}
+
+/// A clockwise square ring around `c`, `half` degrees each way.
+fn square(c: LatLon, half: f64) -> Vec<LatLon> {
+    vec![
+        ll(c.lat - half, c.lon - half),
+        ll(c.lat + half, c.lon - half),
+        ll(c.lat + half, c.lon + half),
+        ll(c.lat - half, c.lon + half),
+        ll(c.lat - half, c.lon - half),
+    ]
+}
+
+fn colour(token: &str) -> u16 {
+    lib()
+        .colour_tokens()
+        .iter()
+        .position(|t| t == token)
+        .unwrap() as u16
+}
+
+fn symbol_id(name: &str) -> u16 {
+    lib().symbol(name).unwrap().id
+}
+
+fn tri_area(v: &[[f32; 2]]) -> f64 {
+    v.chunks(3)
+        .map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|p| [f64::from(p[0]), f64::from(p[1])]);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+        })
+        .sum()
+}
+
+fn triangle_area(list: &DrawList, colour: u16) -> f64 {
+    list.items
+        .iter()
+        .map(|i| match i {
+            DrawItem::Triangles {
+                colour: c,
+                vertices,
+                ..
+            } if *c == colour => tri_area(vertices),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// Shoelace area of a ring in tile units of `t` (not clipped).
+fn ring_area(ring: &[LatLon], t: TileId) -> f64 {
+    let p: Vec<[f64; 2]> = ring.iter().map(|q| units(*q, t)).collect();
+    p.windows(2)
+        .map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1])
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+fn to_ll(v: &[(f64, f64)]) -> Vec<LatLon> {
+    v.iter().map(|&(lat, lon)| ll(lat, lon)).collect()
+}
+
+fn inside(ring: &[[f32; 2]], p: [f64; 2]) -> bool {
+    let mut odd = false;
+    let n = ring.len();
+    for i in 0..n {
+        let a = ring[i].map(f64::from);
+        let b = ring[(i + 1) % n].map(f64::from);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            if p[0] < x {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+fn in_triangles(v: &[[f32; 2]], p: [f64; 2]) -> bool {
+    v.chunks(3).any(|t| {
+        let ring = [t[0], t[1], t[2]];
+        inside(&ring, p)
+    })
+}
+
+/// What a painter shows at `p`: the Triangles items covering it that no
+/// earlier ClipOut removes there (the union of a ClipOut's rings is cut).
+fn visible_triangles_at(list: &DrawList, p: [f64; 2]) -> Vec<(usize, u16)> {
+    let mut clipped = false;
+    let mut out = Vec::new();
+    for (n, item) in list.items.iter().enumerate() {
+        match item {
+            DrawItem::ClipOut { rings } => {
+                clipped |= rings.iter().any(|r| inside(r, p));
+            }
+            DrawItem::ClipReset => clipped = false,
+            DrawItem::Triangles {
+                colour, vertices, ..
+            } if !clipped && in_triangles(vertices, p) => out.push((n, *colour)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn symbols(list: &DrawList) -> Vec<(u16, [f32; 2])> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol { id, at, .. } => Some((*id, *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn near(a: [f32; 2], b: [f64; 2], eps: f64) -> bool {
+    (f64::from(a[0]) - b[0]).abs() < eps && (f64::from(a[1]) - b[1]).abs() < eps
+}
+
+#[test]
+fn depare_becomes_triangles_covering_area() {
+    let w = written(CellSpec::default());
+    let t = tile_at(ll(40.05, -73.95), 10);
+    let tb = tile_bounds(t);
+    assert!(tb.west < -74.0 && tb.east > -73.9 && tb.south < 40.0 && tb.north > 40.1);
+    let list = build_draw_list(&[&w.cell], &request(t), lib());
+    // DEPARE 0..5 m with the default contours is DEPVS.
+    let got = triangle_area(&list, colour("DEPVS"));
+    let want = ring_area(&to_ll(&SQUARE), t) - ring_area(&to_ll(&HOLE), t);
+    assert!(
+        (got - want).abs() / want < 0.005,
+        "triangles {got}, area {want}"
+    );
+}
+
+#[test]
+fn area_split_across_tiles_has_no_gap() {
+    let w = written(CellSpec::default());
+    let z = 12;
+    let (sw, ne) = (tile_at(ll(40.0, -74.0), z), tile_at(ll(40.1, -73.9), z));
+    let mut tiles = Vec::new();
+    for x in sw.x..=ne.x {
+        for y in ne.y..=sw.y {
+            tiles.push(TileId { z, x, y });
+        }
+    }
+    assert!(tiles.len() >= 2, "the square must span tiles");
+    let depvs = colour("DEPVS");
+    // Each tile's triangles, in one frame: the first tile's units.
+    let mut total = 0.0;
+    for t in &tiles {
+        let list = build_draw_list(&[&w.cell], &request(*t), lib());
+        total += triangle_area(&list, depvs);
+        // Nothing outside the tile.
+        for item in &list.items {
+            if let DrawItem::Triangles { vertices, .. } = item {
+                for v in vertices {
+                    assert!((0.0..=4096.0).contains(&v[0]) && (0.0..=4096.0).contains(&v[1]));
+                }
+            }
+        }
+    }
+    let whole = ring_area(&to_ll(&SQUARE), sw) - ring_area(&to_ll(&HOLE), sw);
+    assert!(
+        (total - whole).abs() / whole < 0.005,
+        "tiles {total}, whole {whole}"
+    );
+}
+
+#[test]
+fn label_on_tile_edge_drawn_once() {
+    let z = 17;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    // On the edge between the two tiles.
+    let edge = tile_bounds(right).west;
+    let at = ll(40.07, edge);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy]);
+    let a = build_draw_list(&[&cell], &request(left), lib());
+    let b = build_draw_list(&[&cell], &request(right), lib());
+    let (na, nb) = (symbols(&a).len(), symbols(&b).len());
+    assert!(na + nb > 0, "the buoy is drawn");
+    assert!(na == 0 || nb == 0, "drawn in both tiles: {na} and {nb}");
+}
+
+#[test]
+fn label_near_tile_edge_drawn_once() {
+    // A little inside the left tile: within the buffer of the right one.
+    let z = 17;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let edge = tile_bounds(right).west;
+    let lon_per_unit = (tile_bounds(right).east - edge) / TILE_UNITS;
+    let at = ll(40.07, edge - 10.0 * lon_per_unit);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Edge")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy]);
+    let a = build_draw_list(&[&cell], &named(left), lib());
+    let b = build_draw_list(&[&cell], &named(right), lib());
+    assert!(!symbols(&a).is_empty());
+    assert!(symbols(&b).is_empty());
+    let texts = |l: &DrawList| {
+        l.items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Text { .. }))
+            .count()
+    };
+    assert_eq!((texts(&a), texts(&b)), (1, 0));
+}
+
+#[test]
+fn overlapping_labels_keep_higher_priority() {
+    let z = 15;
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, z);
+    // A lateral buoy (display priority "Hazards") and a pile ("Line
+    // symbol"), 1 m apart: their symbols overlap.
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let pile = feature("PILPNT", Geometry::Point(ll(40.07001, -73.95)), &[]);
+    let lb = dhruva_s52::select_lookup(&buoy, lib()).unwrap();
+    let lp = dhruva_s52::select_lookup(&pile, lib()).unwrap();
+    assert!(lb.priority > lp.priority);
+    // Ruling R17: symbols are never dropped, so both stay, the higher
+    // priority drawn last (on top).
+    let buoy_symbol = match &dhruva_s52::portray(
+        &buoy,
+        lib(),
+        &S52Settings::default(),
+        &dhruva_s52::CellContext::empty(),
+    )[..]
+    {
+        [(dhruva_s52::Instruction::Symbol { name, .. }, _)] => symbol_id(name),
+        other => panic!("{other:?}"),
+    };
+    let cell = hand_cell(10_000, square(at, 0.05), vec![pile, buoy]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids.last(), Some(&buoy_symbol));
+}
+
+#[test]
+fn overlapping_symbols_are_all_kept() {
+    // A lit beacon: the beacon and its light flare at one point. Placement
+    // used to drop one under the other; under R17 both are drawn.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let beacon = feature(
+        "BCNLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("BCNSHP", "1")],
+    );
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("COLOUR", "3"), ("LITCHR", "2")],
+    );
+    let req = VectorRequest {
+        settings: other(),
+        ..request(t)
+    };
+    let ids_of = |fs: Vec<Feature>| -> Vec<u16> {
+        let c = hand_cell(10_000, square(at, 0.05), fs);
+        symbols(&build_draw_list(&[&c], &req, lib()))
+            .iter()
+            .map(|s| s.0)
+            .collect()
+    };
+    let b = ids_of(vec![beacon.clone()]);
+    let l = ids_of(vec![light.clone()]);
+    assert!(!b.is_empty(), "{b:?}");
+    assert!(l.contains(&symbol_id("LIGHTS11")), "{l:?}");
+    let lb = dhruva_s52::select_lookup(&beacon, lib()).unwrap();
+    let ll_ = dhruva_s52::select_lookup(&light, lib()).unwrap();
+    assert_eq!(lb.priority, ll_.priority, "same display priority");
+    let both = ids_of(vec![beacon, light]);
+    for id in b.iter().chain(&l) {
+        assert!(both.contains(id), "{id} missing from {both:?}");
+    }
+}
+
+/// The texts of a list, with their reference points in tile units.
+fn texts_at(list: &DrawList) -> Vec<(String, [f64; 2])> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text {
+                text,
+                at,
+                offset_px,
+                ..
+            } => Some((
+                text.clone(),
+                [
+                    f64::from(at[0]) + f64::from(offset_px[0]) * 16.0,
+                    f64::from(at[1]) + f64::from(offset_px[1]) * 16.0,
+                ],
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_still_gives_way_to_symbols() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let named = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Outer")],
+    );
+    let req = VectorRequest {
+        settings: with_text(true, false),
+        ..request(t)
+    };
+    let alone = build_draw_list(
+        &[&hand_cell(10_000, square(at, 0.05), vec![named.clone()])],
+        &req,
+        lib(),
+    );
+    let name = texts_at(&alone);
+    let [(text, p)] = &name[..] else {
+        panic!("{name:?}")
+    };
+    assert!(text.contains("Outer"), "{text}");
+    // A pile of another feature just inside the name's box.
+    let pile_at = world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + (p[0] + 16.0) / 16.0,
+        f64::from(t.y) * 256.0 + p[1] / 16.0,
+        t.z,
+    );
+    let pile = feature("PILPNT", Geometry::Point(pile_at), &[]);
+    let list = build_draw_list(
+        &[&hand_cell(10_000, square(at, 0.05), vec![named, pile])],
+        &req,
+        lib(),
+    );
+    assert!(texts_at(&list).is_empty(), "{:?}", texts_at(&list));
+    assert_eq!(symbols(&list).len(), 2, "{:?}", symbols(&list));
+}
+
+/// The (id, rotation) of every symbol in a list.
+fn rotations(list: &DrawList) -> Vec<(u16, f32)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol {
+                id, rotation_deg, ..
+            } => Some((*id, *rotation_deg)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn flare_points_as_charted() {
+    // LIGHTS05 gives SY(LIGHTS11,135). The bitmap is drawn already turned
+    // to 135 degrees, so the item turns it by 0.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("COLOUR", "3"), ("LITCHR", "2")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![light]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let r = rotations(&list);
+    assert!(r.contains(&(symbol_id("LIGHTS11"), 0.0)), "{r:?}");
+}
+
+#[test]
+fn directional_symbol_follows_orient() {
+    // TSSLPT51 is definition V: OpenCPN turns its vector by ORIENT.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let lane = feature(
+        "TSSLPT",
+        Geometry::Area(vec![square(at, 0.002)]),
+        &[("ORIENT", "90")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![lane]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let r = rotations(&list);
+    assert!(r.contains(&(symbol_id("TSSLPT51"), 90.0)), "{r:?}");
+}
+
+#[test]
+fn soundings_of_one_feature_are_all_drawn() {
+    // Two soundings of one SOUNDG feature, 1 m apart: both are drawn
+    // (ruling R17: placement never drops a symbol).
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let soundg = feature(
+        "SOUNDG",
+        Geometry::Soundings(vec![(at, 4.2), (ll(40.07001, -73.95), 7.5)]),
+        &[],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![soundg]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert_eq!(ids.len(), 4, "two digits each: {ids:?}");
+    assert_eq!(ids[..2], [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")]);
+}
+
+#[test]
+fn obstruction_that_is_no_danger_is_not_isolated_danger() {
+    // An obstruction deeper than the safety depth is not an isolated
+    // danger, and the buoy beside it stays.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let deep = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.01)]),
+        &[("DRVAL1", "20"), ("DRVAL2", "30")],
+    );
+    let rock = feature(
+        "OBSTRN",
+        Geometry::Point(at),
+        &[("VALSOU", "15"), ("WATLEV", "3")],
+    );
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(ll(40.07001, -73.95)),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let buoy_symbol = match &dhruva_s52::portray(
+        &buoy,
+        lib(),
+        &S52Settings::default(),
+        &dhruva_s52::CellContext::empty(),
+    )[..]
+    {
+        [(dhruva_s52::Instruction::Symbol { name, .. }, _)] => symbol_id(name),
+        other => panic!("{other:?}"),
+    };
+    let cell = hand_cell(10_000, square(at, 0.05), vec![deep, rock, buoy]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert!(!ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
+    assert!(ids.contains(&buoy_symbol), "{ids:?}");
+}
+
+#[test]
+fn isolated_danger_is_never_dropped() {
+    let z = 15;
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, z);
+    let deep = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.01)]),
+        &[("DRVAL1", "20"), ("DRVAL2", "30")],
+    );
+    let rock = feature(
+        "OBSTRN",
+        Geometry::Point(at),
+        &[("VALSOU", "1"), ("WATLEV", "3")],
+    );
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(ll(40.07001, -73.95)),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![deep, buoy, rock]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert!(ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
+}
+
+#[test]
+fn scamin_hides_feature_when_zoomed_out() {
+    // The writer's buoy has SCAMIN 22 000.
+    let w = written(CellSpec::default());
+    let buoy = ll(BUOY.0, BUOY.1);
+    let far = tile_at(buoy, 13);
+    let close = tile_at(buoy, 17);
+    assert!(view_scale(far, LOGICAL_PX_PER_MM) > 22_000.0);
+    assert!(view_scale(close, LOGICAL_PX_PER_MM) < 22_000.0);
+    let has_buoy = |t: TileId| {
+        let list = build_draw_list(&[&w.cell], &request(t), lib());
+        symbols(&list)
+            .iter()
+            .any(|(_, at)| near(*at, units(buoy, t), 1.0))
+    };
+    assert!(!has_buoy(far));
+    assert!(has_buoy(close));
+}
+
+#[test]
+fn view_scale_follows_zoom_latitude_and_density() {
+    let t = tile_at(ll(0.0, 0.0), 10);
+    let s = view_scale(t, 1.0);
+    // 156 543 m per pixel at zoom 0 on the equator.
+    let want = 156_543.034 / 1024.0 * 1000.0;
+    assert!((s - want).abs() / want < 0.01, "{s} vs {want}");
+    assert!((view_scale(t, 2.0) - 2.0 * s).abs() < 1.0);
+    let north = tile_at(ll(60.0, 0.0), 10);
+    assert!(view_scale(north, 1.0) < 0.6 * s);
+}
+
+#[test]
+fn scamin_never_hides_the_safety_contour() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    assert!(view_scale(t, LOGICAL_PX_PER_MM) > 10_000.0);
+    let line = |lat: f64| Geometry::Line(vec![vec![ll(lat, -73.96), ll(lat, -73.94)]]);
+    let mut safety = feature("DEPCNT", line(40.07), &[("VALDCO", "5")]);
+    let mut other_contour = feature("DEPCNT", line(40.072), &[("VALDCO", "10")]);
+    safety.scamin = Some(10_000);
+    other_contour.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![safety, other_contour]);
+    let s = other();
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: s,
+            ..request(t)
+        },
+        lib(),
+    );
+    let lines: Vec<u16> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { colour, .. } => Some(*colour),
+            _ => None,
+        })
+        .collect();
+    // The 5 m contour is the safety contour (next deeper than 3 m).
+    assert_eq!(lines, [colour("DEPSC")]);
+}
+
+#[test]
+fn scamin_never_hides_isolated_dangers() {
+    // A CSP moves an isolated danger to Display Base (ruling R6), so
+    // SCAMIN must not hide it.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    assert!(view_scale(t, LOGICAL_PX_PER_MM) > 10_000.0);
+    let deep = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.01)]),
+        &[("DRVAL1", "20"), ("DRVAL2", "30")],
+    );
+    let mut rock = feature(
+        "OBSTRN",
+        Geometry::Point(at),
+        &[("VALSOU", "1"), ("WATLEV", "3")],
+    );
+    rock.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![deep, rock]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert!(ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
+}
+
+fn line_colours(list: &DrawList) -> Vec<u16> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { colour, .. } => Some(*colour),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn scamin_never_hides_display_base_objects() {
+    // S-52 (and OpenCPN, s52plib.cpp): SCAMIN does not apply to Display
+    // Base. An overhead cable and a bridge carry a tiny SCAMIN; zoomed
+    // out, both still draw.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    assert!(view_scale(t, LOGICAL_PX_PER_MM) > 10_000.0);
+    let line = |lat: f64| Geometry::Line(vec![vec![ll(lat, -73.96), ll(lat, -73.94)]]);
+    let mut cable = feature("CBLOHD", line(40.068), &[]);
+    let mut bridge = feature("BRIDGE", line(40.072), &[]);
+    for f in [&cable, &bridge] {
+        let l = dhruva_s52::select_lookup(f, lib()).unwrap();
+        assert_eq!(l.category, DisplayCategory::Base, "{}", f.class);
+    }
+    cable.scamin = Some(10_000);
+    bridge.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![cable, bridge]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let lines = line_colours(&list);
+    // The cable's dashed line and the bridge's solid one, both CHGRD.
+    assert_eq!(lines, [colour("CHGRD"), colour("CHGRD")], "{lines:?}");
+}
+
+#[test]
+fn scamin_never_hides_group_1_areas() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    let mut land = feature("LNDARE", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let mut shoal = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(ll(40.09, -73.95), 0.01)]),
+        &[("DRVAL1", "0"), ("DRVAL2", "2")],
+    );
+    let mut pontoon = feature(
+        "PONTON",
+        Geometry::Area(vec![square(ll(40.05, -73.95), 0.005)]),
+        &[],
+    );
+    land.scamin = Some(10_000);
+    shoal.scamin = Some(10_000);
+    pontoon.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![land, shoal, pontoon]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    assert!(triangle_area(&list, colour("LANDA")) > 0.0);
+    assert!(triangle_area(&list, colour("DEPVS")) > 0.0);
+    assert!(triangle_area(&list, colour("CHBRN")) > 0.0);
+}
+
+#[test]
+fn scamin_still_hides_standard_objects() {
+    // The control: a Standard buoy with the same SCAMIN is hidden.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    let mut buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let l = dhruva_s52::select_lookup(&buoy, lib()).unwrap();
+    assert_eq!(l.category, DisplayCategory::Standard);
+    let shown = |b: &Feature| {
+        let cell = hand_cell(10_000, square(at, 0.05), vec![b.clone()]);
+        !symbols(&build_draw_list(&[&cell], &request(t), lib())).is_empty()
+    };
+    assert!(shown(&buoy));
+    buoy.scamin = Some(10_000);
+    assert!(!shown(&buoy));
+}
+
+#[test]
+fn scamin_exempts_meta_objects() {
+    let at = ll(40.07, -73.95);
+    let meta = feature("M_QUAL", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let plain = feature("RESARE", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let l = dhruva_s52::Lookup {
+        class: "M_QUAL".into(),
+        prim: Prim::Area,
+        table: dhruva_s52::LookupTable::PlainBoundaries,
+        attr_match: Vec::new(),
+        instruction: "LS(SOLD,1,CHGRD)".into(),
+        priority: 5,
+        radar: false,
+        category: DisplayCategory::Other,
+        group: 0,
+    };
+    let s = S52Settings::default();
+    let ctx = CellContext::empty();
+    assert!(dhruva_s52::scamin_exempt(&meta, &l, &s, &ctx));
+    assert!(!dhruva_s52::scamin_exempt(&plain, &l, &s, &ctx));
+}
+
+#[test]
+fn finer_cell_clips_coarser() {
+    let coarse = written(CellSpec {
+        name: "DH3COARS".into(),
+        compilation_scale: 50_000,
+        ..CellSpec::default()
+    });
+    let fine = written(CellSpec {
+        name: "DH5FINE1".into(),
+        compilation_scale: 10_000,
+        shift_deg: (0.05, 0.05),
+        ..CellSpec::default()
+    });
+    let t = tile_at(ll(40.07, -73.93), 10);
+    let tb = tile_bounds(t);
+    assert!(tb.west < -74.0 && tb.east > -73.85 && tb.south < 40.0 && tb.north > 40.15);
+    let list = build_draw_list(&[&coarse.cell, &fine.cell], &request(t), lib());
+    let depvs = colour("DEPVS");
+    let shown = |p: LatLon| -> Vec<usize> {
+        visible_triangles_at(&list, units(p, t))
+            .into_iter()
+            .filter(|(_, c)| *c == depvs)
+            .map(|(n, _)| n)
+            .collect()
+    };
+    // In the overlap: one depth area, the fine cell's.
+    let overlap = shown(ll(40.08, -73.92));
+    assert_eq!(overlap.len(), 1, "{overlap:?}");
+    let fine_only = shown(ll(40.13, -73.87));
+    assert_eq!(fine_only.len(), 1);
+    // Coarse only: still drawn.
+    let coarse_only = shown(ll(40.02, -73.98));
+    assert_eq!(coarse_only.len(), 1);
+    // The fine cell's items come first, before the ClipOut of its
+    // coverage; the overlap shows a fine-cell item.
+    let first_clip = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipOut { .. }))
+        .unwrap();
+    assert!(overlap[0] < first_clip);
+    assert!(fine_only[0] < first_clip);
+    assert!(coarse_only[0] > first_clip);
+}
+
+#[test]
+fn tile_inside_finer_cell_skips_coarser_cell() {
+    let coarse = written(CellSpec {
+        name: "DH3COARS".into(),
+        compilation_scale: 50_000,
+        ..CellSpec::default()
+    });
+    let fine = written(CellSpec {
+        name: "DH5FINE1".into(),
+        compilation_scale: 10_000,
+        ..CellSpec::default()
+    });
+    // A z16 tile well inside both: only the fine cell is drawn.
+    let t = tile_at(ll(40.08, -73.92), 16);
+    let both = build_draw_list(&[&coarse.cell, &fine.cell], &request(t), lib());
+    let alone = build_draw_list(&[&fine.cell], &request(t), lib());
+    assert_eq!(both, alone);
+}
+
+#[test]
+fn scale_zero_cell_is_cut_by_finer_raster() {
+    // A cell without a compilation scale counts as 1:100 000 000 (ruling
+    // R23), as in the quilt: any raster is more detailed and cuts it.
+    let w = written(CellSpec {
+        compilation_scale: 0,
+        ..CellSpec::default()
+    });
+    assert_eq!(w.cell.cell.compilation_scale, 0);
+    let t = tile_at(ll(40.05, -73.95), 10);
+    let ring = square(ll(40.02, -73.98), 0.01);
+    let list = build_draw_list(
+        &[&w.cell],
+        &VectorRequest {
+            clip_out: vec![RasterClip {
+                scale: 5_000_000,
+                rings: vec![ring],
+            }],
+            ..request(t)
+        },
+        lib(),
+    );
+    assert!(
+        matches!(list.items[0], DrawItem::ClipOut { .. }),
+        "first item is {:?}",
+        list.items[0]
+    );
+    assert!(visible_triangles_at(&list, units(ll(40.02, -73.98), t)).is_empty());
+    assert!(!visible_triangles_at(&list, units(ll(40.08, -73.92), t)).is_empty());
+}
+
+#[test]
+fn raster_clip_out_cuts_only_coarser_cells() {
+    let w = written(CellSpec::default()); // 1:22 000
+    // z16 over the buoy, so its SCAMIN (22 000) lets it show.
+    let t = tile_at(ll(BUOY.0, BUOY.1), 16);
+    let ring = square(ll(BUOY.0, BUOY.1), 0.0005);
+    let with_raster = |scale: u32| {
+        build_draw_list(
+            &[&w.cell],
+            &VectorRequest {
+                clip_out: vec![RasterClip {
+                    scale,
+                    rings: vec![ring.clone()],
+                }],
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    let buoy = units(ll(BUOY.0, BUOY.1), t);
+    let has_buoy = |list: &DrawList| symbols(list).iter().any(|(_, at)| near(*at, buoy, 1.0));
+
+    // A finer raster: its ClipOut comes before the (coarser) cell.
+    let list = with_raster(10_000);
+    let DrawItem::ClipOut { rings } = &list.items[0] else {
+        panic!("first item is {:?}", list.items[0]);
+    };
+    assert_eq!(rings.len(), 1);
+    let r = &rings[0];
+    assert_eq!(r.first(), r.last(), "ring closed");
+    for p in &ring {
+        let u = units(*p, t);
+        assert!(r.iter().any(|q| near(*q, u, 0.01)), "{u:?} not in {r:?}");
+    }
+    assert!(visible_triangles_at(&list, buoy).is_empty());
+    // Labels follow a ClipReset and no raster ClipOut comes again: a label
+    // under the finer raster is left out instead.
+    let reset = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipReset))
+        .expect("a ClipReset");
+    assert!(
+        list.items[reset + 1..]
+            .iter()
+            .all(|i| matches!(i, DrawItem::Symbol { .. } | DrawItem::Text { .. }))
+    );
+    assert!(!has_buoy(&list));
+
+    // An equal-scale raster loses to the cell: no ClipOut, buoy drawn.
+    let list = with_raster(22_000);
+    assert!(
+        list.items
+            .iter()
+            .all(|i| !matches!(i, DrawItem::ClipOut { .. } | DrawItem::ClipReset))
+    );
+    assert!(!visible_triangles_at(&list, buoy).is_empty());
+    assert!(has_buoy(&list));
+    // No raster at all: the same.
+    assert_eq!(build_draw_list(&[&w.cell], &request(t), lib()), list);
+}
+
+#[test]
+fn middle_kap_between_two_encs_leaves_no_hole() {
+    let coarse = written(CellSpec {
+        name: "DH3COARS".into(),
+        compilation_scale: 80_000,
+        ..CellSpec::default()
+    });
+    let fine = written(CellSpec {
+        name: "DH5FINE1".into(),
+        compilation_scale: 10_000,
+        shift_deg: (0.05, 0.05),
+        ..CellSpec::default()
+    });
+    let t = tile_at(ll(40.07, -73.93), 10);
+    // The KAP (1:20 000) overlaps both cells.
+    let kap = RasterClip {
+        scale: 20_000,
+        rings: vec![square(ll(40.05, -73.95), 0.02)],
+    };
+    let list = build_draw_list(
+        &[&coarse.cell, &fine.cell],
+        &VectorRequest {
+            clip_out: vec![kap],
+            ..request(t)
+        },
+        lib(),
+    );
+    let depvs = colour("DEPVS");
+    let shown = |p: LatLon| -> Vec<usize> {
+        visible_triangles_at(&list, units(p, t))
+            .into_iter()
+            .filter(|(_, c)| *c == depvs)
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let first_clip = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipOut { .. }))
+        .unwrap();
+    // KAP and fine cell overlap: the fine cell's depth area survives.
+    let fine_here = shown(ll(40.06, -73.935));
+    assert!(!fine_here.is_empty(), "hole under the KAP");
+    assert!(fine_here.iter().all(|&n| n < first_clip));
+    // KAP over the coarse cell only: the coarse cell is cut.
+    assert!(shown(ll(40.035, -73.965)).is_empty());
+    // Away from the KAP and the fine cell: the coarse cell draws.
+    let coarse_here = shown(ll(40.02, -73.98));
+    assert_eq!(coarse_here.len(), 1);
+    assert!(coarse_here[0] > first_clip);
+}
+
+#[test]
+fn soundings_drawn_per_point() {
+    let w = written(CellSpec::default());
+    let z = 16;
+    let q = lib().symbol("QUESMRK1").unwrap().id;
+    for &(lat, lon, _) in &SOUNDINGS {
+        let p = ll(lat, lon);
+        let t = tile_at(p, z);
+        let list = build_draw_list(
+            &[&w.cell],
+            &VectorRequest {
+                settings: other(),
+                ..request(t)
+            },
+            lib(),
+        );
+        let here: Vec<u16> = symbols(&list)
+            .iter()
+            .filter(|(_, at)| near(*at, units(p, t), 1.0))
+            .map(|s| s.0)
+            .collect();
+        assert!(!here.is_empty(), "no sounding at {p:?}");
+        assert!(!here.contains(&q), "question mark at {p:?}");
+    }
+    // 4.2 m is deeper than the 3 m safety depth: SOUNDG digits, a 4 and a
+    // 2 after the point.
+    let p = ll(SOUNDINGS[0].0, SOUNDINGS[0].1);
+    let t = tile_at(p, z);
+    let list = build_draw_list(
+        &[&w.cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list)
+        .iter()
+        .filter(|(_, at)| near(*at, units(p, t), 1.0))
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(ids, [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")]);
+}
+
+#[test]
+fn light_sector_drawn_from_the_light() {
+    let t = tile_at(ll(40.07, -73.95), 15);
+    // Near the tile's top right corner, so the arc and the 25 mm legs (down
+    // and left) stay inside the tile.
+    let at = world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + 3000.0 / 16.0,
+        f64::from(t.y) * 256.0 + 1000.0 / 16.0,
+        t.z,
+    );
+    // A red sector from 0 to 90 degrees, as seen from seaward: from the
+    // light it covers bearings 180 to 270 (south-west).
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("SECTR1", "0"), ("SECTR2", "90"), ("COLOUR", "3")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![light]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let c = units(at, t);
+    let lines: Vec<(u16, dhruva_s52::drawlist::LineKind, &Vec<[f32; 2]>)> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line {
+                colour,
+                dash,
+                points,
+                ..
+            } => Some((*colour, *dash, points)),
+            _ => None,
+        })
+        .collect();
+    let red: Vec<_> = lines.iter().filter(|l| l.0 == colour("LITRD")).collect();
+    assert_eq!(red.len(), 1);
+    // VALNMR absent (9): radius 10 mm.
+    let r = 10.0 * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    for p in red[0].2 {
+        let (dx, dy) = (f64::from(p[0]) - c[0], f64::from(p[1]) - c[1]);
+        assert!(((dx * dx + dy * dy).sqrt() - r).abs() < 1.0);
+        // South-west quadrant (y down): left of and below the light.
+        assert!(dx <= 0.5 && dy >= -0.5, "({dx}, {dy})");
+    }
+    // Ends at bearings 180 (straight down) and 270 (straight left).
+    let (first, last) = (red[0].2[0], *red[0].2.last().unwrap());
+    assert!(near(first, [c[0], c[1] + r], 1.0), "{first:?}");
+    assert!(near(last, [c[0] - r, c[1]], 1.0), "{last:?}");
+    // Two dashed black legs of 25 mm, drawn once, along the same bearings.
+    let legs: Vec<_> = lines.iter().filter(|l| l.0 == colour("CHBLK")).collect();
+    assert_eq!(legs.len(), 2, "{legs:?}");
+    let leg = 25.0 * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    for l in &legs {
+        assert_eq!(l.1, dhruva_s52::drawlist::LineKind::Dash);
+        assert!(near(l.2[0], c, 0.5));
+    }
+    let ends: Vec<[f32; 2]> = legs.iter().map(|l| *l.2.last().unwrap()).collect();
+    assert!(
+        ends.iter().any(|e| near(*e, [c[0], c[1] + leg], 1.0)),
+        "{ends:?}"
+    );
+    assert!(
+        ends.iter().any(|e| near(*e, [c[0] - leg, c[1]], 1.0)),
+        "{ends:?}"
+    );
+}
+
+#[test]
+fn light_arc_reaches_into_the_next_tile() {
+    // The light sits in the left tile, close to its edge; its all-round
+    // circle (20 mm) also shows in the right tile.
+    let z = 17;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let edge = tile_bounds(right).west;
+    let lon_per_unit = (tile_bounds(right).east - edge) / TILE_UNITS;
+    let at = ll(40.07, edge - 300.0 * lon_per_unit);
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("COLOUR", "3"), ("VALNMR", "20")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![light]);
+    let b = build_draw_list(&[&cell], &request(right), lib());
+    assert!(
+        b.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Line { colour, .. } if *colour == colour_of("LITRD"))),
+        "{:?}",
+        b.items
+    );
+}
+
+fn colour_of(t: &str) -> u16 {
+    colour(t)
+}
+
+#[test]
+fn unknown_names_draw_a_question_mark() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let q = symbol_id("QUESMRK1");
+    // QUAPOS 2 on an obstruction asks for SY(LOWACC03), which the library
+    // lacks.
+    assert!(lib().symbol("LOWACC03").is_none());
+    let rock = feature(
+        "OBSTRN",
+        Geometry::Point(at),
+        &[("VALSOU", "1"), ("QUAPOS", "2")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![rock]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    assert!(symbols(&list).iter().any(|s| s.0 == q), "{:?}", list.items);
+    // LC(ARCSLN01) (an area's edge) names a line style the library lacks:
+    // one question mark inside the area.
+    assert!(lib().line_style("ARCSLN01").is_none());
+    let arc = feature("ARCSLN", Geometry::Area(vec![square(at, 0.001)]), &[]);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![arc]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert_eq!(ids, [q]);
+}
+
+#[test]
+fn area_fill_transparency_is_opacity() {
+    // AC(colour,code): the code is 25 % steps of transparency.
+    assert_eq!(dhruva_s52::fill_alpha(0), 255);
+    assert_eq!(dhruva_s52::fill_alpha(25), 191);
+    assert_eq!(dhruva_s52::fill_alpha(50), 128);
+    assert_eq!(dhruva_s52::fill_alpha(75), 64);
+    assert_eq!(dhruva_s52::fill_alpha(100), 0);
+    assert_eq!(dhruva_s52::fill_alpha(200), 0);
+}
+
+#[test]
+fn symbol_on_area_inside_the_area() {
+    let z = 15;
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, z);
+    // A U-shaped anchorage: its centroid falls in the notch, outside.
+    let d = 0.002;
+    let u = vec![
+        ll(at.lat - d, at.lon - d),
+        ll(at.lat + d, at.lon - d),
+        ll(at.lat + d, at.lon - d / 3.0),
+        ll(at.lat - d / 2.0, at.lon - d / 3.0),
+        ll(at.lat - d / 2.0, at.lon + d / 3.0),
+        ll(at.lat + d, at.lon + d / 3.0),
+        ll(at.lat + d, at.lon + d),
+        ll(at.lat - d, at.lon + d),
+        ll(at.lat - d, at.lon - d),
+    ];
+    let ach = feature("ACHARE", Geometry::Area(vec![u.clone()]), &[]);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![ach]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ring: Vec<[f32; 2]> = u.iter().map(|p| units(*p, t).map(|v| v as f32)).collect();
+    let syms: Vec<_> = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == symbol_id("ACHARE51"))
+        .collect();
+    assert_eq!(syms.len(), 1, "{:?}", list.items);
+    let p = syms[0].1;
+    assert!(
+        inside(&ring, [f64::from(p[0]), f64::from(p[1])]),
+        "{p:?} outside"
+    );
+}
+
+#[test]
+fn text_off_drops_text() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Nine")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy]);
+    let on = build_draw_list(&[&cell], &named(t), lib());
+    let text: Vec<_> = on
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text {
+                text,
+                offset_px,
+                size_px,
+                hjust,
+                vjust,
+                ..
+            } => Some((text.clone(), *offset_px, *size_px, *hjust, *vjust)),
+            _ => None,
+        })
+        .collect();
+    // TE('%s','OBJNAM',2,1,2,'15110',-1,-1,CHBLK,21): body 10 is drawn,
+    // as OpenCPN does, at 10 + 10/20*4 = 12 pt (ruling R31), so 16 logical
+    // px; offset (-1, -1) text sizes.
+    assert_eq!(text.len(), 1, "{:?}", on.items);
+    let (s, off, size, hj, vj) = &text[0];
+    assert_eq!(s, "Nine");
+    let size_want = 12.0 * 25.4 / 72.0 * LOGICAL_PX_PER_MM;
+    assert!((size_want - 16.0).abs() < 1e-3);
+    assert!((size - size_want).abs() < 0.01);
+    assert!((off[0] + size_want).abs() < 0.01 && (off[1] + size_want).abs() < 0.01);
+    assert_eq!((*hj, *vj), (2, 1));
+    let off = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: S52Settings {
+                text: false,
+                ..S52Settings::default()
+            },
+            ..request(t)
+        },
+        lib(),
+    );
+    assert!(!off.items.iter().any(|i| matches!(i, DrawItem::Text { .. })));
+    assert!(!symbols(&off).is_empty());
+}
+
+#[test]
+fn pattern_anchors_line_up_across_tiles() {
+    // AIRARE02 has a symbol of the same name: the pattern draws it on a
+    // grid fixed to the world, so two tiles' anchors share one grid.
+    assert!(lib().symbol("AIRARE02").is_some());
+    let z = 15;
+    let at = ll(40.07, -73.95);
+    let left = tile_at(at, z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let edge = tile_bounds(right).west;
+    let airport = feature(
+        "AIRARE",
+        Geometry::Area(vec![square(ll(40.07, edge), 0.01)]),
+        &[],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![airport]);
+    let id = symbol_id("AIRARE02");
+    let grid = |t: TileId| -> Vec<[f64; 2]> {
+        let req = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        let list = build_draw_list(&[&cell], &req, lib());
+        symbols(&list)
+            .into_iter()
+            .filter(|s| s.0 == id)
+            .map(|s| {
+                // Back to world units at this zoom.
+                [
+                    f64::from(s.1[0]) + f64::from(t.x) * TILE_UNITS,
+                    f64::from(s.1[1]) + f64::from(t.y) * TILE_UNITS,
+                ]
+            })
+            .collect()
+    };
+    let (a, b) = (grid(left), grid(right));
+    assert!(
+        !a.is_empty() && !b.is_empty(),
+        "{} and {}",
+        a.len(),
+        b.len()
+    );
+    // One lattice: x steps of size + spacing, rows likewise; a staggered
+    // pattern moves every other row by half a step.
+    let def = lib().pattern("AIRARE02").unwrap();
+    let ppu = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let step = [
+        f64::from(def.size_mm[0] + def.distance_mm[0]) * ppu,
+        f64::from(def.size_mm[1] + def.distance_mm[0]) * ppu,
+    ];
+    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+    let o = all[0];
+    let mut rows_shared = false;
+    for p in &all {
+        let rows = (p[1] - o[1]) / step[1];
+        assert!(
+            (rows - rows.round()).abs() * step[1] < 1.0,
+            "{p:?} off the rows"
+        );
+        let shift = if def.staggered && (rows.round() as i64) % 2 != 0 {
+            step[0] / 2.0
+        } else {
+            0.0
+        };
+        let cols = (p[0] - o[0] - shift) / step[0];
+        assert!(
+            (cols - cols.round()).abs() * step[0] < 1.0,
+            "{p:?} off the columns"
+        );
+    }
+    for p in &a {
+        rows_shared |= b.iter().any(|q| (q[1] - p[1]).abs() < 1.0);
+    }
+    assert!(rows_shared, "no row in both tiles");
+}
+
+#[test]
+fn complex_line_draws_line_and_repeated_symbol() {
+    // LC(FSHFAC02): a line in the style's colour and the FSHFAC02 symbol
+    // repeated along it.
+    let z = 16;
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, z);
+    let style = lib().line_style("FSHFAC02").unwrap();
+    let id = symbol_id("FSHFAC02");
+    // Across most of the tile, inside it.
+    let in_tile = |x: f64, y: f64| {
+        world_px_to_lonlat(
+            f64::from(t.x) * 256.0 + x / 16.0,
+            f64::from(t.y) * 256.0 + y / 16.0,
+            t.z,
+        )
+    };
+    let (start, end) = (in_tile(300.0, 2000.0), in_tile(3800.0, 2000.0));
+    let fence = feature(
+        "FSHFAC",
+        Geometry::Line(vec![vec![start, end]]),
+        &[("CATFIF", "1")],
+    );
+    let lookup = dhruva_s52::select_lookup(&fence, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(FSHFAC02)"), "{lookup:?}");
+    let cell = hand_cell(10_000, square(at, 0.05), vec![fence]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let token = style.colour_ref[1..].to_string();
+    assert!(
+        list.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Line { colour, .. } if *colour == colour_of(&token))),
+        "{:?}",
+        list.items
+    );
+    let along: Vec<[f32; 2]> = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == id)
+        .map(|s| s.1)
+        .collect();
+    // One symbol per repeat.
+    let len = 3500.0;
+    let repeat = f64::from(style.size_mm[0]) * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let want = (len / repeat).floor() as usize;
+    assert!(
+        along.len() + 1 >= want && along.len() <= want + 1,
+        "{} symbols, want about {want}",
+        along.len()
+    );
+    // On the line.
+    let y = 2000.0;
+    assert!(along.iter().all(|p| (f64::from(p[1]) - y).abs() < 1.0));
+}
+
+#[test]
+fn complex_line_without_symbol_is_a_plain_line() {
+    // CBLSUB06 has no symbol of its own: a line only.
+    assert!(lib().symbol("CBLSUB06").is_none());
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let cable = feature(
+        "CBLSUB",
+        Geometry::Line(vec![vec![ll(40.07, -73.953), ll(40.07, -73.947)]]),
+        &[],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![cable]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    assert!(symbols(&list).is_empty(), "{:?}", list.items);
+    assert!(
+        list.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Line { .. }))
+    );
+}
+
+#[test]
+fn draw_list_cache_is_bounded() {
+    let mut cache = DrawListCache::new(DRAW_LIST_CACHE_BYTES);
+    assert_eq!(DRAW_LIST_CACHE_BYTES, 64 * 1024 * 1024);
+    let mib = 1024 * 1024;
+    for i in 0..200u32 {
+        let key = CacheKey::new(
+            TileId { z: 15, x: i, y: 0 },
+            &S52Settings::default(),
+            LOGICAL_PX_PER_MM,
+            1,
+        );
+        cache.insert(key, Arc::from(vec![0u8; mib]));
+        assert!(cache.held_bytes() <= DRAW_LIST_CACHE_BYTES);
+    }
+    assert!(cache.held_bytes() <= DRAW_LIST_CACHE_BYTES);
+    assert!(cache.held_bytes() >= DRAW_LIST_CACHE_BYTES - mib);
+    // The newest is kept, the oldest gone.
+    let key = |x| {
+        CacheKey::new(
+            TileId { z: 15, x, y: 0 },
+            &S52Settings::default(),
+            LOGICAL_PX_PER_MM,
+            1,
+        )
+    };
+    assert!(cache.get(&key(199)).is_some());
+    assert!(cache.get(&key(0)).is_none());
+    // An entry larger than the bound is not held.
+    cache.insert(key(500), Arc::from(vec![0u8; 65 * mib]));
+    assert!(cache.get(&key(500)).is_none());
+    assert!(cache.held_bytes() <= DRAW_LIST_CACHE_BYTES);
+}
+
+#[test]
+fn cache_key_changes_with_settings_density_and_generation() {
+    let t = TileId { z: 15, x: 1, y: 2 };
+    let s = S52Settings::default();
+    let base = CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 1);
+    assert_eq!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 1));
+    let deeper = S52Settings {
+        safety_m: 5.0,
+        ..s.clone()
+    };
+    assert_ne!(base, CacheKey::new(t, &deeper, LOGICAL_PX_PER_MM, 1));
+    // Each text switch draws differently, so each is in the key.
+    let names = S52Settings {
+        show_names: true,
+        ..s.clone()
+    };
+    let lights = S52Settings {
+        show_light_descriptions: true,
+        ..s.clone()
+    };
+    let names_key = CacheKey::new(t, &names, LOGICAL_PX_PER_MM, 1);
+    let lights_key = CacheKey::new(t, &lights, LOGICAL_PX_PER_MM, 1);
+    assert_ne!(base, names_key);
+    assert_ne!(base, lights_key);
+    assert_ne!(names_key, lights_key);
+    assert_ne!(base, CacheKey::new(t, &s, 1.0, 1));
+    assert_ne!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 2));
+}
+
+#[test]
+fn empty_tiles_do_not_grow_cache_without_bound() {
+    // "No ENC here" is cached as an empty list: it must still count.
+    let mut cache = DrawListCache::new(DRAW_LIST_CACHE_BYTES);
+    let s = S52Settings::default();
+    for i in 0..200_000u32 {
+        let key = CacheKey::new(TileId { z: 18, x: i, y: 0 }, &s, LOGICAL_PX_PER_MM, 1);
+        cache.insert(key, Arc::new(Vec::new()));
+    }
+    assert!(cache.len() <= DRAW_LIST_CACHE_ENTRIES, "{}", cache.len());
+    assert!(cache.held_bytes() <= DRAW_LIST_CACHE_BYTES);
+    assert!(cache.held_bytes() > 0, "empty entries are charged");
+    // A small byte cap is reached by empty entries alone.
+    let mut small = DrawListCache::new(64 * 1024);
+    for i in 0..10_000u32 {
+        let key = CacheKey::new(TileId { z: 18, x: i, y: 0 }, &s, LOGICAL_PX_PER_MM, 1);
+        small.insert(key, Arc::new(Vec::new()));
+    }
+    assert!(small.len() < 10_000, "{}", small.len());
+    assert!(small.held_bytes() <= 64 * 1024);
+    // The newest is kept.
+    let newest = CacheKey::new(
+        TileId {
+            z: 18,
+            x: 9_999,
+            y: 0,
+        },
+        &s,
+        LOGICAL_PX_PER_MM,
+        1,
+    );
+    assert!(small.get(&newest).is_some());
+}
+
+#[test]
+fn cache_key_uses_the_density_the_builder_uses() {
+    let t = TileId { z: 15, x: 1, y: 2 };
+    let s = S52Settings::default();
+    let app = CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 1);
+    // Bad values are drawn at the app's density: one entry, not several.
+    for bad in [f32::NAN, 0.0, -3.0, f32::INFINITY] {
+        assert_eq!(CacheKey::new(t, &s, bad, 1), app, "{bad}");
+    }
+    // Out-of-range values are clamped to 0.5..=50 by the builder.
+    assert_eq!(
+        CacheKey::new(t, &s, 1000.0, 1),
+        CacheKey::new(t, &s, 50.0, 1)
+    );
+    assert_eq!(CacheKey::new(t, &s, 0.01, 1), CacheKey::new(t, &s, 0.5, 1));
+}
+
+#[test]
+fn draw_list_encodes_and_is_finite() {
+    // Everything the builder makes survives the format's own checks.
+    let w = written(CellSpec::default());
+    for z in [8, 10, 12, 14, 16] {
+        let t = tile_at(ll(40.05, -73.95), z);
+        let list = build_draw_list(
+            &[&w.cell],
+            &VectorRequest {
+                settings: other(),
+                ..request(t)
+            },
+            lib(),
+        );
+        assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
+    }
+}
+
+#[test]
+fn bad_geometry_never_panics() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let nan = ll(f64::NAN, -73.95);
+    let features = vec![
+        feature("DEPARE", Geometry::Area(vec![vec![at, nan, at]]), &[]),
+        feature("DEPARE", Geometry::Area(vec![vec![]]), &[]),
+        feature("DEPARE", Geometry::Area(vec![vec![at, at, at, at]]), &[]),
+        feature("DEPCNT", Geometry::Line(vec![vec![at]]), &[("VALDCO", "5")]),
+        feature("DEPCNT", Geometry::Line(vec![vec![nan, at]]), &[]),
+        feature("BOYLAT", Geometry::Point(nan), &[]),
+        feature(
+            "SOUNDG",
+            Geometry::Soundings(vec![(nan, 3.0), (at, f64::NAN)]),
+            &[],
+        ),
+        feature(
+            "LIGHTS",
+            Geometry::Point(at),
+            &[("SECTR1", "1e39"), ("SECTR2", "-1e39")],
+        ),
+        feature(
+            "ACHARE",
+            Geometry::Area(vec![vec![at, ll(91.0, 400.0), at]]),
+            &[],
+        ),
+    ];
+    let cell = hand_cell(10_000, square(at, 0.05), features);
+    for px_per_mm in [LOGICAL_PX_PER_MM, 0.0, -1.0, f32::NAN, 1e9] {
+        let list = build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings: other(),
+                px_per_mm,
+                ..request(t)
+            },
+            lib(),
+        );
+        assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
+    }
+}
+
+/// Real cells: `DHRUVA_TEST_ENC` holds `<CELL>/ENC_ROOT/<CELL>/<CELL>.000`.
+/// Prints how long the densest tile of US5NY1DE takes at zooms 12 to 16
+/// (run with `--release` for real numbers), and checks that no sounding
+/// is drawn as a question mark.
+#[test]
+#[ignore = "needs DHRUVA_TEST_ENC"]
+fn real_cell_densest_tiles() {
+    let Ok(root) = std::env::var("DHRUVA_TEST_ENC") else {
+        panic!("set DHRUVA_TEST_ENC to a folder of ENC cells");
+    };
+    let name = "US5NY1DE";
+    let path = std::path::Path::new(&root)
+        .join(name)
+        .join("ENC_ROOT")
+        .join(name)
+        .join(format!("{name}.000"));
+    let cache = tempfile::tempdir().unwrap();
+    let cell = open_prepared(&path, cache.path()).unwrap();
+    // The builder makes one context per cell per tile: time that alone.
+    let runs = 1000;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        std::hint::black_box(CellContext::new(std::hint::black_box(&cell)));
+    }
+    println!(
+        "CellContext::new on {name} ({} features): {:.0} ns",
+        cell.cell.features.len(),
+        start.elapsed().as_secs_f64() * 1e9 / f64::from(runs)
+    );
+    let q = symbol_id("QUESMRK1");
+    let settings = other();
+    let mut all_soundings = 0;
+    // The app's density, and 1 px/mm (headless images' default), which
+    // lets SCAMIN show far more at each zoom.
+    for (z, px_per_mm) in (12..=16u8)
+        .map(|z| (z, LOGICAL_PX_PER_MM))
+        .chain((12..=16u8).map(|z| (z, 1.0)))
+    {
+        // The densest tile: most feature anchors (each sounding counts).
+        let mut counts: std::collections::HashMap<(u32, u32), usize> = Default::default();
+        for f in &cell.cell.features {
+            let points: Vec<LatLon> = match &f.geometry {
+                Geometry::Soundings(v) => v.iter().map(|(p, _)| *p).collect(),
+                _ => vec![ll(
+                    (f.bounds.south + f.bounds.north) / 2.0,
+                    (f.bounds.west + f.bounds.east) / 2.0,
+                )],
+            };
+            for p in points {
+                let t = tile_at(p, z);
+                *counts.entry((t.x, t.y)).or_default() += 1;
+            }
+        }
+        let (&(x, y), &n) = counts.iter().max_by_key(|(k, v)| (**v, **k)).unwrap();
+        let t = TileId { z, x, y };
+        let req = VectorRequest {
+            settings: settings.clone(),
+            px_per_mm,
+            ..request(t)
+        };
+        let start = std::time::Instant::now();
+        let list = build_draw_list(&[&cell], &req, lib());
+        let took = start.elapsed();
+        let bytes = list.encode().len();
+        let count = |k: fn(&DrawItem) -> bool| list.items.iter().filter(|i| k(i)).count();
+        println!(
+            "z{z} {px_per_mm:.2} px/mm, tile {x}/{y}: {n} anchors, {:.1} ms, {} items ({} triangles, {} lines, \
+             {} symbols, {} texts, {} clip-outs), {bytes} bytes",
+            took.as_secs_f64() * 1000.0,
+            list.items.len(),
+            count(|i| matches!(i, DrawItem::Triangles { .. })),
+            count(|i| matches!(i, DrawItem::Line { .. })),
+            count(|i| matches!(i, DrawItem::Symbol { .. })),
+            count(|i| matches!(i, DrawItem::Text { .. })),
+            count(|i| matches!(i, DrawItem::ClipOut { .. })),
+        );
+        // Soundings in this tile: none a question mark, and some drawn
+        // when SCAMIN lets any show.
+        let scale = view_scale(t, px_per_mm);
+        let (mut at_soundings, mut shown, mut inside_tile) = (0, 0, 0);
+        let mut scamins = std::collections::BTreeSet::new();
+        for f in &cell.cell.features {
+            let Geometry::Soundings(v) = &f.geometry else {
+                continue;
+            };
+            let visible = f.scamin.is_none_or(|m| scale <= f64::from(m));
+            for (p, _) in v {
+                let u = units(*p, t);
+                if (0.0..TILE_UNITS).contains(&u[0]) && (0.0..TILE_UNITS).contains(&u[1]) {
+                    inside_tile += 1;
+                    scamins.insert(f.scamin);
+                    if visible {
+                        shown += 1;
+                    }
+                }
+                for (id, at) in symbols(&list) {
+                    if near(at, u, 0.5) {
+                        assert_ne!(id, q, "question mark at sounding {p:?}");
+                        at_soundings += 1;
+                    }
+                }
+            }
+        }
+        println!(
+            "z{z}: scale 1:{scale:.0}, {inside_tile} soundings (SCAMIN {scamins:?}), \
+             {shown} within SCAMIN, {at_soundings} sounding symbols drawn"
+        );
+        all_soundings += at_soundings;
+        assert!(shown == 0 || at_soundings > 0, "no soundings drawn at z{z}");
+        assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
+    }
+    assert!(all_soundings > 0, "no soundings drawn at any zoom");
+}
+
+/// A point of tile `t` given in its tile units.
+fn at_units(t: TileId, x: f64, y: f64) -> LatLon {
+    world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + x / 16.0,
+        f64::from(t.y) * 256.0 + y / 16.0,
+        t.z,
+    )
+}
+
+/// The width of every line in `t` built at `px_per_mm`.
+fn line_widths(cell: &PreparedCell, t: TileId, px_per_mm: f32) -> Vec<f32> {
+    let req = VectorRequest {
+        settings: other(),
+        px_per_mm,
+        ..request(t)
+    };
+    build_draw_list(&[cell], &req, lib())
+        .items
+        .into_iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { width_px, .. } => Some(width_px),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn line_width_is_logical_pixels_with_a_floor_of_one() {
+    // Ruling R30: an S-52 width w draws w logical px, as in OpenCPN; at
+    // another density it scales with px_per_mm, but never below 1 px.
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let a = at_units(t, 500.0, 1000.0);
+    let b = at_units(t, 3500.0, 3000.0);
+    // The only contour, so the safety contour: DEPCNT02 draws it
+    // LS(SOLD,2,DEPSC).
+    let contour = feature(
+        "DEPCNT",
+        Geometry::Line(vec![vec![a, b]]),
+        &[("VALDCO", "10")],
+    );
+    let cell = hand_cell(10_000, square(a, 0.05), vec![contour]);
+    let at = |ppm: f32| line_widths(&cell, t, ppm);
+    let check = |ppm: f32, want: f32| {
+        let w = at(ppm);
+        assert!(!w.is_empty());
+        assert!(w.iter().all(|w| (w - want).abs() < 1e-4), "{ppm}: {w:?}");
+    };
+    check(LOGICAL_PX_PER_MM, 2.0);
+    check(2.0 * LOGICAL_PX_PER_MM, 4.0);
+    // A quarter of the density would be 0.5 px: never under 1 px.
+    check(LOGICAL_PX_PER_MM / 4.0, 1.0);
+}
+
+#[test]
+fn line_crossing_tile_edge_extends_into_buffer() {
+    let z = 16;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    // A diagonal contour from the left tile into the right one.
+    let a = at_units(left, 3500.0, 1000.0);
+    let b = at_units(right, 600.0, 3000.0);
+    let contour = feature(
+        "DEPCNT",
+        Geometry::Line(vec![vec![a, b]]),
+        &[("VALDCO", "10")],
+    );
+    let cell = hand_cell(10_000, square(a, 0.05), vec![contour]);
+    let lines = |t: TileId| -> Vec<(f32, Vec<[f32; 2]>)> {
+        let req = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &req, lib())
+            .items
+            .into_iter()
+            .filter_map(|i| match i {
+                DrawItem::Line {
+                    width_px, points, ..
+                } => Some((width_px, points)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (l, r) = (lines(left), lines(right));
+    assert!(!l.is_empty() && !r.is_empty());
+    // Half the stroke width, in tile units, past the shared edge.
+    let reach = |w: f32| f64::from(w) / 2.0 * 16.0;
+    assert!(
+        l.iter()
+            .any(|(w, pts)| pts.iter().any(|p| f64::from(p[0]) >= 4096.0 + reach(*w))),
+        "{l:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|(w, pts)| pts.iter().any(|p| f64::from(p[0]) <= -reach(*w))),
+        "{r:?}"
+    );
+}
+
+/// A coarse cell with a depth area and land over `at`, and a fine cell
+/// covering a small square that ends just east of `buoy_at`, holding a
+/// buoy there.
+fn coarse_and_fine(at: LatLon, buoy_at: LatLon, coarse_buoy: bool) -> (PreparedCell, PreparedCell) {
+    let mut coarse_features = vec![feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.05)]),
+        &[("DRVAL1", "0"), ("DRVAL2", "5")],
+    )];
+    if coarse_buoy {
+        coarse_features.push(feature(
+            "BOYLAT",
+            Geometry::Point(buoy_at),
+            &[("CATLAM", "1"), ("COLOUR", "3")],
+        ));
+    }
+    let coarse = hand_cell(50_000, square(at, 0.05), coarse_features);
+    let fine_cover = vec![
+        ll(buoy_at.lat - 0.002, buoy_at.lon - 0.004),
+        ll(buoy_at.lat + 0.002, buoy_at.lon - 0.004),
+        ll(buoy_at.lat + 0.002, buoy_at.lon + 0.00002),
+        ll(buoy_at.lat - 0.002, buoy_at.lon + 0.00002),
+        ll(buoy_at.lat - 0.002, buoy_at.lon - 0.004),
+    ];
+    let fine_features = vec![
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![fine_cover.clone()]),
+            &[("DRVAL1", "10"), ("DRVAL2", "20")],
+        ),
+        feature(
+            "BOYLAT",
+            Geometry::Point(buoy_at),
+            &[("CATLAM", "2"), ("COLOUR", "4")],
+        ),
+    ];
+    let fine = hand_cell(10_000, fine_cover, fine_features);
+    (coarse, fine)
+}
+
+#[test]
+fn fine_label_at_coverage_edge_not_overdrawn() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy_at = at_units(t, 2000.0, 2000.0);
+    let (coarse, fine) = coarse_and_fine(at, buoy_at, false);
+    let list = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let resets: Vec<usize> = list
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, DrawItem::ClipReset))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(resets.len(), 1, "{:?}", list.items);
+    let reset = resets[0];
+    // A fine-cell ClipOut comes before the coarse cell's geometry.
+    assert!(
+        list.items[..reset]
+            .iter()
+            .any(|i| matches!(i, DrawItem::ClipOut { .. }))
+    );
+    for (n, item) in list.items.iter().enumerate() {
+        match item {
+            DrawItem::Triangles { .. } | DrawItem::Line { .. } => assert!(n < reset),
+            DrawItem::Symbol { .. } | DrawItem::Text { .. } => assert!(n > reset),
+            _ => {}
+        }
+    }
+    let u = units(buoy_at, t);
+    assert!(
+        symbols(&list).iter().any(|(_, p)| near(*p, u, 1.0)),
+        "the fine buoy is drawn"
+    );
+}
+
+#[test]
+fn coarse_label_inside_fine_coverage_dropped() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy_at = at_units(t, 2000.0, 2000.0);
+    let (coarse, fine) = coarse_and_fine(at, buoy_at, true);
+    let fine_only = build_draw_list(&[&fine], &request(t), lib());
+    let both = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let syms = |l: &DrawList| symbols(l).into_iter().map(|s| s.0).collect::<Vec<u16>>();
+    // Only the fine buoy: the coarse one at the same place is left out.
+    assert_eq!(syms(&both), syms(&fine_only));
+    assert_eq!(syms(&both).len(), 1);
+}
+
+/// The texts of every item in a list.
+fn text_strings(list: &DrawList) -> Vec<String> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Settings with the given name and light description switches.
+fn with_text(show_names: bool, show_light_descriptions: bool) -> S52Settings {
+    S52Settings {
+        category: DisplayCategory::Other,
+        show_names,
+        show_light_descriptions,
+        ..S52Settings::default()
+    }
+}
+
+#[test]
+fn aton_names_and_light_descriptions_are_off_by_default() {
+    // Ruling R32, as OpenCPN's TextRenderCheck (s52plib.cpp 2375-2394):
+    // LIGHTS text only with light descriptions on; other aids to
+    // navigation (point BCN*, BOY*, LIT*; s57chart.cpp 4277-4284) only
+    // with names on. Other text is not touched.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Outer")],
+    );
+    let beacon_at = at_units(t, 600.0, 600.0);
+    let beacon = feature(
+        "BCNLAT",
+        Geometry::Point(beacon_at),
+        &[("CATLAM", "2"), ("COLOUR", "4"), ("OBJNAM", "Inner")],
+    );
+    let light_at = at_units(t, 3400.0, 3400.0);
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(light_at),
+        &[("LITCHR", "2"), ("SIGPER", "4"), ("COLOUR", "4")],
+    );
+    let region = feature(
+        "LNDRGN",
+        Geometry::Area(vec![square(at_units(t, 3400.0, 600.0), 0.0005)]),
+        &[("OBJNAM", "Point Lookout")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy, beacon, light, region]);
+    let texts = |s: S52Settings| {
+        let req = VectorRequest {
+            settings: s,
+            ..request(t)
+        };
+        text_strings(&build_draw_list(&[&cell], &req, lib()))
+    };
+    let has = |v: &[String], s: &str| v.iter().any(|t| t.contains(s));
+    let is_light = |v: &[String]| v.iter().any(|t| t.contains("Fl"));
+
+    // The defaults: names and light descriptions off; other text stays.
+    let d = S52Settings::default();
+    assert!(!d.show_names && !d.show_light_descriptions);
+    let v = texts(with_text(false, false));
+    assert!(!has(&v, "Outer") && !has(&v, "Inner"), "{v:?}");
+    assert!(!is_light(&v), "{v:?}");
+    assert!(has(&v, "Point Lookout"), "{v:?}");
+
+    // Names on: buoy and beacon names, still no light description.
+    let v = texts(with_text(true, false));
+    assert!(has(&v, "Outer") && has(&v, "Inner"), "{v:?}");
+    assert!(!is_light(&v), "{v:?}");
+    assert!(has(&v, "Point Lookout"), "{v:?}");
+
+    // Light descriptions on: the light's, no names.
+    let v = texts(with_text(false, true));
+    assert!(!has(&v, "Outer") && !has(&v, "Inner"), "{v:?}");
+    assert!(is_light(&v), "{v:?}");
+
+    // The master switch still turns all text off.
+    let v = texts(S52Settings {
+        text: false,
+        ..with_text(true, true)
+    });
+    assert!(v.is_empty(), "{v:?}");
+}
+
+#[test]
+fn only_the_first_light_at_a_position_gets_text() {
+    // OpenCPN, s52plib.cpp 2386-2394: two lights on one structure have one
+    // description between them.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let green = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("LITCHR", "2"), ("SIGPER", "4"), ("COLOUR", "4")],
+    );
+    let red = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("LITCHR", "2"), ("SIGPER", "6"), ("COLOUR", "3")],
+    );
+    let elsewhere = feature(
+        "LIGHTS",
+        Geometry::Point(at_units(t, 3400.0, 3400.0)),
+        &[("LITCHR", "2"), ("SIGPER", "6"), ("COLOUR", "3")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![green, red, elsewhere]);
+    let req = VectorRequest {
+        settings: with_text(false, true),
+        ..request(t)
+    };
+    let v = text_strings(&build_draw_list(&[&cell], &req, lib()));
+    assert_eq!(v.len(), 2, "one text here, one there: {v:?}");
+    assert!(v.iter().any(|t| t.contains("4s")), "the first: {v:?}");
+}
+
+/// Each text's string and important flag.
+fn text_flags(list: &DrawList) -> Vec<(String, bool)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text {
+                text, important, ..
+            } => Some((text.clone(), *important)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_group_under_20_is_important() {
+    // Ruling R35: TE('clr %4.1lf','VERCLR',..,11) is important, the
+    // bridge's TX(OBJNAM,..,21) is not.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let bridge = feature(
+        "BRIDGE",
+        Geometry::Area(vec![square(at, 0.0003)]),
+        &[("OBJNAM", "High Bridge"), ("VERCLR", "12")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![bridge]);
+    let v = text_flags(&build_draw_list(&[&cell], &request(t), lib()));
+    assert!(v.contains(&("clr 12.0".to_string(), true)), "{v:?}");
+    assert!(v.contains(&("High Bridge".to_string(), false)), "{v:?}");
+}
+
+#[test]
+fn important_text_wins_placement_over_a_name() {
+    // Ruling R35: the engine places important text before other text of
+    // any priority, so a buoy name drawn first in file order gives way to
+    // a bridge clearance it overlaps.
+    let b = ll(40.07, -73.95);
+    let t = tile_at(b, 16);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(b),
+        &[
+            ("CATLAM", "1"),
+            ("COLOUR", "3"),
+            ("OBJNAM", "Outer Harbour Entrance"),
+        ],
+    );
+    let req = VectorRequest {
+        settings: with_text(true, false),
+        ..request(t)
+    };
+    let alone = build_draw_list(
+        &[&hand_cell(10_000, square(b, 0.05), vec![buoy.clone()])],
+        &req,
+        lib(),
+    );
+    let name = texts_at(&alone);
+    let [(_, p)] = &name[..] else {
+        panic!("{name:?}")
+    };
+    // The name box (right, bottom justified) ends at p. Put the clearance
+    // text (left, bottom; offset one text size right and down) on the
+    // same line, starting halfway along the name, well clear of the buoy.
+    let size = 16.0 * 16.0;
+    let name_w = 0.6 * size * 22.0;
+    let anchor = [p[0] - name_w / 2.0 - size, p[1] - size];
+    let a = world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + anchor[0] / 16.0,
+        f64::from(t.y) * 256.0 + anchor[1] / 16.0,
+        t.z,
+    );
+    let half = 30.0 / 16.0 / 256.0 / 2f64.powi(16) * 360.0;
+    let bridge = feature(
+        "BRIDGE",
+        Geometry::Area(vec![square(a, half)]),
+        &[("VERCLR", "12")],
+    );
+    let list = build_draw_list(
+        &[&hand_cell(10_000, square(b, 0.05), vec![buoy, bridge])],
+        &req,
+        lib(),
+    );
+    let v = text_flags(&list);
+    assert_eq!(v, vec![("clr 12.0".to_string(), true)], "{v:?}");
+}

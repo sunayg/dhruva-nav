@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -104,10 +104,39 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required ColourModeDto mode,
   });
 
+  /// PNG bytes of one tile with its vector charts painted over the
+  /// raster charts (the headless image path).
+  Future<Uint8List> renderTileWithVectors({
+    required int z,
+    required int x,
+    required int y,
+    required ColourModeDto mode,
+    required double pxPerMm,
+  });
+
+  /// The S-52 symbol atlas of `mode`, as PNG bytes.
+  Uint8List s52Atlas({required ColourModeDto mode});
+
+  /// The S-52 colour table of `mode`, 4 bytes (R, G, B, A) per colour id.
+  Uint8List s52Colours({required ColourModeDto mode});
+
+  /// Why the S-52 settings saved before the last shutdown could not be
+  /// read (the defaults are in use until the user saves). Show it.
+  String? s52RestoreError();
+
+  S52SettingsDto s52Settings();
+
+  /// Every S-52 symbol, indexed by id.
+  List<S52SymbolDto> s52Symbols();
+
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
   void saveChartGroup({required ChartGroupDto g});
 
   void saveRoute({required RouteDto r});
+
+  /// As set_s52_settings, from the user's "Save depths": the depths
+  /// count as confirmed even when unchanged, clearing a restore error.
+  void saveS52Depths({required S52SettingsDto s});
 
   void saveWaypoint({required WaypointDto w});
 
@@ -123,6 +152,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void setChartHidden({required String path, required bool hidden});
 
+  /// Depths out of order, below 0, above 1000 m or not finite are
+  /// invalidInput and change nothing.
+  void setS52Settings({required S52SettingsDto s});
+
   /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
   /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
   /// start off the globe.
@@ -131,6 +164,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String startTrack({required String name});
 
   void stopTrack();
+
+  /// The encoded draw list of one tile, or null when no vector chart is
+  /// drawn there. Async (ruling R24): a cache miss builds the list, and
+  /// may load a cell from disk, on the bridge's worker thread, never on
+  /// the UI thread. A cache hit costs only the copy to Dart.
+  Future<Uint8List?> vectorTile({
+    required int z,
+    required int x,
+    required int y,
+    required double pxPerMm,
+  });
 }
 
 class AnchorConfigDto {
@@ -310,9 +354,19 @@ class ChartInfoDto {
           scale == other.scale;
 }
 
-enum ChartKindDto { bsb, mbTiles, basemap }
+enum ChartKindDto {
+  bsb,
+  mbTiles,
+  basemap,
+
+  /// An S-57 vector chart (ENC base cell).
+  enc,
+}
 
 enum ColourModeDto { day, dusk, night }
+
+/// S-52 display category: the most detailed category drawn.
+enum DisplayCategoryDto { base, standard, other }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
 /// (maybe) for Follow.
@@ -521,6 +575,113 @@ class RouteSummaryDto {
           name == other.name &&
           lengthNm == other.lengthNm &&
           points == other.points;
+}
+
+/// The S-52 display settings: contour depths in metres, the display
+/// category and which text is drawn.
+///
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
+class S52SettingsDto {
+  final double shallowM;
+  final double safetyM;
+  final double deepM;
+  final DisplayCategoryDto category;
+  final bool text;
+
+  /// Buoy and beacon names. Optional in Dart (default off), so callers
+  /// written before it still build.
+  final bool showNames;
+
+  /// Light descriptions. Optional in Dart (default off).
+  final bool showLightDescriptions;
+
+  const S52SettingsDto({
+    required this.shallowM,
+    required this.safetyM,
+    required this.deepM,
+    required this.category,
+    required this.text,
+    this.showNames = false,
+    this.showLightDescriptions = false,
+  });
+
+  @override
+  int get hashCode =>
+      shallowM.hashCode ^
+      safetyM.hashCode ^
+      deepM.hashCode ^
+      category.hashCode ^
+      text.hashCode ^
+      showNames.hashCode ^
+      showLightDescriptions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is S52SettingsDto &&
+          runtimeType == other.runtimeType &&
+          shallowM == other.shallowM &&
+          safetyM == other.safetyM &&
+          deepM == other.deepM &&
+          category == other.category &&
+          text == other.text &&
+          showNames == other.showNames &&
+          showLightDescriptions == other.showLightDescriptions;
+}
+
+/// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas
+/// pixels); the pivot (pixels from the rect's top-left) goes on the
+/// symbol's point; the sprite is drawn `width_mm` by `height_mm` (times
+/// px_per_mm for pixels). Draw lists give symbols already turned.
+class S52SymbolDto {
+  final int id;
+  final int x;
+  final int y;
+  final int w;
+  final int h;
+  final int pivotX;
+  final int pivotY;
+  final double widthMm;
+  final double heightMm;
+
+  const S52SymbolDto({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+    required this.pivotX,
+    required this.pivotY,
+    required this.widthMm,
+    required this.heightMm,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      x.hashCode ^
+      y.hashCode ^
+      w.hashCode ^
+      h.hashCode ^
+      pivotX.hashCode ^
+      pivotY.hashCode ^
+      widthMm.hashCode ^
+      heightMm.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is S52SymbolDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          x == other.x &&
+          y == other.y &&
+          w == other.w &&
+          h == other.h &&
+          pivotX == other.pivotX &&
+          pivotY == other.pivotY &&
+          widthMm == other.widthMm &&
+          heightMm == other.heightMm;
 }
 
 class SimConfigDto {

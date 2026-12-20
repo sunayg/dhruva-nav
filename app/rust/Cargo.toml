@@ -11,6 +11,7 @@ crate-type = ["cdylib", "staticlib"]
 dhruva-engine = { path = "../../crates/dhruva-engine" }
 dhruva-core = { path = "../../crates/dhruva-core" }
 dhruva-charts = { path = "../../crates/dhruva-charts" }
+dhruva-s52 = { path = "../../crates/dhruva-s52" }
 flutter_rust_bridge = "=2.13.0"
 chrono.workspace = true
 uuid.workspace = true

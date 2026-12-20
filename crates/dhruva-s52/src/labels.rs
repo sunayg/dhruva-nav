@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Label placement: point symbols and texts are placed one by one. A
+//! forced label is always placed; the builder forces every symbol (ruling
+//! R17), so only a text whose box overlaps a box already placed is
+//! dropped. Placed symbols still reserve their boxes.
+//!
+//! Boxes are in tile units. A label's own boxes never collide with each
+//! other, nor with other labels of the same feature (a buoy's name may
+//! touch the buoy).
+
+use std::collections::HashMap;
+
+/// An axis-aligned box in tile units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Rect {
+    fn overlaps(&self, o: &Rect) -> bool {
+        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+    }
+
+    fn finite(&self) -> bool {
+        [self.x0, self.y0, self.x1, self.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    }
+}
+
+/// Side of a grid bucket, in tile units.
+const BUCKET: f64 = 512.0;
+/// Buckets a box may span on each axis before it is put in one big list
+/// (guards against huge boxes).
+const MAX_SPAN: i64 = 32;
+
+/// The boxes placed so far, in a coarse grid for quick search.
+#[derive(Default)]
+pub(crate) struct Placer {
+    placed: Vec<(Rect, u64)>,
+    grid: HashMap<(i64, i64), Vec<usize>>,
+    big: Vec<usize>,
+}
+
+impl Placer {
+    fn span(r: &Rect) -> Option<(i64, i64, i64, i64)> {
+        let b = |v: f64| (v / BUCKET).floor() as i64;
+        let s = (b(r.x0), b(r.y0), b(r.x1), b(r.y1));
+        (s.2 - s.0 <= MAX_SPAN && s.3 - s.1 <= MAX_SPAN).then_some(s)
+    }
+
+    fn collides(&self, r: &Rect, owner: u64) -> bool {
+        let hit = |i: &usize| {
+            let (p, o) = &self.placed[*i];
+            *o != owner && p.overlaps(r)
+        };
+        if self.big.iter().any(hit) {
+            return true;
+        }
+        match Self::span(r) {
+            Some((x0, y0, x1, y1)) => (x0..=x1).any(|x| {
+                (y0..=y1).any(|y| self.grid.get(&(x, y)).is_some_and(|v| v.iter().any(hit)))
+            }),
+            None => (0..self.placed.len()).any(|i| hit(&i)),
+        }
+    }
+
+    fn add(&mut self, r: Rect, owner: u64) {
+        let i = self.placed.len();
+        self.placed.push((r, owner));
+        match Self::span(&r) {
+            Some((x0, y0, x1, y1)) => {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        self.grid.entry((x, y)).or_default().push(i);
+                    }
+                }
+            }
+            None => self.big.push(i),
+        }
+    }
+
+    /// Places a label made of `boxes` for feature `owner`. Returns false
+    /// (and places nothing) when a box overlaps one of another feature,
+    /// unless `force`: a forced label is always placed. A box that is not
+    /// finite is never placed.
+    pub fn place(&mut self, boxes: &[Rect], owner: u64, force: bool) -> bool {
+        if boxes.iter().any(|r| !r.finite()) {
+            return false;
+        }
+        if !force && boxes.iter().any(|r| self.collides(r, owner)) {
+            return false;
+        }
+        for r in boxes {
+            self.add(*r, owner);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64) -> Rect {
+        Rect {
+            x0: x,
+            y0: y,
+            x1: x + 10.0,
+            y1: y + 10.0,
+        }
+    }
+
+    #[test]
+    fn second_overlapping_box_is_dropped() {
+        let mut p = Placer::default();
+        assert!(p.place(&[r(0.0, 0.0)], 1, false));
+        assert!(!p.place(&[r(5.0, 5.0)], 2, false));
+        // Touching is not overlapping.
+        assert!(p.place(&[r(10.0, 0.0)], 3, false));
+        // Same feature: allowed.
+        assert!(p.place(&[r(-2.0, 2.0)], 1, false));
+        // Forced: always.
+        assert!(p.place(&[r(1.0, 1.0)], 4, true));
+        // Across buckets.
+        assert!(p.place(&[r(1000.0, 1000.0)], 5, false));
+        assert!(!p.place(&[r(1005.0, 995.0)], 6, false));
+        // A huge box.
+        let huge = Rect {
+            x0: -1e9,
+            y0: -1e9,
+            x1: 1e9,
+            y1: 1e9,
+        };
+        assert!(!p.place(&[huge], 7, false));
+        assert!(!p.place(&[r(f64::NAN, 0.0)], 8, true));
+    }
+}

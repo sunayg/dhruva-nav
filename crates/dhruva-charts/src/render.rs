@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Stacks charts into 256 px PNG tiles, with a cache.
+//!
+//! Raster and vector charts share the quilt: the more detailed chart wins,
+//! and at equal scale the vector chart wins. Vector charts (ENCs) draw
+//! nothing here; a raster chart is clipped out wherever a selected ENC of
+//! equal or finer scale covers the tile (a mask from the ENCs' coverage),
+//! and the ENC layer is cut where a finer raster chart covers
+//! ([`TileRenderer::vector_cells_for`]).
 
 use crate::catalog::Catalog;
 use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use crate::quilt::{Quilt, QuiltSettings};
-use dhruva_core::{ColourMode, TileId};
+use crate::source::{ChartKind, ChartSource};
+use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -16,6 +24,9 @@ use std::sync::{Arc, Mutex};
 
 const CACHE_TILES: usize = 512;
 const MAX_ZOOM: u8 = 22;
+/// Coverage rings are cut to the tile plus this margin (px) before filling
+/// the clip mask, so far-off vertices never reach the rasteriser.
+const MASK_MARGIN_PX: f64 = 16.0;
 
 type Cache = LruCache<(TileId, ColourMode), Arc<Vec<u8>>>;
 
@@ -45,8 +56,42 @@ impl TileRenderer {
         self.chart_failures.load(Ordering::Relaxed)
     }
 
-    /// PNG bytes of `tile`. Sea first, then each chart coarse to fine. A chart
-    /// that fails (or panics) is skipped for that tile.
+    /// The vector charts `tile` draws, coarse to fine, and where raster
+    /// charts win over some of them: the coverage and scale of each
+    /// selected KAP strictly more detailed than the coarsest of them (tile
+    /// packs and base maps never cut vector charts) (the draw list's `clip_out`; the builder cuts only the cells
+    /// coarser than each raster). Both empty when no ENC is selected.
+    pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
+        let charts = self.catalog.charts_for(tile, &self.quilt);
+        let cells: Vec<Arc<dyn ChartSource>> = charts
+            .iter()
+            .filter(|c| c.as_vector().is_some())
+            .cloned()
+            .collect();
+        let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
+            return (Vec::new(), Vec::new());
+        };
+        let clip_out = charts
+            .iter()
+            // Tile packs and base maps are an underlay (ruling R22): a pack's
+            // bounds say little of where it has tiles, so it never cuts the
+            // vector layer, which draws over it.
+            .filter(|c| {
+                c.as_vector().is_none()
+                    && !matches!(c.info().kind, ChartKind::Basemap | ChartKind::MbTiles)
+                    && c.info().scale < coarsest
+            })
+            .map(|c| RasterClip {
+                scale: c.info().scale,
+                rings: c.coverage(),
+            })
+            .collect();
+        (cells, clip_out)
+    }
+
+    /// PNG bytes of `tile`. Sea first, then each raster chart coarse to
+    /// fine, each clipped out where a selected ENC of equal or finer scale
+    /// covers. A chart that fails (or panics) is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
         if tile.z > MAX_ZOOM
             || u64::from(tile.x) >= 1u64 << tile.z
@@ -64,9 +109,36 @@ impl TileRenderer {
         let s = sea(mode);
         canvas.fill(tiny_skia::Color::from_rgba8(s[0], s[1], s[2], s[3]));
         let mut all_ok = true;
-        for chart in self.catalog.charts_for(tile, &self.quilt) {
+        let charts = self.catalog.charts_for(tile, &self.quilt);
+        // Selected ENCs, coarse to fine.
+        let encs: Vec<&Arc<dyn ChartSource>> =
+            charts.iter().filter(|c| c.as_vector().is_some()).collect();
+        // Charts come coarse to fine, so each raster chart is clipped by a
+        // shorter tail of `encs`: one mask per tail length, built lazily.
+        let mut mask_for: Option<(usize, Clip)> = None;
+        for chart in charts.iter().filter(|c| c.as_vector().is_none()) {
+            let scale = chart.info().scale;
+            let first = encs.partition_point(|e| e.info().scale > scale);
+            let over = &encs[first..];
+            let clip = if over.is_empty() {
+                Clip::None
+            } else {
+                if mask_for.as_ref().is_none_or(|(n, _)| *n != over.len()) {
+                    mask_for = Some((over.len(), coverage_clip(tile, over)));
+                }
+                mask_for.as_ref().map_or(Clip::None, |(_, c)| c.clone())
+            };
+            let before = match &clip {
+                Clip::Full => continue,
+                Clip::None => None,
+                Clip::Part(_) => Some(canvas.clone()),
+            };
             // A panic in one chart's reader skips that chart, like an error.
-            match catch_panic(|| chart.render_into(tile, mode, &mut canvas)) {
+            let drawn = catch_panic(|| chart.render_into(tile, mode, &mut canvas));
+            if let (Some(before), Clip::Part(mask)) = (before, &clip) {
+                restore_under(&mut canvas, &before, mask);
+            }
+            match drawn {
                 Ok(()) => {}
                 // Damaged data draws the same every time: the tile is final.
                 Err(ChartError::PartlyDamaged(_)) => {
@@ -93,6 +165,123 @@ impl TileRenderer {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Where vector charts cover a tile.
+#[derive(Clone)]
+enum Clip {
+    None,
+    Full,
+    /// Coverage per pixel (0..=255).
+    Part(Arc<tiny_skia::Mask>),
+}
+
+/// The part of `tile` the coverage of `charts` covers.
+fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
+    let Some(mut mask) = tiny_skia::Mask::new(256, 256) else {
+        return Clip::None;
+    };
+    let (ox, oy) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    for c in charts {
+        for ring in c.coverage() {
+            let pts: Vec<(f64, f64)> = ring
+                .iter()
+                .map(|p| {
+                    let (x, y) = lonlat_to_world_px(*p, tile.z);
+                    (x - ox, y - oy)
+                })
+                .collect();
+            let pts = clip_ring(&pts, -MASK_MARGIN_PX, 256.0 + MASK_MARGIN_PX);
+            if pts.len() < 3 {
+                continue;
+            }
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
+            for p in &pts[1..] {
+                pb.line_to(p.0 as f32, p.1 as f32);
+            }
+            pb.close();
+            // Each ring on its own: rings of opposite winding must not
+            // cancel out.
+            if let Some(path) = pb.finish() {
+                mask.fill_path(
+                    &path,
+                    tiny_skia::FillRule::EvenOdd,
+                    true,
+                    tiny_skia::Transform::identity(),
+                );
+            }
+        }
+    }
+    let d = mask.data();
+    if d.iter().all(|&m| m == 0) {
+        Clip::None
+    } else if d.iter().all(|&m| m == 255) {
+        Clip::Full
+    } else {
+        Clip::Part(Arc::new(mask))
+    }
+}
+
+/// Sutherland-Hodgman: `ring` cut to the square `lo..=hi` on both axes.
+fn clip_ring(ring: &[(f64, f64)], lo: f64, hi: f64) -> Vec<(f64, f64)> {
+    type Inside = fn((f64, f64), f64) -> bool;
+    type Cross = fn((f64, f64), (f64, f64), f64) -> (f64, f64);
+    let at_x: Cross = |a, b, x| (x, a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0));
+    let at_y: Cross = |a, b, y| (a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1), y);
+    let edges: [(Inside, Cross, f64); 4] = [
+        (|p, v| p.0 >= v, at_x, lo),
+        (|p, v| p.0 <= v, at_x, hi),
+        (|p, v| p.1 >= v, at_y, lo),
+        (|p, v| p.1 <= v, at_y, hi),
+    ];
+    let mut out: Vec<(f64, f64)> = ring
+        .iter()
+        .copied()
+        .filter(|p| p.0.is_finite() && p.1.is_finite())
+        .collect();
+    for (inside, cross, v) in edges {
+        let input = std::mem::take(&mut out);
+        let Some(&last) = input.last() else {
+            break;
+        };
+        let mut prev = last;
+        for &p in &input {
+            match (inside(p, v), inside(prev, v)) {
+                (true, true) => out.push(p),
+                (true, false) => {
+                    out.push(cross(prev, p, v));
+                    out.push(p);
+                }
+                (false, true) => out.push(cross(prev, p, v)),
+                (false, false) => {}
+            }
+            prev = p;
+        }
+    }
+    out
+}
+
+/// Put back `before` where `mask` is set, in proportion to its coverage:
+/// what a chart drew there is undone.
+fn restore_under(
+    canvas: &mut tiny_skia::Pixmap,
+    before: &tiny_skia::Pixmap,
+    mask: &tiny_skia::Mask,
+) {
+    let old = before.data();
+    let px = canvas.data_mut();
+    for (i, &cov) in mask.data().iter().enumerate() {
+        if cov == 0 {
+            continue;
+        }
+        let k = u32::from(cov);
+        let at = i * 4..i * 4 + 4;
+        // Premultiplied channels mix linearly.
+        for (n, o) in px[at.clone()].iter_mut().zip(&old[at]) {
+            *n = ((u32::from(*o) * k + u32::from(*n) * (255 - k) + 127) / 255) as u8;
+        }
     }
 }
 

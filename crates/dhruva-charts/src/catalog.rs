@@ -9,6 +9,7 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
+use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
 use crate::quilt::{Quilt, QuiltSettings};
@@ -44,6 +45,28 @@ pub struct Catalog {
     entries: Vec<Entry>,
 }
 
+/// How [`Catalog::scan_with_options`] handles ENC cells.
+#[derive(Clone, Debug)]
+pub struct ScanOptions {
+    /// Folder for prepared cells (`.dpc`). Only a cache: it is created if
+    /// missing, and a cell still opens when it cannot be written.
+    pub prepared_dir: PathBuf,
+    /// Most bytes of prepared cells held in memory at once, shared by all
+    /// cells of the scan (see [`PreparedCache`]).
+    pub cell_cache_bytes: usize,
+}
+
+impl ScanOptions {
+    /// Cells prepared in `prepared_dir`, with the default memory budget
+    /// ([`PREPARED_CACHE_BYTES`]).
+    pub fn new(prepared_dir: PathBuf) -> ScanOptions {
+        ScanOptions {
+            prepared_dir,
+            cell_cache_bytes: PREPARED_CACHE_BYTES,
+        }
+    }
+}
+
 /// Result of [`Catalog::scan`]: the catalog plus every file that failed to open.
 pub struct ScanReport {
     pub catalog: Catalog,
@@ -57,14 +80,48 @@ fn has_file(dir: &Path, name: &str) -> bool {
 impl Catalog {
     /// Scan `dirs` recursively. A file that fails to open is reported in
     /// `errors` and scanning goes on.
+    ///
+    /// ENC cells are prepared in a new temporary folder (unique to this
+    /// call, under the system temp folder), kept by the cells' shared
+    /// [`PreparedCache`] and deleted when the last chart of the scan is
+    /// dropped. Use [`Catalog::scan_with_options`] to keep prepared cells
+    /// between runs.
     pub fn scan(dirs: &[PathBuf]) -> ScanReport {
-        Self::scan_with(dirs, &Catalog::open_file)
+        let cache = match tempfile::Builder::new()
+            .prefix("dhruva-prepared-")
+            .tempdir()
+        {
+            Ok(tmp) => PreparedCache::in_temp_dir(tmp, PREPARED_CACHE_BYTES),
+            // No temp folder: cells are still read, only not kept on disk
+            // (each load reads the cell again). A folder under a device
+            // file can never be made, so nothing is left behind.
+            Err(_) => PreparedCache::new(
+                PathBuf::from("/dev/null/dhruva-prepared"),
+                PREPARED_CACHE_BYTES,
+            ),
+        };
+        Self::scan_with_cache(dirs, cache)
+    }
+
+    /// [`Catalog::scan`] with ENC cells prepared in `opts.prepared_dir` and
+    /// at most `opts.cell_cache_bytes` of them held in memory.
+    pub fn scan_with_options(dirs: &[PathBuf], opts: &ScanOptions) -> ScanReport {
+        let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
+        Self::scan_with_cache(dirs, cache)
+    }
+
+    fn scan_with_cache(dirs: &[PathBuf], cache: Arc<PreparedCache>) -> ScanReport {
+        Self::scan_with(dirs, &move |p: &Path| Catalog::open_file(p, &cache))
     }
 
     /// Open one file as a chart by its extension; `None` if it is not a
-    /// chart file. What [`Catalog::scan`] uses.
+    /// chart file. Only S-57 base cells (`.000`) are opened; update files
+    /// (`.001` ...) are not charts. ENC cells are loaded into `cells`.
     #[doc(hidden)]
-    pub fn open_file(p: &Path) -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+    pub fn open_file(
+        p: &Path,
+        cells: &Arc<PreparedCache>,
+    ) -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -72,6 +129,7 @@ impl Catalog {
         Some(match ext.as_deref() {
             Some("kap") => BsbChart::open(p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
             Some("mbtiles") => MbTilesChart::open(p).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
+            Some("000") => EncChart::open_in(p, cells).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
             _ => return None,
         })
     }
