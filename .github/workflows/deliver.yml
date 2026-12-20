@@ -95,6 +95,11 @@ jobs:
           version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
           echo "name=dhruva-${version}-${GITHUB_SHA::7}-android-arm64" >> "$GITHUB_OUTPUT"
       - run: flutter pub get
+      # RELEASE SIGNING (later): the APK is signed with the Android debug
+      # key. To use a real release key, keep it as a GitHub secret (never
+      # in the repository), decode it to a keystore file in a step here,
+      # point the release signingConfig in app/android/app/build.gradle.kts
+      # at it, and pass secrets from release.yml (`secrets: inherit`).
       # arm64 only: nearly every current phone and tablet. Gradle builds the
       # Rust engine for the same ABI.
       - run: flutter build apk --release --target-platform android-arm64

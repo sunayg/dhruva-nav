@@ -15,6 +15,10 @@ cargo clippy --workspace -- -D warnings
 
 The Flutter app (`app/`) is added in a later stage.
 
+## Release
+
+A person releases a version by pushing a tag such as `v0.2.0`; CI builds the files into a draft GitHub Release for review. See [How to release](docs/releasing.md).
+
 ## Licence
 
 GPL-3.0-or-later. See `LICENSE`.
