@@ -77,8 +77,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
   sound may be on), the alarm screen and the SIMULATOR banner never fold
   or hide.
 - The alarm's Stop button stays full size (56 px).
-- Night mode: red on black, no white anywhere. Day, Dusk and Night apply
-  to every screen and to chart tiles.
+- Night mode: no white anywhere. Screens are red on black; vector charts
+  use the S-52 night colours. Day, Dusk and Night apply to every screen
+  and to every chart.
 
 ## Safety and failure
 - Fail safe: a lost GPS or lost contact raises an alarm, never silence.

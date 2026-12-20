@@ -1,6 +1,6 @@
 # Vector chart drawing — design
 
-Date: 2026-12-20. Status: draft for approval. Settles open item §9 ("Vector
+Date: 2026-12-20. Status: draft for approval (builder check done). Settles open item §9 ("Vector
 chart drawing") of `2026-12-19-dhruva-nav-design.md`, which must be decided
 before stage 2.
 
@@ -50,7 +50,7 @@ current view, with text and symbols kept upright.
   or stale after a setting changes.
 - S-52 rules written in Dart. Safety-related chart logic lives in Rust, like
   all other safety logic.
-- Panning a vector chart stutters on the target tablet.
+- Panning a vector chart stutters on the target tablet (see Performance).
 
 ## Constraints
 
@@ -62,6 +62,7 @@ current view, with text and symbols kept upright.
 - Quilting chooses charts per tile (`2026-12-20-chart-groups-and-quilting-design.md`,
   approach 2). Vector charts take part in the same quilt as raster charts.
 - Both Compact and Comfortable UI sizes, and Day, Dusk and Night, apply.
+- Builds on the chart groups and quilting work, merged in #5.
 
 ## Approaches considered
 
@@ -107,9 +108,53 @@ skipped, as for raster charts.
 setting makes the engine rebuild the affected draw lists. Painters never
 re-interpret settings.
 
-**Quilt.** Draw lists are made per tile-sized area and zoom, so the quilt's
-per-tile chart choice applies to vector charts too. Where a vector chart wins
-an area, raster tiles there are not drawn over it.
+**Quilt: raster and vector together.** Vector charts join the same quilt as
+raster charts, chosen per tile with the quilting rules. Where a raster and a
+vector chart cover the same water, the more detailed one wins, whatever its
+kind. At equal scale the vector chart wins: it is official, sharp and stays
+readable when rotated. Users who want a different set use chart groups. In
+each area only the winner draws: the raster renderer leaves out areas a
+vector chart won, and the draw lists leave out areas a raster chart won, so
+the two layers never overlap. (Decided 2026-12-20.)
+
+**Night colours.** Vector charts use the official S-52 night colour table,
+not the app's red-on-black, because forcing every colour to red would make
+shallow water, the safety contour and dangers look alike. The rule that
+holds for vector charts is no white anywhere: any S-52 night colour close to
+white is dimmed. Screens stay red on black. `CLAUDE.md` says the same.
+(Decided 2026-12-20.)
+
+**Display settings: one set, in the engine.** The S-52 display settings
+(safety depth, shallow and deep contours, display category, text on or off)
+are held by the engine and shared by every device and every headless image,
+like chart groups. Two devices aboard never show different safety contours.
+Stage 2 adds a "Vector charts" section in Settings for them. Defaults are
+OpenCPN's: shallow 2 m, safety 3 m, deep 6 m, standard display. *(Builder
+check: my call.)*
+
+**Updates and object details.** S-57 update files (`.001`, `.002`, …) and new
+editions are applied in stage 2, because showing a chart without its updates
+is showing a stale chart. The prepared form is rebuilt when a cell's updates
+or edition change. Tapping a vector chart shows the objects under the finger
+with their details, so the prepared form keeps feature attributes and the
+engine offers a query beside the draw lists. *(Builder check: my call.)*
+
+**Symbol size and labels.** S-52 gives symbol and text sizes in millimetres.
+They are drawn at that physical size using the screen's pixel density; the
+Compact/Comfortable setting does not change them. The engine removes
+overlapping labels when it builds a draw list, with the pixel density as an
+input (headless images take a density parameter, default 1), so the painters
+still make no choices about what is shown. *(Builder check: my call.)*
+
+**Performance.** The target tablet is a Lenovo Tab M10, a budget Android
+tablet (several generations exist; plan for the slowest still sold, with
+about 3 GB of memory and a modest GPU). On it, with a dense harbour ENC:
+- panning and zooming hold at least 30 frames a second, aiming at 60;
+- a display-setting change shows within 1 second;
+- a chart already prepared opens within 2 seconds.
+To get there, the engine sends areas already cut into triangles, so the app
+draws them in one GPU call per colour without working out shapes itself.
+*(Builder check: tablet from the user; numbers and triangles my call.)*
 
 **Symbols.** The S-52 symbol and pattern library is sent to the app once (for
 example as an image atlas plus a table), not inside every draw list.
@@ -117,12 +162,12 @@ example as an image atlas plus a table), not inside every draw list.
 ## Left to the builder
 
 - The draw-list format and how it crosses the bridge (`flutter_rust_bridge`
-  types or a compact binary).
+  types or a compact binary), within the triangles rule above.
 - The prepared-chart format and where it is cached.
 - The draw-list cache: size of an area, which zooms, eviction (must be
   bounded).
 - How the Flutter vector layer is built (a custom `flutter_map` layer or
   painter) and how it batches drawing.
-- Text placement and overlap rules (S-52 text groups, collision handling).
+- Text placement within S-52's rules (text groups, priorities), done in the engine.
 - Which OpenCPN S-52 code and assets to port and which to rewrite.
 - The order S-57 and CM93 are built in within stage 2.
