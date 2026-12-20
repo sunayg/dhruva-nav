@@ -173,7 +173,7 @@ fn dredged_area_gets_pattern_and_dashed_edge() {
     }));
     assert!(out.contains(&Instruction::Line {
         style: LineKind::Dashed,
-        width_px: 1.0,
+        width_units: 1.0,
         colour: "CHGRF".into()
     }));
 }
@@ -191,7 +191,7 @@ fn safety_contour_is_bold() {
         safe,
         [Instruction::Line {
             style: LineKind::Solid,
-            width_px: 2.0,
+            width_units: 2.0,
             colour: "DEPSC".into()
         }]
     );
@@ -205,7 +205,7 @@ fn safety_contour_is_bold() {
         plain,
         [Instruction::Line {
             style: LineKind::Solid,
-            width_px: 1.0,
+            width_units: 1.0,
             colour: "DEPCN".into()
         }]
     );
@@ -220,7 +220,7 @@ fn safety_contour_is_bold() {
         poor,
         [Instruction::Line {
             style: LineKind::Dashed,
-            width_px: 2.0,
+            width_units: 2.0,
             colour: "DEPSC".into()
         }]
     );
@@ -235,7 +235,7 @@ fn safety_contour_is_next_deeper_contour_of_the_cell() {
     ];
     let ctx = CellContext::from_features(&features);
     let width = |f: &Feature, s: &S52Settings| match run("DEPCNT02", f, s, &ctx).as_slice() {
-        [Instruction::Line { width_px, .. }] => *width_px,
+        [Instruction::Line { width_units, .. }] => *width_units,
         other => panic!("{other:?}"),
     };
     let s = S52Settings {
@@ -282,7 +282,7 @@ fn safety_contour_beyond_deep_depth_is_still_shown() {
         run("DEPCNT02", &features[2], &s, &ctx),
         [Instruction::Line {
             style: LineKind::Solid,
-            width_px: 2.0,
+            width_units: 2.0,
             colour: "DEPSC".into()
         }]
     );
@@ -529,14 +529,14 @@ fn light_sector_arcs() {
                 from_deg,
                 to_deg,
                 colour,
-                width_px,
+                width_units,
                 radius_mm,
                 leg_mm,
             } => Some((
                 *from_deg,
                 *to_deg,
                 colour.as_str(),
-                *width_px,
+                *width_units,
                 *radius_mm,
                 *leg_mm,
             )),
@@ -568,7 +568,7 @@ fn light_sector_arcs() {
         from_deg: 300.0,
         to_deg: 390.0,
         colour: "LITGN".into(),
-        width_px: 2.0,
+        width_units: 2.0,
         leg_mm: 0.0,
     }));
     // Obscured sector.
@@ -654,7 +654,7 @@ fn arc_instruction_parses() {
             from_deg: 300.0,
             to_deg: 390.0,
             colour: "LITRD".into(),
-            width_px: 2.0,
+            width_units: 2.0,
             leg_mm: 0.0,
         })]
     );
@@ -686,10 +686,10 @@ fn unknown_csp_is_question_mark() {
     assert_eq!(conditional("", &f, &s, &empty()), ["SY(QUESMRK1)"]);
 }
 
-fn ls(style: LineKind, width_px: f32, colour: &str) -> Instruction {
+fn ls(style: LineKind, width_units: f32, colour: &str) -> Instruction {
     Instruction::Line {
         style,
-        width_px,
+        width_units,
         colour: colour.to_string(),
     }
 }

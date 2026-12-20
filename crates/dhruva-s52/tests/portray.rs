@@ -304,17 +304,17 @@ fn parses_every_instruction_form() {
         [
             I::Line {
                 style: LineKind::Dashed,
-                width_px: 2.0,
+                width_units: 2.0,
                 colour: "CHMGF".into()
             },
             I::Line {
                 style: LineKind::Solid,
-                width_px: 1.0,
+                width_units: 1.0,
                 colour: "CHBLK".into()
             },
             I::Line {
                 style: LineKind::Dotted,
-                width_px: 1.0,
+                width_units: 1.0,
                 colour: "CHBLK".into()
             }
         ]

@@ -43,7 +43,8 @@ pub enum Instruction {
     },
     Line {
         style: LineKind,
-        width_px: f32,
+        /// S-52 width units (one unit is 0.32 mm), not pixels.
+        width_units: f32,
         colour: String,
     },
     /// A complex line style (`LC`), by name.
@@ -59,7 +60,7 @@ pub enum Instruction {
     AreaPattern {
         name: String,
     },
-    /// A light sector arc, written `AR(colour,width_px,from_deg,to_deg,
+    /// A light sector arc, written `AR(colour,width_units,from_deg,to_deg,
     /// radius_mm)` by the conditional procedures (a Dhruva form; not in
     /// `chartsymbols.xml`). `from_deg` and `to_deg` are the charted sector
     /// limits (S-57 SECTR1 and SECTR2): true bearings *from seaward*
@@ -76,7 +77,8 @@ pub enum Instruction {
         from_deg: f32,
         to_deg: f32,
         colour: String,
-        width_px: f32,
+        /// S-52 width units, as for `Line`.
+        width_units: f32,
         leg_mm: f32,
     },
     /// `hjust`: 1 centre, 2 right, 3 left. `vjust`: 1 bottom, 2 centre,
@@ -273,7 +275,7 @@ fn parse_item(item: &str) -> Option<Parsed> {
                 "DOTT" => LineKind::Dotted,
                 _ => return None,
             },
-            width_px: width
+            width_units: width
                 .parse::<f32>()
                 .ok()
                 .filter(|w| w.is_finite() && *w >= 0.0)?,
@@ -305,7 +307,7 @@ fn parse_item(item: &str) -> Option<Parsed> {
                 from_deg: num(from)?,
                 to_deg: num(to)?,
                 colour: word(colour)?.to_string(),
-                width_px: non_negative(width)?,
+                width_units: non_negative(width)?,
                 leg_mm,
             })
         }

@@ -717,7 +717,7 @@ impl Builder<'_> {
                 }
                 Instruction::Line {
                     style,
-                    width_px,
+                    width_units,
                     colour,
                 } => {
                     let dash = match style {
@@ -726,7 +726,7 @@ impl Builder<'_> {
                         LineKind::Dotted => drawlist::LineKind::Dot,
                     };
                     let colour = self.colours.get(&colour);
-                    let width = self.width_px(width_px);
+                    let width = self.width_px(width_units);
                     self.stroke(shape.strokes(), colour, width, dash, priority, section);
                 }
                 Instruction::ComplexLine { style } => {
@@ -774,12 +774,12 @@ impl Builder<'_> {
                     from_deg,
                     to_deg,
                     colour,
-                    width_px,
+                    width_units,
                     leg_mm,
                 } => {
                     if let Shape::Point(c) = shape {
                         let colour = self.colours.get(&colour);
-                        let width = self.width_px(width_px);
+                        let width = self.width_px(width_units);
                         self.arc(
                             c, radius_mm, from_deg, to_deg, colour, width, leg_mm, priority,
                             section,
