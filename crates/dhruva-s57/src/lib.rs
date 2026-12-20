@@ -17,5 +17,8 @@ mod update;
 pub use cell::{Feature, Geometry, Prim, S57Cell, StrokePart};
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
-pub use prepared::{PREPARED_VERSION, PreparedCell, depth_contours, open_prepared};
+pub use prepared::{
+    CellMeta, PREPARED_VERSION, PreparedCell, SourceStamp, depth_contours, open_prepared,
+    prepared_meta, prune_prepared,
+};
 pub use update::{UpdateIssue, update_files};
