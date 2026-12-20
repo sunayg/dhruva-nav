@@ -16,6 +16,7 @@ import 'package:flutter_map/flutter_map.dart' show MapCamera;
 import '../../engine/engine_api.dart';
 import 'draw_list.dart';
 import 'symbol_atlas.dart';
+import 'tile_images.dart';
 
 /// The bundled chart font (`assets/fonts/`), the engine's DejaVu Sans, so
 /// text boxes match the engine's de-overlap.
@@ -42,6 +43,11 @@ const _ringReach = 8192.0;
 
 /// Triangles reaching further than this past the tile are cut to it.
 const _areaReach = 1024.0;
+
+/// Device pixels a tile image reaches past its tile on each side, so an
+/// image placed to the nearest pixel during a gesture still covers the
+/// tile.
+const _imageMargin = 2;
 
 /// The engine's `sane_px_per_mm`.
 double sanePxPerMm(double v) =>
@@ -352,18 +358,43 @@ class _Text extends _Op {
 /// tile's labels in list order, so the same text wins on every frame with
 /// the same tiles; a label can still change once when a tile arrives.
 /// Symbols are never left out.
+///
+/// With [images] (ruling R36), each tile's areas and lines are drawn once
+/// into an image, which later frames only copy. At rest the image is
+/// exactly the live drawing: it is drawn again when the zoom, the colour
+/// mode, the device pixel ratio or the sub-pixel place of the tile
+/// changed. While the map moves ([settled] false) an older image is
+/// copied instead, scaled and placed to the nearest pixel, slightly
+/// blurred until the map stops. A tile with no image, beyond the images
+/// one frame may draw, is drawn live. A rotated map is always drawn live.
 class VectorPainter extends CustomPainter {
   VectorPainter({
     required this.camera,
     required this.tiles,
     required this.style,
+    this.images,
+    this.devicePixelRatio = 1.0,
+    this.settled = true,
+    this.tick = 0,
   });
 
   final MapCamera camera;
   final List<VectorTileView> tiles;
   final VectorStyle style;
 
+  /// Tile images to draw from and keep; none: every frame is drawn live.
+  final VectorTileImages? images;
+  final double devicePixelRatio;
+
+  /// The map has stopped moving: images not exactly right are drawn again.
+  final bool settled;
+
+  /// Changed by the layer to repaint for the images one frame left over.
+  final int tick;
+
   static final _atlasPaint = Paint()..filterQuality = FilterQuality.low;
+  static final _imagePaint = Paint();
+  static final _scaledImagePaint = Paint()..filterQuality = FilterQuality.low;
 
   /// Screen boxes of the texts drawn this frame, across all tiles: left,
   /// top, right, bottom for each of the first [_textCount]. Reused from
@@ -411,8 +442,14 @@ class VectorPainter extends CustomPainter {
       for (final t in tiles)
         if (!t.tile.disposed) (t, _Xform(camera, t.z, t.x, t.y)),
     ]..sort((a, b) => _byTile(a.$1, b.$1));
+    final cache = images;
+    cache?.beginFrame();
     for (final (view, xf) in views) {
-      _geometry(canvas, view.tile, xf);
+      if (cache != null && xf.axisAligned) {
+        _cachedGeometry(canvas, cache, view, xf);
+      } else {
+        _geometry(canvas, view.tile, xf);
+      }
     }
     _textCount = 0;
     for (final (view, xf) in views) {
@@ -427,13 +464,117 @@ class VectorPainter extends CustomPainter {
     }
   }
 
-  void _geometry(Canvas canvas, PreparedTile tile, _Xform xf) {
+  /// A tile's areas and lines from its image: drawn into a new image when
+  /// the one kept is not right (see the class comment), live when this
+  /// frame may draw no more images.
+  void _cachedGeometry(
+    Canvas canvas,
+    VectorTileImages cache,
+    VectorTileView view,
+    _Xform xf,
+  ) {
+    final tile = view.tile;
+    final r = xf.screenRect;
+    if (tile._geom.isEmpty || r.isEmpty) return;
+    final dpr = devicePixelRatio;
+    // The tile's origin in device pixels.
+    final ox = xf.ox * dpr, oy = xf.oy * dpr;
+    var img = cache.lookup(view);
+    if (img != null &&
+        (!identical(img.colours, style.colours) ||
+            img.devicePixelRatio != dpr)) {
+      img = null;
+    }
+    final exact =
+        img != null &&
+        img.scale == xf.scale &&
+        _whole(ox - img.contentX) &&
+        _whole(oy - img.contentY);
+    if (img == null || (!exact && settled)) {
+      if (!cache.reserveRender()) {
+        _geometry(canvas, tile, xf);
+        return;
+      }
+      img = _render(tile, xf, r, dpr, ox, oy);
+      cache.put(view, img);
+    }
+    final k = xf.scale / img.scale;
+    canvas.save();
+    canvas.clipRect(r, doAntiAlias: false);
+    canvas.scale(1 / dpr);
+    if (k == 1) {
+      canvas.drawImage(
+        img.image,
+        Offset(
+          (ox - img.contentX).roundToDouble(),
+          (oy - img.contentY).roundToDouble(),
+        ),
+        _imagePaint,
+      );
+    } else {
+      final w = img.image.width.toDouble(), h = img.image.height.toDouble();
+      canvas.drawImageRect(
+        img.image,
+        Rect.fromLTWH(0, 0, w, h),
+        Rect.fromLTWH(
+          ox - img.contentX * k,
+          oy - img.contentY * k,
+          w * k,
+          h * k,
+        ),
+        _scaledImagePaint,
+      );
+    }
+    canvas.restore();
+  }
+
+  static bool _whole(double v) => (v - v.roundToDouble()).abs() < 1e-3;
+
+  /// Draws the tile's areas and lines into an image of device pixels, just
+  /// as [_geometry] draws them on screen, a little past the tile's rect.
+  VectorTileImage _render(
+    PreparedTile tile,
+    _Xform xf,
+    Rect r,
+    double dpr,
+    double ox,
+    double oy,
+  ) {
+    final left = (r.left * dpr).floor() - _imageMargin;
+    final top = (r.top * dpr).floor() - _imageMargin;
+    final right = (r.right * dpr).ceil() + _imageMargin;
+    final bottom = (r.bottom * dpr).ceil() + _imageMargin;
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec)
+      ..translate(-left.toDouble(), -top.toDouble())
+      ..scale(dpr);
+    _geometry(c, tile, xf, clip: r.inflate(_imageMargin / dpr));
+    final picture = rec.endRecording();
+    final image = picture.toImageSync(right - left, bottom - top);
+    picture.dispose();
+    return VectorTileImage(
+      image: image,
+      left: left,
+      top: top,
+      contentX: ox - left,
+      contentY: oy - top,
+      scale: xf.scale,
+      devicePixelRatio: dpr,
+      colours: style.colours,
+    );
+  }
+
+  /// A tile's areas and lines, drawn live. An axis-aligned tile is cut to
+  /// [clip], by default its screen rect.
+  void _geometry(Canvas canvas, PreparedTile tile, _Xform xf, {Rect? clip}) {
     if (tile._geom.isEmpty) return;
     canvas.save();
     var open = false;
     void openRun() {
       canvas.save();
-      if (xf.axisAligned) canvas.clipRect(xf.screenRect, doAntiAlias: false);
+      if (xf.axisAligned) {
+        canvas.clipRect(clip ?? xf.screenRect, doAntiAlias: false);
+      }
       canvas.transform(xf.m);
       if (!xf.axisAligned) {
         canvas.clipRect(
@@ -586,6 +727,10 @@ class VectorPainter extends CustomPainter {
   bool shouldRepaint(VectorPainter old) =>
       !identical(old.camera, camera) ||
       !identical(old.style, style) ||
+      !identical(old.images, images) ||
+      old.devicePixelRatio != devicePixelRatio ||
+      old.settled != settled ||
+      old.tick != tick ||
       !listEquals(old.tiles, tiles);
 }
 

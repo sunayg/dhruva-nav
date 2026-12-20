@@ -9,13 +9,16 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera;
+import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../../engine/engine_api.dart';
 import '../engine_tile_provider.dart' show RenderQueue;
 import 'draw_list.dart';
 import 'symbol_atlas.dart';
+import 'tile_images.dart';
 import 'vector_painter.dart';
 
 /// A cached tile: (z, x, y, generation).
@@ -51,6 +54,10 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// Tiles kept at least (a tile with no vector chart counts too).
   static const minCached = 256;
 
+  /// The map counts as stopped this long after its last move: then tile
+  /// images not drawn for the current view are drawn again (ruling R36).
+  static const settleAfter = Duration(milliseconds: 200);
+
   /// Tiles kept now: [minCached], or twice the visible tiles on a screen
   /// large enough to show more (ruling R25). So the visible tiles never
   /// push each other out, and the cache stays bounded by the screen size.
@@ -71,6 +78,19 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   final _failed = <VectorTileKey>{};
   Timer? _retry;
   Set<VectorTileKey> _wanted = const {};
+
+  /// Each tile's areas and lines as an image (ruling R36), bounded in
+  /// bytes.
+  final _images = VectorTileImages();
+  bool _settled = true;
+  Timer? _settleTimer;
+  (LatLng, double, double)? _lastView;
+
+  /// Bumped to repaint when a frame left tiles without their image.
+  int _tick = 0;
+
+  @visibleForTesting
+  VectorTileImages get debugImages => _images;
 
   VectorStyle? _style;
   int _styleToken = 0;
@@ -106,6 +126,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void dispose() {
     _styleToken++;
+    _settleTimer?.cancel();
     _clear();
     _style?.atlas?.dispose();
     super.dispose();
@@ -115,10 +136,23 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     _retry?.cancel();
     _retry = null;
     _failed.clear();
+    _images.clear();
     for (final t in _cache.values) {
       t?.dispose();
     }
     _cache.clear();
+  }
+
+  /// Frees a tile and its images.
+  void _drop(PreparedTile? tile) {
+    if (tile == null) return;
+    _images.removeTile(tile);
+    tile.dispose();
+  }
+
+  void _settle() {
+    _settleTimer = null;
+    if (mounted) setState(() => _settled = true);
   }
 
   /// The colours and atlas of [mode]. The old atlas is disposed of at
@@ -184,12 +218,31 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     }
     _wanted = wanted;
     _capacity = math.max(minCached, 2 * wanted.length);
+    final view = (camera.center, camera.zoom, camera.rotation);
+    if (_lastView != null && _lastView != view) {
+      _settled = false;
+      _settleTimer?.cancel();
+      _settleTimer = Timer(settleAfter, _settle);
+    }
+    _lastView = view;
+    // A frame that left tiles without their image asks for one more.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _images.wantsMore) setState(() => _tick++);
+    });
     // Its own layer: a repaint elsewhere (the boat on a GPS fix) does not
     // replay the vector draw, and the painter repaints only on a change.
     return RepaintBoundary(
       child: SizedBox.expand(
         child: CustomPaint(
-          painter: VectorPainter(camera: camera, tiles: views, style: _style!),
+          painter: VectorPainter(
+            camera: camera,
+            tiles: views,
+            style: _style!,
+            images: _images,
+            devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+            settled: _settled,
+            tick: _tick,
+          ),
         ),
       ),
     );
@@ -239,11 +292,11 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       _failed.remove(key);
     }
     setState(() {
-      _cache.remove(key)?.dispose();
+      _drop(_cache.remove(key));
       _cache[key] = tile;
       while (_cache.length > _capacity) {
         final oldest = _cache.keys.first;
-        _cache.remove(oldest)?.dispose();
+        _drop(_cache.remove(oldest));
       }
     });
   }
@@ -255,7 +308,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     if (!mounted || _failed.isEmpty) return;
     setState(() {
       for (final key in _failed) {
-        if (_cache.containsKey(key)) _cache.remove(key)?.dispose();
+        if (_cache.containsKey(key)) _drop(_cache.remove(key));
       }
       _failed.clear();
     });
