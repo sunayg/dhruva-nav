@@ -287,7 +287,7 @@ void main() {
     expect(painterOf(tester).tiles, isEmpty);
   });
 
-  testWidgets('tile_that_fails_to_prepare_is_cached_and_not_asked_again', (
+  testWidgets('tile_that_fails_to_prepare_waits_for_the_back_off', (
     tester,
   ) async {
     // Not a FormatException: any error preparing a tile.
@@ -314,6 +314,58 @@ void main() {
     }
     expect(api.vectorTileRequests.length, n);
     expect(painterOf(tester).tiles, isEmpty);
+    // After the back-off they are asked again, once each.
+    VectorChartLayerState.debugPrepareTile = null;
+    await tester.pump(VectorChartLayerState.retryAfter);
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(api.vectorTileRequests.length, 2 * n);
+    expect(painterOf(tester).tiles.length, n);
+  });
+
+  testWidgets('tile_the_engine_fails_is_retried_after_a_back_off', (
+    tester,
+  ) async {
+    var failing = true;
+    api.onVectorTile = (z, x, y) => failing
+        ? Future.error(StateError('cell could not be loaded'))
+        : Future.value(FakeEngineApi.drawListSample);
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final n = visibleAt9().length;
+    expect(api.vectorTileRequests.length, n);
+    expect(painterOf(tester).tiles, isEmpty);
+    // Not asked again on every frame before the back-off ...
+    await tester.pump(
+      VectorChartLayerState.retryAfter - const Duration(milliseconds: 100),
+    );
+    expect(api.vectorTileRequests.length, n);
+    // ... still failing after it: asked once more, then waits again.
+    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(api.vectorTileRequests.length, 2 * n);
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.vectorTileRequests.length, 2 * n);
+    // The engine recovers: the next retry draws the tiles, and then
+    // they are not asked again.
+    failing = false;
+    await tester.pump(VectorChartLayerState.retryAfter);
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(api.vectorTileRequests.length, 3 * n);
+    expect(painterOf(tester).tiles.length, n);
+    await tester.pump(VectorChartLayerState.retryAfter * 2);
+    expect(api.vectorTileRequests.length, 3 * n);
   });
 
   testWidgets('layer_paints_in_its_own_repaint_boundary', (tester) async {

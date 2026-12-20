@@ -56,8 +56,8 @@ use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, QuiltSettings, ScanOptions,
-    TileRenderer,
+    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
+    ScanOptions, TileRenderer,
 };
 use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
 use dhruva_s52::{
@@ -120,6 +120,11 @@ pub struct EngineConfig {
     /// Test hook: no background tick; the test calls `Engine::tick`.
     #[doc(hidden)]
     pub no_tick_thread: bool,
+    /// Test hook: bytes of prepared ENC cells kept in memory (`None`: the
+    /// default, `PREPARED_CACHE_BYTES`). 0 loads a cell again for every
+    /// tile.
+    #[doc(hidden)]
+    pub prepared_cache_bytes: Option<usize>,
 }
 
 impl EngineConfig {
@@ -129,6 +134,7 @@ impl EngineConfig {
             chart_dirs,
             clock: None,
             no_tick_thread: false,
+            prepared_cache_bytes: None,
         }
     }
 }
@@ -190,20 +196,43 @@ struct Charts {
     /// Encoded draw lists of vector tiles; an empty list means "no ENC in
     /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
     vectors: DrawListCache,
+    /// Vector charts that scanned well but could no longer be loaded (a
+    /// card pulled, a file damaged). Left out of the quilt like hidden
+    /// charts, so a raster chart or the base map shows where they were
+    /// instead of an empty sea; listed in `errors`. Forgotten by the next
+    /// scan. Bounded by the catalog.
+    failed_cells: HashSet<PathBuf>,
 }
 
 impl Charts {
     /// Rebuild the renderer from the catalog and the current settings.
+    /// Cells that failed to load are left out as if hidden (never saved as
+    /// hidden).
     fn rebuild(&mut self) {
         self.renderer = Arc::new(TileRenderer::new(
             self.catalog.clone(),
             QuiltSettings {
                 detail: self.detail,
                 group: self.group.clone(),
-                hidden: self.hidden.clone(),
+                hidden: self.hidden.union(&self.failed_cells).cloned().collect(),
             },
         ));
         self.drawing_changed();
+    }
+
+    /// Record that the vector chart at `path` could not be loaded: listed
+    /// in the chart errors and left out of the quilt. True when it is new
+    /// (the caller then sends `ChartsChanged`).
+    fn cell_failed(&mut self, path: &Path, why: String) -> bool {
+        if !self.failed_cells.insert(path.to_path_buf()) {
+            return false;
+        }
+        self.errors.push((
+            path.to_path_buf(),
+            format!("vector chart could not be loaded: {why}"),
+        ));
+        self.rebuild();
+        true
     }
 
     /// What is drawn has changed: cached draw lists are stale.
@@ -216,6 +245,7 @@ impl Charts {
     fn install(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
         self.catalog = catalog;
         self.errors = errors;
+        self.failed_cells.clear();
         self.scanned = true;
         self.rebuild();
     }
@@ -246,8 +276,9 @@ fn normalise_group(g: &ChartGroup) -> ChartGroup {
 struct Inner {
     clock: Clock,
     db_path: PathBuf,
-    /// Where ENC cells are prepared (`data_dir/prepared`).
-    prepared_dir: PathBuf,
+    /// Where ENC cells are prepared (`data_dir/prepared`), and how many
+    /// bytes of them are kept in memory.
+    scan_options: ScanOptions,
     core: Mutex<Core>,
     charts: Mutex<Charts>,
     /// Signalled when `first_scan_done` is set.
@@ -282,9 +313,10 @@ fn usable_for_nav(fix: &PositionFix) -> bool {
             .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
 }
 
-/// Scan `dirs`, ENC cells prepared in `prepared_dir` (kept across runs).
-fn scan(dirs: &[PathBuf], prepared_dir: &Path) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
-    let report = Catalog::scan_with_options(dirs, &ScanOptions::new(prepared_dir.to_path_buf()));
+/// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
+/// runs).
+fn scan(dirs: &[PathBuf], options: &ScanOptions) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
+    let report = Catalog::scan_with_options(dirs, options);
     let errors = report
         .errors
         .into_iter()
@@ -435,7 +467,10 @@ impl Engine {
         let inner = Arc::new(Inner {
             clock,
             db_path,
-            prepared_dir: cfg.data_dir.join(PREPARED_DIR),
+            scan_options: ScanOptions {
+                cell_cache_bytes: cfg.prepared_cache_bytes.unwrap_or(PREPARED_CACHE_BYTES),
+                ..ScanOptions::new(cfg.data_dir.join(PREPARED_DIR))
+            },
             core: Mutex::new(Core {
                 store,
                 boat_gps,
@@ -462,6 +497,7 @@ impl Engine {
                 first_scan_done: false,
                 s52,
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
+                failed_cells: HashSet::new(),
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
@@ -482,10 +518,10 @@ impl Engine {
 
         // Only now, with the watch restored and ticking, read the charts.
         let weak = Arc::downgrade(&inner);
-        let prepared_dir = inner.prepared_dir.clone();
+        let options = inner.scan_options.clone();
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs, prepared_dir));
+            .spawn(move || first_scan(weak, dirs, options));
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");
@@ -542,8 +578,12 @@ impl Engine {
     /// Not tied to a colour mode: colours are indices into
     /// [`Engine::s52_colours`]. `px_per_mm` sizes symbols, text and lines
     /// (a bad value becomes the app's). A cached list is returned as is,
-    /// without a copy. A cell that cannot be loaded is skipped (and named
-    /// on stderr); a tile off the world is `InvalidInput`.
+    /// without a copy. A tile off the world is `InvalidInput`.
+    ///
+    /// A cell that cannot be loaded is skipped and the list is not cached.
+    /// The first time, the cell is named in [`Engine::chart_errors`], left
+    /// out of the quilt (so raster charts and the base map are no longer
+    /// cut under it) and `ChartsChanged` is sent, once per cell.
     pub fn vector_tile(
         &self,
         z: u8,
@@ -562,12 +602,16 @@ impl Engine {
         };
         // Built with no lock held.
         let (sources, clip_out) = renderer.vector_cells_for(tile);
+        let mut failed: Vec<(PathBuf, String)> = Vec::new();
         let cells: Vec<_> = sources
             .iter()
             .filter_map(|s| {
                 let enc = s.as_vector()?;
                 enc.prepared()
-                    .map_err(|e| eprintln!("dhruva: vector chart skipped: {e}"))
+                    .map_err(|e| {
+                        eprintln!("dhruva: vector chart skipped: {e}");
+                        failed.push((s.info().path.clone(), e.to_string()));
+                    })
                     .ok()
             })
             .collect();
@@ -589,14 +633,34 @@ impl Engine {
             })?;
             Arc::new(list)
         };
-        {
+        let newly_failed = {
             let mut c = lock(&self.inner.charts);
-            // Kept only if nothing changed while it was built.
-            if c.generation == key.generation {
+            // Only against the chart set it was built from: a rescan or a
+            // settings change since may have fixed or dropped the cell, and
+            // a later tile then tries it again.
+            if c.generation != key.generation {
+                false
+            } else if failed.is_empty() {
                 c.vectors.insert(key, bytes.clone());
+                false
+            } else {
+                // Never cached: it lacks a cell. Every newly failed cell
+                // counts (no short-circuit).
+                failed
+                    .into_iter()
+                    .fold(false, |new, (path, why)| c.cell_failed(&path, why) | new)
             }
+        };
+        if newly_failed {
+            self.inner.emit(EngineEvent::ChartsChanged);
         }
         Ok((!bytes.is_empty()).then_some(bytes))
+    }
+
+    /// Test hook: draw lists held in the vector tile cache.
+    #[doc(hidden)]
+    pub fn cached_vector_tiles(&self) -> usize {
+        lock(&self.inner.charts).vectors.len()
     }
 
     /// The S-52 colour table of `mode`: index = colour id of a draw list.
@@ -695,7 +759,7 @@ impl Engine {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let (catalog, scan_errors) = scan(&dirs, &self.inner.prepared_dir);
+        let (catalog, scan_errors) = scan(&dirs, &self.inner.scan_options);
         errors.extend(scan_errors.iter().cloned());
         let renderer = {
             let mut c = lock(&self.inner.charts);
@@ -713,7 +777,8 @@ impl Engine {
         catalog.charts().into_iter().cloned().collect()
     }
 
-    /// Files and folders that failed in the latest chart scan.
+    /// Files and folders that failed in the latest chart scan, and vector
+    /// charts that could not be loaded since.
     pub fn chart_errors(&self) -> Vec<(PathBuf, String)> {
         lock(&self.inner.charts).errors.clone()
     }
@@ -1115,8 +1180,8 @@ impl Drop for Engine {
 
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
-fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, prepared_dir: PathBuf) {
-    let (catalog, errors) = scan(&dirs, &prepared_dir);
+fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions) {
+    let (catalog, errors) = scan(&dirs, &options);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
         let mut c = lock(&inner.charts);

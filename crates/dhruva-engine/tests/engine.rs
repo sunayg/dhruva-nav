@@ -44,6 +44,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         chart_dirs: vec![],
         clock: Some(Arc::new(move || c.now())),
         no_tick_thread: true,
+        prepared_cache_bytes: None,
     }
 }
 
@@ -1576,6 +1577,124 @@ mod vectors {
         let after = tile_bytes(&e, t).unwrap();
         assert_ne!(before, after);
         assert!(clip_outs(&after) > 0, "the finer KAP cuts the cell");
+    }
+
+    /// `fixture`, plus a one-colour KAP coarser than the cell under the
+    /// whole of `enc_tile_z15()`, opened with no prepared cell kept in
+    /// memory (every tile loads its cells again).
+    fn fixture_over_kap() -> (Fx, Engine) {
+        let f = fixture((0.0, 5.0));
+        let tb = tile_bounds(enc_tile_z15());
+        solid_kap(
+            &f.charts.join("coarse.kap"),
+            Bounds {
+                south: tb.south - 0.05,
+                west: tb.west - 0.05,
+                north: tb.north + 0.05,
+                east: tb.east + 0.05,
+            },
+            50_000,
+        );
+        let mut cfg = config(&f.root, &f.clock);
+        cfg.prepared_cache_bytes = Some(0);
+        let e = open(cfg);
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        (f, e)
+    }
+
+    /// A z15 tile over the cell, where the quilt draws both the cell and
+    /// a 1:50 000 KAP under it.
+    fn enc_tile_z15() -> TileId {
+        tile_at(
+            LatLon {
+                lat: 40.03,
+                lon: -73.98,
+            },
+            15,
+        )
+    }
+
+    fn centre_is_kap(e: &Engine, t: TileId) -> bool {
+        let png = e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap();
+        let p = decode(&png).get_pixel(128, 128).0;
+        // The KAP's colour (200, 20, 20), as drawn in Day.
+        p[0] > 150 && p[1] < 60 && p[2] < 60
+    }
+
+    #[test]
+    fn vector_chart_that_fails_to_load_is_reported_not_a_hole() {
+        let (f, e) = fixture_over_kap();
+        let t = enc_tile_z15();
+        // The cell draws, and the KAP is cut under it.
+        assert!(tile_bytes(&e, t).is_some());
+        assert!(!centre_is_kap(&e, t), "the KAP is cut under the cell");
+        assert!(e.chart_errors().is_empty());
+        // The card is pulled: the cell and its prepared copy are gone.
+        let cell = f.charts.join("DH5TEST1.000");
+        std::fs::remove_file(&cell).unwrap();
+        for p in prepared_files(&f.root.join("data").join("prepared")) {
+            std::fs::remove_file(p).unwrap();
+        }
+        let rx = e.subscribe();
+        // A tile not yet cached, so the cell must be loaded again.
+        let n = tile_at(
+            LatLon {
+                lat: 40.08,
+                lon: -73.92,
+            },
+            15,
+        );
+        assert_ne!(n, t);
+        let first = tile_bytes(&e, n);
+        assert!(first.is_none(), "the only cell is gone: nothing to draw");
+        // Named in the chart errors.
+        let errors = e.chart_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, cell);
+        assert!(errors[0].1.contains("DH5TEST1"), "{errors:?}");
+        // The list built without the cell was not cached.
+        assert_eq!(e.cached_vector_tiles(), 0);
+        // The KAP shows where the cell was, instead of open sea, and the
+        // cell's old list is gone too.
+        assert!(centre_is_kap(&e, t), "the KAP is no longer cut");
+        assert!(tile_bytes(&e, t).is_none());
+        // More tiles over the cell: no second error, no second event.
+        let _ = tile_bytes(&e, n);
+        let _ = tile_bytes(&e, t);
+        assert_eq!(e.chart_errors().len(), 1);
+        let changed = drain(&rx)
+            .into_iter()
+            .filter(|ev| *ev == EngineEvent::ChartsChanged)
+            .count();
+        assert_eq!(changed, 1, "one ChartsChanged for the newly failed cell");
+        // A rescan forgets the failure (the file is still gone: the scan
+        // reports it itself).
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.iter().all(|(p, _)| *p != cell), "{errs:?}");
+    }
+
+    #[test]
+    fn corrupt_prepared_copy_reloads_from_the_cell() {
+        let (f, e) = fixture_over_kap();
+        let t = enc_tile_z15();
+        assert!(tile_bytes(&e, t).is_some());
+        let dpc = prepared_files(&f.root.join("data").join("prepared"));
+        assert_eq!(dpc.len(), 1);
+        std::fs::write(&dpc[0], b"not a prepared cell").unwrap();
+        // A new tile, so the cell is loaded again (nothing is kept).
+        let n = tile_at(
+            LatLon {
+                lat: 40.08,
+                lon: -73.92,
+            },
+            15,
+        );
+        assert!(tile_bytes(&e, n).is_some());
+        assert!(e.chart_errors().is_empty());
+        assert!(!centre_is_kap(&e, t));
+        // The prepared copy was written again.
+        assert_ne!(std::fs::read(&dpc[0]).unwrap(), b"not a prepared cell");
     }
 
     #[test]

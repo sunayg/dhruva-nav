@@ -5,6 +5,7 @@
 /// above the raster tiles and below routes, tracks, marks and the boat.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -43,6 +44,10 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// At most this many tiles are asked of the engine at once.
   static const maxInFlight = 4;
 
+  /// A tile that failed (an engine error, or a list that cannot be drawn)
+  /// is kept as empty this long, then asked again.
+  static const retryAfter = Duration(seconds: 5);
+
   /// Tiles kept at least (a tile with no vector chart counts too).
   static const minCached = 256;
 
@@ -60,6 +65,11 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// null tile has no vector chart.
   final _cache = <VectorTileKey, PreparedTile?>{};
   final _pending = <VectorTileKey>{};
+
+  /// Tiles cached as empty because they failed, asked again when [_retry]
+  /// fires (one timer for all of them).
+  final _failed = <VectorTileKey>{};
+  Timer? _retry;
   Set<VectorTileKey> _wanted = const {};
 
   VectorStyle? _style;
@@ -102,6 +112,9 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   }
 
   void _clear() {
+    _retry?.cancel();
+    _retry = null;
+    _failed.clear();
     for (final t in _cache.values) {
       t?.dispose();
     }
@@ -211,10 +224,18 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       } catch (e) {
         // Any error, not only a bad list: the tile is kept as empty below.
         debugPrint('Vector tile $z/$x/$y cannot be drawn: $e');
+        failed = true;
       }
     }
-    // A failed tile is kept as empty until the next generation, so it is
-    // not asked again on every frame.
+    // A failed tile is kept as empty for [retryAfter], so it is not asked
+    // again on every frame, and then asked again: the engine may have
+    // recovered (a card back in, a cell reloaded).
+    if (failed) {
+      _failed.add(key);
+      _retry ??= Timer(retryAfter, _retryFailed);
+    } else {
+      _failed.remove(key);
+    }
     setState(() {
       _cache.remove(key)?.dispose();
       _cache[key] = tile;
@@ -222,6 +243,19 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         final oldest = _cache.keys.first;
         _cache.remove(oldest)?.dispose();
       }
+    });
+  }
+
+  /// Drops the failed tiles from the cache, so the next build asks for
+  /// those still in view.
+  void _retryFailed() {
+    _retry = null;
+    if (!mounted || _failed.isEmpty) return;
+    setState(() {
+      for (final key in _failed) {
+        if (_cache.containsKey(key)) _cache.remove(key)?.dispose();
+      }
+      _failed.clear();
     });
   }
 

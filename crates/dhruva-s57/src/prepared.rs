@@ -319,6 +319,11 @@ pub fn open_prepared(path: &Path, cache_dir: &Path) -> Result<PreparedCell, S57E
         edition: cell.edition,
     };
     // A cache that cannot be written only costs the next open some time.
-    let _ = write_dpc(&dpc, &header, &cell);
+    if let Err(e) = write_dpc(&dpc, &header, &cell) {
+        eprintln!(
+            "dhruva: prepared copy {} not written ({e}); the cell is read again next time",
+            dpc.display()
+        );
+    }
     Ok(PreparedCell::new(cell))
 }
