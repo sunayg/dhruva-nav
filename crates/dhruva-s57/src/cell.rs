@@ -83,12 +83,13 @@ pub struct S57Cell {
     /// Compilation scale denominator (DSPM CSCL).
     pub compilation_scale: u32,
     /// Where the cell has data, as rings read even-odd: every ring (outer
-    /// rings and holes) of the `M_COVR` areas with `CATCOV=1`, then the
-    /// outer rings of those with `CATCOV=2` (no coverage) that lie inside
-    /// the `CATCOV=1` rings (a point inside the ring is inside them,
-    /// even-odd). A `CATCOV=2` ring beside the `CATCOV=1` areas or filling
-    /// one of their holes is already uncovered and is left out: added, it
-    /// would read as covered. Empty when the cell has no `CATCOV=1` area.
+    /// rings and holes) of the `M_COVR` areas with `CATCOV=1`, then every
+    /// ring of each `M_COVR` area with `CATCOV=2` (no coverage) that lies
+    /// inside the `CATCOV=1` rings (a point inside the area, even-odd over
+    /// its own rings, is inside them). A `CATCOV=2` area beside the
+    /// `CATCOV=1` areas, round them, or filling one of their holes is
+    /// already uncovered and is left out: added, it would read as covered.
+    /// Empty when the cell has no `CATCOV=1` area.
     pub coverage: Vec<Vec<LatLon>>,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
@@ -209,9 +210,8 @@ impl Builder<'_> {
         }
     }
 
-    /// The feature, and its exterior rings if it is an area.
-    fn feature(&self, f: &RawFeature) -> Option<(Feature, Vec<Vec<LatLon>>)> {
-        let mut exteriors = Vec::new();
+    /// The feature, with its geometry.
+    fn feature(&self, f: &RawFeature) -> Option<Feature> {
         let mut strokes = None;
         // Strokes only when they differ from the geometry: an edge left out
         // or one with QUAPOS.
@@ -231,13 +231,7 @@ impl Builder<'_> {
                 let edges = self.used_edges(f, true);
                 strokes_of(&edges);
                 let rings = geometry::rings(&edges);
-                let mut out = Vec::with_capacity(rings.len());
-                for r in rings {
-                    if r.exterior {
-                        exteriors.push(r.points.clone());
-                    }
-                    out.push(r.points);
-                }
+                let out = rings.into_iter().map(|r| r.points).collect();
                 (Prim::Area, Geometry::Area(out))
             }
             // 255: no geometry (collection objects such as C_AGGR).
@@ -270,7 +264,7 @@ impl Builder<'_> {
             scamin,
             strokes,
         };
-        Some((feature, exteriors))
+        Some(feature)
     }
 }
 
@@ -328,7 +322,7 @@ impl S57Cell {
         let mut coverage = Vec::new();
         let mut no_coverage = Vec::new();
         for f in raw.features.iter().flatten() {
-            let Some((feature, exteriors)) = b.feature(f) else {
+            let Some(feature) = b.feature(f) else {
                 continue;
             };
             if feature.class == "M_COVR" {
@@ -337,7 +331,7 @@ impl S57Cell {
                     &feature.geometry,
                 ) {
                     (Some("1"), Geometry::Area(rings)) => coverage.extend(rings.iter().cloned()),
-                    (Some("2"), _) => no_coverage.extend(exteriors),
+                    (Some("2"), Geometry::Area(rings)) => no_coverage.push(rings.clone()),
                     _ => {}
                 }
             }
@@ -358,12 +352,12 @@ impl S57Cell {
                 .ok_or_else(|| corrupt("cell has no features"))?,
         };
 
-        // Only CATCOV=2 rings inside the CATCOV=1 coverage cut it.
-        let inside: Vec<Vec<LatLon>> = no_coverage
+        // Only CATCOV=2 areas inside the CATCOV=1 coverage cut it.
+        let inside: Vec<Vec<Vec<LatLon>>> = no_coverage
             .into_iter()
-            .filter(|r| inner_point(r).is_some_and(|p| in_rings(&coverage, p)))
+            .filter(|area| inner_point(area).is_some_and(|p| in_rings(&coverage, p)))
             .collect();
-        coverage.extend(inside);
+        coverage.extend(inside.into_iter().flatten());
 
         Ok(S57Cell {
             name,
@@ -403,27 +397,34 @@ fn in_rings(rings: &[Vec<LatLon>], p: LatLon) -> bool {
     odd
 }
 
-/// A point strictly inside `ring`: the middle of the widest stretch of
-/// the ring's middle latitude that lies inside it. None for a ring with
-/// no area.
-fn inner_point(ring: &[LatLon]) -> Option<LatLon> {
-    let (lo, hi) = ring.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-        (lo.min(p.lat), hi.max(p.lat))
-    });
+/// A point inside the area `rings` (outer rings and holes, even-odd): the
+/// middle of the widest stretch of the area's middle latitude that lies
+/// inside it. None for an area with no such stretch.
+fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
+    let (lo, hi) = rings
+        .iter()
+        .flatten()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.lat), hi.max(p.lat))
+        });
     let lat = (lo + hi) / 2.0;
     if !(lat.is_finite() && lo < hi) {
         return None;
     }
-    let n = ring.len();
-    let mut xs: Vec<f64> = (0..n)
-        .filter_map(|i| {
+    let mut xs: Vec<f64> = Vec::new();
+    for ring in rings {
+        let n = ring.len();
+        xs.extend((0..n).filter_map(|i| {
             let (a, b) = (ring[i], ring[(i + 1) % n]);
             ((a.lat > lat) != (b.lat > lat))
                 .then(|| a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon))
-        })
-        .filter(|x| x.is_finite())
-        .collect();
+        }));
+    }
+    if xs.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
     xs.sort_by(f64::total_cmp);
+    // Even-odd: the stretches between crossings 1-2, 3-4, … are inside.
     xs.as_chunks::<2>()
         .0
         .iter()

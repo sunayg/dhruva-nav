@@ -6,7 +6,7 @@ mod s57_writer;
 use dhruva_core::LatLon;
 use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
 use s57_writer::{
-    BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
+    AROUND, BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
     UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes, write_cell,
 };
 use std::path::{Path, PathBuf};
@@ -219,6 +219,27 @@ fn catcov2_outside_or_filling_hole_stays_uncovered() {
     assert!(!in_rings(&c.coverage, beside.0, beside.1));
     // Elsewhere inside the square: covered.
     assert!(in_rings(&c.coverage, 40.05, -73.95));
+}
+
+#[test]
+fn catcov2_around_catcov1_keeps_its_hole() {
+    // The usual layout: CATCOV=2 is the cell rectangle with the CATCOV=1
+    // data area as its hole. It lies outside the data area, so it is left
+    // out and the coverage is the square alone, not turned inside out.
+    let c = open(CellSpec {
+        no_coverage_around: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(c.coverage.len(), 1, "{:?}", c.coverage);
+    assert!(same_ring(&c.coverage[0], &SQUARE), "{:?}", c.coverage[0]);
+    // Inside the square: covered; in the CATCOV=2 area round it: not.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
+    assert!(!in_rings(&c.coverage, 39.95, -74.05));
+    let (lat, lon) = (
+        (AROUND[0].0 + 40.0) / 2.0,
+        (AROUND[0].1 + AROUND[2].1) / 2.0,
+    );
+    assert!(!in_rings(&c.coverage, lat, lon));
 }
 
 #[test]
