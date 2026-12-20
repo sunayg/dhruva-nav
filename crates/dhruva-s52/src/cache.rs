@@ -3,12 +3,25 @@
 //! A bounded cache of encoded draw lists.
 
 use crate::S52Settings;
+use crate::build::sane_px_per_mm;
 use dhruva_core::TileId;
 use lru::LruCache;
+use std::mem::size_of;
 use std::sync::Arc;
 
-/// The most encoded draw-list bytes a [`DrawListCache`] holds (64 MiB).
+/// The most bytes a [`DrawListCache`] holds (64 MiB), lists and per-entry
+/// overhead together.
 pub const DRAW_LIST_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// The most lists a [`DrawListCache`] holds: a second bound, so many
+/// small or empty lists ("no vector chart here", cached while panning over
+/// raster charts or open water) cannot pile up. 65 536 entries is far more
+/// than a screen shows at any zoom, and at most a few MiB of keys.
+pub const DRAW_LIST_CACHE_ENTRIES: usize = 65_536;
+
+/// What one entry costs besides its list's bytes: the key, the `Arc`, and
+/// a rough allowance for the LRU node and the `Arc`'s heap block.
+const ENTRY_OVERHEAD_BYTES: usize = size_of::<CacheKey>() + size_of::<Arc<Vec<u8>>>() + 64;
 
 /// What a draw list depends on: the tile, the S-52 settings, the pixel
 /// density and the generation of the chart set (the caller bumps it when
@@ -17,6 +30,9 @@ pub const DRAW_LIST_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub struct CacheKey {
     pub tile: TileId,
     pub settings_hash: u64,
+    /// The density the builder draws at: `px_per_mm` made sane as it does
+    /// (a bad value becomes the app's; kept within 0.5..=50), so values
+    /// drawn alike share one entry.
     pub px_per_mm_bits: u32,
     pub generation: u64,
 }
@@ -26,7 +42,7 @@ impl CacheKey {
         CacheKey {
             tile,
             settings_hash: settings_hash(settings),
-            px_per_mm_bits: px_per_mm.to_bits(),
+            px_per_mm_bits: (sane_px_per_mm(px_per_mm) as f32).to_bits(),
             generation,
         }
     }
@@ -45,8 +61,15 @@ pub fn settings_hash(s: &S52Settings) -> u64 {
     })
 }
 
-/// Least-recently-used cache of encoded draw lists, bounded by the total
-/// of their byte lengths. A list larger than the bound is not kept.
+/// What an entry holding `bytes` counts toward the byte bound.
+fn cost(bytes: &[u8]) -> usize {
+    bytes.len() + ENTRY_OVERHEAD_BYTES
+}
+
+/// Least-recently-used cache of encoded draw lists, bounded twice: by the
+/// total of their byte lengths plus a fixed overhead per entry (so empty
+/// lists count too), and by [`DRAW_LIST_CACHE_ENTRIES`] entries. A list
+/// larger than the byte bound is not kept.
 pub struct DrawListCache {
     lists: LruCache<CacheKey, Arc<Vec<u8>>>,
     held: usize,
@@ -68,25 +91,26 @@ impl DrawListCache {
     }
 
     /// Keeps `bytes` for `key`, dropping the least recently used lists
-    /// until the total fits.
+    /// until both bounds hold.
     pub fn insert(&mut self, key: CacheKey, bytes: Arc<Vec<u8>>) {
         if let Some(old) = self.lists.pop(&key) {
-            self.held -= old.len();
+            self.held -= cost(&old);
         }
-        if bytes.len() > self.max_bytes {
+        let need = cost(&bytes);
+        if need > self.max_bytes {
             return;
         }
-        while self.held + bytes.len() > self.max_bytes {
+        while self.held + need > self.max_bytes || self.lists.len() >= DRAW_LIST_CACHE_ENTRIES {
             match self.lists.pop_lru() {
-                Some((_, old)) => self.held -= old.len(),
+                Some((_, old)) => self.held -= cost(&old),
                 None => break,
             }
         }
-        self.held += bytes.len();
+        self.held += need;
         self.lists.put(key, bytes);
     }
 
-    /// Total bytes held.
+    /// Total bytes held, per-entry overhead included.
     pub fn held_bytes(&self) -> usize {
         self.held
     }

@@ -8,9 +8,9 @@ mod s57_writer;
 
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat};
 use dhruva_s52::{
-    CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DisplayCategory, DrawItem, DrawList,
-    DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings, VectorRequest,
-    build_draw_list, view_scale,
+    CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DisplayCategory,
+    DrawItem, DrawList, DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings,
+    VectorRequest, build_draw_list, view_scale,
 };
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, SQUARE, write_cell};
@@ -1410,6 +1410,57 @@ fn cache_key_changes_with_settings_density_and_generation() {
     assert_ne!(base, CacheKey::new(t, &deeper, LOGICAL_PX_PER_MM, 1));
     assert_ne!(base, CacheKey::new(t, &s, 1.0, 1));
     assert_ne!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 2));
+}
+
+#[test]
+fn empty_tiles_do_not_grow_cache_without_bound() {
+    // "No ENC here" is cached as an empty list: it must still count.
+    let mut cache = DrawListCache::new(DRAW_LIST_CACHE_BYTES);
+    let s = S52Settings::default();
+    for i in 0..200_000u32 {
+        let key = CacheKey::new(TileId { z: 18, x: i, y: 0 }, &s, LOGICAL_PX_PER_MM, 1);
+        cache.insert(key, Arc::new(Vec::new()));
+    }
+    assert!(cache.len() <= DRAW_LIST_CACHE_ENTRIES, "{}", cache.len());
+    assert!(cache.held_bytes() <= DRAW_LIST_CACHE_BYTES);
+    assert!(cache.held_bytes() > 0, "empty entries are charged");
+    // A small byte cap is reached by empty entries alone.
+    let mut small = DrawListCache::new(64 * 1024);
+    for i in 0..10_000u32 {
+        let key = CacheKey::new(TileId { z: 18, x: i, y: 0 }, &s, LOGICAL_PX_PER_MM, 1);
+        small.insert(key, Arc::new(Vec::new()));
+    }
+    assert!(small.len() < 10_000, "{}", small.len());
+    assert!(small.held_bytes() <= 64 * 1024);
+    // The newest is kept.
+    let newest = CacheKey::new(
+        TileId {
+            z: 18,
+            x: 9_999,
+            y: 0,
+        },
+        &s,
+        LOGICAL_PX_PER_MM,
+        1,
+    );
+    assert!(small.get(&newest).is_some());
+}
+
+#[test]
+fn cache_key_uses_the_density_the_builder_uses() {
+    let t = TileId { z: 15, x: 1, y: 2 };
+    let s = S52Settings::default();
+    let app = CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 1);
+    // Bad values are drawn at the app's density: one entry, not several.
+    for bad in [f32::NAN, 0.0, -3.0, f32::INFINITY] {
+        assert_eq!(CacheKey::new(t, &s, bad, 1), app, "{bad}");
+    }
+    // Out-of-range values are clamped to 0.5..=50 by the builder.
+    assert_eq!(
+        CacheKey::new(t, &s, 1000.0, 1),
+        CacheKey::new(t, &s, 50.0, 1)
+    );
+    assert_eq!(CacheKey::new(t, &s, 0.01, 1), CacheKey::new(t, &s, 0.5, 1));
 }
 
 #[test]
