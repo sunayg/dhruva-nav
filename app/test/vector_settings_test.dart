@@ -41,6 +41,8 @@ const _safety = Key('vectorSafetyField');
 const _deep = Key('vectorDeepField');
 const _save = Key('vectorSaveButton');
 const _error = Key('vectorError');
+const _names = Key('vectorNamesSwitch');
+const _lights = Key('vectorLightsSwitch');
 
 void main() {
   for (final linux in [false, true]) {
@@ -102,9 +104,12 @@ void main() {
             deepM: 12.25,
             category: DisplayCategoryDto.other,
             text: false,
+            showNames: true,
           );
           await pumpSection(tester);
           expect(tester.takeException(), isNull);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isFalse);
           expect(text(tester, _shallow), '1.5');
           expect(text(tester, _safety), '4');
           expect(text(tester, _deep), '12.25');
@@ -166,6 +171,79 @@ void main() {
         testWidgets('no_notice_without_restore_error', (tester) async {
           await pumpSection(tester);
           expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
+        testWidgets('names_and_lights_are_off_by_default', (tester) async {
+          await pumpSection(tester);
+          expect(find.text('Buoy and beacon names'), findsOneWidget);
+          expect(find.text('Light descriptions'), findsOneWidget);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isFalse);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isFalse);
+        });
+
+        testWidgets('names_and_lights_switches_save_at_once', (tester) async {
+          await pumpSection(tester);
+          await tapKey(tester, _names);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isFalse);
+          await tapKey(tester, _lights);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isTrue);
+          expect(tester.widget<Switch>(find.byKey(_lights)).value, isTrue);
+          // The row's label toggles it too.
+          await tester.tap(find.text('Buoy and beacon names'));
+          await tester.pump();
+          expect(api.s52.showNames, isFalse);
+          // Nothing else changed.
+          expect(api.s52.text, isTrue);
+          expect(api.s52.category, DisplayCategoryDto.standard);
+          expect(api.s52.safetyM, 3);
+        });
+
+        testWidgets('other_saves_keep_names_and_lights', (tester) async {
+          api.s52 = const S52SettingsDto(
+            shallowM: 2,
+            safetyM: 3,
+            deepM: 6,
+            category: DisplayCategoryDto.standard,
+            text: true,
+            showNames: true,
+            showLightDescriptions: true,
+          );
+          await pumpSection(tester);
+          await type(tester, _safety, '4');
+          await tapKey(tester, _save);
+          await tapKey(tester, const Key('vectorCategory_other'));
+          await tapKey(tester, const Key('vectorTextSwitch'));
+          expect(api.s52.safetyM, 4);
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+        });
+
+        testWidgets('names_and_lights_apply_but_keep_restore_error', (
+          tester,
+        ) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await pumpSection(tester);
+          final notice = find.byKey(const Key('s52RestoreNotice'));
+          await tapKey(tester, _names);
+          await tapKey(tester, _lights);
+          // Applied, but not stored: the error stays until depths are saved.
+          expect(api.s52.showNames, isTrue);
+          expect(api.s52.showLightDescriptions, isTrue);
+          expect(api.s52RestoreErrorText, isNotNull);
+          expect(notice, findsOneWidget);
+        });
+
+        testWidgets('names_and_lights_refused_shows_error', (tester) async {
+          final refusing = RefusingApi();
+          addTearDown(refusing.close);
+          await pumpSection(tester, engine: refusing);
+          await tapKey(tester, _names);
+          expect(refusing.attempts, 1);
+          expect(find.text('depth over 1000 m'), findsOneWidget);
+          expect(tester.widget<Switch>(find.byKey(_names)).value, isFalse);
         });
 
         testWidgets('changing_safety_depth_saves', (tester) async {
@@ -363,6 +441,18 @@ void main() {
               tester.getSize(find.byKey(_safety)).height,
               greaterThanOrEqualTo(40),
             );
+            for (final k in [_names, _lights]) {
+              await tester.ensureVisible(find.byKey(k));
+              await tester.pump();
+              final r = tester.getRect(find.byKey(k));
+              expect(
+                r.height,
+                greaterThanOrEqualTo(sizes.button),
+                reason: '$k',
+              );
+              expect(r.width, greaterThanOrEqualTo(sizes.button), reason: '$k');
+              expect(r.right, lessThanOrEqualTo(view.width), reason: '$k');
+            }
           }
         });
 

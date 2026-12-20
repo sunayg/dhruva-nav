@@ -2623,14 +2623,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   S52SettingsDto dco_decode_s_52_settings_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return S52SettingsDto(
       shallowM: dco_decode_f_64(arr[0]),
       safetyM: dco_decode_f_64(arr[1]),
       deepM: dco_decode_f_64(arr[2]),
       category: dco_decode_display_category_dto(arr[3]),
       text: dco_decode_bool(arr[4]),
+      showNames: dco_decode_bool(arr[5]),
+      showLightDescriptions: dco_decode_bool(arr[6]),
     );
   }
 
@@ -3447,12 +3449,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_deepM = sse_decode_f_64(deserializer);
     var var_category = sse_decode_display_category_dto(deserializer);
     var var_text = sse_decode_bool(deserializer);
+    var var_showNames = sse_decode_bool(deserializer);
+    var var_showLightDescriptions = sse_decode_bool(deserializer);
     return S52SettingsDto(
       shallowM: var_shallowM,
       safetyM: var_safetyM,
       deepM: var_deepM,
       category: var_category,
       text: var_text,
+      showNames: var_showNames,
+      showLightDescriptions: var_showLightDescriptions,
     );
   }
 
@@ -4256,6 +4262,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_64(self.deepM, serializer);
     sse_encode_display_category_dto(self.category, serializer);
     sse_encode_bool(self.text, serializer);
+    sse_encode_bool(self.showNames, serializer);
+    sse_encode_bool(self.showLightDescriptions, serializer);
   }
 
   @protected

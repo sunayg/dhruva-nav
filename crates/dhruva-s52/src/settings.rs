@@ -6,7 +6,7 @@ use crate::DisplayCategory;
 use serde::{Deserialize, Serialize};
 
 /// Display settings shared by every device: the depth contours, the
-/// display category and whether text shows.
+/// display category and which text shows.
 ///
 /// A stored value missing a field (saved before the field existed) keeps
 /// its other fields; the missing one takes its default.
@@ -21,8 +21,15 @@ pub struct S52Settings {
     pub deep_m: f64,
     /// Most detailed category drawn.
     pub category: DisplayCategory,
-    /// Whether text instructions are drawn.
+    /// Whether text instructions are drawn at all.
     pub text: bool,
+    /// Whether the names of aids to navigation other than lights (buoys,
+    /// beacons, light floats and vessels) are drawn. Off by default, as in
+    /// OpenCPN (ruling R32).
+    pub show_names: bool,
+    /// Whether light descriptions (`Fl G 4s`) are drawn. Off by default,
+    /// as in OpenCPN (ruling R32).
+    pub show_light_descriptions: bool,
 }
 
 impl Default for S52Settings {
@@ -33,6 +40,8 @@ impl Default for S52Settings {
             deep_m: 6.0,
             category: DisplayCategory::Standard,
             text: true,
+            show_names: false,
+            show_light_descriptions: false,
         }
     }
 }

@@ -17,15 +17,18 @@ const s52RestoreNotice =
     'Shallow, Safety and Deep.';
 
 /// The S-52 settings of vector charts: three depths (metres), the display
-/// category and text on or off.
+/// category, text on or off, and buoy and beacon names and light
+/// descriptions on or off.
 ///
 /// The engine holds the settings and checks them; this only pre-checks the
 /// order, so the user need not wait for a round trip.
 ///
 /// Saving: the three depths go together with the Save button (a half-typed
 /// depth must never reach the engine, and the engine needs all three to
-/// check the order). The category and the text switch save at once, with the
-/// depths the engine already has, not the ones still being typed.
+/// check the order). The category and the three text switches save at once,
+/// with the depths the engine already has, not the ones still being typed.
+/// While the restore notice shows, those changes apply but the engine does
+/// not store them (it keeps the unreadable value until depths are saved).
 class VectorSettingsSection extends StatefulWidget {
   const VectorSettingsSection({super.key, required this.api});
 
@@ -154,16 +157,31 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       return;
     }
     _save(
-      S52SettingsDto(
-        shallowM: shallow,
-        safetyM: safety,
-        deepM: deep,
-        category: saved.category,
-        text: saved.text,
-      ),
+      _with(saved, shallowM: shallow, safetyM: safety, deepM: deep),
       depths: true,
     );
   }
+
+  /// [s] with the given fields changed: every save goes through here, so
+  /// none drops a field.
+  static S52SettingsDto _with(
+    S52SettingsDto s, {
+    double? shallowM,
+    double? safetyM,
+    double? deepM,
+    DisplayCategoryDto? category,
+    bool? text,
+    bool? showNames,
+    bool? showLightDescriptions,
+  }) => S52SettingsDto(
+    shallowM: shallowM ?? s.shallowM,
+    safetyM: safetyM ?? s.safetyM,
+    deepM: deepM ?? s.deepM,
+    category: category ?? s.category,
+    text: text ?? s.text,
+    showNames: showNames ?? s.showNames,
+    showLightDescriptions: showLightDescriptions ?? s.showLightDescriptions,
+  );
 
   void _save(S52SettingsDto s, {bool depths = false}) {
     try {
@@ -194,27 +212,61 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   void _setCategory(DisplayCategoryDto c) {
     final saved = _saved;
     if (saved == null) return;
-    _save(
-      S52SettingsDto(
-        shallowM: saved.shallowM,
-        safetyM: saved.safetyM,
-        deepM: saved.deepM,
-        category: c,
-        text: saved.text,
-      ),
-    );
+    _save(_with(saved, category: c));
   }
 
   void _setText(bool on) {
     final saved = _saved;
     if (saved == null) return;
-    _save(
-      S52SettingsDto(
-        shallowM: saved.shallowM,
-        safetyM: saved.safetyM,
-        deepM: saved.deepM,
-        category: saved.category,
-        text: on,
+    _save(_with(saved, text: on));
+  }
+
+  void _setNames(bool on) {
+    final saved = _saved;
+    if (saved == null) return;
+    _save(_with(saved, showNames: on));
+  }
+
+  void _setLights(bool on) {
+    final saved = _saved;
+    if (saved == null) return;
+    _save(_with(saved, showLightDescriptions: on));
+  }
+
+  /// A labelled switch row; the whole row toggles it.
+  Widget _switchRow(
+    ThemeData theme,
+    DhruvaSizes sizes, {
+    required Key key,
+    required String label,
+    required bool? value,
+    required bool fallback,
+    required void Function(bool) onChanged,
+  }) {
+    final v = value;
+    return InkWell(
+      onTap: v == null ? null : () => onChanged(!v),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tile),
+        child: Row(
+          children: [
+            Expanded(child: Text(label, style: theme.textTheme.titleLarge)),
+            const SizedBox(width: 16),
+            // Linux's tighter visual density would leave the switch
+            // under the floor.
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: sizes.button,
+                minHeight: sizes.button,
+              ),
+              child: Switch(
+                key: key,
+                value: v ?? fallback,
+                onChanged: v == null ? null : onChanged,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -351,35 +403,32 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
           ],
         ),
         const SizedBox(height: 8),
-        InkWell(
-          onTap: saved == null ? null : () => _setText(!saved.text),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: sizes.tile),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Text on charts',
-                    style: theme.textTheme.titleLarge,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                // Linux's tighter visual density would leave the switch
-                // under the floor.
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minWidth: sizes.button,
-                    minHeight: sizes.button,
-                  ),
-                  child: Switch(
-                    key: const Key('vectorTextSwitch'),
-                    value: saved?.text ?? true,
-                    onChanged: saved == null ? null : _setText,
-                  ),
-                ),
-              ],
-            ),
-          ),
+        _switchRow(
+          theme,
+          sizes,
+          key: const Key('vectorTextSwitch'),
+          label: 'Text on charts',
+          value: saved?.text,
+          fallback: true,
+          onChanged: _setText,
+        ),
+        _switchRow(
+          theme,
+          sizes,
+          key: const Key('vectorNamesSwitch'),
+          label: 'Buoy and beacon names',
+          value: saved?.showNames,
+          fallback: false,
+          onChanged: _setNames,
+        ),
+        _switchRow(
+          theme,
+          sizes,
+          key: const Key('vectorLightsSwitch'),
+          label: 'Light descriptions',
+          value: saved?.showLightDescriptions,
+          fallback: false,
+          onChanged: _setLights,
         ),
       ],
     );

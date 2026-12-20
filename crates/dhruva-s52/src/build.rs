@@ -87,7 +87,7 @@ use crate::{
 };
 use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s57::{Feature, Geometry, PreparedCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 /// Logical pixels per millimetre the app uses: Flutter's logical pixel,
@@ -471,6 +471,36 @@ struct Builder<'a> {
     labels: Vec<Label>,
     sections: Vec<Section>,
     seq: u64,
+    /// Positions (latitude, longitude bits) of the lights whose text is
+    /// drawn: only the first light at a position gets text.
+    lit_texts: HashSet<(u64, u64)>,
+}
+
+/// What kind of aid to navigation a feature is, for the text switches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Aton {
+    /// A LIGHTS feature at this point.
+    Light(LatLon),
+    /// Any other aid to navigation: a buoy, beacon, light float or light
+    /// vessel.
+    Other,
+}
+
+/// OpenCPN's aids to navigation (`s57chart.cpp` 4277-4284): point
+/// features whose class starts with `LIT` (LIGHTS, LITFLT, LITVES), `BCN`
+/// or `BOY`. Of those, LIGHTS is a light (`s52plib.cpp` 2378).
+fn aton(f: &Feature) -> Option<Aton> {
+    let Geometry::Point(p) = f.geometry else {
+        return None;
+    };
+    let c = f.class.to_ascii_uppercase();
+    if c.starts_with("LIGHTS") {
+        Some(Aton::Light(p))
+    } else if c.starts_with("LIT") || c.starts_with("BCN") || c.starts_with("BOY") {
+        Some(Aton::Other)
+    } else {
+        None
+    }
 }
 
 /// The draw list of `req.tile` from `cells` (coarse to fine). Never panics
@@ -487,6 +517,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         labels: Vec::new(),
         sections: Vec::new(),
         seq: 0,
+        lit_texts: HashSet::new(),
     };
     // One entry per raster ring: its chart's scale and the ring.
     let raster: Vec<(u32, Vec<P>)> = req
@@ -780,10 +811,10 @@ impl Builder<'_> {
                     offset_body,
                     ..
                 } => {
-                    if !self.s.text {
+                    let Some(a) = anchor else { continue };
+                    if !self.text_shown(aton(f)) {
                         continue;
                     }
-                    let Some(a) = anchor else { continue };
                     self.text(
                         a,
                         text,
@@ -821,6 +852,27 @@ impl Builder<'_> {
             && let Some(a) = anchor
         {
             self.symbol_label(a, &group, group_priority, section, owner, covered);
+        }
+    }
+
+    /// Whether a text of a feature that is `aton` is drawn (ruling R32),
+    /// as OpenCPN's `TextRenderCheck` (`s52plib.cpp` 2375-2394): no text
+    /// with the Text switch off; a light's only with light descriptions
+    /// on, another aid to navigation's only with names on. Only the first
+    /// light at a position gets text: OpenCPN compares with the last light
+    /// drawn, this with every light drawn in the tile, so the order of
+    /// features does not matter.
+    fn text_shown(&mut self, aton: Option<Aton>) -> bool {
+        if !self.s.text {
+            return false;
+        }
+        match aton {
+            None => true,
+            Some(Aton::Other) => self.s.show_names,
+            Some(Aton::Light(p)) => {
+                self.s.show_light_descriptions
+                    && self.lit_texts.insert((p.lat.to_bits(), p.lon.to_bits()))
+            }
         }
     }
 

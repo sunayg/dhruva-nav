@@ -1387,6 +1387,8 @@ mod vectors {
             deep_m: 12.0,
             category: DisplayCategory::Other,
             text: false,
+            show_names: true,
+            show_light_descriptions: true,
         };
         {
             let e = open(config(dir.path(), &clock));
@@ -1438,6 +1440,35 @@ mod vectors {
             }
         );
         assert_eq!(e.s52_restore_error(), None);
+    }
+
+    #[test]
+    fn stored_s52_settings_without_text_switches_read_with_them_off() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        drop(open(config(dir.path(), &clock)));
+        // As saved before the name and light description switches.
+        store_s52(
+            dir.path(),
+            r#"{"shallow_m":1.0,"safety_m":4.0,"deep_m":9.0,"category":"Standard","text":true}"#,
+        );
+        let e = open(config(dir.path(), &clock));
+        let s = e.s52_settings();
+        assert_eq!((s.shallow_m, s.safety_m, s.deep_m), (1.0, 4.0, 9.0));
+        assert!(s.text);
+        assert!(!s.show_names && !s.show_light_descriptions);
+        assert_eq!(e.s52_restore_error(), None);
+        // Turned on, they are kept across a restart.
+        e.set_s52_settings(S52Settings {
+            show_names: true,
+            show_light_descriptions: true,
+            ..s
+        })
+        .unwrap();
+        drop(e);
+        let e = open(config(dir.path(), &clock));
+        let s = e.s52_settings();
+        assert!(s.show_names && s.show_light_descriptions);
     }
 
     #[test]

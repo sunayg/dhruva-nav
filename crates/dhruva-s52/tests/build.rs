@@ -55,6 +55,18 @@ fn request(tile: TileId) -> VectorRequest {
     }
 }
 
+/// A request for `tile` with buoy and beacon names on (they are off by
+/// default, ruling R32).
+fn named(tile: TileId) -> VectorRequest {
+    VectorRequest {
+        settings: S52Settings {
+            show_names: true,
+            ..S52Settings::default()
+        },
+        ..request(tile)
+    }
+}
+
 fn other() -> S52Settings {
     S52Settings {
         category: DisplayCategory::Other,
@@ -334,8 +346,8 @@ fn label_near_tile_edge_drawn_once() {
         &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Edge")],
     );
     let cell = hand_cell(10_000, square(at, 0.05), vec![buoy]);
-    let a = build_draw_list(&[&cell], &request(left), lib());
-    let b = build_draw_list(&[&cell], &request(right), lib());
+    let a = build_draw_list(&[&cell], &named(left), lib());
+    let b = build_draw_list(&[&cell], &named(right), lib());
     assert!(!symbols(&a).is_empty());
     assert!(symbols(&b).is_empty());
     let texts = |l: &DrawList| {
@@ -454,7 +466,7 @@ fn text_still_gives_way_to_symbols() {
         &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Outer")],
     );
     let req = VectorRequest {
-        settings: other(),
+        settings: with_text(true, false),
         ..request(t)
     };
     let alone = build_draw_list(
@@ -1261,7 +1273,7 @@ fn text_off_drops_text() {
         &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Nine")],
     );
     let cell = hand_cell(10_000, square(at, 0.05), vec![buoy]);
-    let on = build_draw_list(&[&cell], &request(t), lib());
+    let on = build_draw_list(&[&cell], &named(t), lib());
     let text: Vec<_> = on
         .items
         .iter()
@@ -1516,6 +1528,20 @@ fn cache_key_changes_with_settings_density_and_generation() {
         ..s.clone()
     };
     assert_ne!(base, CacheKey::new(t, &deeper, LOGICAL_PX_PER_MM, 1));
+    // Each text switch draws differently, so each is in the key.
+    let names = S52Settings {
+        show_names: true,
+        ..s.clone()
+    };
+    let lights = S52Settings {
+        show_light_descriptions: true,
+        ..s.clone()
+    };
+    let names_key = CacheKey::new(t, &names, LOGICAL_PX_PER_MM, 1);
+    let lights_key = CacheKey::new(t, &lights, LOGICAL_PX_PER_MM, 1);
+    assert_ne!(base, names_key);
+    assert_ne!(base, lights_key);
+    assert_ne!(names_key, lights_key);
     assert_ne!(base, CacheKey::new(t, &s, 1.0, 1));
     assert_ne!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 2));
 }
@@ -1936,4 +1962,124 @@ fn coarse_label_inside_fine_coverage_dropped() {
     // Only the fine buoy: the coarse one at the same place is left out.
     assert_eq!(syms(&both), syms(&fine_only));
     assert_eq!(syms(&both).len(), 1);
+}
+
+/// The texts of every item in a list.
+fn text_strings(list: &DrawList) -> Vec<String> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Settings with the given name and light description switches.
+fn with_text(show_names: bool, show_light_descriptions: bool) -> S52Settings {
+    S52Settings {
+        category: DisplayCategory::Other,
+        show_names,
+        show_light_descriptions,
+        ..S52Settings::default()
+    }
+}
+
+#[test]
+fn aton_names_and_light_descriptions_are_off_by_default() {
+    // Ruling R32, as OpenCPN's TextRenderCheck (s52plib.cpp 2375-2394):
+    // LIGHTS text only with light descriptions on; other aids to
+    // navigation (point BCN*, BOY*, LIT*; s57chart.cpp 4277-4284) only
+    // with names on. Other text is not touched.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Outer")],
+    );
+    let beacon_at = at_units(t, 600.0, 600.0);
+    let beacon = feature(
+        "BCNLAT",
+        Geometry::Point(beacon_at),
+        &[("CATLAM", "2"), ("COLOUR", "4"), ("OBJNAM", "Inner")],
+    );
+    let light_at = at_units(t, 3400.0, 3400.0);
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(light_at),
+        &[("LITCHR", "2"), ("SIGPER", "4"), ("COLOUR", "4")],
+    );
+    let region = feature(
+        "LNDRGN",
+        Geometry::Area(vec![square(at_units(t, 3400.0, 600.0), 0.0005)]),
+        &[("OBJNAM", "Point Lookout")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy, beacon, light, region]);
+    let texts = |s: S52Settings| {
+        let req = VectorRequest {
+            settings: s,
+            ..request(t)
+        };
+        text_strings(&build_draw_list(&[&cell], &req, lib()))
+    };
+    let has = |v: &[String], s: &str| v.iter().any(|t| t.contains(s));
+    let is_light = |v: &[String]| v.iter().any(|t| t.contains("Fl"));
+
+    // The defaults: names and light descriptions off; other text stays.
+    let d = S52Settings::default();
+    assert!(!d.show_names && !d.show_light_descriptions);
+    let v = texts(with_text(false, false));
+    assert!(!has(&v, "Outer") && !has(&v, "Inner"), "{v:?}");
+    assert!(!is_light(&v), "{v:?}");
+    assert!(has(&v, "Point Lookout"), "{v:?}");
+
+    // Names on: buoy and beacon names, still no light description.
+    let v = texts(with_text(true, false));
+    assert!(has(&v, "Outer") && has(&v, "Inner"), "{v:?}");
+    assert!(!is_light(&v), "{v:?}");
+    assert!(has(&v, "Point Lookout"), "{v:?}");
+
+    // Light descriptions on: the light's, no names.
+    let v = texts(with_text(false, true));
+    assert!(!has(&v, "Outer") && !has(&v, "Inner"), "{v:?}");
+    assert!(is_light(&v), "{v:?}");
+
+    // The master switch still turns all text off.
+    let v = texts(S52Settings {
+        text: false,
+        ..with_text(true, true)
+    });
+    assert!(v.is_empty(), "{v:?}");
+}
+
+#[test]
+fn only_the_first_light_at_a_position_gets_text() {
+    // OpenCPN, s52plib.cpp 2386-2394: two lights on one structure have one
+    // description between them.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let green = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("LITCHR", "2"), ("SIGPER", "4"), ("COLOUR", "4")],
+    );
+    let red = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("LITCHR", "2"), ("SIGPER", "6"), ("COLOUR", "3")],
+    );
+    let elsewhere = feature(
+        "LIGHTS",
+        Geometry::Point(at_units(t, 3400.0, 3400.0)),
+        &[("LITCHR", "2"), ("SIGPER", "6"), ("COLOUR", "3")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![green, red, elsewhere]);
+    let req = VectorRequest {
+        settings: with_text(false, true),
+        ..request(t)
+    };
+    let v = text_strings(&build_draw_list(&[&cell], &req, lib()));
+    assert_eq!(v.len(), 2, "one text here, one there: {v:?}");
+    assert!(v.iter().any(|t| t.contains("4s")), "the first: {v:?}");
 }

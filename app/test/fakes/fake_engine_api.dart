@@ -107,6 +107,8 @@ class FakeEngineApi extends EngineApi {
     deepM: 6,
     category: DisplayCategoryDto.standard,
     text: true,
+    showNames: false,
+    showLightDescriptions: false,
   );
 
   @override

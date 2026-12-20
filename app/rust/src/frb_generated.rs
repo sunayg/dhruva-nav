@@ -3325,12 +3325,16 @@ impl SseDecode for crate::api::S52SettingsDto {
         let mut var_deepM = <f64>::sse_decode(deserializer);
         let mut var_category = <crate::api::DisplayCategoryDto>::sse_decode(deserializer);
         let mut var_text = <bool>::sse_decode(deserializer);
+        let mut var_showNames = <bool>::sse_decode(deserializer);
+        let mut var_showLightDescriptions = <bool>::sse_decode(deserializer);
         return crate::api::S52SettingsDto {
             shallow_m: var_shallowM,
             safety_m: var_safetyM,
             deep_m: var_deepM,
             category: var_category,
             text: var_text,
+            show_names: var_showNames,
+            show_light_descriptions: var_showLightDescriptions,
         };
     }
 }
@@ -3954,6 +3958,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::S52SettingsDto {
             self.deep_m.into_into_dart().into_dart(),
             self.category.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
+            self.show_names.into_into_dart().into_dart(),
+            self.show_light_descriptions.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4647,6 +4653,8 @@ impl SseEncode for crate::api::S52SettingsDto {
         <f64>::sse_encode(self.deep_m, serializer);
         <crate::api::DisplayCategoryDto>::sse_encode(self.category, serializer);
         <bool>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.show_names, serializer);
+        <bool>::sse_encode(self.show_light_descriptions, serializer);
     }
 }
 

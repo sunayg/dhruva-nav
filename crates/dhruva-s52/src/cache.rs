@@ -50,12 +50,14 @@ impl CacheKey {
 
 /// FNV-1a over the settings' fields: stable across runs and Rust versions.
 pub fn settings_hash(s: &S52Settings) -> u64 {
-    let mut bytes = Vec::with_capacity(26);
+    let mut bytes = Vec::with_capacity(28);
     for v in [s.shallow_m, s.safety_m, s.deep_m] {
         bytes.extend_from_slice(&v.to_bits().to_le_bytes());
     }
     bytes.push(s.category as u8);
     bytes.push(u8::from(s.text));
+    bytes.push(u8::from(s.show_names));
+    bytes.push(u8::from(s.show_light_descriptions));
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })

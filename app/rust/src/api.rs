@@ -363,7 +363,10 @@ impl From<DisplayCategoryDto> for DisplayCategory {
 }
 
 /// The S-52 display settings: contour depths in metres, the display
-/// category and whether text is drawn.
+/// category and which text is drawn.
+///
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
+#[frb]
 #[derive(Debug, Clone, PartialEq)]
 pub struct S52SettingsDto {
     pub shallow_m: f64,
@@ -371,6 +374,13 @@ pub struct S52SettingsDto {
     pub deep_m: f64,
     pub category: DisplayCategoryDto,
     pub text: bool,
+    /// Buoy and beacon names. Optional in Dart (default off), so callers
+    /// written before it still build.
+    #[frb(default = false)]
+    pub show_names: bool,
+    /// Light descriptions. Optional in Dart (default off).
+    #[frb(default = false)]
+    pub show_light_descriptions: bool,
 }
 
 impl From<S52Settings> for S52SettingsDto {
@@ -381,6 +391,8 @@ impl From<S52Settings> for S52SettingsDto {
             deep_m: s.deep_m,
             category: s.category.into(),
             text: s.text,
+            show_names: s.show_names,
+            show_light_descriptions: s.show_light_descriptions,
         }
     }
 }
@@ -393,6 +405,8 @@ impl From<S52SettingsDto> for S52Settings {
             deep_m: s.deep_m,
             category: s.category.into(),
             text: s.text,
+            show_names: s.show_names,
+            show_light_descriptions: s.show_light_descriptions,
         }
     }
 }
@@ -1212,6 +1226,14 @@ mod tests {
                 deep_m: 12.0,
                 category,
                 text: false,
+                show_names: true,
+                show_light_descriptions: false,
+            };
+            assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
+            let s = S52Settings {
+                show_names: false,
+                show_light_descriptions: true,
+                ..s
             };
             assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
         }

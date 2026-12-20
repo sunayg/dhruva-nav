@@ -578,7 +578,9 @@ class RouteSummaryDto {
 }
 
 /// The S-52 display settings: contour depths in metres, the display
-/// category and whether text is drawn.
+/// category and which text is drawn.
+///
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
 class S52SettingsDto {
   final double shallowM;
   final double safetyM;
@@ -586,12 +588,21 @@ class S52SettingsDto {
   final DisplayCategoryDto category;
   final bool text;
 
+  /// Buoy and beacon names. Optional in Dart (default off), so callers
+  /// written before it still build.
+  final bool showNames;
+
+  /// Light descriptions. Optional in Dart (default off).
+  final bool showLightDescriptions;
+
   const S52SettingsDto({
     required this.shallowM,
     required this.safetyM,
     required this.deepM,
     required this.category,
     required this.text,
+    this.showNames = false,
+    this.showLightDescriptions = false,
   });
 
   @override
@@ -600,7 +611,9 @@ class S52SettingsDto {
       safetyM.hashCode ^
       deepM.hashCode ^
       category.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      showNames.hashCode ^
+      showLightDescriptions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -611,7 +624,9 @@ class S52SettingsDto {
           safetyM == other.safetyM &&
           deepM == other.deepM &&
           category == other.category &&
-          text == other.text;
+          text == other.text &&
+          showNames == other.showNames &&
+          showLightDescriptions == other.showLightDescriptions;
 }
 
 /// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas
