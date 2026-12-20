@@ -77,6 +77,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.instrumentLabel,
     required this.instrumentPadV,
     required this.instrumentSpacing,
+    required this.treeRow,
+    required this.treeIndent,
+    required this.chartListItem,
+    required this.sheetRow,
+    required this.groupButtonMaxWidth,
+    required this.mapButtonGap,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -95,6 +101,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentLabel: 18,
     instrumentPadV: 6,
     instrumentSpacing: 24,
+    treeRow: 56,
+    treeIndent: 24,
+    chartListItem: 96,
+    sheetRow: 56,
+    groupButtonMaxWidth: 180,
+    mapButtonGap: 16,
   );
 
   static const compact = DhruvaSizes._(
@@ -113,6 +125,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentLabel: 14,
     instrumentPadV: 2,
     instrumentSpacing: 16,
+    treeRow: 44,
+    treeIndent: 16,
+    chartListItem: 72,
+    sheetRow: 44,
+    groupButtonMaxWidth: 160,
+    mapButtonGap: 8,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -152,6 +170,23 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double instrumentPadV;
   final double instrumentSpacing;
 
+  /// A row of the chart group's folder tree, and the indent per level.
+  final double treeRow;
+  final double treeIndent;
+
+  /// One chart in the chart list (Settings, Charts): name, kind and scale,
+  /// folder.
+  final double chartListItem;
+
+  /// A row of a choice sheet (the chart group sheet).
+  final double sheetRow;
+
+  /// The chart group button's widest, before the name is cut short.
+  final double groupButtonMaxWidth;
+
+  /// Space between the map buttons, and between their columns.
+  final double mapButtonGap;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 
@@ -162,6 +197,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   TextStyle? pageTitle(TextTheme t) =>
       isCompact ? t.titleLarge : t.headlineMedium;
+
+  /// The main line of a list row (a chart group, a chart).
+  TextStyle? rowTitle(TextTheme t) => isCompact ? t.titleMedium : t.titleLarge;
+
+  /// The second line of a list row.
+  TextStyle? rowDetail(TextTheme t) => isCompact ? t.bodyMedium : t.bodyLarge;
 
   @override
   DhruvaSizes copyWith() => this;
@@ -335,6 +376,8 @@ abstract final class DhruvaTheme {
           width: sizes.fab,
           height: sizes.fab,
         ),
+        // The chart group button: as tall as the round map buttons.
+        extendedSizeConstraints: BoxConstraints.tightFor(height: sizes.fab),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: background,

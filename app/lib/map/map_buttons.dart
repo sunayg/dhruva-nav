@@ -62,11 +62,29 @@ class MapButtons extends StatelessWidget {
         onCentre,
       ),
     ];
+    return LayoutBuilder(
+      builder: (context, box) => _build(context, buttons, box.maxHeight),
+    );
+  }
+
+  Widget _build(
+    BuildContext context,
+    List<(Key, String, IconData, VoidCallback)> buttons,
+    double height,
+  ) {
     final sizes = DhruvaSizes.of(context);
+    final gap = sizes.mapButtonGap;
+    // Comfortable: four round buttons with gaps. Compact: the group button,
+    // a gap, then the toolbar of three.
+    final oneColumn = sizes.isCompact
+        ? 4 * sizes.fab + gap
+        : 4 * sizes.fab + 3 * gap;
     final group = GroupButton(
       key: const Key('groupButton'),
       name: groupName,
       onPressed: onGroup,
+      // In two or more columns the name would push the rest off screen.
+      iconOnly: height < oneColumn,
     );
     Wrap column(double gap, List<Widget> children) => Wrap(
       direction: Axis.vertical,
@@ -78,7 +96,7 @@ class MapButtons extends StatelessWidget {
       children: children,
     );
     if (!sizes.isCompact) {
-      return column(16, [
+      return column(gap, [
         group,
         for (final (key, tip, icon, onTap) in buttons)
           FloatingActionButton(
@@ -91,7 +109,7 @@ class MapButtons extends StatelessWidget {
       ]);
     }
     final theme = Theme.of(context);
-    return column(8, [
+    return column(gap, [
       group,
       Material(
         color: theme.extension<DhruvaColors>()!.panel,

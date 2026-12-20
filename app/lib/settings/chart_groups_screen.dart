@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_group_edit_screen.dart';
 
@@ -108,6 +109,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final text = theme.textTheme;
+    final sizes = DhruvaSizes.of(context);
     return DhruvaPage(
       api: _api,
       title: 'Chart groups',
@@ -115,7 +117,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
         padding: const EdgeInsets.all(12),
         children: [
           SizedBox(
-            height: 56,
+            height: sizes.button,
             child: FilledButton.icon(
               key: const Key('newGroupButton'),
               onPressed: _new,
@@ -130,16 +132,16 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
             ),
           const SizedBox(height: 8),
           ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 64),
+            constraints: BoxConstraints(minHeight: sizes.tile),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('All charts', style: text.titleLarge),
+                  Text('All charts', style: sizes.rowTitle(text)),
                   Text(
                     'Every chart in the chart folders. Not editable.',
-                    style: text.bodyLarge,
+                    style: sizes.rowDetail(text),
                   ),
                 ],
               ),
@@ -151,18 +153,20 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
               key: Key('editGroup_${g.id}'),
               onTap: () => _edit(g),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 64),
+                constraints: BoxConstraints(minHeight: sizes.tile),
                 child: Padding(
                   padding: const EdgeInsets.only(left: 12),
                   child: Row(
                     children: [
-                      Expanded(child: Text(g.name, style: text.titleLarge)),
+                      Expanded(
+                        child: Text(g.name, style: sizes.rowTitle(text)),
+                      ),
                       IconButton(
                         key: Key('renameGroup_${g.id}'),
                         tooltip: 'Rename',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 56,
-                          height: 56,
+                        constraints: BoxConstraints.tightFor(
+                          width: sizes.button,
+                          height: sizes.button,
                         ),
                         onPressed: () => _rename(g),
                         icon: const Icon(Icons.edit),
@@ -170,9 +174,9 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
                       IconButton(
                         key: Key('deleteGroup_${g.id}'),
                         tooltip: 'Delete',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 56,
-                          height: 56,
+                        constraints: BoxConstraints.tightFor(
+                          width: sizes.button,
+                          height: sizes.button,
                         ),
                         onPressed: () => _delete(g),
                         icon: const Icon(Icons.delete),
@@ -254,13 +258,17 @@ class _GroupNameDialogState extends State<_GroupNameDialog> {
     actions: [
       TextButton(
         key: const Key('cancelButton'),
-        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(context).dialogButton,
+        ),
         onPressed: () => Navigator.of(context).pop(false),
         child: const Text('Cancel'),
       ),
       TextButton(
         key: const Key('okButton'),
-        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(context).dialogButton,
+        ),
         onPressed: _ok,
         child: const Text('OK'),
       ),

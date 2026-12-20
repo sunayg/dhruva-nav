@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_group_edit_screen.dart' show normPath;
 
@@ -102,6 +103,7 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
                   e.folder.toLowerCase().contains(q))
                 e,
           ];
+    final sizes = DhruvaSizes.of(context);
     return DhruvaPage(
       api: _api,
       title: 'Charts',
@@ -139,7 +141,7 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
             child: ListView.builder(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               itemCount: shown.length,
-              itemExtent: 96,
+              itemExtent: sizes.chartListItem,
               itemBuilder: (context, i) {
                 final e = shown[i];
                 final on = !_hidden.contains(e.path);
@@ -154,13 +156,15 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
                           children: [
                             Text(
                               e.chart.name,
-                              style: text.titleLarge,
+                              style: sizes.rowTitle(text),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                             Text(
                               '${_kind(e.chart.kind)} · 1:${e.chart.scale}',
-                              style: text.bodyLarge,
+                              style: sizes.rowDetail(text),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                             Text(
                               e.folder,
@@ -176,6 +180,8 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
                       const SizedBox(width: 8),
                       Switch(
                         key: Key('show_${e.chart.path}'),
+                        // Padded to a full tap target in Compact too.
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
                         value: on,
                         onChanged: (v) => _setShown(e, v),
                       ),

@@ -57,13 +57,14 @@ void main() {
   Future<void> pumpSettings(
     WidgetTester tester, {
     ColourModeDto theme = ColourModeDto.day,
+    UiDensity density = UiDensity.comfortable,
   }) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
-        theme: DhruvaTheme.of(theme),
+        theme: DhruvaTheme.of(theme, density: density),
         home: SettingsScreen(
           api: api,
           watch: watch,
@@ -280,63 +281,67 @@ void main() {
     expect(find.text('harbour'), findsNothing);
   });
 
-  testWidgets('night_mode_pages_have_no_white', (tester) async {
-    const white = Color(0xFFFFFFFF);
-    api.dirs = ['/c'];
-    api.chartList = [chartAt('/c/A/a1.kap'), chartAt('/c/A/a2.kap')];
-    api.hidden.add('/c/A/a2.kap');
-    api.groups.add(
-      ChartGroupDto(id: 'g1', name: 'West', elements: [el('/c/A')]),
-    );
-    await pumpSettings(tester, theme: ColourModeDto.night);
-
-    void check(String where) {
-      final page = find.byType(Scaffold).last;
-      final texts = tester.widgetList<RichText>(
-        find.descendant(of: page, matching: find.byType(RichText)),
+  for (final density in UiDensity.values) {
+    testWidgets('night_mode_pages_have_no_white_${density.name}', (
+      tester,
+    ) async {
+      const white = Color(0xFFFFFFFF);
+      api.dirs = ['/c'];
+      api.chartList = [chartAt('/c/A/a1.kap'), chartAt('/c/A/a2.kap')];
+      api.hidden.add('/c/A/a2.kap');
+      api.groups.add(
+        ChartGroupDto(id: 'g1', name: 'West', elements: [el('/c/A')]),
       );
-      expect(texts, isNotEmpty, reason: where);
-      for (final t in texts) {
-        final c = t.text.style?.color;
-        expect(c, isNot(white), reason: '$where: "${t.text}" is white');
-      }
-      for (final e
-          in find
-              .descendant(of: page, matching: find.byType(EditableText))
-              .evaluate()) {
-        final c = (e.widget as EditableText).style.color;
-        expect(c, isNot(white), reason: '$where: text field is white');
-      }
-      for (final e
-          in find
-              .descendant(of: page, matching: find.byType(Icon))
-              .evaluate()) {
-        final icon = e.widget as Icon;
-        final c = icon.color ?? IconTheme.of(e).color;
-        expect(c, isNot(white), reason: '$where: icon is white');
-      }
-      final bg = tester.widget<Scaffold>(page).backgroundColor;
-      expect(bg, const Color(0xFF000000), reason: where);
-    }
+      await pumpSettings(tester, theme: ColourModeDto.night, density: density);
 
-    check('settings');
-    await openGroups(tester);
-    check('groups');
-    await tapKey(tester, const Key('newGroupButton'));
-    final dialog = find.byType(AlertDialog);
-    for (final t in tester.widgetList<RichText>(
-      find.descendant(of: dialog, matching: find.byType(RichText)),
-    )) {
-      expect(t.text.style?.color, isNot(white), reason: 'name dialog');
-    }
-    await tapKey(tester, const Key('cancelButton'));
-    await tapKey(tester, const Key('editGroup_g1'));
-    check('editor');
-    await back(tester);
-    await back(tester);
-    await tapKey(tester, const Key('chartListButton'));
-    check('chart list');
-  });
+      void check(String where) {
+        final page = find.byType(Scaffold).last;
+        final texts = tester.widgetList<RichText>(
+          find.descendant(of: page, matching: find.byType(RichText)),
+        );
+        expect(texts, isNotEmpty, reason: where);
+        for (final t in texts) {
+          final c = t.text.style?.color;
+          expect(c, isNot(white), reason: '$where: "${t.text}" is white');
+        }
+        for (final e
+            in find
+                .descendant(of: page, matching: find.byType(EditableText))
+                .evaluate()) {
+          final c = (e.widget as EditableText).style.color;
+          expect(c, isNot(white), reason: '$where: text field is white');
+        }
+        for (final e
+            in find
+                .descendant(of: page, matching: find.byType(Icon))
+                .evaluate()) {
+          final icon = e.widget as Icon;
+          final c = icon.color ?? IconTheme.of(e).color;
+          expect(c, isNot(white), reason: '$where: icon is white');
+        }
+        final bg = tester.widget<Scaffold>(page).backgroundColor;
+        expect(bg, const Color(0xFF000000), reason: where);
+      }
+
+      check('settings');
+      await openGroups(tester);
+      check('groups');
+      await tapKey(tester, const Key('newGroupButton'));
+      final dialog = find.byType(AlertDialog);
+      for (final t in tester.widgetList<RichText>(
+        find.descendant(of: dialog, matching: find.byType(RichText)),
+      )) {
+        expect(t.text.style?.color, isNot(white), reason: 'name dialog');
+      }
+      await tapKey(tester, const Key('cancelButton'));
+      await tapKey(tester, const Key('editGroup_g1'));
+      check('editor');
+      await back(tester);
+      await back(tester);
+      await tapKey(tester, const Key('chartListButton'));
+      check('chart list');
+    });
+  }
 
   testWidgets('editor_save_error_stays_on_page', (tester) async {
     api.dirs = ['/c'];

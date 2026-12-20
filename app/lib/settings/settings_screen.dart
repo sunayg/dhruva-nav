@@ -609,7 +609,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String label,
     required VoidCallback onPressed,
   }) => SizedBox(
-    height: 56,
+    height: DhruvaSizes.of(context).button,
     child: OutlinedButton.icon(
       key: key,
       onPressed: onPressed,
@@ -622,7 +622,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // narrow phone no room for the slider.
   List<Widget> _detailSlider(ThemeData theme) => [
     SizedBox(
-      height: 56,
+      height: DhruvaSizes.of(context).button,
       child: Slider(
         key: const Key('chartDetailSlider'),
         min: -5,

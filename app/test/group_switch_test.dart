@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'package:dhruva/app.dart';
+import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -250,31 +253,95 @@ void main() {
     }
   });
 
-  for (final size in const [Size(360, 640), Size(640, 360), Size(320, 480)]) {
-    testWidgets('small_viewport_${size.width.toInt()}x${size.height.toInt()}_'
-        'with_banners_does_not_overflow', (tester) async {
-      tester.view.physicalSize = size;
+  for (final ui in const [UiSize.comfortable, UiSize.compact]) {
+    testWidgets('short_screen_group_button_drops_name_${ui.name}', (
+      tester,
+    ) async {
+      api.activeGroup = 'g2';
+      tester.view.physicalSize = const Size(320, 480);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       api.simulating.value = true;
       final gps = ValueNotifier<String?>('Location is off');
-      await tester.pumpWidget(DhruvaApp(api: api, gpsOff: gps));
+      await tester.pumpWidget(
+        DhruvaApp(api: api, gpsOff: gps, initialSize: ui),
+      );
       await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.takeException(), isNull);
-      for (final k in const [
-        'groupButton',
-        'menuButton',
-        'colourModeButton',
-        'centreButton',
-      ]) {
-        final f = find.byKey(Key(k));
-        expect(f, findsOneWidget, reason: k);
-        final r = tester.getRect(f);
-        expect(r.shortestSide, greaterThanOrEqualTo(48), reason: k);
-        expect(r.top, greaterThanOrEqualTo(0), reason: k);
+      if (ui == UiSize.comfortable) {
+        // Too short for one column: the name moves to the tooltip.
+        expect(find.byTooltip('Chart group: Islands'), findsOneWidget);
+        expect(
+          find.descendant(of: button, matching: find.text('Islands')),
+          findsNothing,
+        );
       }
       await openSheet(tester);
-      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
+
+      // On a tall screen the name shows on the button.
+      tester.view.physicalSize = const Size(800, 1200);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: button, matching: find.text('Islands')),
+        findsOneWidget,
+      );
     });
+  }
+
+  for (final ui in const [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in const [false, true]) {
+      for (final size in const [
+        Size(360, 640),
+        Size(640, 360),
+        Size(320, 480),
+      ]) {
+        testWidgets('small_viewport_${size.width.toInt()}x'
+            '${size.height.toInt()}_${ui.name}${linux ? '_on_linux' : ''}_'
+            'with_banners_does_not_overflow', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          api.simulating.value = true;
+          final gps = ValueNotifier<String?>('Location is off');
+          await tester.pumpWidget(
+            DhruvaApp(api: api, gpsOff: gps, initialSize: ui),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(tester.takeException(), isNull);
+          // The SIMULATOR banner and the GPS-off strip still show.
+          expect(find.byType(SimulatorBanner), findsOneWidget);
+          expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
+          final min = ui == UiSize.compact ? 40.0 : 48.0;
+          final screen = Offset.zero & size;
+          for (final k in const [
+            'groupButton',
+            'menuButton',
+            'colourModeButton',
+            'centreButton',
+          ]) {
+            final f = find.byKey(Key(k));
+            expect(f, findsOneWidget, reason: k);
+            final r = tester.getRect(f);
+            expect(r.shortestSide, greaterThanOrEqualTo(min), reason: k);
+            // Wholly on screen, not only below the top edge.
+            expect(
+              screen.contains(r.topLeft) &&
+                  r.right <= size.width &&
+                  r.bottom <= size.height,
+              isTrue,
+              reason: '$k $r',
+            );
+          }
+          await openSheet(tester);
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+    }
   }
 }

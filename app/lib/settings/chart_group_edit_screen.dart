@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 
 /// A folder with more entries than this starts closed.
@@ -337,21 +338,26 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
   Widget _row(ThemeData theme, _Row row) {
     final path = row.path;
     final folder = row.folder;
+    final sizes = DhruvaSizes.of(context);
+    final control = sizes.smallButton;
     return InkWell(
       onTap: () => _toggle(path),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 56),
+        constraints: BoxConstraints(minHeight: sizes.treeRow),
         child: Padding(
-          padding: EdgeInsets.only(left: 8.0 + 24 * row.depth, right: 8),
+          padding: EdgeInsets.only(
+            left: 8 + sizes.treeIndent * row.depth,
+            right: 8,
+          ),
           child: Row(
             children: [
               if (folder != null && folder.entries > 0)
                 IconButton(
                   key: Key('open_$path'),
                   tooltip: _isOpen(folder) ? 'Close folder' : 'Open folder',
-                  constraints: const BoxConstraints.tightFor(
-                    width: 48,
-                    height: 48,
+                  constraints: BoxConstraints.tightFor(
+                    width: control,
+                    height: control,
                   ),
                   onPressed: () =>
                       setState(() => _open[path] = !_isOpen(folder)),
@@ -360,10 +366,10 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
                   ),
                 )
               else
-                const SizedBox(width: 48),
+                SizedBox(width: control),
               SizedBox(
-                width: 48,
-                height: 48,
+                width: control,
+                height: control,
                 child: Checkbox(
                   key: Key('tick_$path'),
                   value: isTicked(_elements, path),
