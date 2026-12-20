@@ -531,16 +531,25 @@ fn light_sector_arcs() {
                 colour,
                 width_px,
                 radius_mm,
-            } => Some((*from_deg, *to_deg, colour.as_str(), *width_px, *radius_mm)),
+                leg_mm,
+            } => Some((
+                *from_deg,
+                *to_deg,
+                colour.as_str(),
+                *width_px,
+                *radius_mm,
+                *leg_mm,
+            )),
             _ => None,
         })
         .collect();
-    // Outline first, then the light's colour.
+    // Outline first, then the light's colour. Only the outline carries the
+    // sector legs (25 mm, as OpenCPN's LIGHTS06), so they are drawn once.
     assert_eq!(
         arcs,
         [
-            (0.0, 90.0, "OUTLW", 4.0, 10.0),
-            (0.0, 90.0, "LITRD", 2.0, 10.0)
+            (0.0, 90.0, "OUTLW", 4.0, 10.0, 25.0),
+            (0.0, 90.0, "LITRD", 2.0, 10.0, 0.0)
         ]
     );
     // Across north: to_deg is past 360.
@@ -559,7 +568,8 @@ fn light_sector_arcs() {
         from_deg: 300.0,
         to_deg: 390.0,
         colour: "LITGN".into(),
-        width_px: 2.0
+        width_px: 2.0,
+        leg_mm: 0.0,
     }));
     // Obscured sector.
     let obscured = point(
@@ -644,13 +654,22 @@ fn arc_instruction_parses() {
             from_deg: 300.0,
             to_deg: 390.0,
             colour: "LITRD".into(),
-            width_px: 2.0
+            width_px: 2.0,
+            leg_mm: 0.0,
         })]
     );
+    // An optional sixth argument: the sector leg length.
+    let p = instruction::parse("AR(OUTLW,4,10,20,10,25)");
+    assert!(matches!(
+        p.as_slice(),
+        [Parsed::Instr(Instruction::Arc { leg_mm, .. })] if *leg_mm == 25.0
+    ));
     for bad in [
         "AR(LITRD,2,300,390)",
         "AR(LITRD,x,0,90,10)",
         "AR(LITRD,2,0,90,-1)",
+        "AR(LITRD,2,0,90,10,-1)",
+        "AR(LITRD,2,0,90,10,25,1)",
     ] {
         assert!(
             matches!(instruction::parse(bad).as_slice(), [Parsed::Unparsed(_)]),
@@ -1084,4 +1103,30 @@ fn real_cells_run_their_procedures() {
         "{fallen} of {total} CS calls fall back: {fallbacks:?}"
     );
     assert!(unparsed.is_empty(), "{unparsed:?}");
+}
+
+#[test]
+fn absurd_sector_draws_no_arc() {
+    let s = S52Settings::default();
+    for (s1, s2) in [("0", "1e39"), ("-50", "90"), ("10", "400"), ("NaN", "90")] {
+        let light = point(
+            "LIGHTS",
+            &[
+                ("SECTR1", s1),
+                ("SECTR2", s2),
+                ("COLOUR", "3"),
+                ("LITCHR", "2"),
+            ],
+        );
+        let out = run("LIGHTS06", &light, &s, &empty());
+        assert!(
+            !out.iter().any(|i| matches!(i, Instruction::Arc { .. })),
+            "{s1}/{s2}: {out:?}"
+        );
+        assert!(
+            !out.iter()
+                .any(|i| matches!(i, Instruction::Symbol { name, .. } if name == "QUESMRK1")),
+            "{s1}/{s2}: {out:?}"
+        );
+    }
 }

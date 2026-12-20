@@ -6,7 +6,8 @@
 //! The forms found in `chartsymbols.xml` are:
 //! `SY(name[,rot])`, `LS(SOLD|DASH|DOTT,width,colour)`, `LC(name)`,
 //! `AC(colour[,transparency])`, `AP(name)`, `CS(procedure)`,
-//! `AR(colour,width,from_deg,to_deg,radius_mm)` (Dhruva's light sector arc),
+//! `AR(colour,width,from_deg,to_deg,radius_mm[,leg_mm])` (Dhruva's light
+//! sector arc),
 //! `TX(attr|'literal'|$VAR, hjust, vjust, space, 'chars', xoffs, yoffs,
 //! colour, group)` and the same with `TE('format', 'attr,list', ...)`.
 //! Anything else is [`Parsed::Unparsed`]; it never panics.
@@ -65,13 +66,18 @@ pub enum Instruction {
     /// towards the light. The sector runs clockwise from `from_deg` to
     /// `to_deg`, and `to_deg > from_deg` (it may pass 360). Drawn around
     /// the light, the arc lies at those bearings plus 180 degrees.
-    /// `radius_mm` is the arc's radius around the light.
+    /// `radius_mm` is the arc's radius around the light. `leg_mm` is the
+    /// length of the two sector leg lines (dashed, CHBLK, at the sector
+    /// limits), 0 for none: OpenCPN's `CA(..)` carries the same length
+    /// (`sector_radius`, 25 mm) and draws the legs as `LS(DASH,1,CHBLK)`.
+    /// Written as an optional sixth `AR` argument (default 0).
     Arc {
         radius_mm: f32,
         from_deg: f32,
         to_deg: f32,
         colour: String,
         width_px: f32,
+        leg_mm: f32,
     },
     /// `hjust`: 1 centre, 2 right, 3 left. `vjust`: 1 bottom, 2 centre,
     /// 3 top. `space`: 1 fit, 2 standard, 3 wrap. `font_mm` is the body
@@ -287,15 +293,20 @@ fn parse_item(item: &str) -> Option<Parsed> {
                 transparency: code * 25,
             })
         }
-        ("AR", [colour, width, from, to, radius]) => {
+        ("AR", [colour, width, from, to, radius, legs @ ..]) if legs.len() <= 1 => {
             let num = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite());
             let non_negative = |s: &str| num(s).filter(|v| *v >= 0.0);
+            let leg_mm = match legs {
+                [leg] => non_negative(leg)?,
+                _ => 0.0,
+            };
             instr(Instruction::Arc {
                 radius_mm: non_negative(radius)?,
                 from_deg: num(from)?,
                 to_deg: num(to)?,
                 colour: word(colour)?.to_string(),
                 width_px: non_negative(width)?,
+                leg_mm,
             })
         }
         // AP has no rotation in S-52; a second argument is ignored.

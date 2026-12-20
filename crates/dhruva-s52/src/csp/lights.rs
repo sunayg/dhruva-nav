@@ -23,8 +23,10 @@ use dhruva_s57::Feature;
 /// A light: a flare or an all-round circle when it has no sectors, sector
 /// arcs when it has, and its description as text.
 ///
-/// Sector leg lines (drawn by OpenCPN's renderer from the same command)
-/// are not produced. OpenCPN shows the description only once per position
+/// The sector's outline arc carries the sector leg length (25 mm, OpenCPN's
+/// `sector_radius`); the builder draws the legs from it. A sector limit
+/// outside 0..=360 degrees is bad data: no arc is drawn for it (the
+/// description still is). OpenCPN shows the description only once per position
 /// (a static "last light" check); here every light gets its own, and
 /// label placement removes overlaps.
 pub(super) fn lights06(f: &Feature) -> Vec<String> {
@@ -41,6 +43,9 @@ pub(super) fn lights06(f: &Feature) -> Vec<String> {
             colours.push(12); // magenta
         }
         match (num(f, "SECTR1"), num(f, "SECTR2")) {
+            (Some(s1), Some(s2)) if !valid_sector(s1) || !valid_sector(s2) => {
+                log::debug!("light sector {s1}..{s2} is not a bearing; no arc");
+            }
             (Some(s1), Some(s2)) => {
                 let sweep = if s1 > s2 { s2 - s1 + 360.0 } else { s2 - s1 };
                 if sweep < 1.0 || sweep == 360.0 {
@@ -68,6 +73,16 @@ pub(super) fn lights06(f: &Feature) -> Vec<String> {
         out.push(format!("TX('{text}',3,2,3,'15110',2,0,CHBLK,23)"));
     }
     out
+}
+
+/// Sector leg length in millimetres (OpenCPN's `sector_radius`). S-52
+/// lets the mariner extend the legs to the light's range; Dhruva has no
+/// such setting yet, so they are always this long.
+const SECTOR_LEG_MM: f64 = 25.0;
+
+/// SECTR1 and SECTR2 are bearings, 0..=360 degrees.
+fn valid_sector(deg: f64) -> bool {
+    (0.0..=360.0).contains(&deg)
 }
 
 fn has_any(colours: &[i64], wanted: &[i64]) -> bool {
@@ -143,8 +158,9 @@ fn sector(out: &mut Vec<String>, f: &Feature, colours: &[i64], valnmr: f64, s1: 
         colour = ("CHBRN", 1);
     }
     let to = if s2 <= s1 { s2 + 360.0 } else { s2 };
-    for (c, w) in [outline, colour] {
-        out.push(format!("AR({c},{w},{s1},{to},{radius_mm})"));
+    // The legs go with the outline only, so they are drawn once.
+    for ((c, w), leg_mm) in [(outline, SECTOR_LEG_MM), (colour, 0.0)] {
+        out.push(format!("AR({c},{w},{s1},{to},{radius_mm},{leg_mm})"));
     }
 }
 
