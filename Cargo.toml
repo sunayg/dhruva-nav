@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-engine", "app/rust"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57","crates/dhruva-engine", "app/rust"]
 
 [workspace.package]
 version = "0.1.0"

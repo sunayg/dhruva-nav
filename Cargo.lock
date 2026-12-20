@@ -322,6 +322,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-s57"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "dhruva_bridge"
 version = "0.1.0"
 dependencies = [
