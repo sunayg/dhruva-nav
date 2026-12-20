@@ -1,0 +1,293 @@
+# Tides and currents — design
+
+Date: 2026-12-21. Status: draft for approval. The last piece of stage 2 in
+`2026-12-19-dhruva-nav-design.md` (§8), which fixed the outline in §5.5.
+Research with sources: `2026-12-21-opencpn-tides-and-data-notes.md` (called
+"the notes" below).
+
+Decisions marked **(my call)** were made while drafting, with the user away.
+Each can be changed.
+
+## Open questions for the user
+
+1. **Change §5.5: do not ship `HARMONICS_NO_US`.** §5.5 says to ship "the same
+   freely redistributable default data OpenCPN ships". One of OpenCPN's three
+   default files, `HARMONICS_NO_US`, is not clearly free. It holds old
+   Canadian, Japanese, Australian, Dutch and English stations; Debian's
+   copyright file has no entry for it; the old grants for that data were
+   non-commercial; Canada's terms forbid passing data on and forbid use for
+   navigation (notes §5). Recommendation: ship the other two kinds of data
+   only, and let users add this file themselves if they want it. This
+   changes a decided item, so it needs your yes.
+2. **Which world tide set to ship.** Outside the US, the only free station
+   data is built from TICON (CC BY 4.0). Three ways to get it:
+   - (a) OpenCPN's `ticon-europe-global.tcd`, 1690 stations, 0.9 MB,
+     CC BY-SA 4.0 per Debian. Ready to use. **Recommended for now.**
+   - (b) A file Dhruva builds from TICON-4 (4383 gauges, CC BY 4.0). Most
+     stations, but needs a build tool and approach C below.
+   - (c) openwatersio's tide-database, with its non-commercial stations
+     dropped. Wide coverage, but more sources to credit and more checking.
+
+   All three share one caveat: TICON is built from GESLA records, some of
+   which are non-commercial, and nobody says whether that carries over to
+   the constants (notes §5). OpenCPN and Debian ship (a) today.
+3. **Stations whose heights are above mean sea level, not chart datum.**
+   TICON constants give heights about mean sea level (MSL). Charts give
+   depths below chart datum (LAT, MLLW and similar). A sailor who adds an
+   MSL height to a charted depth gets too much water. Recommendation: show
+   the height with a plain warning on the graph ("Heights above mean sea
+   level, not chart datum. Do not add to charted depths."), and still show
+   high and low water times, which are right. The other choice is to show
+   only times for such stations. **(my call: warning, pending your answer)**
+
+## Intent
+
+A sailor sees tide and current stations on the chart, taps one, and sees
+when high and low water are and how strong the current runs, for any day,
+with no internet. It works anywhere free data exists, and says plainly how
+good the data is and what it is measured from.
+
+## Goals
+
+- Read XTide's TCD files and the older `HARMONIC` / `HARMONIC.IDX` pair, the
+  formats OpenCPN reads (§5.5).
+- Predict tide heights, high and low water, and current speed and direction
+  in the Rust engine, matching published reference predictions.
+- Ship free data inside the app, so a new install has tides with no download.
+- Let the user add their own files.
+- Show stations on the chart and a tide or current graph, in both UI sizes
+  and in Day, Dusk and Night.
+- An engine API the MCP read tool can use in stage 6.
+
+## Non-goals
+
+- New data. Dhruva does not make harmonic constants (§5.5).
+- Gridded ocean tide models (EOT20, FES, TPXO). They are open-ocean only and
+  large. Could come later as a plugin.
+- Tides at any point between stations, or tidal current fields.
+- Tide-aware routing, depth under keel, or a tide alarm. Later stages.
+- The MCP tool itself (stage 6) and the watch (stage 7).
+- Live data from the internet (NOAA API, water level gauges).
+- Writing or editing TCD files in the app.
+
+## Anti-goals (failure even if it works)
+
+- A wrong height that looks right: a prediction shown without its datum, or
+  an MSL height presented as a chart-datum height.
+- One bad tide file stops other tide files or the charts from loading.
+- Predictions need the internet.
+- Night mode shows white or bright blue on the graph or the stations.
+- XTide-derived predictions labelled "NOAA predictions". NOAA's terms forbid
+  showing changed data as official (notes §5).
+
+## Constraints
+
+- All maths in Rust. The app shows and asks (CLAUDE.md).
+- Offline at runtime.
+- GPL-3.0-or-later. OpenCPN's tide code (GPL v2+), the XTide time code
+  (GPL v2+) and libtcd (public domain) may be ported, keeping notices.
+- Readers never panic on bad input; a bad file is reported by name and
+  skipped.
+- Caches are bounded.
+- Compact and Comfortable, Day, Dusk and Night.
+
+## Data: what ships and what the user adds
+
+| Set | Stations | Licence | Built in? |
+|---|---|---|---|
+| XTide `harmonics-dwf-20251228-free.tcd` | US and associated areas, tides and currents | Public domain (NOAA); attribution requested | **Yes** |
+| A TICON set (question 2; (a) recommended) | World tides, no currents | CC BY-SA 4.0 or CC BY 4.0 | **Yes** |
+| OpenCPN's `HARMONICS_NO_US` | Old non-US data | Unclear (question 1) | No; user may add it |
+| Any TCD or IDX file | — | The user's business | User adds |
+
+- **Newer XTide release than OpenCPN's** (2025-12-28 against 2021-01-10).
+  **(my call)** Later releases are picked up the same way, by replacing the
+  file.
+- **Shipped like the Natural Earth base map:** embedded in the engine and
+  written to `<data dir>/builtin-tides/` on start; a missing or damaged file
+  is written again (as `builtin_basemap.rs` does). A few MB in all (OpenCPN's
+  2021 XTide file is 3.4 MB, its TICON file 0.9 MB). **(my call)**
+- **Each built-in set can be switched off** in settings, for a sailor whose
+  own file covers the same water. **(my call)**
+- **User files:** Settings → Tide data → Add file. A list like the chart
+  folders list, with each file's station count or its error. **(my call:**
+  a separate list, not the chart folders, because tide files are few and
+  their order matters; see duplicates below.)
+- **Duplicates:** the same station name within 0.01 nm in two files → the
+  file higher in the list wins, user files above built-in ones. OpenCPN shows
+  both. **(my call)**
+- **Credits:** a "Tide data" credits page lists each set, its licence and
+  the attribution NOAA and DGFI-TUM ask for. The XTide liability notice
+  ships with the data, as Debian does.
+- **Disclaimer:** each graph shows the data source and "Predictions, not for
+  primary navigation".
+
+## Approaches considered
+
+| Approach | Trade-off | Decision |
+|---|---|---|
+| A. Wrap OpenCPN's C/C++ tide code (libtcd + tcmgr) | Least new code. But libtcd has 81 `exit()` calls and one global open file, so a bad file kills the app, and two TCD files can mix up reference stations (notes §1). Needs a C++ build on Android. | Rejected |
+| B. **Rust readers for TCD and IDX; XTide's maths in Rust, using the node factor and equilibrium tables in the file** | Same results as XTide and OpenCPN; no astronomy needed (the files carry tables for 1700–2100); readers can return errors instead of exiting. Only reads data already in XTide's formats. | **Chosen (my call)** |
+| C. B, plus node factors and equilibrium arguments computed in Rust from astronomy | Can load raw constants (TICON-4 CSV, NOAA harcon) and build our own world set (question 2 (b)). More maths to get right and test. | Later, only if question 2 picks (b). B leaves room for it: the predictor takes tables, wherever they come from. |
+
+## Engine
+
+A new crate `crates/dhruva-tides` **(my call)**: readers, station index,
+predictor. `dhruva-engine` holds the loaded sets and exposes them through
+`Engine`.
+
+### Reading
+
+- **TCD reader** in Rust, written from libtcd's format (public domain). It
+  reads the header, the constituent table, the yearly tables, and the
+  station records. Every length and offset is checked; a short or bad file
+  gives an error naming the file and the record. No `unwrap` on file data.
+- **IDX/HARMONIC reader.** A bad line is reported (file and line number) and
+  that station dropped; the rest load. This fixes an OpenCPN fault (notes
+  §1). OpenCPN's "^" current-direction lines are read too.
+- **Format by content, not extension:** a TCD starts with `[VERSION] =`.
+  **(my call)** Extension is a fallback hint only.
+- **Memory:** station records (name, position, type, datum, time zone,
+  reference) in memory for all stations; constants loaded on first use and
+  kept in a cache bounded by entries (say 256 stations). **(my call)**
+- **Station index:** a simple grid by latitude and longitude for "stations
+  in this view". Tens of thousands of stations at most.
+
+### Predicting
+
+- **Height** (notes §2), as XTide does it:
+  h(t) = Z₀ + Σ Aₙ fₙ(y) cos(ωₙ (t − t_y) + (V₀+u)ₙ(y) − κₙ),
+  t_y = 1 January 00:00 UTC of year y. Blend across New Year like XTide
+  (one hour each side) so the curve has no step.
+- **Units:** metres internally (`_m`), currents in knots (`_kn`), directions
+  in degrees true (`_deg`). Feet converted on read. Knots² (hydraulic)
+  stations as XTide: ±√|v|.
+- **Currents:** signed speed; flood direction when positive, ebb when
+  negative. Slack is where the sign changes. A station with no directions
+  shows speed only, with "direction unknown".
+- **Subordinate stations:** port XTide's offset method (Lapointe / Flater,
+  via OpenCPN `time2asecondary`), keeping the notice.
+- **High and low water, slack and maximum current:** find where the slope
+  changes by stepping, then refine by bisection on the derivative (the
+  derivative is a closed-form sum) to under 30 s. **(my call;** OpenCPN gets
+  1 minute by stepping back.)
+- **Years outside the tables** (before 1700 or after 2100 for the shipped
+  files): an error, not a guess.
+- **Time zones:** each station's zone name (TCD stores IANA names such as
+  `:America/New_York`) is resolved with an IANA zone database built into
+  the app, so it works offline. The crate is the builder's choice.
+  OpenCPN's "LMT" fault (depends on the computer's summer time) is not
+  copied.
+
+### Engine API (shape, names left to the builder)
+
+- `tide_sources()` → each source: name, built in or user, on/off, station
+  count, or its error.
+- `stations_in(bounds, at_time)` → stations in view, each with type, position,
+  and its state now: height and rising/falling, or current speed and
+  direction.
+- `tide_station(id, from, to)` → curve points (every 10 minutes), events
+  (high, low, slack, max flood, max ebb) with times, datum, units, time
+  zone, source, reference station.
+- Stage 6 MCP read tool calls the same functions.
+
+## App
+
+- **Stations on the chart.** Engine gives positions and state; the app draws
+  them as an overlay. Tide station: a small bar with the level between low
+  and high and an up or down mark. Current station: an arrow along the
+  current direction, longer for stronger current, with the speed when zoomed
+  in; a dot at slack. Hidden when zoomed far out, and thinned so markers do
+  not overlap (same rule as other overlays). **(my call)** Tap target of
+  each marker at least 40 px (Compact) and 48 px (Comfortable), from
+  `DhruvaSizes`.
+- **Tides layer switch:** a "Tides" toggle in the chart layers control, on
+  by default so a new user sees the feature. **(my call)**
+- **Tap a station → graph.** Comfortable: a bottom sheet that can be
+  dragged to full height. Compact: a side panel next to the chart.
+  Contents:
+  - name, type, distance and bearing from the boat;
+  - the curve for the chosen day, a line for now, high and low marks
+    (tides) or flood, ebb and slack (currents) with times and values;
+  - a list of the day's events, big enough to read at a glance;
+  - previous / next day, and "today";
+  - datum, units, time zone shown (device time by default; station time
+    or UTC as choices) **(my call)**;
+  - source file, reference station for subordinate stations, and the MSL
+    warning where it applies (question 3).
+- **Units:** metres or feet for heights, from settings. Knots for currents.
+- **Colours:** all from `DhruvaColors` and the colour mode. Day, Dusk and
+  Night. Night is red on black: curve, text, now line and markers in reds,
+  no white, no blue. No hard-coded colours (an OpenCPN fault).
+- **Both sizes:** every new size (marker size, graph height, event text)
+  is a field in `DhruvaSizes` with a Compact and a Comfortable value. Widget
+  tests for both sizes, also as Linux.
+- **Settings → Tide data:** the source list, add and remove files, built-in
+  sets on or off, height units, time zone choice. Each source shows its
+  station count or its error by name.
+
+## Offline
+
+Everything here works with no network: the data is in the app or in files
+the user added, the time zone data is built in, and predictions are
+computed on the device. Nothing is downloaded. Getting newer data means a
+new app release or the user adding a file.
+
+## Failure
+
+- A bad or unreadable tide file is listed by name with its error (and line
+  or record where known) in Settings → Tide data. Other tide files and all
+  charts still load.
+- A built-in file that cannot be written to the data folder is listed the
+  same way; the other set still loads.
+- A station whose constants fail to load shows "No prediction: <reason>"
+  in its graph, not a blank curve.
+- A date outside the file's years shows "No prediction for <year> in this
+  data", not a guess.
+- No tide data at all (every set off and no user files): the layer shows
+  nothing and Settings says so. It is not an alarm: tides are information,
+  not a safety alarm.
+- Readers never panic: tests feed truncated, zero-length, random and
+  edited files to both readers. A fuzz target for the TCD reader **(my
+  call)**.
+
+## Tests
+
+Written first, as CLAUDE.md asks.
+
+- **Reference predictions.** A dev-only script (not run by CI or the app)
+  fetches NOAA CO-OPS predictions once and commits them as fixtures with a
+  README giving the URL and date. Tests run offline against them:
+  - San Francisco 9414290 and The Battery 8518750: hourly heights (MLLW,
+    UTC) over two weeks spanning New Year, and high/low for a month;
+  - one subordinate tide station (high/low only);
+  - one current station: max flood, max ebb and slack times and speeds.
+- **Tolerances (my call, to tighten once measured):** heights within
+  0.05 m, high/low and slack times within 3 minutes, current speeds within
+  0.1 kn. XTide's constants and NOAA's differ slightly, so exact agreement
+  is not expected.
+- **New Year:** no jump in the curve across 1 January.
+- **A TICON station:** predictions for one station checked against XTide's
+  `tide` program output, committed as a fixture. **(my call)**
+- **Units and datums:** a feet station gives metres; datum offset applied;
+  knots² station gives the square root.
+- **Failure paths:** truncated TCD, TCD with a bad record count, IDX with a
+  bad line, an unknown file, a missing reference station. Each reported by
+  name; the other files load.
+- **App:** widget tests for markers, graph and settings in both sizes and
+  all three colour modes, with a night test that no white pixel or colour
+  is used.
+
+## OpenCPN faults not copied
+
+From the notes, §1: bad IDX lines silently kept; an unreadable IDX treated
+as "no error"; `exit()` inside the TCD reader; reference stations looked up
+in the wrong file; the first station possibly never drawn (unverified);
+"LMT" tied to the computer's summer time and hard-coded US zone labels;
+hard-coded graph colours.
+
+## Stage fit
+
+Stage 2, last piece. No stage 3 features (GPX, MOB, magnetic variation).
+The engine API is ready for the stage 6 MCP tool but no MCP work is done
+here.
