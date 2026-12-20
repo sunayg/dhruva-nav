@@ -146,15 +146,15 @@ overlapping labels when it builds a draw list, with the pixel density as an
 input (headless images take a density parameter, default 1), so the painters
 still make no choices about what is shown. *(Builder check: my call.)*
 
-**Performance.** The target tablet is a Lenovo Tab M10, a budget Android
-tablet (several generations exist; plan for the slowest still sold, with
-about 3 GB of memory and a modest GPU). On it, with a dense harbour ENC:
+**Performance.** The target is any budget Android tablet costing about
+₹10,000–15,000, such as a Lenovo Tab M10: typically 3–4 GB of memory, an
+entry-level chip and a modest GPU. Test on the slowest such tablet at hand. On it, with a dense harbour ENC:
 - panning and zooming hold at least 30 frames a second, aiming at 60;
 - a display-setting change shows within 1 second;
 - a chart already prepared opens within 2 seconds.
 To get there, the engine sends areas already cut into triangles, so the app
 draws them in one GPU call per colour without working out shapes itself.
-*(Builder check: tablet from the user; numbers and triangles my call.)*
+*(Builder check: tablet class from the user; numbers and triangles my call.)*
 
 **Symbols.** The S-52 symbol and pattern library is sent to the app once (for
 example as an image atlas plus a table), not inside every draw list.
