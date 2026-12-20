@@ -205,9 +205,9 @@ fn te_formats_attribute() {
         hjust,
         vjust,
         space,
-        font_mm,
+        body_pt,
         colour,
-        offset_mm,
+        offset_body,
         group,
     }) = out
         .iter()
@@ -218,9 +218,11 @@ fn te_formats_attribute() {
     };
     assert_eq!(text, "Fl 3");
     assert_eq!((hjust, vjust, space), (2, 1, 2));
-    assert!((font_mm - 10.0 * 0.351).abs() < 1e-4);
+    // The CHARS body size in points, and the offsets in body sizes, as
+    // written: the builder sizes them (ruling R31).
+    assert_eq!(body_pt, 10.0);
     assert_eq!(colour, "CHBLK");
-    assert!((offset_mm[0] + font_mm).abs() < 1e-4 && (offset_mm[1] + font_mm).abs() < 1e-4);
+    assert_eq!(offset_body, [-1.0, -1.0]);
     assert_eq!(group, 21);
     // No OBJNAM: no text.
     let g = feature("BOYLAT", Prim::Point, &[("CATLAM", "1"), ("COLOUR", "3")]);
@@ -469,14 +471,15 @@ fn four_digit_chars_gives_body_size() {
     };
     let f = feature("X", Prim::Point, &[("OBJNAM", "Quay")]);
     let Some(Instruction::Text {
-        font_mm, offset_mm, ..
+        body_pt,
+        offset_body,
+        ..
     }) = spec.resolve(&f)
     else {
         panic!("no text");
     };
-    assert!((font_mm - 8.0 * 0.351).abs() < 1e-4, "{font_mm}");
-    assert!((offset_mm[0] - font_mm).abs() < 1e-4);
-    assert!((offset_mm[1] + font_mm).abs() < 1e-4);
+    assert_eq!(body_pt, 8.0);
+    assert_eq!(offset_body, [1.0, -1.0]);
 }
 
 #[test]

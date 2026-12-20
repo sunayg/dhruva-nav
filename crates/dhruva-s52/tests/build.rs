@@ -1277,12 +1277,14 @@ fn text_off_drops_text() {
             _ => None,
         })
         .collect();
-    // TE('%s','OBJNAM',2,1,2,'15110',-1,-1,CHBLK,21): 10 pt is 3.51 mm,
-    // offset (-1, -1) body sizes.
+    // TE('%s','OBJNAM',2,1,2,'15110',-1,-1,CHBLK,21): body 10 is drawn,
+    // as OpenCPN does, at 10 + 10/20*4 = 12 pt (ruling R31), so 16 logical
+    // px; offset (-1, -1) text sizes.
     assert_eq!(text.len(), 1, "{:?}", on.items);
     let (s, off, size, hj, vj) = &text[0];
     assert_eq!(s, "Nine");
-    let size_want = 3.51 * LOGICAL_PX_PER_MM;
+    let size_want = 12.0 * 25.4 / 72.0 * LOGICAL_PX_PER_MM;
+    assert!((size_want - 16.0).abs() < 1e-3);
     assert!((size - size_want).abs() < 0.01);
     assert!((off[0] + size_want).abs() < 0.01 && (off[1] + size_want).abs() < 0.01);
     assert_eq!((*hj, *vj), (2, 1));
@@ -1751,6 +1753,50 @@ fn at_units(t: TileId, x: f64, y: f64) -> LatLon {
         f64::from(t.y) * 256.0 + y / 16.0,
         t.z,
     )
+}
+
+/// The width of every line in `t` built at `px_per_mm`.
+fn line_widths(cell: &PreparedCell, t: TileId, px_per_mm: f32) -> Vec<f32> {
+    let req = VectorRequest {
+        settings: other(),
+        px_per_mm,
+        ..request(t)
+    };
+    build_draw_list(&[cell], &req, lib())
+        .items
+        .into_iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { width_px, .. } => Some(width_px),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn line_width_is_logical_pixels_with_a_floor_of_one() {
+    // Ruling R30: an S-52 width w draws w logical px, as in OpenCPN; at
+    // another density it scales with px_per_mm, but never below 1 px.
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let a = at_units(t, 500.0, 1000.0);
+    let b = at_units(t, 3500.0, 3000.0);
+    // The only contour, so the safety contour: DEPCNT02 draws it
+    // LS(SOLD,2,DEPSC).
+    let contour = feature(
+        "DEPCNT",
+        Geometry::Line(vec![vec![a, b]]),
+        &[("VALDCO", "10")],
+    );
+    let cell = hand_cell(10_000, square(a, 0.05), vec![contour]);
+    let at = |ppm: f32| line_widths(&cell, t, ppm);
+    let check = |ppm: f32, want: f32| {
+        let w = at(ppm);
+        assert!(!w.is_empty());
+        assert!(w.iter().all(|w| (w - want).abs() < 1e-4), "{ppm}: {w:?}");
+    };
+    check(LOGICAL_PX_PER_MM, 2.0);
+    check(2.0 * LOGICAL_PX_PER_MM, 4.0);
+    // A quarter of the density would be 0.5 px: never under 1 px.
+    check(LOGICAL_PX_PER_MM / 4.0, 1.0);
 }
 
 #[test]

@@ -17,13 +17,19 @@ const ATLAS_DAY: &[u8] = include_bytes!("../data/rastersymbols-day.png");
 const ATLAS_DUSK: &[u8] = include_bytes!("../data/rastersymbols-dusk.png");
 const ATLAS_DARK: &[u8] = include_bytes!("../data/rastersymbols-dark.png");
 
-/// Millimetres per pixel of OpenCPN's raster symbol bitmaps: the S-52
-/// raster pitch. OpenCPN itself draws bitmaps pixel for pixel on screen
-/// (`s52plib.cpp` 3161-3206, 3276-3277) and gives no mm size; 0.32 is
-/// what `chartsymbols.xml` bears out, where a symbol's vector mm over its
-/// bitmap pixels is 0.29-0.34 for nearly every symbol with both. Every
-/// symbol, line width unit and raster-only pattern is sized with it.
-pub const RASTER_MM_PER_PX: f32 = 0.32;
+/// Millimetres per pixel of the raster symbol bitmaps: one logical pixel
+/// (1/96 inch, as the app's [`crate::LOGICAL_PX_PER_MM`]). OpenCPN draws a
+/// bitmap pixel for pixel on screen, times a user factor that defaults to
+/// 1 (`s52plib.cpp` 3160-3206, 3276-3277), and draws an S-52 line width
+/// `w` as `w` pixels (4371-4385, 5135-5151); Dhruva does the same (ruling
+/// R30, which replaced S-52's 0.32 mm pitch). It stays in millimetres so a
+/// draw list is still sized by `px_per_mm`. Every symbol, line width unit
+/// and raster-only pattern is sized with it.
+///
+/// Left out on purpose: OpenCPN's switch to `w / 6` mm lines above 7 px
+/// per mm (`s52plib.cpp` 4371-4385), and its buoys forced to about 4 mm
+/// on screens under 200 mm wide (3175).
+pub const RASTER_MM_PER_PX: f32 = 25.4 / 96.0;
 
 /// Vector (HPGL) units are 0.01 mm.
 const VECTOR_UNITS_PER_MM: f32 = 100.0;
@@ -214,14 +220,14 @@ pub struct LineStyleDef {
 pub struct PatternDef {
     pub name: String,
     /// Width and height of one tile, in millimetres: the vector size, or
-    /// the bitmap at 0.32 mm per pixel for a raster-only pattern.
+    /// the bitmap at [`RASTER_MM_PER_PX`] for a raster-only pattern.
     pub size_mm: [f32; 2],
     /// Pivot and origin in HPGL units (0.01 mm), as in the XML; zero for a
     /// raster-only pattern.
     pub pivot: [i32; 2],
     pub origin: [i32; 2],
     /// Minimum and maximum spacing between tiles, in millimetres (raster-only
-    /// patterns: the bitmap's pixel distances at 0.32 mm per pixel).
+    /// patterns: the bitmap's pixel distances at [`RASTER_MM_PER_PX`]).
     pub distance_mm: [f32; 2],
     /// `true` for a staggered fill (`filltype` S), `false` for linear (L).
     pub staggered: bool,

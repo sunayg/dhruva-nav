@@ -100,9 +100,10 @@
 //!   its `pivot` pixel on the anchor, then turned `rotation_deg` clockwise
 //!   about the pivot, with bilinear filtering. A symbol with an empty
 //!   `atlas_rect`, an unknown id, or a rect outside the atlas draws
-//!   nothing. `size_mm` is the bitmap's pixels at 0.32 mm each
-//!   ([`crate::RASTER_MM_PER_PX`]), so one bitmap pixel is
-//!   `0.32 × px_per_mm` screen pixels (ruling R18). `rotation_deg` is
+//!   nothing. `size_mm` is the bitmap's pixels at one logical pixel
+//!   (25.4/96 mm, [`crate::RASTER_MM_PER_PX`]) each, so one bitmap pixel
+//!   is `25.4/96 × px_per_mm` screen pixels: one at the app's density,
+//!   as OpenCPN draws them (ruling R30). `rotation_deg` is
 //!   final: the builder has already left out the angle a bitmap is drawn
 //!   at (the light flares) and the angle of a raster-only symbol, so a
 //!   painter turns by it and nothing else.

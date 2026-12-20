@@ -306,7 +306,8 @@ fn line_is_clipped_to_the_tile() {
 }
 
 /// A symbol drawn at one atlas pixel per canvas pixel (`size_mm` from the
-/// bitmap at 0.32 mm a pixel), with an opaque Day pixel at its pivot.
+/// bitmap at one logical pixel a pixel), with an opaque Day pixel at its
+/// pivot.
 fn raster_symbol(atlas: &Pixmap) -> (u16, [u16; 4], [i16; 2]) {
     let s = lib()
         .symbols()
@@ -534,8 +535,8 @@ fn flare_points_as_charted() {
 #[test]
 fn raster_symbol_size_matches_bitmap() {
     // OpenCPN draws a raster symbol from its own pixels (s52plib.cpp
-    // 3276-3277); Dhruva takes one bitmap pixel as 0.32 mm. The 22 px
-    // flare is 7.04 mm, not the 2.85 mm width of its upright vector.
+    // 3276-3277); so does Dhruva, one bitmap pixel to one logical px.
+    // The 22 px flare is 5.82 mm, not the 2.85 mm width of its vector.
     let s = lib().symbol("LIGHTS11").unwrap();
     for ppm in [PPM, 2.0 * PPM] {
         let c = draw(

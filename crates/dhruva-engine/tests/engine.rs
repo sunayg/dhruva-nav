@@ -1811,11 +1811,12 @@ mod vectors {
         for (s, d) in symbols.iter().zip(lib.symbols()) {
             assert_eq!(*s, (d.id, d.atlas_rect, d.pivot, d.size_mm));
         }
-        // A raster symbol is its bitmap at 0.32 mm a pixel.
+        // A raster symbol is its bitmap at one logical pixel (1/96 inch) a
+        // pixel (ruling R30).
         let d = lib.symbol("BOYLAT13").unwrap();
         let (_, rect, _, size_mm) = symbols[usize::from(d.id)];
         assert!(rect[2] > 0);
-        assert!((size_mm[0] - f32::from(rect[2]) * 0.32).abs() < 1e-4);
-        assert!((size_mm[1] - f32::from(rect[3]) * 0.32).abs() < 1e-4);
+        assert!((size_mm[0] - f32::from(rect[2]) * 25.4 / 96.0).abs() < 1e-4);
+        assert!((size_mm[1] - f32::from(rect[3]) * 25.4 / 96.0).abs() < 1e-4);
     }
 }

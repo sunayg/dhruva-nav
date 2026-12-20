@@ -63,8 +63,18 @@
 //! # Sizes
 //!
 //! S-52 sizes are millimetres: `px_per_mm` turns them into pixels, and a
-//! pixel is 16 tile units. S-52 line widths are in units of 0.32 mm
-//! ([`RASTER_MM_PER_PX`]): `width_px = width × 0.32 × px_per_mm`.
+//! pixel is 16 tile units. Sizes follow OpenCPN (ruling R30):
+//! - A raster symbol bitmap pixel and an S-52 line width unit are one
+//!   logical pixel, kept in millimetres as [`RASTER_MM_PER_PX`] (25.4/96):
+//!   `width_px = max(1, width × 25.4/96 × px_per_mm)`, so `width` logical
+//!   px at the app's density, never under 1 px.
+//! - Light sector arcs are 20 mm (less for a short VALNMR) and their legs
+//!   25 mm, as OpenCPN's `s52cnsy.cpp` 1216-1217 and 1519-1520.
+//! - Text (ruling R31): from the CHARS body size `b` in points,
+//!   `pt = max(10, 10 + min(20, b) / 20 × 4)` as OpenCPN's
+//!   `s52plib.cpp` 2531-2551 with its default 10 pt base font, drawn at
+//!   `pt × 25.4/72 × px_per_mm` px. Offsets are in those text sizes. See
+//!   `text_px`.
 
 use crate::csp;
 use crate::drawlist::{self, DrawItem, DrawList};
@@ -109,6 +119,10 @@ const MAX_GRID_ANCHORS: usize = 4096;
 const MAX_REPEATS: usize = 4096;
 /// Pattern and line-style repeats shorter than this (mm) are not drawn.
 const MIN_REPEAT_MM: f64 = 1.0;
+/// Millimetres per point.
+const MM_PER_PT: f64 = 25.4 / 72.0;
+/// OpenCPN's chart text base size in points: its default chart font.
+const TEXT_BASE_PT: f64 = 10.0;
 /// Estimated width of a character, as a part of the body size.
 const TEXT_WIDTH_PER_CHAR: f64 = 0.6;
 /// Metres per pixel at zoom 0 on the equator (256 px tiles).
@@ -598,8 +612,12 @@ impl Builder<'_> {
             .push((priority, rank, seq, item));
     }
 
+    /// A line `units` S-52 width units wide, in pixels: `units` logical
+    /// px at the app's density, scaled with `px_per_mm`, never under 1 px
+    /// (OpenCPN, `s52plib.cpp` 4371-4385).
     fn width_px(&self, units: f32) -> f32 {
-        (f64::from(units) * f64::from(RASTER_MM_PER_PX) * self.fr.px_per_mm) as f32
+        let px = f64::from(units) * f64::from(RASTER_MM_PER_PX) * self.fr.px_per_mm;
+        px.max(1.0) as f32
     }
 
     fn symbol_id(&self, name: &str) -> Option<u16> {
@@ -757,9 +775,9 @@ impl Builder<'_> {
                     text,
                     hjust,
                     vjust,
-                    font_mm,
+                    body_pt,
                     colour,
-                    offset_mm,
+                    offset_body,
                     ..
                 } => {
                     if !self.s.text {
@@ -767,8 +785,17 @@ impl Builder<'_> {
                     }
                     let Some(a) = anchor else { continue };
                     self.text(
-                        a, text, hjust, vjust, font_mm, &colour, offset_mm, priority, section,
-                        owner, covered,
+                        a,
+                        text,
+                        hjust,
+                        vjust,
+                        body_pt,
+                        &colour,
+                        offset_body,
+                        priority,
+                        section,
+                        owner,
+                        covered,
                     );
                 }
                 Instruction::Arc {
@@ -921,9 +948,9 @@ impl Builder<'_> {
         text: String,
         hjust: u8,
         vjust: u8,
-        font_mm: f32,
+        body_pt: f32,
         colour: &str,
-        offset_mm: [f32; 2],
+        offset_body: [f32; 2],
         priority: u8,
         section: usize,
         owner: u64,
@@ -933,9 +960,8 @@ impl Builder<'_> {
             return;
         }
         let at = self.fr.local(w);
-        let ppm = self.fr.px_per_mm;
-        let size_px = f64::from(font_mm) * ppm;
-        let offset_px = offset_mm.map(|v| f64::from(v) * ppm);
+        let size_px = text_px(body_pt, self.fr.px_per_mm);
+        let offset_px = offset_body.map(|v| f64::from(v) * size_px);
         if !size_px.is_finite() || offset_px.iter().any(|v| !v.is_finite()) {
             return;
         }
@@ -1281,6 +1307,23 @@ fn symbol_rotation(def: &SymbolDef, rotation: &Rotation) -> f32 {
     r - def.bitmap_angle_deg
 }
 
+/// The size text is drawn at, in pixels at `px_per_mm`, from the CHARS
+/// body size in points (ruling R31). OpenCPN does not draw S-52's body
+/// sizes as they are ("NOAA's requested sizes look very disproportioned"):
+/// it adds `min(20, body) / 20 × 4` points to its 10 pt chart font, and
+/// never goes under 10 pt (`s52plib.cpp` 2531-2551). OpenCPN keeps the
+/// added part a whole number of points; this keeps the fraction.
+fn text_px(body_pt: f32, px_per_mm: f64) -> f64 {
+    let body = f64::from(body_pt);
+    let body = if body.is_finite() {
+        body.clamp(0.0, 20.0)
+    } else {
+        0.0
+    };
+    let pt = (TEXT_BASE_PT + body / 20.0 * 4.0).max(TEXT_BASE_PT);
+    pt * MM_PER_PT * px_per_mm
+}
+
 /// The pen width of a line style: its first `SWn`, else 1.
 fn pen_width(hpgl: &str) -> f32 {
     hpgl.split(';')
@@ -1345,6 +1388,23 @@ mod tests {
         assert_eq!(pen_width("SPA;SW2;PU1,1;PD2,2;"), 2.0);
         assert_eq!(pen_width("SPA;PU1,1;"), 1.0);
         assert_eq!(pen_width("SW-3;"), 1.0);
+    }
+
+    #[test]
+    fn text_size_follows_opencpn() {
+        let ppm = f64::from(LOGICAL_PX_PER_MM);
+        let pt = |body: f32| text_px(body, ppm) / (MM_PER_PT * ppm);
+        assert!((pt(10.0) - 12.0).abs() < 1e-9);
+        assert!((pt(8.0) - 11.6).abs() < 1e-9);
+        assert!((pt(20.0) - 14.0).abs() < 1e-9);
+        // Over 20 counts as 20; nothing goes under 10 pt.
+        assert!((pt(35.0) - 14.0).abs() < 1e-9);
+        assert!((pt(0.0) - 10.0).abs() < 1e-9);
+        assert!((pt(-5.0) - 10.0).abs() < 1e-9);
+        assert!((pt(f32::NAN) - 10.0).abs() < 1e-9);
+        // 12 pt at the app's 96 dpi is 16 px, and it scales with density.
+        assert!((text_px(10.0, ppm) - 16.0).abs() < 1e-4);
+        assert!((text_px(10.0, 2.0 * ppm) - 32.0).abs() < 1e-4);
     }
 
     #[test]

@@ -14,9 +14,6 @@
 
 use dhruva_s57::Feature;
 
-/// Millimetres per pica point (S-52 body sizes are in points).
-const MM_PER_POINT: f32 = 0.351;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rotation {
     None,
@@ -43,7 +40,8 @@ pub enum Instruction {
     },
     Line {
         style: LineKind,
-        /// S-52 width units (one unit is 0.32 mm), not pixels.
+        /// S-52 width units (one unit is [`crate::RASTER_MM_PER_PX`],
+        /// one logical pixel), not pixels.
         width_units: f32,
         colour: String,
     },
@@ -82,17 +80,19 @@ pub enum Instruction {
         leg_mm: f32,
     },
     /// `hjust`: 1 centre, 2 right, 3 left. `vjust`: 1 bottom, 2 centre,
-    /// 3 top. `space`: 1 fit, 2 standard, 3 wrap. `font_mm` is the body
-    /// size. `offset_mm` is S-52's offset (x right, y down) times the body
-    /// size. `group` is S-52's text group (the DISPLAY argument).
+    /// 3 top. `space`: 1 fit, 2 standard, 3 wrap. `body_pt` is the CHARS
+    /// body size in points, as written; the builder works out the size
+    /// drawn from it. `offset_body` is S-52's offset (x right, y down) in
+    /// body sizes, as written. `group` is S-52's text group (the DISPLAY
+    /// argument).
     Text {
         text: String,
         hjust: u8,
         vjust: u8,
         space: u8,
-        font_mm: f32,
+        body_pt: f32,
         colour: String,
-        offset_mm: [f32; 2],
+        offset_body: [f32; 2],
         group: u32,
     },
 }
@@ -147,9 +147,9 @@ pub struct TextSpec {
     hjust: u8,
     vjust: u8,
     space: u8,
-    font_mm: f32,
+    body_pt: f32,
     colour: String,
-    offset_mm: [f32; 2],
+    offset_body: [f32; 2],
     group: u32,
 }
 
@@ -186,9 +186,9 @@ impl TextSpec {
             hjust: self.hjust,
             vjust: self.vjust,
             space: self.space,
-            font_mm: self.font_mm,
+            body_pt: self.body_pt,
             colour: self.colour.clone(),
-            offset_mm: self.offset_mm,
+            offset_body: self.offset_body,
             group: self.group,
         })
     }
@@ -355,16 +355,15 @@ fn text_spec(source: TextSource, a: &[&str]) -> Option<TextSpec> {
     let size: f32 = (matches!(chars.len(), 4 | 5) && chars.bytes().all(|b| b.is_ascii_digit()))
         .then(|| chars[chars.len() - 2..].parse().ok())
         .flatten()?;
-    let font_mm = size * MM_PER_POINT;
     let off = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite());
     Some(TextSpec {
         source,
         hjust: var_num(hjust)?,
         vjust: var_num(vjust)?,
         space: var_num(space)?,
-        font_mm,
+        body_pt: size,
         colour: word(colour)?.to_string(),
-        offset_mm: [off(xoffs)? * font_mm, off(yoffs)? * font_mm],
+        offset_body: [off(xoffs)?, off(yoffs)?],
         group: group.parse().ok()?,
     })
 }

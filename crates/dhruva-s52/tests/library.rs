@@ -139,18 +139,22 @@ fn symbol_boylat_exists() {
 fn symbol_geometry_matches_xml() {
     let lib = Library::builtin();
     // ACHARE02: bitmap 13x16 at (10,10), pivot (6,8); vector 402x503,
-    // definition V. Drawn from the bitmap, so sized from it at 0.32 mm/px.
+    // definition V. Drawn from the bitmap, one bitmap pixel to one logical
+    // pixel (1/96 inch) as OpenCPN draws it (ruling R30).
+    let px_mm = 25.4 / 96.0;
     let s = lib.symbol("ACHARE02").expect("ACHARE02");
     assert_eq!(s.atlas_rect, [10, 10, 13, 16]);
     assert_eq!(s.pivot, [6, 8]);
-    assert!((s.size_mm[0] - 4.16).abs() < 1e-4 && (s.size_mm[1] - 5.12).abs() < 1e-4);
+    assert!((s.size_mm[0] - 13.0 * px_mm).abs() < 1e-4);
+    assert!((s.size_mm[1] - 16.0 * px_mm).abs() < 1e-4);
     assert!(s.rotates);
     // BCNGEN01 is defined twice; the later definition wins (as in OpenCPN):
-    // bitmap 10x18 at (147,415), pivot (4,15), no vector -> 0.32 mm/px.
+    // bitmap 10x18 at (147,415), pivot (4,15), no vector: 10 x 18 logical px.
     let b = lib.symbol("BCNGEN01").expect("BCNGEN01");
     assert_eq!(b.atlas_rect, [147, 415, 10, 18]);
     assert_eq!(b.pivot, [4, 15]);
-    assert!((b.size_mm[0] - 3.2).abs() < 1e-4 && (b.size_mm[1] - 5.76).abs() < 1e-4);
+    assert!((b.size_mm[0] - 10.0 * px_mm).abs() < 1e-4);
+    assert!((b.size_mm[1] - 18.0 * px_mm).abs() < 1e-4);
     // The later BCNGEN01 is definition R: OpenCPN never turns it.
     assert!(!b.rotates);
 }
@@ -167,18 +171,21 @@ fn raster_only_symbols_do_not_rotate() {
     }
 }
 
+/// One logical pixel in millimetres (1/96 inch).
+const PX_MM: f32 = 25.4 / 96.0;
+
 #[test]
 fn symbol_size_is_bitmap_pixels() {
     let lib = Library::builtin();
     for s in lib.symbols() {
         let [_, _, w, h] = s.atlas_rect;
         if w > 0 && h > 0 {
-            assert!((s.size_mm[0] - f32::from(w) * 0.32).abs() < 1e-4, "{s:?}");
-            assert!((s.size_mm[1] - f32::from(h) * 0.32).abs() < 1e-4, "{s:?}");
+            assert!((s.size_mm[0] - f32::from(w) * PX_MM).abs() < 1e-4, "{s:?}");
+            assert!((s.size_mm[1] - f32::from(h) * PX_MM).abs() < 1e-4, "{s:?}");
         }
     }
-    // The flare: 22 px, so 7.04 mm (its vector is only 2.85 mm wide).
-    assert!((lib.symbol("LIGHTS11").unwrap().size_mm[0] - 7.04).abs() < 1e-4);
+    // The flare: 22 px, so 5.82 mm (its vector is only 2.85 mm wide).
+    assert!((lib.symbol("LIGHTS11").unwrap().size_mm[0] - 22.0 * PX_MM).abs() < 1e-4);
 }
 
 /// Atlas pixels of a symbol with some colour, as offsets from its pivot.
