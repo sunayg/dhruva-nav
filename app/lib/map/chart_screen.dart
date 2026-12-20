@@ -746,7 +746,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   onDone: _finishEdit,
                   onCancel: _cancelEdit,
                 ),
-              InstrumentStrip(fix: _fix, follow: _follow),
+              ValueListenableBuilder<bool>(
+                valueListenable: widget.foldedListenable,
+                builder: (context, folded, _) => InstrumentStrip(
+                  fix: _fix,
+                  follow: _follow,
+                  folded: folded,
+                  onFoldChanged: widget.onSetFolded,
+                ),
+              ),
             ],
           ),
         ),

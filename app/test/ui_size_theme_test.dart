@@ -84,6 +84,18 @@ void main() {
     expect(sizesAt(tester, const Key('size_compact')), DhruvaSizes.compact);
   });
 
+  testWidgets('fold_is_saved', (tester) async {
+    final store = FakeUiPrefsStore();
+    await tester.pumpWidget(
+      DhruvaApp(api: api, initialSize: UiSize.compact, uiPrefsStore: store),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('instrumentsFoldButton')));
+    await tester.pump();
+    expect(store.folds, [true]);
+    expect(find.byKey(const Key('instrumentsFolded')), findsOneWidget);
+  });
+
   testWidgets('auto_on_linux_is_compact', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
