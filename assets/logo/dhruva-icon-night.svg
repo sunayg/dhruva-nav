@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <title>Dhruva</title>
+  <rect width="108" height="108" rx="24" fill="#000000"/>
+  <path fill="#B00000" d="M61.75,22.75 L65.64,40.86 L83.75,44.75 L65.64,48.64 L61.75,66.75 L57.86,48.64 L39.75,44.75 L57.86,40.86 Z"/>
+  <path fill="#B00000" d="M35.25,68.75 A4.50,4.50 0 1,0 44.25,68.75 A4.50,4.50 0 1,0 35.25,68.75 Z"/>
+  <path fill="#B00000" d="M24.25,80.75 A4.50,4.50 0 1,0 33.25,80.75 A4.50,4.50 0 1,0 24.25,80.75 Z"/>
+</svg>
