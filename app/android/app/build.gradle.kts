@@ -13,7 +13,8 @@ val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home"
 
 android {
     namespace = "org.dhruvanav.dhruva"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications and permission_handler_android need SDK 37.
+    compileSdk = 37
     // The NDK that cargo-ndk builds the Rust engine with, too.
     ndkVersion = "28.2.13676358"
 
