@@ -414,6 +414,29 @@ fn other_edition_update_does_not_count() {
 }
 
 #[test]
+fn old_edition_updates_are_all_ignored_without_a_gap() {
+    // A new edition (8) dropped in beside the old edition's updates.
+    let f = Fixture::new(CellSpec {
+        edition: 8,
+        ..CellSpec::default()
+    });
+    for n in 1..=3 {
+        f.update_of(7, n, vec![set_colour(n as u16 + 1, "4")]);
+    }
+    let cell = f.open();
+    assert_eq!(cell.update, 0);
+    assert_eq!(boylat(&cell).attrs["COLOUR"], "3");
+    let files: Vec<&str> = cell.update_issues.iter().map(|i| i.file.as_str()).collect();
+    assert_eq!(files, ["DH5TEST1.001", "DH5TEST1.002", "DH5TEST1.003"]);
+    for issue in &cell.update_issues {
+        assert_eq!(
+            issue.message,
+            "belongs to edition 7, not edition 8; ignored"
+        );
+    }
+}
+
+#[test]
 fn reissued_base_skips_old_updates() {
     let f = Fixture::new(CellSpec {
         update: 2,

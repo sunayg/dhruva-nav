@@ -9,7 +9,7 @@
 //! file that cannot be applied stops the merge: later files build on it.
 
 use crate::S57Error;
-use crate::iso8211::Iso8211;
+use crate::iso8211::{Iso8211, Record};
 use crate::raw::{
     Control, FeatureRecord, RCNM_VC, RCNM_VE, RCNM_VF, RCNM_VI, Raw, VectorRecord, read_feature,
     read_vector,
@@ -60,6 +60,9 @@ pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
 
 /// Merge the update files of `base` into `raw`, in order from the one after
 /// the base's own update number. Returns what could not be applied.
+///
+/// A file of another edition is named and ignored, whatever its number, so
+/// an old edition's updates beside a new edition raise no gap.
 pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
     let stem = base
         .file_stem()
@@ -79,6 +82,20 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
         let stale = |reason: &str, applied: u32| {
             format!("{reason}; chart shown up to update {applied} and may be out of date")
         };
+        // A file that cannot be read counts as this edition's.
+        let update = UpdateFile::read(&path);
+        if let Ok(u) = &update
+            && u.head.edition != raw.edition
+        {
+            issues.push(UpdateIssue {
+                file,
+                message: format!(
+                    "belongs to edition {}, not edition {}; ignored",
+                    u.head.edition, raw.edition
+                ),
+            });
+            continue;
+        }
         if n > expected {
             issues.push(UpdateIssue {
                 file: format!("{stem}.{expected:03}"),
@@ -86,19 +103,12 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
             });
             break;
         }
-        match read_update(raw, &path) {
-            Ok(Read::Applied(next)) => {
+        match update.and_then(|u| u.apply(raw)) {
+            Ok(next) => {
                 *raw = next;
                 raw.update = n;
                 expected = n.saturating_add(1);
             }
-            Ok(Read::OtherEdition(edition)) => issues.push(UpdateIssue {
-                file,
-                message: format!(
-                    "belongs to edition {edition}, not edition {}; ignored",
-                    raw.edition
-                ),
-            }),
             Err(reason) => {
                 issues.push(UpdateIssue {
                     file,
@@ -111,39 +121,50 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
     issues
 }
 
-enum Read {
-    /// The records with the update applied.
-    Applied(Raw),
-    /// The update is for this other edition.
-    OtherEdition(u32),
+/// An update file, parsed.
+struct UpdateFile {
+    iso: Iso8211,
+    records: Vec<Record>,
+    /// Its dataset fields (DSID, DSSI).
+    head: Raw,
 }
 
-/// Read one update file and apply it to a copy of `raw`.
-fn read_update(raw: &Raw, path: &Path) -> Result<Read, String> {
-    let text = |e: S57Error| e.to_string();
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
-    let (iso, records) = Iso8211::open(&bytes).map_err(text)?;
-    let head = Raw::read_header(&iso, &records).map_err(text)?;
-    if head.name.is_none() {
-        return Err("not an S-57 update file: no DSID".into());
-    }
-    if head.edition != raw.edition {
-        return Ok(Read::OtherEdition(head.edition));
-    }
-    let nall = if head.nall == 0 { raw.nall } else { head.nall };
+fn error_text(e: S57Error) -> String {
+    e.to_string()
+}
 
-    let mut next = raw.clone();
-    for rec in &records {
-        if rec.fields.iter().any(|f| f.tag == "VRID") {
-            apply_vector(&mut next, read_vector(&iso, rec).map_err(text)?)?;
-        } else if rec.fields.iter().any(|f| f.tag == "FRID") {
-            apply_feature(&mut next, read_feature(&iso, rec, nall).map_err(text)?)?;
+impl UpdateFile {
+    fn read(path: &Path) -> Result<UpdateFile, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+        let (iso, records) = Iso8211::open(&bytes).map_err(error_text)?;
+        let head = Raw::read_header(&iso, &records).map_err(error_text)?;
+        if head.name.is_none() {
+            return Err("not an S-57 update file: no DSID".into());
         }
+        Ok(UpdateFile { iso, records, head })
     }
-    if !head.issue_date.is_empty() {
-        next.issue_date = head.issue_date;
+
+    /// `raw` with every record of this file applied.
+    fn apply(self, raw: &Raw) -> Result<Raw, String> {
+        let nall = if self.head.nall == 0 {
+            raw.nall
+        } else {
+            self.head.nall
+        };
+        let mut next = raw.clone();
+        for rec in &self.records {
+            if rec.fields.iter().any(|f| f.tag == "VRID") {
+                apply_vector(&mut next, read_vector(&self.iso, rec).map_err(error_text)?)?;
+            } else if rec.fields.iter().any(|f| f.tag == "FRID") {
+                let r = read_feature(&self.iso, rec, nall).map_err(error_text)?;
+                apply_feature(&mut next, r)?;
+            }
+        }
+        if !self.head.issue_date.is_empty() {
+            next.issue_date = self.head.issue_date;
+        }
+        Ok(next)
     }
-    Ok(Read::Applied(next))
 }
 
 fn vector_name((rcnm, rcid): (u8, u32)) -> String {
