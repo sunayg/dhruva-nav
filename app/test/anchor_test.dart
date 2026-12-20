@@ -954,8 +954,8 @@ void main() {
 
   // Parked fix 1: Stop stays reachable after "Close anyway".
   group('sound may be on after close', () {
-    /// Three failed stops, Close anyway, then back to the chart.
-    Future<void> closedAnyway(WidgetTester tester) async {
+    /// Three failed stops, then Close anyway (back on the anchor page).
+    Future<void> closedAnywayOnAnchorPage(WidgetTester tester) async {
       await armed(tester);
       api.emitAnchor(dragging);
       await tester.pump(const Duration(milliseconds: 100));
@@ -966,6 +966,11 @@ void main() {
       }
       await tester.tap(find.byKey(const Key('closeAlarmButton')));
       await tester.pumpAndSettle();
+    }
+
+    /// Three failed stops, Close anyway, then back to the chart.
+    Future<void> closedAnyway(WidgetTester tester) async {
+      await closedAnywayOnAnchorPage(tester);
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
     }
@@ -986,6 +991,20 @@ void main() {
       );
       expect(stripStop, findsOneWidget);
       expect(tester.getSize(stripStop).height, greaterThanOrEqualTo(56));
+    });
+
+    testWidgets('anchor_page_shows_strip_and_its_stop_works', (tester) async {
+      await closedAnywayOnAnchorPage(tester);
+      expect(find.byKey(const Key('anchorStatus')), findsOneWidget);
+      expect(strip, findsOneWidget);
+      expect(tester.getSize(stripStop).height, greaterThanOrEqualTo(56));
+      final stopsBefore = player.stops;
+      player.failStop = null;
+      await tester.tap(stripStop);
+      await tester.pumpAndSettle();
+      expect(player.stops, stopsBefore + 1);
+      expect(api.disarms, 1);
+      expect(strip, findsNothing);
     });
 
     testWidgets('strip_stop_silences_without_disarm_and_clears', (
@@ -1135,6 +1154,38 @@ void main() {
       answer.complete();
       await tester.pumpAndSettle();
       expect(find.text(notificationsOffText), findsNothing);
+    });
+
+    testWidgets('late_start_after_disarm_stops_the_service_again', (
+      tester,
+    ) async {
+      final hold = service.holdStart = Completer<void>();
+      await armed(tester);
+      await tester.pump(const Duration(seconds: 11));
+      api.emitAnchor(
+        const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+      );
+      await tester.pumpAndSettle();
+      expect(service.stops, 1);
+      // The timed-out start lands after the disarm.
+      service.holdStart = null;
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(service.running, isFalse, reason: 'disarmed: no service');
+      expect(service.stops, 2);
+    });
+
+    testWidgets('late_start_while_armed_clears_the_timeout_error', (
+      tester,
+    ) async {
+      final hold = service.holdStart = Completer<void>();
+      await armed(tester);
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.textContaining(serviceStartTimeoutText), findsWidgets);
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(service.running, isTrue);
+      expect(find.textContaining(serviceStartTimeoutText), findsNothing);
     });
   });
 }

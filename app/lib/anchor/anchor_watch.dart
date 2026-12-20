@@ -437,10 +437,14 @@ class AnchorWatch extends ChangeNotifier {
         // Outside the chain: a permission dialog may never be answered.
         unawaited(_askNotifications());
         String? err;
+        final start = service.start();
         try {
-          err = await service.start().timeout(serviceCallTimeout);
+          err = await start.timeout(serviceCallTimeout);
         } on TimeoutException {
           err = serviceStartTimeoutText;
+          // It may still land: after a disarm (stop it again) or while
+          // still armed (then it did start).
+          unawaited(start.then(_afterLateStart, onError: (_) {}));
         } catch (e) {
           err =
               'The background anchor watch could not start ($e). '
@@ -476,6 +480,21 @@ class AnchorWatch extends ChangeNotifier {
         }
       }
     }
+  }
+
+  void _afterLateStart(String? err) {
+    if (_disposed) return;
+    if (!armed) {
+      // Disarmed since: the stop may have run before this start landed,
+      // leaving the service (and its notification) on. Stop it again.
+      debugPrint('Anchor watch: a late service start landed while disarmed');
+      _serviceOn = true;
+      _syncService();
+      return;
+    }
+    if (!_serviceOn || serviceError != serviceStartTimeoutText) return;
+    serviceError = err;
+    _notify();
   }
 
   void _afterLateStop() {
