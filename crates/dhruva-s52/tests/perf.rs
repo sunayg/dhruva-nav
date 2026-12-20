@@ -21,6 +21,8 @@ const BUILD_LIMIT: Duration = Duration::from_millis(50);
 const OPEN_LIMIT: Duration = Duration::from_secs(2);
 /// Builds timed per tile; the slowest counts.
 const RUNS: usize = 5;
+/// Candidate dense tiles timed per cell.
+const CANDIDATES: usize = 5;
 
 /// Every `.000` file under `dir`, at any depth, sorted.
 fn base_cells(dir: &Path) -> Vec<PathBuf> {
@@ -53,9 +55,12 @@ fn tile_at(p: LatLon, z: u8) -> TileId {
     }
 }
 
-/// The tile at `z` that holds the most feature anchors (each sounding
-/// counts as one), and that count.
-fn densest_tile(features: &[dhruva_s57::Feature], z: u8) -> (TileId, usize) {
+/// The `n` tiles at `z` holding the most feature anchors, most first, each
+/// with its count. A heuristic for the slowest tiles: each feature counts
+/// once at the middle of its bounds and each sounding once, so a tile
+/// crossed by large areas or long lines may build slower than its count
+/// says. Timing several candidates makes up for that in part.
+fn densest_tiles(features: &[dhruva_s57::Feature], z: u8, n: usize) -> Vec<(TileId, usize)> {
     let mut counts: HashMap<(u32, u32), usize> = HashMap::new();
     for f in features {
         let points: Vec<LatLon> = match &f.geometry {
@@ -70,21 +75,35 @@ fn densest_tile(features: &[dhruva_s57::Feature], z: u8) -> (TileId, usize) {
             *counts.entry((t.x, t.y)).or_default() += 1;
         }
     }
-    let (&(x, y), &n) = counts
-        .iter()
-        .max_by_key(|(k, v)| (**v, **k))
-        .expect("cell has features");
-    (TileId { z, x, y }, n)
+    let mut tiles: Vec<((u32, u32), usize)> = counts.into_iter().collect();
+    tiles.sort_by_key(|&(k, v)| std::cmp::Reverse((v, k)));
+    tiles
+        .into_iter()
+        .take(n)
+        .map(|((x, y), count)| (TileId { z, x, y }, count))
+        .collect()
+}
+
+/// The prepared copies (`.dpc`) in `dir`.
+fn dpc_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "dpc"))
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-/// For the densest z15 tile of every cell under `DHRUVA_TEST_ENC`:
-/// `build_draw_list` takes < 50 ms (the slowest of a few runs, in both
-/// display categories) and opening the prepared cell takes < 2 s. The
-/// limits are checked in release builds only.
+/// For the densest z15 tiles of every cell under `DHRUVA_TEST_ENC` (the
+/// top few by [`densest_tiles`]): `build_draw_list` takes < 50 ms (the
+/// slowest of a few runs, in both display categories) and opening the
+/// prepared cell takes < 2 s. The limits are checked in release builds
+/// only.
 #[test]
 #[ignore = "needs DHRUVA_TEST_ENC"]
 fn dense_harbour_tile_builds_fast() {
@@ -104,57 +123,68 @@ fn dense_harbour_tile_builds_fast() {
     for path in &cells {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         // First open reads the S-57 file and writes the prepared copy.
+        let before = dpc_files(cache.path());
         let start = Instant::now();
         open_prepared(path, cache.path()).unwrap();
         let first_open = start.elapsed();
+        // Without it the next open would read the S-57 file again, and
+        // not time what it claims to.
+        assert_eq!(
+            dpc_files(cache.path()),
+            before + 1,
+            "{name}: no prepared copy was written in {}",
+            cache.path().display()
+        );
         // Opening the prepared copy is what the app does on later starts.
         let start = Instant::now();
         let cell = open_prepared(path, cache.path()).unwrap();
         let open = start.elapsed();
-        let (tile, anchors) = densest_tile(&cell.cell.features, ZOOM);
         println!(
-            "{name}: {} features, first open {:.0} ms, prepared open {:.1} ms; \
-             densest z{ZOOM} tile {}/{} ({anchors} anchors)",
+            "{name}: {} features, first open {:.0} ms, prepared open {:.1} ms",
             cell.cell.features.len(),
             ms(first_open),
             ms(open),
-            tile.x,
-            tile.y,
         );
         if open >= OPEN_LIMIT {
             failures.push(format!("{name}: prepared open took {:.0} ms", ms(open)));
         }
-        for category in [DisplayCategory::Standard, DisplayCategory::Other] {
-            let req = VectorRequest {
-                tile,
-                settings: S52Settings {
-                    category,
-                    ..S52Settings::default()
-                },
-                px_per_mm: LOGICAL_PX_PER_MM,
-                clip_out: Vec::new(),
-            };
-            let mut times = Vec::with_capacity(RUNS);
-            let mut items = 0;
-            for _ in 0..RUNS {
-                let start = Instant::now();
-                let list = std::hint::black_box(build_draw_list(&[&cell], &req, lib));
-                times.push(start.elapsed());
-                items = list.items.len();
-            }
-            times.sort();
-            let slowest = *times.last().unwrap();
-            println!(
-                "  {category:?}: {items} items, build fastest {:.1} ms, median {:.1} ms, slowest {:.1} ms",
-                ms(times[0]),
-                ms(times[RUNS / 2]),
-                ms(slowest),
-            );
-            if slowest >= BUILD_LIMIT {
-                failures.push(format!(
-                    "{name} {category:?}: build took {:.1} ms",
-                    ms(slowest)
-                ));
+        for (tile, anchors) in densest_tiles(&cell.cell.features, ZOOM, CANDIDATES) {
+            for category in [DisplayCategory::Standard, DisplayCategory::Other] {
+                let req = VectorRequest {
+                    tile,
+                    settings: S52Settings {
+                        category,
+                        ..S52Settings::default()
+                    },
+                    px_per_mm: LOGICAL_PX_PER_MM,
+                    clip_out: Vec::new(),
+                };
+                let mut times = Vec::with_capacity(RUNS);
+                let mut items = 0;
+                for _ in 0..RUNS {
+                    let start = Instant::now();
+                    let list = std::hint::black_box(build_draw_list(&[&cell], &req, lib));
+                    times.push(start.elapsed());
+                    items = list.items.len();
+                }
+                times.sort();
+                let slowest = *times.last().unwrap();
+                println!(
+                    "  z{ZOOM} {}/{} ({anchors} anchors) {category:?}: {items} items, \
+                     build median {:.1} ms, slowest {:.1} ms",
+                    tile.x,
+                    tile.y,
+                    ms(times[RUNS / 2]),
+                    ms(slowest),
+                );
+                if slowest >= BUILD_LIMIT {
+                    failures.push(format!(
+                        "{name} {}/{} {category:?}: build took {:.1} ms",
+                        tile.x,
+                        tile.y,
+                        ms(slowest)
+                    ));
+                }
             }
         }
     }
