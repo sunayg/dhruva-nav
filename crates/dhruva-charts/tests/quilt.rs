@@ -2,20 +2,38 @@
 
 //! Quilt selection: which charts a tile draws at a zoom (OpenCPN scale ranges).
 
-use dhruva_charts::quilt::{QuiltSettings, select, view_scale};
-use dhruva_charts::{ChartError, ChartInfo, ChartKind, ChartSource};
-use dhruva_core::{Bounds, ColourMode, TileId};
+use dhruva_charts::quilt::{Quilt, QuiltSettings, view_scale};
+use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-struct Fake {
+/// A KAP or base map: uses the trait's default `min_draw_zoom`.
+struct Fake(ChartInfo);
+
+impl ChartSource for Fake {
+    fn info(&self) -> &ChartInfo {
+        &self.0
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        Ok(())
+    }
+}
+
+/// A tile pack with its own draw limit, tile count and coarsest level.
+struct FakePack {
     info: ChartInfo,
     min_zoom: u8,
     tiles: Option<u64>,
     coarsest: u32,
 }
 
-impl ChartSource for Fake {
+impl ChartSource for FakePack {
     fn info(&self) -> &ChartInfo {
         &self.info
     }
@@ -47,34 +65,49 @@ fn world() -> Bounds {
     }
 }
 
-fn chart(name: &str, kind: ChartKind, scale: u32) -> Fake {
-    Fake {
-        info: ChartInfo {
-            path: PathBuf::from(format!("/charts/{name}")),
-            name: name.into(),
-            kind,
-            bounds: world(),
-            scale,
-        },
-        min_zoom: 0,
-        tiles: None,
-        coarsest: scale,
+fn info(name: &str, kind: ChartKind, scale: u32, bounds: Bounds) -> ChartInfo {
+    ChartInfo {
+        path: PathBuf::from(format!("/charts/{name}")),
+        name: name.into(),
+        kind,
+        bounds,
+        scale,
     }
 }
 
 fn bsb(scale: u32) -> Arc<dyn ChartSource> {
-    Arc::new(chart(&format!("{scale}.kap"), ChartKind::Bsb, scale))
+    bsb_at(scale, world())
+}
+
+fn bsb_at(scale: u32, bounds: Bounds) -> Arc<dyn ChartSource> {
+    Arc::new(Fake(info(
+        &format!("{scale}.kap"),
+        ChartKind::Bsb,
+        scale,
+        bounds,
+    )))
+}
+
+fn fake_pack(name: &str, scale: u32, min_zoom: u8, tiles: u64) -> FakePack {
+    FakePack {
+        info: info(name, ChartKind::MbTiles, scale, world()),
+        min_zoom,
+        tiles: Some(tiles),
+        coarsest: scale,
+    }
 }
 
 fn pack(scale: u32, min_zoom: u8, tiles: u64) -> Arc<dyn ChartSource> {
-    let mut f = chart(&format!("{scale}.mbtiles"), ChartKind::MbTiles, scale);
-    f.min_zoom = min_zoom;
-    f.tiles = Some(tiles);
-    Arc::new(f)
+    Arc::new(fake_pack(
+        &format!("{scale}.mbtiles"),
+        scale,
+        min_zoom,
+        tiles,
+    ))
 }
 
 fn basemap(name: &str) -> Arc<dyn ChartSource> {
-    Arc::new(chart(name, ChartKind::Basemap, u32::MAX))
+    Arc::new(Fake(info(name, ChartKind::Basemap, u32::MAX, world())))
 }
 
 /// What a catalog passes: charts that can draw at `z`.
@@ -85,12 +118,19 @@ fn drawable(all: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         .collect()
 }
 
+fn quilt(all: &[Arc<dyn ChartSource>], detail: i8) -> Quilt {
+    Quilt::new(
+        all,
+        QuiltSettings {
+            detail,
+            ..QuiltSettings::default()
+        },
+    )
+}
+
 fn scales(all: &[Arc<dyn ChartSource>], z: u8, detail: i8) -> Vec<u32> {
-    let s = QuiltSettings {
-        detail,
-        ..QuiltSettings::default()
-    };
-    select(&drawable(all, z), z, &s)
+    quilt(all, detail)
+        .select(&drawable(all, z), z)
         .iter()
         .map(|c| c.info().scale)
         .collect()
@@ -150,23 +190,22 @@ fn no_hole_at_detail_extremes() {
     for detail in [-5i8, 0, 5] {
         for set in &sets {
             for z in 6..=18u8 {
-                let s = QuiltSettings {
-                    detail,
-                    ..QuiltSettings::default()
-                };
+                let q = quilt(set, detail);
+                let kaps = set.iter().any(|c| c.info().kind == ChartKind::Bsb);
                 let cands = drawable(set, z);
                 // "Can draw": its usable range reaches out this far.
                 let can = cands.iter().any(|c| {
+                    // Packs beside KAPs get no x24.
                     let k = if c.info().kind == ChartKind::MbTiles {
-                        4.0
+                        if kaps { 4.0 } else { 96.0 }
                     } else {
-                        16f64.powf(f64::from(detail) / 5.0).clamp(0.2, 16.0)
+                        16f64.powf(f64::from(detail) / 5.0).clamp(0.2, 16.0) * 24.0
                     };
-                    view_scale(z) < f64::from(c.info().scale) * k * 24.0
+                    view_scale(z) < f64::from(c.info().scale) * k
                 });
                 if can {
                     assert!(
-                        !select(&cands, z, &s).is_empty(),
+                        !q.select(&cands, z).is_empty(),
                         "hole at z{z}, detail {detail}, set {:?}",
                         set.iter().map(|c| c.info().scale).collect::<Vec<_>>()
                     );
@@ -178,9 +217,10 @@ fn no_hole_at_detail_extremes() {
 
 #[test]
 fn mbtiles_never_selected_below_min_draw_zoom() {
-    let all = [pack(8_530, 12, 100), bsb(350_000)];
-    assert_eq!(scales(&all, 11, 0), vec![350_000]);
-    assert!(scales(&all, 12, 0).contains(&8_530));
+    // Alone, its range (x24) would reach z10.
+    let all = [pack(8_530, 12, 100)];
+    assert!(scales(&all, 11, 0).is_empty());
+    assert_eq!(scales(&all, 12, 0), vec![8_530]);
 }
 
 #[test]
@@ -192,8 +232,7 @@ fn big_mbtiles_pack_cut_off_far_out() {
 #[test]
 fn cut_off_uses_packs_coarsest_level() {
     // A z12..z16 pack: z10 is within 20x of its z12 level, so it is kept.
-    let mut f = chart("multi.mbtiles", ChartKind::MbTiles, 8_530);
-    f.tiles = Some(8_710);
+    let mut f = fake_pack("multi.mbtiles", 8_530, 0, 8_710);
     f.coarsest = 8_530 << 4;
     let p: Arc<dyn ChartSource> = Arc::new(f);
     assert_eq!(scales(&[p], 10, 0), vec![8_530]);
@@ -203,7 +242,7 @@ fn cut_off_uses_packs_coarsest_level() {
 fn basemap_always_first() {
     let all = [bsb(20_000), basemap("shp"), bsb(350_000)];
     for z in [2u8, 11, 15, 20] {
-        let s = select(&drawable(&all, z), z, &QuiltSettings::default());
+        let s = quilt(&all, 0).select(&drawable(&all, z), z);
         assert_eq!(s[0].info().kind, ChartKind::Basemap, "z{z}");
         assert!(s[1..].iter().all(|c| c.info().kind != ChartKind::Basemap));
     }
@@ -212,13 +251,98 @@ fn basemap_always_first() {
 }
 
 #[test]
-fn mbtiles_with_bsb_kept_only_in_own_range() {
-    // BSB list gives the reference; a z16 pack shows only where its own
-    // range (here min 8530*4*24) holds the view.
+fn pack_beside_kap_has_no_far_reach() {
+    // Beside a KAP only the KAP gets x24: the z16 pack shows from
+    // 8530 x 4 (+5 %), i.e. z14, not from z10.
     let all = [bsb(350_000), pack(8_530, 0, 100)];
     assert!(scales(&all, 14, 0).contains(&8_530));
-    assert!(!scales(&all, 9, 0).contains(&8_530));
-    assert!(scales(&all, 9, 0).contains(&350_000));
+    assert!(!scales(&all, 13, 0).contains(&8_530));
+    assert!(scales(&all, 13, 0).contains(&350_000));
+}
+
+#[test]
+fn packs_beside_kap_stay_when_zoomed_far_in() {
+    // Four 1:8530 packs and a more detailed KAP: zooming in past the packs'
+    // own max (2132) must not drop any of them.
+    let mut all: Vec<Arc<dyn ChartSource>> = (1..=4)
+        .map(|i| Arc::new(fake_pack(&format!("p{i}.mbtiles"), 8_530, 0, 100)) as _)
+        .collect();
+    all.push(bsb(5_000));
+    for z in [19u8, 20] {
+        assert_eq!(
+            scales(&all, z, 0),
+            vec![8_530, 8_530, 8_530, 8_530, 5_000],
+            "z{z}"
+        );
+    }
+}
+
+#[test]
+fn kap_has_no_zoom_gap_limit() {
+    // The x24 range alone bounds how far out a KAP draws.
+    let s = (view_scale(8) / 23.0) as u32;
+    let kap = bsb(s);
+    assert_eq!(kap.min_draw_zoom(), 0);
+    let mut cat = Catalog::default();
+    cat.add(kap);
+    let q = cat.quilt(QuiltSettings::default());
+    assert_eq!(cat.charts_for(tile_at(1.0, 1.0, 8), &q).len(), 1);
+}
+
+fn tile_at(lat: f64, lon: f64, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(LatLon { lat, lon }, z);
+    TileId {
+        z,
+        x: (x / 256.0) as u32,
+        y: (y / 256.0) as u32,
+    }
+}
+
+#[test]
+fn coarsest_of_kind_is_decided_per_chart_not_per_tile() {
+    // A 1:80k chart partly under a 1:1.5M chart: whether it is drawn must
+    // not depend on whether the tile also holds the 1.5M (no seams).
+    let b80 = Bounds {
+        south: 0.0,
+        west: 0.0,
+        north: 2.0,
+        east: 2.0,
+    };
+    let b1500 = Bounds {
+        south: -5.0,
+        west: 1.0,
+        north: 5.0,
+        east: 10.0,
+    };
+    let mut cat = Catalog::default();
+    cat.add(bsb_at(80_000, b80));
+    cat.add(bsb_at(1_500_000, b1500));
+    let q = cat.quilt(QuiltSettings::default());
+    let has80 = |t: TileId| {
+        cat.charts_for(t, &q)
+            .iter()
+            .any(|c| c.info().scale == 80_000)
+    };
+    for z in 9..=16u8 {
+        let alone = tile_at(1.0, 0.2, z);
+        let shared = tile_at(1.0, 1.8, z);
+        assert!(
+            !cat.charts_for(alone, &q)
+                .iter()
+                .any(|c| c.info().scale == 1_500_000),
+            "z{z}"
+        );
+        assert!(
+            cat.charts_for(shared, &q)
+                .iter()
+                .any(|c| c.info().scale == 1_500_000),
+            "z{z}"
+        );
+        assert_eq!(has80(alone), has80(shared), "z{z}");
+        // Not the coarsest of its kind, so no x24; hole filling against the
+        // 1.5M doubles its reach (160k), so from z12 (view 136k).
+        assert_eq!(has80(alone), z >= 12, "z{z}");
+    }
 }
 
 #[test]

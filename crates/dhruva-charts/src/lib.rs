@@ -18,7 +18,7 @@ pub use bsb::BsbChart;
 pub use catalog::{Catalog, ScanReport};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
-pub use quilt::{ChartGroup, GroupElement, QuiltSettings};
+pub use quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings};
 pub use render::TileRenderer;
 pub use source::{ChartInfo, ChartKind, ChartSource};
 

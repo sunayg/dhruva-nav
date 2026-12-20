@@ -11,7 +11,7 @@ use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
-use crate::quilt::{QuiltSettings, select};
+use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{TileId, tile_bounds};
 use std::collections::HashSet;
@@ -103,12 +103,19 @@ impl Catalog {
         self.entries.iter().map(|e| e.source.info()).collect()
     }
 
+    /// The quilt of all charts in the catalog under `settings`.
+    pub fn quilt(&self, settings: QuiltSettings) -> Quilt {
+        let all: Vec<Arc<dyn ChartSource>> =
+            self.entries.iter().map(|e| e.source.clone()).collect();
+        Quilt::new(&all, settings)
+    }
+
     /// Charts `tile` draws, coarse (largest `scale`) first: of the charts
     /// that intersect it and can draw at its zoom (see
-    /// [`ChartSource::min_draw_zoom`], a hard limit), those the quilt rules
-    /// pick for that zoom ([`crate::quilt::select`]), base maps first. Only
-    /// shapefile base maps are used when both kinds of base map exist.
-    pub fn charts_for(&self, tile: TileId, settings: &QuiltSettings) -> Vec<Arc<dyn ChartSource>> {
+    /// [`ChartSource::min_draw_zoom`], a hard limit), those `quilt` picks
+    /// for that zoom, base maps first. Only shapefile base maps are used
+    /// when both kinds of base map exist.
+    pub fn charts_for(&self, tile: TileId, quilt: &Quilt) -> Vec<Arc<dyn ChartSource>> {
         if tile.z > 22 || u64::from(tile.x) >= 1u64 << tile.z || u64::from(tile.y) >= 1u64 << tile.z
         {
             return Vec::new();
@@ -126,7 +133,7 @@ impl Catalog {
             })
             .map(|e| e.source.clone())
             .collect();
-        select(&candidates, tile.z, settings)
+        quilt.select(&candidates, tile.z)
     }
 }
 

@@ -14,6 +14,10 @@ pub enum ChartError {
     /// Valid but not handled (for example a wrong canvas size).
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// Part of the chart's data is damaged (the inner error); the rest was
+    /// drawn. Drawing again gives the same result.
+    #[error("chart partly damaged: {0}")]
+    PartlyDamaged(Box<ChartError>),
     /// The reader crashed (a bug in Dhruva); the chart is left out.
     #[error("chart reader failed: {0}")]
     Panicked(String),

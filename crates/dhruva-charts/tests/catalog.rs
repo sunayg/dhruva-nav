@@ -162,14 +162,16 @@ fn scan_finds_both_basemap_kinds_and_prefers_shapefile() {
             .all(|c| c.kind == ChartKind::Basemap)
     );
     let tile = island_tile();
-    let used = rep.catalog.charts_for(tile, &QuiltSettings::default());
+    let used = rep
+        .catalog
+        .charts_for(tile, &rep.catalog.quilt(QuiltSettings::default()));
     assert_eq!(used.len(), 1);
     assert_eq!(used[0].info().path, shp);
     // With only GSHHG present it is used.
     let only = scan(&gs);
     assert_eq!(
         only.catalog
-            .charts_for(tile, &QuiltSettings::default())
+            .charts_for(tile, &only.catalog.quilt(QuiltSettings::default()))
             .len(),
         1
     );
@@ -218,7 +220,7 @@ fn finer_chart_drawn_on_top() {
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     let order: Vec<u32> = rep
         .catalog
-        .charts_for(tile, &QuiltSettings::default())
+        .charts_for(tile, &rep.catalog.quilt(QuiltSettings::default()))
         .iter()
         .map(|c| c.info().scale)
         .collect();
@@ -242,8 +244,11 @@ fn too_detailed_chart_skipped_at_low_zoom() {
     let cat = scan(d.path()).catalog;
     assert_eq!(cat.charts().len(), 1);
     assert!(
-        cat.charts_for(TileId { z: 4, x: 8, y: 7 }, &QuiltSettings::default())
-            .is_empty()
+        cat.charts_for(
+            TileId { z: 4, x: 8, y: 7 },
+            &cat.quilt(QuiltSettings::default())
+        )
+        .is_empty()
     );
     assert!(
         cat.charts_for(
@@ -252,7 +257,7 @@ fn too_detailed_chart_skipped_at_low_zoom() {
                 x: 2048,
                 y: 2048
             },
-            &QuiltSettings::default()
+            &cat.quilt(QuiltSettings::default())
         )
         .is_empty()
     );
@@ -263,7 +268,7 @@ fn too_detailed_chart_skipped_at_low_zoom() {
                 x: 8192,
                 y: 8192
             },
-            &QuiltSettings::default()
+            &cat.quilt(QuiltSettings::default())
         )
         .len(),
         1
@@ -285,7 +290,11 @@ fn far_chart_not_selected() {
         500_000,
     );
     let cat = scan(d.path()).catalog;
-    assert_eq!(cat.charts_for(tile, &QuiltSettings::default()).len(), 1);
+    assert_eq!(
+        cat.charts_for(tile, &cat.quilt(QuiltSettings::default()))
+            .len(),
+        1
+    );
     assert!(
         cat.charts_for(
             TileId {
@@ -293,7 +302,7 @@ fn far_chart_not_selected() {
                 x: 10,
                 y: 100
             },
-            &QuiltSettings::default()
+            &cat.quilt(QuiltSettings::default())
         )
         .is_empty()
     );
@@ -414,7 +423,10 @@ fn out_of_range_tiles_are_errors_not_panics() {
     );
     assert!(
         Catalog::default()
-            .charts_for(TileId { z: 200, x: 0, y: 0 }, &QuiltSettings::default())
+            .charts_for(
+                TileId { z: 200, x: 0, y: 0 },
+                &Catalog::default().quilt(QuiltSettings::default())
+            )
             .is_empty()
     );
 }
