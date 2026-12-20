@@ -180,12 +180,29 @@ impl TextSpec {
 
 /// Parses an instruction string. Empty items are skipped.
 pub fn parse(s: &str) -> Vec<Parsed> {
-    split_top(s, ';')
-        .into_iter()
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| parse_item(item).unwrap_or_else(|| Parsed::Unparsed(item.to_string())))
-        .collect()
+    let mut out = Vec::new();
+    for item in split_top(s, ';').into_iter().map(str::trim) {
+        if item.is_empty() {
+            continue;
+        }
+        if let Some(p) = parse_item(item) {
+            out.push(p);
+        } else if let Some(fixed) = close_symbol(item) {
+            // `SY(TOPSHP73;TE(..)` (a missing `)`) occurs in the file.
+            out.extend(parse(&fixed));
+        } else {
+            out.push(Parsed::Unparsed(item.to_string()));
+        }
+    }
+    out
+}
+
+/// For an `SY(name;next(..)` item missing its `)`: `SY(name);next(..)`.
+fn close_symbol(item: &str) -> Option<String> {
+    let rest = item.strip_prefix("SY(")?;
+    let (name, tail) = rest.split_once(';')?;
+    let name = symbol_name(name)?;
+    Some(format!("SY({name});{tail}"))
 }
 
 /// Splits at `sep` outside quotes and parentheses.
@@ -222,7 +239,7 @@ fn parse_item(item: &str) -> Option<Parsed> {
     let instr = |i| Some(Parsed::Instr(i));
     match (name, args.as_slice()) {
         ("SY", [n]) => instr(Instruction::Symbol {
-            name: word(n)?.to_string(),
+            name: symbol_name(n)?,
             rotation: Rotation::None,
         }),
         ("SY", [n, rot]) => {
@@ -231,7 +248,7 @@ fn parse_item(item: &str) -> Option<Parsed> {
                 _ => Rotation::Attribute(word(rot)?.to_string()),
             };
             instr(Instruction::Symbol {
-                name: word(n)?.to_string(),
+                name: symbol_name(n)?,
                 rotation,
             })
         }
@@ -301,8 +318,10 @@ fn text_spec(source: TextSource, a: &[&str]) -> Option<TextSpec> {
     };
     // CHARS "15110": style 1, weight 5, width 1, body size 10 (points).
     let chars = unquote(chars)?;
-    let size: f32 = (chars.len() == 5 && chars.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| chars[3..].parse().ok())
+    // The file also has 4-digit "1508" (width omitted): body size 08. The
+    // body size is always the trailing two digits.
+    let size: f32 = (matches!(chars.len(), 4 | 5) && chars.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| chars[chars.len() - 2..].parse().ok())
         .flatten()?;
     let font_mm = size * MM_PER_POINT;
     let off = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite());
@@ -325,6 +344,13 @@ fn var_num<T: std::str::FromStr>(s: &str) -> Option<T> {
         None => s,
     };
     v.trim().parse().ok()
+}
+
+/// A symbol name. The file has typos `SY(NEWOBJ 01)` and `SY(TOWERS74|;..`:
+/// spaces inside and a trailing `|` are dropped.
+fn symbol_name(s: &str) -> Option<String> {
+    let clean: String = s.trim_end_matches(['|', ' ']).split_whitespace().collect();
+    word(&clean).map(str::to_string)
 }
 
 /// A non-empty name of letters, digits, `_` or `$`.

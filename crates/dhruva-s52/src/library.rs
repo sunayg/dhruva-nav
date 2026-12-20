@@ -277,6 +277,11 @@ impl Library {
             .unwrap_or(&[])
     }
 
+    /// Every lookup of every class and table (order unspecified).
+    pub fn all_lookups(&self) -> impl Iterator<Item = &Lookup> {
+        self.lookups.values().flat_map(|t| t.iter().flatten())
+    }
+
     /// Number of lookups in a table.
     pub fn lookup_count(&self, table: LookupTable) -> usize {
         self.lookup_counts[table.index()]

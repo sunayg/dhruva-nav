@@ -454,3 +454,40 @@ fn portrays_every_feature_of_real_cells() {
     assert!(features > 0);
     assert!(bad * 20 < total.max(1), "{bad} of {total} unparsed");
 }
+
+#[test]
+fn four_digit_chars_gives_body_size() {
+    // chartsymbols.xml has 72 TX with CHARS '1508': body size 08 points.
+    let p = instruction::parse("TX(OBJNAM,3,2,2,'1508',1,-1,CHBLK,26)");
+    let [Parsed::Text(spec)] = p.as_slice() else {
+        panic!("{p:?}");
+    };
+    let f = feature("X", Prim::Point, &[("OBJNAM", "Quay")]);
+    let Some(Instruction::Text {
+        font_mm, offset_mm, ..
+    }) = spec.resolve(&f)
+    else {
+        panic!("no text");
+    };
+    assert!((font_mm - 8.0 * 0.351).abs() < 1e-4, "{font_mm}");
+    assert!((offset_mm[0] - font_mm).abs() < 1e-4);
+    assert!((offset_mm[1] + font_mm).abs() < 1e-4);
+}
+
+#[test]
+fn every_library_instruction_parses() {
+    let mut bad = Vec::new();
+    for l in Library::builtin().all_lookups() {
+        for p in instruction::parse(&l.instruction) {
+            if let Parsed::Unparsed(t) = p {
+                bad.push(format!("{} {:?}: {t}", l.class, l.table));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} unparsed, e.g. {:?}",
+        bad.len(),
+        &bad[..bad.len().min(5)]
+    );
+}
