@@ -525,6 +525,16 @@ impl Engine {
             (Some(tx), Some(handle))
         };
 
+        // Parse the S-52 library off the caller's thread: the app's first
+        // sync bridge call that needs it (the colour table) would otherwise
+        // parse chartsymbols.xml on the UI thread. A failed spawn only
+        // leaves the parse to that first call.
+        let _ = std::thread::Builder::new()
+            .name("dhruva-s52-warm".into())
+            .spawn(|| {
+                Library::builtin();
+            });
+
         // Only now, with the watch restored and ticking, read the charts.
         let weak = Arc::downgrade(&inner);
         let options = inner.scan_options.clone();
