@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'settings_platform.dart';
 
@@ -322,13 +323,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             key: const Key('confirmCancel'),
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(false),
             child: const Text('Cancel'),
           ),
           TextButton(
             key: okKey,
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(true),
             child: Text(okLabel),
           ),
@@ -403,7 +408,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }) => InkWell(
     onTap: onChanged == null ? null : () => onChanged(!value),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 64),
+      constraints: BoxConstraints(minHeight: DhruvaSizes.of(context).tile),
       child: Row(
         children: [
           Expanded(
@@ -439,7 +444,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       for (var i = 0; i < _dirs.length; i++)
         ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
+          constraints: BoxConstraints(
+            minHeight: DhruvaSizes.of(context).button,
+          ),
           child: Row(
             children: [
               Expanded(
@@ -448,9 +455,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               IconButton(
                 key: Key('removeFolder$i'),
                 tooltip: 'Remove folder',
-                constraints: const BoxConstraints.tightFor(
-                  width: 56,
-                  height: 56,
+                constraints: BoxConstraints.tightFor(
+                  width: DhruvaSizes.of(context).button,
+                  height: DhruvaSizes.of(context).button,
                 ),
                 onPressed: _scanning ? null : () => _removeFolder(i),
                 icon: const Icon(Icons.delete),
@@ -460,7 +467,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       const SizedBox(height: 8),
       SizedBox(
-        height: 56,
+        height: DhruvaSizes.of(context).button,
         child: FilledButton.icon(
           key: const Key('addFolderButton'),
           onPressed: _scanning ? null : _addFolder,
@@ -470,7 +477,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       if (!_typing)
         SizedBox(
-          height: 56,
+          height: DhruvaSizes.of(context).button,
           child: TextButton(
             key: const Key('typePathButton'),
             onPressed: _scanning ? null : () => setState(() => _typing = true),
@@ -493,7 +500,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 8),
         SizedBox(
-          height: 56,
+          height: DhruvaSizes.of(context).button,
           child: OutlinedButton(
             key: const Key('folderPathAdd'),
             onPressed: _scanning ? null : _addTyped,
@@ -603,7 +610,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (m != ColourModeDto.values.first) const SizedBox(width: 12),
           Expanded(
             child: SizedBox(
-              height: 56,
+              height: DhruvaSizes.of(context).button,
               child: m == current
                   ? FilledButton(
                       key: Key('mode_${m.name}'),

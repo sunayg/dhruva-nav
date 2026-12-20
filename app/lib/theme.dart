@@ -152,6 +152,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double instrumentPadV;
   final double instrumentSpacing;
 
+  /// A dialog button's minimum size.
+  Size get dialogButton => Size(buttonMinWidth, button);
+
+  /// A list-row button's minimum size.
+  Size get rowButton => Size(buttonMinWidth, smallButton);
+
   bool get isCompact => density == UiDensity.compact;
 
   TextStyle? pageTitle(TextTheme t) =>
@@ -309,6 +315,11 @@ abstract final class DhruvaTheme {
       primaryTextTheme: textTheme,
       iconTheme: IconThemeData(color: text, size: sizes.icon),
       extensions: [colors, sizes],
+      // Compact buttons are their own size, not padded out to 48; the
+      // smallest is still 40. Comfortable keeps the platform default.
+      materialTapTargetSize: sizes.isCompact
+          ? MaterialTapTargetSize.shrinkWrap
+          : null,
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: background,
         foregroundColor: text,

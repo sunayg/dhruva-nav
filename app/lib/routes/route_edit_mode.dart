@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../map/overlays.dart';
+import '../theme.dart';
 
 /// The route being built or edited on the chart. Route points are copies
 /// of positions with ids of their own, never links to marks.
@@ -152,7 +153,7 @@ class RouteEditBar extends StatelessWidget {
                 OutlinedButton(
                   key: const Key('cancelEditButton'),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(110, 56),
+                    minimumSize: Size(110, DhruvaSizes.of(context).button),
                   ),
                   onPressed: onCancel,
                   child: const Text('Cancel'),
@@ -169,7 +170,7 @@ class RouteEditBar extends StatelessWidget {
                 FilledButton(
                   key: const Key('doneButton'),
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(140, 64),
+                    minimumSize: Size(140, DhruvaSizes.of(context).bigButton),
                     textStyle: Theme.of(context).textTheme.headlineSmall,
                   ),
                   onPressed: edit.points.isEmpty ? null : onDone,

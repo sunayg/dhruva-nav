@@ -6,6 +6,7 @@ import '../engine/engine_api.dart';
 import '../widgets/dhruva_page.dart';
 import 'alarm_service.dart' show alarmLimitation;
 import 'anchor_watch.dart';
+import '../theme.dart';
 
 const boatGpsQuestion =
     'Is this device fixed on the boat? The anchor alarm only uses a device '
@@ -82,13 +83,17 @@ class _AnchorSheetState extends State<AnchorSheet> {
         actions: [
           TextButton(
             key: const Key('boatGpsNo'),
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(false),
             child: const Text('No, it is carried'),
           ),
           TextButton(
             key: const Key('boatGpsYes'),
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(true),
             child: const Text('Yes, fixed aboard'),
           ),
@@ -176,7 +181,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
         ),
         if (!armed)
           SizedBox(
-            height: 56,
+            height: DhruvaSizes.of(context).button,
             child: Slider(
               key: const Key('radiusSlider'),
               min: minRadiusM,
@@ -207,7 +212,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
           )
         else
           SizedBox(
-            height: 56,
+            height: DhruvaSizes.of(context).button,
             child: OutlinedButton(
               key: const Key('liftAnchorButton'),
               style: OutlinedButton.styleFrom(
@@ -272,7 +277,7 @@ class RestoreErrorBanner extends StatelessWidget {
             children: [
               if (onOpen != null)
                 SizedBox(
-                  height: 56,
+                  height: DhruvaSizes.of(context).button,
                   child: FilledButton(
                     key: const Key('openAnchorFromBanner'),
                     onPressed: onOpen,
@@ -280,7 +285,7 @@ class RestoreErrorBanner extends StatelessWidget {
                   ),
                 ),
               SizedBox(
-                height: 56,
+                height: DhruvaSizes.of(context).button,
                 child: OutlinedButton(
                   key: const Key('dismissRestoreError'),
                   onPressed: watch.dismissRestoreError,
@@ -329,6 +334,7 @@ class SoundMayBeOnStrip extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
+            // Full size in every Size setting: it stops an alarm sound.
             SizedBox(
               height: 56,
               child: FilledButton(

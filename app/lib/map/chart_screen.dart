@@ -821,7 +821,9 @@ class GpsOffBanner extends StatelessWidget {
       key: const Key('gpsOffBanner'),
       color: scheme.surface,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 48),
+        constraints: BoxConstraints(
+          minHeight: DhruvaSizes.of(context).bannerMin,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
@@ -866,7 +868,9 @@ class AnchorStrip extends StatelessWidget {
         key: const Key('anchorStrip'),
         onTap: onTap,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 56),
+          constraints: BoxConstraints(
+            minHeight: DhruvaSizes.of(context).stripMin,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
