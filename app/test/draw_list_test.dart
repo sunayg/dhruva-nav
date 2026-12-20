@@ -40,6 +40,12 @@ List<double> nums(List<dynamic> j) => [
 ];
 
 void main() {
+  test('logical_px_per_mm_is_flutters_96_dpi', () {
+    // Flutter's logical pixel is about 96 per inch (sky_engine
+    // ui/window.dart): 3.78 per millimetre, not 160 dpi's 6.30.
+    expect(kLogicalPxPerMm, closeTo(96 / 25.4, 1e-9));
+  });
+
   test('decodes_rust_fixture', () {
     final list = DrawList.decode(sample());
     final json = jsonDecode(

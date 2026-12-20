@@ -9,8 +9,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 /// The app builds and paints draw lists at this many logical pixels per
-/// millimetre (160 dpi): the engine's `LOGICAL_PX_PER_MM`.
-const double kLogicalPxPerMm = 160.0 / 25.4;
+/// millimetre: the engine's `LOGICAL_PX_PER_MM`. Flutter defines a
+/// logical pixel as about 96 per inch (sky_engine `ui/window.dart`),
+/// ruling R29.
+const double kLogicalPxPerMm = 96.0 / 25.4;
 
 /// Tile units across one 256 px tile.
 const double kTileUnits = 4096.0;

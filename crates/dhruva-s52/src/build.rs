@@ -80,8 +80,10 @@ use dhruva_s57::{Feature, Geometry, PreparedCell};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-/// Logical pixels per millimetre the app uses (160 dpi).
-pub const LOGICAL_PX_PER_MM: f32 = 160.0 / 25.4;
+/// Logical pixels per millimetre the app uses: Flutter's logical pixel,
+/// "roughly 38 logical pixels per centimeter, or about 96 logical pixels
+/// per inch" (sky_engine `ui/window.dart`), ruling R29.
+pub const LOGICAL_PX_PER_MM: f32 = 96.0 / 25.4;
 
 /// Tile units across a tile.
 const TILE: f64 = 4096.0;
@@ -1343,6 +1345,12 @@ mod tests {
         assert_eq!(pen_width("SPA;SW2;PU1,1;PD2,2;"), 2.0);
         assert_eq!(pen_width("SPA;PU1,1;"), 1.0);
         assert_eq!(pen_width("SW-3;"), 1.0);
+    }
+
+    #[test]
+    fn logical_px_per_mm_is_96_dpi() {
+        // Flutter's logical pixel: about 96 per inch (ruling R29).
+        assert!((f64::from(LOGICAL_PX_PER_MM) - 96.0 / 25.4).abs() < 1e-6);
     }
 
     #[test]

@@ -17,7 +17,7 @@
 - All S-52 logic is in Rust. Dart only decodes and paints; it never chooses what is shown.
 - A draw list holds only: triangles, lines, symbols, texts and clip-outs (Task 7). Painters follow it; no other input changes what they draw except the colour mode's colour table.
 - Draw-list coordinates are tile units: 0..4096 across a 256 px tile, y down, `f32`.
-- Symbol and text sizes come from S-52 in millimetres; `px_per_mm` turns them into pixels. The app passes `LOGICAL_PX_PER_MM = 160.0 / 25.4` (≈ 6.30); headless images use the same unless a caller gives another.
+- Symbol and text sizes come from S-52 in millimetres; `px_per_mm` turns them into pixels. The app passes `LOGICAL_PX_PER_MM = 96.0 / 25.4` (≈ 3.78; Flutter's logical pixel is about 1/96 inch. It was 160 dpi until ruling R29); headless images use the same unless a caller gives another.
 - Raster vs vector: the more detailed chart wins; at equal scale the vector chart wins. Only the winner draws in an area.
 - S-52 display settings live in the engine, one set for all devices. Defaults: shallow 2 m, safety 3 m, deep 6 m, display category Standard, text on.
 - Night for vector charts: the S-52 NIGHT colour table, with no colour whose three channels are all ≥ 180 (such a colour is scaled down so its largest channel is 120).
@@ -236,7 +236,7 @@ Binary layout (little-endian): magic `b"DDL1"`, `u32` item count, then per item 
 
 **Interfaces — Consumes:** Task 11 (`EngineApi.vectorTile`, `s52Colours`, `s52Atlas`, `s52Symbols`), Task 7 fixture. **Produces:**
 - `class DrawList { static DrawList decode(Uint8List b); final List<DrawItem> items; }` mirroring Task 7, with triangles and lines kept as `Float32List`.
-- `const double kLogicalPxPerMm = 160.0 / 25.4;`
+- `const double kLogicalPxPerMm = 96.0 / 25.4;` (ruling R29; first written as 160 dpi)
 - `class VectorChartLayer extends StatefulWidget { VectorChartLayer({required EngineApi api, required ColourModeDto mode, required int generation}); }` — placed in `chart_screen.dart` right after the `TileLayer` and before `TrackLayer`. For each visible tile at the camera's integer zoom it requests `vectorTile(z, x, y, kLogicalPxPerMm)` (at most 4 at once, like `RenderQueue`), caches results in an LRU of 256 keyed by `(z, x, y, generation)`, and paints with `VectorPainter`.
 - `VectorPainter`: per tile, transforms tile units to screen with the camera (including rotation); `Triangles` → `canvas.drawVertices` (one `Vertices.raw` per item); `Line` → path with dash; `ClipOut` → `canvas.clipPath` with `PathFillType.evenOdd` of a tile rect minus the rings; `Symbol` → `canvas.drawRawAtlas` from the atlas image, upright (screen space) unless `rotation_deg` is set, which is added to the map rotation; `Text` → cached `ui.Paragraph`, upright.
 
