@@ -14,7 +14,7 @@ pub struct LatLon {
 }
 
 /// Axis-aligned lat/lon box. `west > east` means the box crosses 180 degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bounds {
     pub south: f64,
     pub west: f64,

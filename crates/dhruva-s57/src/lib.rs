@@ -7,7 +7,9 @@ mod cell;
 mod error;
 mod geometry;
 pub mod iso8211;
+mod prepared;
 
 pub use cell::{Feature, Geometry, Prim, S57Cell};
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
+pub use prepared::{PREPARED_VERSION, PreparedCell, open_prepared};

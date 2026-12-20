@@ -12,12 +12,13 @@ use crate::geometry::{self, NodeId, UsedEdge};
 use crate::iso8211::{DdrField, Field, Iso8211, Record, Value};
 use crate::{S57Error, catalogue};
 use dhruva_core::{Bounds, LatLon};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// A feature's shape. Rings and line parts are lists of points; rings are
 /// closed (last point = first).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geometry {
     Point(LatLon),
     /// Soundings and their depths in metres.
@@ -30,7 +31,7 @@ pub enum Geometry {
 }
 
 /// S-57 geometric primitive of a feature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Prim {
     Point,
     Line,
@@ -38,7 +39,7 @@ pub enum Prim {
 }
 
 /// One S-57 feature object.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feature {
     /// Object class acronym (`DEPARE`), or its code as text if unknown.
     pub class: String,
@@ -53,7 +54,7 @@ pub struct Feature {
 }
 
 /// A base cell.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct S57Cell {
     /// Dataset name without its extension (`US5NY1DE`).
     pub name: String,
