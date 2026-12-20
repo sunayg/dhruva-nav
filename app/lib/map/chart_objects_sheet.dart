@@ -6,14 +6,21 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 
 /// The sheet of what a tap on a vector chart found: the cell, a warning if
-/// the cell may be out of date, and one expandable row per object.
+/// the cell may be out of date, and one expandable row per object. It is
+/// never taller than [DhruvaSizes.sheetMaxScreenFraction] of the screen,
+/// so the strips and the SIMULATOR banner stay in view; a long list
+/// scrolls inside it.
 Future<void> showChartObjectsSheet(BuildContext context, ObjectsAtDto found) {
   final cell = found.cell;
   if (cell == null) return Future.value();
+  final maxHeight =
+      MediaQuery.sizeOf(context).height *
+      DhruvaSizes.of(context).sheetMaxScreenFraction;
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    constraints: BoxConstraints(maxHeight: maxHeight),
     builder: (sheet) => ChartObjectsSheet(cell: cell, objects: found.objects),
   );
 }

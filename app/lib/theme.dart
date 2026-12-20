@@ -84,6 +84,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.groupButtonMaxWidth,
     required this.mapButtonGap,
     required this.pickRadius,
+    required this.sheetMaxScreenFraction,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -109,6 +110,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     groupButtonMaxWidth: 180,
     mapButtonGap: 16,
     pickRadius: 24,
+    sheetMaxScreenFraction: 0.6,
   );
 
   static const compact = DhruvaSizes._(
@@ -134,6 +136,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     groupButtonMaxWidth: 160,
     mapButtonGap: 8,
     pickRadius: 20,
+    sheetMaxScreenFraction: 0.6,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -193,6 +196,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// How far from a tap on the chart (logical px) an object still counts
   /// as tapped.
   final double pickRadius;
+
+  /// The tallest a list sheet over the chart grows, as a fraction of the
+  /// screen height, so the strips and the SIMULATOR banner above it stay
+  /// in view; a longer list scrolls inside it.
+  final double sheetMaxScreenFraction;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

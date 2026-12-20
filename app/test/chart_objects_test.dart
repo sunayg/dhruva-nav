@@ -72,13 +72,16 @@ void main() {
     WidgetTester tester,
     UiDensity density, {
     ColourModeDto mode = ColourModeDto.day,
+    Size screen = const Size(800, 1200),
+    ValueListenable<String?>? gpsOff,
   }) async {
-    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.physicalSize = screen;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       DhruvaApp(
         api: api,
+        gpsOff: gpsOff,
         initialMode: mode,
         initialSize: density == UiDensity.compact
             ? UiSize.compact
@@ -138,6 +141,73 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('null'), findsNothing);
+      });
+
+      testWidgets('long_list_leaves_banners_in_view_$name', (tester) async {
+        asLinux();
+        // Tall and short (a phone on its side) screens.
+        for (final screen in const [Size(800, 1200), Size(900, 480)]) {
+          api.objectsAtResult = answer([
+            for (var i = 0; i < 50; i++)
+              ChartObjectDto(
+                classAcronym: 'DEPARE',
+                className: 'Depth area $i',
+                prim: 'area',
+                attributes: const [],
+              ),
+          ]);
+          api.setSimulator(
+            const SimConfigDto(
+              start: LatLonDto(lat: 18.92, lon: 72.83),
+              sogKn: 6,
+              cogDeg: 250,
+            ),
+          );
+          await pumpApp(
+            tester,
+            density,
+            screen: screen,
+            gpsOff: ValueNotifier('Location is off'),
+          );
+          await tapChart(tester);
+          await tester.pumpAndSettle();
+
+          final sheet = find.ancestor(
+            of: find.text('Chart objects'),
+            matching: find.byType(BottomSheet),
+          );
+          expect(sheet, findsOneWidget);
+          final top = tester.getTopLeft(sheet).dy;
+          final strips = [
+            find.text('SIMULATOR — not real GPS'),
+            find.byKey(const Key('gpsOffBanner')),
+          ];
+          for (final strip in strips) {
+            expect(strip, findsOneWidget);
+            final bottom = tester.getBottomLeft(strip).dy;
+            expect(top, greaterThanOrEqualTo(bottom), reason: '$screen');
+          }
+          expect(
+            tester.getSize(sheet).height,
+            lessThanOrEqualTo(screen.height * sizes.sheetMaxScreenFraction),
+            reason: '$screen',
+          );
+          // The list scrolls inside the sheet.
+          expect(find.text('Depth area 49'), findsNothing);
+          await tester.scrollUntilVisible(
+            find.text('Depth area 49'),
+            200,
+            scrollable: find.descendant(
+              of: sheet,
+              matching: find.byType(Scrollable),
+            ),
+          );
+          expect(find.text('Depth area 49'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          // Close the sheet for the next screen size.
+          Navigator.of(tester.element(find.text('Chart objects'))).pop();
+          await tester.pumpAndSettle();
+        }
       });
 
       testWidgets('tap_while_editing_route_adds_point_not_sheet_$name', (
