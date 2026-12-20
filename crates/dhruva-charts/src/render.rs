@@ -14,7 +14,7 @@ use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartKind, ChartSource};
-use dhruva_core::{ColourMode, LatLon, TileId, lonlat_to_world_px};
+use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -56,11 +56,12 @@ impl TileRenderer {
         self.chart_failures.load(Ordering::Relaxed)
     }
 
-    /// The vector charts `tile` draws, coarse to fine, and where the
-    /// raster charts that win over them cover: the coverage of the selected
-    /// raster charts strictly more detailed than the coarsest of them (the
-    /// draw list's `clip_out`). Both empty when no ENC is selected.
-    pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<Vec<LatLon>>) {
+    /// The vector charts `tile` draws, coarse to fine, and where raster
+    /// charts win over some of them: the coverage and scale of each
+    /// selected raster chart strictly more detailed than the coarsest of
+    /// them (the draw list's `clip_out`; the builder cuts only the cells
+    /// coarser than each raster). Both empty when no ENC is selected.
+    pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
         let cells: Vec<Arc<dyn ChartSource>> = charts
             .iter()
@@ -77,7 +78,10 @@ impl TileRenderer {
                     && c.info().kind != ChartKind::Basemap
                     && c.info().scale < coarsest
             })
-            .flat_map(|c| c.coverage())
+            .map(|c| RasterClip {
+                scale: c.info().scale,
+                rings: c.coverage(),
+            })
             .collect();
         (cells, clip_out)
     }

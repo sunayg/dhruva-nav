@@ -21,6 +21,7 @@ pub use build::{LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, fill_alpha, v
 pub use cache::{CacheKey, DRAW_LIST_CACHE_BYTES, DrawListCache, settings_hash};
 pub use colours::UNKNOWN_COLOUR;
 pub use csp::{conditional, sounding};
+pub use dhruva_core::RasterClip;
 pub use drawlist::{DrawItem, DrawList};
 pub use instruction::{Instruction, LineKind, Rotation};
 pub use library::{

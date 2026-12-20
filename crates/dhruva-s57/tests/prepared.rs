@@ -3,6 +3,18 @@
 #[path = "support/s57_writer.rs"]
 mod s57_writer;
 
+#[test]
+fn estimated_bytes_is_at_least_the_prepared_file() {
+    let f = fixture(CellSpec::default());
+    let cell = open_prepared(&f.cell, &f.cache).unwrap();
+    let dpc = std::fs::metadata(&dpc_files(&f.cache)[0]).unwrap().len() as usize;
+    let est = cell.estimated_bytes();
+    // In memory a cell takes more room than its compact file (the 64 x 64
+    // grid index alone is about 100 kB), but not wildly more.
+    assert!(est >= dpc, "{est} < {dpc}");
+    assert!(est < 512 * 1024, "{est} vs {dpc}");
+}
+
 use dhruva_core::Bounds;
 use dhruva_s57::{S57Cell, open_prepared};
 use s57_writer::{CellSpec, write_cell};

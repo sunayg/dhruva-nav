@@ -134,11 +134,15 @@
 //!
 //! # Item order the builder makes
 //!
-//! The raster `ClipOut` (if any); all cells' Triangles and Lines, finest
-//! cell first, each finer cell's coverage `ClipOut` before the coarser
-//! cells; then (if any `ClipOut` came before) `ClipReset` and the raster
-//! `ClipOut` again; then every Symbol and Text. So no coarse area paints
-//! over a finer cell's label that sticks out past its coverage.
+//! All cells' Triangles and Lines, finest cell first. Before the coarser
+//! cells come the finer cell's coverage `ClipOut`s and the `ClipOut`s of
+//! raster charts more detailed than the next cell: a raster's `ClipOut`
+//! comes just before the first cell coarser than it, so it never cuts a
+//! cell as detailed as it or more. Then (if any `ClipOut` came before) a
+//! `ClipReset`; then every Symbol and Text. So no coarse area paints over
+//! a finer cell's label that sticks out past its coverage. Labels under a
+//! finer cell's coverage or a more detailed raster are left out by the
+//! builder, not clipped.
 
 const MAGIC: &[u8; 4] = b"DDL1";
 

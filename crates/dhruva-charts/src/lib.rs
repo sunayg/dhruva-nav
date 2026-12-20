@@ -17,7 +17,7 @@ pub use basemap_gshhs::GshhsBasemap;
 pub use basemap_shp::ShapeBasemap;
 pub use bsb::BsbChart;
 pub use catalog::{Catalog, ScanOptions, ScanReport};
-pub use enc::EncChart;
+pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
 pub use quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings};

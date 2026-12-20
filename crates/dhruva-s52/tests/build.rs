@@ -9,7 +9,8 @@ mod s57_writer;
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat};
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DisplayCategory, DrawItem, DrawList, DrawListCache,
-    LOGICAL_PX_PER_MM, Library, S52Settings, VectorRequest, build_draw_list, view_scale,
+    LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings, VectorRequest, build_draw_list,
+    view_scale,
 };
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, SQUARE, write_cell};
@@ -772,52 +773,117 @@ fn tile_inside_finer_cell_skips_coarser_cell() {
 }
 
 #[test]
-fn clip_out_from_raster_comes_first() {
-    let w = written(CellSpec::default());
-    let t = tile_at(ll(40.05, -73.95), 10);
-    let ring = square(ll(40.05, -73.95), 0.02);
-    let list = build_draw_list(
-        &[&w.cell],
-        &VectorRequest {
-            clip_out: vec![ring.clone()],
-            ..request(t)
-        },
-        lib(),
-    );
+fn raster_clip_out_cuts_only_coarser_cells() {
+    let w = written(CellSpec::default()); // 1:22 000
+    // z16 over the buoy, so its SCAMIN (22 000) lets it show.
+    let t = tile_at(ll(BUOY.0, BUOY.1), 16);
+    let ring = square(ll(BUOY.0, BUOY.1), 0.0005);
+    let with_raster = |scale: u32| {
+        build_draw_list(
+            &[&w.cell],
+            &VectorRequest {
+                clip_out: vec![RasterClip {
+                    scale,
+                    rings: vec![ring.clone()],
+                }],
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    let buoy = units(ll(BUOY.0, BUOY.1), t);
+    let has_buoy = |list: &DrawList| symbols(list).iter().any(|(_, at)| near(*at, buoy, 1.0));
+
+    // A finer raster: its ClipOut comes before the (coarser) cell.
+    let list = with_raster(10_000);
     let DrawItem::ClipOut { rings } = &list.items[0] else {
         panic!("first item is {:?}", list.items[0]);
     };
     assert_eq!(rings.len(), 1);
     let r = &rings[0];
     assert_eq!(r.first(), r.last(), "ring closed");
-    // In tile units: the ring's corners.
     for p in &ring {
         let u = units(*p, t);
         assert!(r.iter().any(|q| near(*q, u, 0.01)), "{u:?} not in {r:?}");
     }
-    // Under the raster: nothing of the cell shows.
-    assert!(visible_triangles_at(&list, units(ll(40.035, -73.95), t)).is_empty());
-    // After the geometry, the clip is reset and the raster clip-out comes
-    // again, before any label.
+    assert!(visible_triangles_at(&list, buoy).is_empty());
+    // Labels follow a ClipReset and no raster ClipOut comes again: a label
+    // under the finer raster is left out instead.
     let reset = list
         .items
         .iter()
         .position(|i| matches!(i, DrawItem::ClipReset))
         .expect("a ClipReset");
-    assert_eq!(list.items[reset + 1], list.items[0]);
-    assert!(
-        list.items[..reset]
-            .iter()
-            .all(|i| !matches!(i, DrawItem::Symbol { .. } | DrawItem::Text { .. }))
-    );
     assert!(
         list.items[reset + 1..]
             .iter()
-            .all(|i| !matches!(i, DrawItem::Triangles { .. } | DrawItem::Line { .. }))
+            .all(|i| matches!(i, DrawItem::Symbol { .. } | DrawItem::Text { .. }))
     );
-    // No raster: no ClipOut before the cell's items.
-    let plain = build_draw_list(&[&w.cell], &request(t), lib());
-    assert!(!matches!(plain.items[0], DrawItem::ClipOut { .. }));
+    assert!(!has_buoy(&list));
+
+    // An equal-scale raster loses to the cell: no ClipOut, buoy drawn.
+    let list = with_raster(22_000);
+    assert!(
+        list.items
+            .iter()
+            .all(|i| !matches!(i, DrawItem::ClipOut { .. } | DrawItem::ClipReset))
+    );
+    assert!(!visible_triangles_at(&list, buoy).is_empty());
+    assert!(has_buoy(&list));
+    // No raster at all: the same.
+    assert_eq!(build_draw_list(&[&w.cell], &request(t), lib()), list);
+}
+
+#[test]
+fn middle_kap_between_two_encs_leaves_no_hole() {
+    let coarse = written(CellSpec {
+        name: "DH3COARS".into(),
+        compilation_scale: 80_000,
+        ..CellSpec::default()
+    });
+    let fine = written(CellSpec {
+        name: "DH5FINE1".into(),
+        compilation_scale: 10_000,
+        shift_deg: (0.05, 0.05),
+        ..CellSpec::default()
+    });
+    let t = tile_at(ll(40.07, -73.93), 10);
+    // The KAP (1:20 000) overlaps both cells.
+    let kap = RasterClip {
+        scale: 20_000,
+        rings: vec![square(ll(40.05, -73.95), 0.02)],
+    };
+    let list = build_draw_list(
+        &[&coarse.cell, &fine.cell],
+        &VectorRequest {
+            clip_out: vec![kap],
+            ..request(t)
+        },
+        lib(),
+    );
+    let depvs = colour("DEPVS");
+    let shown = |p: LatLon| -> Vec<usize> {
+        visible_triangles_at(&list, units(p, t))
+            .into_iter()
+            .filter(|(_, c)| *c == depvs)
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let first_clip = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipOut { .. }))
+        .unwrap();
+    // KAP and fine cell overlap: the fine cell's depth area survives.
+    let fine_here = shown(ll(40.06, -73.935));
+    assert!(!fine_here.is_empty(), "hole under the KAP");
+    assert!(fine_here.iter().all(|&n| n < first_clip));
+    // KAP over the coarse cell only: the coarse cell is cut.
+    assert!(shown(ll(40.035, -73.965)).is_empty());
+    // Away from the KAP and the fine cell: the coarse cell draws.
+    let coarse_here = shown(ll(40.02, -73.98));
+    assert_eq!(coarse_here.len(), 1);
+    assert!(coarse_here[0] > first_clip);
 }
 
 #[test]

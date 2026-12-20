@@ -4,23 +4,25 @@
 //!
 //! # What goes in, in what order
 //!
-//! `cells` run coarse to fine. The list is built finest first (rulings
-//! R15, R16):
-//! 1. One `ClipOut` per ring of `req.clip_out` (where a finer raster chart
-//!    wins).
-//! 2. The finest cell's geometry, in S-52 display-priority order; within a
-//!    priority: area fills, pattern symbols, lines, complex-line symbols.
-//! 3. One `ClipOut` per ring of that cell's coverage, then the next coarser
-//!    cell's geometry, and so on. A `ClipOut` cuts every later item, so a
-//!    coarser cell never shows where a finer one has data, and the finer
-//!    cell itself is not cut. A coarser cell is skipped outright when the
-//!    tile lies inside the coverage already drawn.
-//! 4. If any `ClipOut` came before: a `ClipReset`, then the raster
-//!    `ClipOut` again.
-//! 5. Every label (point symbols and text) of every cell, in priority
+//! `cells` run coarse to fine (by compilation scale). The list is built
+//! finest first (rulings R15, R16, R20):
+//! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
+//!    `req.clip_out` that is more detailed than this cell (smaller scale)
+//!    and was not cut before a finer cell; then the cell's geometry, in
+//!    S-52 display-priority order (within a priority: area fills, pattern
+//!    symbols, lines, complex-line symbols); then one `ClipOut` per ring of
+//!    its coverage if a coarser cell follows. A `ClipOut` cuts every later
+//!    item, so a raster only cuts the cells coarser than it, a coarser
+//!    cell never shows where a finer one has data, and a cell is never cut
+//!    by its own coverage. A cell is skipped outright when the tile lies
+//!    inside the finer coverage and finer rasters already drawn.
+//! 2. If any `ClipOut` came before: a `ClipReset`. No raster `ClipOut`
+//!    comes again.
+//! 3. Every label (point symbols and text) of every cell, in priority
 //!    order, after all geometry, so no coarse area paints over a finer
-//!    cell's label that sticks out past its coverage. Labels of a coarser
-//!    cell whose anchor lies under finer coverage are left out.
+//!    cell's label that sticks out past its coverage. A cell's label whose
+//!    anchor lies under a finer cell's coverage, or under a raster more
+//!    detailed than the cell, is left out.
 //!
 //! # Geometry
 //!
@@ -70,7 +72,7 @@ use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
 use crate::{CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray};
-use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -127,9 +129,9 @@ pub struct VectorRequest {
     /// Pixels per millimetre. Not finite or not positive: the app's
     /// [`LOGICAL_PX_PER_MM`]; otherwise kept within 0.5..=50.
     pub px_per_mm: f32,
-    /// Closed rings where a finer raster chart wins: nothing of the cells
-    /// shows there.
-    pub clip_out: Vec<Vec<LatLon>>,
+    /// Where raster charts win, each with its scale: nothing of a cell
+    /// strictly coarser than a raster shows inside its rings (ruling R20).
+    pub clip_out: Vec<RasterClip>,
 }
 
 /// The scale denominator a tile is seen at: ground metres per pixel at the
@@ -433,6 +435,9 @@ struct Label {
 /// One cell's items, with the coverage drawn after them.
 #[derive(Default)]
 struct Section {
+    /// Raster rings (indices) whose `ClipOut` comes just before the items:
+    /// those of rasters finer than this cell and no finer cell.
+    rasters_before: Vec<usize>,
     items: Vec<(u8, u8, u64, DrawItem)>,
     coverage: Vec<Vec<P>>,
 }
@@ -464,19 +469,42 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         sections: Vec::new(),
         seq: 0,
     };
-    let raster: Vec<Vec<P>> = req
+    // One entry per raster ring: its chart's scale and the ring.
+    let raster: Vec<(u32, Vec<P>)> = req
         .clip_out
         .iter()
-        .map(|r| tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE))
-        .filter(|r| !r.is_empty())
+        .flat_map(|c| c.rings.iter().map(move |r| (c.scale, r)))
+        .map(|(scale, r)| {
+            let ring = tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE);
+            (scale, ring)
+        })
+        .filter(|(_, r)| !r.is_empty())
         .collect();
-    let mut covered = raster.clone();
+    let mut emitted = vec![false; raster.len()];
+    // Coverage of the finer cells drawn so far.
+    let mut finer: Vec<Vec<P>> = Vec::new();
     for cell in cells.iter().rev() {
+        let scale = cell.cell.compilation_scale;
+        // Rasters more detailed than this cell win over it.
+        let wins = |s: u32| s < scale;
+        let mut covered = finer.clone();
+        covered.extend(
+            raster
+                .iter()
+                .filter(|(s, _)| wins(*s))
+                .map(|(_, r)| r.clone()),
+        );
         if tile_covered(&covered) {
-            break;
+            continue;
         }
         let section = b.sections.len();
         b.sections.push(Section::default());
+        for (k, (s, _)) in raster.iter().enumerate() {
+            if wins(*s) && !emitted[k] {
+                emitted[k] = true;
+                b.sections[section].rasters_before.push(k);
+            }
+        }
         b.cell(cell, section, &covered);
         let coverage: Vec<Vec<P>> = cell
             .cell
@@ -485,14 +513,15 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             .map(|r| tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE))
             .filter(|r| !r.is_empty())
             .collect();
-        covered.extend(coverage.iter().cloned());
+        finer.extend(coverage.iter().cloned());
         b.sections[section].coverage = coverage;
     }
     let mut labels = b.place_labels();
 
-    let mut items: Vec<DrawItem> = raster.iter().map(|r| clip_out(r)).collect();
+    let mut items: Vec<DrawItem> = Vec::new();
     let n = b.sections.len();
     for (i, mut sec) in b.sections.into_iter().enumerate() {
+        items.extend(sec.rasters_before.iter().map(|&k| clip_out(&raster[k].1)));
         sec.items.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
         items.extend(sec.items.into_iter().map(|(_, _, _, item)| item));
         if i + 1 < n {
@@ -501,7 +530,6 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     }
     if items.iter().any(|i| matches!(i, DrawItem::ClipOut { .. })) {
         items.push(DrawItem::ClipReset);
-        items.extend(raster.iter().map(|r| clip_out(r)));
     }
     labels.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
     items.extend(labels.into_iter().map(|(_, _, _, item)| item));

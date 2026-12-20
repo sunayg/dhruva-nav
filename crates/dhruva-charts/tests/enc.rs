@@ -12,7 +12,8 @@ use bsb_writer::{Ref, Spec, write_bsb, write_bsb_spec};
 use dhruva_charts::palette::sea;
 use dhruva_charts::quilt::{Quilt, QuiltSettings};
 use dhruva_charts::{
-    BsbChart, Catalog, ChartError, ChartInfo, ChartKind, ChartSource, ScanOptions, TileRenderer,
+    BsbChart, Catalog, ChartError, ChartInfo, ChartKind, ChartSource, EncChart, ScanOptions,
+    TileRenderer,
 };
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
 use s57_writer::{CellSpec, cell_bytes, write_cell};
@@ -65,13 +66,15 @@ fn scan(dir: &Path) -> dhruva_charts::ScanReport {
 /// A z16 tile the ENC square's east edge (-73.9) crosses, and the pixel
 /// column of that edge in it.
 fn edge_tile() -> (TileId, u32) {
-    let (wx, wy) = lonlat_to_world_px(
-        LatLon {
-            lat: 40.05,
-            lon: ENC_EAST,
-        },
-        16,
-    );
+    edge_tile_at(LatLon {
+        lat: 40.05,
+        lon: ENC_EAST,
+    })
+}
+
+/// The z16 tile holding `p`, and the pixel column of `p.lon` in it.
+fn edge_tile_at(p: LatLon) -> (TileId, u32) {
+    let (wx, wy) = lonlat_to_world_px(p, 16);
     let tile = TileId {
         z: 16,
         x: (wx / 256.0) as u32,
@@ -121,9 +124,7 @@ fn scan_finds_enc() {
 
     let rep = Catalog::scan_with_options(
         std::slice::from_ref(&charts),
-        &ScanOptions {
-            prepared_dir: prepared.clone(),
-        },
+        &ScanOptions::new(prepared.clone()),
     );
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     let infos = rep.catalog.charts();
@@ -158,7 +159,7 @@ fn scan_finds_enc() {
     assert!(clip_out.is_empty());
     assert_eq!(cells.len(), 1);
     let v = cells[0].as_vector().expect("an ENC is a vector chart");
-    assert_eq!(v.prepared().cell.name, "DH5TEST1");
+    assert_eq!(v.prepared().unwrap().cell.name, "DH5TEST1");
     let cov = cells[0].coverage();
     assert_eq!(cov.len(), 1);
     let cb = ring_bounds(&cov[0]);
@@ -207,8 +208,8 @@ fn enc_open_error_names_no_panic() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("empty.000");
     fs::write(&p, b"").unwrap();
-    assert!(dhruva_charts::EncChart::open(&p, d.path()).is_err());
-    assert!(dhruva_charts::EncChart::open(&d.path().join("missing.000"), d.path()).is_err());
+    assert!(EncChart::open(&p, d.path()).is_err());
+    assert!(EncChart::open(&d.path().join("missing.000"), d.path()).is_err());
 }
 
 #[test]
@@ -233,7 +234,9 @@ fn finer_kap_wins_over_enc() {
     let (cells, clip_out) = r.vector_cells_for(tile);
     assert_eq!(cells.len(), 1, "the ENC is drawn beside the finer KAP");
     assert_eq!(clip_out.len(), 1, "the KAP's area is cut from the ENC");
-    let cb = ring_bounds(&clip_out[0]);
+    assert_eq!(clip_out[0].scale, 10_000);
+    assert_eq!(clip_out[0].rings.len(), 1);
+    let cb = ring_bounds(&clip_out[0].rings[0]);
     assert!((cb.west - kap_b.west).abs() < 1e-3 && (cb.east - kap_b.east).abs() < 1e-3);
 
     // The KAP draws in its area: it is not clipped by a coarser ENC.
@@ -395,12 +398,7 @@ fn default_coverage_is_the_bounds_rectangle() {
 fn real_cells_are_picked_per_zoom() {
     let dir = PathBuf::from(std::env::var("DHRUVA_TEST_ENC").expect("DHRUVA_TEST_ENC"));
     let prepared = tempfile::tempdir().unwrap();
-    let rep = Catalog::scan_with_options(
-        &[dir],
-        &ScanOptions {
-            prepared_dir: prepared.path().to_path_buf(),
-        },
-    );
+    let rep = Catalog::scan_with_options(&[dir], &ScanOptions::new(prepared.path().to_path_buf()));
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     let mut names: Vec<(String, u32)> = rep
         .catalog
@@ -429,12 +427,154 @@ fn real_cells_are_picked_per_zoom() {
         let (cells, clip) = r.vector_cells_for(tile);
         let got: Vec<String> = cells.iter().map(|c| c.info().name.clone()).collect();
         println!(
-            "z{z} {tile:?} view 1:{:.0}: {got:?} clip_out rings {}",
+            "z{z} {tile:?} view 1:{:.0}: {got:?} clip_out {:?}",
             dhruva_charts::quilt::view_scale(z),
-            clip.len()
+            clip.iter()
+                .map(|c| (c.scale, c.rings.len()))
+                .collect::<Vec<_>>()
         );
         picked.push(got);
     }
     assert!(picked[3].iter().any(|n| n == "US5NY1BE"), "{picked:?}");
     assert!(picked.iter().all(|p| !p.is_empty()), "{picked:?}");
+}
+
+#[test]
+fn middle_kap_between_two_encs_leaves_no_hole() {
+    let d = tempfile::tempdir().unwrap();
+    // Coarse cell on the test square; fine cell moved 0.05 deg north-east,
+    // so its west edge (-73.95) crosses this tile.
+    enc(&d.path().join("coarse.000"), "COARSE", 80_000);
+    write_cell(
+        &d.path().join("fine.000"),
+        CellSpec {
+            name: "FINE".into(),
+            compilation_scale: 10_000,
+            shift_deg: (0.05, 0.05),
+            ..CellSpec::default()
+        },
+    );
+    let (tile, col) = edge_tile_at(LatLon {
+        lat: 40.07,
+        lon: -73.95,
+    });
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&d.path().join("middle.kap"), kap_b, [0, 0, 255], 20_000);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    let names: Vec<&str> = cells.iter().map(|c| c.info().name.as_str()).collect();
+    assert_eq!(names, ["COARSE", "FINE"]);
+    // The KAP cuts only cells coarser than 1:20 000.
+    assert_eq!(clip_out.len(), 1);
+    assert_eq!(clip_out[0].scale, 20_000);
+
+    // The raster tile: the KAP where the fine cell does not cover, sea
+    // (the fine cell's place) where it does.
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(col - 4, 128).0, [0, 0, 255, 255]);
+    assert_eq!(img.get_pixel(col + 4, 128).0, sea(ColourMode::Day));
+}
+
+fn many_cells(dir: &Path, n: usize) {
+    for i in 0..n {
+        write_cell(
+            &dir.join(format!("C{i}.000")),
+            CellSpec {
+                name: format!("C{i}"),
+                shift_deg: (i as f64 * 0.2, 0.0),
+                ..CellSpec::default()
+            },
+        );
+    }
+}
+
+/// The z14 tile over cell `i` of [`many_cells`].
+fn cell_tile(i: usize) -> TileId {
+    let at = LatLon {
+        lat: 40.05 + i as f64 * 0.2,
+        lon: -73.95,
+    };
+    let (wx, wy) = lonlat_to_world_px(at, 14);
+    TileId {
+        z: 14,
+        x: (wx / 256.0) as u32,
+        y: (wy / 256.0) as u32,
+    }
+}
+
+#[test]
+fn prepared_cell_cache_is_bounded() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    many_cells(&charts, 8);
+    // Find the size of one cell first.
+    let one = EncChart::open(&charts.join("C0.000"), &d.path().join("p0")).unwrap();
+    let cell_bytes = one.prepared().unwrap().estimated_bytes();
+    assert!(cell_bytes > 0);
+    let budget = cell_bytes * 5 / 2;
+
+    let mut opts = ScanOptions::new(d.path().join("prepared"));
+    opts.cell_cache_bytes = budget;
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 8);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let mut cache = None;
+    for i in 0..8 {
+        let (cells, _) = r.vector_cells_for(cell_tile(i));
+        assert_eq!(cells.len(), 1, "cell {i}");
+        let v = cells[0].as_vector().unwrap();
+        assert_eq!(v.prepared().unwrap().cell.name, format!("C{i}"));
+        let c = v.cache();
+        assert!(c.held_bytes() <= budget, "{} > {budget}", c.held_bytes());
+        assert!(c.held_bytes() >= cell_bytes);
+        cache = Some(c.clone());
+    }
+    let cache = cache.unwrap();
+    assert_eq!(cache.budget_bytes(), budget);
+    assert!(cache.held_cells() <= 2);
+}
+
+#[test]
+fn evicted_cell_reloads() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    many_cells(&charts, 2);
+    let one = EncChart::open(&charts.join("C0.000"), &d.path().join("p0")).unwrap();
+    let cell_bytes = one.prepared().unwrap().estimated_bytes();
+    // Room for one cell only.
+    let mut opts = ScanOptions::new(d.path().join("prepared"));
+    opts.cell_cache_bytes = cell_bytes * 3 / 2;
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let chart = |i: usize| r.vector_cells_for(cell_tile(i)).0[0].clone();
+    let (a, b) = (chart(0), chart(1));
+    let (a, b) = (a.as_vector().unwrap(), b.as_vector().unwrap());
+    let a1 = a.prepared().unwrap();
+    let b1 = b.prepared().unwrap();
+    assert_eq!(b1.cell.name, "C1");
+    assert_eq!(a.cache().held_cells(), 1, "loading C1 evicted C0");
+    let a2 = a.prepared().unwrap();
+    assert!(!Arc::ptr_eq(&a1, &a2), "C0 was loaded again");
+    assert_eq!(a1.cell, a2.cell);
+    // A cell that can no longer be loaded is an error naming the file, not
+    // a panic; the other cell still loads.
+    fs::remove_file(charts.join("C1.000")).unwrap();
+    let Err(err) = b.prepared() else {
+        panic!("C1 loaded without its file");
+    };
+    assert!(err.to_string().contains("C1.000"), "{err}");
+    assert!(a.prepared().is_ok());
 }

@@ -7,8 +7,8 @@
 //! A `.dpc` is only a cache: it can always be rebuilt from the source, and a
 //! failure to read or write it never fails the open.
 
-use crate::{Feature, S57Cell, S57Error};
-use dhruva_core::Bounds;
+use crate::{Feature, Geometry, S57Cell, S57Error};
+use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +56,45 @@ impl PreparedCell {
             .into_iter()
             .map(|i| &self.cell.features[i as usize])
             .filter(move |f| f.bounds.intersects(b))
+    }
+
+    /// Rough heap and inline size of the cell and its index, in bytes: what
+    /// a memory cache should count it as. Counts vector capacities, string
+    /// lengths and a fixed overhead per attribute entry.
+    pub fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        /// Per-entry overhead of a `BTreeMap` node, besides keys and values.
+        const MAP_ENTRY: usize = 16;
+        let rings = |r: &Vec<Vec<LatLon>>| -> usize {
+            r.capacity() * size_of::<Vec<LatLon>>()
+                + r.iter()
+                    .map(|v| v.capacity() * size_of::<LatLon>())
+                    .sum::<usize>()
+        };
+        let c = &self.cell;
+        let mut n = size_of::<PreparedCell>() + c.name.capacity() + rings(&c.coverage);
+        n += c.features.capacity() * size_of::<Feature>();
+        for f in &c.features {
+            n += f.class.capacity();
+            n += f
+                .attrs
+                .iter()
+                .map(|(k, v)| MAP_ENTRY + 2 * size_of::<String>() + k.capacity() + v.capacity())
+                .sum::<usize>();
+            n += match &f.geometry {
+                Geometry::Point(_) => 0,
+                Geometry::Soundings(s) => s.capacity() * size_of::<(LatLon, f64)>(),
+                Geometry::Line(r) | Geometry::Area(r) => rings(r),
+            };
+        }
+        n += self.index.buckets.capacity() * size_of::<Vec<u32>>()
+            + self
+                .index
+                .buckets
+                .iter()
+                .map(|b| b.capacity() * size_of::<u32>())
+                .sum::<usize>();
+        n
     }
 }
 
