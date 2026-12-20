@@ -41,6 +41,14 @@ pub enum Prim {
     Area,
 }
 
+/// A run of points a line instruction strokes, and the QUAPOS of the
+/// edges it was made from (S-57 keeps QUAPOS on edges).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrokePart {
+    pub points: Vec<LatLon>,
+    pub quapos: Option<u8>,
+}
+
 /// One S-57 feature object.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feature {
@@ -54,6 +62,12 @@ pub struct Feature {
     pub bounds: Bounds,
     /// SCAMIN: the smallest scale (largest denominator) to show it at.
     pub scamin: Option<u32>,
+    /// The parts a line instruction strokes: edges in feature order,
+    /// joined while they continue and have the same QUAPOS. An area leaves
+    /// out its cell-limit edges (USAG 3) and masked edges (MASK 1). `None`
+    /// when no edge was left out and no edge has QUAPOS: then the geometry
+    /// is stroked.
+    pub strokes: Option<Vec<StrokePart>>,
 }
 
 /// A cell: a base cell and the update files applied to it.
@@ -76,11 +90,15 @@ pub struct S57Cell {
     pub update_issues: Vec<UpdateIssue>,
 }
 
-/// An edge ready to use: its nodes and every point.
+/// S-57 attribute code of QUAPOS (quality of position).
+const QUAPOS: u16 = 402;
+
+/// An edge ready to use: its nodes, every point and its QUAPOS.
 struct Edge {
     begin: NodeId,
     end: NodeId,
     points: Vec<LatLon>,
+    quapos: Option<u8>,
 }
 
 struct Builder<'a> {
@@ -121,11 +139,27 @@ impl Builder<'_> {
             points.push(b);
             points.extend(v.sg2d.iter().map(|&(y, x)| self.latlon(y, x)));
             points.push(e);
-            self.edges.insert(id, Edge { begin, end, points });
+            let quapos = v
+                .attrs
+                .iter()
+                .rev()
+                .find(|(code, _)| *code == QUAPOS)
+                .and_then(|(_, value)| value.trim().parse().ok());
+            self.edges.insert(
+                id,
+                Edge {
+                    begin,
+                    end,
+                    points,
+                    quapos,
+                },
+            );
         }
     }
 
-    fn used_edges(&self, f: &RawFeature) -> Vec<UsedEdge<'_>> {
+    /// The feature's edges in its order. For an area (`area`), cell-limit
+    /// (USAG 3) and masked (MASK 1) edges are not stroked.
+    fn used_edges(&self, f: &RawFeature, area: bool) -> Vec<UsedEdge<'_>> {
         f.pointers
             .iter()
             .filter(|p| p.target.0 == RCNM_VE)
@@ -137,6 +171,8 @@ impl Builder<'_> {
                     points: &e.points,
                     reversed: p.ornt == 2,
                     interior: p.usag == 2,
+                    stroked: !(area && (p.usag == 3 || p.mask == 1)),
+                    quapos: e.quapos,
                 })
             })
             .collect()
@@ -170,14 +206,25 @@ impl Builder<'_> {
     /// The feature, and its exterior rings if it is an area.
     fn feature(&self, f: &RawFeature) -> Option<(Feature, Vec<Vec<LatLon>>)> {
         let mut exteriors = Vec::new();
+        let mut strokes = None;
+        // Strokes only when they differ from the geometry: an edge left out
+        // or one with QUAPOS.
+        let mut strokes_of = |edges: &[UsedEdge]| {
+            if edges.iter().any(|e| !e.stroked || e.quapos.is_some()) {
+                strokes = Some(geometry::strokes(edges));
+            }
+        };
         let (prim, geometry) = match f.prim {
             1 => (Prim::Point, self.point_geometry(f)?),
             2 => {
-                let parts = geometry::lines(&self.used_edges(f));
-                (Prim::Line, Geometry::Line(parts))
+                let edges = self.used_edges(f, false);
+                strokes_of(&edges);
+                (Prim::Line, Geometry::Line(geometry::lines(&edges)))
             }
             3 => {
-                let rings = geometry::rings(&self.used_edges(f));
+                let edges = self.used_edges(f, true);
+                strokes_of(&edges);
+                let rings = geometry::rings(&edges);
                 let mut out = Vec::with_capacity(rings.len());
                 for r in rings {
                     if r.exterior {
@@ -215,6 +262,7 @@ impl Builder<'_> {
             geometry,
             bounds,
             scamin,
+            strokes,
         };
         Some((feature, exteriors))
     }

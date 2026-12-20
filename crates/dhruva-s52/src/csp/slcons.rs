@@ -24,9 +24,10 @@ use dhruva_s57::{Feature, Prim};
 /// A low-accuracy symbol or line style where QUAPOS says the position is
 /// unreliable, else a line style by condition, category and water level.
 ///
-/// S-57 puts QUAPOS on the edges; this reads the feature's own QUAPOS
-/// (see [`super::quapos`]). OpenCPN draws no line for a QUAPOS outside
-/// 2..=9; here such a line gets its normal style.
+/// S-57 puts QUAPOS on the edges; this reads the feature's QUAPOS, which
+/// the builder sets per edge for line styles (see [`super::quapos`]). The
+/// point symbol uses the feature's own QUAPOS. OpenCPN draws no line for a
+/// QUAPOS outside 2..=9; here such a line gets its normal style.
 pub(super) fn slcons03(f: &Feature) -> Vec<String> {
     let mut out = Vec::new();
     if f.prim == Prim::Point {

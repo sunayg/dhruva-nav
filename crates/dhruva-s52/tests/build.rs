@@ -121,6 +121,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         bounds: bounds_of(&points),
         geometry,
         scamin: None,
+        strokes: None,
     }
 }
 
@@ -2169,4 +2170,125 @@ fn important_text_wins_placement_over_a_name() {
     );
     let v = text_flags(&list);
     assert_eq!(v, vec![("clr 12.0".to_string(), true)], "{v:?}");
+}
+
+/// The `Line` items of `list` in `colour`: (dash, points).
+fn lines_in(list: &DrawList, colour: u16) -> Vec<(dhruva_s52::drawlist::LineKind, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line {
+                colour: c,
+                dash,
+                points,
+                ..
+            } if *c == colour => Some((*dash, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `p` lies on the segment `a`-`b`, within 1 tile unit.
+fn on_segment(p: [f32; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let p = [f64::from(p[0]), f64::from(p[1])];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
+    let q = [a[0] + t * d[0], a[1] + t * d[1]];
+    (p[0] - q[0]).hypot(p[1] - q[1]) < 1.0
+}
+
+/// Whether some step of `points` runs along the segment `a`-`b`.
+fn runs_along(points: &[[f32; 2]], a: [f64; 2], b: [f64; 2]) -> bool {
+    points
+        .windows(2)
+        .any(|w| on_segment(w[0], a, b) && on_segment(w[1], a, b))
+}
+
+/// The tile that holds the whole writer square, and the square's corners
+/// (SW, NW, NE, SE) in its units.
+fn square_tile() -> (TileId, [[f64; 2]; 4]) {
+    let t = tile_at(ll(40.05, -73.95), 10);
+    let c = [0, 1, 2, 3].map(|i| units(ll(SQUARE[i].0, SQUARE[i].1), t));
+    assert!(c.iter().flatten().all(|v| (0.0..TILE_UNITS).contains(v)));
+    (t, c)
+}
+
+#[test]
+fn cell_limit_edge_draws_no_line() {
+    // A DEPARE without depths is outlined in CHGRD. Edge 1 is the
+    // square's west side, SW to NW.
+    let (t, c) = square_tile();
+    let outline = |cell_limit_edge| {
+        let w = written(CellSpec {
+            depare_no_depths: true,
+            cell_limit_edge,
+            ..CellSpec::default()
+        });
+        lines_in(
+            &build_draw_list(&[&w.cell], &request(t), lib()),
+            colour("CHGRD"),
+        )
+    };
+    let along = |lines: &[(_, Vec<[f32; 2]>)], a, b| lines.iter().any(|l| runs_along(&l.1, a, b));
+
+    // Without USAG 3 every side is drawn.
+    let plain = outline(None);
+    for i in 0..4 {
+        assert!(along(&plain, c[i], c[(i + 1) % 4]), "side {i}: {plain:?}");
+    }
+    // With it, the west side is not; the other three still are.
+    let limited = outline(Some(1));
+    assert!(!along(&limited, c[0], c[1]), "{limited:?}");
+    for i in 1..4 {
+        assert!(
+            along(&limited, c[i], c[(i + 1) % 4]),
+            "side {i}: {limited:?}"
+        );
+    }
+}
+
+/// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
+/// the low-accuracy part only (ruling R10: QUAPOS is read from the edges).
+///
+/// The plan's test of this used the coastline, but QUALIN01's
+/// `LC(LOWACC21)` draws exactly as the normal `LS(SOLD,1,CSTLN)` here (a
+/// complex line is drawn solid in its style's colour, and LOWACC21 has
+/// no symbol), so the coastline cannot show the difference.
+#[test]
+fn low_accuracy_contour_part_is_dashed() {
+    use dhruva_s52::drawlist::LineKind;
+    let (t, c) = square_tile();
+    // The writer's COALNE, edge 2 (north side, NW to NE) with QUAPOS 4
+    // and edge 3 (east side, NE to SE) without, made a 10 m contour.
+    let w = written(CellSpec {
+        coastline: true,
+        edge_quapos: vec![(2, 4)],
+        ..CellSpec::default()
+    });
+    let mut cell = w.cell.cell.clone();
+    let f = cell
+        .features
+        .iter_mut()
+        .find(|f| f.class == "COALNE")
+        .unwrap();
+    assert!(f.strokes.is_some());
+    f.class = "DEPCNT".into();
+    f.attrs.insert("VALDCO".into(), "10".into());
+    let cell = PreparedCell::new(cell);
+    let req = VectorRequest {
+        settings: other(),
+        ..request(t)
+    };
+    let list = build_draw_list(&[&cell], &req, lib());
+    let lines = lines_in(&list, colour("DEPCN"));
+    let kinds = |a, b| -> Vec<LineKind> {
+        lines
+            .iter()
+            .filter(|l| runs_along(&l.1, a, b))
+            .map(|l| l.0)
+            .collect()
+    };
+    assert_eq!(kinds(c[1], c[2]), [LineKind::Dash], "{lines:?}");
+    assert_eq!(kinds(c[2], c[3]), [LineKind::Solid], "{lines:?}");
 }

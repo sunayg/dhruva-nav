@@ -136,7 +136,7 @@ pub(crate) struct VectorPointer {
     #[allow(dead_code)]
     pub usag: u8,
     pub topi: u8,
-    // Read for masked edges in a later step.
+    // Not read: a masked node pointer hides nothing that is drawn.
     #[allow(dead_code)]
     pub mask: u8,
 }
@@ -159,8 +159,6 @@ pub(crate) struct Pointer {
     pub target: (u8, u32),
     pub ornt: u8,
     pub usag: u8,
-    // Read for masked edges in a later step.
-    #[allow(dead_code)]
     pub mask: u8,
 }
 

@@ -14,7 +14,7 @@ mod raw;
 mod raw_test_writer;
 mod update;
 
-pub use cell::{Feature, Geometry, Prim, S57Cell};
+pub use cell::{Feature, Geometry, Prim, S57Cell, StrokePart};
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
 pub use prepared::{PREPARED_VERSION, PreparedCell, depth_contours, open_prepared};

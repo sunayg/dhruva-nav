@@ -31,6 +31,17 @@ pub struct CellSpec {
     /// Write non-default pointer values: edge 1's VRPT pointers get
     /// ORNT 1, USAG 1, MASK 1, and DEPARE's first FSPT pointer gets MASK 1.
     pub marked_pointers: bool,
+    /// The square side (edge 1-4) whose DEPARE pointer gets USAG 3: a
+    /// cell-limit edge.
+    pub cell_limit_edge: Option<u32>,
+    /// Write the DEPARE without DRVAL1 and DRVAL2, so its lookup outlines
+    /// it with `LS(SOLD,2,CHGRD)`.
+    pub depare_no_depths: bool,
+    /// Add feature 9, a `COALNE` along edges 2 and 3 (the square's north
+    /// and east sides, NW to NE to SE).
+    pub coastline: bool,
+    /// (edge RCID, QUAPOS) written to those edges' ATTV.
+    pub edge_quapos: Vec<(u32, u8)>,
 }
 
 impl Default for CellSpec {
@@ -46,6 +57,10 @@ impl Default for CellSpec {
             shift_deg: (0.0, 0.0),
             depare_m: (0.0, 5.0),
             marked_pointers: false,
+            cell_limit_edge: None,
+            depare_no_depths: false,
+            coastline: false,
+            edge_quapos: Vec::new(),
         }
     }
 }
@@ -87,6 +102,8 @@ pub const BUOY: (f64, f64) = (40.07, -73.95);
 pub const UNKNOWN_CLASS: u16 = 9999;
 /// Attribute code not in the catalogue.
 pub const UNKNOWN_ATTR: u16 = 9998;
+/// Attribute code of QUAPOS (quality of position).
+pub const QUAPOS: u16 = 402;
 
 // RCIDs of the base cell's records.
 
@@ -98,6 +115,7 @@ pub const LNDARE_RCID: u32 = 5;
 pub const BOYLAT_RCID: u32 = 6;
 pub const C_AGGR_RCID: u32 = 7;
 pub const UNKNOWN_RCID: u32 = 8;
+pub const COALNE_RCID: u32 = 9;
 /// The isolated node of the soundings.
 pub const SOUNDINGS_NODE_RCID: u32 = 1;
 /// The isolated node of the buoy (BOYLAT and the unknown-class feature).
@@ -297,7 +315,13 @@ impl Writer<'_> {
             };
             vrpt.extend([ornt, usag, topi, mask]); // ORNT, USAG, TOPI, MASK
         }
-        let mut fields = vec![Self::vrid(RCNM_VE, rcid), field("VRPT", vrpt)];
+        let mut fields = vec![Self::vrid(RCNM_VE, rcid)];
+        for &(_, quapos) in self.spec.edge_quapos.iter().filter(|(e, _)| *e == rcid) {
+            let mut attv = b12(QUAPOS);
+            attv.extend(ascii_ut(&quapos.to_string()));
+            fields.push(field("ATTV", attv));
+        }
+        fields.push(field("VRPT", vrpt));
         if !interior.is_empty() {
             fields.push(field("SG2D", self.sg2d(interior)));
         }
@@ -371,7 +395,8 @@ impl Writer<'_> {
 /// 5 `LNDARE`: the hole edge reversed, as an exterior;
 /// 6 `BOYLAT` (CATLAM 1, COLOUR 3, SCAMIN 22000, NATF NOBJNM "Bouée");
 /// 7 `C_AGGR` with no geometry;
-/// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy.
+/// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy;
+/// 9 `COALNE` along edges 2 and 3, only with `spec.coastline`.
 pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut w = Writer {
         spec,
@@ -439,16 +464,18 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let square: Vec<(u8, u32, u8, u8)> = (1..=4).map(|e| (RCNM_VE, e, 1, 1)).collect();
     w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &square);
     let mut depare = vec![(RCNM_VE, 5, 1, 2)];
-    depare.extend(&square);
+    depare.extend(square.iter().map(|&(rcnm, e, ornt, usag)| {
+        let usag = if spec.cell_limit_edge == Some(e) {
+            3
+        } else {
+            usag
+        };
+        (rcnm, e, ornt, usag)
+    }));
     let (drval1, drval2) = (spec.depare_m.0.to_string(), spec.depare_m.1.to_string());
-    w.feature(
-        2,
-        PRIM_AREA,
-        42,
-        &[(87, drval1.as_str()), (88, drval2.as_str())],
-        &[],
-        &depare,
-    );
+    let depths = [(87, drval1.as_str()), (88, drval2.as_str())];
+    let depths: &[(u16, &str)] = if spec.depare_no_depths { &[] } else { &depths };
+    w.feature(2, PRIM_AREA, 42, depths, &[], &depare);
     w.feature(
         3,
         PRIM_LINE,
@@ -476,6 +503,16 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
         &[],
         &[(RCNM_VI, 2, 255, 255)],
     );
+    if spec.coastline {
+        w.feature(
+            COALNE_RCID,
+            PRIM_LINE,
+            30,
+            &[],
+            &[],
+            &[(RCNM_VE, 2, 1, 255), (RCNM_VE, 3, 1, 255)],
+        );
+    }
 
     write_iso8211(&ddr(), &w.records)
 }

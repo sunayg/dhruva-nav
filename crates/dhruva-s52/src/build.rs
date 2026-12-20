@@ -83,8 +83,8 @@ use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
 use crate::{
-    CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray, portray_lookup,
-    scamin_exempt, select_lookup,
+    CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
+    portray_lookup, scamin_exempt, select_lookup,
 };
 use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s57::{Feature, Geometry, PreparedCell};
@@ -726,6 +726,24 @@ impl Builder<'_> {
         }
         let shape = Shape::new(f, &self.fr);
         let anchor = shape.anchor();
+        // The reader's strokes (edges without cell-limit and masked ones,
+        // split by QUAPOS), else the geometry.
+        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) = f
+            .strokes
+            .iter()
+            .flatten()
+            .map(|part| (part.quapos, self.fr.path(&part.points)))
+            .filter(|(_, path)| path.len() >= 2)
+            .unzip();
+        // Edges with QUAPOS: the line instructions are portrayed once per
+        // QUAPOS value, after the rest.
+        let by_quapos = stroke_quapos.iter().any(Option::is_some);
+        let line_paths: &[Vec<P>] = if f.strokes.is_some() {
+            &stroke_paths
+        } else {
+            shape.strokes()
+        };
+        let mut lines: Vec<(Instruction, u8)> = Vec::new();
         // Area rings clipped to the tile, made once.
         let mut clipped: Option<Vec<Vec<P>>> = None;
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
@@ -746,6 +764,17 @@ impl Builder<'_> {
         let mut group: Vec<(u16, f32)> = Vec::new();
         let mut group_priority = 0;
         for (ins, priority) in instructions {
+            if matches!(
+                ins,
+                Instruction::Line { .. } | Instruction::ComplexLine { .. }
+            ) {
+                if by_quapos {
+                    lines.push((ins, priority));
+                } else {
+                    self.line(ins, line_paths, anchor, priority, section, owner, covered);
+                }
+                continue;
+            }
             match ins {
                 Instruction::AreaFill {
                     colour,
@@ -776,31 +805,8 @@ impl Builder<'_> {
                     let rings = clipped_rings(&self.fr, &shape);
                     self.pattern(&name, &rings, anchor, priority, section, owner, covered);
                 }
-                Instruction::Line {
-                    style,
-                    width_units,
-                    colour,
-                } => {
-                    let dash = match style {
-                        LineKind::Solid => drawlist::LineKind::Solid,
-                        LineKind::Dashed => drawlist::LineKind::Dash,
-                        LineKind::Dotted => drawlist::LineKind::Dot,
-                    };
-                    let colour = self.colours.get(&colour);
-                    let width = self.width_px(width_units);
-                    self.stroke(shape.strokes(), colour, width, dash, priority, section);
-                }
-                Instruction::ComplexLine { style } => {
-                    self.complex_line(
-                        &style,
-                        shape.strokes(),
-                        anchor,
-                        priority,
-                        section,
-                        owner,
-                        covered,
-                    );
-                }
+                // Drawn above.
+                Instruction::Line { .. } | Instruction::ComplexLine { .. } => {}
                 Instruction::Symbol { name, rotation } => {
                     if let Some(id) = self.symbol_id(&name) {
                         let r = self
@@ -864,6 +870,119 @@ impl Builder<'_> {
             && let Some(a) = anchor
         {
             self.symbol_label(a, &group, group_priority, section, owner, covered);
+        }
+        if by_quapos {
+            self.lines_by_quapos(
+                f,
+                lookup,
+                ctx,
+                lines,
+                (&stroke_quapos, &stroke_paths),
+                anchor,
+                section,
+                owner,
+                covered,
+            );
+        }
+    }
+
+    /// The line instructions of a feature whose edges carry QUAPOS (ruling
+    /// R10): for each QUAPOS value, the feature is portrayed again with
+    /// that value set, and its line instructions stroke only the parts
+    /// with that value. Parts without QUAPOS take `plain`, the feature's
+    /// own line instructions.
+    #[allow(clippy::too_many_arguments)]
+    fn lines_by_quapos(
+        &mut self,
+        f: &Feature,
+        lookup: &Lookup,
+        ctx: &CellContext,
+        mut plain: Vec<(Instruction, u8)>,
+        (quapos, paths): (&[Option<u8>], &[Vec<P>]),
+        anchor: Option<P>,
+        section: usize,
+        owner: u64,
+        covered: &[Vec<P>],
+    ) {
+        let mut values: Vec<Option<u8>> = Vec::new();
+        for q in quapos {
+            if !values.contains(q) {
+                values.push(*q);
+            }
+        }
+        for value in values {
+            let mine: Vec<Vec<P>> = quapos
+                .iter()
+                .zip(paths)
+                .filter(|(q, _)| **q == value)
+                .map(|(_, p)| p.clone())
+                .collect();
+            let instructions = match value {
+                // Each value comes once.
+                None => std::mem::take(&mut plain),
+                Some(q) => {
+                    // Only the attributes are read: no geometry is copied.
+                    let mut attrs = f.attrs.clone();
+                    attrs.insert("QUAPOS".to_string(), q.to_string());
+                    let geometry = match f.geometry {
+                        Geometry::Line(_) => Geometry::Line(Vec::new()),
+                        _ => Geometry::Area(Vec::new()),
+                    };
+                    let part = Feature {
+                        class: f.class.clone(),
+                        prim: f.prim,
+                        attrs,
+                        geometry,
+                        bounds: f.bounds,
+                        scamin: f.scamin,
+                        strokes: None,
+                    };
+                    portray_lookup(&part, lookup, self.s, ctx)
+                }
+            };
+            for (ins, priority) in instructions {
+                if matches!(
+                    ins,
+                    Instruction::Line { .. } | Instruction::ComplexLine { .. }
+                ) {
+                    self.line(ins, &mine, anchor, priority, section, owner, covered);
+                }
+            }
+        }
+    }
+
+    /// An LS or LC instruction along `paths`. Any other instruction is
+    /// ignored.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        ins: Instruction,
+        paths: &[Vec<P>],
+        anchor: Option<P>,
+        priority: u8,
+        section: usize,
+        owner: u64,
+        covered: &[Vec<P>],
+    ) {
+        match ins {
+            Instruction::Line {
+                style,
+                width_units,
+                colour,
+            } => {
+                let dash = match style {
+                    LineKind::Solid => drawlist::LineKind::Solid,
+                    LineKind::Dashed => drawlist::LineKind::Dash,
+                    LineKind::Dotted => drawlist::LineKind::Dot,
+                };
+                let colour = self.colours.get(&colour);
+                let width = self.width_px(width_units);
+                self.stroke(paths, colour, width, dash, priority, section);
+            }
+            Instruction::ComplexLine { style } => {
+                self.complex_line(&style, paths, anchor, priority, section, owner, covered);
+            }
+            _ => {}
         }
     }
 
