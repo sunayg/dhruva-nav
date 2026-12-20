@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::error::ChartError;
-use dhruva_core::{Bounds, ColourMode, TileId};
+use dhruva_core::{Bounds, ColourMode, TileId, zoom_for_scale};
 use std::path::PathBuf;
+
+/// A chart is not drawn more than this many zoom levels coarser than its
+/// own detail: the catalog leaves it out, and MBTiles packs shrink their
+/// tiles at most this far (2^4 x 2^4 = 256 tiles into one).
+pub const MAX_ZOOM_GAP: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartKind {
@@ -24,6 +29,13 @@ pub struct ChartInfo {
 /// Anything that can draw part of a 256 px Web-Mercator tile.
 pub trait ChartSource: Send + Sync {
     fn info(&self) -> &ChartInfo;
+
+    /// Lowest tile zoom this chart draws at; the catalog does not offer it
+    /// for coarser tiles. By default [`MAX_ZOOM_GAP`] levels above the zoom
+    /// of its scale.
+    fn min_draw_zoom(&self) -> u8 {
+        zoom_for_scale(self.info().scale).saturating_sub(MAX_ZOOM_GAP)
+    }
 
     /// Draw the covered pixels of `tile` into `canvas` (256x256, premultiplied
     /// RGBA). Pixels this chart does not cover are left untouched.

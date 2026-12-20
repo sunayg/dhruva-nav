@@ -13,7 +13,7 @@ use crate::bsb::BsbChart;
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
 use crate::source::{ChartInfo, ChartKind, ChartSource};
-use dhruva_core::{TileId, tile_bounds, zoom_for_scale};
+use dhruva_core::{TileId, tile_bounds};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,9 +21,6 @@ use std::sync::Arc;
 
 /// Folders nested deeper than this are not entered (guards symlink loops).
 const MAX_DEPTH: usize = 32;
-/// A chart is skipped when its natural zoom is more than this many levels
-/// above the tile's zoom.
-const MAX_OVERZOOM_SKIP: u8 = 4;
 
 const SHP_STEMS: [&str; 5] = ["crude_10x10", "low", "medium", "high", "full"];
 const GSHHS_LETTERS: [&str; 5] = ["c", "l", "i", "h", "f"];
@@ -106,7 +103,8 @@ impl Catalog {
         self.entries.iter().map(|e| e.source.info()).collect()
     }
 
-    /// Charts that intersect `tile` and are not far too detailed for its zoom,
+    /// Charts that intersect `tile` and draw at its zoom (not far too
+    /// detailed for it, see [`ChartSource::min_draw_zoom`]),
     /// coarse (largest `scale`) first. Only shapefile base maps are used when
     /// both kinds of base map exist.
     pub fn charts_for(&self, tile: TileId) -> Vec<Arc<dyn ChartSource>> {
@@ -124,8 +122,9 @@ impl Catalog {
             })
             .filter(|e| {
                 let i = e.source.info();
-                i.bounds.intersects(&tb)
-                    && zoom_for_scale(i.scale) <= tile.z.saturating_add(MAX_OVERZOOM_SKIP)
+                // Each chart says how coarse a tile it can still draw (by
+                // default MAX_ZOOM_GAP levels above its scale's zoom).
+                tile.z >= e.source.min_draw_zoom() && i.bounds.intersects(&tb)
             })
             .map(|e| e.source.clone())
             .collect();

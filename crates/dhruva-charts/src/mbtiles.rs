@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! MBTiles raster tile packs (SQLite). Rows are stored TMS (y up), so the
-//! XYZ row `y` at zoom `z` is stored as `2^z - 1 - y`. Tiles above the
-//! pack's highest zoom are drawn by magnifying the parent tile.
+//! XYZ row `y` at zoom `z` is stored as `2^z - 1 - y`.
+//!
+//! A tile is drawn from the nearest zoom level the pack holds: a coarser
+//! level is magnified (overzoom), a finer one is shrunk with a box filter
+//! from up to 2^d x 2^d child tiles, d <= `MAX_ZOOM_GAP` (underzoom). OpenCPN
+//! (`gui/src/mbtiles/mbtiles.cpp`) likewise clamps the zoom it draws to the
+//! pack's lowest level and lets the GPU shrink those tiles, and stops
+//! drawing at about 20x underscale. If the nearest level has no tile here,
+//! the next nearest is tried, as OpenCPN's coarse-to-fine layers fill gaps.
 
 use crate::error::ChartError;
 use crate::handles::{HandlePool, MBTILES_DBS, lock, next_chart_id};
-use crate::source::{ChartInfo, ChartKind, ChartSource};
+use crate::source::{ChartInfo, ChartKind, ChartSource, MAX_ZOOM_GAP};
 use dhruva_core::{Bounds, ColourMode, TileId, tile_bounds};
 use image::{ImageReader, Limits};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -21,6 +28,10 @@ const MAX_RENDER_ZOOM: u8 = 30;
 /// Largest tile edge accepted when decoding.
 const MAX_TILE_EDGE: u32 = 4096;
 const MAX_LAT: f64 = 85.051_128_779_8;
+/// Most image bytes read from the database for one underzoomed tile.
+const MAX_UNDERZOOM_BYTES: usize = 64 << 20;
+/// Most pixels decoded for one underzoomed tile (256 tiles of 512 x 512).
+const MAX_UNDERZOOM_PIXELS: u64 = 256 * 512 * 512;
 
 /// Open databases shared by all MBTiles charts (`Connection` is `Send` but
 /// not `Sync`, so each sits behind a mutex).
@@ -28,7 +39,8 @@ static DBS: LazyLock<HandlePool<Connection>> = LazyLock::new(|| HandlePool::new(
 
 pub struct MbTilesChart {
     info: ChartInfo,
-    max_zoom: u8,
+    /// Zoom levels that hold tiles, ascending.
+    levels: Vec<u8>,
     /// Key into the shared database handles.
     id: u64,
     path: PathBuf,
@@ -108,17 +120,20 @@ impl MbTilesChart {
             }
         }
         // Must have a readable tiles table; zoom range of what is really there.
-        let data_max: Option<i64> = db
-            .query_row("SELECT max(zoom_level) FROM tiles", [], |r| r.get(0))
+        let (data_min, data_max): (Option<i64>, Option<i64>) = db
+            .query_row(
+                "SELECT min(zoom_level), max(zoom_level) FROM tiles",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .map_err(sql_err)?;
         db.prepare("SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3")
             .map_err(sql_err)?;
 
         // As OpenCPN does: trust metadata only where the tiles agree, so use the
         // more conservative of the two.
-        let meta_max = meta
-            .get("maxzoom")
-            .and_then(|s| s.trim().parse::<i64>().ok());
+        let meta_zoom = |k: &str| meta.get(k).and_then(|s| s.trim().parse::<i64>().ok());
+        let (meta_min, meta_max) = (meta_zoom("minzoom"), meta_zoom("maxzoom"));
         let max_zoom = match (meta_max, data_max) {
             (Some(m), Some(d)) => m.min(d),
             (Some(m), None) => m,
@@ -126,6 +141,16 @@ impl MbTilesChart {
             (None, None) => 0,
         }
         .clamp(0, i64::from(MAX_RENDER_ZOOM)) as u8;
+        let levels = match (data_min, data_max) {
+            (Some(dmin), Some(dmax)) => {
+                let lo = meta_min.map_or(dmin, |m| m.max(dmin));
+                let hi = meta_max.map_or(dmax, |m| m.min(dmax));
+                // Metadata that contradicts the tiles: use the tiles.
+                let (lo, hi) = if lo > hi { (dmin, dmax) } else { (lo, hi) };
+                zoom_levels(&db, lo, hi)?
+            }
+            _ => Vec::new(),
+        };
 
         let bounds = meta.get("bounds").map_or_else(world, |s| parse_bounds(s));
         let name = meta
@@ -145,7 +170,7 @@ impl MbTilesChart {
                 bounds,
                 scale: Z0_SCALE >> max_zoom,
             },
-            max_zoom,
+            levels,
             id: next_chart_id(),
             path: path.to_path_buf(),
         })
@@ -170,6 +195,24 @@ impl MbTilesChart {
     }
 }
 
+/// The zoom levels in `lo..=hi` that hold tiles, one indexed lookup per
+/// level found (at most 31), not a scan of the whole table.
+fn zoom_levels(db: &Connection, lo: i64, hi: i64) -> Result<Vec<u8>, ChartError> {
+    let hi = hi.min(i64::from(MAX_RENDER_ZOOM));
+    let mut st = db
+        .prepare("SELECT min(zoom_level) FROM tiles WHERE zoom_level >= ?1 AND zoom_level <= ?2")
+        .map_err(sql_err)?;
+    let mut out = Vec::new();
+    let mut from = lo.max(0);
+    while from <= hi {
+        let next: Option<i64> = st.query_row([from, hi], |r| r.get(0)).map_err(sql_err)?;
+        let Some(z) = next else { break };
+        out.push(z as u8);
+        from = z + 1;
+    }
+    Ok(out)
+}
+
 fn decode(bytes: &[u8]) -> Result<image::RgbaImage, ChartError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -189,9 +232,199 @@ fn mul255(a: u32, b: u32) -> u32 {
     (a * b + 127) / 255
 }
 
+/// One 256 x 256 tile's worth of premultiplied RGBA, before blending.
+type Layer = Vec<[u8; 4]>;
+
+fn empty_layer() -> Layer {
+    vec![[0; 4]; 256 * 256]
+}
+
+/// Source-over `layer` onto `canvas`; Night dims the chart colours.
+fn blend(layer: &[[u8; 4]], mode: ColourMode, canvas: &mut tiny_skia::Pixmap) {
+    let night = mode == ColourMode::Night;
+    for (px, &[r, g, b, a]) in canvas
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(layer)
+    {
+        if a == 0 {
+            continue;
+        }
+        let (mut r, mut g, mut b, a) = (u32::from(r), u32::from(g), u32::from(b), u32::from(a));
+        if night {
+            (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
+        }
+        if a == 255 {
+            px.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        } else {
+            let inv = 255 - a;
+            px[0] = (r + mul255(u32::from(px[0]), inv)) as u8;
+            px[1] = (g + mul255(u32::from(px[1]), inv)) as u8;
+            px[2] = (b + mul255(u32::from(px[2]), inv)) as u8;
+            px[3] = (a + mul255(u32::from(px[3]), inv)) as u8;
+        }
+    }
+}
+
+impl MbTilesChart {
+    /// Levels to draw `z` from, nearest first; on a tie the coarser one
+    /// (one decode instead of many). Finer levels only within `MAX_ZOOM_GAP`.
+    fn candidate_levels(&self, z: u8) -> Vec<u8> {
+        let mut c: Vec<u8> = self
+            .levels
+            .iter()
+            .copied()
+            .filter(|&l| l <= z || l - z <= MAX_ZOOM_GAP)
+            .collect();
+        c.sort_by_key(|&l| (l.abs_diff(z), l));
+        c
+    }
+
+    /// Overzoom: magnify the ancestor of `tile` at level `l <= tile.z`.
+    /// `Ok(None)` if the pack has no such tile.
+    fn overzoom(&self, tile: TileId, l: u8) -> Result<Option<Layer>, ChartError> {
+        let d = u32::from(tile.z - l);
+        let Some(blob) = self.tile_blob(l, tile.x >> d, tile.y >> d)? else {
+            return Ok(None);
+        };
+        let img = decode(&blob)?;
+        let (w, h) = (img.width(), img.height());
+        let mut layer = empty_layer();
+        if w == 0 || h == 0 {
+            return Ok(Some(layer));
+        }
+        // The tile covers a (w/2^d x h/2^d) window of the ancestor.
+        let span = f64::from(1u32 << d);
+        let (rw, rh) = (f64::from(w) / span, f64::from(h) / span);
+        let mask = (1u32 << d) - 1;
+        let (ox, oy) = (f64::from(tile.x & mask) * rw, f64::from(tile.y & mask) * rh);
+        let src = img.as_raw();
+        for py in 0..256usize {
+            let iy = ((oy + (py as f64 + 0.5) * rh / 256.0) as u32).min(h - 1);
+            for pxl in 0..256usize {
+                let ix = ((ox + (pxl as f64 + 0.5) * rw / 256.0) as u32).min(w - 1);
+                let s = ((iy * w + ix) * 4) as usize;
+                let a = u32::from(src[s + 3]);
+                let pm = |c: u8| mul255(u32::from(c), a) as u8;
+                layer[py * 256 + pxl] = [pm(src[s]), pm(src[s + 1]), pm(src[s + 2]), a as u8];
+            }
+        }
+        Ok(Some(layer))
+    }
+
+    /// Underzoom: shrink the 2^d x 2^d descendants of `tile` at level
+    /// `l > tile.z` (d <= `MAX_ZOOM_GAP`) with a box filter, one decoded child
+    /// at a time. `Ok(None)` if the pack has none of them. A child that fails
+    /// to decode is skipped and its error returned after the others are drawn.
+    fn underzoom(
+        &self,
+        tile: TileId,
+        l: u8,
+    ) -> Result<Option<(Layer, Option<ChartError>)>, ChartError> {
+        let d = l - tile.z;
+        let n = 1i64 << l;
+        let (x0, y0) = (i64::from(tile.x) << d, i64::from(tile.y) << d);
+        let k = 1i64 << d;
+        // XYZ rows y0..y0+k are TMS rows n-y0-k ..= n-1-y0.
+        let blobs: Vec<(i64, i64, Vec<u8>)> = {
+            let db = DBS.get(self.id, || connect(&self.path))?;
+            let db = lock(&db);
+            let mut st = db
+                .prepare_cached(
+                    "SELECT tile_column, tile_row, tile_data FROM tiles WHERE zoom_level = ?1 \
+                     AND tile_column >= ?2 AND tile_column <= ?3 AND tile_row >= ?4 AND tile_row <= ?5",
+                )
+                .map_err(sql_err)?;
+            let rows = st
+                .query_map(
+                    rusqlite::params![l, x0, x0 + k - 1, n - y0 - k, n - 1 - y0],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<Vec<u8>>>(2)?,
+                        ))
+                    },
+                )
+                .map_err(sql_err)?;
+            let mut out = Vec::new();
+            let mut bytes = 0usize;
+            for row in rows {
+                let (cx, row, data) = row.map_err(sql_err)?;
+                let Some(data) = data else { continue };
+                bytes += data.len();
+                if bytes > MAX_UNDERZOOM_BYTES {
+                    break;
+                }
+                out.push((cx, n - 1 - row, data));
+            }
+            out
+        };
+        if blobs.is_empty() {
+            return Ok(None);
+        }
+        let s = 256u32 >> d; // edge of one child in the target tile
+        let mut layer = empty_layer();
+        let mut first_err = None;
+        let mut pixels = 0u64;
+        for (cx, cy, data) in blobs {
+            if pixels >= MAX_UNDERZOOM_PIXELS {
+                break;
+            }
+            let img = match decode(&data) {
+                Ok(i) => i,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    continue;
+                }
+            };
+            let (w, h) = (img.width(), img.height());
+            pixels += u64::from(w) * u64::from(h);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            let (ox, oy) = (((cx - x0) as u32) * s, ((cy - y0) as u32) * s);
+            let src = img.as_raw();
+            for ty in 0..s {
+                let (sy0, sy1) = (ty * h / s, ((ty + 1) * h / s).max(ty * h / s + 1).min(h));
+                for tx in 0..s {
+                    let (sx0, sx1) = (tx * w / s, ((tx + 1) * w / s).max(tx * w / s + 1).min(w));
+                    let (mut sr, mut sg, mut sb, mut sa) = (0u64, 0u64, 0u64, 0u64);
+                    for sy in sy0..sy1 {
+                        for sx in sx0..sx1 {
+                            let i = ((sy * w + sx) * 4) as usize;
+                            let a = u64::from(src[i + 3]);
+                            sr += u64::from(src[i]) * a;
+                            sg += u64::from(src[i + 1]) * a;
+                            sb += u64::from(src[i + 2]) * a;
+                            sa += a;
+                        }
+                    }
+                    let cnt = u64::from((sy1 - sy0) * (sx1 - sx0));
+                    let div = 255 * cnt;
+                    let avg = |v: u64, dv: u64| ((v + dv / 2) / dv) as u8;
+                    layer[((oy + ty) * 256 + ox + tx) as usize] =
+                        [avg(sr, div), avg(sg, div), avg(sb, div), avg(sa, cnt)];
+                }
+            }
+        }
+        Ok(Some((layer, first_err)))
+    }
+}
+
 impl ChartSource for MbTilesChart {
     fn info(&self) -> &ChartInfo {
         &self.info
+    }
+
+    /// The pack's coarsest level shrunk by at most `MAX_ZOOM_GAP`: exactly
+    /// the zooms `render_into` can draw. A pack with no tiles draws nowhere.
+    fn min_draw_zoom(&self) -> u8 {
+        self.levels
+            .first()
+            .map_or(u8::MAX, |l| l.saturating_sub(MAX_ZOOM_GAP))
     }
 
     fn render_into(
@@ -210,55 +443,15 @@ impl ChartSource for MbTilesChart {
         if tile.x >= n || tile.y >= n || !self.info.bounds.intersects(&tile_bounds(tile)) {
             return Ok(());
         }
-        // Overzoom: draw from the parent at the pack's highest zoom.
-        let d = u32::from(tile.z.saturating_sub(self.max_zoom));
-        let (sz, sx, sy) = (tile.z - d as u8, tile.x >> d, tile.y >> d);
-        let Some(blob) = self.tile_blob(sz, sx, sy)? else {
-            return Ok(());
-        };
-        let img = decode(&blob)?;
-        let (w, h) = (img.width(), img.height());
-        if w == 0 || h == 0 {
-            return Ok(());
-        }
-        // The child covers a (w/2^d x h/2^d) window of the parent.
-        let span = f64::from(1u32 << d);
-        let (rw, rh) = (f64::from(w) / span, f64::from(h) / span);
-        let sub = f64::from(tile.x & ((1 << d) - 1));
-        let suby = f64::from(tile.y & ((1 << d) - 1));
-        let (ox, oy) = (sub * rw, suby * rh);
-        let src = img.as_raw();
-        let night = mode == ColourMode::Night;
-        let data = canvas.data_mut();
-        for py in 0..256usize {
-            let iy = ((oy + (py as f64 + 0.5) * rh / 256.0) as u32).min(h - 1);
-            for pxl in 0..256usize {
-                let ix = ((ox + (pxl as f64 + 0.5) * rw / 256.0) as u32).min(w - 1);
-                let s = ((iy * w + ix) * 4) as usize;
-                let (mut r, mut g, mut b, a) = (
-                    u32::from(src[s]),
-                    u32::from(src[s + 1]),
-                    u32::from(src[s + 2]),
-                    u32::from(src[s + 3]),
-                );
-                if a == 0 {
-                    continue;
+        for l in self.candidate_levels(tile.z) {
+            if l <= tile.z {
+                if let Some(layer) = self.overzoom(tile, l)? {
+                    blend(&layer, mode, canvas);
+                    return Ok(());
                 }
-                if night {
-                    (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
-                }
-                let o = (py * 256 + pxl) * 4;
-                let px = &mut data[o..o + 4];
-                if a == 255 {
-                    px.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
-                } else {
-                    // Premultiplied source-over.
-                    let inv = 255 - a;
-                    px[0] = (mul255(r, a) + mul255(u32::from(px[0]), inv)) as u8;
-                    px[1] = (mul255(g, a) + mul255(u32::from(px[1]), inv)) as u8;
-                    px[2] = (mul255(b, a) + mul255(u32::from(px[2]), inv)) as u8;
-                    px[3] = (a + mul255(u32::from(px[3]), inv)) as u8;
-                }
+            } else if let Some((layer, err)) = self.underzoom(tile, l)? {
+                blend(&layer, mode, canvas);
+                return err.map_or(Ok(()), Err);
             }
         }
         Ok(())

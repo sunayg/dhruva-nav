@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use dhruva_charts::{ChartError, ChartKind, ChartSource, MbTilesChart};
+use dhruva_charts::{Catalog, ChartError, ChartKind, ChartSource, MbTilesChart};
 use dhruva_core::{ColourMode, TileId};
 use image::{ImageFormat, Rgba, RgbaImage};
 use rusqlite::{Connection, params};
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 fn encode(img: &RgbaImage, fmt: ImageFormat) -> Vec<u8> {
@@ -123,10 +124,14 @@ fn missing_tile_leaves_canvas_untouched() {
         .render_into(TileId { z: 2, x: 3, y: 3 }, ColourMode::Day, &mut c)
         .unwrap();
     assert_eq!(px(&c, 10, 10), [1, 2, 3, 255]);
+    // One level below the pack, z=1 (0,0) is drawn from its four z=2
+    // children: only (0,0) exists, so only the top-left quadrant is drawn.
     chart
         .render_into(TileId { z: 1, x: 0, y: 0 }, ColourMode::Day, &mut c)
         .unwrap();
-    assert_eq!(px(&c, 10, 10), [1, 2, 3, 255]);
+    assert_eq!(px(&c, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(px(&c, 200, 200), [1, 2, 3, 255]);
+    assert_eq!(px(&c, 200, 10), [1, 2, 3, 255]);
 }
 
 #[test]
@@ -379,4 +384,241 @@ fn huge_zoom_does_not_panic_and_chart_is_send_sync() {
     chart
         .render_into(TileId { z: 1, x: 9, y: 9 }, ColourMode::Day, &mut c)
         .unwrap();
+}
+
+fn sentinel_canvas() -> tiny_skia::Pixmap {
+    let mut c = canvas();
+    c.fill(tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+    c
+}
+
+fn render_on(chart: &MbTilesChart, z: u8, x: u32, y: u32, mode: ColourMode) -> tiny_skia::Pixmap {
+    let mut c = sentinel_canvas();
+    chart.render_into(TileId { z, x, y }, mode, &mut c).unwrap();
+    c
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const SENTINEL: [u8; 4] = [1, 2, 3, 255];
+
+/// A pack holding only zoom 4: the 64 tiles of the top-left quadrant are red,
+/// the 64 of the bottom-right quadrant blue, the rest missing.
+fn quadrant_pack(dir: &TempDir) -> PathBuf {
+    let red = encode(&solid(RED), ImageFormat::Png);
+    let blue = encode(&solid(BLUE), ImageFormat::Png);
+    let mut tiles = Vec::new();
+    for x in 0..16u32 {
+        for y in 0..16u32 {
+            if x < 8 && y < 8 {
+                tiles.push((4, x, y, red.clone()));
+            } else if x >= 8 && y >= 8 {
+                tiles.push((4, x, y, blue.clone()));
+            }
+        }
+    }
+    make(dir, &[("minzoom", "4"), ("maxzoom", "4")], &tiles)
+}
+
+#[test]
+fn single_level_pack_underzooms_one_to_four_levels() {
+    let dir = TempDir::new().unwrap();
+    let chart = MbTilesChart::open(&quadrant_pack(&dir)).unwrap();
+    // d = 1..3: a tile wholly inside a quadrant is that colour.
+    assert_eq!(
+        px(&render_on(&chart, 3, 0, 0, ColourMode::Day), 128, 128),
+        RED
+    );
+    assert_eq!(
+        px(&render_on(&chart, 2, 1, 1, ColourMode::Day), 5, 250),
+        RED
+    );
+    assert_eq!(
+        px(&render_on(&chart, 2, 2, 2, ColourMode::Day), 128, 128),
+        BLUE
+    );
+    assert_eq!(px(&render_on(&chart, 1, 1, 1, ColourMode::Day), 0, 0), BLUE);
+    // A tile with no children in the pack is left untouched.
+    assert_eq!(
+        px(&render_on(&chart, 2, 3, 0, ColourMode::Day), 128, 128),
+        SENTINEL
+    );
+    // d = 4: the whole world from 256 children, red top-left (TMS flip kept),
+    // blue bottom-right, the other quadrants untouched.
+    let c = render_on(&chart, 0, 0, 0, ColourMode::Day);
+    assert_eq!(px(&c, 10, 10), RED);
+    assert_eq!(px(&c, 127, 127), RED);
+    assert_eq!(px(&c, 200, 200), BLUE);
+    assert_eq!(px(&c, 128, 128), BLUE);
+    assert_eq!(px(&c, 200, 10), SENTINEL);
+    assert_eq!(px(&c, 10, 200), SENTINEL);
+    // Night dims underzoomed tiles like any other; Dusk leaves them alone.
+    assert_eq!(
+        px(&render_on(&chart, 2, 0, 0, ColourMode::Night), 9, 9),
+        [64, 0, 0, 255]
+    );
+    assert_eq!(px(&render_on(&chart, 2, 0, 0, ColourMode::Dusk), 9, 9), RED);
+}
+
+#[test]
+fn underzoom_averages_child_pixels() {
+    let dir = TempDir::new().unwrap();
+    // A 1-px checkerboard of black and white: a box filter gives grey where
+    // nearest-neighbour sampling would give pure black or white.
+    let mut img = RgbaImage::new(256, 256);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let v = if (x + y) % 2 == 0 { 0 } else { 254 };
+        *p = Rgba([v, v, v, 255]);
+    }
+    let p = make(&dir, &[], &[(1, 0, 0, encode(&img, ImageFormat::Png))]);
+    let chart = MbTilesChart::open(&p).unwrap();
+    let c = render_on(&chart, 0, 0, 0, ColourMode::Day);
+    for (x, y) in [(0, 0), (50, 77), (127, 127)] {
+        assert_eq!(px(&c, x, y), [127, 127, 127, 255], "at {x},{y}");
+    }
+    // Outside the one child: untouched.
+    assert_eq!(px(&c, 200, 200), SENTINEL);
+}
+
+#[test]
+fn underzoom_handles_tiles_that_are_not_256_px() {
+    let dir = TempDir::new().unwrap();
+    let big = RgbaImage::from_pixel(512, 512, Rgba(RED));
+    let p = make(&dir, &[], &[(2, 1, 1, encode(&big, ImageFormat::Png))]);
+    let chart = MbTilesChart::open(&p).unwrap();
+    let c = render_on(&chart, 0, 0, 0, ColourMode::Day);
+    // z=2 (1,1) is pixels 64..128 of the z=0 tile.
+    assert_eq!(px(&c, 64, 64), RED);
+    assert_eq!(px(&c, 127, 127), RED);
+    assert_eq!(px(&c, 63, 63), SENTINEL);
+    assert_eq!(px(&c, 128, 128), SENTINEL);
+}
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const ORANGE: [u8; 4] = [255, 128, 0, 255];
+
+/// Levels 10 and 16 with a gap between: z=10 tile (500, 300) green, and the
+/// 16 z=16 tiles under z=14 tile (8000, 4800) orange.
+fn gap_pack(dir: &TempDir) -> PathBuf {
+    let mut tiles = vec![(10, 500, 300, encode(&solid(GREEN), ImageFormat::Png))];
+    let orange = encode(&solid(ORANGE), ImageFormat::Png);
+    for x in 32000..32004u32 {
+        for y in 19200..19204u32 {
+            tiles.push((16, x, y, orange.clone()));
+        }
+    }
+    make(dir, &[("minzoom", "10"), ("maxzoom", "16")], &tiles)
+}
+
+#[test]
+fn pack_with_gap_draws_from_nearest_level() {
+    let dir = TempDir::new().unwrap();
+    let chart = MbTilesChart::open(&gap_pack(&dir)).unwrap();
+    // z=12: level 10 is 2 away, level 16 is 4 away: overzoom level 10.
+    assert_eq!(
+        px(
+            &render_on(&chart, 12, 2000, 1200, ColourMode::Day),
+            128,
+            128
+        ),
+        GREEN
+    );
+    // z=13: equally far; the coarser level costs one decode, so it is used.
+    assert_eq!(
+        px(
+            &render_on(&chart, 13, 4000, 2400, ColourMode::Day),
+            128,
+            128
+        ),
+        GREEN
+    );
+    // z=14: level 16 is nearer (2 away) and holds this tile.
+    assert_eq!(
+        px(
+            &render_on(&chart, 14, 8000, 4800, ColourMode::Day),
+            128,
+            128
+        ),
+        ORANGE
+    );
+    // z=14 elsewhere under the z=10 tile: level 16 has nothing there, so
+    // level 10 fills in.
+    assert_eq!(
+        px(
+            &render_on(&chart, 14, 8001, 4800, ColourMode::Day),
+            128,
+            128
+        ),
+        GREEN
+    );
+    // z=15 / z=16 inside the level-16 tiles.
+    assert_eq!(
+        px(&render_on(&chart, 15, 16000, 9600, ColourMode::Day), 5, 5),
+        ORANGE
+    );
+    assert_eq!(
+        px(&render_on(&chart, 16, 32003, 19203, ColourMode::Day), 5, 5),
+        ORANGE
+    );
+    // z=6 (4 below level 10) is drawn from level 10; z=5 is too far.
+    let c = render_on(&chart, 6, 31, 18, ColourMode::Day);
+    // z=10 (500,300) is pixels 64..80 x 192..208 of z=6 (31,18).
+    assert_eq!(px(&c, 70, 200), GREEN);
+    assert_eq!(px(&c, 10, 10), SENTINEL);
+    assert_eq!(
+        px(&render_on(&chart, 5, 15, 9, ColourMode::Day), 166, 100),
+        SENTINEL
+    );
+}
+
+/// The catalog must offer a pack exactly at the zooms it can draw.
+#[test]
+fn catalog_selects_pack_only_where_it_draws() {
+    let dir = TempDir::new().unwrap();
+    let gap = gap_pack(&dir);
+    let quad_dir = TempDir::new().unwrap();
+    let quad = quadrant_pack(&quad_dir);
+    // A point inside both packs' content: the z=16 tile (32000, 19200) for the
+    // gap pack, and lon/lat in the red quadrant for the quadrant pack.
+    for (path, tile16, levels_min) in [(gap, (32000u32, 19200u32), 10u8), (quad, (0, 0), 4)] {
+        let chart: Arc<dyn ChartSource> = Arc::new(MbTilesChart::open(&path).unwrap());
+        let mut cat = Catalog::default();
+        cat.add(chart.clone());
+        let top = if levels_min == 4 { 4 } else { 16 };
+        for z in 0..=20u8 {
+            let (x, y) = if z <= top {
+                (tile16.0 >> (top - z), tile16.1 >> (top - z))
+            } else {
+                (tile16.0 << (z - top), tile16.1 << (z - top))
+            };
+            let tile = TileId { z, x, y };
+            let selected = !cat.charts_for(tile).is_empty();
+            assert_eq!(selected, z + 4 >= levels_min, "{} z={z}", path.display());
+            if selected {
+                let mut c = sentinel_canvas();
+                chart.render_into(tile, ColourMode::Day, &mut c).unwrap();
+                let drawn = c.pixels().iter().any(|p| p.red() != 1 || p.green() != 2);
+                assert!(drawn, "{} z={z} selected but blank", path.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn corrupt_child_is_skipped_others_drawn_and_error_reported() {
+    let dir = TempDir::new().unwrap();
+    let p = make(
+        &dir,
+        &[],
+        &[
+            (1, 0, 0, encode(&solid(RED), ImageFormat::Png)),
+            (1, 1, 1, b"not an image".to_vec()),
+        ],
+    );
+    let chart = MbTilesChart::open(&p).unwrap();
+    let mut c = sentinel_canvas();
+    let r = chart.render_into(TileId { z: 0, x: 0, y: 0 }, ColourMode::Day, &mut c);
+    assert!(matches!(r, Err(ChartError::Corrupt(_))));
+    assert_eq!(px(&c, 10, 10), RED);
+    assert_eq!(px(&c, 200, 200), SENTINEL);
 }
