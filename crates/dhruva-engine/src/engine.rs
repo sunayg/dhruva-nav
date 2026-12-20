@@ -48,6 +48,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
+use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, QuiltSettings, TileRenderer,
 };
@@ -66,6 +67,8 @@ type Result<T> = std::result::Result<T, EngineError>;
 /// Source of "now" for every timer in the engine.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
+/// Folder (in the data folder) the built-in base map's files are written to.
+const BUILTIN_BASEMAP_DIR: &str = "builtin-basemap";
 const DB_FILE: &str = "dhruva.sqlite";
 const KEY_ANCHOR: &str = "anchor";
 const KEY_BOAT_GPS: &str = "boat_gps";
@@ -211,6 +214,8 @@ fn normalise_group(g: &ChartGroup) -> ChartGroup {
 struct Inner {
     clock: Clock,
     db_path: PathBuf,
+    /// Where the built-in base map's files are written.
+    builtin_dir: PathBuf,
     core: Mutex<Core>,
     charts: Mutex<Charts>,
     /// Signalled when `first_scan_done` is set.
@@ -245,13 +250,20 @@ fn usable_for_nav(fix: &PositionFix) -> bool {
             .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
 }
 
-fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
-    let report = Catalog::scan(dirs);
-    let errors = report
+/// Scan the chart folders and add the built-in base map (drawn only while
+/// the user has none of their own). If it cannot be set up the failure is
+/// listed with the scan's errors and the charts still load.
+fn scan(dirs: &[PathBuf], builtin_dir: &Path) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
+    let mut report = Catalog::scan(dirs);
+    let mut errors: Vec<(PathBuf, String)> = report
         .errors
         .into_iter()
         .map(|(p, e)| (p, e.to_string()))
         .collect();
+    match builtin_basemap::open(builtin_dir) {
+        Ok(b) => report.catalog.add_builtin(Arc::new(b)),
+        Err(e) => errors.push((builtin_dir.to_path_buf(), e.to_string())),
+    }
     (Arc::new(report.catalog), errors)
 }
 
@@ -371,6 +383,7 @@ impl Engine {
         let inner = Arc::new(Inner {
             clock,
             db_path,
+            builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
             core: Mutex::new(Core {
                 store,
                 boat_gps,
@@ -415,9 +428,10 @@ impl Engine {
 
         // Only now, with the watch restored and ticking, read the charts.
         let weak = Arc::downgrade(&inner);
+        let builtin_dir = inner.builtin_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs));
+            .spawn(move || first_scan(weak, dirs, builtin_dir));
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");
@@ -492,7 +506,7 @@ impl Engine {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let (catalog, scan_errors) = scan(&dirs);
+        let (catalog, scan_errors) = scan(&dirs, &self.inner.builtin_dir);
         errors.extend(scan_errors.iter().cloned());
         let renderer = {
             let mut c = lock(&self.inner.charts);
@@ -912,8 +926,8 @@ impl Drop for Engine {
 
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
-fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>) {
-    let (catalog, errors) = scan(&dirs);
+fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, builtin_dir: PathBuf) {
+    let (catalog, errors) = scan(&dirs, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
         let mut c = lock(&inner.charts);

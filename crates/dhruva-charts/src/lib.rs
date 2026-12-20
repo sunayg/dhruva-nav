@@ -3,6 +3,7 @@
 pub mod basemap_gshhs;
 pub mod basemap_shp;
 pub mod bsb;
+pub mod builtin_basemap;
 pub mod catalog;
 pub mod error;
 mod handles;
@@ -15,6 +16,7 @@ pub mod source;
 pub use basemap_gshhs::GshhsBasemap;
 pub use basemap_shp::ShapeBasemap;
 pub use bsb::BsbChart;
+pub use builtin_basemap::BuiltinBasemap;
 pub use catalog::{Catalog, ScanReport};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;

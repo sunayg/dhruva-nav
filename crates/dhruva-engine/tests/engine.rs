@@ -5,6 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use dhruva_charts::ChartKind;
 use dhruva_core::{ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, Engine, EngineConfig, EngineError, EngineEvent, FixSource,
@@ -431,6 +432,62 @@ fn render_tile_returns_png() {
     ));
 }
 
+/// Pixels of `tile` painted the day land colour.
+fn land_pixels(e: &Engine, z: u8, x: u32, y: u32) -> usize {
+    let png = e.render_tile(z, x, y, ColourMode::Day).unwrap();
+    let want = dhruva_charts::palette::land(ColourMode::Day);
+    image::load_from_memory(&png)
+        .unwrap()
+        .to_rgba8()
+        .pixels()
+        .filter(|p| p.0 == want)
+        .count()
+}
+
+#[test]
+fn a_new_install_with_no_charts_shows_the_built_in_base_map() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let charts = e.charts();
+    assert_eq!(charts.len(), 1, "{charts:?}");
+    assert_eq!(charts[0].kind, ChartKind::Basemap);
+    assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
+    // Land over Eurasia and Africa; open sea in the South Pacific.
+    assert!(land_pixels(&e, 2, 2, 1) > 10_000);
+    assert_eq!(land_pixels(&e, 3, 0, 5), 0);
+}
+
+#[test]
+fn built_in_base_map_survives_a_rescan_and_a_restart() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        e.set_chart_dirs(vec![dir.path().join("none")]);
+        assert!(land_pixels(&e, 2, 2, 1) > 10_000);
+    }
+    let e = open(config(dir.path(), &clock));
+    assert!(land_pixels(&e, 2, 2, 1) > 10_000);
+}
+
+#[test]
+fn built_in_base_map_that_cannot_be_written_is_reported_not_fatal() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let cfg = config(dir.path(), &clock);
+    // A file where the base map folder should be.
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let blocked = cfg.data_dir.join("builtin-basemap");
+    std::fs::write(&blocked, b"x").unwrap();
+    let e = open(cfg);
+    assert!(e.charts().is_empty());
+    let errors = e.chart_errors();
+    assert!(errors.iter().any(|(p, _)| p == &blocked), "{errors:?}");
+    // The engine still works: a tile is drawn, with sea only.
+    assert_eq!(land_pixels(&e, 2, 2, 1), 0);
+}
+
 #[test]
 fn set_chart_dirs_persists_reports_errors_and_notifies() {
     let dir = TempDir::new().unwrap();
@@ -452,7 +509,7 @@ fn set_chart_dirs_persists_reports_errors_and_notifies() {
                 .iter()
                 .any(|ev| matches!(ev, EngineEvent::ChartsChanged))
         );
-        assert!(e.charts().is_empty());
+        assert!(e.charts().iter().all(|c| c.kind == ChartKind::Basemap));
     }
     let e = open(config(dir.path(), &clock));
     assert_eq!(e.chart_dirs(), vec![charts, missing]);
