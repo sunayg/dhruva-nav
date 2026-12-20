@@ -76,6 +76,10 @@ known gaps gets a fix in this design:
   - bearing (true, plus magnetic if chosen) and distance to the mark;
   - elapsed time;
   - the mark's lat/lon, to read out on the VHF.
+  - **(my call)** Main design §8 says MOB "routes back to it". Here that means direct
+    guidance (bearing and distance to the mark), not a stored route with legs and
+    cross-track error. With one point and a boat that is turning hard there is no leg to
+    follow, and it adds nothing a helm can use.
 - **Fail safe.**
   - A lost or poor GPS during a MOB raises the alarm again, even after a silence.
   - A MOB survives an app kill, a crash and a restart.
@@ -407,9 +411,23 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 **Locking** (my call, important):
 - Parsing runs with no engine lock.
 - A large track import must not hold `core` for seconds, because fixes and the anchor
-  and MOB watches run under it. The import writes through **its own store connection**.
-  The store is already in WAL mode, so the anchor's writes are not blocked.
+  and MOB watches run under it.
+- **A separate connection is not enough on its own.** SQLite in WAL mode allows only one
+  writer at a time. While an import holds the write lock, writes made under `core` wait
+  up to `BUSY_TIMEOUT` (5 s), and the tick and its GPS-loss timers wait with them. Those
+  writes are track points, anchor arm and MOB saves.
+- The rule, therefore:
+  - The import writes through its own connection, in **chunks of at most 5,000 rows,
+    each its own short transaction**, so the write lock is held for milliseconds at a
+    time.
+  - Rows carry an `import_id` and stay hidden from lists and the chart until the last
+    chunk marks the import complete.
+  - If the import fails or the app dies part way, the hidden rows are deleted. This
+    happens at once on failure, or on the next `open`.
+  - The user still sees an all-or-nothing import.
 - `core` is taken only to send a `DataChanged` event at the end.
+- **Test:** a 2,000,000-point import runs while a simulated MOB and an anchor watch
+  tick, and no tick is delayed by more than 1 s.
 
 **Export API.**
 - `gpx_export(selection) -> bytes` writes GPX 1.1:
@@ -453,8 +471,8 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 
 **Sizes, colours and import from outside.**
 - Both sizes: rows use `sheetRow`, buttons use `button`.
-- Night mode: preview and report are red on black, and warnings use the dim red-amber
-  already in `DhruvaColors`.
+- Night mode: preview and report are red on black. Warnings need a warning colour per
+  mode, so add a `warning` field to `DhruvaColors`, with no white in Night.
 - **Android "Open with" Dhruva** for `.gpx` files: an intent filter, so a file from email
   or chat opens the same preview (my call; small and expected).
 
@@ -524,8 +542,12 @@ magnetic too, worked out offline from the World Magnetic Model.
 - The bundled file is `WMM.COF` (WMM2025, from NOAA, public domain). It goes in at build
   time with `include_str!`, with a note that names its source.
 - A user may put a newer `WMM.COF` in the data folder.
-- It is used only if it parses, has degree 12 and finite values, and has a newer epoch
-  than the bundled model.
+- It is used if it parses and has degree 12 and finite values.
+  - Do not compare epochs. An out-of-cycle fix such as WMM2015v2 kept its epoch (2015.0),
+    and an epoch check would reject exactly that case.
+  - Settings shows the file's model name and its coefficient date (the header's third
+    field), so the user can see which model is in use.
+  - The user can remove the file to go back to the bundled model.
 - A bad file is reported by name in Settings, and the bundled model is used.
 
 **Date** (my call):
@@ -603,10 +625,12 @@ My call. Each step ends usable and tested.
 
 1. **Magnetic variation.** Small and pure, and MOB and route screens then show magnetic
    from the start.
-2. **Man overboard.** The `SignalWatch` refactor, `mob.rs`, persistence, app screens.
-   This is the safety work, so it gets review before merge.
-3. **GPX.** The schema v3 migration, the `dhruva-gpx` crate, then import and export
-   screens.
+2. **Man overboard.** The schema v3 waypoint columns (`sym`, `note`, `created`) land
+   here, because MOB saves its marks as waypoints with `sym` `mob`. Then the
+   `SignalWatch` refactor, `mob.rs`, persistence and the app screens. This is the safety
+   work, so it gets review before merge.
+3. **GPX.** The rest of the store changes (nullable track time, `segment`, `import_id`),
+   the `dhruva-gpx` crate, then the import and export screens.
 
 ## 5. Left to the builder
 
