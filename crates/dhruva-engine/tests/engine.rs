@@ -2128,6 +2128,46 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_reads_txtdsc_any_case() {
+        let f = fixture((0.0, 5.0));
+        let set_txtdsc = |update: u32, rver: u16, value: &str| {
+            write_update(
+                &f.charts.join(format!("DH5TEST1.{update:03}")),
+                &UpdateSpec {
+                    name: "DH5TEST1".into(),
+                    edition: 7,
+                    update,
+                    records: vec![UpdateRecord::ModifyAttrs {
+                        rcid: BOYLAT_RCID,
+                        rver,
+                        set: vec![(TXTDSC, value.into())],
+                    }],
+                },
+            );
+        };
+        // The chart names the file in capitals; the copy is in lower case.
+        set_txtdsc(1, 2, "DH5NOTE.TXT");
+        std::fs::write(f.charts.join("dh5note.txt"), "lower").unwrap();
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text.as_deref(), Some("lower"));
+
+        // An exact match wins over one in another case.
+        std::fs::write(f.charts.join("DH5NOTE.TXT"), "exact").unwrap();
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text.as_deref(), Some("exact"));
+
+        // No exact match and two in other cases: which is meant is not
+        // known, so none is read.
+        set_txtdsc(2, 3, "Dh5Two.Txt");
+        std::fs::write(f.charts.join("dh5two.txt"), "a").unwrap();
+        std::fs::write(f.charts.join("DH5TWO.TXT"), "b").unwrap();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text, None);
+    }
+
+    #[test]
     fn objects_at_lists_sounding_depth() {
         let f = fixture((0.0, 5.0));
         let e = open_fx(&f);
