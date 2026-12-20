@@ -52,6 +52,11 @@ abstract class EngineApi {
   /// invalidInput. Sends chartsChanged.
   void setS52Settings(S52SettingsDto s);
 
+  /// [setS52Settings] from the user's "Save depths": the depths count as
+  /// confirmed even when unchanged, which clears [s52RestoreError]. A
+  /// plain [setS52Settings] that leaves the depths as they are does not.
+  void saveS52Depths(S52SettingsDto s);
+
   /// Why the S-52 settings saved before the last shutdown could not be
   /// read: the defaults are in use until the user saves. Null when fine.
   String? s52RestoreError();
@@ -198,6 +203,8 @@ class BridgeEngineApi extends EngineApi {
   S52SettingsDto s52Settings() => _engine.s52Settings();
   @override
   void setS52Settings(S52SettingsDto s) => _engine.setS52Settings(s: s);
+  @override
+  void saveS52Depths(S52SettingsDto s) => _engine.saveS52Depths(s: s);
   @override
   String? s52RestoreError() => _engine.s52RestoreError();
 

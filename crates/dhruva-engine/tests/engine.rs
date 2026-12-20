@@ -1462,14 +1462,58 @@ mod vectors {
             assert_eq!(stored_s52(dir.path()).as_deref(), Some(bad));
             let e = open(config(dir.path(), &clock));
             assert!(e.s52_restore_error().is_some(), "{bad}");
-            // A save replaces it and clears the error, for good.
-            e.set_s52_settings(S52Settings::default()).unwrap();
+            // Saving the depths (even the defaults, as they are) replaces
+            // it and clears the error, for good.
+            e.save_s52_depths(S52Settings::default()).unwrap();
             assert_eq!(e.s52_restore_error(), None);
             drop(e);
             let e = open(config(dir.path(), &clock));
             assert_eq!(e.s52_restore_error(), None);
             assert_ne!(stored_s52(dir.path()).as_deref(), Some(bad));
         }
+    }
+
+    #[test]
+    fn restore_error_survives_category_change() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        drop(open(config(dir.path(), &clock)));
+        store_s52(dir.path(), "{not json");
+        {
+            let e = open(config(dir.path(), &clock));
+            // A category or text change sends the depths the engine has:
+            // the defaults. It applies, but the depths are not confirmed.
+            for s in [
+                S52Settings {
+                    category: DisplayCategory::Other,
+                    ..S52Settings::default()
+                },
+                S52Settings {
+                    category: DisplayCategory::Other,
+                    text: false,
+                    ..S52Settings::default()
+                },
+            ] {
+                e.set_s52_settings(s.clone()).unwrap();
+                assert_eq!(e.s52_settings(), s);
+                assert!(e.s52_restore_error().is_some());
+            }
+        }
+        // Nor is the stored value lost: a restart still reports it.
+        assert_eq!(stored_s52(dir.path()).as_deref(), Some("{not json"));
+        let e = open(config(dir.path(), &clock));
+        assert!(e.s52_restore_error().is_some());
+        // New depths count as confirmed, from any save.
+        e.set_s52_settings(S52Settings {
+            safety_m: 5.0,
+            ..S52Settings::default()
+        })
+        .unwrap();
+        assert_eq!(e.s52_restore_error(), None);
+        drop(e);
+        let e = open(config(dir.path(), &clock));
+        assert_eq!(e.s52_restore_error(), None);
+        assert_eq!(e.s52_settings().safety_m, 5.0);
     }
 
     #[test]

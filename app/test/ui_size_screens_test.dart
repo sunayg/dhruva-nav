@@ -210,8 +210,8 @@ void main() {
           await tester.tap(strip);
           await tester.pumpAndSettle();
           expect(find.byType(SettingsScreen), findsOneWidget);
-          // Saving clears it; back on the chart the strip is gone.
-          api.setS52Settings(api.s52);
+          // Saving the depths clears it; back on the chart the strip is gone.
+          api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
           Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
           await tester.pumpAndSettle();
@@ -219,6 +219,49 @@ void main() {
         },
       );
     }
+  }
+
+  for (final size in [UiSize.compact, UiSize.comfortable]) {
+    testWidgets('depth_settings_strip_night_has_no_white_${size.name}', (
+      tester,
+    ) async {
+      const white = Color(0xFFFFFFFF);
+      api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          initialSize: size,
+          initialMode: ColourModeDto.night,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: FakeAlarmPlayer(),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      final strip = find.byKey(const Key('s52RestoreStrip'));
+      expect(strip, findsOneWidget);
+      expect(tester.widget<Material>(strip).color, isNot(white));
+      for (final t in tester.widgetList<RichText>(
+        find.descendant(of: strip, matching: find.byType(RichText)),
+      )) {
+        expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+      }
+      for (final e
+          in find
+              .descendant(of: strip, matching: find.byType(Icon))
+              .evaluate()) {
+        final icon = e.widget as Icon;
+        expect(icon.color ?? IconTheme.of(e).color, isNot(white));
+      }
+      for (final c in tester.widgetList<Container>(
+        find.descendant(of: strip, matching: find.byType(Container)),
+      )) {
+        final d = c.decoration;
+        if (d is BoxDecoration) {
+          expect(d.color, isNot(white));
+          expect(d.border?.bottom.color, isNot(white));
+        }
+      }
+    });
   }
 
   // Final review: desktop platforms default to VisualDensity.compact,

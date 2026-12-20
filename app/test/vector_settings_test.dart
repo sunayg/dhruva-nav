@@ -31,6 +31,9 @@ class RefusingApi extends FakeEngineApi {
       message: 'depth over 1000 m',
     );
   }
+
+  @override
+  void saveS52Depths(S52SettingsDto s) => setS52Settings(s);
 }
 
 const _shallow = Key('vectorShallowField');
@@ -139,6 +142,25 @@ void main() {
           await tapKey(tester, _save);
           expect(api.s52RestoreErrorText, isNull);
           expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
+        testWidgets('restore_error_survives_category_change', (tester) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await pumpSection(tester);
+          final notice = find.byKey(const Key('s52RestoreNotice'));
+          expect(notice, findsOneWidget);
+          // Category and text saves send the engine's (default) depths:
+          // they do not confirm them.
+          await tapKey(tester, const Key('vectorCategory_other'));
+          expect(api.s52.category, DisplayCategoryDto.other);
+          await tapKey(tester, const Key('vectorTextSwitch'));
+          expect(api.s52.text, isFalse);
+          expect(api.s52RestoreErrorText, isNotNull);
+          expect(notice, findsOneWidget);
+          // "Save depths", even unchanged, confirms them.
+          await tapKey(tester, _save);
+          expect(api.s52RestoreErrorText, isNull);
+          expect(notice, findsNothing);
         });
 
         testWidgets('no_notice_without_restore_error', (tester) async {

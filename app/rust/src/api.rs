@@ -811,6 +811,13 @@ impl DhruvaEngine {
         Ok(self.engine.set_s52_settings(s.into())?)
     }
 
+    /// As set_s52_settings, from the user's "Save depths": the depths
+    /// count as confirmed even when unchanged, clearing a restore error.
+    #[frb(sync)]
+    pub fn save_s52_depths(&self, s: S52SettingsDto) -> Result<(), BridgeError> {
+        Ok(self.engine.save_s52_depths(s.into())?)
+    }
+
     /// PNG bytes of one tile with its vector charts painted over the
     /// raster charts (the headless image path).
     pub fn render_tile_with_vectors(

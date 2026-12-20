@@ -724,19 +724,46 @@ impl Engine {
     /// contour a chart has; NaN and infinities fail), else `InvalidInput`
     /// and nothing changes. Cached vector tiles are dropped and
     /// `ChartsChanged` sent.
+    ///
+    /// After a failed restore ([`Engine::s52_restore_error`]), a save that
+    /// leaves the depths as they are (a category or text change sends the
+    /// depths the engine has, the defaults) does not confirm them: it
+    /// applies, but the error stays and the stored value is not replaced,
+    /// so a restart still reports it. New depths, or
+    /// [`Engine::save_s52_depths`], confirm them.
     pub fn set_s52_settings(&self, s: S52Settings) -> Result<()> {
+        self.save_s52(s, false)
+    }
+
+    fn save_s52(&self, s: S52Settings, depths_confirmed: bool) -> Result<()> {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
         let core = lock(&self.inner.core);
-        core.store.set_setting(KEY_S52, &json)?;
+        let confirmed = {
+            let c = lock(&self.inner.charts);
+            let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
+            c.s52_restore_error.is_none() || depths_confirmed || depths(&s) != depths(&c.s52)
+        };
+        if confirmed {
+            core.store.set_setting(KEY_S52, &json)?;
+        }
         {
             let mut c = lock(&self.inner.charts);
             c.s52 = s;
-            c.s52_restore_error = None;
+            if confirmed {
+                c.s52_restore_error = None;
+            }
             c.drawing_changed();
         }
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
+    }
+
+    /// [`Engine::set_s52_settings`] from the user's "Save depths": the
+    /// depths count as confirmed even when unchanged, so a restore error
+    /// is cleared.
+    pub fn save_s52_depths(&self, s: S52Settings) -> Result<()> {
+        self.save_s52(s, true)
     }
 
     /// PNG bytes of one tile: the raster tile with the tile's draw list

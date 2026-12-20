@@ -167,7 +167,13 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
 
   void _save(S52SettingsDto s, {bool depths = false}) {
     try {
-      widget.api.setS52Settings(s);
+      // "Save depths" confirms the depths even when unchanged; a category
+      // or text change sends the engine's depths and does not.
+      if (depths) {
+        widget.api.saveS52Depths(s);
+      } else {
+        widget.api.setS52Settings(s);
+      }
     } catch (e) {
       // Nothing was saved; the typed values stay.
       setState(() {

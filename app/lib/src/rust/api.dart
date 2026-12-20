@@ -134,6 +134,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void saveRoute({required RouteDto r});
 
+  /// As set_s52_settings, from the user's "Save depths": the depths
+  /// count as confirmed even when unchanged, clearing a restore error.
+  void saveS52Depths({required S52SettingsDto s});
+
   void saveWaypoint({required WaypointDto w});
 
   /// `None` is all charts; an unknown id is InvalidInput.

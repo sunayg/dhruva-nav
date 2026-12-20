@@ -148,7 +148,14 @@ class FakeEngineApi extends EngineApi {
 
   /// Checks the depths as the engine does (`InvalidInput`).
   @override
-  void setS52Settings(S52SettingsDto s) {
+  void setS52Settings(S52SettingsDto s) => _saveS52(s, depthsConfirmed: false);
+
+  @override
+  void saveS52Depths(S52SettingsDto s) => _saveS52(s, depthsConfirmed: true);
+
+  /// As the engine: a save that leaves the depths as they are does not
+  /// clear a restore error unless it comes from "Save depths".
+  void _saveS52(S52SettingsDto s, {required bool depthsConfirmed}) {
     final ok =
         s.shallowM.isFinite &&
         s.safetyM.isFinite &&
@@ -158,8 +165,12 @@ class FakeEngineApi extends EngineApi {
         s.safetyM <= s.deepM &&
         s.deepM <= 1000;
     if (!ok) throw _invalid('contour depths out of order or range');
+    final sameDepths =
+        s.shallowM == s52.shallowM &&
+        s.safetyM == s52.safetyM &&
+        s.deepM == s52.deepM;
+    if (depthsConfirmed || !sameDepths) s52RestoreErrorText = null;
     s52 = s;
-    s52RestoreErrorText = null;
     _chartsChanged();
   }
 
