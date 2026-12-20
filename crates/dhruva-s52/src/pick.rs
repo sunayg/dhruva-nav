@@ -4,7 +4,8 @@
 //!
 //! Pick lists what the draw lists draw there, by the same rules
 //! ([`crate::build`]): the finest cell whose coverage holds the point
-//! (each cell's coverage read even-odd on its own), nothing where a raster
+//! (each cell's coverage read even-odd on its own; a cell without coverage
+//! covers its bounds rectangle, ruling R7a), nothing where a raster
 //! more detailed than that cell wins, and in that cell only the features
 //! [`shown`] at this view (lookup, display category, SCAMIN).
 
@@ -67,12 +68,13 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
     };
     let radius = f64::from(req.radius_px).max(0.0) * units_per_px;
 
-    // The finest cell whose coverage holds the point.
+    // The finest cell whose coverage holds the point (ruling R7a: a cell
+    // without coverage covers its bounds rectangle).
     let Some((index, cell)) = cells
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, c)| inside(&fr, &c.cell.coverage, at))
+        .find(|(_, c)| covers(&fr, c, at))
     else {
         return Vec::new();
     };
@@ -135,6 +137,34 @@ fn world_rings(fr: &Frame, rings: &[Vec<LatLon>]) -> Vec<Vec<P>> {
 /// Whether `rings`, read even-odd, hold the world point `at`.
 fn inside(fr: &Frame, rings: &[Vec<LatLon>], at: P) -> bool {
     !rings.is_empty() && tessellate::inside(&world_rings(fr, rings), at)
+}
+
+/// Whether `cell` covers the world point `at`: its coverage, read
+/// even-odd, or its bounds rectangle if it has no coverage.
+fn covers(fr: &Frame, cell: &PreparedCell, at: P) -> bool {
+    if !cell.cell.coverage.is_empty() {
+        return inside(fr, &cell.cell.coverage, at);
+    }
+    let b = cell.cell.bounds;
+    let ring = vec![
+        LatLon {
+            lat: b.south,
+            lon: b.west,
+        },
+        LatLon {
+            lat: b.north,
+            lon: b.west,
+        },
+        LatLon {
+            lat: b.north,
+            lon: b.east,
+        },
+        LatLon {
+            lat: b.south,
+            lon: b.east,
+        },
+    ];
+    inside(fr, std::slice::from_ref(&ring), at)
 }
 
 /// The box `radius` world units (at zoom `z`) round `at`, in degrees.

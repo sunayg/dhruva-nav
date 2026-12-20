@@ -400,3 +400,37 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[test]
+fn pick_cell_without_coverage_uses_bounds() {
+    // Ruling R7a: a cell with no coverage covers its bounds rectangle, as
+    // the chart catalogue and the builder treat it.
+    let c = ll(40.05, -73.95);
+    let outside = ll(40.12, -73.95);
+    let coarse = hand_cell(50_000, square(c, 0.1), vec![buoy(c), buoy(outside)]);
+    let mut fine = hand_cell(10_000, square(c, 0.02), vec![buoy(c)]);
+    fine.cell.coverage.clear();
+    let cells = [&coarse, &fine];
+    let at = |p: LatLon| pick(&cells, &request(p, 16.0), lib());
+    // Inside the fine cell's bounds: the fine cell.
+    assert_eq!(
+        at(c),
+        [Picked {
+            cell: 1,
+            feature: 0,
+            depth_m: None
+        }]
+    );
+    // Outside them: the coarse cell.
+    assert_eq!(
+        at(outside),
+        [Picked {
+            cell: 0,
+            feature: 1,
+            depth_m: None
+        }]
+    );
+    // Alone, outside its bounds: nothing.
+    let alone = [&fine];
+    assert!(pick(&alone, &request(outside, 16.0), lib()).is_empty());
+}
