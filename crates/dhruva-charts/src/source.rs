@@ -54,8 +54,10 @@ pub trait ChartSource: Send + Sync {
     }
 
     /// Where the chart has data: rings of lat/lon, closed whether or not
-    /// the first point is repeated, in any winding. By default the bounds
-    /// rectangle (see [`bounds_ring`]).
+    /// the first point is repeated, in any winding, read together
+    /// even-odd (a ring inside a ring is a hole). Different charts'
+    /// coverages join as a union. By default the bounds rectangle (see
+    /// [`bounds_ring`]).
     fn coverage(&self) -> Vec<Vec<LatLon>> {
         vec![bounds_ring(&self.info().bounds)]
     }

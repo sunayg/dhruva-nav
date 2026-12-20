@@ -11,9 +11,10 @@
 //! into a [`PreparedCache`] shared by all cells of a scan and bounded by
 //! estimated bytes (ruling R21): large chart sets do not all sit in memory.
 //!
-//! Coverage is the outer rings of the cell's `M_COVR` (`CATCOV=1`) areas;
-//! holes in them are not handled yet. A cell with no such area covers its
-//! bounds rectangle.
+//! Coverage is the cell's [`S57Cell::coverage`](dhruva_s57::S57Cell):
+//! rings read even-odd, so holes in the `M_COVR` (`CATCOV=1`) areas and
+//! `CATCOV=2` areas inside them are not covered. A cell with no `CATCOV=1`
+//! area covers its bounds rectangle.
 
 use crate::error::{ChartError, catch_panic};
 use crate::source::{ChartInfo, ChartKind, ChartSource, bounds_ring};

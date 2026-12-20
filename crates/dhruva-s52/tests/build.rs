@@ -127,14 +127,20 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
 
 /// A cell built by hand, covering `coverage` (one closed ring).
 fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    hand_cell_rings(scale, vec![coverage], features)
+}
+
+/// A cell built by hand whose coverage is `rings`, read even-odd (the
+/// first is the outer ring).
+fn hand_cell_rings(scale: u32, rings: Vec<Vec<LatLon>>, features: Vec<Feature>) -> PreparedCell {
     PreparedCell::new(S57Cell {
         name: "DH5HAND1".into(),
         edition: 1,
         update: 0,
         issue_date: String::new(),
         compilation_scale: scale,
-        bounds: bounds_of(&coverage),
-        coverage: vec![coverage],
+        bounds: bounds_of(&rings[0]),
+        coverage: rings,
         features,
         update_issues: Vec::new(),
     })
@@ -224,14 +230,15 @@ fn in_triangles(v: &[[f32; 2]], p: [f64; 2]) -> bool {
 }
 
 /// What a painter shows at `p`: the Triangles items covering it that no
-/// earlier ClipOut removes there (the union of a ClipOut's rings is cut).
+/// earlier ClipOut removes there (a ClipOut cuts its rings read
+/// even-odd, so a ring inside a ring is a hole that is not cut).
 fn visible_triangles_at(list: &DrawList, p: [f64; 2]) -> Vec<(usize, u16)> {
     let mut clipped = false;
     let mut out = Vec::new();
     for (n, item) in list.items.iter().enumerate() {
         match item {
             DrawItem::ClipOut { rings } => {
-                clipped |= rings.iter().any(|r| inside(r, p));
+                clipped |= rings.iter().filter(|r| inside(r, p)).count() % 2 == 1;
             }
             DrawItem::ClipReset => clipped = false,
             DrawItem::Triangles {
@@ -872,6 +879,89 @@ fn finer_cell_clips_coarser() {
     assert!(overlap[0] < first_clip);
     assert!(fine_only[0] < first_clip);
     assert!(coarse_only[0] > first_clip);
+}
+
+#[test]
+fn coarse_cell_draws_in_finer_cell_hole() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    // The fine cell's coverage covers the whole tile but for a hole in
+    // its middle; the coarse cell has a depth area and a buoy there.
+    let hole_at = at_units(t, 2048.0, 2048.0);
+    let hole = square(hole_at, 0.0005);
+    let coarse = hand_cell(
+        50_000,
+        square(at, 0.05),
+        vec![
+            feature(
+                "DEPARE",
+                Geometry::Area(vec![square(at, 0.05)]),
+                &[("DRVAL1", "0"), ("DRVAL2", "5")],
+            ),
+            feature(
+                "BOYLAT",
+                Geometry::Point(hole_at),
+                &[("CATLAM", "1"), ("COLOUR", "3")],
+            ),
+        ],
+    );
+    let fine = hand_cell_rings(
+        10_000,
+        vec![square(at, 0.05), hole.clone()],
+        vec![feature(
+            "DEPARE",
+            Geometry::Area(vec![square(at, 0.05), hole]),
+            &[("DRVAL1", "10"), ("DRVAL2", "20")],
+        )],
+    );
+    let in_hole = units(hole_at, t);
+    let outside = units(at_units(t, 400.0, 400.0), t);
+    let colours_at = |list: &DrawList, p: [f64; 2]| -> Vec<u16> {
+        visible_triangles_at(list, p)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    };
+    let coarse_colour = colours_at(&build_draw_list(&[&coarse], &request(t), lib()), in_hole);
+    let fine_colour = colours_at(&build_draw_list(&[&fine], &request(t), lib()), outside);
+    assert_eq!(coarse_colour.len(), 1);
+    assert_eq!(fine_colour.len(), 1);
+    assert_ne!(coarse_colour, fine_colour);
+
+    let both = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    // In the hole the coarse depth area shows; elsewhere only the fine one.
+    assert_eq!(colours_at(&both, in_hole), coarse_colour);
+    assert_eq!(colours_at(&both, outside), fine_colour);
+    // The coarse buoy in the hole is not under the fine coverage.
+    assert!(
+        symbols(&both).iter().any(|(_, p)| near(*p, in_hole, 1.0)),
+        "the coarse buoy in the hole is drawn"
+    );
+}
+
+#[test]
+fn overlapping_finer_cells_both_cover() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let p = at_units(t, 2048.0, 2048.0);
+    let coarse = hand_cell(
+        50_000,
+        square(at, 0.05),
+        vec![feature(
+            "BOYLAT",
+            Geometry::Point(p),
+            &[("CATLAM", "1"), ("COLOUR", "3")],
+        )],
+    );
+    // Two finer cells, each a small square holding `p`: they overlap there.
+    let a = hand_cell(10_000, square(ll(p.lat, p.lon - 0.0005), 0.001), Vec::new());
+    let b = hand_cell(12_000, square(ll(p.lat, p.lon + 0.0005), 0.001), Vec::new());
+    let u = units(p, t);
+    let has_buoy = |list: &DrawList| symbols(list).iter().any(|(_, q)| near(*q, u, 1.0));
+    assert!(has_buoy(&build_draw_list(&[&coarse], &request(t), lib())));
+    // Under both finer cells: the coarse buoy is left out.
+    let list = build_draw_list(&[&coarse, &b, &a], &request(t), lib());
+    assert!(!has_buoy(&list), "{:?}", symbols(&list));
 }
 
 #[test]

@@ -10,19 +10,22 @@
 //!    `req.clip_out` that is more detailed than this cell (smaller scale)
 //!    and was not cut before a finer cell; then the cell's geometry, in
 //!    S-52 display-priority order (within a priority: area fills, pattern
-//!    symbols, lines, complex-line symbols); then one `ClipOut` per ring of
-//!    its coverage if a coarser cell follows. A `ClipOut` cuts every later
-//!    item, so a raster only cuts the cells coarser than it, a coarser
-//!    cell never shows where a finer one has data, and a cell is never cut
-//!    by its own coverage. A cell is skipped outright when the tile lies
-//!    inside the finer coverage and finer rasters already drawn.
+//!    symbols, lines, complex-line symbols); then one `ClipOut` with all
+//!    the rings of its coverage (read even-odd, so a hole in it is not
+//!    cut) if a coarser cell follows. A `ClipOut` cuts every later item,
+//!    so a raster only cuts the cells coarser than it, a coarser cell
+//!    never shows where a finer one has data, and a cell is never cut by
+//!    its own coverage. A cell is skipped outright when the tile lies
+//!    wholly inside one finer cell's coverage (no ring of its holes in the
+//!    tile) or one ring of a finer raster already drawn.
 //! 2. If any `ClipOut` came before: a `ClipReset`. No raster `ClipOut`
 //!    comes again.
 //! 3. Every label (point symbols and text) of every cell, in priority
 //!    order, after all geometry, so no coarse area paints over a finer
 //!    cell's label that sticks out past its coverage. A cell's label whose
-//!    anchor lies under a finer cell's coverage, or under a raster more
-//!    detailed than the cell, is left out.
+//!    anchor lies under a finer cell's coverage (each finer cell tested on
+//!    its own, even-odd), or under a raster more detailed than the cell,
+//!    is left out.
 //!
 //! # Geometry
 //!
@@ -468,8 +471,13 @@ struct Section {
     /// those of rasters finer than this cell and no finer cell.
     rasters_before: Vec<usize>,
     items: Vec<(u8, u8, u64, DrawItem)>,
-    coverage: Vec<Vec<P>>,
+    /// The cell's coverage rings (tile-relative), read even-odd.
+    coverage: Cover,
 }
+
+/// Rings (tile-relative) read even-odd: one cell's coverage, or one ring
+/// of a raster. A list of them is their union.
+type Cover = Vec<Vec<P>>;
 
 struct Builder<'a> {
     lib: &'a Library,
@@ -541,8 +549,8 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         .filter(|(_, r)| !r.is_empty())
         .collect();
     let mut emitted = vec![false; raster.len()];
-    // Coverage of the finer cells drawn so far.
-    let mut finer: Vec<Vec<P>> = Vec::new();
+    // Coverage of the finer cells drawn so far, one entry per cell.
+    let mut finer: Vec<Cover> = Vec::new();
     for cell in cells.iter().rev() {
         // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
         let scale = cell.cell.scale();
@@ -553,7 +561,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             raster
                 .iter()
                 .filter(|(s, _)| wins(*s))
-                .map(|(_, r)| r.clone()),
+                .map(|(_, r)| vec![r.clone()]),
         );
         if tile_covered(&covered) {
             continue;
@@ -567,14 +575,16 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             }
         }
         b.cell(cell, section, &covered);
-        let coverage: Vec<Vec<P>> = cell
+        let coverage: Cover = cell
             .cell
             .coverage
             .iter()
             .map(|r| tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE))
             .filter(|r| !r.is_empty())
             .collect();
-        finer.extend(coverage.iter().cloned());
+        if !coverage.is_empty() {
+            finer.push(coverage.clone());
+        }
         b.sections[section].coverage = coverage;
     }
     let mut labels = b.place_labels();
@@ -582,11 +592,15 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     let mut items: Vec<DrawItem> = Vec::new();
     let n = b.sections.len();
     for (i, mut sec) in b.sections.into_iter().enumerate() {
-        items.extend(sec.rasters_before.iter().map(|&k| clip_out(&raster[k].1)));
+        items.extend(
+            sec.rasters_before
+                .iter()
+                .map(|&k| clip_out(std::slice::from_ref(&raster[k].1))),
+        );
         sec.items.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
         items.extend(sec.items.into_iter().map(|(_, _, _, item)| item));
-        if i + 1 < n {
-            items.extend(sec.coverage.iter().map(|r| clip_out(r)));
+        if i + 1 < n && !sec.coverage.is_empty() {
+            items.push(clip_out(&sec.coverage));
         }
     }
     if items.iter().any(|i| matches!(i, DrawItem::ClipOut { .. })) {
@@ -599,17 +613,30 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     }
 }
 
-fn clip_out(ring: &[P]) -> DrawItem {
+/// A `ClipOut` of `rings`, read even-odd.
+fn clip_out(rings: &[Vec<P>]) -> DrawItem {
     DrawItem::ClipOut {
-        rings: vec![ring.iter().map(|p| f32s(*p)).collect()],
+        rings: rings
+            .iter()
+            .map(|r| r.iter().map(|p| f32s(*p)).collect())
+            .collect(),
     }
 }
 
-/// Whether one ring of `covered` (tile-relative) covers the whole tile.
-fn tile_covered(covered: &[Vec<P>]) -> bool {
-    covered.iter().any(|r| {
-        let c = tessellate::clip_ring(r, TILE_SQUARE);
-        !c.is_empty() && tessellate::area(&c) >= TILE * TILE * (1.0 - 1e-9)
+/// Whether one entry of `covered` covers the whole tile: one of its rings
+/// covers the tile and no other ring of it (a hole) reaches into the
+/// tile. Rings that only together cover the tile do not count: the cell
+/// is then drawn and cut, which costs time only.
+fn tile_covered(covered: &[Cover]) -> bool {
+    covered.iter().any(|rings| {
+        let mut parts = rings
+            .iter()
+            .map(|r| tessellate::clip_ring(r, TILE_SQUARE))
+            .filter(|c| !c.is_empty() && tessellate::area(c) > TILE * TILE * 1e-9);
+        match (parts.next(), parts.next()) {
+            (Some(c), None) => tessellate::area(&c) >= TILE * TILE * (1.0 - 1e-9),
+            _ => false,
+        }
     })
 }
 
@@ -677,7 +704,7 @@ impl Builder<'_> {
         f.scamin.is_some_and(|m| self.scale > f64::from(m))
     }
 
-    fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Vec<P>]) {
+    fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
         let near = self.fr.bounds(BUFFER);
         let reach = (LIGHT_REACH_MM * self.fr.units_per_mm).max(BUFFER);
@@ -702,7 +729,7 @@ impl Builder<'_> {
         ctx: &CellContext,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let beyond_scamin = self.beyond_scamin(f);
         if let Geometry::Soundings(soundings) = &f.geometry {
@@ -902,7 +929,7 @@ impl Builder<'_> {
         anchor: Option<P>,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let mut values: Vec<Option<u8>> = Vec::new();
         for q in quapos {
@@ -962,7 +989,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         match ins {
             Instruction::Line {
@@ -1023,7 +1050,7 @@ impl Builder<'_> {
         soundings: &[(LatLon, f64)],
         ctx: &CellContext,
         section: usize,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let Some(&(_, priority)) = portray(f, self.lib, self.s, ctx).first() else {
             return;
@@ -1061,14 +1088,12 @@ impl Builder<'_> {
 
     /// Whether a label at world point `w` may take part here: near the
     /// tile and not under finer coverage.
-    fn label_anchor_ok(&self, w: P, covered: &[Vec<P>]) -> bool {
+    fn label_anchor_ok(&self, w: P, covered: &[Cover]) -> bool {
         if !self.near_tile(w) {
             return false;
         }
         let l = self.fr.local(w);
-        !covered
-            .iter()
-            .any(|r| tessellate::inside(std::slice::from_ref(r), l))
+        !covered.iter().any(|c| tessellate::inside(c, l))
     }
 
     /// The box of a symbol drawn with its pivot at `at` (tile units).
@@ -1098,7 +1123,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if !self.label_anchor_ok(w, covered) {
             return;
@@ -1146,7 +1171,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if !self.label_anchor_ok(w, covered) {
             return;
@@ -1210,7 +1235,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if let (Some(a), Some(q)) = (anchor, self.question_mark) {
             self.symbol_label(a, &[(q, 0.0)], priority, section, owner, covered);
@@ -1258,7 +1283,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let Some(def) = self.lib.pattern(name) else {
             log::debug!("no pattern {name:?}; drawn as QUESMRK1");
@@ -1329,7 +1354,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let Some(def) = self.lib.line_style(name) else {
             log::debug!("no line style {name:?}; drawn as QUESMRK1");

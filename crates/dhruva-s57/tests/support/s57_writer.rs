@@ -42,6 +42,12 @@ pub struct CellSpec {
     pub coastline: bool,
     /// (edge RCID, QUAPOS) written to those edges' ATTV.
     pub edge_quapos: Vec<(u32, u8)>,
+    /// Give the `M_COVR` (CATCOV 1) a hole, [`COVER_HOLE`] (node 8,
+    /// edge 7).
+    pub coverage_hole: bool,
+    /// Add feature 10, an `M_COVR` with CATCOV 2 over [`NO_COVERAGE`]
+    /// (node 9, edge 8).
+    pub no_coverage_area: bool,
 }
 
 impl Default for CellSpec {
@@ -61,6 +67,8 @@ impl Default for CellSpec {
             depare_no_depths: false,
             coastline: false,
             edge_quapos: Vec::new(),
+            coverage_hole: false,
+            no_coverage_area: false,
         }
     }
 }
@@ -82,6 +90,24 @@ pub const HOLE: [(f64, f64); 5] = [
     (40.06, -73.94),
     (40.06, -73.96),
     (40.04, -73.96),
+];
+/// The hole of the `M_COVR` with `spec.coverage_hole`: one closed edge,
+/// counter-clockwise.
+pub const COVER_HOLE: [(f64, f64); 5] = [
+    (40.01, -73.93),
+    (40.01, -73.91),
+    (40.03, -73.91),
+    (40.03, -73.93),
+    (40.01, -73.93),
+];
+/// The CATCOV 2 area of `spec.no_coverage_area`: one closed edge,
+/// clockwise.
+pub const NO_COVERAGE: [(f64, f64); 5] = [
+    (40.07, -73.935),
+    (40.09, -73.935),
+    (40.09, -73.915),
+    (40.07, -73.915),
+    (40.07, -73.935),
 ];
 /// The DEPCNT edge as written, begin node to end node. The feature uses it
 /// reversed (ORNT 2).
@@ -116,6 +142,7 @@ pub const BOYLAT_RCID: u32 = 6;
 pub const C_AGGR_RCID: u32 = 7;
 pub const UNKNOWN_RCID: u32 = 8;
 pub const COALNE_RCID: u32 = 9;
+pub const NO_COVERAGE_RCID: u32 = 10;
 /// The isolated node of the soundings.
 pub const SOUNDINGS_NODE_RCID: u32 = 1;
 /// The isolated node of the buoy (BOYLAT and the unknown-class feature).
@@ -396,7 +423,10 @@ impl Writer<'_> {
 /// 6 `BOYLAT` (CATLAM 1, COLOUR 3, SCAMIN 22000, NATF NOBJNM "Bouée");
 /// 7 `C_AGGR` with no geometry;
 /// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy;
-/// 9 `COALNE` along edges 2 and 3, only with `spec.coastline`.
+/// 9 `COALNE` along edges 2 and 3, only with `spec.coastline`;
+/// 10 `M_COVR` (CATCOV 2) over [`NO_COVERAGE`], only with
+/// `spec.no_coverage_area`. With `spec.coverage_hole` feature 1 has the
+/// hole [`COVER_HOLE`].
 pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut w = Writer {
         spec,
@@ -453,6 +483,12 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     w.node(RCNM_VC, 5, HOLE[0]);
     w.node(RCNM_VC, 6, CONTOUR[0]);
     w.node(RCNM_VC, 7, CONTOUR[3]);
+    if spec.coverage_hole {
+        w.node(RCNM_VC, 8, COVER_HOLE[0]);
+    }
+    if spec.no_coverage_area {
+        w.node(RCNM_VC, 9, NO_COVERAGE[0]);
+    }
 
     // Edges: 1-4 the square's sides, 5 the hole, 6 the contour.
     for i in 0..4u32 {
@@ -460,9 +496,19 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     }
     w.edge(5, 5, 5, &HOLE[1..4]);
     w.edge(6, 6, 7, &CONTOUR[1..3]);
+    if spec.coverage_hole {
+        w.edge(7, 8, 8, &COVER_HOLE[1..4]);
+    }
+    if spec.no_coverage_area {
+        w.edge(8, 9, 9, &NO_COVERAGE[1..4]);
+    }
 
     let square: Vec<(u8, u32, u8, u8)> = (1..=4).map(|e| (RCNM_VE, e, 1, 1)).collect();
-    w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &square);
+    let mut cover = square.clone();
+    if spec.coverage_hole {
+        cover.push((RCNM_VE, 7, 1, 2));
+    }
+    w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &cover);
     let mut depare = vec![(RCNM_VE, 5, 1, 2)];
     depare.extend(square.iter().map(|&(rcnm, e, ornt, usag)| {
         let usag = if spec.cell_limit_edge == Some(e) {
@@ -511,6 +557,16 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
             &[],
             &[],
             &[(RCNM_VE, 2, 1, 255), (RCNM_VE, 3, 1, 255)],
+        );
+    }
+    if spec.no_coverage_area {
+        w.feature(
+            NO_COVERAGE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 8, 1, 1)],
         );
     }
 

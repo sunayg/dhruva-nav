@@ -82,7 +82,11 @@ pub struct S57Cell {
     pub issue_date: String,
     /// Compilation scale denominator (DSPM CSCL).
     pub compilation_scale: u32,
-    /// Outer rings of the `M_COVR` areas with `CATCOV=1`.
+    /// Where the cell has data, as rings read even-odd: every ring (outer
+    /// rings and holes) of the `M_COVR` areas with `CATCOV=1`, then the
+    /// outer rings of those with `CATCOV=2` (no coverage). Empty when the
+    /// cell has no `CATCOV=1` area (`CATCOV=2` rings alone would read as
+    /// covered).
     pub coverage: Vec<Vec<LatLon>>,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
@@ -320,14 +324,20 @@ impl S57Cell {
 
         let mut features = Vec::with_capacity(raw.features.len());
         let mut coverage = Vec::new();
+        let mut no_coverage = Vec::new();
         for f in raw.features.iter().flatten() {
             let Some((feature, exteriors)) = b.feature(f) else {
                 continue;
             };
-            if feature.class == "M_COVR"
-                && feature.attrs.get("CATCOV").map(String::as_str) == Some("1")
-            {
-                coverage.extend(exteriors);
+            if feature.class == "M_COVR" {
+                match (
+                    feature.attrs.get("CATCOV").map(String::as_str),
+                    &feature.geometry,
+                ) {
+                    (Some("1"), Geometry::Area(rings)) => coverage.extend(rings.iter().cloned()),
+                    (Some("2"), _) => no_coverage.extend(exteriors),
+                    _ => {}
+                }
             }
             features.push(feature);
         }
@@ -345,6 +355,10 @@ impl S57Cell {
                 })
                 .ok_or_else(|| corrupt("cell has no features"))?,
         };
+
+        if !coverage.is_empty() {
+            coverage.extend(no_coverage);
+        }
 
         Ok(S57Cell {
             name,

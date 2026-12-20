@@ -177,13 +177,16 @@ enum Clip {
     Part(Arc<tiny_skia::Mask>),
 }
 
-/// The part of `tile` the coverage of `charts` covers.
+/// The part of `tile` the coverage of `charts` covers. Each chart's rings
+/// are filled together, even-odd (a ring inside a ring is a hole); charts
+/// are joined as a union, never even-odd across charts.
 fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
     let Some(mut mask) = tiny_skia::Mask::new(256, 256) else {
         return Clip::None;
     };
     let (ox, oy) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
     for c in charts {
+        let mut pb = tiny_skia::PathBuilder::new();
         for ring in c.coverage() {
             let pts: Vec<(f64, f64)> = ring
                 .iter()
@@ -192,26 +195,26 @@ fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
                     (x - ox, y - oy)
                 })
                 .collect();
+            // Each ring cut to the same square keeps the even-odd count
+            // of every point inside it.
             let pts = clip_ring(&pts, -MASK_MARGIN_PX, 256.0 + MASK_MARGIN_PX);
             if pts.len() < 3 {
                 continue;
             }
-            let mut pb = tiny_skia::PathBuilder::new();
             pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
             for p in &pts[1..] {
                 pb.line_to(p.0 as f32, p.1 as f32);
             }
             pb.close();
-            // Each ring on its own: rings of opposite winding must not
-            // cancel out.
-            if let Some(path) = pb.finish() {
-                mask.fill_path(
-                    &path,
-                    tiny_skia::FillRule::EvenOdd,
-                    true,
-                    tiny_skia::Transform::identity(),
-                );
-            }
+        }
+        // One fill per chart: the mask keeps what earlier charts covered.
+        if let Some(path) = pb.finish() {
+            mask.fill_path(
+                &path,
+                tiny_skia::FillRule::EvenOdd,
+                true,
+                tiny_skia::Transform::identity(),
+            );
         }
     }
     let d = mask.data();

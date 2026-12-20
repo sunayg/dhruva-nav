@@ -6,8 +6,8 @@ mod s57_writer;
 use dhruva_core::LatLon;
 use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
 use s57_writer::{
-    BUOY, CONTOUR, CellSpec, HOLE, SOUNDINGS, SQUARE, UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes,
-    write_cell,
+    BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE, UNKNOWN_ATTR,
+    UNKNOWN_CLASS, cell_bytes, write_cell,
 };
 use std::path::{Path, PathBuf};
 
@@ -135,6 +135,50 @@ fn coverage_from_m_covr() {
     let c = cell();
     assert_eq!(c.coverage.len(), 1);
     assert!(same_ring(&c.coverage[0], &SQUARE), "{:?}", c.coverage[0]);
+}
+
+/// Even-odd point-in-rings test (lon as x, lat as y).
+fn in_rings(rings: &[Vec<LatLon>], lat: f64, lon: f64) -> bool {
+    let mut odd = false;
+    for r in rings {
+        for w in r.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a.lat > lat) != (b.lat > lat) {
+                let x = a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
+                if lon < x {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
+
+#[test]
+fn coverage_has_holes_and_catcov2() {
+    let c = open(CellSpec {
+        coverage_hole: true,
+        no_coverage_area: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(c.coverage.len(), 3, "{:?}", c.coverage);
+    for want in [&SQUARE, &COVER_HOLE, &NO_COVERAGE] {
+        assert!(
+            c.coverage.iter().any(|r| same_ring(r, want)
+                || same_ring(&r.iter().rev().copied().collect::<Vec<_>>(), want)),
+            "{want:?} not in {:?}",
+            c.coverage
+        );
+    }
+    // In the hole and in the CATCOV=2 square: not covered.
+    assert!(!in_rings(&c.coverage, 40.02, -73.92));
+    assert!(!in_rings(&c.coverage, 40.08, -73.925));
+    // Elsewhere inside the square: covered.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
+    assert!(in_rings(&c.coverage, 40.095, -73.905));
+    // The bounds are still the CATCOV=1 square's.
+    assert!((c.bounds.south - 40.0).abs() < EPS && (c.bounds.north - 40.1).abs() < EPS);
+    assert!((c.bounds.west + 74.0).abs() < EPS && (c.bounds.east + 73.9).abs() < EPS);
 }
 
 #[test]

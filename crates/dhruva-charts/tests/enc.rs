@@ -297,6 +297,40 @@ fn coarser_kap_is_clipped_by_finer_enc_and_base_map_too() {
     assert_eq!(img.get_pixel(col + 4, 128).0, [0, 0, 255, 255]);
 }
 
+#[test]
+fn raster_shows_through_coverage_hole() {
+    // The hole's west side (-73.93) crosses this tile: west of it the ENC
+    // covers, east of it (in the hole) the coarser KAP shows.
+    let (tile, col) = edge_tile_at(LatLon {
+        lat: 40.02,
+        lon: -73.93,
+    });
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    let d = tempfile::tempdir().unwrap();
+    solid_kap(&d.path().join("coarse.kap"), kap_b, [0, 0, 255], 50_000);
+    write_cell(
+        &d.path().join("cell.000"),
+        CellSpec {
+            name: "CELL".into(),
+            compilation_scale: 20_000,
+            coverage_hole: true,
+            ..CellSpec::default()
+        },
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(col - 4, 128).0, sea(ColourMode::Day));
+    assert_eq!(img.get_pixel(col + 4, 128).0, [0, 0, 255, 255]);
+}
+
 /// A chart of any kind that draws nothing (quilt choice only).
 struct Fake(ChartInfo);
 
