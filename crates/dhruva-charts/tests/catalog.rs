@@ -497,11 +497,12 @@ fn a_chart_that_panics_while_opening_is_reported_and_scanning_goes_on() {
     solid_kap(&dir.path().join("a.kap"), b, [200, 0, 0], 50_000);
     solid_kap(&dir.path().join("boom.kap"), b, [0, 200, 0], 50_000);
     solid_kap(&dir.path().join("c.kap"), b, [0, 0, 200], 50_000);
-    let open = |p: &Path| {
+    let prepared = dir.path().to_path_buf();
+    let open = move |p: &Path| {
         if p.ends_with("boom.kap") {
             panic!("reader bug");
         }
-        Catalog::open_file(p)
+        Catalog::open_file(p, &prepared)
     };
     let report = Catalog::scan_with(&[dir.path().to_path_buf()], &open);
     assert_eq!(report.catalog.charts().len(), 2);

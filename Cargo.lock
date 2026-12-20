@@ -322,6 +322,7 @@ name = "dhruva-charts"
 version = "0.1.0"
 dependencies = [
  "dhruva-core",
+ "dhruva-s57",
  "image",
  "lru",
  "rusqlite",

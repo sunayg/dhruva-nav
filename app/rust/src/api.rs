@@ -320,6 +320,10 @@ impl From<ChartInfo> for ChartInfoDto {
                 ChartKind::Bsb => ChartKindDto::Bsb,
                 ChartKind::MbTiles => ChartKindDto::MbTiles,
                 ChartKind::Basemap => ChartKindDto::Basemap,
+                // No ENC kind on the bridge until it is regenerated with
+                // the vector-chart API (plan Task 11); until then an ENC is
+                // listed as a fixed-scale chart, like a KAP.
+                ChartKind::Enc => ChartKindDto::Bsb,
             },
             south: c.bounds.south,
             west: c.bounds.west,
