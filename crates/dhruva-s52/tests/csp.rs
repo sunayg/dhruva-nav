@@ -254,17 +254,42 @@ fn safety_contour_is_next_deeper_contour_of_the_cell() {
     };
     assert_eq!(width(&features[1], &s7), 1.0);
     assert_eq!(width(&features[2], &s7), 2.0);
-    // No contour at or below the deep contour: none is chosen.
+    // The next deeper contour is chosen even past the deep contour (S-52).
     let s_deep = S52Settings {
         safety_m: 3.0,
         deep_m: 4.0,
         ..S52Settings::default()
     };
-    assert_eq!(ctx.safety_contour_m(&s_deep), None);
-    assert_eq!(width(&features[1], &s_deep), 1.0);
+    assert_eq!(ctx.safety_contour_m(&s_deep), Some(5.0));
+    assert_eq!(width(&features[1], &s_deep), 2.0);
     // A line DEPARE spanning the safety depth is the safety contour.
     let depare = line("DEPARE", &[("DRVAL1", "2"), ("DRVAL2", "5")]);
     assert_eq!(width(&depare, &s), 2.0);
+}
+
+#[test]
+fn safety_contour_beyond_deep_depth_is_still_shown() {
+    let features = vec![
+        line("DEPCNT", &[("VALDCO", "0")]),
+        line("DEPCNT", &[("VALDCO", "2")]),
+        line("DEPCNT", &[("VALDCO", "10")]),
+        line("DEPCNT", &[("VALDCO", "20")]),
+    ];
+    let ctx = CellContext::from_features(&features);
+    let s = S52Settings::default();
+    assert_eq!(ctx.safety_contour_m(&s), Some(10.0));
+    assert_eq!(
+        run("DEPCNT02", &features[2], &s, &ctx),
+        [Instruction::Line {
+            style: LineKind::Solid,
+            width_px: 2.0,
+            colour: "DEPSC".into()
+        }]
+    );
+    // No deeper contour in the cell: no safety contour.
+    let shallow = &features[..2];
+    let ctx = CellContext::from_features(shallow);
+    assert_eq!(ctx.safety_contour_m(&s), None);
 }
 
 #[test]

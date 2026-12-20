@@ -66,17 +66,15 @@ impl<'a> CellContext<'a> {
         }
     }
 
-    /// The contour drawn as the safety contour: the cell's shallowest
-    /// DEPCNT depth at or below `s.safety_m`, or none if there is no such
-    /// contour or it is deeper than `s.deep_m` (OpenCPN's
-    /// `s57chart::SetSafetyContour`). Chosen on each call, so a new
-    /// setting applies at once.
+    /// The contour drawn as the safety contour: the cell's contour at the
+    /// safety depth, else its shallowest contour deeper than it (S-52
+    /// DEPCNT02), whatever `s.deep_m` is. None when the cell has no such
+    /// contour. Chosen on each call, so a new setting applies at once.
+    ///
+    /// OpenCPN's `s57chart::SetSafetyContour` also drops a contour deeper
+    /// than the deep contour; S-52 does not, and neither does this.
     pub fn safety_contour_m(&self, s: &S52Settings) -> Option<f64> {
-        self.contours_m
-            .iter()
-            .copied()
-            .find(|v| *v >= s.safety_m)
-            .filter(|v| *v <= s.deep_m)
+        self.contours_m.iter().copied().find(|v| *v >= s.safety_m)
     }
 
     /// The first depth area (DEPARE or DRGARE area, in file order) that
