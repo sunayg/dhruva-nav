@@ -2067,13 +2067,30 @@ mod vectors {
         assert_eq!(cell.name, "DH5TEST1");
         assert_eq!(cell.edition, 7);
         assert_eq!(cell.update, 0);
-        assert_eq!(cell.scale, 22_000);
+        assert_eq!(cell.scale, Some(22_000));
         assert_eq!(cell.warning, None);
         // The depth area under it is listed too, after the points.
         assert!(o.objects.iter().any(|o| o.class == "DEPARE"), "{o:?}");
         // Hidden at zoom 13 (SCAMIN), as on the chart.
         let far_out = objects(&e, BUOY.0, BUOY.1, 13.0);
         assert!(far_out.objects.iter().all(|o| o.class != "BOYLAT"));
+    }
+
+    #[test]
+    fn objects_at_cell_without_scale_has_none() {
+        // A cell with no compilation scale (CSCL 0) is drawn as the
+        // smallest scale, but its scale is not known: not 1:100000000.
+        let f = fixture((0.0, 5.0));
+        write_cell(
+            &f.charts.join("DH5TEST1.000"),
+            CellSpec {
+                compilation_scale: 0,
+                ..CellSpec::default()
+            },
+        );
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(o.cell.expect("cell summary").scale, None);
     }
 
     #[test]

@@ -493,7 +493,8 @@ impl From<ChartObject> for ChartObjectDto {
     }
 }
 
-/// The cell the objects come from. `warning` is set when some of its
+/// The cell the objects come from. `scale` is null when the cell gives
+/// none. `warning` is set when the cell is cancelled or some of its
 /// updates could not be applied.
 #[derive(Debug, Clone)]
 pub struct CellSummaryDto {
@@ -501,7 +502,7 @@ pub struct CellSummaryDto {
     pub edition: u32,
     pub update: u32,
     pub issue_date: String,
-    pub scale: u32,
+    pub scale: Option<u32>,
     pub warning: Option<String>,
 }
 

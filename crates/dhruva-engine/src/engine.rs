@@ -132,9 +132,9 @@ pub struct CellSummary {
     pub edition: u32,
     pub update: u32,
     pub issue_date: String,
-    /// Compilation scale denominator, as in the chart list (when the cell
-    /// gives none, `S57Cell::NO_SCALE`).
-    pub scale: u32,
+    /// Compilation scale denominator; `None` when the cell gives none
+    /// (CSCL 0: the chart list then ranks it as `S57Cell::NO_SCALE`).
+    pub scale: Option<u32>,
     /// Set when the producer has cancelled the cell, or when some of its
     /// update files could not be applied; not for ignored files of
     /// another edition.
@@ -515,7 +515,7 @@ fn cell_summary(meta: &CellMeta) -> CellSummary {
         edition: meta.edition,
         update: meta.update,
         issue_date: meta.issue_date.clone(),
-        scale: meta.scale(),
+        scale: (meta.compilation_scale != 0).then_some(meta.compilation_scale),
         warning: cell_warning(&meta.update_issues).map(str::to_string),
     }
 }

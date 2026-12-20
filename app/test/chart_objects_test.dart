@@ -46,18 +46,21 @@ const _depth = ChartObjectDto(
   ],
 );
 
-ObjectsAtDto answer(List<ChartObjectDto> objects, {String? warning}) =>
-    ObjectsAtDto(
-      cell: CellSummaryDto(
-        name: _cell.name,
-        edition: _cell.edition,
-        update: _cell.update,
-        issueDate: _cell.issueDate,
-        scale: _cell.scale,
-        warning: warning,
-      ),
-      objects: objects,
-    );
+ObjectsAtDto answer(
+  List<ChartObjectDto> objects, {
+  String? warning,
+  int? scale = 22000,
+}) => ObjectsAtDto(
+  cell: CellSummaryDto(
+    name: _cell.name,
+    edition: _cell.edition,
+    update: _cell.update,
+    issueDate: _cell.issueDate,
+    scale: scale,
+    warning: warning,
+  ),
+  objects: objects,
+);
 
 void main() {
   late FakeEngineApi api;
@@ -122,6 +125,19 @@ void main() {
         expect(find.text('Lateral buoy'), findsOneWidget);
         expect(find.text('Depth area'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('unknown_scale_shown_as_unknown_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([_depth], scale: null);
+        await pumpApp(tester, density);
+        await tapChart(tester);
+
+        expect(
+          find.text('US5NY1BE · edition 3 · update 2 · scale unknown'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('null'), findsNothing);
       });
 
       testWidgets('tap_while_editing_route_adds_point_not_sheet_$name', (

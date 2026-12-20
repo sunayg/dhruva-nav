@@ -2862,7 +2862,7 @@ impl SseDecode for crate::api::CellSummaryDto {
         let mut var_edition = <u32>::sse_decode(deserializer);
         let mut var_update = <u32>::sse_decode(deserializer);
         let mut var_issueDate = <String>::sse_decode(deserializer);
-        let mut var_scale = <u32>::sse_decode(deserializer);
+        let mut var_scale = <Option<u32>>::sse_decode(deserializer);
         let mut var_warning = <Option<String>>::sse_decode(deserializer);
         return crate::api::CellSummaryDto {
             name: var_name,
@@ -3412,6 +3412,17 @@ impl SseDecode for Option<crate::api::SimConfigDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::SimConfigDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u32>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -4444,7 +4455,7 @@ impl SseEncode for crate::api::CellSummaryDto {
         <u32>::sse_encode(self.edition, serializer);
         <u32>::sse_encode(self.update, serializer);
         <String>::sse_encode(self.issue_date, serializer);
-        <u32>::sse_encode(self.scale, serializer);
+        <Option<u32>>::sse_encode(self.scale, serializer);
         <Option<String>>::sse_encode(self.warning, serializer);
     }
 }
@@ -4912,6 +4923,16 @@ impl SseEncode for Option<crate::api::SimConfigDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::SimConfigDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u32>::sse_encode(value, serializer);
         }
     }
 }

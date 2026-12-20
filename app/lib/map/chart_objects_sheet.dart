@@ -33,6 +33,7 @@ class ChartObjectsSheet extends StatelessWidget {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     final warning = cell.warning;
+    final scale = cell.scale;
     return SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -46,7 +47,7 @@ class ChartObjectsSheet extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
             child: Text(
               '${cell.name} · edition ${cell.edition} · update ${cell.update}'
-              ' · 1:${cell.scale}',
+              ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
               style: theme.textTheme.bodyMedium,
             ),
           ),

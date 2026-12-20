@@ -2318,6 +2318,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
   WaypointDto dco_decode_box_autoadd_waypoint_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_waypoint_dto(raw);
@@ -2352,7 +2358,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       edition: dco_decode_u_32(arr[1]),
       update: dco_decode_u_32(arr[2]),
       issueDate: dco_decode_String(arr[3]),
-      scale: dco_decode_u_32(arr[4]),
+      scale: dco_decode_opt_box_autoadd_u_32(arr[4]),
       warning: dco_decode_opt_String(arr[5]),
     );
   }
@@ -2704,6 +2710,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SimConfigDto? dco_decode_opt_box_autoadd_sim_config_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_sim_config_dto(raw);
+  }
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
   }
 
   @protected
@@ -3079,6 +3091,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
+  }
+
+  @protected
   WaypointDto sse_decode_box_autoadd_waypoint_dto(
     SseDeserializer deserializer,
   ) {
@@ -3108,7 +3126,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_edition = sse_decode_u_32(deserializer);
     var var_update = sse_decode_u_32(deserializer);
     var var_issueDate = sse_decode_String(deserializer);
-    var var_scale = sse_decode_u_32(deserializer);
+    var var_scale = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_warning = sse_decode_opt_String(deserializer);
     return CellSummaryDto(
       name: var_name,
@@ -3634,6 +3652,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -4034,6 +4063,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_waypoint_dto(
     WaypointDto self,
     SseSerializer serializer,
@@ -4068,7 +4103,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.edition, serializer);
     sse_encode_u_32(self.update, serializer);
     sse_encode_String(self.issueDate, serializer);
-    sse_encode_u_32(self.scale, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.scale, serializer);
     sse_encode_opt_String(self.warning, serializer);
   }
 
@@ -4539,6 +4574,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_sim_config_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
     }
   }
 

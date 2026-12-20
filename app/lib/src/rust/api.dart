@@ -274,14 +274,15 @@ class BridgeError implements FrbException {
 
 enum BridgeErrorKind { store, chart, notFound, notBoatGps, invalidInput, noFix }
 
-/// The cell the objects come from. `warning` is set when some of its
+/// The cell the objects come from. `scale` is null when the cell gives
+/// none. `warning` is set when the cell is cancelled or some of its
 /// updates could not be applied.
 class CellSummaryDto {
   final String name;
   final int edition;
   final int update;
   final String issueDate;
-  final int scale;
+  final int? scale;
   final String? warning;
 
   const CellSummaryDto({
@@ -289,7 +290,7 @@ class CellSummaryDto {
     required this.edition,
     required this.update,
     required this.issueDate,
-    required this.scale,
+    this.scale,
     this.warning,
   });
 
