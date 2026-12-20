@@ -15,3 +15,9 @@
 
 # Controller scratch files
 .superpowers/
+
+# Test charts staged into the profile APK for the tablet check (NOAA data)
+/app/android/app/src/profile/assets/
+
+# Results of the tablet and desktop performance runs
+/build/
