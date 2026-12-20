@@ -75,6 +75,10 @@ fn write_record(fields: &[(String, Vec<u8>)], ddr_record: bool) -> Vec<u8> {
     let entry = tag_w + len_w + pos_w;
     let base = 24 + entry * fields.len() + 1;
     let total = base + area_len;
+    assert!(
+        total <= 99_999,
+        "record of {total} bytes does not fit the leader's 5-digit record length (max 99999)"
+    );
 
     let mut out = Vec::with_capacity(total);
     out.extend(format!("{total:05}").bytes());

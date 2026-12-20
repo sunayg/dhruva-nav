@@ -199,3 +199,41 @@ fn damaged_bytes_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn deeply_nested_format_is_corrupt() {
+    let depth = 10_000;
+    let format = format!("{}A{}", "(".repeat(depth), ")".repeat(depth));
+    let ddr = vec![DdrSpec::new("DEEP", "Deep", false, &["X"], &format)];
+    let bytes = write_iso8211(&ddr, &[]);
+    assert!(matches!(Iso8211::open(&bytes), Err(S57Error::Corrupt(_))));
+}
+
+fn single_row_ddr() -> Vec<DdrSpec> {
+    vec![DdrSpec::new(
+        "PAIR",
+        "Pair",
+        false,
+        &["A", "B"],
+        "(b22,b22)",
+    )]
+}
+
+#[test]
+fn non_repeating_field_gives_one_row() {
+    let d = [b22(1), b22(2)].concat();
+    let bytes = write_iso8211(&single_row_ddr(), &[vec![("PAIR".to_string(), d)]]);
+    let (iso, records) = Iso8211::open(&bytes).unwrap();
+    assert!(!iso.fields["PAIR"].repeating);
+    let rows = records[0].fields[0].subfields(&iso.fields["PAIR"]).unwrap();
+    assert_eq!(rows, vec![vec![Value::Int(1), Value::Int(2)]]);
+}
+
+#[test]
+fn non_repeating_field_with_extra_data_is_corrupt() {
+    let d = [b22(1), b22(2), b22(3), b22(4)].concat();
+    let bytes = write_iso8211(&single_row_ddr(), &[vec![("PAIR".to_string(), d)]]);
+    let (iso, records) = Iso8211::open(&bytes).unwrap();
+    let r = records[0].fields[0].subfields(&iso.fields["PAIR"]);
+    assert!(matches!(r, Err(S57Error::Corrupt(_))));
+}

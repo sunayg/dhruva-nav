@@ -17,6 +17,8 @@ const UT: u8 = 0x1F;
 const FT: u8 = 0x1E;
 const LEADER_LEN: usize = 24;
 /// Most subfield formats one field may expand to (guards `99999A` style input).
+/// Deepest bracket nesting accepted in format controls.
+const MAX_NESTING: usize = 8;
 const MAX_FORMATS: usize = 4096;
 
 /// How one subfield is stored.
@@ -40,6 +42,8 @@ pub enum SubfieldFormat {
 pub struct DdrField {
     pub tag: String,
     pub name: String,
+    /// The array descriptor starts with `*`: the subfield group repeats.
+    pub repeating: bool,
     /// Subfield label and format, in order, with repeat counts expanded.
     pub subfields: Vec<(String, SubfieldFormat)>,
 }
@@ -224,6 +228,7 @@ fn parse_ddr_field(tag: &str, data: &[u8], control_len: usize) -> Result<DdrFiel
             "multi-dimensional array descriptor in {tag}"
         )));
     }
+    let repeating = array.starts_with(b"*");
     let array = array.strip_prefix(b"*").unwrap_or(array);
     let labels: Vec<String> = if array.is_empty() {
         Vec::new()
@@ -246,6 +251,7 @@ fn parse_ddr_field(tag: &str, data: &[u8], control_len: usize) -> Result<DdrFiel
     Ok(DdrField {
         tag: tag.to_owned(),
         name,
+        repeating,
         subfields,
     })
 }
@@ -260,34 +266,41 @@ fn parse_formats(s: &[u8]) -> Result<Vec<SubfieldFormat>, S57Error> {
         None => s,
     };
     let mut out = Vec::new();
-    parse_format_list(inner, &mut out)?;
+    parse_format_list(inner, &mut out, 0)?;
     Ok(out)
 }
 
-fn parse_format_list(s: &[u8], out: &mut Vec<SubfieldFormat>) -> Result<(), S57Error> {
+fn parse_format_list(
+    s: &[u8],
+    out: &mut Vec<SubfieldFormat>,
+    depth: usize,
+) -> Result<(), S57Error> {
+    if depth > MAX_NESTING {
+        return corrupt("format controls nested too deeply");
+    }
     if s.is_empty() {
         return Ok(());
     }
     // Split at top-level commas.
-    let mut depth = 0usize;
+    let mut nest = 0usize;
     let mut start = 0;
     let mut items: Vec<&[u8]> = Vec::new();
     for (i, &c) in s.iter().enumerate() {
         match c {
-            b'(' => depth += 1,
+            b'(' => nest += 1,
             b')' => {
-                depth = depth
+                nest = nest
                     .checked_sub(1)
                     .ok_or_else(|| S57Error::Corrupt("unbalanced format controls".into()))?;
             }
-            b',' if depth == 0 => {
+            b',' if nest == 0 => {
                 items.push(&s[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    if depth != 0 {
+    if nest != 0 {
         return corrupt("unbalanced format controls");
     }
     items.push(&s[start..]);
@@ -304,7 +317,7 @@ fn parse_format_list(s: &[u8], out: &mut Vec<SubfieldFormat>) -> Result<(), S57E
         let body = &item[digits..];
         let mut one = Vec::new();
         if body.starts_with(b"(") && body.ends_with(b")") {
-            parse_format_list(&body[1..body.len() - 1], &mut one)?;
+            parse_format_list(&body[1..body.len() - 1], &mut one, depth + 1)?;
         } else {
             one.push(parse_one_format(body)?);
         }
@@ -447,8 +460,9 @@ fn read_value(data: &[u8], pos: &mut usize, fmt: &SubfieldFormat) -> Result<Valu
 
 impl Field {
     /// Decode the field's data with its descriptive field. Returns one inner
-    /// `Vec` per repetition of the subfield group (one for a non-repeating
-    /// field, none for an empty field).
+    /// `Vec` per repetition of the subfield group (exactly one for a
+    /// non-repeating field, extra data being an error; any number for a
+    /// repeating one, none for an empty field).
     pub fn subfields(&self, ddr: &DdrField) -> Result<Vec<Vec<Value>>, S57Error> {
         let mut reps = Vec::new();
         if ddr.subfields.is_empty() {
@@ -465,6 +479,12 @@ impl Field {
                 return corrupt(format!("field {} repetition has no data", self.tag));
             }
             reps.push(row);
+            if !ddr.repeating {
+                if pos < self.data.len() {
+                    return corrupt(format!("field {} has data after its one row", self.tag));
+                }
+                break;
+            }
         }
         Ok(reps)
     }
