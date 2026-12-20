@@ -379,6 +379,75 @@ fn overlapping_labels_keep_higher_priority() {
 }
 
 #[test]
+fn soundings_of_one_feature_declutter() {
+    // Two soundings of one SOUNDG feature, 1 m apart: only one is drawn.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let soundg = feature(
+        "SOUNDG",
+        Geometry::Soundings(vec![(at, 4.2), (ll(40.07001, -73.95), 7.5)]),
+        &[],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![soundg]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert_eq!(ids, [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")]);
+}
+
+#[test]
+fn obstruction_that_is_no_danger_gives_way() {
+    // An obstruction deeper than the safety depth is not an isolated
+    // danger: its symbol is an ordinary label, and the buoy (higher
+    // display priority) beside it stays.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let deep = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.01)]),
+        &[("DRVAL1", "20"), ("DRVAL2", "30")],
+    );
+    let rock = feature(
+        "OBSTRN",
+        Geometry::Point(at),
+        &[("VALSOU", "15"), ("WATLEV", "3")],
+    );
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(ll(40.07001, -73.95)),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let buoy_symbol = match &dhruva_s52::portray(
+        &buoy,
+        lib(),
+        &S52Settings::default(),
+        &dhruva_s52::CellContext::empty(),
+    )[..]
+    {
+        [(dhruva_s52::Instruction::Symbol { name, .. }, _)] => symbol_id(name),
+        other => panic!("{other:?}"),
+    };
+    let cell = hand_cell(10_000, square(at, 0.05), vec![deep, rock, buoy]);
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    );
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert!(!ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
+    assert!(ids.contains(&buoy_symbol), "{ids:?}");
+}
+
+#[test]
 fn isolated_danger_is_never_dropped() {
     let z = 15;
     let at = ll(40.07, -73.95);

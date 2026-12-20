@@ -31,11 +31,12 @@
 //! units so two tiles never both claim it. Labels with an anchor within 64
 //! units outside the tile still take part in placement, so this tile's
 //! labels give way to them, but are not drawn here. Labels are placed with
-//! isolated dangers (OBSTRN, WRECKS, UWTROC symbols) first, never dropped;
+//! isolated dangers (symbol groups holding ISODGR01) first, never dropped;
 //! then by display priority, highest first; at one priority symbols before
 //! text; then finer cells first, then file order. A label whose box
 //! overlaps one placed before (of another feature) is dropped. Each
-//! sounding is one label: its digits are placed or dropped together. Area
+//! sounding is one label, and its own feature for placement: its digits are
+//! placed or dropped together, and it gives way to other soundings. Area
 //! patterns, complex-line symbols and light arcs are not labels.
 //!
 //! # Sizes
@@ -88,8 +89,12 @@ const TEXT_WIDTH_PER_CHAR: f64 = 0.6;
 const M_PER_PX_Z0: f64 = 156_543.033_928_040_97;
 /// `px_per_mm` is kept in this range (a bad value becomes the app's).
 const PX_PER_MM_RANGE: (f32, f32) = (0.5, 50.0);
-/// Classes whose symbols are dangers: placed first and never dropped.
-const DANGER_CLASSES: &[&str] = &["OBSTRN", "WRECKS", "UWTROC"];
+/// The isolated danger symbol (UDWHAZ03's output): a label holding it is
+/// placed first and never dropped.
+const ISOLATED_DANGER: &str = "ISODGR01";
+/// Set in a sounding's label owner, so each sounding is its own feature
+/// for placement (the soundings of one SOUNDG feature declutter).
+const SOUNDING_OWNER: u64 = 1 << 63;
 
 // Drawing order within one display priority.
 const RANK_AREA: u8 = 0;
@@ -418,6 +423,7 @@ struct Builder<'a> {
     colours: Colours<'a>,
     scale: f64,
     question_mark: Option<u16>,
+    isolated_danger: Option<u16>,
     labels: Vec<Label>,
     sections: Vec<Section>,
     seq: u64,
@@ -434,6 +440,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         fr,
         colours: Colours::new(lib),
         question_mark: lib.symbol("QUESMRK1").map(|d| d.id),
+        isolated_danger: lib.symbol(ISOLATED_DANGER).map(|d| d.id),
         labels: Vec::new(),
         sections: Vec::new(),
         seq: 0,
@@ -589,7 +596,7 @@ impl Builder<'_> {
         covered: &[Vec<P>],
     ) {
         if let Geometry::Soundings(soundings) = &f.geometry {
-            self.soundings(f, soundings, ctx, section, owner, covered);
+            self.soundings(f, soundings, ctx, section, covered);
             return;
         }
         let instructions = portray(f, self.lib, self.s, ctx);
@@ -723,7 +730,9 @@ impl Builder<'_> {
         if !group.is_empty()
             && let Some(a) = anchor
         {
-            let force = DANGER_CLASSES.contains(&f.class.as_str());
+            let force = group
+                .iter()
+                .any(|(id, _)| Some(*id) == self.isolated_danger);
             self.symbol_label(a, &group, group_priority, force, section, owner, covered);
         }
     }
@@ -737,7 +746,6 @@ impl Builder<'_> {
         soundings: &[(LatLon, f64)],
         ctx: &CellContext,
         section: usize,
-        owner: u64,
         covered: &[Vec<P>],
     ) {
         let Some(&(_, priority)) = portray(f, self.lib, self.s, ctx).first() else {
@@ -760,7 +768,10 @@ impl Builder<'_> {
                 .map(|id| (id, 0.0))
                 .collect();
             if !group.is_empty() {
-                self.symbol_label(w, &group, priority, false, section, owner, covered);
+                // Its own owner: soundings of one feature must not all
+                // be exempt from each other.
+                let own = SOUNDING_OWNER | self.next_seq();
+                self.symbol_label(w, &group, priority, false, section, own, covered);
             }
         }
     }
