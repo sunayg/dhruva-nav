@@ -830,17 +830,24 @@ class _ChartScreenState extends State<ChartScreen> {
                       Positioned(
                         right: 16,
                         bottom: 16,
+                        top: 0,
+                        // A Wrap, not a Column: on a short screen (landscape,
+                        // banners showing) the buttons start a second column
+                        // instead of overflowing.
                         child: SafeArea(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                          child: Wrap(
+                            direction: Axis.vertical,
+                            alignment: WrapAlignment.end,
+                            runAlignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.end,
+                            spacing: 16,
+                            runSpacing: 16,
                             children: [
                               GroupButton(
                                 key: const Key('groupButton'),
                                 name: _groupName,
                                 onPressed: _openGroups,
                               ),
-                              const SizedBox(height: 16),
                               FloatingActionButton(
                                 key: const Key('menuButton'),
                                 heroTag: null,
@@ -848,7 +855,6 @@ class _ChartScreenState extends State<ChartScreen> {
                                 onPressed: _openMenu,
                                 child: const Icon(Icons.menu),
                               ),
-                              const SizedBox(height: 16),
                               FloatingActionButton(
                                 key: const Key('colourModeButton'),
                                 heroTag: null,
@@ -860,7 +866,6 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ColourModeDto.night => Icons.dark_mode,
                                 }),
                               ),
-                              const SizedBox(height: 16),
                               FloatingActionButton(
                                 key: const Key('centreButton'),
                                 heroTag: null,

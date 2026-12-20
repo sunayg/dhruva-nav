@@ -249,4 +249,32 @@ void main() {
       expect(t.text.style?.color, isNot(white));
     }
   });
+
+  for (final size in const [Size(360, 640), Size(640, 360), Size(320, 480)]) {
+    testWidgets('small_viewport_${size.width.toInt()}x${size.height.toInt()}_'
+        'with_banners_does_not_overflow', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      api.simulating.value = true;
+      final gps = ValueNotifier<String?>('Location is off');
+      await tester.pumpWidget(DhruvaApp(api: api, gpsOff: gps));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.takeException(), isNull);
+      for (final k in const [
+        'groupButton',
+        'menuButton',
+        'colourModeButton',
+        'centreButton',
+      ]) {
+        final f = find.byKey(Key(k));
+        expect(f, findsOneWidget, reason: k);
+        final r = tester.getRect(f);
+        expect(r.shortestSide, greaterThanOrEqualTo(48), reason: k);
+        expect(r.top, greaterThanOrEqualTo(0), reason: k);
+      }
+      await openSheet(tester);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
