@@ -42,7 +42,8 @@ pub struct UpdateIssue {
 
 /// The update files of the base cell `base`: files beside it with the same
 /// stem in any case (copies may change the case of names) and a 3-digit
-/// extension `001`–`999`, sorted by number.
+/// extension `001`–`999`, sorted by number. Only regular files (through
+/// links) and links that lead nowhere are listed.
 pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
     let Some(stem) = base.file_stem().and_then(|s| s.to_str()) else {
         return Vec::new();
@@ -56,7 +57,10 @@ pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
     };
     let mut out: Vec<(u32, PathBuf)> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        // Through links. Not a folder, FIFO, socket or device: reading a
+        // FIFO would block. A link that leads nowhere is kept, to be
+        // reported as an update that could not be read.
+        .filter(|e| std::fs::metadata(e.path()).map_or(true, |m| m.is_file()))
         .filter_map(|e| {
             let path = e.path();
             if !path.file_stem()?.to_str()?.eq_ignore_ascii_case(stem) {

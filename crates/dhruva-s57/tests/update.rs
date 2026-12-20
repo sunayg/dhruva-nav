@@ -125,6 +125,33 @@ fn update_files_match_stem_any_case() {
     );
 }
 
+/// Make a FIFO at `path`; false if `mkfifo` cannot be run here.
+fn mkfifo(path: &Path) -> bool {
+    match std::process::Command::new("mkfifo").arg(path).status() {
+        Ok(status) => {
+            assert!(status.success(), "mkfifo {}", path.display());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn update_files_skip_fifos_keep_dangling_links() {
+    // Reading a FIFO blocks until something writes to it: it must never
+    // be taken for an update file. A dangling link is still listed, so
+    // it is reported (ruling R5a).
+    let f = fixture();
+    f.update(1, vec![set_colour(2, "4")]);
+    if !mkfifo(&f.path(2)) {
+        eprintln!("mkfifo not found: skipped");
+        return;
+    }
+    std::os::unix::fs::symlink(f.dir.path().join("gone"), f.path(3)).unwrap();
+    let got: Vec<u32> = update_files(&f.base).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(got, [1, 3]);
+}
+
 #[test]
 fn base_only_has_no_issues() {
     let cell = fixture().open();

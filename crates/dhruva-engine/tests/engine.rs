@@ -2203,6 +2203,51 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_skips_fifo_text_file() {
+        // A FIFO named as the TXTDSC file, in the same case or another:
+        // opening it would block the tap for good.
+        for fifo_name in ["DH5NOTE.TXT", "dh5note.txt"] {
+            let f = fixture((0.0, 5.0));
+            write_update(
+                &f.charts.join("DH5TEST1.001"),
+                &UpdateSpec {
+                    name: "DH5TEST1".into(),
+                    edition: 7,
+                    update: 1,
+                    records: vec![UpdateRecord::ModifyAttrs {
+                        rcid: BOYLAT_RCID,
+                        rver: 2,
+                        set: vec![(TXTDSC, "DH5NOTE.TXT".into())],
+                    }],
+                },
+            );
+            let fifo = f.charts.join(fifo_name);
+            match std::process::Command::new("mkfifo").arg(&fifo).status() {
+                Ok(s) => assert!(s.success()),
+                Err(_) => {
+                    eprintln!("mkfifo not found: skipped");
+                    return;
+                }
+            }
+            let e = std::sync::Arc::new(open_fx(&f));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::sync::Arc::clone(&e);
+            std::thread::spawn(move || {
+                let o = objects(&worker, BUOY.0, BUOY.1, 17.0);
+                let _ = tx.send(buoy_of(&o).text.clone());
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                Ok(text) => assert_eq!(text, None, "{fifo_name}"),
+                Err(_) => {
+                    // Let the blocked reader go before failing.
+                    drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+                    panic!("objects_at blocked on the FIFO {fifo_name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn objects_at_reads_txtdsc_any_case() {
         let f = fixture((0.0, 5.0));
         let set_txtdsc = |update: u32, rver: u16, value: &str| {

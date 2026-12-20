@@ -571,7 +571,8 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
 /// `folder` only: any path in `value` (with `/` or `\`) is dropped. The
 /// file of that exact name, else the one file whose name matches ignoring
 /// ASCII case (copies may change the case of names, as for update files).
-/// Read lossily as UTF-8; `None` if it cannot be read.
+/// Only a regular file is read, never a FIFO or device. Read lossily as
+/// UTF-8; `None` if it cannot be read.
 fn read_text_file(folder: &Path, value: &str) -> Option<String> {
     let name = value.rsplit(['/', '\\']).next()?.trim();
     if name.is_empty() || name == "." || name == ".." {
@@ -581,11 +582,12 @@ fn read_text_file(folder: &Path, value: &str) -> Option<String> {
     let path = if exact.is_file() {
         exact
     } else {
+        // Regular files only (through links): opening a FIFO would block.
         let mut matches = std::fs::read_dir(folder).ok()?.flatten().filter(|e| {
             e.file_name()
                 .to_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                && e.file_type().is_ok_and(|t| !t.is_dir())
+                && e.path().is_file()
         });
         let only = matches.next()?;
         if matches.next().is_some() {
