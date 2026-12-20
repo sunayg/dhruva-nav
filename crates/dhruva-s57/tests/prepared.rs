@@ -190,6 +190,17 @@ fn features_in_returns_only_intersecting() {
 }
 
 #[test]
+fn depth_contours_are_listed_once_per_cell() {
+    let f = fixture(CellSpec::default());
+    let cell = open_prepared(&f.cell, &f.cache).unwrap();
+    // The test cell's one DEPCNT has VALDCO 5.
+    assert_eq!(cell.depth_contours_m(), &[5.0]);
+    // Reopened from its .dpc: the same list.
+    let again = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(again.depth_contours_m(), &[5.0]);
+}
+
+#[test]
 fn query_crossing_180_is_handled() {
     let f = fixture(CellSpec::default());
     let p = open_prepared(&f.cell, &f.cache).unwrap();

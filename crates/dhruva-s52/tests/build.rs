@@ -8,9 +8,9 @@ mod s57_writer;
 
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat};
 use dhruva_s52::{
-    CacheKey, DRAW_LIST_CACHE_BYTES, DisplayCategory, DrawItem, DrawList, DrawListCache,
-    LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings, VectorRequest, build_draw_list,
-    view_scale,
+    CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DisplayCategory, DrawItem, DrawList,
+    DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings, VectorRequest,
+    build_draw_list, view_scale,
 };
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, SQUARE, write_cell};
@@ -1491,6 +1491,17 @@ fn real_cell_densest_tiles() {
         .join(format!("{name}.000"));
     let cache = tempfile::tempdir().unwrap();
     let cell = open_prepared(&path, cache.path()).unwrap();
+    // The builder makes one context per cell per tile: time that alone.
+    let runs = 1000;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        std::hint::black_box(CellContext::new(std::hint::black_box(&cell)));
+    }
+    println!(
+        "CellContext::new on {name} ({} features): {:.0} ns",
+        cell.cell.features.len(),
+        start.elapsed().as_secs_f64() * 1e9 / f64::from(runs)
+    );
     let q = symbol_id("QUESMRK1");
     let settings = other();
     let mut all_soundings = 0;

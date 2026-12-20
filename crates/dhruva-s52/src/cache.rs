@@ -48,7 +48,7 @@ pub fn settings_hash(s: &S52Settings) -> u64 {
 /// Least-recently-used cache of encoded draw lists, bounded by the total
 /// of their byte lengths. A list larger than the bound is not kept.
 pub struct DrawListCache {
-    lists: LruCache<CacheKey, Arc<[u8]>>,
+    lists: LruCache<CacheKey, Arc<Vec<u8>>>,
     held: usize,
     max_bytes: usize,
 }
@@ -63,13 +63,13 @@ impl DrawListCache {
     }
 
     /// The list for `key`, now the most recently used.
-    pub fn get(&mut self, key: &CacheKey) -> Option<Arc<[u8]>> {
+    pub fn get(&mut self, key: &CacheKey) -> Option<Arc<Vec<u8>>> {
         self.lists.get(key).cloned()
     }
 
     /// Keeps `bytes` for `key`, dropping the least recently used lists
     /// until the total fits.
-    pub fn insert(&mut self, key: CacheKey, bytes: Arc<[u8]>) {
+    pub fn insert(&mut self, key: CacheKey, bytes: Arc<Vec<u8>>) {
         if let Some(old) = self.lists.pop(&key) {
             self.held -= old.len();
         }

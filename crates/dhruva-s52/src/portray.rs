@@ -7,7 +7,8 @@ use crate::csp::{self, conditional};
 use crate::instruction::{self, Instruction, Parsed, Rotation};
 use crate::{Library, Lookup, LookupTable, S52Settings};
 use dhruva_core::{Bounds, LatLon};
-use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
+use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, depth_contours};
+use std::borrow::Cow;
 
 /// What conditional symbology procedures need beyond the feature itself:
 /// the other features of its cell (for the depth area around a danger)
@@ -15,8 +16,10 @@ use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
 #[derive(Clone, Default)]
 pub struct CellContext<'a> {
     source: Source<'a>,
-    /// Every DEPCNT VALDCO of the cell, sorted, without repeats.
-    contours_m: Vec<f64>,
+    /// Every DEPCNT VALDCO of the cell, sorted, without repeats. Borrowed
+    /// from a prepared cell (made once per cell, so a context per tile
+    /// costs nothing), owned for a plain list of features.
+    contours_m: Cow<'a, [f64]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -32,7 +35,7 @@ impl<'a> CellContext<'a> {
     pub fn new(cell: &'a PreparedCell) -> CellContext<'a> {
         CellContext {
             source: Source::Cell(cell),
-            contours_m: contours(&cell.cell.features),
+            contours_m: Cow::Borrowed(cell.depth_contours_m()),
         }
     }
 
@@ -40,7 +43,7 @@ impl<'a> CellContext<'a> {
     pub fn from_features(features: &'a [Feature]) -> CellContext<'a> {
         CellContext {
             source: Source::Slice(features),
-            contours_m: contours(features),
+            contours_m: Cow::Owned(depth_contours(features)),
         }
     }
 
@@ -92,18 +95,6 @@ impl<'a> CellContext<'a> {
                 && matches!(&f.geometry, Geometry::Area(rings) if inside(rings, p))
         })
     }
-}
-
-fn contours(features: &[Feature]) -> Vec<f64> {
-    let mut v: Vec<f64> = features
-        .iter()
-        .filter(|f| f.class == "DEPCNT")
-        .filter_map(|f| f.attrs.get("VALDCO")?.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .collect();
-    v.sort_by(f64::total_cmp);
-    v.dedup();
-    v
 }
 
 /// Even-odd test over all rings (holes included).

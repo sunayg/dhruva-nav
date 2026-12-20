@@ -7,9 +7,16 @@
 //!   follower, track recorder, latest fix and the cached Boat GPS answer.
 //!   Every fix and tick runs under it, so they are handled one at a time in
 //!   order.
-//! * `charts` (a `Mutex`) only guards a swap of the chart set. Tiles are
-//!   rendered with no engine lock held: the method clones the
-//!   `Arc<TileRenderer>` and lets go. Chart scans also run without a lock.
+//! * `charts` (a `Mutex`) only guards a swap of the chart set, the S-52
+//!   settings and the draw-list cache. Tiles are rendered with no engine
+//!   lock held: the method clones the `Arc<TileRenderer>` and lets go.
+//!   Chart scans also run without a lock.
+//! * Vector tiles: `vector_tile` takes the renderer, the S-52 settings and
+//!   the chart generation in one go under `charts`, builds the draw list
+//!   with no lock held, and keeps it only if the generation has not moved
+//!   meanwhile. Every change of what is drawn (a scan installed, a group,
+//!   detail, hidden chart or S-52 settings change) bumps the generation
+//!   and empties the cache, so a cached list never outlives it.
 //! * The first chart scan runs on its own thread, started after the anchor
 //!   watch is restored and the tick thread runs, so a slow or huge chart
 //!   folder never delays the watch. Until it ends the chart set is empty;
@@ -49,9 +56,14 @@ use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, QuiltSettings, TileRenderer,
+    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, QuiltSettings, ScanOptions,
+    TileRenderer,
 };
 use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
+use dhruva_s52::{
+    CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, S52Settings, VectorRequest,
+    build_draw_list,
+};
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
@@ -66,13 +78,24 @@ type Result<T> = std::result::Result<T, EngineError>;
 /// Source of "now" for every timer in the engine.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
+/// One S-52 symbol: (id, atlas rect x/y/w/h in pixels, pivot in pixels
+/// from the rect's top-left, drawn width and height in millimetres).
+pub type S52Symbol = (u16, [u16; 4], [i16; 2], [f32; 2]);
+
 const DB_FILE: &str = "dhruva.sqlite";
+/// Folder in the data folder for prepared ENC cells (`.dpc`): only a cache,
+/// kept across restarts so a cell is not parsed again.
+const PREPARED_DIR: &str = "prepared";
+/// Highest zoom a tile is drawn at (as the raster renderer).
+const MAX_ZOOM: u8 = 22;
 const KEY_ANCHOR: &str = "anchor";
 const KEY_BOAT_GPS: &str = "boat_gps";
 const KEY_CHART_DIRS: &str = "chart_dirs";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 const KEY_DETAIL: &str = "chart_detail";
 const KEY_HIDDEN: &str = "hidden_charts";
+/// S-52 display settings, as JSON.
+const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
@@ -146,8 +169,9 @@ struct Charts {
     renderer: Arc<TileRenderer>,
     catalog: Arc<Catalog>,
     errors: Vec<(PathBuf, String)>,
-    /// Counts installed chart sets (the first scan's result is installed
-    /// only if this has not moved since it started).
+    /// Moves with every change of what is drawn: a chart set installed,
+    /// a quilt setting or the S-52 settings changed. Keys the draw-list
+    /// cache.
     generation: u64,
     /// A chart scan has been installed (by `set_chart_dirs` or the first
     /// scan); the first scan's result is dropped if one has.
@@ -161,6 +185,11 @@ struct Charts {
     /// The first scan has finished (installed or dropped) and its event
     /// has been sent.
     first_scan_done: bool,
+    /// The S-52 display settings, as last saved.
+    s52: S52Settings,
+    /// Encoded draw lists of vector tiles; an empty list means "no ENC in
+    /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
+    vectors: DrawListCache,
 }
 
 impl Charts {
@@ -174,7 +203,13 @@ impl Charts {
                 hidden: self.hidden.clone(),
             },
         ));
+        self.drawing_changed();
+    }
+
+    /// What is drawn has changed: cached draw lists are stale.
+    fn drawing_changed(&mut self) {
         self.generation += 1;
+        self.vectors.clear();
     }
 
     /// Install a scan's result.
@@ -211,6 +246,8 @@ fn normalise_group(g: &ChartGroup) -> ChartGroup {
 struct Inner {
     clock: Clock,
     db_path: PathBuf,
+    /// Where ENC cells are prepared (`data_dir/prepared`).
+    prepared_dir: PathBuf,
     core: Mutex<Core>,
     charts: Mutex<Charts>,
     /// Signalled when `first_scan_done` is set.
@@ -245,14 +282,25 @@ fn usable_for_nav(fix: &PositionFix) -> bool {
             .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
 }
 
-fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
-    let report = Catalog::scan(dirs);
+/// Scan `dirs`, ENC cells prepared in `prepared_dir` (kept across runs).
+fn scan(dirs: &[PathBuf], prepared_dir: &Path) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
+    let report = Catalog::scan_with_options(dirs, &ScanOptions::new(prepared_dir.to_path_buf()));
     let errors = report
         .errors
         .into_iter()
         .map(|(p, e)| (p, e.to_string()))
         .collect();
     (Arc::new(report.catalog), errors)
+}
+
+/// The tile, if it is on the world at a zoom the renderers draw.
+fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
+    if z > MAX_ZOOM || u64::from(x) >= 1u64 << z || u64::from(y) >= 1u64 << z {
+        return Err(EngineError::InvalidInput(format!(
+            "tile {z}/{x}/{y} is off the world"
+        )));
+    }
+    Ok(TileId { z, x, y })
 }
 
 /// Draw one small-scale tile on a background thread so the base map's
@@ -358,6 +406,22 @@ impl Engine {
             }),
             None => None,
         };
+        let s52 = match store.get_setting(KEY_S52)? {
+            Some(json) => match serde_json::from_str::<S52Settings>(&json) {
+                Ok(s) => match s.validate() {
+                    Ok(()) => s,
+                    Err(e) => {
+                        eprintln!("dhruva: stored S-52 settings are invalid ({e}): {json}");
+                        S52Settings::default()
+                    }
+                },
+                Err(e) => {
+                    eprintln!("dhruva: stored S-52 settings are unreadable ({e}): {json}");
+                    S52Settings::default()
+                }
+            },
+            None => S52Settings::default(),
+        };
         let renderer = Arc::new(TileRenderer::new(
             catalog.clone(),
             QuiltSettings {
@@ -371,6 +435,7 @@ impl Engine {
         let inner = Arc::new(Inner {
             clock,
             db_path,
+            prepared_dir: cfg.data_dir.join(PREPARED_DIR),
             core: Mutex::new(Core {
                 store,
                 boat_gps,
@@ -395,6 +460,8 @@ impl Engine {
                 group,
                 hidden,
                 first_scan_done: false,
+                s52,
+                vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
@@ -415,9 +482,10 @@ impl Engine {
 
         // Only now, with the watch restored and ticking, read the charts.
         let weak = Arc::downgrade(&inner);
+        let prepared_dir = inner.prepared_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs));
+            .spawn(move || first_scan(weak, dirs, prepared_dir));
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");
@@ -469,6 +537,141 @@ impl Engine {
             .map_err(|e| EngineError::Chart(e.to_string()))
     }
 
+    /// The encoded draw list (`dhruva_s52::DrawList`) of one tile, from
+    /// the ENC cells the quilt selects for it; `None` when it selects none.
+    /// Not tied to a colour mode: colours are indices into
+    /// [`Engine::s52_colours`]. `px_per_mm` sizes symbols, text and lines
+    /// (a bad value becomes the app's). A cached list is returned as is,
+    /// without a copy. A cell that cannot be loaded is skipped (and named
+    /// on stderr); a tile off the world is `InvalidInput`.
+    pub fn vector_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        let tile = checked_tile(z, x, y)?;
+        let (renderer, settings, key) = {
+            let mut c = lock(&self.inner.charts);
+            let key = CacheKey::new(tile, &c.s52, px_per_mm, c.generation);
+            if let Some(hit) = c.vectors.get(&key) {
+                return Ok((!hit.is_empty()).then_some(hit));
+            }
+            (c.renderer.clone(), c.s52.clone(), key)
+        };
+        // Built with no lock held.
+        let (sources, clip_out) = renderer.vector_cells_for(tile);
+        let cells: Vec<_> = sources
+            .iter()
+            .filter_map(|s| {
+                let enc = s.as_vector()?;
+                enc.prepared()
+                    .map_err(|e| eprintln!("dhruva: vector chart skipped: {e}"))
+                    .ok()
+            })
+            .collect();
+        let bytes = if cells.is_empty() {
+            Arc::new(Vec::new())
+        } else {
+            let req = VectorRequest {
+                tile,
+                settings,
+                px_per_mm,
+                clip_out,
+            };
+            let refs: Vec<_> = cells.iter().map(|c| c.as_ref()).collect();
+            let list = catch_unwind(AssertUnwindSafe(|| {
+                build_draw_list(&refs, &req, Library::builtin()).encode()
+            }))
+            .map_err(|_| {
+                EngineError::Chart(format!("vector tile {z}/{x}/{y} could not be drawn"))
+            })?;
+            Arc::new(list)
+        };
+        {
+            let mut c = lock(&self.inner.charts);
+            // Kept only if nothing changed while it was built.
+            if c.generation == key.generation {
+                c.vectors.insert(key, bytes.clone());
+            }
+        }
+        Ok((!bytes.is_empty()).then_some(bytes))
+    }
+
+    /// The S-52 colour table of `mode`: index = colour id of a draw list.
+    pub fn s52_colours(&self, mode: ColourMode) -> Vec<[u8; 4]> {
+        let lib = Library::builtin();
+        lib.colour_tokens()
+            .iter()
+            .map(|t| lib.colour(t, mode))
+            .collect()
+    }
+
+    /// The S-52 symbol atlas of `mode`, as PNG bytes.
+    pub fn s52_atlas(&self, mode: ColourMode) -> Vec<u8> {
+        Library::builtin().atlas_png(mode).to_vec()
+    }
+
+    /// Every symbol, indexed by id: (id, atlas rect x/y/w/h in pixels,
+    /// pivot in pixels from the rect's top-left, drawn width and height in
+    /// millimetres). A draw list's symbols are already turned.
+    pub fn s52_symbols(&self) -> Vec<S52Symbol> {
+        Library::builtin()
+            .symbols()
+            .iter()
+            .map(|d| (d.id, d.atlas_rect, d.pivot, d.size_mm))
+            .collect()
+    }
+
+    pub fn s52_settings(&self) -> S52Settings {
+        lock(&self.inner.charts).s52.clone()
+    }
+
+    /// Save new S-52 display settings. The contour depths must be in order
+    /// and within 0 to 1000 m (`S52Settings::validate`: deeper than any
+    /// contour a chart has; NaN and infinities fail), else `InvalidInput`
+    /// and nothing changes. Cached vector tiles are dropped and
+    /// `ChartsChanged` sent.
+    pub fn set_s52_settings(&self, s: S52Settings) -> Result<()> {
+        s.validate().map_err(EngineError::InvalidInput)?;
+        let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
+        let core = lock(&self.inner.core);
+        core.store.set_setting(KEY_S52, &json)?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.s52 = s;
+            c.drawing_changed();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// PNG bytes of one tile: the raster tile with the tile's draw list
+    /// painted over it in `mode`. The headless image path; the app paints
+    /// draw lists itself.
+    pub fn render_tile_with_vectors(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+        px_per_mm: f32,
+    ) -> Result<Vec<u8>> {
+        let png = self.render_tile(z, x, y, mode)?;
+        let Some(bytes) = self.vector_tile(z, x, y, px_per_mm)? else {
+            return Ok(png);
+        };
+        let chart = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
+        let list = DrawList::decode(&bytes).map_err(chart)?;
+        let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| chart(e.to_string()))?;
+        catch_unwind(AssertUnwindSafe(|| {
+            dhruva_s52::paint(&list, Library::builtin(), mode, px_per_mm, &mut canvas)
+        }))
+        .map_err(|_| chart("vector painting failed".into()))?;
+        canvas.encode_png().map_err(|e| chart(e.to_string()))
+    }
+
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
         lock(&self.inner.charts).dirs.clone()
     }
@@ -492,7 +695,7 @@ impl Engine {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let (catalog, scan_errors) = scan(&dirs);
+        let (catalog, scan_errors) = scan(&dirs, &self.inner.prepared_dir);
         errors.extend(scan_errors.iter().cloned());
         let renderer = {
             let mut c = lock(&self.inner.charts);
@@ -912,8 +1115,8 @@ impl Drop for Engine {
 
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
-fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>) {
-    let (catalog, errors) = scan(&dirs);
+fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, prepared_dir: PathBuf) {
+    let (catalog, errors) = scan(&dirs, &prepared_dir);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
         let mut c = lock(&inner.charts);

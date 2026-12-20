@@ -346,12 +346,14 @@ dependencies = [
  "chrono",
  "dhruva-charts",
  "dhruva-core",
+ "dhruva-s52",
  "image",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tiny-skia",
  "uuid",
 ]
 
@@ -392,6 +394,7 @@ dependencies = [
  "dhruva-charts",
  "dhruva-core",
  "dhruva-engine",
+ "dhruva-s52",
  "flutter_rust_bridge",
  "uuid",
 ]

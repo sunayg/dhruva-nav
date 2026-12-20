@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
@@ -83,6 +84,66 @@ class FakeEngineApi extends EngineApi {
   List<ChartInfoDto> charts() => chartList;
   @override
   List<ChartErrorDto> chartErrors() => chartErrorList;
+
+  /// The draw list fixture of the S-52 crate (Task 7), read from the file:
+  /// `flutter test` runs in `app/`, and a sync read works in widget tests
+  /// (no pubspec asset, so it never ships in the app).
+  static final Uint8List drawListSample = File(
+    'test/fixtures/draw_list_sample.bin',
+  ).readAsBytesSync();
+
+  /// What [vectorTile] returns (null: no vector chart), and every request.
+  Uint8List? vectorTileBytes = drawListSample;
+  final vectorTileRequests = <(int, int, int, double)>[];
+  S52SettingsDto s52 = const S52SettingsDto(
+    shallowM: 2,
+    safetyM: 3,
+    deepM: 6,
+    category: DisplayCategoryDto.standard,
+    text: true,
+  );
+
+  @override
+  Uint8List? vectorTile(int z, int x, int y, double pxPerMm) {
+    vectorTileRequests.add((z, x, y, pxPerMm));
+    return vectorTileBytes;
+  }
+
+  /// Two colours, black and grey.
+  @override
+  Uint8List s52Colours(ColourModeDto mode) =>
+      Uint8List.fromList(const [0, 0, 0, 255, 128, 128, 128, 255]);
+  @override
+  Uint8List s52Atlas(ColourModeDto mode) => tilePng;
+  @override
+  List<S52SymbolDto> s52Symbols() => const [];
+  @override
+  S52SettingsDto s52Settings() => s52;
+
+  /// Checks the depths as the engine does (`InvalidInput`).
+  @override
+  void setS52Settings(S52SettingsDto s) {
+    final ok =
+        s.shallowM.isFinite &&
+        s.safetyM.isFinite &&
+        s.deepM.isFinite &&
+        0 <= s.shallowM &&
+        s.shallowM <= s.safetyM &&
+        s.safetyM <= s.deepM &&
+        s.deepM <= 1000;
+    if (!ok) throw _invalid('contour depths out of order or range');
+    s52 = s;
+    _chartsChanged();
+  }
+
+  @override
+  Future<Uint8List> renderTileWithVectors(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+    double pxPerMm,
+  ) => Future.value(tilePng);
 
   /// Chart groups in order, the active one, detail and hidden paths, held
   /// as the engine holds them (paths normalised lexically, names trimmed).

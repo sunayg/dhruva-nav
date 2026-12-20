@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Test chart writers of dhruva-s57 and dhruva-charts, shared rather than
+// copied.
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -1199,5 +1206,402 @@ mod groups {
         e.set_chart_hidden(&a_pack, true).unwrap();
         e.set_chart_hidden(&f.b.join("pack.mbtiles"), true).unwrap();
         assert!(!e.group_covers(None, LatLon { lat: 0.0, lon: 0.0 }));
+    }
+}
+
+/// Vector charts: draw lists, S-52 settings and headless images.
+mod vectors {
+    use super::*;
+    use crate::bsb_writer::write_bsb;
+    use crate::s57_writer::{CellSpec, write_cell};
+    use dhruva_core::{Bounds, TileId, lonlat_to_world_px, tile_bounds};
+    use dhruva_s52::{DisplayCategory, DrawItem, DrawList, LOGICAL_PX_PER_MM, S52Settings};
+    use std::path::PathBuf;
+    use std::time::{Duration as StdDuration, SystemTime};
+
+    /// The tile at zoom `z` holding `p`.
+    fn tile_at(p: LatLon, z: u8) -> TileId {
+        let (x, y) = lonlat_to_world_px(p, z);
+        TileId {
+            z,
+            x: (x / 256.0) as u32,
+            y: (y / 256.0) as u32,
+        }
+    }
+
+    /// A z16 tile over the test cell's DEPARE and its 5 m contour.
+    fn enc_tile() -> TileId {
+        tile_at(
+            LatLon {
+                lat: 40.03,
+                lon: -73.98,
+            },
+            16,
+        )
+    }
+
+    /// A data folder plus a chart folder holding one ENC test cell (scale
+    /// 1:22 000, DEPARE `depare_m`).
+    struct Fx {
+        _dir: TempDir,
+        clock: FakeClock,
+        root: PathBuf,
+        charts: PathBuf,
+    }
+
+    fn fixture(depare_m: (f64, f64)) -> Fx {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        let charts = root.join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        write_cell(
+            &charts.join("DH5TEST1.000"),
+            CellSpec {
+                depare_m,
+                ..CellSpec::default()
+            },
+        );
+        Fx {
+            _dir: dir,
+            clock: FakeClock::new(),
+            root,
+            charts,
+        }
+    }
+
+    /// Open with the chart folder saved (the first open saves it through
+    /// `set_chart_dirs`; later opens scan the saved setting).
+    fn open_fx(f: &Fx) -> Engine {
+        let e = open(config(&f.root, &f.clock));
+        if e.chart_dirs() != vec![f.charts.clone()] {
+            let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+            assert!(errs.is_empty(), "{errs:?}");
+        }
+        e
+    }
+
+    fn tile_bytes(e: &Engine, t: TileId) -> Option<Arc<Vec<u8>>> {
+        e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM).unwrap()
+    }
+
+    fn decode(png: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(png).unwrap().to_rgba8()
+    }
+
+    /// One-colour KAP over `b`.
+    fn solid_kap(path: &Path, b: Bounds, scale: u32) {
+        let refs = [
+            (0.0, 0.0, b.north, b.west),
+            (4.0, 0.0, b.north, b.east),
+            (4.0, 4.0, b.south, b.east),
+            (0.0, 4.0, b.south, b.west),
+        ];
+        write_bsb(
+            path,
+            4,
+            4,
+            1,
+            &[[0, 0, 0], [200, 20, 20]],
+            &[1u8; 16],
+            &refs,
+            scale,
+        );
+    }
+
+    fn prepared_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.map(|e| e.unwrap().path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "dpc"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn vector_tile_none_without_enc() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        let t = enc_tile();
+        assert_eq!(
+            e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM).unwrap(),
+            None
+        );
+        // A raster chart alone gives no vector tile either.
+        let charts = dir.path().join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        solid_kap(&charts.join("a.kap"), tile_bounds(t), 20_000);
+        assert!(e.set_chart_dirs(vec![charts]).is_empty());
+        assert_eq!(e.charts().len(), 1);
+        assert_eq!(
+            e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM).unwrap(),
+            None
+        );
+        // A tile off the world is refused.
+        assert!(matches!(
+            e.vector_tile(1, 5, 0, LOGICAL_PX_PER_MM),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            e.vector_tile(23, 0, 0, LOGICAL_PX_PER_MM),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn vector_tile_some_over_enc() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let bytes = tile_bytes(&e, t).expect("a vector tile over the ENC");
+        let list = DrawList::decode(&bytes).unwrap();
+        assert!(
+            list.items
+                .iter()
+                .any(|i| matches!(i, DrawItem::Triangles { .. })),
+            "the DEPARE fills"
+        );
+        // A second request is a cache hit: the same bytes, not a copy.
+        let again = tile_bytes(&e, t).unwrap();
+        assert!(Arc::ptr_eq(&bytes, &again));
+        // Away from the cell: none.
+        let far = tile_at(
+            LatLon {
+                lat: 10.0,
+                lon: 10.0,
+            },
+            16,
+        );
+        assert_eq!(tile_bytes(&e, far), None);
+    }
+
+    #[test]
+    fn s52_settings_persist_across_restart() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let mine = S52Settings {
+            shallow_m: 1.5,
+            safety_m: 4.0,
+            deep_m: 12.0,
+            category: DisplayCategory::Other,
+            text: false,
+        };
+        {
+            let e = open(config(dir.path(), &clock));
+            assert_eq!(e.s52_settings(), S52Settings::default());
+            e.set_s52_settings(mine.clone()).unwrap();
+            assert_eq!(e.s52_settings(), mine);
+        }
+        let e = open(config(dir.path(), &clock));
+        assert_eq!(e.s52_settings(), mine);
+    }
+
+    #[test]
+    fn unreadable_stored_s52_settings_open_as_default() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        drop(open(config(dir.path(), &clock)));
+        // Unreadable, then readable but out of order.
+        for bad in [
+            "{not json",
+            r#"{"shallow_m":5.0,"safety_m":3.0,"deep_m":6.0,"category":"Standard","text":true}"#,
+        ] {
+            {
+                let db = rusqlite::Connection::open(dir.path().join("data/dhruva.sqlite")).unwrap();
+                db.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('s52', ?1)",
+                    [bad],
+                )
+                .unwrap();
+            }
+            let e = open(config(dir.path(), &clock));
+            assert_eq!(e.s52_settings(), S52Settings::default(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_s52_settings_rejected() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let with = |shallow_m: f64, safety_m: f64, deep_m: f64| S52Settings {
+            shallow_m,
+            safety_m,
+            deep_m,
+            ..S52Settings::default()
+        };
+        {
+            let e = open(config(dir.path(), &clock));
+            let rx = e.subscribe();
+            for bad in [
+                with(4.0, 3.0, 6.0),
+                with(2.0, 7.0, 6.0),
+                with(-1.0, 3.0, 6.0),
+                with(f64::NAN, 3.0, 6.0),
+                with(2.0, f64::NAN, 6.0),
+                with(2.0, 3.0, f64::NAN),
+                with(2.0, 3.0, f64::INFINITY),
+                with(f64::NEG_INFINITY, 3.0, 6.0),
+                with(2.0, 3.0, 1000.5),
+            ] {
+                assert!(
+                    matches!(
+                        e.set_s52_settings(bad.clone()),
+                        Err(EngineError::InvalidInput(_))
+                    ),
+                    "{bad:?}"
+                );
+            }
+            assert_eq!(e.s52_settings(), S52Settings::default());
+            assert!(drain(&rx).is_empty(), "no ChartsChanged for a refusal");
+            // The edges are allowed: all equal, 0 and 1000 m.
+            e.set_s52_settings(with(0.0, 0.0, 0.0)).unwrap();
+            e.set_s52_settings(with(1000.0, 1000.0, 1000.0)).unwrap();
+        }
+        let e = open(config(dir.path(), &clock));
+        assert_eq!(e.s52_settings(), with(1000.0, 1000.0, 1000.0));
+    }
+
+    #[test]
+    fn s52_settings_change_rebuilds_vector_tiles() {
+        // A 3-6 m depth area holding the 5 m contour.
+        let f = fixture((3.0, 6.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let before = tile_bytes(&e, t).unwrap();
+        let rx = e.subscribe();
+        e.set_s52_settings(S52Settings {
+            safety_m: 10.0,
+            deep_m: 12.0,
+            ..S52Settings::default()
+        })
+        .unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        let after = tile_bytes(&e, t).unwrap();
+        assert_ne!(before, after, "no stale tile after a safety depth change");
+        // Back to the old settings: the old drawing again.
+        e.set_s52_settings(S52Settings::default()).unwrap();
+        assert_eq!(tile_bytes(&e, t).unwrap(), before);
+    }
+
+    #[test]
+    fn headless_tile_has_vector_content() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        for mode in [ColourMode::Day, ColourMode::Night] {
+            let raster = decode(&e.render_tile(t.z, t.x, t.y, mode).unwrap());
+            let png = e
+                .render_tile_with_vectors(t.z, t.x, t.y, mode, LOGICAL_PX_PER_MM)
+                .unwrap();
+            let with = decode(&png);
+            assert_eq!(with.dimensions(), (256, 256));
+            let differ = raster
+                .pixels()
+                .zip(with.pixels())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(differ > 1000, "{mode:?}: only {differ} pixels differ");
+        }
+        // Without an ENC it is the raster tile.
+        let far = tile_at(
+            LatLon {
+                lat: 10.0,
+                lon: 10.0,
+            },
+            16,
+        );
+        let raster = decode(&e.render_tile(far.z, far.x, far.y, ColourMode::Day).unwrap());
+        let with = decode(
+            &e.render_tile_with_vectors(far.z, far.x, far.y, ColourMode::Day, LOGICAL_PX_PER_MM)
+                .unwrap(),
+        );
+        assert_eq!(raster, with);
+    }
+
+    #[test]
+    fn prepared_cells_kept_in_data_dir_across_restart() {
+        let f = fixture((0.0, 5.0));
+        let prepared = f.root.join("data").join("prepared");
+        let first;
+        {
+            let e = open_fx(&f);
+            assert!(tile_bytes(&e, enc_tile()).is_some());
+            first = prepared_files(&prepared);
+            assert_eq!(first.len(), 1, "one .dpc in {}", prepared.display());
+        }
+        // Mark the .dpc with an old time: a rewrite would move it.
+        let old = SystemTime::UNIX_EPOCH + StdDuration::from_secs(1_000_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&first[0])
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let e = open_fx(&f);
+        assert!(tile_bytes(&e, enc_tile()).is_some());
+        assert_eq!(prepared_files(&prepared), first);
+        let mtime = std::fs::metadata(&first[0]).unwrap().modified().unwrap();
+        assert_eq!(mtime, old, "the prepared cell was reused, not rewritten");
+    }
+
+    #[test]
+    fn cached_vector_tile_rebuilt_after_rescan_adds_finer_kap() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let clip_outs = |b: &[u8]| {
+            DrawList::decode(b)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| matches!(i, DrawItem::ClipOut { .. }))
+                .count()
+        };
+        let before = tile_bytes(&e, t).unwrap();
+        assert_eq!(clip_outs(&before), 0);
+        // A KAP more detailed than the cell over the tile's west half.
+        let tb = tile_bounds(t);
+        solid_kap(
+            &f.charts.join("finer.kap"),
+            Bounds {
+                south: tb.south - 0.01,
+                west: tb.west - 0.01,
+                north: tb.north + 0.01,
+                east: (tb.west + tb.east) / 2.0,
+            },
+            10_000,
+        );
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let after = tile_bytes(&e, t).unwrap();
+        assert_ne!(before, after);
+        assert!(clip_outs(&after) > 0, "the finer KAP cuts the cell");
+    }
+
+    #[test]
+    fn s52_colours_atlas_and_symbols() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        let lib = dhruva_s52::Library::builtin();
+        for mode in [ColourMode::Day, ColourMode::Dusk, ColourMode::Night] {
+            let colours = e.s52_colours(mode);
+            assert_eq!(colours.len(), lib.colour_tokens().len());
+            for (i, t) in lib.colour_tokens().iter().enumerate() {
+                assert_eq!(colours[i], lib.colour(t, mode), "{t}");
+            }
+            assert_eq!(e.s52_atlas(mode), lib.atlas_png(mode));
+        }
+        let symbols = e.s52_symbols();
+        assert_eq!(symbols.len(), lib.symbols().len());
+        for (s, d) in symbols.iter().zip(lib.symbols()) {
+            assert_eq!(*s, (d.id, d.atlas_rect, d.pivot, d.size_mm));
+        }
+        // A raster symbol is its bitmap at 0.32 mm a pixel.
+        let d = lib.symbol("BOYLAT13").unwrap();
+        let (_, rect, _, size_mm) = symbols[usize::from(d.id)];
+        assert!(rect[2] > 0);
+        assert!((size_mm[0] - f32::from(rect[2]) * 0.32).abs() < 1e-4);
+        assert!((size_mm[1] - f32::from(rect[3]) * 0.32).abs() < 1e-4);
     }
 }

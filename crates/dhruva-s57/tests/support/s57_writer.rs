@@ -25,6 +25,8 @@ pub struct CellSpec {
     pub nall: u8,
     /// Added to every written (lat, lon), in degrees, to move the cell.
     pub shift_deg: (f64, f64),
+    /// The DEPARE's DRVAL1 and DRVAL2, in metres.
+    pub depare_m: (f64, f64),
 }
 
 impl Default for CellSpec {
@@ -38,6 +40,7 @@ impl Default for CellSpec {
             somf: 10,
             nall: 1,
             shift_deg: (0.0, 0.0),
+            depare_m: (0.0, 5.0),
         }
     }
 }
@@ -332,7 +335,7 @@ impl Writer<'_> {
 
 /// The bytes of the cell. Features (FRID RCID):
 /// 1 `M_COVR` (CATCOV 1) over [`SQUARE`];
-/// 2 `DEPARE` (DRVAL1 0, DRVAL2 5): its hole listed first, then the square;
+/// 2 `DEPARE` (DRVAL1, DRVAL2 from `spec.depare_m`; 0 and 5 by default): its hole listed first, then the square;
 /// 3 `DEPCNT` (VALDCO 5): the [`CONTOUR`] edge reversed;
 /// 4 `SOUNDG`: [`SOUNDINGS`];
 /// 5 `LNDARE`: the hole edge reversed, as an exterior;
@@ -407,7 +410,15 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &square);
     let mut depare = vec![(RCNM_VE, 5, 1, 2)];
     depare.extend(&square);
-    w.feature(2, PRIM_AREA, 42, &[(87, "0"), (88, "5")], &[], &depare);
+    let (drval1, drval2) = (spec.depare_m.0.to_string(), spec.depare_m.1.to_string());
+    w.feature(
+        2,
+        PRIM_AREA,
+        42,
+        &[(87, drval1.as_str()), (88, drval2.as_str())],
+        &[],
+        &depare,
+    );
     w.feature(
         3,
         PRIM_LINE,

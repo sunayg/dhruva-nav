@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:io';
+
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -138,6 +140,42 @@ void main() {
   // BridgeEngineApi.setChartDetail (range check before the i8 bridge call)
   // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
   // native library that unit tests cannot load.
+
+  test('fake vector tile is the draw list fixture', () {
+    final bytes = api.vectorTile(16, 19300, 24630, 160 / 25.4);
+    expect(bytes, File('test/fixtures/draw_list_sample.bin').readAsBytesSync());
+    expect(api.vectorTileRequests, [(16, 19300, 24630, 160 / 25.4)]);
+    api.vectorTileBytes = null;
+    expect(api.vectorTile(16, 0, 0, 1), isNull);
+  });
+
+  test('fake_matches_rules: S-52 settings checked, saved, announced', () async {
+    S52SettingsDto s(double shallow, double safety, double deep) =>
+        S52SettingsDto(
+          shallowM: shallow,
+          safetyM: safety,
+          deepM: deep,
+          category: DisplayCategoryDto.standard,
+          text: true,
+        );
+    expect(api.s52Settings(), s(2, 3, 6));
+    for (final bad in [
+      s(4, 3, 6),
+      s(2, 7, 6),
+      s(-1, 3, 6),
+      s(double.nan, 3, 6),
+      s(2, 3, double.infinity),
+      s(2, 3, 1000.5),
+    ]) {
+      expectInvalid(() => api.setS52Settings(bad));
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, isEmpty);
+    api.setS52Settings(s(2, 10, 12));
+    expect(api.s52Settings(), s(2, 10, 12));
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, [EngineEventKind.chartsChanged]);
+  });
 
   test('new ids differ', () {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));

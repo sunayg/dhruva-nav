@@ -39,6 +39,9 @@ struct Header {
 pub struct PreparedCell {
     pub cell: S57Cell,
     index: FeatureGrid,
+    /// Every DEPCNT VALDCO, sorted, without repeats (see
+    /// [`PreparedCell::depth_contours_m`]).
+    contours_m: Vec<f64>,
 }
 
 impl PreparedCell {
@@ -46,7 +49,20 @@ impl PreparedCell {
     /// one built by hand in tests).
     pub fn new(cell: S57Cell) -> PreparedCell {
         let index = FeatureGrid::new(&cell);
-        PreparedCell { cell, index }
+        let contours_m = depth_contours(&cell.features);
+        PreparedCell {
+            cell,
+            index,
+            contours_m,
+        }
+    }
+
+    /// The depth contour values (every DEPCNT's VALDCO) of the cell, in
+    /// metres, sorted, without repeats; unreadable values left out. Made
+    /// once with the cell, so a drawing of each tile need not search the
+    /// features for them.
+    pub fn depth_contours_m(&self) -> &[f64] {
+        &self.contours_m
     }
 
     /// The features whose bounds intersect `b`, each once, in file order.
@@ -72,7 +88,10 @@ impl PreparedCell {
                     .sum::<usize>()
         };
         let c = &self.cell;
-        let mut n = size_of::<PreparedCell>() + c.name.capacity() + rings(&c.coverage);
+        let mut n = size_of::<PreparedCell>()
+            + c.name.capacity()
+            + rings(&c.coverage)
+            + self.contours_m.capacity() * size_of::<f64>();
         n += c.features.capacity() * size_of::<Feature>();
         for f in &c.features {
             n += f.class.capacity();
@@ -96,6 +115,19 @@ impl PreparedCell {
                 .sum::<usize>();
         n
     }
+}
+
+/// Every DEPCNT VALDCO of `features`, sorted, without repeats.
+pub fn depth_contours(features: &[Feature]) -> Vec<f64> {
+    let mut v: Vec<f64> = features
+        .iter()
+        .filter(|f| f.class == "DEPCNT")
+        .filter_map(|f| f.attrs.get("VALDCO")?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup();
+    v
 }
 
 /// 64 x 64 buckets over the cell bounds, each listing the features whose
