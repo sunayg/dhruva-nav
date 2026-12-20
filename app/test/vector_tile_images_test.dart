@@ -162,8 +162,8 @@ Future<Uint8List> pixels(VectorPainter painter, double dpr) async {
 /// number of pixels, which changes float round-off: a few anti-aliased
 /// edge pixels, and a non-anti-aliased triangle edge through a pixel
 /// centre, may come out differently. Nothing else may: at most 0.1 % of
-/// pixels differ, and never a run along a row or column, which a seam
-/// between tiles or a tile off by a pixel would make.
+/// pixels differ, and at most 5 % of any row or column. A seam between
+/// tiles, or a tile off by a pixel, differs along a whole tile edge.
 void expectSameDrawing(Uint8List live, Uint8List got, int width) {
   expect(got.length, live.length);
   final pixels = live.length ~/ 4;
@@ -182,9 +182,10 @@ void expectSameDrawing(Uint8List live, Uint8List got, int width) {
     cols.update(p % width, (v) => v + 1, ifAbsent: () => 1);
   }
   expect(n, lessThanOrEqualTo(pixels * 0.001), reason: '$n pixels differ');
-  for (final m in [rows, cols]) {
+  final height = pixels ~/ width;
+  for (final (m, length) in [(rows, width), (cols, height)]) {
     for (final MapEntry(:key, :value) in m.entries) {
-      expect(value, lessThanOrEqualTo(10), reason: 'line $key: $value');
+      expect(value, lessThanOrEqualTo(length ~/ 20), reason: 'line $key');
     }
   }
 }
@@ -318,7 +319,7 @@ void main() {
 
   group('painter', () {
     for (final mode in ColourModeDto.values) {
-      for (final dpr in [1.0, 1.5, 2.0]) {
+      for (final dpr in [1.0, 4 / 3, 1.5, 2.0, 2.625]) {
         test('cached_tiles_match_live_drawing_${mode.name}_at_$dpr', () async {
           final tile = PreparedTile(busyList());
           final cam = camera();
