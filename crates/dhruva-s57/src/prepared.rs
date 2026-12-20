@@ -42,7 +42,9 @@ pub struct PreparedCell {
 }
 
 impl PreparedCell {
-    fn new(cell: S57Cell) -> PreparedCell {
+    /// Indexes a cell already in memory (one read by [`S57Cell::open`], or
+    /// one built by hand in tests).
+    pub fn new(cell: S57Cell) -> PreparedCell {
         let index = FeatureGrid::new(&cell);
         PreparedCell { cell, index }
     }

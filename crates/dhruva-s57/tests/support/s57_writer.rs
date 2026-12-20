@@ -23,6 +23,8 @@ pub struct CellSpec {
     pub somf: u32,
     /// Lexical level of national attributes (NATF): 1 Latin-1, 2 UCS-2.
     pub nall: u8,
+    /// Added to every written (lat, lon), in degrees, to move the cell.
+    pub shift_deg: (f64, f64),
 }
 
 impl Default for CellSpec {
@@ -35,6 +37,7 @@ impl Default for CellSpec {
             comf: 10_000_000,
             somf: 10,
             nall: 1,
+            shift_deg: (0.0, 0.0),
         }
     }
 }
@@ -233,8 +236,8 @@ impl Writer<'_> {
     fn sg2d(&self, pts: &[(f64, f64)]) -> Vec<u8> {
         let mut v = Vec::new();
         for &(lat, lon) in pts {
-            v.extend(self.coord(lat));
-            v.extend(self.coord(lon));
+            v.extend(self.coord(lat + self.spec.shift_deg.0));
+            v.extend(self.coord(lon + self.spec.shift_deg.1));
         }
         v
     }
@@ -377,8 +380,8 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     // Isolated nodes: 1 the soundings, 2 the buoy.
     let mut sg3d = Vec::new();
     for &(lat, lon, depth) in &SOUNDINGS {
-        sg3d.extend(w.coord(lat));
-        sg3d.extend(w.coord(lon));
+        sg3d.extend(w.coord(lat + spec.shift_deg.0));
+        sg3d.extend(w.coord(lon + spec.shift_deg.1));
         sg3d.extend(b24((depth * f64::from(spec.somf)).round() as i32));
     }
     w.push(vec![Writer::vrid(RCNM_VI, 1), field("SG3D", sg3d)]);

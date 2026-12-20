@@ -11,6 +11,9 @@ thiserror.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 log.workspace = true
+lyon_tessellation.workspace = true
+lru.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+tempfile.workspace = true

@@ -4,14 +4,20 @@
 //! look-up tables, symbols, line styles and patterns, read from OpenCPN's
 //! `chartsymbols.xml` (see `data/NOTICE`).
 
+mod build;
+mod cache;
 mod colours;
 pub mod csp;
 pub mod drawlist;
 pub mod instruction;
+mod labels;
 mod library;
 mod portray;
 mod settings;
+mod tessellate;
 
+pub use build::{LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, fill_alpha, view_scale};
+pub use cache::{CacheKey, DRAW_LIST_CACHE_BYTES, DrawListCache, settings_hash};
 pub use colours::UNKNOWN_COLOUR;
 pub use csp::{conditional, sounding};
 pub use drawlist::{DrawItem, DrawList};
