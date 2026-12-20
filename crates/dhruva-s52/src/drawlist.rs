@@ -2,19 +2,62 @@
 
 //! The draw list: the one description of a vector tile that both painters
 //! (the engine's `tiny-skia` painter and the Flutter canvas painter) follow.
+//! This comment is the full format spec: a decoder can be written from it.
 //!
 //! Coordinates are tile units: 0..4096 across a 256 px tile, y down.
 //! Colours are indexes into [`crate::Library::colour_tokens`]. Symbol ids are
 //! [`crate::SymbolDef::id`].
 //!
-//! Binary layout (little-endian): magic `DDL1`, `u32` item count, then per
-//! item a `u8` kind (0 Triangles, 1 Line, 2 Symbol, 3 Text, 4 ClipOut) and its
-//! fields in declaration order. Vectors are a `u32` length then data; points
-//! are two `f32`; strings are a `u32` byte length then UTF-8.
+//! # Binary layout
+//!
+//! All numbers are little-endian. `f32` is IEEE-754 binary32. Every `f32`
+//! must be finite: `decode` rejects NaN and infinity.
+//!
+//! ```text
+//! list     = "DDL1" (4 bytes) | u32 item_count | item * item_count
+//! item     = u8 kind | fields
+//! points   = u32 count | (f32 x, f32 y) * count          (8 bytes per point)
+//! string   = u32 byte_length | UTF-8 bytes               (no terminator)
+//!
+//! kind 0 Triangles: u16 colour | u8 alpha | points vertices
+//! kind 1 Line:      u16 colour | f32 width_px | u8 dash | points points
+//! kind 2 Symbol:    u16 id | f32 at_x | f32 at_y | f32 rotation_deg
+//! kind 3 Text:      string text | f32 at_x | f32 at_y | f32 offset_x
+//!                   | f32 offset_y | f32 size_px | u16 colour | u8 hjust
+//!                   | u8 vjust
+//! kind 4 ClipOut:   u32 ring_count | points * ring_count
+//! ```
+//!
+//! The list ends exactly after the last item: trailing bytes are an error.
+//! `decode` also rejects a bad magic, an unknown item kind, an unknown `dash`
+//! byte, text that is not UTF-8, a truncated list, and a count that claims
+//! more data than the bytes left. It never allocates from an untrusted count
+//! beyond the bytes that are really there.
+//!
+//! # Field meanings
+//!
+//! - `Triangles.alpha`: opacity, 0 to 255 (255 is opaque). `vertices` holds
+//!   three points per triangle, so its length must be a multiple of 3;
+//!   `decode` rejects any other length.
+//! - `Line.dash`: 0 solid, 1 dash, 2 dot (see [`LineKind`]; this is not the
+//!   same type as [`crate::LineKind`], which is S-52's own style before
+//!   portrayal and is spelled Solid, Dashed, Dotted).
+//! - `Symbol.rotation_deg`: degrees, clockwise as seen on screen; 0 is
+//!   upright. `at` is the symbol's pivot.
+//! - `Text`: `at` is the anchor; `offset_px` is added to it in pixels (x
+//!   right, y down). `hjust` follows S-52: 1 centre, 2 right, 3 left (the
+//!   text sits to the left of the anchor for right). `vjust`: 1 bottom,
+//!   2 centre, 3 top. Other values are drawn as centre.
+//! - `ClipOut`: rings are closed (the last point joins the first); the
+//!   union of the rings is removed from everything drawn by later items.
 
 const MAGIC: &[u8; 4] = b"DDL1";
 
-/// How a [`DrawItem::Line`] is stroked. Encoded as a `u8`: 0, 1, 2.
+/// Most elements `decode` reserves room for up front.
+const MAX_RESERVE: usize = 4096;
+
+/// How a [`DrawItem::Line`] is stroked. Encoded as a `u8`: 0, 1, 2. Not the
+/// same type as [`crate::LineKind`] (S-52's style before portrayal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Solid,
@@ -143,14 +186,22 @@ impl DrawList {
         if r.take(4)? != MAGIC {
             return Err("not a draw list (bad magic)".into());
         }
-        let count = r.len(1)?; // every item is at least its kind byte
-        let mut items = Vec::with_capacity(count);
+        // The smallest item is an empty ClipOut: 5 bytes.
+        let count = r.len(5)?;
+        // Not `count`: an item is much larger in memory than on the wire.
+        let mut items = Vec::with_capacity(count.min(MAX_RESERVE));
         for _ in 0..count {
             let item = match r.u8()? {
                 0 => DrawItem::Triangles {
                     colour: r.u16()?,
                     alpha: r.u8()?,
-                    vertices: r.points()?,
+                    vertices: {
+                        let v = r.points()?;
+                        if v.len() % 3 != 0 {
+                            return Err("triangle vertices not a multiple of 3".into());
+                        }
+                        v
+                    },
                 },
                 1 => DrawItem::Line {
                     colour: r.u16()?,
@@ -185,7 +236,7 @@ impl DrawList {
                 }
                 4 => {
                     let n = r.len(4)?; // a ring is at least its length word
-                    let mut rings = Vec::with_capacity(n);
+                    let mut rings = Vec::with_capacity(n.min(MAX_RESERVE));
                     for _ in 0..n {
                         rings.push(r.points()?);
                     }
@@ -247,7 +298,12 @@ impl Reader<'_> {
 
     fn f32(&mut self) -> Result<f32, String> {
         let s = self.take(4)?;
-        Ok(f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        let v = f32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err("draw list holds a NaN or infinite number".into())
+        }
     }
 
     /// Reads a `u32` count of elements that each take at least `min_each`

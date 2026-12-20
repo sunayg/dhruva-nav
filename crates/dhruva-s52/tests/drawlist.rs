@@ -133,6 +133,49 @@ fn huge_lengths_fail_fast_without_allocating() {
     assert!(DrawList::decode(&b).is_err());
 }
 
+#[test]
+fn decode_rejects_partial_triangle() {
+    let list = DrawList {
+        items: vec![DrawItem::Triangles {
+            colour: 1,
+            alpha: 255,
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+        }],
+    };
+    assert!(DrawList::decode(&list.encode()).is_err());
+}
+
+#[test]
+fn decode_rejects_non_finite_floats() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let list = DrawList {
+            items: vec![DrawItem::Symbol {
+                id: 1,
+                at: [bad, 0.0],
+                rotation_deg: 0.0,
+            }],
+        };
+        assert!(DrawList::decode(&list.encode()).is_err());
+    }
+}
+
+#[test]
+fn large_claimed_counts_are_bounded() {
+    // Claims 1M items with exactly enough bytes (5 each) to pass the length
+    // check, but the first "item" is junk: must fail, not reserve gigabytes.
+    let n = 1_000_000usize;
+    let mut b = header(n as u32);
+    b.extend(std::iter::repeat_n(9u8, n * 5));
+    assert!(DrawList::decode(&b).is_err());
+    // The same size of really valid empty ClipOuts decodes in full.
+    let mut b = header(n as u32);
+    for _ in 0..n {
+        b.push(4);
+        b.extend_from_slice(&0u32.to_le_bytes());
+    }
+    assert_eq!(DrawList::decode(&b).unwrap().items.len(), n);
+}
+
 fn pt(p: &[f32; 2]) -> String {
     format!("[{:?},{:?}]", p[0], p[1])
 }
