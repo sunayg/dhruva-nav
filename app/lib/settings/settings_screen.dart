@@ -12,6 +12,7 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'settings_platform.dart';
+import 'ui_prefs.dart';
 
 const appName = 'Dhruva: Marine Navigator';
 const licenceLine = 'Free software under the GNU GPL v3 or later';
@@ -37,6 +38,8 @@ class SettingsScreen extends StatefulWidget {
     required this.watch,
     required this.mode,
     required this.onModeChanged,
+    required this.size,
+    required this.onSizeChanged,
     required this.mapCentre,
     this.platform,
   });
@@ -47,6 +50,10 @@ class SettingsScreen extends StatefulWidget {
   /// The colour mode now; the app sets the theme from it.
   final ValueListenable<ColourModeDto> mode;
   final ValueChanged<ColourModeDto> onModeChanged;
+
+  /// The Size choice now; the app sets the theme from it.
+  final ValueListenable<UiSize> size;
+  final ValueChanged<UiSize> onSizeChanged;
 
   /// Where the simulator starts: the centre of the chart.
   final LatLng Function() mapCentre;
@@ -379,6 +386,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 8),
           _modes(),
           const SizedBox(height: 32),
+          Text('Size', style: heading),
+          const SizedBox(height: 8),
+          _sizes(),
+          const SizedBox(height: 32),
           Text('About', key: const Key('aboutSection'), style: heading),
           const SizedBox(height: 8),
           ..._about(theme),
@@ -602,25 +613,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   ];
 
-  Widget _modes() => ValueListenableBuilder<ColourModeDto>(
-    valueListenable: widget.mode,
+  Widget _modes() => _choice(
+    listenable: widget.mode,
+    values: ColourModeDto.values,
+    keyPrefix: 'mode',
+    name: _modeName,
+    onChanged: widget.onModeChanged,
+  );
+
+  Widget _sizes() => _choice(
+    listenable: widget.size,
+    values: UiSize.values,
+    keyPrefix: 'size',
+    name: _sizeName,
+    onChanged: widget.onSizeChanged,
+  );
+
+  /// One button per value; the current one filled.
+  Widget _choice<T extends Enum>({
+    required ValueListenable<T> listenable,
+    required List<T> values,
+    required String keyPrefix,
+    required String Function(T) name,
+    required ValueChanged<T> onChanged,
+  }) => ValueListenableBuilder<T>(
+    valueListenable: listenable,
     builder: (context, current, _) => Row(
       children: [
-        for (final m in ColourModeDto.values) ...[
-          if (m != ColourModeDto.values.first) const SizedBox(width: 12),
+        for (final v in values) ...[
+          if (v != values.first) const SizedBox(width: 12),
           Expanded(
             child: SizedBox(
               height: DhruvaSizes.of(context).button,
-              child: m == current
+              child: v == current
                   ? FilledButton(
-                      key: Key('mode_${m.name}'),
-                      onPressed: () => widget.onModeChanged(m),
-                      child: Text(_modeName(m)),
+                      key: Key('${keyPrefix}_${v.name}'),
+                      onPressed: () => onChanged(v),
+                      child: Text(name(v)),
                     )
                   : OutlinedButton(
-                      key: Key('mode_${m.name}'),
-                      onPressed: () => widget.onModeChanged(m),
-                      child: Text(_modeName(m)),
+                      key: Key('${keyPrefix}_${v.name}'),
+                      onPressed: () => onChanged(v),
+                      child: Text(name(v)),
                     ),
             ),
           ),
@@ -628,6 +662,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ],
     ),
   );
+
+  String _sizeName(UiSize s) => switch (s) {
+    UiSize.auto => switch (resolveUiSize(s, defaultTargetPlatform)) {
+      UiDensity.comfortable => 'Auto (Comfortable)',
+      UiDensity.compact => 'Auto (Compact)',
+    },
+    UiSize.comfortable => 'Comfortable',
+    UiSize.compact => 'Compact',
+  };
 
   String _modeName(ColourModeDto m) => switch (m) {
     ColourModeDto.day => 'Day',

@@ -65,6 +65,25 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('changing_size_saves_it', (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = FakeUiPrefsStore();
+    await tester.pumpWidget(DhruvaApp(api: api, uiPrefsStore: store));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final compact = find.byKey(const Key('size_compact'));
+    await tester.ensureVisible(compact);
+    await tester.tap(compact);
+    await tester.pumpAndSettle();
+    expect(store.sizes, [UiSize.compact]);
+    expect(sizesAt(tester, const Key('size_compact')), DhruvaSizes.compact);
+  });
+
   testWidgets('auto_on_linux_is_compact', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);

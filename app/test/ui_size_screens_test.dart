@@ -101,6 +101,8 @@ void main() {
         watch: watch,
         mode: ValueNotifier(ColourModeDto.day),
         onModeChanged: (_) {},
+        size: ValueNotifier(UiSize.compact),
+        onSizeChanged: (_) {},
         mapCentre: () => const LatLng(10, 70),
         platform: FakeSettingsPlatform(),
       ),
