@@ -43,12 +43,16 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// At most this many tiles are asked of the engine at once.
   static const maxInFlight = 4;
 
-  /// Tiles kept (a tile with no vector chart counts too).
-  static const maxCached = 256;
+  /// Tiles kept at least (a tile with no vector chart counts too).
+  static const minCached = 256;
 
-  /// More visible tiles than the cache holds is not a real view: nothing
-  /// is asked (else visible tiles would push each other out).
-  static const _maxVisible = maxCached;
+  /// Tiles kept now: [minCached], or twice the visible tiles on a screen
+  /// large enough to show more (ruling R25). So the visible tiles never
+  /// push each other out, and the cache stays bounded by the screen size.
+  int _capacity = minCached;
+
+  @visibleForTesting
+  int get debugCapacity => _capacity;
 
   final _queue = RenderQueue(maxInFlight);
 
@@ -161,6 +165,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       }
     }
     _wanted = wanted;
+    _capacity = math.max(minCached, 2 * wanted.length);
     return SizedBox.expand(
       child: CustomPaint(
         painter: VectorPainter(camera: camera, tiles: views, style: _style!),
@@ -200,7 +205,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     setState(() {
       _cache.remove(key)?.dispose();
       _cache[key] = tile;
-      while (_cache.length > maxCached) {
+      while (_cache.length > _capacity) {
         final oldest = _cache.keys.first;
         _cache.remove(oldest)?.dispose();
       }
@@ -241,7 +246,6 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     final n = 1 << z;
     final x0 = minX.floor(), x1 = maxX.ceil() - 1;
     final y0 = math.max(0, minY.floor()), y1 = math.min(n - 1, maxY.ceil() - 1);
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > _maxVisible) return const [];
     return [
       for (var y = y0; y <= y1; y++)
         for (var x = x0; x <= x1; x++) (x, y),

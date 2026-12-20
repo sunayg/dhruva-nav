@@ -173,11 +173,12 @@ void main() {
     Widget layer, {
     ColourModeDto mode = ColourModeDto.day,
     UiDensity density = UiDensity.comfortable,
+    Size view = size,
   }) => MaterialApp(
     theme: DhruvaTheme.of(mode, density: density),
     home: Center(
       child: SizedBox.fromSize(
-        size: size,
+        size: view,
         child: FlutterMap(
           options: const MapOptions(initialCenter: center, initialZoom: 9),
           children: [layer],
@@ -231,6 +232,42 @@ void main() {
     await tester.pump();
     expect(api.vectorTileRequests.length, visibleAt9().length);
     expect(painterOf(tester).tiles.length, visibleAt9().length);
+  });
+
+  testWidgets('large_viewport_still_requests_tiles', (tester) async {
+    // A 5200 x 4200 view at zoom 9: about 21 x 17 tiles, more than 256.
+    const big = Size(5200, 4200);
+    tester.view.physicalSize = big;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        view: big,
+      ),
+    );
+    for (var i = 0; i < 200; i++) {
+      await tester.pump();
+    }
+    final c = const Epsg3857().latLngToOffset(center, 9);
+    final nx =
+        ((c.dx + big.width / 2) / 256).floor() -
+        ((c.dx - big.width / 2) / 256).floor() +
+        1;
+    final ny =
+        ((c.dy + big.height / 2) / 256).floor() -
+        ((c.dy - big.height / 2) / 256).floor() +
+        1;
+    expect(nx * ny, greaterThan(256));
+    expect(requested().length, nx * ny);
+    // Every tile stays cached and painted: none pushes another out.
+    expect(painterOf(tester).tiles.length, nx * ny);
+    final state = tester.state<VectorChartLayerState>(
+      find.byType(VectorChartLayer),
+    );
+    expect(state.debugCapacity, 2 * nx * ny);
+    await tester.pump();
+    expect(api.vectorTileRequests.length, nx * ny);
   });
 
   testWidgets('no_enc_tile_is_cached_and_not_asked_again', (tester) async {
