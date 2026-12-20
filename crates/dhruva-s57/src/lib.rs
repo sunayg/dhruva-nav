@@ -8,6 +8,10 @@ mod error;
 mod geometry;
 pub mod iso8211;
 mod prepared;
+mod raw;
+#[cfg(test)]
+#[path = "../tests/support/s57_writer.rs"]
+mod raw_test_writer;
 
 pub use cell::{Feature, Geometry, Prim, S57Cell};
 pub use error::S57Error;
