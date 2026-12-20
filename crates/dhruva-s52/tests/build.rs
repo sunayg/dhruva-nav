@@ -217,6 +217,7 @@ fn visible_triangles_at(list: &DrawList, p: [f64; 2]) -> Vec<(usize, u16)> {
             DrawItem::ClipOut { rings } => {
                 clipped |= rings.iter().any(|r| inside(r, p));
             }
+            DrawItem::ClipReset => clipped = false,
             DrawItem::Triangles {
                 colour, vertices, ..
             } if !clipped && in_triangles(vertices, p) => out.push((n, *colour)),
@@ -646,6 +647,24 @@ fn clip_out_from_raster_comes_first() {
     }
     // Under the raster: nothing of the cell shows.
     assert!(visible_triangles_at(&list, units(ll(40.035, -73.95), t)).is_empty());
+    // After the geometry, the clip is reset and the raster clip-out comes
+    // again, before any label.
+    let reset = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipReset))
+        .expect("a ClipReset");
+    assert_eq!(list.items[reset + 1], list.items[0]);
+    assert!(
+        list.items[..reset]
+            .iter()
+            .all(|i| !matches!(i, DrawItem::Symbol { .. } | DrawItem::Text { .. }))
+    );
+    assert!(
+        list.items[reset + 1..]
+            .iter()
+            .all(|i| !matches!(i, DrawItem::Triangles { .. } | DrawItem::Line { .. }))
+    );
     // No raster: no ClipOut before the cell's items.
     let plain = build_draw_list(&[&w.cell], &request(t), lib());
     assert!(!matches!(plain.items[0], DrawItem::ClipOut { .. }));
@@ -1308,4 +1327,152 @@ fn real_cell_densest_tiles() {
         assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
     }
     assert!(all_soundings > 0, "no soundings drawn at any zoom");
+}
+
+/// A point of tile `t` given in its tile units.
+fn at_units(t: TileId, x: f64, y: f64) -> LatLon {
+    world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + x / 16.0,
+        f64::from(t.y) * 256.0 + y / 16.0,
+        t.z,
+    )
+}
+
+#[test]
+fn line_crossing_tile_edge_extends_into_buffer() {
+    let z = 16;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    // A diagonal contour from the left tile into the right one.
+    let a = at_units(left, 3500.0, 1000.0);
+    let b = at_units(right, 600.0, 3000.0);
+    let contour = feature(
+        "DEPCNT",
+        Geometry::Line(vec![vec![a, b]]),
+        &[("VALDCO", "10")],
+    );
+    let cell = hand_cell(10_000, square(a, 0.05), vec![contour]);
+    let lines = |t: TileId| -> Vec<(f32, Vec<[f32; 2]>)> {
+        let req = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &req, lib())
+            .items
+            .into_iter()
+            .filter_map(|i| match i {
+                DrawItem::Line {
+                    width_px, points, ..
+                } => Some((width_px, points)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (l, r) = (lines(left), lines(right));
+    assert!(!l.is_empty() && !r.is_empty());
+    // Half the stroke width, in tile units, past the shared edge.
+    let reach = |w: f32| f64::from(w) / 2.0 * 16.0;
+    assert!(
+        l.iter()
+            .any(|(w, pts)| pts.iter().any(|p| f64::from(p[0]) >= 4096.0 + reach(*w))),
+        "{l:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|(w, pts)| pts.iter().any(|p| f64::from(p[0]) <= -reach(*w))),
+        "{r:?}"
+    );
+}
+
+/// A coarse cell with a depth area and land over `at`, and a fine cell
+/// covering a small square that ends just east of `buoy_at`, holding a
+/// buoy there.
+fn coarse_and_fine(at: LatLon, buoy_at: LatLon, coarse_buoy: bool) -> (PreparedCell, PreparedCell) {
+    let mut coarse_features = vec![feature(
+        "DEPARE",
+        Geometry::Area(vec![square(at, 0.05)]),
+        &[("DRVAL1", "0"), ("DRVAL2", "5")],
+    )];
+    if coarse_buoy {
+        coarse_features.push(feature(
+            "BOYLAT",
+            Geometry::Point(buoy_at),
+            &[("CATLAM", "1"), ("COLOUR", "3")],
+        ));
+    }
+    let coarse = hand_cell(50_000, square(at, 0.05), coarse_features);
+    let fine_cover = vec![
+        ll(buoy_at.lat - 0.002, buoy_at.lon - 0.004),
+        ll(buoy_at.lat + 0.002, buoy_at.lon - 0.004),
+        ll(buoy_at.lat + 0.002, buoy_at.lon + 0.00002),
+        ll(buoy_at.lat - 0.002, buoy_at.lon + 0.00002),
+        ll(buoy_at.lat - 0.002, buoy_at.lon - 0.004),
+    ];
+    let fine_features = vec![
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![fine_cover.clone()]),
+            &[("DRVAL1", "10"), ("DRVAL2", "20")],
+        ),
+        feature(
+            "BOYLAT",
+            Geometry::Point(buoy_at),
+            &[("CATLAM", "2"), ("COLOUR", "4")],
+        ),
+    ];
+    let fine = hand_cell(10_000, fine_cover, fine_features);
+    (coarse, fine)
+}
+
+#[test]
+fn fine_label_at_coverage_edge_not_overdrawn() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy_at = at_units(t, 2000.0, 2000.0);
+    let (coarse, fine) = coarse_and_fine(at, buoy_at, false);
+    let list = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let resets: Vec<usize> = list
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, DrawItem::ClipReset))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(resets.len(), 1, "{:?}", list.items);
+    let reset = resets[0];
+    // A fine-cell ClipOut comes before the coarse cell's geometry.
+    assert!(
+        list.items[..reset]
+            .iter()
+            .any(|i| matches!(i, DrawItem::ClipOut { .. }))
+    );
+    for (n, item) in list.items.iter().enumerate() {
+        match item {
+            DrawItem::Triangles { .. } | DrawItem::Line { .. } => assert!(n < reset),
+            DrawItem::Symbol { .. } | DrawItem::Text { .. } => assert!(n > reset),
+            _ => {}
+        }
+    }
+    let u = units(buoy_at, t);
+    assert!(
+        symbols(&list).iter().any(|(_, p)| near(*p, u, 1.0)),
+        "the fine buoy is drawn"
+    );
+}
+
+#[test]
+fn coarse_label_inside_fine_coverage_dropped() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let buoy_at = at_units(t, 2000.0, 2000.0);
+    let (coarse, fine) = coarse_and_fine(at, buoy_at, true);
+    let fine_only = build_draw_list(&[&fine], &request(t), lib());
+    let both = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let syms = |l: &DrawList| symbols(l).into_iter().map(|s| s.0).collect::<Vec<u16>>();
+    // Only the fine buoy: the coarse one at the same place is left out.
+    assert_eq!(syms(&both), syms(&fine_only));
+    assert_eq!(syms(&both).len(), 1);
 }

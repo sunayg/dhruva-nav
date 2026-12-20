@@ -37,6 +37,7 @@ fn sample() -> DrawList {
                     vec![[128.0, 128.0], [192.0, 128.0], [192.0, 192.0]],
                 ],
             },
+            DrawItem::ClipReset,
         ],
     }
 }
@@ -53,6 +54,18 @@ fn round_trip_every_kind() {
     assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
     let empty = DrawList { items: vec![] };
     assert_eq!(DrawList::decode(&empty.encode()).unwrap(), empty);
+}
+
+#[test]
+fn clip_reset_is_one_byte() {
+    let list = DrawList {
+        items: vec![DrawItem::ClipReset],
+    };
+    let b = list.encode();
+    let mut want = header(1);
+    want.push(5);
+    assert_eq!(b, want);
+    assert_eq!(DrawList::decode(&b).unwrap(), list);
 }
 
 #[test]
@@ -80,8 +93,18 @@ fn decode_rejects_trailing_bytes() {
 
 #[test]
 fn decode_rejects_unknown_kind_and_line_kind() {
+    for kind in [6, 9, 255] {
+        let mut b = header(1);
+        b.push(kind);
+        assert!(DrawList::decode(&b).is_err(), "kind {kind}");
+    }
+    // ClipReset has no fields: a byte after it is trailing.
     let mut b = header(1);
-    b.push(9);
+    b.extend_from_slice(&[5, 0]);
+    assert!(DrawList::decode(&b).is_err());
+    // Two items claimed, one ClipReset given.
+    let mut b = header(2);
+    b.push(5);
     assert!(DrawList::decode(&b).is_err());
 
     let mut b = header(1);
@@ -251,6 +274,7 @@ fn json(list: &DrawList) -> String {
                 "{{\"kind\":\"clip_out\",\"rings\":[{}]}}",
                 rings.iter().map(|r| pts(r)).collect::<Vec<_>>().join(",")
             ),
+            DrawItem::ClipReset => "{\"kind\":\"clip_reset\"}".to_string(),
         })
         .collect();
     format!("{{\"items\":[{}]}}\n", items.join(","))

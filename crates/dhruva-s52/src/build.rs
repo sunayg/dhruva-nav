@@ -4,16 +4,23 @@
 //!
 //! # What goes in, in what order
 //!
-//! `cells` run coarse to fine. The list is built finest first:
+//! `cells` run coarse to fine. The list is built finest first (rulings
+//! R15, R16):
 //! 1. One `ClipOut` per ring of `req.clip_out` (where a finer raster chart
 //!    wins).
-//! 2. The finest cell's items, in S-52 display-priority order; within a
-//!    priority: area fills, pattern symbols, lines, point symbols, text.
+//! 2. The finest cell's geometry, in S-52 display-priority order; within a
+//!    priority: area fills, pattern symbols, lines, complex-line symbols.
 //! 3. One `ClipOut` per ring of that cell's coverage, then the next coarser
-//!    cell's items, and so on. A `ClipOut` cuts every later item, so a
+//!    cell's geometry, and so on. A `ClipOut` cuts every later item, so a
 //!    coarser cell never shows where a finer one has data, and the finer
 //!    cell itself is not cut. A coarser cell is skipped outright when the
 //!    tile lies inside the coverage already drawn.
+//! 4. If any `ClipOut` came before: a `ClipReset`, then the raster
+//!    `ClipOut` again.
+//! 5. Every label (point symbols and text) of every cell, in priority
+//!    order, after all geometry, so no coarse area paints over a finer
+//!    cell's label that sticks out past its coverage. Labels of a coarser
+//!    cell whose anchor lies under finer coverage are left out.
 //!
 //! # Geometry
 //!
@@ -21,8 +28,11 @@
 //! world at the tile's zoom, `f64`) from the unclipped geometry, then made
 //! relative to the tile. Areas are clipped to the tile itself (0..4096) and
 //! cut into triangles (even-odd), so two tiles' triangles meet without gap
-//! or overlap. Lines are clipped to the tile too. Points closer than a
-//! quarter pixel to the previous one are dropped.
+//! or overlap. Lines are clipped to the tile plus 64 units, so a stroke's
+//! end lies past the edge and meets the neighbour's without a notch; the
+//! painter clips both to the tile rect (see the painter contract in
+//! [`crate::drawlist`]). Points closer than a quarter pixel to the
+//! previous one are dropped.
 //!
 //! # Labels
 //!
@@ -256,6 +266,11 @@ const TILE_SQUARE: Square = Square {
     min: 0.0,
     max: TILE,
 };
+/// Lines run this far past the tile, so their ends meet the neighbour's.
+const STROKE_SQUARE: Square = Square {
+    min: -BUFFER,
+    max: TILE + BUFFER,
+};
 const CLIP_SQUARE: Square = Square {
     min: -CLIP_MARGIN,
     max: TILE + CLIP_MARGIN,
@@ -469,7 +484,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         covered.extend(coverage.iter().cloned());
         b.sections[section].coverage = coverage;
     }
-    b.place_labels();
+    let mut labels = b.place_labels();
 
     let mut items: Vec<DrawItem> = raster.iter().map(|r| clip_out(r)).collect();
     let n = b.sections.len();
@@ -480,6 +495,12 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             items.extend(sec.coverage.iter().map(|r| clip_out(r)));
         }
     }
+    if items.iter().any(|i| matches!(i, DrawItem::ClipOut { .. })) {
+        items.push(DrawItem::ClipReset);
+        items.extend(raster.iter().map(|r| clip_out(r)));
+    }
+    labels.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
+    items.extend(labels.into_iter().map(|(_, _, _, item)| item));
     DrawList {
         items: merge_triangles(items),
     }
@@ -952,7 +973,7 @@ impl Builder<'_> {
         }
         for path in paths {
             let local: Vec<P> = path.iter().map(|p| self.fr.local(*p)).collect();
-            for part in tessellate::clip_line(&local, TILE_SQUARE) {
+            for part in tessellate::clip_line(&local, STROKE_SQUARE) {
                 let item = DrawItem::Line {
                     colour,
                     width_px,
@@ -1178,8 +1199,9 @@ impl Builder<'_> {
         }
     }
 
-    /// Places every label and files the placed ones this tile holds.
-    fn place_labels(&mut self) {
+    /// Places every label; the placed ones this tile holds, each with its
+    /// priority, rank and sequence for drawing order.
+    fn place_labels(&mut self) -> Vec<(u8, u8, u64, DrawItem)> {
         let mut labels = std::mem::take(&mut self.labels);
         labels.sort_by_key(|l| {
             (
@@ -1191,13 +1213,15 @@ impl Builder<'_> {
             )
         });
         let mut placer = Placer::default();
+        let mut out = Vec::new();
         for l in labels {
             if placer.place(&l.boxes, l.owner, l.force) && l.owned {
                 for item in l.items {
-                    self.push(l.section, l.priority, l.rank, item);
+                    out.push((l.priority, l.rank, l.seq, item));
                 }
             }
         }
+        out
     }
 }
 

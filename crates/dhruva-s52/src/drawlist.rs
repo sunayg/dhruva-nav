@@ -26,6 +26,7 @@
 //!                   | f32 offset_y | f32 size_px | u16 colour | u8 hjust
 //!                   | u8 vjust
 //! kind 4 ClipOut:   u32 ring_count | points * ring_count
+//! kind 5 ClipReset: (no fields)
 //! ```
 //!
 //! The list ends exactly after the last item: trailing bytes are an error.
@@ -49,7 +50,28 @@
 //!   text sits to the left of the anchor for right). `vjust`: 1 bottom,
 //!   2 centre, 3 top. Other values are drawn as centre.
 //! - `ClipOut`: rings are closed (the last point joins the first); the
-//!   union of the rings is removed from everything drawn by later items.
+//!   union of the rings is removed from everything drawn by later items,
+//!   up to the next `ClipReset`.
+//! - `ClipReset`: clears every `ClipOut` before it; later items are drawn
+//!   unclipped until the next `ClipOut`.
+//!
+//! # Painter contract (ruling R15)
+//!
+//! A painter draws one tile's list into the tile's square. It clips
+//! `Triangles` and `Line` items to the tile rect: lines run up to 64 units
+//! past the edge so their stroke ends meet the neighbour's without a
+//! notch, and areas are cut at the edge exactly. It draws `Symbol` and
+//! `Text` items *unclipped* by the tile rect: only the tile that holds a
+//! label's anchor emits it, so a label near an edge spills into the
+//! neighbour rather than being cut. `ClipOut` applies to all kinds.
+//!
+//! # Item order the builder makes
+//!
+//! The raster `ClipOut` (if any); all cells' Triangles and Lines, finest
+//! cell first, each finer cell's coverage `ClipOut` before the coarser
+//! cells; then (if any `ClipOut` came before) `ClipReset` and the raster
+//! `ClipOut` again; then every Symbol and Text. So no coarse area paints
+//! over a finer cell's label that sticks out past its coverage.
 
 const MAGIC: &[u8; 4] = b"DDL1";
 
@@ -95,8 +117,10 @@ pub enum DrawItem {
         hjust: u8,
         vjust: u8,
     },
-    /// Applies to all later items.
+    /// Applies to all later items, up to the next `ClipReset`.
     ClipOut { rings: Vec<Vec<[f32; 2]>> },
+    /// Clears every `ClipOut` before it.
+    ClipReset,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,6 +198,7 @@ impl DrawList {
                         put_points(&mut o, ring);
                     }
                 }
+                DrawItem::ClipReset => o.push(5),
             }
         }
         o
@@ -186,8 +211,8 @@ impl DrawList {
         if r.take(4)? != MAGIC {
             return Err("not a draw list (bad magic)".into());
         }
-        // The smallest item is an empty ClipOut: 5 bytes.
-        let count = r.len(5)?;
+        // The smallest item is a ClipReset: 1 byte.
+        let count = r.len(1)?;
         // Not `count`: an item is much larger in memory than on the wire.
         let mut items = Vec::with_capacity(count.min(MAX_RESERVE));
         for _ in 0..count {
@@ -242,6 +267,7 @@ impl DrawList {
                     }
                     DrawItem::ClipOut { rings }
                 }
+                5 => DrawItem::ClipReset,
                 k => return Err(format!("unknown item kind {k}")),
             };
             items.push(item);
