@@ -12,6 +12,7 @@ pub mod drawlist;
 pub mod instruction;
 mod labels;
 mod library;
+mod paint;
 mod portray;
 mod settings;
 mod tessellate;
@@ -26,5 +27,6 @@ pub use library::{
     DisplayCategory, Library, LineStyleDef, Lookup, LookupTable, PatternDef, RASTER_MM_PER_PX,
     S52Error, SymbolDef,
 };
+pub use paint::paint;
 pub use portray::{CellContext, portray, select_lookup};
 pub use settings::S52Settings;

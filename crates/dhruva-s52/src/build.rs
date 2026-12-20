@@ -143,7 +143,7 @@ pub fn fill_alpha(transparency_pct: u8) -> u8 {
     (255.0 * (100.0 - pct) / 100.0).round() as u8
 }
 
-fn sane_px_per_mm(v: f32) -> f64 {
+pub(crate) fn sane_px_per_mm(v: f32) -> f64 {
     let v = if v.is_finite() && v > 0.0 {
         v
     } else {

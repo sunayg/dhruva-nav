@@ -14,3 +14,8 @@ The S-52 presentation library content in these files (colour tables, look-up
 tables, symbols, line styles and patterns) derives from IHO S-52,
 "Specifications for Chart Content and Display Aspects of ECDIS", published by
 the International Hydrographic Organization.
+
+font/DejaVuSans.ttf is DejaVu Sans, copied unchanged from the Debian package
+fonts-dejavu-core (https://dejavu-fonts.github.io/). It is the engine
+painter's label font. Its licence (Bitstream Vera licence, DejaVu changes in
+the public domain) is in font/LICENSE, copied from that package.

@@ -65,6 +65,57 @@
 //! label's anchor emits it, so a label near an edge spills into the
 //! neighbour rather than being cut. `ClipOut` applies to all kinds.
 //!
+//! # Painting (ruling R11)
+//!
+//! What every painter does with each item. The engine painter
+//! ([`crate::paint`]) is the reference; the app's painter copies it.
+//!
+//! - **Scale.** A tile of `S` screen pixels maps tile units to pixels by
+//!   `S / 4096`. `px_per_mm` is the one the list was built with (the app's
+//!   is [`crate::LOGICAL_PX_PER_MM`]). `Line.width_px`, `Text.size_px` and
+//!   `Text.offset_px` are already pixels at that density: they are not
+//!   scaled again. Symbols and dash patterns are sized at paint time from
+//!   millimetres times `px_per_mm`.
+//! - **Colours.** A colour id is an index into the colour table of the
+//!   colour mode (Day, Dusk, Night); an id past the table's end paints
+//!   [`crate::UNKNOWN_COLOUR`]. Symbols come from the mode's atlas.
+//! - **Triangles.** All triangles of one item fill as one shape (non-zero
+//!   winding, after turning each triangle to the same winding and leaving
+//!   out triangles with no area), anti-aliased, so shared edges show no
+//!   seam and overlaps are not painted twice. Opacity is `alpha / 255`
+//!   times the colour's own.
+//! - **Lines.** Stroked `width_px` wide (a width of 0 or less draws
+//!   nothing; more than 128 is drawn 128), butt caps, round joins. The
+//!   dash pattern starts at the line's first point and runs on across its
+//!   vertices: `Dash` is 3.6 mm on, 1.8 mm off; `Dot` 0.6 mm on, 1.2 mm
+//!   off (S-52's values, as OpenCPN draws them), each times `px_per_mm`.
+//! - **Symbols.** The symbol's atlas bitmap (`atlas_rect`) is scaled
+//!   evenly so its width is `size_mm[0] × px_per_mm` pixels, placed with
+//!   its `pivot` pixel on the anchor, then turned `rotation_deg` clockwise
+//!   about the pivot, with bilinear filtering. A symbol with an empty
+//!   `atlas_rect`, an unknown id, or a rect outside the atlas draws
+//!   nothing.
+//! - **Text.** Font DejaVu Sans (`data/font/`), one line, no kerning.
+//!   `size_px` is the em size (the font's units-per-em scaled to
+//!   `size_px` pixels); text under 1 px or over 256 px is not drawn. A
+//!   character the font lacks draws nothing and takes no room. The text
+//!   box is the sum of the glyph advances wide, and runs from the font's
+//!   ascent line (top) to its descent line (bottom), with no leading. The
+//!   reference point is `at` (in pixels) plus `offset_px`; justification
+//!   then puts the box on it: `hjust` 1 centre, 2 right edge, 3 left
+//!   edge; `vjust` 1 the bottom (descent line), 2 the middle between
+//!   ascent and descent lines, 3 the top (ascent line). Other values are
+//!   centre. Glyphs are placed on whole pixels.
+//! - **ClipOut.** A mask, at first all visible. Each `ClipOut` fills all
+//!   its rings as one shape with the even-odd rule (so a ring inside a
+//!   ring is a hole that stays visible) and removes that shape from the
+//!   mask; `ClipOut`s add up. `ClipReset` makes all visible again. The mask
+//!   cuts every later item of every kind, edges anti-aliased.
+//! - **Out of range.** Every number `decode` accepts is finite, but may be
+//!   huge. A painter draws only the part of a line or area near the tile,
+//!   and leaves out a symbol or text wholly off the tile; it never fails
+//!   or stalls on a huge coordinate, width or size.
+//!
 //! # Item order the builder makes
 //!
 //! The raster `ClipOut` (if any); all cells' Triangles and Lines, finest

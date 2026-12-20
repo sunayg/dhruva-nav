@@ -13,6 +13,8 @@ serde.workspace = true
 log.workspace = true
 lyon_tessellation.workspace = true
 lru.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
 
 [dev-dependencies]
 image.workspace = true

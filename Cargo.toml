@@ -23,3 +23,4 @@ postcard = { version = "1", features = ["use-std"] }
 quick-xml = "0.38"
 log = "0.4"
 lyon_tessellation = "1"
+fontdue = "0.9"
