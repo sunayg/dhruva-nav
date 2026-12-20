@@ -1,5 +1,63 @@
 # Dhruva: rules for every change
 
+Dhruva is an open-source marine chart plotter for sailors in general, meant
+to do what OpenCPN does. It is a public project: never fit it to one
+person's charts, waters or boat. The design is in
+`docs/superpowers/specs/2026-12-19-dhruva-nav-design.md`; read it before
+any large change. Later designs and plans sit next to it in
+`docs/superpowers/`.
+
+## What must never happen
+- An alarm, the chart or route following depends on AI or on internet
+  access. Safety features work offline and with AI switched off.
+- An AI assistant changes the active route, alarms or settings without a
+  person saying yes. AI changes are drafts that wait for approval.
+- Dhruva looks and feels like OpenCPN with new paint: no menu bar, no
+  toolbar of small icons; the chart fills the screen.
+- Dhruva is tied to one AI vendor. The assistant speaks the
+  OpenAI-compatible API and works through MCP.
+
+## Layout and architecture
+- `crates/dhruva-core`: geodesy, tile maths, colour mode.
+- `crates/dhruva-charts`: chart readers (BSB/KAP, MBTiles, GSHHG and
+  shapefile base maps), catalog, tile renderer.
+- `crates/dhruva-engine`: store, position, simulator, route following,
+  anchor watch, the `Engine` facade.
+- `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;
+  its API is `app/rust/src/api.rs`, generated Dart goes to
+  `app/lib/src/rust/` (`flutter_rust_bridge_codegen generate` in `app/`).
+  Never edit generated files by hand.
+- `watch/`: Zepp OS watch app (skeleton until stage 5).
+- All logic lives in the Rust engine. Safety logic (anchor alarm, route
+  following, the Boat GPS rule) lives in Rust, never in Dart. The app only
+  shows and asks.
+- Position enters the engine only through `Engine::push_fix` or the
+  simulator. A simulator fix is used exactly like a device fix.
+- The anchor alarm only uses the device marked "Boat GPS". Arming on any
+  other device is refused.
+- Dart reaches the engine through the abstract `EngineApi`
+  (`app/lib/engine/engine_api.dart`). Widget tests use `FakeEngineApi`
+  (`app/test/fakes/`).
+
+## Scope
+- Platforms: Linux desktop and Android (min API 26), plus the Zepp OS
+  watch. No Windows, macOS or iOS work.
+- On hold until there is a boat with NMEA: NMEA 0183/2000, Signal K,
+  instruments, AIS. Leave room for them (position sources are pluggable),
+  but don't build them.
+- Not supported: encrypted o-charts (oeSENC), OpenCPN plugins, ECDIS
+  certification. The app says "Not for primary navigation".
+- Work goes in stages (design §8). Don't build a later stage's features
+  early; check the current plan in `docs/superpowers/plans/`.
+
+## Units and names
+- Distances in nautical miles (`_nm`), speeds in knots (`_kn`), bearings in
+  degrees true 0–360 (`_deg`), anchor radius and accuracy in metres (`_m`).
+  Put the unit in the name.
+- 1 nm = 1852 m (`M_PER_NM`). Earth radius 3440.065 nm.
+- Chart tiles: 256 px Web Mercator, XYZ (y down). MBTiles rows are TMS:
+  `tile_row = 2^z - 1 - y`.
+
 ## Two UI sizes: build and test both
 Every screen, tool and control must work in both Compact and Comfortable.
 
@@ -13,10 +71,42 @@ Every screen, tool and control must work in both Compact and Comfortable.
   because desktop density differs from Android.
 
 ## Floors that hold in every size
-- Tap targets at least 40 × 40 px.
+- Tap targets at least 40 × 40 px (48 px or more in Comfortable).
 - Instrument numbers never under 40 px.
 - Safety strips (anchor watch, GPS off, restore error, monitor lost,
   sound may be on), the alarm screen and the SIMULATOR banner never fold
   or hide.
 - The alarm's Stop button stays full size (56 px).
-- Night mode: red on black, no white anywhere.
+- Night mode: red on black, no white anywhere. Day, Dusk and Night apply
+  to every screen and to chart tiles.
+
+## Safety and failure
+- Fail safe: a lost GPS or lost contact raises an alarm, never silence.
+- A bad chart file is reported by name and skipped; every other chart
+  still loads. Chart readers must not panic on bad input.
+- An armed anchor watch survives an app kill or a restart.
+- Caches are bounded (by entries or bytes). Large chart sets are normal.
+- Any change near the anchor alarm needs a test for the failure path, not
+  only the happy path.
+
+## Code and tests
+- Licence GPL-3.0-or-later. Every source file starts with an SPDX header
+  (`SPDX-License-Identifier: GPL-3.0-or-later`). OpenCPN code (GPLv2+) may
+  be ported; keep its notice and any Apache-2.0 notices.
+- Write the failing test first, then the code.
+- Rust: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` and
+  `cargo test --workspace` must pass.
+- Flutter, in `app/`: `flutter analyze`, `dart format`, and
+  `flutter test -j 1` (one file at a time: in parallel the widget tests
+  hang). CI also builds `flutter build linux` and `flutter build apk --debug`.
+- Real-chart tests are `#[ignore]`d unless `DHRUVA_TEST_CHARTS` points at a
+  chart folder.
+- No network access at runtime in engine or app code, unless a design
+  allows it for that feature.
+
+## Git
+- Commit messages: a short plain-English subject, with a feature prefix
+  when it helps ("Anchor watch: …", "MBTiles: …"). Say why in the body.
+- Work on a branch and open a pull request into `main`. Push, open PRs and
+  merge only when the user asks.
+- Plain, short English in docs, UI text and messages.
