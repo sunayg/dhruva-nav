@@ -27,6 +27,15 @@ const resoundAfter = Duration(minutes: 2);
 /// told.
 const playerCallTimeout = Duration(seconds: 10);
 
+/// The longest the watch waits for one service start, stop or check.
+const serviceCallTimeout = Duration(seconds: 10);
+
+/// Told on the anchor page and chart when the service did not start in
+/// time.
+const serviceStartTimeoutText =
+    'The background anchor watch did not start in time. '
+    'Keep Dhruva open with the screen on.';
+
 /// Told on the alarm screen when stopping the sound failed.
 const soundMayBeOnText = 'Sound may still be on — tap Stop again.';
 
@@ -418,27 +427,82 @@ class AnchorWatch extends ChangeNotifier {
   }
 
   /// Checks [armed] again after every await: it may have changed since.
+  /// Every step is bounded by [serviceCallTimeout], so a hung platform
+  /// call never holds up the steps behind it (e.g. a quick re-arm's start
+  /// behind a stop that never answers).
   Future<void> _reconcileService() async {
     while (!_disposed && _serviceOn != armed) {
-      try {
-        if (armed) {
-          _serviceOn = true;
-          final err = await service.start();
-          final warning = await service.notificationProblem();
-          if (err != serviceError || warning != notificationWarning) {
-            serviceError = err;
-            notificationWarning = warning;
-            _notify();
-          }
-        } else {
-          _serviceOn = false;
-          serviceError = null;
-          await service.stop();
+      if (armed) {
+        _serviceOn = true;
+        // Outside the chain: a permission dialog may never be answered.
+        unawaited(_askNotifications());
+        String? err;
+        try {
+          err = await service.start().timeout(serviceCallTimeout);
+        } on TimeoutException {
+          err = serviceStartTimeoutText;
+        } catch (e) {
+          err =
+              'The background anchor watch could not start ($e). '
+              'Keep Dhruva open with the screen on.';
+        }
+        String? warning;
+        try {
+          warning = await service.notificationProblem().timeout(
+            serviceCallTimeout,
+          );
+        } catch (e) {
+          debugPrint('Anchor watch: notification check failed: $e');
+          warning = notificationWarning;
+        }
+        if (!armed) continue; // disarmed meanwhile: the stop clears these
+        if (err != serviceError || warning != notificationWarning) {
+          serviceError = err;
+          notificationWarning = warning;
           _notify();
         }
-      } catch (e) {
-        debugPrint('Anchor watch: service start/stop failed: $e');
+      } else {
+        _serviceOn = false;
+        serviceError = null;
+        _notify();
+        final stop = service.stop();
+        try {
+          await stop.timeout(serviceCallTimeout);
+        } catch (e) {
+          debugPrint('Anchor watch: service stop failed or hung: $e');
+          // A stop that lands late may end the service a re-arm has
+          // started since: then start it again.
+          unawaited(stop.then((_) => _afterLateStop(), onError: (_) {}));
+        }
       }
+    }
+  }
+
+  void _afterLateStop() {
+    if (_disposed || !armed || !_serviceOn) return;
+    debugPrint('Anchor watch: a late service stop landed while armed');
+    _serviceOn = false;
+    _syncService();
+  }
+
+  /// Ask for notification permission, then check again what the alarm
+  /// can show. Never awaited by the service chain.
+  Future<void> _askNotifications() async {
+    try {
+      await service.requestNotificationPermission();
+    } catch (e) {
+      debugPrint('Anchor watch: notification permission request failed: $e');
+    }
+    if (_disposed || !armed) return;
+    try {
+      final warning = await service.notificationProblem().timeout(
+        serviceCallTimeout,
+      );
+      if (_disposed || !armed || warning == notificationWarning) return;
+      notificationWarning = warning;
+      _notify();
+    } catch (e) {
+      debugPrint('Anchor watch: notification check failed: $e');
     }
   }
 

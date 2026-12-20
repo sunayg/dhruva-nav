@@ -15,12 +15,35 @@ class FakeAlarmService implements AlarmService {
   /// When set, [start] fails with this message.
   String? startError;
 
+  /// When set, [start] throws it.
+  Object? failStart;
+
+  /// When set, [start] waits for it before the service starts.
+  Completer<void>? holdStart;
+
   @override
   Future<String?> start() async {
     starts++;
+    final hold = holdStart;
+    if (hold != null) await hold.future;
+    final fail = failStart;
+    if (fail != null) throw fail;
     if (startError != null) return startError;
     running = true;
     return null;
+  }
+
+  int permissionRequests = 0;
+
+  /// When set, [requestNotificationPermission] waits for it (a dialog the
+  /// user has not answered).
+  Completer<void>? holdPermission;
+
+  @override
+  Future<void> requestNotificationPermission() async {
+    permissionRequests++;
+    final hold = holdPermission;
+    if (hold != null) await hold.future;
   }
 
   /// When set, [stop] waits for it before the service stops.

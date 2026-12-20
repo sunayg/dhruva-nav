@@ -38,6 +38,11 @@ abstract class AlarmService {
 
   /// Why the alarm cannot show as a notification, or null.
   Future<String?> notificationProblem();
+
+  /// Ask for notification permission if it is not granted. May wait for
+  /// the user for ever (a dialog): never await it where something else
+  /// waits behind it.
+  Future<void> requestNotificationPermission();
 }
 
 /// The alarm sound: [alarmAsset], looped, at alarm volume.
@@ -162,10 +167,9 @@ class AndroidAlarmService implements AlarmService {
   @override
   Future<String?> start() async {
     try {
-      final perm = await FlutterForegroundTask.checkNotificationPermission();
-      if (perm != NotificationPermission.granted) {
-        await FlutterForegroundTask.requestNotificationPermission();
-      }
+      // Notification permission is asked for apart from this (see
+      // requestNotificationPermission): its dialog must not hold up the
+      // start.
       // A watchdog warning left from a dead earlier run.
       await (await _n()).cancel(id: _watchdogNotificationId);
       FlutterForegroundTask.init(
@@ -264,6 +268,18 @@ class AndroidAlarmService implements AlarmService {
           : notificationsOffText;
     } catch (e) {
       return notificationsOffText;
+    }
+  }
+
+  @override
+  Future<void> requestNotificationPermission() async {
+    try {
+      final perm = await FlutterForegroundTask.checkNotificationPermission();
+      if (perm != NotificationPermission.granted) {
+        await FlutterForegroundTask.requestNotificationPermission();
+      }
+    } catch (e) {
+      debugPrint('Anchor watch: notification permission request failed: $e');
     }
   }
 
@@ -927,6 +943,9 @@ class DesktopAlarmService implements AlarmService {
   Future<void> showOverLockScreen(bool on) async {}
   @override
   Future<String?> notificationProblem() async => null;
+
+  @override
+  Future<void> requestNotificationPermission() async {}
 }
 
 /// Loops the tone through a sound player found on the system (PipeWire,

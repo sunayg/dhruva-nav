@@ -3,7 +3,8 @@
 import 'dart:async';
 
 import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
-import 'package:dhruva/anchor/anchor_watch.dart' show alarmReason;
+import 'package:dhruva/anchor/anchor_watch.dart'
+    show alarmReason, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -1048,6 +1049,92 @@ void main() {
           reason: '"${t.data}" is $c, not night red or black',
         );
       }
+    });
+  });
+
+  // Parked fix 2: every service start/stop step is time-bounded.
+  group('service chain is time-bounded', () {
+    testWidgets('hung_service_stop_then_rearm_still_starts_within_bound', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      service.holdStop = Completer<void>(); // never answers
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      api.emitFix(fixAt(15.001, 73.8));
+      await tester.tap(find.byKey(const Key('rearmHereButton')));
+      await tester.pumpAndSettle();
+      expect(service.starts, 1, reason: 'waits behind the stop for now');
+      await tester.pump(const Duration(seconds: 11));
+      expect(service.starts, 2, reason: 'the hung stop must not block it');
+    });
+
+    testWidgets('late_service_stop_while_armed_starts_service_again', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      final hold = service.holdStop = Completer<void>();
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      api.emitFix(fixAt(15.001, 73.8));
+      await tester.tap(find.byKey(const Key('rearmHereButton')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 11));
+      expect(service.starts, 2);
+      // The timed-out stop lands after all and stops the service.
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(service.running, isTrue, reason: 'armed: service must run');
+      expect(service.starts, 3);
+    });
+
+    testWidgets('service_start_timeout_sets_service_error', (tester) async {
+      service.holdStart = Completer<void>(); // never answers
+      await armed(tester);
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.textContaining(serviceStartTimeoutText), findsWidgets);
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('anchorStrip')),
+          matching: find.textContaining(serviceStartTimeoutText),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('service_start_that_throws_sets_service_error', (tester) async {
+      service.failStart = StateError('platform gone');
+      await armed(tester);
+      expect(find.textContaining('platform gone'), findsWidgets);
+    });
+
+    testWidgets('unanswered_permission_request_does_not_block_start', (
+      tester,
+    ) async {
+      service.holdPermission = Completer<void>(); // dialog never answered
+      await armed(tester);
+      expect(service.permissionRequests, 1);
+      expect(service.starts, 1);
+      expect(service.running, isTrue);
+    });
+
+    testWidgets('notification_warning_rechecked_after_permission_answer', (
+      tester,
+    ) async {
+      service.notificationWarning = notificationsOffText;
+      final answer = service.holdPermission = Completer<void>();
+      await armed(tester);
+      expect(find.text(notificationsOffText), findsOneWidget);
+      service.notificationWarning = null; // the user allowed them
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(notificationsOffText), findsNothing);
     });
   });
 }
