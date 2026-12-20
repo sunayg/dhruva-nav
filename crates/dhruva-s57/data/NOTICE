@@ -8,3 +8,9 @@ later version (GPL-2.0-or-later). Dhruva uses them under GPL-3.0-or-later.
 
 They list the S-57 object class and attribute codes with their acronyms
 (IHO S-57 Edition 3.1, Appendix A).
+
+s57expectedinput.csv is copied unchanged from OpenCPN 5.14.2,
+data/s57data/ (https://github.com/OpenCPN/OpenCPN), under the same
+copyright and licence as above (GPL-2.0-or-later, used under
+GPL-3.0-or-later). It lists the meanings of the enumerated and list
+attribute values (IHO S-57 Edition 3.1, Appendix A).

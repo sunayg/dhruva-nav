@@ -105,7 +105,7 @@ pub const LOGICAL_PX_PER_MM: f32 = 96.0 / 25.4;
 /// Tile units across a tile.
 const TILE: f64 = 4096.0;
 /// Tile units per pixel (4096 / 256).
-const UNITS_PER_PX: f64 = 16.0;
+pub(crate) const UNITS_PER_PX: f64 = 16.0;
 /// Margin, in tile units, for symbols and labels that straddle the edge.
 const BUFFER: f64 = 64.0;
 /// Points closer than this (tile units, a quarter pixel) to the previous
@@ -190,8 +190,77 @@ pub(crate) fn sane_px_per_mm(v: f32) -> f64 {
     f64::from(v.clamp(PX_PER_MM_RANGE.0, PX_PER_MM_RANGE.1))
 }
 
+/// How the builder draws a feature, when it does.
+pub(crate) enum Shown<'l> {
+    /// A SOUNDG feature: each sounding is drawn, at this display priority.
+    Soundings { priority: u8 },
+    /// Any other feature: its lookup and what it draws.
+    Drawn {
+        lookup: &'l Lookup,
+        instructions: Vec<(Instruction, u8)>,
+    },
+}
+
+impl Shown<'_> {
+    /// The S-52 display priority it is drawn at.
+    pub(crate) fn priority(&self) -> u8 {
+        match self {
+            Shown::Soundings { priority } => *priority,
+            Shown::Drawn { lookup, .. } => lookup.priority,
+        }
+    }
+}
+
+/// Whether `f` is drawn at view scale `scale` ([`view_scale`]), and how:
+/// it has a lookup, its display category is shown (or a conditional
+/// procedure promotes it), SCAMIN does not hide it, and it gives at least
+/// one instruction. The one rule for the draw lists and for pick.
+pub(crate) fn shown<'l>(
+    f: &Feature,
+    lib: &'l Library,
+    s: &S52Settings,
+    ctx: &CellContext,
+    scale: f64,
+) -> Option<Shown<'l>> {
+    // Beyond SCAMIN: the view is less detailed than `f` allows.
+    let beyond_scamin = f.scamin.is_some_and(|m| scale > f64::from(m));
+    if let Geometry::Soundings(_) = f.geometry {
+        // Soundings are never Display Base: SCAMIN applies. The lookup's
+        // CS(SOUNDG02) cannot place digits per sounding (ruling R7b), so
+        // its output only tells whether the feature shows and at what
+        // priority.
+        if beyond_scamin {
+            return None;
+        }
+        let &(_, priority) = portray(f, lib, s, ctx).first()?;
+        return Some(Shown::Soundings { priority });
+    }
+    let lookup = select_lookup(f, lib)?;
+    // SCAMIN is decided after the lookup: it never hides Display Base,
+    // group 1, meta objects, or a feature promoted to Display Base.
+    if beyond_scamin && !scamin_exempt(f, lookup, s, ctx) {
+        return None;
+    }
+    let instructions = portray_lookup(f, lookup, s, ctx);
+    if instructions.is_empty() {
+        return None;
+    }
+    Some(Shown::Drawn {
+        lookup,
+        instructions,
+    })
+}
+
+/// The index in `cell.cell.features` of `f`, one of its features (as
+/// [`PreparedCell::features_in`] gives them).
+pub(crate) fn feature_index(cell: &PreparedCell, f: &Feature) -> usize {
+    let base = cell.cell.features.as_ptr() as usize;
+    let size = std::mem::size_of::<Feature>().max(1);
+    (f as *const Feature as usize).wrapping_sub(base) / size
+}
+
 /// The tile in world units.
-struct Frame {
+pub(crate) struct Frame {
     tile: TileId,
     /// World units of the tile's top-left corner.
     origin: P,
@@ -202,7 +271,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(tile: TileId, px_per_mm: f64) -> Frame {
+    pub(crate) fn new(tile: TileId, px_per_mm: f64) -> Frame {
         Frame {
             tile,
             origin: [f64::from(tile.x) * TILE, f64::from(tile.y) * TILE],
@@ -214,7 +283,7 @@ impl Frame {
 
     /// World units of `p`, its longitude taken within half a world of the
     /// tile (so features across 180 degrees stay whole). None if not finite.
-    fn world_of(&self, p: LatLon) -> Option<P> {
+    pub(crate) fn world_of(&self, p: LatLon) -> Option<P> {
         if !p.lat.is_finite() || !p.lon.is_finite() {
             return None;
         }
@@ -698,26 +767,18 @@ impl Builder<'_> {
         }
     }
 
-    /// Beyond `f`'s SCAMIN: the view is less detailed than it allows.
-    /// Whether that hides `f` is [`scamin_exempt`]'s to say.
-    fn beyond_scamin(&self, f: &Feature) -> bool {
-        f.scamin.is_some_and(|m| self.scale > f64::from(m))
-    }
-
     fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
         let near = self.fr.bounds(BUFFER);
         let reach = (LIGHT_REACH_MM * self.fr.units_per_mm).max(BUFFER);
         let wide = self.fr.bounds(reach);
-        let base = cell.cell.features.as_ptr() as usize;
-        let size = std::mem::size_of::<Feature>().max(1);
         let cell_key = (section as u64) << 32;
         for f in cell.features_in(&wide) {
             // Arcs reach far from their light; everything else must be near.
             if f.class != "LIGHTS" && !f.bounds.intersects(&near) {
                 continue;
             }
-            let index = ((f as *const Feature as usize).wrapping_sub(base) / size) as u64;
+            let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
             self.feature(f, &ctx, section, owner, covered);
         }
@@ -731,26 +792,19 @@ impl Builder<'_> {
         owner: u64,
         covered: &[Cover],
     ) {
-        let beyond_scamin = self.beyond_scamin(f);
-        if let Geometry::Soundings(soundings) = &f.geometry {
-            // Soundings are never Display Base: SCAMIN applies.
-            if !beyond_scamin {
-                self.soundings(f, soundings, ctx, section, covered);
+        let (lookup, instructions) = match shown(f, self.lib, self.s, ctx, self.scale) {
+            None => return,
+            Some(Shown::Soundings { priority }) => {
+                if let Geometry::Soundings(soundings) = &f.geometry {
+                    self.soundings(f, soundings, priority, section, covered);
+                }
+                return;
             }
-            return;
-        }
-        let Some(lookup) = select_lookup(f, self.lib) else {
-            return;
+            Some(Shown::Drawn {
+                lookup,
+                instructions,
+            }) => (lookup, instructions),
         };
-        // SCAMIN is decided after the lookup: it never hides Display Base,
-        // group 1, meta objects, or a feature promoted to Display Base.
-        if beyond_scamin && !scamin_exempt(f, lookup, self.s, ctx) {
-            return;
-        }
-        let instructions = portray_lookup(f, lookup, self.s, ctx);
-        if instructions.is_empty() {
-            return;
-        }
         let shape = Shape::new(f, &self.fr);
         let anchor = shape.anchor();
         // The reader's strokes (edges without cell-limit and masked ones,
@@ -1041,20 +1095,16 @@ impl Builder<'_> {
         }
     }
 
-    /// Each sounding drawn with its own depth (ruling R7b): the lookup's
-    /// CS(SOUNDG02) cannot place digits per sounding, so its output only
-    /// tells whether the feature shows and at what priority.
+    /// Each sounding drawn with its own depth (ruling R7b), at
+    /// `priority` (see [`shown`]).
     fn soundings(
         &mut self,
         f: &Feature,
         soundings: &[(LatLon, f64)],
-        ctx: &CellContext,
+        priority: u8,
         section: usize,
         covered: &[Cover],
     ) {
-        let Some(&(_, priority)) = portray(f, self.lib, self.s, ctx).first() else {
-            return;
-        };
         for (p, depth_m) in soundings {
             let Some(w) = self.fr.world_of(*p) else {
                 continue;
