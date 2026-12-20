@@ -15,6 +15,7 @@ use crate::mbtiles::MbTilesChart;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{TileId, tile_bounds};
+use dhruva_s57::UpdateIssueKind;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -334,15 +335,19 @@ fn walk(
 }
 
 /// One entry in `errors` per update file of `source` (an ENC cell at
-/// `path`) that could not be applied, named by the update file.
+/// `path`) that could not be applied, was ignored or cancels the cell,
+/// named by the update file.
 fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBuf, ChartError)>) {
     let Some(enc) = source.as_vector() else {
         return;
     };
     for issue in &enc.meta().update_issues {
-        errors.push((
-            path.with_file_name(&issue.file),
-            ChartError::Corrupt(format!("{}: {}", issue.file, issue.message)),
-        ));
+        let text = format!("{}: {}", issue.file, issue.message);
+        let error = match issue.kind {
+            UpdateIssueKind::Stale => ChartError::Corrupt(text),
+            UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
+            UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
+        };
+        errors.push((path.with_file_name(&issue.file), error));
     }
 }

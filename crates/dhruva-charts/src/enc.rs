@@ -52,6 +52,8 @@ fn named(path: &Path, e: ChartError) -> ChartError {
             ChartError::UnsupportedProjection(format!("{name}: {m}"))
         }
         ChartError::Unsupported(m) => ChartError::Unsupported(format!("{name}: {m}")),
+        ChartError::UpdateIgnored(m) => ChartError::UpdateIgnored(format!("{name}: {m}")),
+        ChartError::Cancelled(m) => ChartError::Cancelled(format!("{name}: {m}")),
         ChartError::Panicked(m) => ChartError::Panicked(format!("{name}: {m}")),
         ChartError::PartlyDamaged(e) => ChartError::PartlyDamaged(Box::new(named(path, *e))),
     }

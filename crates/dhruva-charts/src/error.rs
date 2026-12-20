@@ -18,6 +18,13 @@ pub enum ChartError {
     /// drawn. Drawing again gives the same result.
     #[error("chart partly damaged: {0}")]
     PartlyDamaged(Box<ChartError>),
+    /// An update file of another edition beside an ENC cell, skipped. The
+    /// cell is not affected.
+    #[error("update file ignored: {0}")]
+    UpdateIgnored(String),
+    /// The producer has cancelled the ENC cell (an update with edition 0).
+    #[error("chart cancelled: {0}")]
+    Cancelled(String),
     /// The reader crashed (a bug in Dhruva); the chart is left out.
     #[error("chart reader failed: {0}")]
     Panicked(String),

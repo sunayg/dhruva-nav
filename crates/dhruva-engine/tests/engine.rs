@@ -1977,6 +1977,48 @@ mod vectors {
         assert!(tile_bytes(&e, enc_tile()).is_some());
     }
 
+    /// The chart errors with an empty update `.001` of `edition` beside
+    /// the cell.
+    fn errors_with_update(edition: u32) -> Vec<(PathBuf, String)> {
+        let f = fixture((0.0, 5.0));
+        crate::s57_writer::write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &crate::s57_writer::UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition,
+                update: 1,
+                records: Vec::new(),
+            },
+        );
+        let e = open(config(&f.root, &f.clock));
+        e.set_chart_dirs(vec![f.charts.clone()])
+    }
+
+    #[test]
+    fn ignored_update_not_called_corrupt() {
+        let errs = errors_with_update(6);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].0.ends_with("DH5TEST1.001"));
+        let text = &errs[0].1;
+        assert!(
+            text.starts_with("update file ignored: DH5TEST1.001: "),
+            "{text}"
+        );
+        assert!(!text.contains("corrupt"), "{text}");
+    }
+
+    #[test]
+    fn cancelled_cell_not_called_corrupt() {
+        let errs = errors_with_update(0);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        let text = &errs[0].1;
+        assert!(
+            text.starts_with("chart cancelled: DH5TEST1.001: "),
+            "{text}"
+        );
+        assert!(!text.contains("corrupt"), "{text}");
+    }
+
     // Objects under a point (`objects_at`).
 
     use crate::s57_writer::{BOYLAT_RCID, BUOY, SOUNDINGS, UpdateRecord, UpdateSpec, write_update};
