@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/map/vector/draw_list.dart';
+import 'package:dhruva/map/vector/symbol_atlas.dart';
+import 'package:dhruva/map/vector/vector_layer.dart';
+import 'package:dhruva/map/vector/vector_painter.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart' hide Path;
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+
+/// A canvas that records what the painter asks of it.
+class RecordingCanvas implements Canvas {
+  final calls = <String>[];
+  final atlasTransforms = <Float32List>[];
+  final clipPaths = <Path>[];
+  final clipRectAa = <bool>[];
+  final paragraphs = <(ui.Paragraph, Offset)>[];
+  int depth = 0;
+
+  @override
+  void save() {
+    depth++;
+    calls.add('save');
+  }
+
+  @override
+  void restore() {
+    depth--;
+    calls.add('restore');
+  }
+
+  @override
+  void transform(Float64List matrix4) => calls.add('transform');
+
+  @override
+  void clipRect(
+    Rect rect, {
+    ui.ClipOp clipOp = ui.ClipOp.intersect,
+    bool doAntiAlias = true,
+  }) {
+    clipRectAa.add(doAntiAlias);
+    calls.add('clipRect');
+  }
+
+  @override
+  void clipPath(Path path, {bool doAntiAlias = true}) {
+    clipPaths.add(path);
+    calls.add('clipPath');
+  }
+
+  @override
+  void drawVertices(ui.Vertices vertices, BlendMode blendMode, Paint paint) =>
+      calls.add('vertices');
+
+  @override
+  void drawPath(Path path, Paint paint) => calls.add('path');
+
+  @override
+  void drawRawAtlas(
+    ui.Image atlas,
+    Float32List rstTransforms,
+    Float32List rects,
+    Int32List? colors,
+    BlendMode? blendMode,
+    Rect? cullRect,
+    Paint paint,
+  ) {
+    atlasTransforms.add(Float32List.fromList(rstTransforms));
+    calls.add('atlas');
+  }
+
+  @override
+  void drawParagraph(ui.Paragraph paragraph, Offset offset) {
+    paragraphs.add((paragraph, offset));
+    calls.add('text');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      calls.add('other:${invocation.memberName}');
+}
+
+/// A 4 x 4 atlas image, made without async decoding.
+ui.Image testAtlas() {
+  final r = ui.PictureRecorder();
+  Canvas(r).drawRect(
+    const Rect.fromLTWH(0, 0, 4, 4),
+    Paint()..color = const Color(0xFF00FF00),
+  );
+  return r.endRecording().toImageSync(4, 4);
+}
+
+const sym = S52SymbolDto(
+  id: 7,
+  x: 0,
+  y: 0,
+  w: 4,
+  h: 4,
+  pivotX: 2,
+  pivotY: 2,
+  widthMm: 1.28,
+  heightMm: 1.28,
+);
+
+/// Tile units of tile (z, x, y) to a point on the map.
+LatLng tileUnitsToLatLng(int z, int x, int y, double u, double v) =>
+    const Epsg3857().offsetToLatLng(
+      Offset(x * 256 + u / 16, y * 256 + v / 16),
+      z.toDouble(),
+    );
+
+Uint8List listBytes(List<int> body, int count) {
+  final b = BytesBuilder()
+    ..add('DDL1'.codeUnits)
+    ..add(
+      (ByteData(4)..setUint32(0, count, Endian.little)).buffer.asUint8List(),
+    )
+    ..add(body);
+  return b.toBytes();
+}
+
+List<int> f32(double v) =>
+    (ByteData(4)..setFloat32(0, v, Endian.little)).buffer.asUint8List();
+List<int> u16(int v) =>
+    (ByteData(2)..setUint16(0, v, Endian.little)).buffer.asUint8List();
+List<int> u32(int v) =>
+    (ByteData(4)..setUint32(0, v, Endian.little)).buffer.asUint8List();
+
+List<int> symbolItem(int id, double x, double y, double rot) => [
+  2,
+  ...u16(id),
+  ...f32(x),
+  ...f32(y),
+  ...f32(rot),
+];
+
+List<int> trianglesItem() => [
+  0,
+  ...u16(1),
+  255,
+  ...u32(3),
+  ...f32(0),
+  ...f32(0),
+  ...f32(4096),
+  ...f32(0),
+  ...f32(0),
+  ...f32(4096),
+];
+
+void main() {
+  late FakeEngineApi api;
+  setUp(() => api = FakeEngineApi());
+  tearDown(() => api.close());
+
+  const size = Size(800, 600);
+  const center = LatLng(18.92, 72.83);
+
+  Widget mapWith(
+    Widget layer, {
+    ColourModeDto mode = ColourModeDto.day,
+    UiDensity density = UiDensity.comfortable,
+  }) => MaterialApp(
+    theme: DhruvaTheme.of(mode, density: density),
+    home: Center(
+      child: SizedBox.fromSize(
+        size: size,
+        child: FlutterMap(
+          options: const MapOptions(initialCenter: center, initialZoom: 9),
+          children: [layer],
+        ),
+      ),
+    ),
+  );
+
+  /// The tiles a 800 x 600 view at zoom 9 shows.
+  Set<(int, int, int)> visibleAt9() {
+    final c = const Epsg3857().latLngToOffset(center, 9);
+    final x0 = ((c.dx - 400) / 256).floor(), x1 = ((c.dx + 400) / 256).floor();
+    final y0 = ((c.dy - 300) / 256).floor(), y1 = ((c.dy + 300) / 256).floor();
+    return {
+      for (var x = x0; x <= x1; x++)
+        for (var y = y0; y <= y1; y++) (9, x, y),
+    };
+  }
+
+  Set<(int, int, int)> requested() => {
+    for (final r in api.vectorTileRequests) (r.$1, r.$2, r.$3),
+  };
+
+  VectorPainter painterOf(WidgetTester tester) => tester
+      .widgetList<CustomPaint>(find.byType(CustomPaint))
+      .map((c) => c.painter)
+      .whereType<VectorPainter>()
+      .single;
+
+  testWidgets('layer_requests_visible_tiles_once', (tester) async {
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(requested(), visibleAt9());
+    expect(api.vectorTileRequests.length, visibleAt9().length);
+    expect(
+      api.vectorTileRequests.every((r) => r.$4 == kLogicalPxPerMm),
+      isTrue,
+    );
+    // A rebuild with the same tiles asks for nothing new.
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(api.vectorTileRequests.length, visibleAt9().length);
+    expect(painterOf(tester).tiles.length, visibleAt9().length);
+  });
+
+  testWidgets('no_enc_tile_is_cached_and_not_asked_again', (tester) async {
+    api.vectorTileBytes = null;
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final n = api.vectorTileRequests.length;
+    expect(n, visibleAt9().length);
+    await tester.pump();
+    expect(api.vectorTileRequests.length, n);
+    expect(painterOf(tester).tiles, isEmpty);
+  });
+
+  testWidgets('at_most_four_requests_in_flight', (tester) async {
+    final held = <Completer<Uint8List?>>[];
+    api.onVectorTile = (z, x, y) {
+      final c = Completer<Uint8List?>();
+      held.add(c);
+      return c.future;
+    };
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(held.length, 4);
+    held.first.complete(FakeEngineApi.drawListSample);
+    await tester.pump();
+    expect(held.length, 5);
+  });
+
+  testWidgets('generation_change_refetches', (tester) async {
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final first = api.vectorTileRequests.length;
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(api.vectorTileRequests.length, first * 2);
+    expect(requested(), visibleAt9());
+  });
+
+  testWidgets('stale_generation_tile_is_dropped', (tester) async {
+    final held = <Completer<Uint8List?>>[];
+    api.onVectorTile = (z, x, y) {
+      final c = Completer<Uint8List?>();
+      held.add(c);
+      return c.future;
+    };
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(held.length, 4);
+    // Charts change while four requests are out.
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+      ),
+    );
+    for (final c in held.toList()) {
+      c.complete(FakeEngineApi.drawListSample);
+    }
+    await tester.pump();
+    await tester.pump();
+    final state = tester.state<VectorChartLayerState>(
+      find.byType(VectorChartLayer),
+    );
+    expect(state.debugCachedKeys.where((k) => k.$4 == 0), isEmpty);
+    expect(painterOf(tester).tiles, isEmpty);
+    // The freed slots go to generation 1's requests.
+    expect(held.length, 8);
+    for (final c in held.skip(4)) {
+      c.complete(FakeEngineApi.drawListSample);
+    }
+    await tester.pump();
+    expect(state.debugCachedKeys, isNotEmpty);
+    expect(state.debugCachedKeys.every((k) => k.$4 == 1), isTrue);
+  });
+
+  testWidgets('night_uses_night_colours', (tester) async {
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.night, generation: 0),
+        mode: ColourModeDto.night,
+      ),
+    );
+    await tester.pump();
+    expect(api.s52ColourRequests, [ColourModeDto.night]);
+    expect(api.s52AtlasRequests, [ColourModeDto.night]);
+    expect(painterOf(tester).style.mode, ColourModeDto.night);
+
+    // A mode change fetches the new mode's colours and atlas; the tiles
+    // are not fetched again.
+    final n = api.vectorTileRequests.length;
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(api.s52ColourRequests.last, ColourModeDto.day);
+    expect(api.s52AtlasRequests.last, ColourModeDto.day);
+    expect(painterOf(tester).style.mode, ColourModeDto.day);
+    expect(api.vectorTileRequests.length, n);
+  });
+
+  for (final density in UiDensity.values) {
+    for (final platform in [TargetPlatform.android, TargetPlatform.linux]) {
+      testWidgets('layer_draws_in_${density.name}_on_${platform.name}', (
+        tester,
+      ) async {
+        debugDefaultTargetPlatformOverride = platform;
+        try {
+          await tester.pumpWidget(
+            mapWith(
+              VectorChartLayer(
+                api: api,
+                mode: ColourModeDto.dusk,
+                generation: 0,
+              ),
+              mode: ColourModeDto.dusk,
+              density: density,
+            ),
+          );
+          for (var i = 0; i < 5; i++) {
+            await tester.pump();
+          }
+          expect(tester.takeException(), isNull);
+          expect(painterOf(tester).tiles.length, visibleAt9().length);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+  }
+
+  group('painter', () {
+    late ui.Image atlas;
+    setUpAll(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      atlas = testAtlas();
+    });
+
+    VectorStyle style() => VectorStyle(
+      mode: ColourModeDto.day,
+      rgba: Uint8List.fromList(const [0, 0, 0, 255, 10, 20, 30, 255]),
+      symbols: const [sym],
+      atlas: atlas,
+    );
+
+    MapCamera camera({double rotation = 0, double zoom = 9}) => MapCamera(
+      crs: const Epsg3857(),
+      center: center,
+      zoom: zoom,
+      rotation: rotation,
+      nonRotatedSize: size,
+    );
+
+    (int, int, int) centreTile() {
+      final c = const Epsg3857().latLngToOffset(center, 9);
+      return (9, (c.dx / 256).floor(), (c.dy / 256).floor());
+    }
+
+    test('symbols_stay_upright_when_map_rotated', () {
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([
+          ...symbolItem(7, 2048, 2048, 0),
+          ...symbolItem(7, 1024, 1024, 45),
+        ], 2),
+      );
+      final cam = camera(rotation: 30);
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: cam,
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+
+      final t = canvas.atlasTransforms.single;
+      expect(t.length, 8);
+      final k = 1.28 * kLogicalPxPerMm / 4;
+      // Plain symbol: no rotation on screen, the right size.
+      expect(t[0], closeTo(k, 1e-4));
+      expect(t[1], closeTo(0, 1e-4));
+      // The pivot lands on the anchor, as flutter_map places that point.
+      final at = cam.latLngToScreenOffset(
+        tileUnitsToLatLng(z, x, y, 2048, 2048),
+      );
+      expect(t[0] * 2 - t[1] * 2 + t[2], closeTo(at.dx, 0.05));
+      expect(t[1] * 2 + t[0] * 2 + t[3], closeTo(at.dy, 0.05));
+      // A charted bearing turns with the map: 30 + 45 on screen.
+      final angle = math.atan2(t[5], t[4]) * 180 / math.pi;
+      expect(angle, closeTo(75, 1e-3));
+      expect(math.sqrt(t[4] * t[4] + t[5] * t[5]), closeTo(k, 1e-4));
+    });
+
+    test('labels_paint_after_all_geometry', () {
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([...trianglesItem(), ...symbolItem(7, 4090, 2048, 0)], 2),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [
+          VectorTileView(z, x, y, PreparedTile(list)),
+          VectorTileView(z, x + 1, y, PreparedTile(list)),
+        ],
+        style: style(),
+      ).paint(canvas, size);
+      final drawn = canvas.calls
+          .where((c) => c == 'vertices' || c == 'atlas')
+          .toList();
+      expect(drawn, ['vertices', 'vertices', 'atlas', 'atlas']);
+      // Tile clips are not anti-aliased, so neighbours meet without a seam.
+      expect(canvas.clipRectAa, everyElement(isFalse));
+      expect(canvas.depth, 0);
+    });
+
+    test('clip_out_covers_view_and_reset_restores', () {
+      final (z, x, y) = centreTile();
+      final ring = [
+        ...u32(3),
+        ...f32(0),
+        ...f32(0),
+        ...f32(2048),
+        ...f32(0),
+        ...f32(2048),
+        ...f32(2048),
+      ];
+      final list = DrawList.decode(
+        listBytes([
+          ...trianglesItem(),
+          4, ...u32(1), ...ring, //
+          ...trianglesItem(),
+          5,
+          ...symbolItem(7, 2048, 2048, 0),
+        ], 5),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+      // Once for the geometry pass, once for the label pass.
+      expect(canvas.clipPaths.length, 2);
+      final p = canvas.clipPaths.first;
+      expect(p.fillType, PathFillType.evenOdd);
+      // In tile units, far beyond the tile: it covers the whole view.
+      expect(p.getBounds().left, lessThan(-100000));
+      expect(p.getBounds().right, greaterThan(100000));
+      // A point of the ring is cut; one outside it is not.
+      expect(p.contains(const Offset(1500, 500)), isFalse);
+      expect(p.contains(const Offset(3000, 3000)), isTrue);
+      expect(canvas.depth, 0);
+      expect(canvas.atlasTransforms.length, 1);
+    });
+
+    test('text_is_upright_and_justified', () {
+      final (z, x, y) = centreTile();
+      List<int> text(int hjust, int vjust) => [
+        3,
+        ...u32(2),
+        ...'AB'.codeUnits,
+        ...f32(2048),
+        ...f32(2048),
+        ...f32(3),
+        ...f32(-2),
+        ...f32(10),
+        ...u16(0),
+        hjust,
+        vjust,
+      ];
+      final list = DrawList.decode(
+        listBytes([...text(3, 3), ...text(2, 1), ...text(1, 2)], 3),
+      );
+      final cam = camera(rotation: 30);
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: cam,
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+      expect(canvas.paragraphs.length, 3);
+      final at = cam.latLngToScreenOffset(
+        tileUnitsToLatLng(z, x, y, 2048, 2048),
+      );
+      final rx = at.dx + 3, ry = at.dy - 2;
+      final (p0, o0) = canvas.paragraphs[0];
+      final w = p0.maxIntrinsicWidth, h = p0.height;
+      // Left, top.
+      expect(o0.dx, (rx).roundToDouble());
+      expect(o0.dy, (ry).roundToDouble());
+      // Right, bottom.
+      final o1 = canvas.paragraphs[1].$2;
+      expect(o1.dx, (rx - w).roundToDouble());
+      expect(o1.dy, (ry - h).roundToDouble());
+      // Centre, centre.
+      final o2 = canvas.paragraphs[2].$2;
+      expect(o2.dx, (rx - w / 2).roundToDouble());
+      expect(o2.dy, (ry - h / 2).roundToDouble());
+      // No canvas rotation: the text is drawn upright.
+      expect(canvas.calls.where((c) => c == 'transform').length, lessThan(3));
+    });
+
+    test('symbols_of_a_tile_draw_in_one_batch', () {
+      final (z, x, y) = centreTile();
+      final text = [
+        3,
+        ...u32(1),
+        ...'A'.codeUnits,
+        ...f32(100),
+        ...f32(100),
+        ...f32(0),
+        ...f32(0),
+        ...f32(10),
+        ...u16(0),
+        1,
+        1,
+      ];
+      final list = DrawList.decode(
+        listBytes([
+          ...symbolItem(7, 100, 100, 0),
+          ...text,
+          ...symbolItem(7, 300, 300, 0),
+          ...symbolItem(99, 300, 300, 0), // unknown: not drawn
+        ], 4),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+      expect(canvas.calls.where((c) => c == 'atlas' || c == 'text'), [
+        'atlas',
+        'text',
+      ]);
+      expect(canvas.atlasTransforms.single.length, 8);
+    });
+
+    test('dash_phase_runs_on_across_vertices', () {
+      // A 10-unit leg then another; 4 on, 3 off.
+      final runs = dashPolyline(
+        Float32List.fromList([0, 0, 10, 0, 10, 10]),
+        4,
+        3,
+      );
+      expect(
+        [for (final r in runs) r.toList()],
+        [
+          [0, 0, 4, 0],
+          [7, 0, 10, 0, 10, 1],
+          [10, 4, 10, 8],
+        ],
+      );
+    });
+  });
+
+  testWidgets('layer_below_route_overlays', (tester) async {
+    api.routes['r'] = RouteDto(
+      id: 'r',
+      name: 'Run',
+      points: const [
+        WaypointDto(id: 'a', name: 'A', pos: LatLonDto(lat: 18.9, lon: 72.8)),
+        WaypointDto(id: 'b', name: 'B', pos: LatLonDto(lat: 18.95, lon: 72.85)),
+      ],
+    );
+    api.activeId = 'r';
+    await tester.pumpWidget(DhruvaApp(api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    final children = tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .children;
+    int at<T>() => children.indexWhere((w) => w is T);
+    expect(at<TileLayer>(), 0);
+    expect(at<VectorChartLayer>(), 1);
+    expect(at<ActiveRouteLayer>(), greaterThan(1));
+    expect(at<BoatLayer>(), greaterThan(at<VectorChartLayer>()));
+  });
+}

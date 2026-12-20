@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Paints decoded draw lists on the GPU. It follows the "Painting" and
+/// "Painter contract" sections of `crates/dhruva-s52/src/drawlist.rs`;
+/// the engine's `paint.rs` is the reference. It only follows the list: the
+/// engine chose what is in it.
+library;
+
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_map/flutter_map.dart' show MapCamera;
+
+import '../../engine/engine_api.dart';
+import 'draw_list.dart';
+import 'symbol_atlas.dart';
+
+/// The bundled chart font (`assets/fonts/`), the engine's DejaVu Sans, so
+/// text boxes match the engine's de-overlap.
+const kChartFontFamily = 'DejaVuSans';
+
+/// Dash and dot on, off lengths in millimetres (OpenCPN's; see
+/// `drawlist.rs`).
+const _dashMm = (1.98, 1.02);
+const _dotMm = (0.5, 0.5);
+const _maxLinePx = 128.0;
+const _maxTextPx = 256.0;
+
+/// Tile units per pixel at a tile's own size (256 px).
+const _unitsPerPx = kTileUnits / 256;
+
+/// Half-size beyond the tile, in tile units, of the rect a ClipOut cuts
+/// its rings from: far past any view (at least ~180 000 px at the
+/// smallest scale a tile is shown at).
+const _clipOutReach = 4194304.0;
+
+/// Rings are cut to the tile grown by this many tile units (two tiles):
+/// labels spill past the tile by at most their size (256 px at most).
+const _ringReach = 8192.0;
+
+/// Triangles reaching further than this past the tile are cut to it.
+const _areaReach = 1024.0;
+
+/// The engine's `sane_px_per_mm`.
+double sanePxPerMm(double v) =>
+    (v.isFinite && v > 0 ? v : kLogicalPxPerMm).clamp(0.5, 50.0);
+
+/// Screen angle of a symbol, in degrees clockwise. A symbol with no
+/// rotation stays upright on screen. A set rotation is a charted bearing,
+/// relative to north, so it turns with the map.
+double symbolScreenRotationDeg(double rotationDeg, double mapRotationDeg) =>
+    rotationDeg == 0 ? 0 : mapRotationDeg + rotationDeg;
+
+/// One tile to paint. [x] may be outside 0..2^z when the world repeats.
+class VectorTileView {
+  const VectorTileView(this.z, this.x, this.y, this.tile);
+  final int z;
+  final int x;
+  final int y;
+  final PreparedTile tile;
+}
+
+/// A decoded draw list made ready to paint: vertices and paths are built
+/// once here, text paragraphs and symbol batches once per colour table and
+/// atlas.
+class PreparedTile {
+  PreparedTile._(this.pxPerMm, this._geom, this._labels);
+
+  factory PreparedTile(DrawList list, {double pxPerMm = kLogicalPxPerMm}) {
+    final ppm = sanePxPerMm(pxPerMm);
+    final geom = <_Op>[];
+    final labels = <_Op>[];
+    var anyLabel = false;
+    // Labels between two clip items: all symbols in one drawRawAtlas
+    // call, then the texts in list order.
+    var symbols = <SymbolItem>[];
+    var texts = <_Op>[];
+    void flush() {
+      if (symbols.isNotEmpty) labels.add(_Symbols(symbols));
+      labels.addAll(texts);
+      symbols = [];
+      texts = [];
+    }
+
+    for (final item in list.items) {
+      switch (item) {
+        case TrianglesItem():
+          final v = _vertices(item.vertices);
+          if (v != null) geom.add(_Tris(item.colour, item.alpha, v));
+        case LineItem():
+          final w = item.widthPx;
+          if (!(w > 0)) break;
+          final width = math.min(w, _maxLinePx);
+          final path = _linePath(item.points, width, item.dash, ppm);
+          if (path != null) geom.add(_Stroke(item.colour, width, path));
+        case SymbolItem():
+          anyLabel = true;
+          symbols.add(item);
+        case TextItem():
+          anyLabel = true;
+          if (item.sizePx >= 1 && item.sizePx <= _maxTextPx) {
+            texts.add(_Text(item));
+          }
+        case ClipOutItem():
+          flush();
+          final c = _Clip(_clipOutPath(item.rings));
+          geom.add(c);
+          labels.add(c);
+        case ClipResetItem():
+          flush();
+          geom.add(const _Reset());
+          labels.add(const _Reset());
+      }
+    }
+    flush();
+    if (!anyLabel) labels.clear();
+    return PreparedTile._(ppm, geom, labels);
+  }
+
+  /// The px_per_mm the list was built with: sizes symbols.
+  final double pxPerMm;
+  final List<_Op> _geom;
+  final List<_Op> _labels;
+  bool _disposed = false;
+  bool get disposed => _disposed;
+
+  /// Frees the GPU vertices and text paragraphs. The tile is not painted
+  /// after this.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    for (final op in _geom) {
+      if (op is _Tris) op.vertices.dispose();
+    }
+    for (final op in _labels) {
+      if (op is _Text) op.dispose();
+    }
+  }
+}
+
+sealed class _Op {
+  const _Op();
+}
+
+class _Tris extends _Op {
+  _Tris(this.colour, this.alpha, this.vertices);
+  final int colour;
+  final int alpha;
+  final ui.Vertices vertices;
+  final paint = Paint();
+}
+
+class _Stroke extends _Op {
+  _Stroke(this.colour, this.widthPx, this.path);
+  final int colour;
+  final double widthPx;
+  final Path path;
+  final paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.butt
+    ..strokeJoin = StrokeJoin.round
+    ..isAntiAlias = true;
+}
+
+/// A big rect minus the rings, even-odd, in tile units.
+class _Clip extends _Op {
+  const _Clip(this.path);
+  final Path path;
+}
+
+class _Reset extends _Op {
+  const _Reset();
+}
+
+/// The symbols between two clip items: one drawRawAtlas call.
+class _Symbols extends _Op {
+  _Symbols(this.items);
+  final List<SymbolItem> items;
+
+  ui.Image? _atlas;
+  Map<int, S52SymbolDto>? _symbols;
+
+  /// Per drawn symbol: x, y (tile units), rotation (deg), scale, pivot x,
+  /// pivot y.
+  Float32List _params = Float32List(0);
+  Float32List _rects = Float32List(0);
+  Float32List _transforms = Float32List(0);
+
+  /// Picks the symbols the atlas can draw. A symbol with an unknown id, an
+  /// empty rect or a rect outside the atlas draws nothing.
+  void resolve(ui.Image atlas, Map<int, S52SymbolDto> symbols, double ppm) {
+    if (identical(atlas, _atlas) && identical(symbols, _symbols)) return;
+    _atlas = atlas;
+    _symbols = symbols;
+    final params = <double>[];
+    final rects = <double>[];
+    for (final s in items) {
+      final def = symbols[s.id];
+      if (def == null) continue;
+      final (x, y, w, h) = (def.x, def.y, def.w, def.h);
+      if (w == 0 || h == 0) continue;
+      if (x + w > atlas.width || y + h > atlas.height) continue;
+      final k = def.widthMm * ppm / w;
+      if (!(k > 0 && k.isFinite)) continue;
+      params.addAll([
+        s.x,
+        s.y,
+        s.rotationDeg,
+        k,
+        def.pivotX.toDouble(),
+        def.pivotY.toDouble(),
+      ]);
+      rects.addAll([
+        x.toDouble(),
+        y.toDouble(),
+        (x + w).toDouble(),
+        (y + h).toDouble(),
+      ]);
+    }
+    _params = Float32List.fromList(params);
+    _rects = Float32List.fromList(rects);
+    _transforms = Float32List(rects.length);
+  }
+}
+
+class _Text extends _Op {
+  _Text(this.item);
+  final TextItem item;
+  ui.Paragraph? _para;
+  List<ui.Color>? _colours;
+
+  ui.Paragraph paragraph(VectorStyle style) {
+    final p = _para;
+    if (p != null && identical(_colours, style.colours)) return p;
+    p?.dispose();
+    final b =
+        ui.ParagraphBuilder(
+            ui.ParagraphStyle(maxLines: 1, textDirection: ui.TextDirection.ltr),
+          )
+          ..pushStyle(
+            ui.TextStyle(
+              color: style.colour(item.colour),
+              fontFamily: kChartFontFamily,
+              fontSize: item.sizePx,
+              fontFeatures: const [ui.FontFeature.disable('kern')],
+            ),
+          )
+          ..addText(item.text);
+    final para = b.build()
+      ..layout(const ui.ParagraphConstraints(width: double.infinity));
+    _colours = style.colours;
+    return _para = para;
+  }
+
+  void dispose() {
+    _para?.dispose();
+    _para = null;
+  }
+}
+
+/// Paints the visible tiles: first every tile's areas and lines, each
+/// clipped to its tile, then every tile's symbols and text, unclipped by
+/// the tile, so a label that spills into a neighbour is not painted over
+/// by the neighbour's areas. Each pass replays the tile's ClipOuts.
+///
+/// One difference from the list order, for speed: a tile's symbols
+/// between two clip items are drawn in one batch, then its texts. Labels
+/// are de-overlapped by the engine, so this only shows where a text and a
+/// symbol overlap, and then the text is on top.
+class VectorPainter extends CustomPainter {
+  VectorPainter({
+    required this.camera,
+    required this.tiles,
+    required this.style,
+  });
+
+  final MapCamera camera;
+  final List<VectorTileView> tiles;
+  final VectorStyle style;
+
+  static final _atlasPaint = Paint()..filterQuality = FilterQuality.low;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final views = <(PreparedTile, _Xform)>[
+      for (final t in tiles)
+        if (!t.tile.disposed) (t.tile, _Xform(camera, t.z, t.x, t.y)),
+    ];
+    for (final (tile, xf) in views) {
+      _geometry(canvas, tile, xf);
+    }
+    for (final (tile, xf) in views) {
+      _labels(canvas, tile, xf, size);
+    }
+  }
+
+  void _geometry(Canvas canvas, PreparedTile tile, _Xform xf) {
+    if (tile._geom.isEmpty) return;
+    canvas.save();
+    var open = false;
+    void openRun() {
+      canvas.save();
+      if (xf.axisAligned) canvas.clipRect(xf.screenRect, doAntiAlias: false);
+      canvas.transform(xf.m);
+      if (!xf.axisAligned) {
+        canvas.clipRect(
+          const Rect.fromLTWH(0, 0, kTileUnits, kTileUnits),
+          doAntiAlias: false,
+        );
+      }
+      open = true;
+    }
+
+    void closeRun() {
+      if (open) canvas.restore();
+      open = false;
+    }
+
+    for (final op in tile._geom) {
+      switch (op) {
+        case _Tris():
+          if (!open) openRun();
+          final c = style.colour(op.colour);
+          op.paint.color = c.withAlpha(
+            ((c.a * 255).round() * op.alpha + 127) ~/ 255,
+          );
+          canvas.drawVertices(op.vertices, BlendMode.srcOver, op.paint);
+        case _Stroke():
+          if (!open) openRun();
+          op.paint
+            ..color = style.colour(op.colour)
+            ..strokeWidth = op.widthPx / xf.scale;
+          canvas.drawPath(op.path, op.paint);
+        case _Clip():
+          closeRun();
+          _clipOut(canvas, op, xf);
+        case _Reset():
+          closeRun();
+          canvas.restore();
+          canvas.save();
+        case _Symbols() || _Text():
+          break;
+      }
+    }
+    closeRun();
+    canvas.restore();
+  }
+
+  /// A ClipOut stays in force for later items: it is set outside any
+  /// save that a run restores. The clip is not anti-aliased, so two
+  /// ClipOuts that share an edge leave no seam between them.
+  static void _clipOut(Canvas canvas, _Clip op, _Xform xf) {
+    canvas.transform(xf.m);
+    canvas.clipPath(op.path, doAntiAlias: false);
+    canvas.transform(xf.inv);
+  }
+
+  void _labels(Canvas canvas, PreparedTile tile, _Xform xf, Size size) {
+    if (tile._labels.isEmpty) return;
+    canvas.save();
+    for (final op in tile._labels) {
+      switch (op) {
+        case _Clip():
+          _clipOut(canvas, op, xf);
+        case _Reset():
+          canvas.restore();
+          canvas.save();
+        case _Symbols():
+          final atlas = style.atlas;
+          if (atlas == null) break;
+          op.resolve(atlas, style.symbols, tile.pxPerMm);
+          _drawSymbols(canvas, op, atlas, xf);
+        case _Text():
+          _drawText(canvas, op, xf, size);
+        case _Tris() || _Stroke():
+          break;
+      }
+    }
+    canvas.restore();
+  }
+
+  void _drawSymbols(Canvas canvas, _Symbols op, ui.Image atlas, _Xform xf) {
+    final p = op._params;
+    final t = op._transforms;
+    final n = p.length ~/ 6;
+    if (n == 0) return;
+    for (var i = 0; i < n; i++) {
+      final (ax, ay) = xf.apply(p[i * 6], p[i * 6 + 1]);
+      final rad =
+          symbolScreenRotationDeg(p[i * 6 + 2], camera.rotation) *
+          math.pi /
+          180;
+      final k = p[i * 6 + 3];
+      final scos = k * math.cos(rad), ssin = k * math.sin(rad);
+      final px = p[i * 6 + 4], py = p[i * 6 + 5];
+      t[i * 4] = scos;
+      t[i * 4 + 1] = ssin;
+      t[i * 4 + 2] = ax - scos * px + ssin * py;
+      t[i * 4 + 3] = ay - ssin * px - scos * py;
+    }
+    canvas.drawRawAtlas(atlas, t, op._rects, null, null, null, _atlasPaint);
+  }
+
+  void _drawText(Canvas canvas, _Text op, _Xform xf, Size size) {
+    final it = op.item;
+    final (ax, ay) = xf.apply(it.x, it.y);
+    final x = ax + it.offsetX, y = ay + it.offsetY;
+    // Far off screen: no paragraph is made for it. A glyph is at most
+    // about one em wide.
+    final reach = it.sizePx * (it.text.length + 1);
+    if (x + reach < 0 ||
+        x - reach > size.width ||
+        y + reach < 0 ||
+        y - reach > size.height) {
+      return;
+    }
+    final para = op.paragraph(style);
+    final w = para.maxIntrinsicWidth, h = para.height;
+    final left = switch (it.hjust) {
+      2 => x - w,
+      3 => x,
+      _ => x - w / 2,
+    }.roundToDouble();
+    final top = switch (it.vjust) {
+      1 => y - h,
+      3 => y,
+      _ => y - h / 2,
+    }.roundToDouble();
+    if (left + w < -1 ||
+        left > size.width + 1 ||
+        top + h < -1 ||
+        top > size.height + 1) {
+      return;
+    }
+    canvas.drawParagraph(para, Offset(left, top));
+  }
+
+  @override
+  bool shouldRepaint(VectorPainter old) =>
+      !identical(old.camera, camera) ||
+      !identical(old.tiles, tiles) ||
+      !identical(old.style, style);
+}
+
+/// Tile units of one tile to screen pixels: a scale, the map's rotation
+/// about the view centre, and a shift. Worked out in doubles, so deep
+/// zooms keep their precision.
+class _Xform {
+  factory _Xform(MapCamera camera, int z, int x, int y) {
+    final f = camera.getZoomScale(camera.zoom, z.toDouble());
+    final c = camera.projectAtZoom(camera.center);
+    final h = camera.nonRotatedSize.center(Offset.zero);
+    final th = camera.rotationRad;
+    final cos = math.cos(th), sin = math.sin(th);
+    final px = x * 256 * f - c.dx, py = y * 256 * f - c.dy;
+    final ox = cos * px - sin * py + h.dx;
+    final oy = sin * px + cos * py + h.dy;
+    final s = f / _unitsPerPx;
+    final axis = camera.rotation == 0;
+    return _Xform._(
+      s * cos,
+      s * sin,
+      ox,
+      oy,
+      s,
+      axis,
+      axis
+          ? Rect.fromLTRB(
+              (px + h.dx).roundToDouble(),
+              (py + h.dy).roundToDouble(),
+              ((x + 1) * 256 * f - c.dx + h.dx).roundToDouble(),
+              ((y + 1) * 256 * f - c.dy + h.dy).roundToDouble(),
+            )
+          : Rect.zero,
+    );
+  }
+
+  _Xform._(
+    this.a,
+    this.b,
+    this.ox,
+    this.oy,
+    this.scale,
+    this.axisAligned,
+    this.screenRect,
+  );
+
+  final double a, b, ox, oy;
+
+  /// Screen pixels per tile unit.
+  final double scale;
+
+  /// The map is not rotated: the tile's clip is [screenRect], whose edges
+  /// are whole pixels shared exactly with its neighbours.
+  final bool axisAligned;
+  final Rect screenRect;
+
+  (double, double) apply(double u, double v) =>
+      (a * u - b * v + ox, b * u + a * v + oy);
+
+  Float64List get m => Float64List.fromList([
+    a, b, 0, 0, //
+    -b, a, 0, 0,
+    0, 0, 1, 0,
+    ox, oy, 0, 1,
+  ]);
+
+  Float64List get inv {
+    final d = a * a + b * b;
+    final ia = a / d, ib = -b / d;
+    // Inverse of [[a, -b], [b, a]] is [[ia, -ib], [ib, ia]].
+    return Float64List.fromList([
+      ia, ib, 0, 0, //
+      -ib, ia, 0, 0,
+      0, 0, 1, 0,
+      -(ia * ox - ib * oy), -(ib * ox + ia * oy), 0, 1,
+    ]);
+  }
+}
+
+/// Triangles as GPU vertices. Triangles with no area are left out; one
+/// reaching far past the tile is cut to it first (and fanned again).
+ui.Vertices? _vertices(Float32List v) {
+  const lo = -_areaReach, hi = kTileUnits + _areaReach;
+  final out = <double>[];
+  for (var i = 0; i + 5 < v.length; i += 6) {
+    final tri = [v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]];
+    var far = false;
+    for (final c in tri) {
+      if (c < lo || c > hi) far = true;
+    }
+    final poly = far ? _clipPolygon(tri, lo, hi) : tri;
+    if (poly.length < 6) continue;
+    final n = poly.length ~/ 2;
+    for (var k = 2; k < n; k++) {
+      final ax = poly[0], ay = poly[1];
+      final bx = poly[(k - 1) * 2], by = poly[(k - 1) * 2 + 1];
+      final cx = poly[k * 2], cy = poly[k * 2 + 1];
+      final area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+      if (area.isNaN || area.abs() <= 1e-12) continue;
+      out.addAll([ax, ay, bx, by, cx, cy]);
+    }
+  }
+  if (out.isEmpty) return null;
+  return ui.Vertices.raw(ui.VertexMode.triangles, Float32List.fromList(out));
+}
+
+/// Cuts a closed polygon (x, y pairs) to the square lo..hi
+/// (Sutherland–Hodgman).
+List<double> _clipPolygon(List<double> poly, double lo, double hi) {
+  var out = poly;
+  for (final (axis, bound, keepAbove) in [
+    (0, lo, true),
+    (0, hi, false),
+    (1, lo, true),
+    (1, hi, false),
+  ]) {
+    if (out.isEmpty) break;
+    bool ins(double x, double y) {
+      final c = axis == 0 ? x : y;
+      return keepAbove ? c >= bound : c <= bound;
+    }
+
+    final src = out;
+    out = <double>[];
+    final n = src.length ~/ 2;
+    for (var i = 0; i < n; i++) {
+      final cx = src[i * 2], cy = src[i * 2 + 1];
+      final j = (i + n - 1) % n;
+      final px = src[j * 2], py = src[j * 2 + 1];
+      final ci = ins(cx, cy), pi = ins(px, py);
+      if (ci != pi) {
+        final pc = axis == 0 ? px : py, cc = axis == 0 ? cx : cy;
+        var t = (bound - pc) / (cc - pc);
+        t = t.isFinite ? t.clamp(0.0, 1.0) : 0.5;
+        var x = px + (cx - px) * t, y = py + (cy - py) * t;
+        if (axis == 0) {
+          x = bound;
+          if (!y.isFinite) y = cy.isFinite ? cy : 0;
+        } else {
+          y = bound;
+          if (!x.isFinite) x = cx.isFinite ? cx : 0;
+        }
+        out
+          ..add(x)
+          ..add(y);
+      }
+      if (ci) {
+        out
+          ..add(cx)
+          ..add(cy);
+      }
+    }
+  }
+  for (var i = 0; i < out.length; i++) {
+    out[i] = out[i].clamp(lo, hi);
+  }
+  return out;
+}
+
+/// A ClipOut's path in tile units: a rect far past any view minus the
+/// rings (even-odd, so a ring inside a ring stays visible).
+Path _clipOutPath(List<Float32List> rings) {
+  final path = Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(
+      const Rect.fromLTRB(
+        -_clipOutReach,
+        -_clipOutReach,
+        kTileUnits + _clipOutReach,
+        kTileUnits + _clipOutReach,
+      ),
+    );
+  const lo = -_ringReach, hi = kTileUnits + _ringReach;
+  for (final ring in rings) {
+    var pts = List<double>.of(ring);
+    if (pts.any((c) => c < lo || c > hi)) pts = _clipPolygon(pts, lo, hi);
+    if (pts.length < 6) continue;
+    path.addPolygon([
+      for (var i = 0; i + 1 < pts.length; i += 2) Offset(pts[i], pts[i + 1]),
+    ], true);
+  }
+  return path;
+}
+
+/// A line's path in tile units: cut to near the tile, then dashed with
+/// the pattern running on across vertices. Dash lengths are sized at the
+/// tile's own 256 px, as the engine paints it.
+Path? _linePath(Float32List pts, double widthPx, LineDash dash, double ppm) {
+  // Past the edge by half the line and a little, at up to twice the
+  // tile's own scale away (the view shows a tile at 0.7 to 1.4 times).
+  final margin = (widthPx / 2 + 2) * _unitsPerPx * 2;
+  final runs = _clipRuns(pts, margin);
+  if (runs.isEmpty) return null;
+  final mm = switch (dash) {
+    LineDash.solid => null,
+    LineDash.dash => _dashMm,
+    LineDash.dot => _dotMm,
+  };
+  final path = Path();
+  var any = false;
+  for (final (run, start) in runs) {
+    final pieces = mm == null
+        ? [run]
+        : () {
+            final on = mm.$1 * ppm * _unitsPerPx;
+            final off = mm.$2 * ppm * _unitsPerPx;
+            return dashPolyline(run, on, off, phase: start % (on + off));
+          }();
+    for (final p in pieces) {
+      if (p.length < 4) continue;
+      path.moveTo(p[0], p[1]);
+      for (var i = 2; i + 1 < p.length; i += 2) {
+        path.lineTo(p[i], p[i + 1]);
+      }
+      any = true;
+    }
+  }
+  return any ? path : null;
+}
+
+/// The parts of a polyline inside the tile grown by [m] (Liang–Barsky per
+/// segment), each with its distance from the line's first point.
+List<(Float32List, double)> _clipRuns(Float32List pts, double m) {
+  final r = [-m, -m, kTileUnits + m, kTileUnits + m];
+  final out = <(Float32List, double)>[];
+  List<double>? cur;
+  double curStart = 0;
+  var open = false;
+  var along = 0.0;
+  void finish() {
+    final c = cur;
+    if (c != null && c.length >= 4) {
+      out.add((Float32List.fromList(c), curStart));
+    }
+    cur = null;
+  }
+
+  for (var i = 0; i + 3 < pts.length; i += 2) {
+    final ax = pts[i], ay = pts[i + 1], bx = pts[i + 2], by = pts[i + 3];
+    final dx = bx - ax, dy = by - ay;
+    final len = math.sqrt(dx * dx + dy * dy);
+    final t = _clipSegment(ax, ay, dx, dy, r);
+    if (t == null) {
+      open = false;
+    } else {
+      final (t0, t1) = t;
+      if (t0 > 0 || !open) {
+        finish();
+        cur = [ax + dx * t0, ay + dy * t0];
+        curStart = along + len * t0;
+      }
+      cur!.addAll([ax + dx * t1, ay + dy * t1]);
+      open = t1 >= 1;
+    }
+    along += len;
+  }
+  finish();
+  return out;
+}
+
+(double, double)? _clipSegment(
+  double ax,
+  double ay,
+  double dx,
+  double dy,
+  List<double> r,
+) {
+  var t0 = 0.0, t1 = 1.0;
+  for (final (p, q) in [
+    (-dx, ax - r[0]),
+    (dx, r[2] - ax),
+    (-dy, ay - r[1]),
+    (dy, r[3] - ay),
+  ]) {
+    if (p == 0) {
+      if (q < 0) return null;
+    } else {
+      final t = q / p;
+      if (!t.isFinite) return null;
+      if (p < 0) {
+        t0 = math.max(t0, t);
+      } else {
+        t1 = math.min(t1, t);
+      }
+    }
+  }
+  return t0 <= t1 ? (t0, t1) : null;
+}
+
+/// Splits a polyline (x, y pairs) into its "on" pieces for a dash of [on]
+/// then [off] units, starting [phase] units into the pattern. The pattern
+/// runs on across vertices; a piece that spans a vertex keeps it, so the
+/// join is drawn.
+@visibleForTesting
+List<Float32List> dashPolyline(
+  Float32List pts,
+  double on,
+  double off, {
+  double phase = 0,
+}) {
+  final period = on + off;
+  if (!(on > 0 && off >= 0 && period.isFinite)) return [pts];
+  if (off == 0) return [pts];
+  var pos = phase.isFinite ? phase % period : 0.0;
+  var inOn = pos < on;
+  final out = <Float32List>[];
+  var cur = <double>[];
+  if (pts.length < 4) return out;
+  if (inOn) cur.addAll([pts[0], pts[1]]);
+  for (var i = 0; i + 3 < pts.length; i += 2) {
+    final ax = pts[i], ay = pts[i + 1], bx = pts[i + 2], by = pts[i + 3];
+    final dx = bx - ax, dy = by - ay;
+    final len = math.sqrt(dx * dx + dy * dy);
+    var t = 0.0;
+    while (true) {
+      final toNext = inOn ? on - pos : period - pos;
+      if (t + toNext > len) {
+        pos += len - t;
+        break;
+      }
+      t += toNext;
+      final f = len > 0 ? t / len : 0.0;
+      final x = ax + dx * f, y = ay + dy * f;
+      if (inOn) {
+        cur.addAll([x, y]);
+        out.add(Float32List.fromList(cur));
+        cur = <double>[];
+        inOn = false;
+        pos = on;
+      } else {
+        cur = [x, y];
+        inOn = true;
+        pos = 0;
+      }
+    }
+    if (inOn &&
+        !(cur.length >= 2 && cur[cur.length - 2] == bx && cur.last == by)) {
+      cur.addAll([bx, by]);
+    }
+  }
+  if (inOn && cur.length >= 4) out.add(Float32List.fromList(cur));
+  return out;
+}

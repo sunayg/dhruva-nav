@@ -26,6 +26,7 @@ import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
 import 'overlays.dart';
+import 'vector/vector_layer.dart';
 
 export '../widgets/simulator_banner.dart';
 
@@ -92,7 +93,8 @@ class _ChartScreenState extends State<ChartScreen> {
   StreamSubscription<EngineEventDto>? _sub;
   bool _mapReady = false;
 
-  /// Bumped when the chart set changes, to rebuild the tile layer.
+  /// Bumped when the chart set or the S-52 settings change (the engine
+  /// sends chartsChanged for both), to rebuild the tile layers.
   int _chartsGeneration = 0;
 
   PositionFixDto? _fix;
@@ -817,6 +819,15 @@ class _ChartScreenState extends State<ChartScreen> {
                           tileProvider: _tiles,
                           maxNativeZoom: 20,
                           tileDisplay: const TileDisplay.instantaneous(),
+                        ),
+                        // Vector charts (S-57), above the raster tiles and
+                        // below every overlay. Not keyed: it keeps its tile
+                        // cache across mode changes and drops it itself when
+                        // the generation changes.
+                        VectorChartLayer(
+                          api: widget.api,
+                          mode: widget.mode,
+                          generation: _chartsGeneration,
                         ),
                         if (_shownTrack != null)
                           TrackLayer(track: _shownTrack!),

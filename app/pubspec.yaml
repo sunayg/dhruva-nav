@@ -73,6 +73,15 @@ flutter:
 
   assets:
     - assets/sounds/alarm.ogg
+    # The licence of the chart font, shown on the licences page.
+    - assets/fonts/DejaVuSans-LICENSE.txt
+
+  # The chart font: the engine's DejaVu Sans (crates/dhruva-s52/data/font),
+  # so vector chart text boxes match the engine's de-overlap.
+  fonts:
+    - family: DejaVuSans
+      fonts:
+        - asset: assets/fonts/DejaVuSans.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

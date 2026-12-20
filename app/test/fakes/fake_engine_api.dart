@@ -85,16 +85,22 @@ class FakeEngineApi extends EngineApi {
   @override
   List<ChartErrorDto> chartErrors() => chartErrorList;
 
-  /// The draw list fixture of the S-52 crate (Task 7), read from the file:
-  /// `flutter test` runs in `app/`, and a sync read works in widget tests
-  /// (no pubspec asset, so it never ships in the app).
+  /// The draw list fixture of the S-52 crate (Task 7), read from the file
+  /// the first time a test asks for it: `flutter test` runs in `app/`, and
+  /// a sync read works in widget tests (no pubspec asset, so it never
+  /// ships in the app).
   static final Uint8List drawListSample = File(
     'test/fixtures/draw_list_sample.bin',
   ).readAsBytesSync();
 
   /// What [vectorTile] returns (null: no vector chart), and every request.
-  Uint8List? vectorTileBytes = drawListSample;
+  /// Lazy: a test that never asks for a vector tile never reads the file.
+  late Uint8List? vectorTileBytes = drawListSample;
   final vectorTileRequests = <(int, int, int, double)>[];
+
+  /// When set, [vectorTile] returns what this gives (to hold a request
+  /// open, or to fail it).
+  Future<Uint8List?> Function(int z, int x, int y)? onVectorTile;
   S52SettingsDto s52 = const S52SettingsDto(
     shallowM: 2,
     safetyM: 3,
@@ -106,17 +112,37 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm) {
     vectorTileRequests.add((z, x, y, pxPerMm));
+    final hook = onVectorTile;
+    if (hook != null) return hook(z, x, y);
     return Future.value(vectorTileBytes);
   }
 
-  /// Two colours, black and grey.
+  /// Every [s52Colours] and [s52Atlas] call, by mode.
+  final s52ColourRequests = <ColourModeDto>[];
+  final s52AtlasRequests = <ColourModeDto>[];
+
+  /// The colour table: by default two colours, black and grey.
+  Uint8List s52ColourTable = Uint8List.fromList(const [
+    0, 0, 0, 255, 128, 128, 128, 255, //
+  ]);
+
+  /// The symbol table [s52Symbols] returns.
+  List<S52SymbolDto> s52SymbolList = const [];
+
   @override
-  Uint8List s52Colours(ColourModeDto mode) =>
-      Uint8List.fromList(const [0, 0, 0, 255, 128, 128, 128, 255]);
+  Uint8List s52Colours(ColourModeDto mode) {
+    s52ColourRequests.add(mode);
+    return s52ColourTable;
+  }
+
   @override
-  Uint8List s52Atlas(ColourModeDto mode) => tilePng;
+  Uint8List s52Atlas(ColourModeDto mode) {
+    s52AtlasRequests.add(mode);
+    return tilePng;
+  }
+
   @override
-  List<S52SymbolDto> s52Symbols() => const [];
+  List<S52SymbolDto> s52Symbols() => s52SymbolList;
   @override
   S52SettingsDto s52Settings() => s52;
 

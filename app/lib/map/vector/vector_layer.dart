@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The vector chart layer: asks the engine for the draw list of each
+/// visible tile and paints them on the GPU with [VectorPainter]. It sits
+/// above the raster tiles and below routes, tracks, marks and the boat.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_map/flutter_map.dart' show MapCamera;
+
+import '../../engine/engine_api.dart';
+import '../engine_tile_provider.dart' show RenderQueue;
+import 'draw_list.dart';
+import 'symbol_atlas.dart';
+import 'vector_painter.dart';
+
+/// A cached tile: (z, x, y, generation).
+typedef VectorTileKey = (int, int, int, int);
+
+class VectorChartLayer extends StatefulWidget {
+  const VectorChartLayer({
+    super.key,
+    required this.api,
+    required this.mode,
+    required this.generation,
+  });
+
+  final EngineApi api;
+  final ColourModeDto mode;
+
+  /// Changes whenever the charts or the S-52 settings change: tiles of an
+  /// older generation are never shown or cached.
+  final int generation;
+
+  @override
+  State<VectorChartLayer> createState() => VectorChartLayerState();
+}
+
+class VectorChartLayerState extends State<VectorChartLayer> {
+  /// At most this many tiles are asked of the engine at once.
+  static const maxInFlight = 4;
+
+  /// Tiles kept (a tile with no vector chart counts too).
+  static const maxCached = 256;
+
+  /// More visible tiles than the cache holds is not a real view: nothing
+  /// is asked (else visible tiles would push each other out).
+  static const _maxVisible = maxCached;
+
+  final _queue = RenderQueue(maxInFlight);
+
+  /// Least recently used first (a map literal keeps insertion order). A
+  /// null tile has no vector chart.
+  final _cache = <VectorTileKey, PreparedTile?>{};
+  final _pending = <VectorTileKey>{};
+  Set<VectorTileKey> _wanted = const {};
+
+  VectorStyle? _style;
+  int _styleToken = 0;
+  List<S52SymbolDto>? _symbols;
+
+  @visibleForTesting
+  Iterable<VectorTileKey> get debugCachedKeys => _cache.keys;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStyle(widget.mode);
+  }
+
+  @override
+  void didUpdateWidget(VectorChartLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mode != widget.mode ||
+        !identical(oldWidget.api, widget.api)) {
+      _loadStyle(widget.mode);
+    }
+    if (oldWidget.generation != widget.generation ||
+        !identical(oldWidget.api, widget.api)) {
+      _clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _styleToken++;
+    _clear();
+    _style?.atlas?.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    for (final t in _cache.values) {
+      t?.dispose();
+    }
+    _cache.clear();
+  }
+
+  /// The colours and atlas of [mode]. The old atlas is disposed of at
+  /// once: a day atlas is never drawn at night. Symbols wait for the new
+  /// atlas to decode; areas, lines and text draw meanwhile.
+  void _loadStyle(ColourModeDto mode) {
+    final token = ++_styleToken;
+    final api = widget.api;
+    Uint8List rgba;
+    try {
+      rgba = api.s52Colours(mode);
+    } catch (e) {
+      debugPrint('Vector colours (${mode.name}) failed: $e');
+      rgba = Uint8List(0);
+    }
+    try {
+      _symbols ??= api.s52Symbols();
+    } catch (e) {
+      debugPrint('Vector symbols failed: $e');
+    }
+    final old = _style?.atlas;
+    _style = VectorStyle(mode: mode, rgba: rgba, symbols: _symbols ?? const []);
+    old?.dispose();
+    final Uint8List png;
+    try {
+      png = api.s52Atlas(mode);
+    } catch (e) {
+      debugPrint('Vector atlas (${mode.name}) failed: $e');
+      return;
+    }
+    decodeAtlas(png).then(
+      (image) {
+        if (!mounted || token != _styleToken) {
+          image.dispose();
+          return;
+        }
+        setState(() => _style = _style!.withAtlas(image));
+      },
+      onError: (Object e) {
+        debugPrint('Vector atlas (${mode.name}) is not an image: $e');
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
+    final gen = widget.generation;
+    final views = <VectorTileView>[];
+    final wanted = <VectorTileKey>{};
+    final z = camera.zoom.round().clamp(0, 22);
+    for (final (x, y) in visibleTiles(camera, z)) {
+      final n = 1 << z;
+      final key = (z, x % n, y, gen);
+      wanted.add(key);
+      if (_cache.containsKey(key)) {
+        final tile = _cache.remove(key);
+        _cache[key] = tile; // most recently used
+        if (tile != null) views.add(VectorTileView(z, x, y, tile));
+      } else if (!_pending.contains(key)) {
+        _fetch(key);
+      }
+    }
+    _wanted = wanted;
+    return SizedBox.expand(
+      child: CustomPaint(
+        painter: VectorPainter(camera: camera, tiles: views, style: _style!),
+      ),
+    );
+  }
+
+  Future<void> _fetch(VectorTileKey key) async {
+    _pending.add(key);
+    final (z, x, y, gen) = key;
+    Uint8List? bytes;
+    var failed = false;
+    await _queue.acquire();
+    try {
+      // Scrolled off, or the charts changed, before its turn.
+      if (!mounted || !_wanted.contains(key)) return;
+      bytes = await widget.api.vectorTile(z, x, y, kLogicalPxPerMm);
+    } catch (e) {
+      debugPrint('Vector tile $z/$x/$y failed: $e');
+      failed = true;
+    } finally {
+      _queue.release();
+      _pending.remove(key);
+    }
+    // Asked before the latest chart or settings change: dropped.
+    if (!mounted || gen != widget.generation) return;
+    PreparedTile? tile;
+    if (!failed && bytes != null) {
+      try {
+        tile = PreparedTile(DrawList.decode(bytes));
+      } on FormatException catch (e) {
+        debugPrint('Vector tile $z/$x/$y is not a draw list: $e');
+      }
+    }
+    // A failed tile is kept as empty until the next generation, so it is
+    // not asked again on every frame.
+    setState(() {
+      _cache.remove(key)?.dispose();
+      _cache[key] = tile;
+      while (_cache.length > maxCached) {
+        final oldest = _cache.keys.first;
+        _cache.remove(oldest)?.dispose();
+      }
+    });
+  }
+
+  /// The tiles (x, y) at zoom [z] that the view shows, rotation included.
+  /// x is not wrapped (the world may repeat); y stays on the world.
+  @visibleForTesting
+  static List<(int, int)> visibleTiles(MapCamera camera, int z) {
+    final size = camera.nonRotatedSize;
+    if (!(size.width > 0 && size.height > 0) ||
+        !size.width.isFinite ||
+        !size.height.isFinite) {
+      return const [];
+    }
+    final f = camera.getZoomScale(camera.zoom, z.toDouble());
+    final c = camera.projectAtZoom(camera.center);
+    final h = size.center(Offset.zero);
+    final th = -camera.rotationRad;
+    final cos = math.cos(th), sin = math.sin(th);
+    var minX = double.infinity, minY = double.infinity;
+    var maxX = -double.infinity, maxY = -double.infinity;
+    for (final s in [
+      Offset.zero,
+      Offset(size.width, 0),
+      Offset(0, size.height),
+      Offset(size.width, size.height),
+    ]) {
+      final dx = s.dx - h.dx, dy = s.dy - h.dy;
+      final px = (cos * dx - sin * dy + c.dx) / f / 256;
+      final py = (sin * dx + cos * dy + c.dy) / f / 256;
+      minX = math.min(minX, px);
+      maxX = math.max(maxX, px);
+      minY = math.min(minY, py);
+      maxY = math.max(maxY, py);
+    }
+    final n = 1 << z;
+    final x0 = minX.floor(), x1 = maxX.ceil() - 1;
+    final y0 = math.max(0, minY.floor()), y1 = math.min(n - 1, maxY.ceil() - 1);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > _maxVisible) return const [];
+    return [
+      for (var y = y0; y <= y1; y++)
+        for (var x = x0; x <= x1; x++) (x, y),
+    ];
+  }
+}
