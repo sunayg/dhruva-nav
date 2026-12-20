@@ -667,6 +667,256 @@ fn unknown_csp_is_question_mark() {
     assert_eq!(conditional("", &f, &s, &empty()), ["SY(QUESMRK1)"]);
 }
 
+fn ls(style: LineKind, width_px: f32, colour: &str) -> Instruction {
+    Instruction::Line {
+        style,
+        width_px,
+        colour: colour.to_string(),
+    }
+}
+
+fn lc(style: &str) -> Instruction {
+    Instruction::ComplexLine {
+        style: style.to_string(),
+    }
+}
+
+fn sy(name: &str) -> Instruction {
+    Instruction::Symbol {
+        name: name.to_string(),
+        rotation: Rotation::None,
+    }
+}
+
+// `run` panics on any output that `instruction::parse` does not read as
+// an instruction, so each test below also checks that every string parses.
+
+#[test]
+fn slcons_solid_and_dashed_by_quapos() {
+    let s = S52Settings::default();
+    let run_on = |f: &Feature| run("SLCONS03", f, &s, &empty());
+    // No QUAPOS: the normal solid line.
+    assert_eq!(
+        run_on(&line("SLCONS", &[])),
+        [ls(LineKind::Solid, 2.0, "CSTLN")]
+    );
+    // QUAPOS 4 (approximate): the low-accuracy line.
+    assert_eq!(
+        run_on(&line("SLCONS", &[("QUAPOS", "4")])),
+        [lc("LOWACC01")]
+    );
+    // QUAPOS 1 (surveyed): OpenCPN draws nothing; here the normal line.
+    assert_eq!(
+        run_on(&line("SLCONS", &[("QUAPOS", "1")])),
+        [ls(LineKind::Solid, 2.0, "CSTLN")]
+    );
+    // Ruined, wharf and water-level styles.
+    assert_eq!(
+        run_on(&line("SLCONS", &[("CONDTN", "2")])),
+        [ls(LineKind::Dashed, 1.0, "CSTLN")]
+    );
+    assert_eq!(
+        run_on(&line("SLCONS", &[("CATSLC", "6")])),
+        [ls(LineKind::Solid, 4.0, "CSTLN")]
+    );
+    assert_eq!(
+        run_on(&line("SLCONS", &[("WATLEV", "3")])),
+        [ls(LineKind::Dashed, 2.0, "CSTLN")]
+    );
+    // Areas also get the cross-hatch pattern.
+    assert_eq!(
+        run_on(&square("SLCONS", &[])),
+        [
+            Instruction::AreaPattern {
+                name: "CROSSX01".into()
+            },
+            ls(LineKind::Solid, 2.0, "CSTLN")
+        ]
+    );
+    // Points: only a low-accuracy symbol, and nothing otherwise.
+    assert_eq!(
+        run_on(&point("SLCONS", &[("QUAPOS", "5")])),
+        [sy("LOWACC01")]
+    );
+    assert!(conditional("SLCONS03", &point("SLCONS", &[]), &s, &empty()).is_empty());
+}
+
+#[test]
+fn quapos_low_accuracy_point_symbol() {
+    let s = S52Settings::default();
+    let run_on = |f: &Feature| run("QUAPOS01", f, &s, &empty());
+    assert_eq!(
+        run_on(&point("LNDARE", &[("QUAPOS", "4")])),
+        [sy("QUAPOS01")]
+    );
+    assert_eq!(
+        run_on(&point("LNDARE", &[("QUAPOS", "5")])),
+        [sy("QUAPOS02")]
+    );
+    assert_eq!(
+        run_on(&point("LNDARE", &[("QUAPOS", "8")])),
+        [sy("QUAPOS03")]
+    );
+    assert_eq!(
+        run_on(&point("LNDARE", &[("QUAPOS", "3")])),
+        [sy("LOWACC03")]
+    );
+    assert!(conditional("QUAPOS01", &point("LNDARE", &[]), &s, &empty()).is_empty());
+    // Lines (QUALIN01): low accuracy, else the coastline style.
+    assert_eq!(
+        run_on(&line("COALNE", &[("QUAPOS", "4")])),
+        [lc("LOWACC21")]
+    );
+    assert_eq!(
+        run_on(&line("COALNE", &[])),
+        [ls(LineKind::Solid, 1.0, "CSTLN")]
+    );
+    assert_eq!(
+        run_on(&line("COALNE", &[("CONRAD", "1")])),
+        [
+            ls(LineKind::Solid, 3.0, "CHMGF"),
+            ls(LineKind::Solid, 1.0, "CSTLN")
+        ]
+    );
+    assert_eq!(
+        run_on(&line("LNDARE", &[("CONRAD", "1")])),
+        [ls(LineKind::Solid, 1.0, "CSTLN")]
+    );
+    // QUAPOS 1: OpenCPN draws nothing; here the normal line.
+    assert_eq!(
+        run_on(&line("COALNE", &[("QUAPOS", "1")])),
+        [ls(LineKind::Solid, 1.0, "CSTLN")]
+    );
+    // The names OpenCPN gives the sub-procedures.
+    assert_eq!(
+        run(
+            "QUALIN01",
+            &line("COALNE", &[("QUAPOS", "4")]),
+            &s,
+            &empty()
+        ),
+        [lc("LOWACC21")]
+    );
+    assert_eq!(
+        run(
+            "QUAPNT01",
+            &point("LNDARE", &[("QUAPOS", "4")]),
+            &s,
+            &empty()
+        ),
+        [sy("QUAPOS01")]
+    );
+}
+
+#[test]
+fn restrn_symbol_for_restriction() {
+    // RESTRN 7 is "entry prohibited", 1 "anchoring prohibited". RESARE
+    // goes through RESARE02; RESTRN01 serves other classes.
+    let s = S52Settings::default();
+    let run_on = |r: &str| {
+        run(
+            "RESTRN01",
+            &square("ACHARE", &[("RESTRN", r)]),
+            &s,
+            &empty(),
+        )
+    };
+    assert_eq!(run_on("7"), [sy("ENTRES51")]);
+    assert_eq!(run_on("7,1"), [sy("ENTRES61")]);
+    assert_eq!(run_on("8,13"), [sy("ENTRES71")]);
+    assert_eq!(run_on("1"), [sy("ACHRES51")]);
+    assert_eq!(run_on("2,3"), [sy("ACHRES61")]);
+    assert_eq!(run_on("1,9"), [sy("ACHRES71")]);
+    assert_eq!(run_on("3"), [sy("FSHRES51")]);
+    assert_eq!(run_on("4,10"), [sy("FSHRES71")]);
+    assert_eq!(run_on("11"), [sy("INFARE51")]);
+    assert_eq!(run_on("27"), [sy("RSRDEF51")]);
+    // The procedure does not look at the class.
+    let resare = square("RESARE", &[("RESTRN", "7")]);
+    assert_eq!(run("RESTRN01", &resare, &s, &empty()), [sy("ENTRES51")]);
+    assert!(conditional("RESTRN01", &square("ACHARE", &[]), &s, &empty()).is_empty());
+}
+
+#[test]
+fn resare_entry_prohibited() {
+    let s = S52Settings::default();
+    let dash = ls(LineKind::Dashed, 2.0, "CHMGD");
+    let run_on = |a: &[(&str, &str)]| run("RESARE02", &square("RESARE", a), &s, &empty());
+    // Entry prohibited.
+    assert_eq!(run_on(&[("RESTRN", "7")]), [dash.clone(), sy("ENTRES51")]);
+    // ... in a military area (CATREA 1, first set).
+    assert_eq!(
+        run_on(&[("RESTRN", "7"), ("CATREA", "1")]),
+        [dash.clone(), sy("ENTRES61")]
+    );
+    // ... in a nature reserve (CATREA 4, second set).
+    assert_eq!(
+        run_on(&[("RESTRN", "8"), ("CATREA", "4")]),
+        [dash.clone(), sy("ENTRES71")]
+    );
+    // Anchoring prohibited: OpenCPN's default here is RESTRN51.
+    assert_eq!(run_on(&[("RESTRN", "1")]), [dash.clone(), sy("RESTRN51")]);
+    assert_eq!(
+        run_on(&[("RESTRN", "1"), ("CATREA", "22")]),
+        [dash.clone(), sy("ACHRES71")]
+    );
+    assert_eq!(
+        run_on(&[("RESTRN", "3"), ("CATREA", "9")]),
+        [dash.clone(), sy("FSHRES51")]
+    );
+    assert_eq!(run_on(&[("RESTRN", "13")]), [dash.clone(), sy("INFARE51")]);
+    // No RESTRN: by CATREA.
+    assert_eq!(run_on(&[("CATREA", "1,4")]), [dash.clone(), sy("CTYARE71")]);
+    assert_eq!(run_on(&[("CATREA", "8")]), [dash.clone(), sy("CTYARE51")]);
+    assert_eq!(run_on(&[("CATREA", "5")]), [dash.clone(), sy("INFARE51")]);
+    assert_eq!(run_on(&[]), [dash, sy("RSRDEF51")]);
+}
+
+#[test]
+fn topmar_symbol_from_topshp() {
+    let s = S52Settings::default();
+    let topmar = point("TOPMAR", &[("TOPSHP", "1")]);
+    let buoy = point("BOYLAT", &[]);
+    let beacon = point("BCNLAT", &[]);
+    let elsewhere = with_geometry("BOYLAT", Geometry::Point(ll(50.6, -1.5)), &[]);
+
+    let floating = [buoy, topmar.clone()];
+    let ctx = CellContext::from_features(&floating);
+    assert_eq!(run("TOPMAR01", &topmar, &s, &ctx), [sy("TOPMAR02")]);
+    let light_float = [point("LITFLT", &[]), topmar.clone()];
+    let ctx = CellContext::from_features(&light_float);
+    assert_eq!(run("TOPMAR01", &topmar, &s, &ctx), [sy("TOPMAR02")]);
+
+    let fixed = [beacon, elsewhere, topmar.clone()];
+    let ctx = CellContext::from_features(&fixed);
+    assert_eq!(run("TOPMAR01", &topmar, &s, &ctx), [sy("TOPMAR22")]);
+    assert_eq!(run("TOPMAR01", &topmar, &s, &empty()), [sy("TOPMAR22")]);
+
+    // Other shapes, and the defaults.
+    let shape = |t: &str| point("TOPMAR", &[("TOPSHP", t)]);
+    assert_eq!(run("TOPMAR01", &shape("7"), &s, &empty()), [sy("TOPMAR85")]);
+    assert_eq!(
+        run("TOPMAR01", &shape("99"), &s, &empty()),
+        [sy("TMARDEF1")]
+    );
+    let float99 = [point("BOYSPP", &[]), shape("99")];
+    let ctx = CellContext::from_features(&float99);
+    assert_eq!(run("TOPMAR01", &shape("99"), &s, &ctx), [sy("TMARDEF2")]);
+    // No TOPSHP: OpenCPN draws the question mark.
+    assert_eq!(
+        run("TOPMAR01", &point("TOPMAR", &[]), &s, &empty()),
+        [sy("QUESMRK1")]
+    );
+}
+
+#[test]
+fn datcvr_and_symins_draw_nothing() {
+    let s = S52Settings::default();
+    let f = square("M_COVR", &[("SYMINS", "SY(BOYLAT01)")]);
+    assert!(conditional("DATCVR01", &f, &s, &empty()).is_empty());
+    assert!(conditional("SYMINS01", &f, &s, &empty()).is_empty());
+}
+
 #[test]
 fn bad_attribute_values_never_panic() {
     let s = S52Settings::default();
@@ -674,7 +924,8 @@ fn bad_attribute_values_never_panic() {
     let attrs = [
         "DRVAL1", "DRVAL2", "VALDCO", "VALSOU", "WATLEV", "CATOBS", "EXPSOU", "QUAPOS", "QUASOU",
         "TECSOU", "STATUS", "CATWRK", "CATLIT", "COLOUR", "SECTR1", "SECTR2", "VALNMR", "LITVIS",
-        "LITCHR", "SIGGRP", "SIGPER", "HEIGHT", "OBJNAM", "ORIENT",
+        "LITCHR", "SIGGRP", "SIGPER", "HEIGHT", "OBJNAM", "ORIENT", "CONRAD", "CONDTN", "CATSLC",
+        "RESTRN", "CATREA", "TOPSHP", "SYMINS",
     ];
     let values = [
         "",
@@ -698,7 +949,8 @@ fn bad_attribute_values_never_panic() {
     for v in values {
         let a: Vec<(&str, &str)> = attrs.iter().map(|k| (*k, v)).collect();
         for class in [
-            "DEPARE", "DRGARE", "DEPCNT", "OBSTRN", "UWTROC", "WRECKS", "LIGHTS",
+            "DEPARE", "DRGARE", "DEPCNT", "OBSTRN", "UWTROC", "WRECKS", "LIGHTS", "SLCONS",
+            "COALNE", "LNDARE", "RESARE", "ACHARE", "TOPMAR", "BOYLAT", "LITFLT",
         ] {
             features.push(point(class, &a));
             features.push(line(class, &a));
@@ -740,6 +992,10 @@ fn real_cells_run_their_procedures() {
     };
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
     let mut fallbacks: BTreeMap<String, usize> = BTreeMap::new();
+    // Calls whose output still holds a question mark although the
+    // procedure is ported (SOUNDG02 on sounding arrays, TOPMAR01 with no
+    // TOPSHP, as OpenCPN).
+    let mut question_marks: BTreeMap<String, usize> = BTreeMap::new();
     let (mut cells, mut features, mut soundings, mut instructions) = (0, 0, 0, 0);
     let (mut isolated, mut safety_lines, mut arcs, mut multi_soundg) = (0, 0, 0, 0);
     let mut unparsed = Vec::new();
@@ -790,6 +1046,11 @@ fn real_cells_run_their_procedures() {
                         texts.extend(sounding(f, *depth, &s));
                     }
                 }
+                if dhruva_s52::csp::PROCEDURES.contains(&name.as_str())
+                    && texts.iter().any(|t| t.contains("QUESMRK1"))
+                {
+                    *question_marks.entry(name.clone()).or_default() += 1;
+                }
                 for t in texts {
                     for q in instruction::parse(&t) {
                         if let Parsed::Unparsed(u) = q {
@@ -811,6 +1072,16 @@ fn real_cells_run_their_procedures() {
         println!("fallback (QUESMRK1) {name}: {n}");
     }
     println!("SOUNDG02 on a feature without exactly one sounding (QUESMRK1): {multi_soundg}");
+    for (name, n) in &question_marks {
+        println!("ported procedure still gave QUESMRK1, {name}: {n}");
+    }
+    let total: usize = calls.values().sum();
+    let fallen: usize = fallbacks.values().sum();
+    println!("fallbacks {fallen} of {total} CS calls");
     assert!(cells > 0);
+    assert!(
+        fallen * 100 < total,
+        "{fallen} of {total} CS calls fall back: {fallbacks:?}"
+    );
     assert!(unparsed.is_empty(), "{unparsed:?}");
 }

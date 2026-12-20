@@ -28,7 +28,11 @@ mod depare;
 mod depcnt;
 mod lights;
 mod obstrn;
+mod quapos;
+mod restrn;
+mod slcons;
 mod soundg;
+mod topmar;
 mod wrecks;
 
 use crate::{CellContext, S52Settings};
@@ -38,10 +42,12 @@ pub use soundg::sounding;
 
 /// The procedure names [`conditional`] knows. The first group is what
 /// OpenCPN's `chartsymbols.xml` calls; the second are the names the S-52
-/// 4.0 library gives the same procedures, mapped to the same ports.
+/// 4.0 library gives the same procedures, mapped to the same ports; the
+/// third are sub-procedures OpenCPN also lets a lookup call by name.
 pub const PROCEDURES: &[&str] = &[
-    "DEPARE01", "DEPARE02", "DEPCNT02", "SOUNDG02", "OBSTRN04", "WRECKS02", "LIGHTS05", "OBSTRN07",
-    "WRECKS05", "LIGHTS06",
+    "DEPARE01", "DEPARE02", "DEPCNT02", "SOUNDG02", "OBSTRN04", "WRECKS02", "LIGHTS05", "SLCONS03",
+    "QUAPOS01", "RESTRN01", "RESARE02", "TOPMAR01", "DATCVR01", "SYMINS01", "OBSTRN07", "WRECKS05",
+    "LIGHTS06", "QUALIN01", "QUAPNT01",
 ];
 
 const QUESTION_MARK: &str = "SY(QUESMRK1)";
@@ -58,6 +64,19 @@ pub fn conditional(name: &str, f: &Feature, s: &S52Settings, ctx: &CellContext) 
         "WRECKS02" | "WRECKS05" => wrecks::wrecks02(f, s, ctx),
         // OpenCPN's LIGHTS05 calls LIGHTS06.
         "LIGHTS05" | "LIGHTS06" => lights::lights06(f),
+        "SLCONS03" => slcons::slcons03(f),
+        "QUAPOS01" => quapos::quapos01(f),
+        "QUALIN01" => quapos::qualin01(f),
+        "QUAPNT01" => obstrn::quapnt01(f),
+        "RESTRN01" => restrn::restrn01(f),
+        "RESARE02" => restrn::resare02(f),
+        "TOPMAR01" => topmar::topmar01(f, ctx),
+        // Coverage limits and SYMINS instructions: OpenCPN draws LC(HODATA01)
+        // and the SYMINS text; Dhruva draws nothing for them yet.
+        "DATCVR01" | "SYMINS01" => {
+            log::debug!("{name} draws nothing");
+            Vec::new()
+        }
         _ => {
             log::debug!("no conditional symbology procedure {name:?}");
             vec![QUESTION_MARK.to_string()]
