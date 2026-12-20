@@ -88,7 +88,6 @@ fn update_files_lists_numbered_files_in_order() {
         "DH5TEST1.002",
         "DH5TEST1.001",
         "DH5TEST1.010",
-        "dh5test1.003",
         "DH5TEST1.0001",
         "DH5TEST1.abc",
         "DH5TEST2.001",
@@ -107,6 +106,22 @@ fn update_files_lists_numbered_files_in_order() {
             (2, "DH5TEST1.002".into()),
             (10, "DH5TEST1.010".into()),
         ]
+    );
+}
+
+#[test]
+fn update_files_match_stem_any_case() {
+    let f = fixture();
+    for name in ["dh5test1.001", "Dh5Test1.002", "dh5test2.003"] {
+        std::fs::write(f.dir.path().join(name), b"").unwrap();
+    }
+    let got: Vec<(u32, String)> = update_files(&f.base)
+        .into_iter()
+        .map(|(n, p)| (n, p.file_name().unwrap().to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(1, "dh5test1.001".into()), (2, "Dh5Test1.002".into())]
     );
 }
 
@@ -363,6 +378,32 @@ fn truncated_update_is_reported() {
     assert_eq!(cell.update_issues.len(), 1);
     assert_eq!(cell.update_issues[0].file, "DH5TEST1.001");
     assert!(cell.update_issues[0].message.contains("may be out of date"));
+}
+
+#[test]
+fn mislabelled_update_is_refused() {
+    let f = fixture();
+    f.update(1, vec![set_colour(2, "4")]);
+    // .002 says in its DSID that it is update 3.
+    let bytes = update_bytes(&UpdateSpec {
+        name: "DH5TEST1".into(),
+        edition: 7,
+        update: 3,
+        records: vec![set_colour(3, "5")],
+    });
+    std::fs::write(f.path(2), bytes).unwrap();
+    let cell = f.open();
+    assert_eq!(cell.update, 1);
+    assert_eq!(boylat(&cell).attrs["COLOUR"], "4");
+    assert_eq!(cell.update_issues.len(), 1, "{:?}", cell.update_issues);
+    let issue = &cell.update_issues[0];
+    assert_eq!(issue.file, "DH5TEST1.002");
+    assert!(
+        issue
+            .message
+            .ends_with("; chart shown up to update 1 and may be out of date"),
+        "{issue:?}"
+    );
 }
 
 #[test]

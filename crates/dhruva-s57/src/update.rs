@@ -26,9 +26,10 @@ pub struct UpdateIssue {
 }
 
 /// The update files of the base cell `base`: files beside it with the same
-/// stem and a 3-digit extension `001`–`999`, sorted by number.
+/// stem in any case (copies may change the case of names) and a 3-digit
+/// extension `001`–`999`, sorted by number.
 pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
-    let Some(stem) = base.file_stem() else {
+    let Some(stem) = base.file_stem().and_then(|s| s.to_str()) else {
         return Vec::new();
     };
     let dir = match base.parent() {
@@ -43,7 +44,7 @@ pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
         .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
         .filter_map(|e| {
             let path = e.path();
-            if path.file_stem() != Some(stem) {
+            if !path.file_stem()?.to_str()?.eq_ignore_ascii_case(stem) {
                 return None;
             }
             let ext = path.extension()?.to_str()?;
@@ -103,7 +104,11 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
             });
             break;
         }
-        match update.and_then(|u| u.apply(raw)) {
+        let checked = update.and_then(|u| match u.head.update {
+            m if m == n => Ok(u),
+            m => Err(format!("says in its DSID that it is update {m}")),
+        });
+        match checked.and_then(|u| u.apply(raw)) {
             Ok(next) => {
                 *raw = next;
                 raw.update = n;
