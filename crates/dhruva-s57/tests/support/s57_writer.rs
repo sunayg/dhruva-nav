@@ -187,6 +187,7 @@ pub const RCNM_FE: u8 = 100;
 pub const RCNM_VI: u8 = 110;
 pub const RCNM_VC: u8 = 120;
 pub const RCNM_VE: u8 = 130;
+pub const RCNM_VF: u8 = 140;
 
 const PRIM_POINT: u8 = 1;
 const PRIM_LINE: u8 = 2;
@@ -819,13 +820,8 @@ pub fn update_bytes(spec: &UpdateSpec) -> Vec<u8> {
     dsid.extend(b11(1)); // PROF
     dsid.extend(b12(550)); // AGEN
     dsid.extend(ascii_ut("Dhruva test update"));
-    let mut dssi = b11(2); // DSTR
-    dssi.extend(b11(1)); // AALL
-    dssi.extend(b11(1)); // NALL
-    for _ in 0..8 {
-        dssi.extend(b14(0));
-    }
-    push(vec![field("DSID", dsid), field("DSSI", dssi)]);
+    // DSSI is filled in below, once the records are counted.
+    push(vec![field("DSID", dsid)]);
 
     for r in &spec.records {
         match r {
@@ -866,7 +862,36 @@ pub fn update_bytes(spec: &UpdateSpec) -> Vec<u8> {
             UpdateRecord::Raw(fields) => push(fields.clone()),
         }
     }
+    let dssi = update_dssi(&records[1..]);
+    records[0].push(field("DSSI", dssi));
     write_iso8211(&update_ddr(), &records)
+}
+
+/// The DSSI of an update file with `records`, its record counts true: all
+/// feature records under NOGR, vector records by RCNM.
+fn update_dssi(records: &[Rec]) -> Vec<u8> {
+    let has = |rec: &Rec, tag: &str| rec.iter().find(|(t, _)| t == tag).map(|(_, d)| d.clone());
+    let features = records.iter().filter(|r| has(r, "FRID").is_some()).count();
+    let vectors = |rcnm: u8| {
+        records
+            .iter()
+            .filter_map(|r| has(r, "VRID"))
+            .filter(|d| d.first() == Some(&rcnm))
+            .count()
+    };
+    let mut dssi = b11(2); // DSTR
+    dssi.extend(b11(1)); // AALL
+    dssi.extend(b11(1)); // NALL
+    let n = |c: usize| b14(c as u32);
+    dssi.extend(n(0)); // NOMR
+    dssi.extend(n(0)); // NOCR
+    dssi.extend(n(features)); // NOGR
+    dssi.extend(n(0)); // NOLR
+    dssi.extend(n(vectors(RCNM_VI))); // NOIN
+    dssi.extend(n(vectors(RCNM_VC))); // NOCN
+    dssi.extend(n(vectors(RCNM_VE))); // NOED
+    dssi.extend(n(vectors(RCNM_VF))); // NOFA
+    dssi
 }
 
 /// Write the update file to `path`.

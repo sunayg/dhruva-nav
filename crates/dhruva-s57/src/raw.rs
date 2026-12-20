@@ -182,6 +182,8 @@ pub(crate) struct Raw {
     /// DSID ISDT: issue date, `YYYYMMDD`.
     pub issue_date: String,
     pub nall: u8,
+    /// DSSI record counts; `None` if DSSI or one of its counts is missing.
+    pub counts: Option<RecordCounts>,
     pub cscl: u32,
     pub comf: Option<u32>,
     pub somf: Option<u32>,
@@ -191,6 +193,29 @@ pub(crate) struct Raw {
     pub features: Vec<Option<RawFeature>>,
     /// RCID to index in `features`, for the features not deleted.
     pub feature_index: HashMap<u32, usize>,
+}
+
+/// The record counts a DSSI (data set structure information) gives: feature
+/// records (NOMR + NOCR + NOGR + NOLR) and vector records by type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RecordCounts {
+    pub features: u64,
+    /// Isolated nodes (NOIN), connected nodes (NOCN), edges (NOED) and
+    /// faces (NOFA).
+    pub vectors: [u64; 4],
+}
+
+impl RecordCounts {
+    fn read(ddr: &DdrField, row: &[Value]) -> Option<RecordCounts> {
+        let n = |label: &str| -> Option<u64> { int_as(row, col(ddr, label).ok()?).ok() };
+        let features = ["NOMR", "NOCR", "NOGR", "NOLR"]
+            .iter()
+            .try_fold(0u64, |sum, l| sum.checked_add(n(l)?))?;
+        Some(RecordCounts {
+            features,
+            vectors: [n("NOIN")?, n("NOCN")?, n("NOED")?, n("NOFA")?],
+        })
+    }
 }
 
 /// An update control field (VRPC, SGCC, FSPC): what to do to the pointer
@@ -253,6 +278,7 @@ impl Raw {
                     "DSSI" => {
                         let (ddr, row) = one_row(iso, f)?;
                         raw.nall = int_as(&row, col(ddr, "NALL")?)?;
+                        raw.counts = RecordCounts::read(ddr, &row);
                     }
                     "DSPM" => raw.read_dspm(iso, f)?,
                     _ => {}

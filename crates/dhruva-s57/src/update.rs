@@ -11,8 +11,8 @@
 use crate::S57Error;
 use crate::iso8211::{Iso8211, Record};
 use crate::raw::{
-    Control, FeatureRecord, RCNM_VC, RCNM_VE, RCNM_VF, RCNM_VI, Raw, VectorRecord, read_feature,
-    read_vector,
+    Control, FeatureRecord, RCNM_VC, RCNM_VE, RCNM_VF, RCNM_VI, Raw, RecordCounts, VectorRecord,
+    read_feature, read_vector,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -188,19 +188,54 @@ impl UpdateFile {
             self.head.nall
         };
         let mut next = raw.clone();
+        let mut found = RecordCounts::default();
         for rec in &self.records {
             if rec.fields.iter().any(|f| f.tag == "VRID") {
-                apply_vector(&mut next, read_vector(&self.iso, rec).map_err(error_text)?)?;
+                let r = read_vector(&self.iso, rec).map_err(error_text)?;
+                if let Some(i) = VECTOR_TYPES.iter().position(|&t| t == r.key.0) {
+                    found.vectors[i] += 1;
+                }
+                apply_vector(&mut next, r)?;
             } else if rec.fields.iter().any(|f| f.tag == "FRID") {
                 let r = read_feature(&self.iso, rec, nall).map_err(error_text)?;
+                found.features += 1;
                 apply_feature(&mut next, r)?;
             }
+        }
+        if let Some(listed) = self.head.counts {
+            check_counts(&listed, &found)?;
         }
         if !self.head.issue_date.is_empty() {
             next.issue_date = self.head.issue_date;
         }
         Ok(next)
     }
+}
+
+/// Vector record types in the order of [`RecordCounts::vectors`].
+const VECTOR_TYPES: [u8; 4] = [RCNM_VI, RCNM_VC, RCNM_VE, RCNM_VF];
+
+/// The records found in an update file must be the ones its DSSI lists.
+/// A file cut short between two records still parses; only its counts
+/// show that records are missing. (GDAL does not check this; the update
+/// files of real NOAA cells match their counts.)
+fn check_counts(listed: &RecordCounts, found: &RecordCounts) -> Result<(), String> {
+    let names = ["isolated node", "connected node", "edge", "face"];
+    let pairs = std::iter::once(("feature", listed.features, found.features)).chain(
+        names
+            .iter()
+            .zip(listed.vectors.iter().zip(found.vectors))
+            .map(|(name, (&l, f))| (*name, l, f)),
+    );
+    for (what, listed, found) in pairs {
+        if listed != found {
+            return Err(format!(
+                "its DSSI lists {listed} {what} records but it holds {found}; \
+                 the file is cut short or damaged"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn vector_name((rcnm, rcid): (u8, u32)) -> String {

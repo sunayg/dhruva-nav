@@ -432,6 +432,70 @@ fn truncated_update_is_reported() {
     assert!(cell.update_issues[0].message.contains("may be out of date"));
 }
 
+/// `bytes` (an ISO 8211 file) without its last record: each record
+/// (the DDR first) starts with its length in 5 ASCII digits.
+fn drop_last_record(bytes: &[u8]) -> Vec<u8> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        starts.push(at);
+        let len: usize = std::str::from_utf8(&bytes[at..at + 5])
+            .unwrap()
+            .parse()
+            .unwrap();
+        at += len;
+    }
+    assert_eq!(at, bytes.len());
+    bytes[..*starts.last().unwrap()].to_vec()
+}
+
+#[test]
+fn update_cut_at_a_record_boundary_is_refused() {
+    // Cut between records, the file still parses: only its DSSI counts
+    // show that records are missing. Each kind of record is cut in turn.
+    let insert = UpdateRecord::InsertPoint {
+        rcid: 900,
+        objl: BOYCAR,
+        attrs: vec![],
+        at: (40.02, -73.92),
+    };
+    let move_node = UpdateRecord::MoveNode {
+        rcnm: RCNM_VI,
+        rcid: BUOY_NODE_RCID,
+        rver: 2,
+        to: (40.03, -73.93),
+    };
+    // Last record: a feature (the inserted point's), then a node.
+    for records in [
+        vec![set_colour(2, "4"), insert],
+        vec![set_colour(2, "4"), move_node],
+    ] {
+        let f = fixture();
+        let bytes = update_bytes(&UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition: 7,
+            update: 1,
+            records: records.clone(),
+        });
+        // Whole, it applies.
+        std::fs::write(f.path(1), &bytes).unwrap();
+        let cell = f.open();
+        assert!(cell.update_issues.is_empty(), "{:?}", cell.update_issues);
+        assert_eq!(cell.update, 1);
+
+        std::fs::write(f.path(1), drop_last_record(&bytes)).unwrap();
+        let cell = f.open();
+        assert_eq!(cell.update, 0, "{records:?}");
+        assert_eq!(boylat(&cell).attrs["COLOUR"], "3");
+        assert_eq!(count(&cell, "BOYCAR"), 0);
+        assert_eq!(cell.update_issues.len(), 1, "{:?}", cell.update_issues);
+        let issue = &cell.update_issues[0];
+        assert_eq!(issue.file, "DH5TEST1.001");
+        assert_eq!(issue.kind, UpdateIssueKind::Stale);
+        assert!(issue.message.contains("DSSI"), "{issue:?}");
+    }
+}
+
 #[test]
 fn mislabelled_update_is_refused() {
     let f = fixture();
