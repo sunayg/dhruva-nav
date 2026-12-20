@@ -27,7 +27,7 @@ any large change. Later designs and plans sit next to it in
   its API is `app/rust/src/api.rs`, generated Dart goes to
   `app/lib/src/rust/` (`flutter_rust_bridge_codegen generate` in `app/`).
   Never edit generated files by hand.
-- `watch/`: Zepp OS watch app (skeleton until stage 5).
+- `watch/`: Zepp OS watch app (skeleton until stage 7).
 - All logic lives in the Rust engine. Safety logic (anchor alarm, route
   following, the Boat GPS rule) lives in Rust, never in Dart. The app only
   shows and asks.

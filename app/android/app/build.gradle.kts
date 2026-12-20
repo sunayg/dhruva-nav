@@ -37,6 +37,9 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // The tablet performance check (integration_test/) runs as an
+        // instrumentation test, locally or on Firebase Test Lab.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     sourceSets {
@@ -85,6 +88,9 @@ tasks.named("preBuild") { dependsOn(buildRust) }
 dependencies {
     // flutter_local_notifications README, version 23.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    androidTestImplementation("androidx.test:runner:1.2.0")
+    androidTestImplementation("androidx.test:rules:1.2.0")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.2.0")
 }
 
 kotlin {

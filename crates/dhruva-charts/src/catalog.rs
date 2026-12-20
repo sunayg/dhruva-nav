@@ -34,6 +34,9 @@ struct Entry {
     source: Arc<dyn ChartSource>,
     /// Shapefile base map (preferred over GSHHG when both exist).
     shapefile_basemap: bool,
+    /// The base map that ships with the app: used only while the user has
+    /// added no base map of their own.
+    builtin: bool,
 }
 
 /// All charts found by a scan.
@@ -160,11 +163,22 @@ impl Catalog {
         }
     }
 
+    /// Add the base map that ships with the app. It is drawn only while no
+    /// other base map is in the catalog, so one the user adds takes over.
+    pub fn add_builtin(&mut self, source: Arc<dyn ChartSource>) {
+        self.entries.push(Entry {
+            source,
+            shapefile_basemap: false,
+            builtin: true,
+        });
+    }
+
     /// Add a chart that was opened elsewhere.
     pub fn add(&mut self, source: Arc<dyn ChartSource>) {
         self.entries.push(Entry {
             source,
             shapefile_basemap: false,
+            builtin: false,
         });
     }
 
@@ -183,7 +197,8 @@ impl Catalog {
     /// that intersect it and can draw at its zoom (see
     /// [`ChartSource::min_draw_zoom`], a hard limit), those `quilt` picks
     /// for that zoom, base maps first. Only shapefile base maps are used
-    /// when both kinds of base map exist.
+    /// when both kinds of base map exist, and the built-in base map only
+    /// when the user has added none.
     pub fn charts_for(&self, tile: TileId, quilt: &Quilt) -> Vec<Arc<dyn ChartSource>> {
         if tile.z > 22 || u64::from(tile.x) >= 1u64 << tile.z || u64::from(tile.y) >= 1u64 << tile.z
         {
@@ -191,9 +206,14 @@ impl Catalog {
         }
         let tb = tile_bounds(tile);
         let have_shp = self.entries.iter().any(|e| e.shapefile_basemap);
+        let have_user_base = self
+            .entries
+            .iter()
+            .any(|e| !e.builtin && e.source.info().kind == ChartKind::Basemap);
         let candidates: Vec<Arc<dyn ChartSource>> = self
             .entries
             .iter()
+            .filter(|e| !(e.builtin && have_user_base))
             .filter(|e| {
                 !(have_shp && e.source.info().kind == ChartKind::Basemap && !e.shapefile_basemap)
             })
@@ -262,6 +282,7 @@ fn walk(
             Ok(b) => cat.entries.push(Entry {
                 source: Arc::new(b),
                 shapefile_basemap: true,
+                builtin: false,
             }),
             Err(e) => errors.push((dir.to_path_buf(), e)),
         }
@@ -271,6 +292,7 @@ fn walk(
             Ok(b) => cat.entries.push(Entry {
                 source: Arc::new(b),
                 shapefile_basemap: false,
+                builtin: false,
             }),
             Err(e) => errors.push((dir.to_path_buf(), e)),
         }
@@ -303,6 +325,7 @@ fn walk(
                 cat.entries.push(Entry {
                     source,
                     shapefile_basemap: false,
+                    builtin: false,
                 });
             }
             Err(e) => errors.push((p, e)),

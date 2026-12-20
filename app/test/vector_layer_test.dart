@@ -174,12 +174,14 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
     UiDensity density = UiDensity.comfortable,
     Size view = size,
+    MapController? controller,
   }) => MaterialApp(
     theme: DhruvaTheme.of(mode, density: density),
     home: Center(
       child: SizedBox.fromSize(
         size: view,
         child: FlutterMap(
+          mapController: controller,
           options: const MapOptions(initialCenter: center, initialZoom: 9),
           children: [layer],
         ),
@@ -1018,5 +1020,105 @@ void main() {
     expect(at<VectorChartLayer>(), 1);
     expect(at<ActiveRouteLayer>(), greaterThan(1));
     expect(at<BoatLayer>(), greaterThan(at<VectorChartLayer>()));
+  });
+
+  group('tile images', () {
+    VectorChartLayerState stateOf(WidgetTester tester) =>
+        tester.state<VectorChartLayerState>(find.byType(VectorChartLayer));
+
+    Future<void> showTiles(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+      }
+    }
+
+    testWidgets('layer_draws_tiles_from_images', (tester) async {
+      tester.view.devicePixelRatio = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        ),
+      );
+      await showTiles(tester);
+      final p = painterOf(tester);
+      expect(p.images, same(stateOf(tester).debugImages));
+      expect(p.devicePixelRatio, 1.5);
+      expect(p.settled, isTrue);
+      expect(stateOf(tester).debugImages.length, visibleAt9().length);
+    });
+
+    testWidgets('moving_map_is_unsettled_until_it_stops', (tester) async {
+      final ctl = MapController();
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          controller: ctl,
+        ),
+      );
+      await showTiles(tester);
+      expect(painterOf(tester).settled, isTrue);
+      ctl.move(const LatLng(18.93, 72.84), 9.2);
+      await tester.pump();
+      expect(painterOf(tester).settled, isFalse);
+      await tester.pump(VectorChartLayerState.settleAfter ~/ 2);
+      ctl.move(const LatLng(18.931, 72.84), 9.2);
+      await tester.pump();
+      await tester.pump(VectorChartLayerState.settleAfter ~/ 2);
+      expect(painterOf(tester).settled, isFalse, reason: 'still moving');
+      await tester.pump(VectorChartLayerState.settleAfter);
+      expect(painterOf(tester).settled, isTrue);
+    });
+
+    testWidgets('images_left_over_are_drawn_next_frame', (tester) async {
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          view: const Size(1600, 1200),
+        ),
+      );
+      final images = stateOf(tester).debugImages;
+      for (var i = 0; i < 40 && images.length < 20; i++) {
+        await tester.pump();
+      }
+      // More tiles than one frame may draw: the layer asked for frames
+      // until every tile has its image.
+      expect(images.length, greaterThan(images.rendersPerFrame));
+      expect(images.length, painterOf(tester).tiles.length);
+      expect(images.wantsMore, isFalse);
+    });
+
+    testWidgets('generation_change_frees_the_images', (tester) async {
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        ),
+      );
+      await showTiles(tester);
+      final images = stateOf(tester).debugImages;
+      expect(images.length, greaterThan(0));
+      api.onVectorTile = (z, x, y) => Completer<Uint8List?>().future;
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+        ),
+      );
+      await tester.pump();
+      expect(images.length, 0);
+      expect(images.bytes, 0);
+    });
+
+    testWidgets('dispose_frees_the_images', (tester) async {
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        ),
+      );
+      await showTiles(tester);
+      final images = stateOf(tester).debugImages;
+      expect(images.length, greaterThan(0));
+      await tester.pumpWidget(const SizedBox());
+      expect(images.length, 0);
+    });
   });
 }
