@@ -2248,19 +2248,10 @@ fn cell_limit_edge_draws_no_line() {
     }
 }
 
-/// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
-/// the low-accuracy part only (ruling R10: QUAPOS is read from the edges).
-///
-/// The plan's test of this used the coastline, but QUALIN01's
-/// `LC(LOWACC21)` draws exactly as the normal `LS(SOLD,1,CSTLN)` here (a
-/// complex line is drawn solid in its style's colour, and LOWACC21 has
-/// no symbol), so the coastline cannot show the difference.
-#[test]
-fn low_accuracy_contour_part_is_dashed() {
-    use dhruva_s52::drawlist::LineKind;
-    let (t, c) = square_tile();
-    // The writer's COALNE, edge 2 (north side, NW to NE) with QUAPOS 4
-    // and edge 3 (east side, NE to SE) without, made a 10 m contour.
+/// The writer's COALNE along edges 2 (north side, NW to NE, QUAPOS 4) and
+/// 3 (east side, NE to SE, no QUAPOS), read through the reader, made a
+/// `class` with `attrs`.
+fn two_edge_line(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
     let w = written(CellSpec {
         coastline: true,
         edge_quapos: vec![(2, 4)],
@@ -2273,9 +2264,54 @@ fn low_accuracy_contour_part_is_dashed() {
         .find(|f| f.class == "COALNE")
         .unwrap();
     assert!(f.strokes.is_some());
-    f.class = "DEPCNT".into();
-    f.attrs.insert("VALDCO".into(), "10".into());
-    let cell = PreparedCell::new(cell);
+    f.class = class.into();
+    for (k, v) in attrs {
+        f.attrs.insert(k.to_string(), v.to_string());
+    }
+    PreparedCell::new(cell)
+}
+
+/// SLCONS03 draws a low-accuracy shoreline construction `LC(LOWACC01)`
+/// (a thin DEPSC line with the LOWACC01 symbol along it) and a normal one
+/// `LS(SOLD,2,CSTLN)`: each part by its own edge's QUAPOS.
+#[test]
+fn low_accuracy_shoreline_part_uses_lowacc_line() {
+    let (t, c) = square_tile();
+    let cell = two_edge_line("SLCONS", &[]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let (low, normal) = (
+        lines_in(&list, colour("DEPSC")),
+        lines_in(&list, colour("CSTLN")),
+    );
+    let along = |lines: &[(_, Vec<[f32; 2]>)], a, b| lines.iter().any(|l| runs_along(&l.1, a, b));
+    assert!(along(&low, c[1], c[2]), "{low:?}");
+    assert!(!along(&low, c[2], c[3]), "{low:?}");
+    assert!(along(&normal, c[2], c[3]), "{normal:?}");
+    assert!(!along(&normal, c[1], c[2]), "{normal:?}");
+    let marks: Vec<[f32; 2]> = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == symbol_id("LOWACC01"))
+        .map(|s| s.1)
+        .collect();
+    assert!(!marks.is_empty());
+    assert!(
+        marks.iter().all(|p| on_segment(*p, c[1], c[2])),
+        "{marks:?}"
+    );
+}
+
+/// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
+/// the low-accuracy part only (ruling R10: QUAPOS is read from the edges).
+///
+/// The plan's test of this used the coastline, but QUALIN01's
+/// `LC(LOWACC21)` draws exactly as the normal `LS(SOLD,1,CSTLN)` here (a
+/// complex line is drawn solid in its style's colour, and LOWACC21 has
+/// no symbol), so the coastline cannot show the difference.
+#[test]
+fn low_accuracy_contour_part_is_dashed() {
+    use dhruva_s52::drawlist::LineKind;
+    let (t, c) = square_tile();
+    let cell = two_edge_line("DEPCNT", &[("VALDCO", "10")]);
     let req = VectorRequest {
         settings: other(),
         ..request(t)
