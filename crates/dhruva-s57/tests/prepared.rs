@@ -95,6 +95,48 @@ fn corrupt_prepared_file_is_rebuilt() {
 }
 
 #[test]
+fn dpc_with_trailing_bytes_is_rebuilt() {
+    let f = fixture(CellSpec::default());
+    let first = open_prepared(&f.cell, &f.cache).unwrap();
+    let dpc = dpc_files(&f.cache).remove(0);
+    let good = std::fs::read(&dpc).unwrap();
+    let mut bad = good.clone();
+    bad.extend_from_slice(b"extra");
+    std::fs::write(&dpc, &bad).unwrap();
+    let again = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(again.cell, first.cell);
+    assert_eq!(std::fs::read(&dpc).unwrap(), good);
+}
+
+#[test]
+fn concurrent_prepares_of_one_cell_are_safe() {
+    let f = fixture(CellSpec::default());
+    let want = S57Cell::open(&f.cell).unwrap();
+    for _ in 0..5 {
+        for e in std::fs::read_dir(&f.cache).unwrap() {
+            std::fs::remove_file(e.unwrap().path()).unwrap();
+        }
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let c = open_prepared(&f.cell, &f.cache).unwrap();
+                    assert_eq!(c.cell, want);
+                });
+            }
+        });
+        assert_eq!(dpc_files(&f.cache).len(), 1);
+        assert_eq!(
+            std::fs::read_dir(&f.cache).unwrap().count(),
+            1,
+            "stray temp"
+        );
+    }
+    // The final .dpc is whole: it serves an open the source cannot.
+    blank_keeping_stat(&f.cell);
+    assert_eq!(open_prepared(&f.cell, &f.cache).unwrap().cell, want);
+}
+
+#[test]
 fn unwritable_cache_does_not_fail_open() {
     let f = fixture(CellSpec::default());
     let missing = f.cache.join("no/such/dir");

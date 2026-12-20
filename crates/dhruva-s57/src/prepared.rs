@@ -11,7 +11,10 @@ use crate::{Feature, S57Cell, S57Error};
 use dhruva_core::Bounds;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Bump when the `.dpc` layout or the meaning of [`S57Cell`] changes.
 pub const PREPARED_VERSION: u32 = 1;
@@ -196,7 +199,10 @@ fn read_dpc(path: &Path, size: u64, mtime_ns: u64) -> Option<S57Cell> {
     if header != want {
         return None;
     }
-    let cell: S57Cell = postcard::from_bytes(rest).ok()?;
+    let (cell, trailing) = postcard::take_from_bytes::<S57Cell>(rest).ok()?;
+    if !trailing.is_empty() {
+        return None;
+    }
     (cell.edition == header.edition).then_some(cell)
 }
 
@@ -208,7 +214,9 @@ fn write_dpc(path: &Path, header: &Header, cell: &S57Cell) -> std::io::Result<()
     bytes.extend(postcard::to_stdvec(cell).map_err(to_io)?);
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    // Unique per call: threads preparing the same cell must not share a file.
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
