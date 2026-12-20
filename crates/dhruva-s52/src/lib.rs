@@ -6,6 +6,7 @@
 
 mod colours;
 pub mod csp;
+pub mod drawlist;
 pub mod instruction;
 mod library;
 mod portray;
@@ -13,6 +14,7 @@ mod settings;
 
 pub use colours::UNKNOWN_COLOUR;
 pub use csp::{conditional, sounding};
+pub use drawlist::{DrawItem, DrawList};
 pub use instruction::{Instruction, LineKind, Rotation};
 pub use library::{
     DisplayCategory, Library, LineStyleDef, Lookup, LookupTable, PatternDef, RASTER_MM_PER_PX,
