@@ -689,9 +689,12 @@ fn scamin_never_hides_the_safety_contour() {
 }
 
 #[test]
-fn scamin_hides_isolated_dangers_too() {
+fn scamin_never_hides_isolated_dangers() {
+    // A CSP moves an isolated danger to Display Base (ruling R6), so
+    // SCAMIN must not hide it.
     let at = ll(40.07, -73.95);
     let t = tile_at(at, 12);
+    assert!(view_scale(t, LOGICAL_PX_PER_MM) > 10_000.0);
     let deep = feature(
         "DEPARE",
         Geometry::Area(vec![square(at, 0.01)]),
@@ -705,7 +708,110 @@ fn scamin_hides_isolated_dangers_too() {
     rock.scamin = Some(10_000);
     let cell = hand_cell(10_000, square(at, 0.05), vec![deep, rock]);
     let list = build_draw_list(&[&cell], &request(t), lib());
-    assert!(symbols(&list).is_empty(), "{:?}", symbols(&list));
+    let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+    assert!(ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
+}
+
+fn line_colours(list: &DrawList) -> Vec<u16> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { colour, .. } => Some(*colour),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn scamin_never_hides_display_base_objects() {
+    // S-52 (and OpenCPN, s52plib.cpp): SCAMIN does not apply to Display
+    // Base. An overhead cable and a bridge carry a tiny SCAMIN; zoomed
+    // out, both still draw.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    assert!(view_scale(t, LOGICAL_PX_PER_MM) > 10_000.0);
+    let line = |lat: f64| Geometry::Line(vec![vec![ll(lat, -73.96), ll(lat, -73.94)]]);
+    let mut cable = feature("CBLOHD", line(40.068), &[]);
+    let mut bridge = feature("BRIDGE", line(40.072), &[]);
+    for f in [&cable, &bridge] {
+        let l = dhruva_s52::select_lookup(f, lib()).unwrap();
+        assert_eq!(l.category, DisplayCategory::Base, "{}", f.class);
+    }
+    cable.scamin = Some(10_000);
+    bridge.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![cable, bridge]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let lines = line_colours(&list);
+    // The cable's dashed line and the bridge's solid one, both CHGRD.
+    assert_eq!(lines, [colour("CHGRD"), colour("CHGRD")], "{lines:?}");
+}
+
+#[test]
+fn scamin_never_hides_group_1_areas() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    let mut land = feature("LNDARE", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let mut shoal = feature(
+        "DEPARE",
+        Geometry::Area(vec![square(ll(40.09, -73.95), 0.01)]),
+        &[("DRVAL1", "0"), ("DRVAL2", "2")],
+    );
+    let mut pontoon = feature(
+        "PONTON",
+        Geometry::Area(vec![square(ll(40.05, -73.95), 0.005)]),
+        &[],
+    );
+    land.scamin = Some(10_000);
+    shoal.scamin = Some(10_000);
+    pontoon.scamin = Some(10_000);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![land, shoal, pontoon]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    assert!(triangle_area(&list, colour("LANDA")) > 0.0);
+    assert!(triangle_area(&list, colour("DEPVS")) > 0.0);
+    assert!(triangle_area(&list, colour("CHBRN")) > 0.0);
+}
+
+#[test]
+fn scamin_still_hides_standard_objects() {
+    // The control: a Standard buoy with the same SCAMIN is hidden.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 12);
+    let mut buoy = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    );
+    let l = dhruva_s52::select_lookup(&buoy, lib()).unwrap();
+    assert_eq!(l.category, DisplayCategory::Standard);
+    let shown = |b: &Feature| {
+        let cell = hand_cell(10_000, square(at, 0.05), vec![b.clone()]);
+        !symbols(&build_draw_list(&[&cell], &request(t), lib())).is_empty()
+    };
+    assert!(shown(&buoy));
+    buoy.scamin = Some(10_000);
+    assert!(!shown(&buoy));
+}
+
+#[test]
+fn scamin_exempts_meta_objects() {
+    let at = ll(40.07, -73.95);
+    let meta = feature("M_QUAL", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let plain = feature("RESARE", Geometry::Area(vec![square(at, 0.01)]), &[]);
+    let l = dhruva_s52::Lookup {
+        class: "M_QUAL".into(),
+        prim: Prim::Area,
+        table: dhruva_s52::LookupTable::PlainBoundaries,
+        attr_match: Vec::new(),
+        instruction: "LS(SOLD,1,CHGRD)".into(),
+        priority: 5,
+        radar: false,
+        category: DisplayCategory::Other,
+        group: 0,
+    };
+    let s = S52Settings::default();
+    let ctx = CellContext::empty();
+    assert!(dhruva_s52::scamin_exempt(&meta, &l, &s, &ctx));
+    assert!(!dhruva_s52::scamin_exempt(&plain, &l, &s, &ctx));
 }
 
 #[test]

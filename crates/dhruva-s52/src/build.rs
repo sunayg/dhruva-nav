@@ -71,9 +71,12 @@ use crate::drawlist::{self, DrawItem, DrawList};
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
-use crate::{CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray};
+use crate::{
+    CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray, portray_lookup,
+    scamin_exempt, select_lookup,
+};
 use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
-use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
+use dhruva_s57::{Feature, Geometry, PreparedCell};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
@@ -607,16 +610,10 @@ impl Builder<'_> {
         }
     }
 
-    fn hidden_by_scamin(&self, f: &Feature, ctx: &CellContext) -> bool {
-        let Some(scamin) = f.scamin else {
-            return false;
-        };
-        if self.scale <= f64::from(scamin) {
-            return false;
-        }
-        // The safety contour shows at every scale (ruling R7c).
-        let contour = f.class == "DEPCNT" || (f.class == "DEPARE" && f.prim == Prim::Line);
-        !(contour && csp::promoted_to_base("DEPCNT02", f, self.s, ctx))
+    /// Beyond `f`'s SCAMIN: the view is less detailed than it allows.
+    /// Whether that hides `f` is [`scamin_exempt`]'s to say.
+    fn beyond_scamin(&self, f: &Feature) -> bool {
+        f.scamin.is_some_and(|m| self.scale > f64::from(m))
     }
 
     fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Vec<P>]) {
@@ -630,9 +627,6 @@ impl Builder<'_> {
         for f in cell.features_in(&wide) {
             // Arcs reach far from their light; everything else must be near.
             if f.class != "LIGHTS" && !f.bounds.intersects(&near) {
-                continue;
-            }
-            if self.hidden_by_scamin(f, &ctx) {
                 continue;
             }
             let index = ((f as *const Feature as usize).wrapping_sub(base) / size) as u64;
@@ -649,11 +643,23 @@ impl Builder<'_> {
         owner: u64,
         covered: &[Vec<P>],
     ) {
+        let beyond_scamin = self.beyond_scamin(f);
         if let Geometry::Soundings(soundings) = &f.geometry {
-            self.soundings(f, soundings, ctx, section, covered);
+            // Soundings are never Display Base: SCAMIN applies.
+            if !beyond_scamin {
+                self.soundings(f, soundings, ctx, section, covered);
+            }
             return;
         }
-        let instructions = portray(f, self.lib, self.s, ctx);
+        let Some(lookup) = select_lookup(f, self.lib) else {
+            return;
+        };
+        // SCAMIN is decided after the lookup: it never hides Display Base,
+        // group 1, meta objects, or a feature promoted to Display Base.
+        if beyond_scamin && !scamin_exempt(f, lookup, self.s, ctx) {
+            return;
+        }
+        let instructions = portray_lookup(f, lookup, self.s, ctx);
         if instructions.is_empty() {
             return;
         }

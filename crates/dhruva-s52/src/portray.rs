@@ -5,7 +5,7 @@
 
 use crate::csp::{self, conditional};
 use crate::instruction::{self, Instruction, Parsed, Rotation};
-use crate::{Library, Lookup, LookupTable, S52Settings};
+use crate::{DisplayCategory, Library, Lookup, LookupTable, S52Settings};
 use dhruva_core::{Bounds, LatLon};
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, depth_contours};
 use std::borrow::Cow;
@@ -201,16 +201,49 @@ pub fn portray(
     s: &S52Settings,
     ctx: &CellContext,
 ) -> Vec<(Instruction, u8)> {
-    let Some(l) = select_lookup(f, lib) else {
+    match select_lookup(f, lib) {
+        Some(l) => portray_lookup(f, l, s, ctx),
+        None => Vec::new(),
+    }
+}
+
+/// Whether a conditional procedure of lookup `l` moves `f` to the
+/// DISPLAYBASE category (ruling R6).
+fn promoted(f: &Feature, l: &Lookup, s: &S52Settings, ctx: &CellContext) -> bool {
+    instruction::parse(&l.instruction)
+        .iter()
+        .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)))
+}
+
+/// S-52 group 1: the area objects that fill the chart's background.
+const GROUP_1: [&str; 7] = [
+    "DEPARE", "DRGARE", "LNDARE", "UNSARE", "PONTON", "FLODOC", "HULKES",
+];
+
+/// Whether SCAMIN may never hide `f`, drawn by lookup `l`. S-52 says SCAMIN
+/// does not apply to Display Base, group 1 or meta objects (OpenCPN,
+/// `s52plib.cpp`, checks the lookup's category and group-1 priority). A
+/// feature a conditional procedure moves to Display Base (an isolated
+/// danger, the safety contour: rulings R6, R7c) is exempt too.
+pub fn scamin_exempt(f: &Feature, l: &Lookup, s: &S52Settings, ctx: &CellContext) -> bool {
+    l.category == DisplayCategory::Base
+        || l.priority == 1
+        || f.class.starts_with("M_")
+        // Group 1 is the area objects; DEPARE lines are contours, which
+        // SCAMIN thins (the safety contour excepted, below).
+        || (f.prim == Prim::Area && GROUP_1.contains(&f.class.as_str()))
+        || promoted(f, l, s, ctx)
+}
+
+/// [`portray`] with the lookup already chosen ([`select_lookup`]).
+pub fn portray_lookup(
+    f: &Feature,
+    l: &Lookup,
+    s: &S52Settings,
+    ctx: &CellContext,
+) -> Vec<(Instruction, u8)> {
+    if l.category > s.category && !promoted(f, l, s, ctx) {
         return Vec::new();
-    };
-    if l.category > s.category {
-        let promoted = instruction::parse(&l.instruction)
-            .iter()
-            .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)));
-        if !promoted {
-            return Vec::new();
-        }
     }
     let mut out = Vec::new();
     let add = |p: Parsed, out: &mut Vec<(Instruction, u8)>| match p {

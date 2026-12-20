@@ -31,5 +31,5 @@ pub use library::{
     S52Error, SymbolDef,
 };
 pub use paint::paint;
-pub use portray::{CellContext, portray, select_lookup};
+pub use portray::{CellContext, portray, portray_lookup, scamin_exempt, select_lookup};
 pub use settings::S52Settings;
