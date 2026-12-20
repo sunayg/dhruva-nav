@@ -16,7 +16,7 @@
 
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Scale denominator of a zoom-0 tile (see `dhruva_core::zoom_for_scale`).
@@ -35,6 +35,15 @@ pub struct ChartGroup {
 pub struct GroupElement {
     pub path: PathBuf,
     pub excluded: Vec<PathBuf>,
+}
+
+/// Whether the chart at `chart_path` is in `group`: under (or equal to) one
+/// of its elements and not under (or equal to) that element's exclusions.
+/// Paths are compared as given, by components.
+pub fn in_group(chart_path: &Path, group: &ChartGroup) -> bool {
+    group.elements.iter().any(|e| {
+        chart_path.starts_with(&e.path) && !e.excluded.iter().any(|x| chart_path.starts_with(x))
+    })
 }
 
 /// User choices that change which charts are drawn.
@@ -91,12 +100,16 @@ pub struct Quilt {
 
 impl Quilt {
     /// `active`: the charts that may be drawn (base maps are always drawn
-    /// and need not be listed). Charts not in it are never drawn.
+    /// and need not be listed). Charts not in it are never drawn, nor are
+    /// those outside `settings.group` or in `settings.hidden`; such charts
+    /// are dropped before any range is worked out, so they affect no other.
     pub fn new(active: &[Arc<dyn ChartSource>], settings: QuiltSettings) -> Quilt {
         let charts: Vec<&ChartInfo> = active
             .iter()
             .map(|c| c.info())
             .filter(|i| i.kind != ChartKind::Basemap)
+            .filter(|i| !settings.hidden.contains(&i.path))
+            .filter(|i| settings.group.as_ref().is_none_or(|g| in_group(&i.path, g)))
             .collect();
         let modf = 16f64
             .powf(f64::from(settings.detail) / 5.0)

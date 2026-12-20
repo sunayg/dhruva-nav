@@ -2,10 +2,11 @@
 
 //! Quilt selection: which charts a tile draws at a zoom (OpenCPN scale ranges).
 
-use dhruva_charts::quilt::{Quilt, QuiltSettings, view_scale};
+use dhruva_charts::quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings, in_group, view_scale};
 use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A KAP or base map: uses the trait's default `min_draw_zoom`.
@@ -350,4 +351,109 @@ fn default_settings() {
     let s = QuiltSettings::default();
     assert_eq!(s.detail, 0);
     assert!(s.group.is_none() && s.hidden.is_empty());
+}
+
+fn group(elements: Vec<(&str, Vec<&str>)>) -> ChartGroup {
+    ChartGroup {
+        id: "g".into(),
+        name: "g".into(),
+        elements: elements
+            .into_iter()
+            .map(|(p, ex)| GroupElement {
+                path: PathBuf::from(p),
+                excluded: ex.into_iter().map(PathBuf::from).collect(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn chart_under_folder_element_is_in_group() {
+    let g = group(vec![("/x/CMAP", vec![])]);
+    assert!(in_group(Path::new("/x/CMAP/a.mbtiles"), &g));
+    assert!(in_group(Path::new("/x/CMAP/deep/b.kap"), &g));
+    assert!(!in_group(Path::new("/x/other/a.kap"), &g));
+}
+
+#[test]
+fn single_chart_element() {
+    let g = group(vec![("/x/one.kap", vec![])]);
+    assert!(in_group(Path::new("/x/one.kap"), &g));
+    assert!(!in_group(Path::new("/x/two.kap"), &g));
+}
+
+#[test]
+fn excluded_subfolder_left_out() {
+    let g = group(vec![("/x/CMAP", vec!["/x/CMAP/old", "/x/CMAP/skip.kap"])]);
+    assert!(in_group(Path::new("/x/CMAP/a.kap"), &g));
+    assert!(!in_group(Path::new("/x/CMAP/old/a.kap"), &g));
+    assert!(!in_group(Path::new("/x/CMAP/skip.kap"), &g));
+}
+
+#[test]
+fn prefix_lookalike_folder_not_included() {
+    let g = group(vec![("/x/CMAP", vec![])]);
+    assert!(!in_group(Path::new("/x/CMAP2/a.mbtiles"), &g));
+    let g = group(vec![("/x/CMAP", vec!["/x/CMAP/old"])]);
+    assert!(in_group(Path::new("/x/CMAP/older/a.kap"), &g));
+}
+
+#[test]
+fn group_filters_selection_but_keeps_basemap() {
+    let mut cat = Catalog::default();
+    cat.add(basemap("shp"));
+    cat.add(bsb(20_000));
+    cat.add(bsb(350_000));
+    let q = cat.quilt(QuiltSettings {
+        group: Some(group(vec![("/charts/350000.kap", vec![])])),
+        ..QuiltSettings::default()
+    });
+    let t = tile_at(1.0, 1.0, 15);
+    let got: Vec<u32> = cat
+        .charts_for(t, &q)
+        .iter()
+        .map(|c| c.info().scale)
+        .collect();
+    assert_eq!(got, vec![u32::MAX, 350_000]);
+}
+
+#[test]
+fn hidden_chart_not_drawn() {
+    let mut cat = Catalog::default();
+    cat.add(bsb(20_000));
+    cat.add(bsb(350_000));
+    let q = cat.quilt(QuiltSettings {
+        hidden: HashSet::from([PathBuf::from("/charts/20000.kap")]),
+        ..QuiltSettings::default()
+    });
+    let got: Vec<u32> = cat
+        .charts_for(tile_at(1.0, 1.0, 15), &q)
+        .iter()
+        .map(|c| c.info().scale)
+        .collect();
+    assert_eq!(got, vec![350_000]);
+}
+
+#[test]
+fn equal_scale_packs_choose_by_group() {
+    let mut cat = Catalog::default();
+    for n in ["a.mbtiles", "b.mbtiles"] {
+        cat.add(Arc::new(fake_pack(n, 8_530, 0, 100)));
+    }
+    let t = tile_at(1.0, 1.0, 16);
+    let names = |s: QuiltSettings| -> Vec<String> {
+        let q = cat.quilt(s);
+        cat.charts_for(t, &q)
+            .iter()
+            .map(|c| c.info().name.clone())
+            .collect()
+    };
+    assert_eq!(names(QuiltSettings::default()).len(), 2);
+    for (keep, other) in [("a.mbtiles", "b.mbtiles"), ("b.mbtiles", "a.mbtiles")] {
+        let got = names(QuiltSettings {
+            group: Some(group(vec![(&format!("/charts/{keep}"), vec![])])),
+            ..QuiltSettings::default()
+        });
+        assert_eq!(got, vec![keep.to_string()], "not {other}");
+    }
 }
