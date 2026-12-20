@@ -24,10 +24,15 @@ use tiny_skia::{
 
 /// Tile units across the canvas.
 const TILE_UNITS: f64 = 4096.0;
-/// Dash on and off lengths, in millimetres (S-52, as OpenCPN draws them).
-const DASH_MM: [f32; 2] = [3.6, 1.8];
-/// Dot on and off lengths, in millimetres.
-const DOT_MM: [f32; 2] = [0.6, 1.2];
+/// Dash on and off lengths, in millimetres, as OpenCPN draws them: its GL
+/// dash (`libs/s52plib/src/s52plib.cpp` lines 5208-5212,
+/// `RenderLS_Dash_GLSL`, with the shader in `s52shaders.cpp` lines
+/// 270-274): a 3 mm period, on for 0.66 of it. Its comment notes S-52 asks
+/// for 3.6 mm on, 1.8 mm off, shortened because it "looks better".
+const DASH_MM: [f32; 2] = [1.98, 1.02];
+/// Dot on and off lengths, in millimetres: OpenCPN's 1 mm period, on for
+/// half of it (same place, lines 5213-5216).
+const DOT_MM: [f32; 2] = [0.5, 0.5];
 /// Lines wider than this (pixels) are drawn this wide.
 const MAX_LINE_PX: f32 = 128.0;
 /// Text larger than this (pixels) is not drawn.

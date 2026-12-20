@@ -242,7 +242,7 @@ fn runs(c: &Pixmap, y: u32) -> Vec<(bool, u32)> {
 
 #[test]
 fn dash_and_dot_lengths_follow_px_per_mm() {
-    for (dash, on_mm, off_mm) in [(LineKind::Dash, 3.6, 1.8), (LineKind::Dot, 0.6, 1.2)] {
+    for (dash, on_mm, off_mm) in [(LineKind::Dash, 1.98, 1.02), (LineKind::Dot, 0.5, 0.5)] {
         let ppm = 10.0;
         let c = draw(
             vec![DrawItem::Line {

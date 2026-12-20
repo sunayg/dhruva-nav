@@ -87,8 +87,14 @@
 //! - **Lines.** Stroked `width_px` wide (a width of 0 or less draws
 //!   nothing; more than 128 is drawn 128), butt caps, round joins. The
 //!   dash pattern starts at the line's first point and runs on across its
-//!   vertices: `Dash` is 3.6 mm on, 1.8 mm off; `Dot` 0.6 mm on, 1.2 mm
-//!   off (S-52's values, as OpenCPN draws them), each times `px_per_mm`.
+//!   vertices: `Dash` is 1.98 mm on, 1.02 mm off; `Dot` 0.5 mm on, 0.5 mm
+//!   off, each times `px_per_mm`. These are OpenCPN's values
+//!   (`libs/s52plib/src/s52plib.cpp`, `RenderLS_Dash_GLSL`, lines
+//!   5208-5216: a period of 3 mm on for 0.66 of it, and of 1 mm on for
+//!   half; the shader is in `s52shaders.cpp` lines 270-274). OpenCPN notes
+//!   that S-52 itself asks for 3.6 mm on, 1.8 mm off for a dash, and draws
+//!   it shorter because that looks better. OpenCPN restarts the pattern
+//!   at each segment; Dhruva carries it on across vertices.
 //! - **Symbols.** The symbol's atlas bitmap (`atlas_rect`) is scaled
 //!   evenly so its width is `size_mm[0] × px_per_mm` pixels, placed with
 //!   its `pivot` pixel on the anchor, then turned `rotation_deg` clockwise
