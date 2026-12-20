@@ -16,7 +16,7 @@ fn estimated_bytes_is_at_least_the_prepared_file() {
 }
 
 use dhruva_core::Bounds;
-use dhruva_s57::{S57Cell, open_prepared, prepared_meta, prune_prepared};
+use dhruva_s57::{S57Cell, UpdateIssueKind, open_prepared, prepared_meta, prune_prepared};
 use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -148,10 +148,20 @@ fn new_edition_reprepares() {
 #[test]
 fn update_issues_survive_in_meta() {
     let f = fixture(CellSpec::default());
-    std::fs::write(f.update_path(1), b"not an update file").unwrap();
+    // A leftover update of another edition: an issue that cannot heal.
+    write_update(
+        &f.update_path(1),
+        &UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition: 6,
+            update: 1,
+            records: Vec::new(),
+        },
+    );
     let first = prepared_meta(&f.cell, &f.cache).unwrap();
     assert_eq!(first.update_issues.len(), 1, "{:?}", first.update_issues);
     assert_eq!(first.update_issues[0].file, "DH5TEST1.001");
+    assert_eq!(first.update_issues[0].kind, UpdateIssueKind::Ignored);
     let dpc = dpc_files(&f.cache).remove(0);
     let bytes = std::fs::read(&dpc).unwrap();
     // The second read is served by the cache: the base no longer parses.
@@ -159,6 +169,51 @@ fn update_issues_survive_in_meta() {
     let second = prepared_meta(&f.cell, &f.cache).unwrap();
     assert_eq!(second.update_issues, first.update_issues);
     assert_eq!(std::fs::read(&dpc).unwrap(), bytes);
+}
+
+/// Set the permission bits of `path`.
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn update_unreadable_once_heals_on_next_open() {
+    // A read error can pass (a card slow to mount, a file still being
+    // copied). The file's size and mtime do not change when it heals, so
+    // a cell with a stale update must not be served from its `.dpc`. Both
+    // ways of reading the cache are checked: the heal is seen by the
+    // other one.
+    type Read = fn(&Path, &Path) -> (u32, usize);
+    let open: Read = |c, d| {
+        let p = open_prepared(c, d).unwrap();
+        (p.cell.update, p.meta.update_issues.len())
+    };
+    let meta: Read = |c, d| {
+        let m = prepared_meta(c, d).unwrap();
+        (m.update, m.update_issues.len())
+    };
+    for (first, then) in [(open, meta), (meta, open)] {
+        let f = fixture(CellSpec::default());
+        f.write_update(1);
+        let path = f.update_path(1);
+        let before = std::fs::metadata(&path).unwrap();
+        chmod(&path, 0o000);
+        if std::fs::File::open(&path).is_ok() {
+            eprintln!("skipped: permissions are not enforced (root?)");
+            chmod(&path, 0o644);
+            return;
+        }
+        assert_eq!(first(&f.cell, &f.cache), (0, 1));
+        let issue = &prepared_meta(&f.cell, &f.cache).unwrap().update_issues[0];
+        assert_eq!(issue.kind, UpdateIssueKind::Stale);
+        chmod(&path, 0o644);
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(then(&f.cell, &f.cache), (1, 0));
+        assert_eq!(first(&f.cell, &f.cache), (1, 0));
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //! A `.dpc` is only a cache: it can always be rebuilt from the source, and a
 //! failure to read or write it never fails the open.
 
-use crate::{Feature, Geometry, S57Cell, S57Error, UpdateIssue, update_files};
+use crate::{Feature, Geometry, S57Cell, S57Error, UpdateIssue, UpdateIssueKind, update_files};
 use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -368,9 +368,23 @@ fn decode_exact<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
     rest.is_empty().then_some(value)
 }
 
-/// The meta of a `.dpc`, if its prefix is intact and it was made from
-/// `stamps`. Reads only the prefix, never the cell. A meta length past the
-/// end of the file is a damaged file, found before any buffer is made.
+/// Whether a `.dpc` with `meta` can stand for the files now stamped
+/// `stamps`: made from them, and with no update that failed. A failed
+/// update may have been a passing read error, which leaves its file's
+/// size and mtime as they were; preparing again is the only way to see
+/// it heal. Ignored and cancelling updates were read and stay as they are.
+fn is_fresh(meta: &CellMeta, stamps: &[SourceStamp]) -> bool {
+    meta.sources == stamps
+        && !meta
+            .update_issues
+            .iter()
+            .any(|i| i.kind == UpdateIssueKind::Stale)
+}
+
+/// The meta of a `.dpc`, if its prefix is intact and it is fresh for
+/// `stamps` ([`is_fresh`]). Reads only the prefix, never the cell. A meta
+/// length past the end of the file is a damaged file, found before any
+/// buffer is made.
 fn read_dpc_meta(path: &Path, stamps: &[SourceStamp]) -> Option<CellMeta> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut head = [0u8; PREFIX_LEN];
@@ -383,17 +397,18 @@ fn read_dpc_meta(path: &Path, stamps: &[SourceStamp]) -> Option<CellMeta> {
     let mut bytes = vec![0u8; meta_len];
     file.read_exact(&mut bytes).ok()?;
     let meta: CellMeta = decode_exact(&bytes)?;
-    (meta.sources == stamps).then_some(meta)
+    is_fresh(&meta, stamps).then_some(meta)
 }
 
-/// The meta and cell of a `.dpc`, if it is intact and made from `stamps`.
+/// The meta and cell of a `.dpc`, if it is intact and fresh for `stamps`
+/// ([`is_fresh`]).
 fn read_dpc(path: &Path, stamps: &[SourceStamp]) -> Option<(CellMeta, S57Cell)> {
     let bytes = std::fs::read(path).ok()?;
     let head: &[u8; PREFIX_LEN] = bytes.get(..PREFIX_LEN)?.try_into().ok()?;
     let meta_len = parse_prefix(head)?;
     let meta_end = PREFIX_LEN.checked_add(meta_len)?;
     let meta: CellMeta = decode_exact(bytes.get(PREFIX_LEN..meta_end)?)?;
-    if meta.sources != stamps {
+    if !is_fresh(&meta, stamps) {
         return None;
     }
     let cell: S57Cell = decode_exact(&bytes[meta_end..])?;
@@ -454,7 +469,9 @@ fn prepare(
 /// The `.dpc` is used when it was made by the same [`PREPARED_VERSION`]
 /// from the same files: the base and every update file now beside it, each
 /// of the same size and modification time (a new edition, or an update
-/// file added, removed or changed, rebuilds it). Otherwise, or if it cannot
+/// file added, removed or changed, rebuilds it), and no update of the
+/// cell's edition failed (a cell with one is read again each time, so a
+/// passing read error heals). Otherwise, or if it cannot
 /// be decoded, the source is read and the `.dpc` rewritten. If the `.dpc`
 /// cannot be written the cell is still returned.
 pub fn open_prepared(path: &Path, cache_dir: &Path) -> Result<PreparedCell, S57Error> {
