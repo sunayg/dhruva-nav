@@ -103,8 +103,8 @@ void main() {
           await pumpSection(tester);
           expect(tester.takeException(), isNull);
           expect(text(tester, _shallow), '1.5');
-          expect(text(tester, _safety), '4.0');
-          expect(text(tester, _deep), '12.3');
+          expect(text(tester, _safety), '4');
+          expect(text(tester, _deep), '12.25');
           expect(
             tester
                 .widget<Switch>(find.byKey(const Key('vectorTextSwitch')))
@@ -205,6 +205,99 @@ void main() {
           expect(api.s52.category, DisplayCategoryDto.base);
           expect(api.s52.safetyM, 3);
           expect(text(tester, _safety), '5');
+        });
+
+        testWidgets('unsaved_depths_show_hint', (tester) async {
+          await pumpSection(tester);
+          const hint = Key('vectorUnsavedHint');
+          expect(find.byKey(hint), findsNothing);
+          await type(tester, _safety, '5');
+          expect(find.byKey(hint), findsOneWidget);
+          // A category change does not save the typed depth: the hint stays.
+          await tapKey(tester, const Key('vectorCategory_base'));
+          expect(api.s52.safetyM, 3);
+          expect(find.byKey(hint), findsOneWidget);
+          // Typing the saved value back clears it.
+          await type(tester, _safety, '3.0');
+          expect(find.byKey(hint), findsNothing);
+          await type(tester, _safety, '5');
+          await tapKey(tester, _save);
+          expect(api.s52.safetyM, 5);
+          expect(find.byKey(hint), findsNothing);
+        });
+
+        testWidgets('fields_refresh_when_settings_change_elsewhere', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          api.setS52Settings(
+            const S52SettingsDto(
+              shallowM: 1,
+              safetyM: 2.5,
+              deepM: 20,
+              category: DisplayCategoryDto.base,
+              text: true,
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(text(tester, _shallow), '1');
+          expect(text(tester, _safety), '2.5');
+          expect(text(tester, _deep), '20');
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_base'))),
+            isA<FilledButton>(),
+          );
+        });
+
+        testWidgets('typed_depths_survive_outside_change', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '4.5');
+          api.setS52Settings(
+            const S52SettingsDto(
+              shallowM: 1,
+              safetyM: 2.5,
+              deepM: 20,
+              category: DisplayCategoryDto.base,
+              text: true,
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(text(tester, _safety), '4.5');
+          expect(text(tester, _shallow), '2');
+          expect(find.byKey(const Key('vectorUnsavedHint')), findsOneWidget);
+          expect(
+            tester.widget(find.byKey(const Key('vectorCategory_base'))),
+            isA<FilledButton>(),
+          );
+        });
+
+        testWidgets('editing_clears_the_error', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '8');
+          await tapKey(tester, _save);
+          expect(find.byKey(_error), findsOneWidget);
+          await type(tester, _safety, '5');
+          expect(find.byKey(_error), findsNothing);
+        });
+
+        testWidgets('selected_category_is_marked', (tester) async {
+          await pumpSection(tester);
+          bool? selected(String c) => tester
+              .widget<Semantics>(
+                find
+                    .ancestor(
+                      of: find.byKey(Key('vectorCategory_$c')),
+                      matching: find.byType(Semantics),
+                    )
+                    .first,
+              )
+              .properties
+              .selected;
+          expect(selected('standard'), isTrue);
+          expect(selected('base'), isFalse);
+          expect(selected('other'), isFalse);
         });
 
         testWidgets('targets_at_least_40px', (tester) async {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -41,6 +43,12 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   @override
   void initState() {
     super.initState();
+    // Subscribe first, then read (as the Settings screen does): another
+    // device may change the settings while this is open.
+    _sub = widget.api.events().listen((e) {
+      if (e.kind != EngineEventKind.chartsChanged || !mounted) return;
+      _refresh();
+    });
     try {
       final s = widget.api.s52Settings();
       _saved = s;
@@ -50,8 +58,43 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     }
   }
 
+  StreamSubscription<EngineEventDto>? _sub;
+
+  /// Follows the engine. Typed, unsaved depths are kept.
+  void _refresh() {
+    final S52SettingsDto s;
+    try {
+      s = widget.api.s52Settings();
+    } catch (_) {
+      return;
+    }
+    setState(() {
+      final keep = _depthsEdited;
+      _saved = s;
+      if (!keep) _fill(s);
+    });
+  }
+
+  bool get _depthsEdited {
+    final s = _saved;
+    return s != null &&
+        (_number(_shallow.text) != s.shallowM ||
+            _number(_safety.text) != s.safetyM ||
+            _number(_deep.text) != s.deepM);
+  }
+
+  /// The engine's value, up to 2 decimals, trailing zeros trimmed.
+  String _fmt(double v) {
+    var t = v.toStringAsFixed(2);
+    if (t.contains('.')) {
+      t = t.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    }
+    return t;
+  }
+
   @override
   void dispose() {
+    _sub?.cancel();
     _shallow.dispose();
     _safety.dispose();
     _deep.dispose();
@@ -59,9 +102,9 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   }
 
   void _fill(S52SettingsDto s) {
-    _shallow.text = s.shallowM.toStringAsFixed(1);
-    _safety.text = s.safetyM.toStringAsFixed(1);
-    _deep.text = s.deepM.toStringAsFixed(1);
+    _shallow.text = _fmt(s.shallowM);
+    _safety.text = _fmt(s.safetyM);
+    _deep.text = _fmt(s.deepM);
   }
 
   /// A number with a dot or a comma; null for anything else (NaN and
@@ -172,7 +215,12 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
         border: const OutlineInputBorder(),
       ),
       onChanged: (_) {
-        if (_justSaved) setState(() => _justSaved = false);
+        // Editing clears the old error and the "Saved" mark; the "Not
+        // saved" hint follows the text.
+        setState(() {
+          _justSaved = false;
+          _error = null;
+        });
       },
       onSubmitted: (_) => _saveDepths(),
     ),
@@ -223,6 +271,17 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
             child: Text(_error!, style: theme.textTheme.titleMedium),
           ),
         const SizedBox(height: 8),
+        if (_depthsEdited)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Not saved',
+              key: const Key('vectorUnsavedHint'),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
         SizedBox(
           height: sizes.button,
           child: FilledButton(
@@ -290,12 +349,20 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       fit: BoxFit.scaleDown,
       child: Text(_categoryName(c), maxLines: 1),
     );
-    return c == current
-        ? FilledButton(key: key, onPressed: () => _setCategory(c), child: label)
-        : OutlinedButton(
-            key: key,
-            onPressed: () => _setCategory(c),
-            child: label,
-          );
+    return Semantics(
+      selected: c == current,
+      inMutuallyExclusiveGroup: true,
+      child: c == current
+          ? FilledButton(
+              key: key,
+              onPressed: () => _setCategory(c),
+              child: label,
+            )
+          : OutlinedButton(
+              key: key,
+              onPressed: () => _setCategory(c),
+              child: label,
+            ),
+    );
   }
 }
