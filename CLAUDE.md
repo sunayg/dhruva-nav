@@ -111,3 +111,12 @@ Every screen, tool and control must work in both Compact and Comfortable.
 - Work on a branch and open a pull request into `main`. Push, open PRs and
   merge only when the user asks.
 - Plain, short English in docs, UI text and messages.
+
+## Design docs and notes
+- Notes, research and small doc changes live in the repo
+  (`docs/superpowers/`) and go in with the ongoing work branch's PR.
+  No PR just for a note.
+- A big design (a new stage or subsystem, e.g. the plugin system) gets
+  its own design doc in `docs/superpowers/specs/`, approved before any
+  code is written; the plan and code then follow.
+- Small changes need no design doc; the why goes in the commit or PR.
