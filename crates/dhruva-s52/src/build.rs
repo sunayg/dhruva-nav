@@ -90,9 +90,12 @@ use dhruva_s57::{Feature, Geometry, PreparedCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
-/// Logical pixels per millimetre the app uses: Flutter's logical pixel,
-/// "roughly 38 logical pixels per centimeter, or about 96 logical pixels
-/// per inch" (sky_engine `ui/window.dart`), ruling R29.
+/// Logical pixels per millimetre on desktop, and the default for a bad
+/// `px_per_mm` and for headless images: Flutter's logical pixel, "roughly
+/// 38 logical pixels per centimeter, or about 96 logical pixels per inch"
+/// (sky_engine `ui/window.dart` 119), ruling R29. The app picks its
+/// density per platform (ruling R34): on Android a logical pixel is the
+/// display density's 1/160 inch, so it passes 160 / 25.4 there.
 pub const LOGICAL_PX_PER_MM: f32 = 96.0 / 25.4;
 
 /// Tile units across a tile.

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/vector/draw_list.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/fake_engine_api.dart';
@@ -143,9 +144,10 @@ void main() {
   // native library that unit tests cannot load.
 
   test('fake vector tile is the draw list fixture', () async {
-    final bytes = await api.vectorTile(16, 19300, 24630, 160 / 25.4);
+    final ppm = logicalPxPerMm();
+    final bytes = await api.vectorTile(16, 19300, 24630, ppm);
     expect(bytes, File('test/fixtures/draw_list_sample.bin').readAsBytesSync());
-    expect(api.vectorTileRequests, [(16, 19300, 24630, 160 / 25.4)]);
+    expect(api.vectorTileRequests, [(16, 19300, 24630, ppm)]);
     api.vectorTileBytes = null;
     expect(await api.vectorTile(16, 0, 0, 1), isNull);
   });

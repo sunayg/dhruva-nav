@@ -45,7 +45,7 @@ const _areaReach = 1024.0;
 
 /// The engine's `sane_px_per_mm`.
 double sanePxPerMm(double v) =>
-    (v.isFinite && v > 0 ? v : kLogicalPxPerMm).clamp(0.5, 50.0);
+    (v.isFinite && v > 0 ? v : logicalPxPerMm()).clamp(0.5, 50.0);
 
 /// Screen angle of a symbol, in degrees clockwise. A symbol with no
 /// rotation stays upright on screen. A set rotation is a charted bearing,
@@ -80,8 +80,10 @@ class VectorTileView {
 class PreparedTile {
   PreparedTile._(this.pxPerMm, this._geom, this._labels);
 
-  factory PreparedTile(DrawList list, {double pxPerMm = kLogicalPxPerMm}) {
-    final ppm = sanePxPerMm(pxPerMm);
+  /// [pxPerMm] is the density the list was built at; by default the
+  /// platform's ([logicalPxPerMm]).
+  factory PreparedTile(DrawList list, {double? pxPerMm}) {
+    final ppm = sanePxPerMm(pxPerMm ?? logicalPxPerMm());
     final geom = <_Op>[];
     final labels = <_Op>[];
     var anyLabel = false;

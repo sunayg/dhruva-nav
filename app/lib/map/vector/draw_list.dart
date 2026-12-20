@@ -8,11 +8,29 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// The app builds and paints draw lists at this many logical pixels per
-/// millimetre: the engine's `LOGICAL_PX_PER_MM`. Flutter defines a
-/// logical pixel as about 96 per inch (sky_engine `ui/window.dart`),
-/// ruling R29.
-const double kLogicalPxPerMm = 96.0 / 25.4;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+
+/// Logical pixels per millimetre on desktop (Linux): Flutter's "roughly 38
+/// logical pixels per centimeter, or about 96 logical pixels per inch"
+/// (sky_engine `ui/window.dart` 119). The engine's `LOGICAL_PX_PER_MM`.
+const double kDesktopPxPerMm = 96.0 / 25.4;
+
+/// Logical pixels per millimetre on Android: the embedder sets
+/// `devicePixelRatio` to `DisplayMetrics.density`, which is dpi / 160
+/// (`FlutterView.java`, `viewportMetrics.devicePixelRatio =
+/// getResources().getDisplayMetrics().density`), so a logical pixel is
+/// about 1/160 inch.
+const double kAndroidPxPerMm = 160.0 / 25.4;
+
+/// The logical pixels per millimetre the app builds and paints draw lists
+/// at, on [platform] (default: the one running). Ruling R34: it depends on
+/// the platform, while every S-52 size stays in millimetres, so symbols,
+/// lines and text come out the same physical size on Linux and Android.
+double logicalPxPerMm([TargetPlatform? platform]) =>
+    (platform ?? defaultTargetPlatform) == TargetPlatform.android
+    ? kAndroidPxPerMm
+    : kDesktopPxPerMm;
 
 /// Tile units across one 256 px tile.
 const double kTileUnits = 4096.0;

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/map/vector/draw_list.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Uint8List sample() =>
@@ -40,10 +41,23 @@ List<double> nums(List<dynamic> j) => [
 ];
 
 void main() {
-  test('logical_px_per_mm_is_flutters_96_dpi', () {
-    // Flutter's logical pixel is about 96 per inch (sky_engine
-    // ui/window.dart): 3.78 per millimetre, not 160 dpi's 6.30.
-    expect(kLogicalPxPerMm, closeTo(96 / 25.4, 1e-9));
+  test('logical_px_per_mm_follows_the_platform', () {
+    // Ruling R34. Desktop: about 96 logical px per inch (sky_engine
+    // ui/window.dart). Android: devicePixelRatio is the display density,
+    // dpi / 160, so a logical pixel is about 1/160 inch.
+    expect(logicalPxPerMm(TargetPlatform.linux), closeTo(96 / 25.4, 1e-9));
+    expect(logicalPxPerMm(TargetPlatform.android), closeTo(160 / 25.4, 1e-9));
+    for (final (p, want) in [
+      (TargetPlatform.android, 160 / 25.4),
+      (TargetPlatform.linux, 96 / 25.4),
+    ]) {
+      debugDefaultTargetPlatformOverride = p;
+      try {
+        expect(logicalPxPerMm(), closeTo(want, 1e-9), reason: '$p');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }
   });
 
   test('decodes_rust_fixture', () {

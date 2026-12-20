@@ -198,13 +198,15 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   Future<void> _fetch(VectorTileKey key) async {
     _pending.add(key);
     final (z, x, y, gen) = key;
+    // Asked and painted at the same density (ruling R34).
+    final ppm = logicalPxPerMm();
     Uint8List? bytes;
     var failed = false;
     await _queue.acquire();
     try {
       // Scrolled off, or the charts changed, before its turn.
       if (!mounted || !_wanted.contains(key)) return;
-      bytes = await widget.api.vectorTile(z, x, y, kLogicalPxPerMm);
+      bytes = await widget.api.vectorTile(z, x, y, ppm);
     } catch (e) {
       debugPrint('Vector tile $z/$x/$y failed: $e');
       failed = true;
@@ -220,7 +222,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         final prepare = debugPrepareTile;
         tile = prepare != null
             ? prepare(bytes)
-            : PreparedTile(DrawList.decode(bytes));
+            : PreparedTile(DrawList.decode(bytes), pxPerMm: ppm);
       } catch (e) {
         // Any error, not only a bad list: the tile is kept as empty below.
         debugPrint('Vector tile $z/$x/$y cannot be drawn: $e');

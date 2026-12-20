@@ -220,7 +220,7 @@ void main() {
     expect(requested(), visibleAt9());
     expect(api.vectorTileRequests.length, visibleAt9().length);
     expect(
-      api.vectorTileRequests.every((r) => r.$4 == kLogicalPxPerMm),
+      api.vectorTileRequests.every((r) => r.$4 == logicalPxPerMm()),
       isTrue,
     );
     // A rebuild with the same tiles asks for nothing new.
@@ -233,6 +233,32 @@ void main() {
     expect(api.vectorTileRequests.length, visibleAt9().length);
     expect(painterOf(tester).tiles.length, visibleAt9().length);
   });
+
+  for (final (platform, want) in [
+    (TargetPlatform.android, 160 / 25.4),
+    (TargetPlatform.linux, 96 / 25.4),
+  ]) {
+    testWidgets('layer_asks_at_the_${platform.name}_density', (tester) async {
+      // Ruling R34: Android's logical pixel is 1/160 inch, Linux's 1/96.
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        await tester.pumpWidget(
+          mapWith(
+            VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          ),
+        );
+        for (var i = 0; i < 5; i++) {
+          await tester.pump();
+        }
+        expect(api.vectorTileRequests, isNotEmpty);
+        for (final r in api.vectorTileRequests) {
+          expect(r.$4, closeTo(want, 1e-9));
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
 
   testWidgets('large_viewport_still_requests_tiles', (tester) async {
     // A 5200 x 4200 view at zoom 9: about 21 x 17 tiles, more than 256.
@@ -608,7 +634,7 @@ void main() {
 
       final t = canvas.atlasTransforms.single;
       expect(t.length, 8);
-      final k = 1.28 * kLogicalPxPerMm / 4;
+      final k = 1.28 * logicalPxPerMm() / 4;
       // Plain symbol: no rotation on screen, the right size.
       expect(t[0], closeTo(k, 1e-4));
       expect(t[1], closeTo(0, 1e-4));

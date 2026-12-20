@@ -72,7 +72,8 @@
 //!
 //! - **Scale.** A tile of `S` screen pixels maps tile units to pixels by
 //!   `S / 4096`. `px_per_mm` is the one the list was built with (the app's
-//!   is [`crate::LOGICAL_PX_PER_MM`]). `Line.width_px`, `Text.size_px` and
+//!   is 96 / 25.4 on Linux, [`crate::LOGICAL_PX_PER_MM`], and 160 / 25.4
+//!   on Android, ruling R34). `Line.width_px`, `Text.size_px` and
 //!   `Text.offset_px` are already pixels at that density: they are not
 //!   scaled again. Symbols and dash patterns are sized at paint time from
 //!   millimetres times `px_per_mm`.
