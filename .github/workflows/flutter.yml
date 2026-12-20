@@ -29,7 +29,7 @@ jobs:
           # runner's sdkmanager now fails on it.
           packages: platform-tools
       - name: Install Android NDK and platform
-        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37"
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
