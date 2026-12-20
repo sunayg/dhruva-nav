@@ -23,6 +23,7 @@ import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/simulator_banner.dart';
 import 'engine_tile_provider.dart';
+import 'map_buttons.dart';
 import 'overlays.dart';
 
 export '../widgets/simulator_banner.dart';
@@ -724,46 +725,15 @@ class _ChartScreenState extends State<ChartScreen> {
                     ),
                     if (_edit == null)
                       Positioned(
-                        right: 16,
-                        bottom: 16,
+                        right: MapButtons.inset(context),
+                        bottom: MapButtons.inset(context),
                         child: SafeArea(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              FloatingActionButton(
-                                key: const Key('menuButton'),
-                                heroTag: null,
-                                tooltip: 'Menu',
-                                onPressed: _openMenu,
-                                child: const Icon(Icons.menu),
-                              ),
-                              const SizedBox(height: 16),
-                              FloatingActionButton(
-                                key: const Key('colourModeButton'),
-                                heroTag: null,
-                                tooltip: 'Colour: ${widget.mode.name}',
-                                onPressed: widget.onCycleMode,
-                                child: Icon(switch (widget.mode) {
-                                  ColourModeDto.day => Icons.light_mode,
-                                  ColourModeDto.dusk => Icons.wb_twilight,
-                                  ColourModeDto.night => Icons.dark_mode,
-                                }),
-                              ),
-                              const SizedBox(height: 16),
-                              FloatingActionButton(
-                                key: const Key('centreButton'),
-                                heroTag: null,
-                                tooltip: _following
-                                    ? 'Following boat'
-                                    : 'Centre on boat',
-                                onPressed: _onCentrePressed,
-                                child: Icon(
-                                  _following
-                                      ? Icons.my_location
-                                      : Icons.location_searching,
-                                ),
-                              ),
-                            ],
+                          child: MapButtons(
+                            mode: widget.mode,
+                            following: _following,
+                            onMenu: _openMenu,
+                            onCycleMode: widget.onCycleMode,
+                            onCentre: _onCentrePressed,
                           ),
                         ),
                       ),

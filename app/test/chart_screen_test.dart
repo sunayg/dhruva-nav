@@ -2,6 +2,8 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/map_buttons.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -186,5 +188,51 @@ void main() {
       find.textContaining('Location is turned off on this device'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('compact_toolbar_buttons_are_40', (tester) async {
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final k in ['menuButton', 'colourModeButton', 'centreButton']) {
+      expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
+    }
+    await tester.tap(find.byKey(const Key('colourModeButton')));
+    await settle(tester);
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+    expect(scaffold.backgroundColor, const Color(0xFF1A2226), reason: 'dusk');
+  });
+
+  testWidgets('comfortable_buttons_unchanged', (tester) async {
+    await pumpApp(tester);
+    final menu = find.byKey(const Key('menuButton'));
+    expect(tester.widget(menu), isA<FloatingActionButton>());
+    expect(tester.getSize(menu), const Size(64, 64));
+  });
+
+  testWidgets('compact_toolbar_night_has_no_white', (tester) async {
+    const white = Color(0xFFFFFFFF);
+    await tester.pumpWidget(
+      DhruvaApp(
+        api: api,
+        initialSize: UiSize.compact,
+        initialMode: ColourModeDto.night,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final buttons = find.byType(MapButtons);
+    expect(buttons, findsOneWidget);
+    final icons = find.descendant(of: buttons, matching: find.byType(Icon));
+    expect(icons, findsNWidgets(3));
+    for (final e in icons.evaluate()) {
+      final icon = e.widget as Icon;
+      final colour = icon.color ?? IconTheme.of(e).color;
+      expect(colour, isNot(white));
+    }
+    for (final e
+        in find
+            .descendant(of: buttons, matching: find.byType(Material))
+            .evaluate()) {
+      expect((e.widget as Material).color, isNot(white));
+    }
   });
 }
