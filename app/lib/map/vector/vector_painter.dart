@@ -319,6 +319,14 @@ class _Text extends _Op {
 /// between two clip items are drawn in one batch, then its texts. Labels
 /// are de-overlapped by the engine, so this only shows where a text and a
 /// symbol overlap, and then the text is on top.
+///
+/// Texts never overlap on screen (ruling R33, as OpenCPN's one text rect
+/// list per render, `CheckTextRectList`): the engine de-overlaps one tile
+/// at a time, so two tiles' labels can still meet at their edge. A text
+/// whose screen box overlaps one already drawn this frame, in any tile, is
+/// left out; the first drawn wins. Tiles are painted in (z, x, y) order and
+/// each tile's labels in list order, so the same text wins on every frame
+/// and labels do not flicker while panning. Symbols are never left out.
 class VectorPainter extends CustomPainter {
   VectorPainter({
     required this.camera,
@@ -332,17 +340,58 @@ class VectorPainter extends CustomPainter {
 
   static final _atlasPaint = Paint()..filterQuality = FilterQuality.low;
 
+  /// Screen boxes of the texts drawn this frame, across all tiles: left,
+  /// top, right, bottom for each of the first [_textCount]. Reused from
+  /// frame to frame; it only grows.
+  static Float64List _textBoxes = Float64List(4 * 256);
+  static int _textCount = 0;
+
+  /// Whether the box overlaps a text drawn this frame. Touching is not
+  /// overlapping.
+  static bool _overlapsText(double l, double t, double r, double b) {
+    final boxes = _textBoxes;
+    for (var i = 0; i < _textCount * 4; i += 4) {
+      if (l < boxes[i + 2] &&
+          boxes[i] < r &&
+          t < boxes[i + 3] &&
+          boxes[i + 1] < b) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static void _addText(double l, double t, double r, double b) {
+    if ((_textCount + 1) * 4 > _textBoxes.length) {
+      _textBoxes = Float64List(_textBoxes.length * 2)..setAll(0, _textBoxes);
+    }
+    final i = _textCount * 4;
+    _textBoxes[i] = l;
+    _textBoxes[i + 1] = t;
+    _textBoxes[i + 2] = r;
+    _textBoxes[i + 3] = b;
+    _textCount++;
+  }
+
+  /// Tiles in (z, x, y) order, so the same text wins every frame.
+  static int _byTile(VectorTileView a, VectorTileView b) {
+    if (a.z != b.z) return a.z.compareTo(b.z);
+    if (a.x != b.x) return a.x.compareTo(b.x);
+    return a.y.compareTo(b.y);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    final views = <(PreparedTile, _Xform)>[
+    final views = <(VectorTileView, _Xform)>[
       for (final t in tiles)
-        if (!t.tile.disposed) (t.tile, _Xform(camera, t.z, t.x, t.y)),
-    ];
-    for (final (tile, xf) in views) {
-      _geometry(canvas, tile, xf);
+        if (!t.tile.disposed) (t, _Xform(camera, t.z, t.x, t.y)),
+    ]..sort((a, b) => _byTile(a.$1, b.$1));
+    for (final (view, xf) in views) {
+      _geometry(canvas, view.tile, xf);
     }
-    for (final (tile, xf) in views) {
-      _labels(canvas, tile, xf, size);
+    _textCount = 0;
+    for (final (view, xf) in views) {
+      _labels(canvas, view.tile, xf, size);
     }
   }
 
@@ -484,6 +533,9 @@ class VectorPainter extends CustomPainter {
         top > size.height + 1) {
       return;
     }
+    // Ruling R33: a text over one already drawn this frame is left out.
+    if (_overlapsText(left, top, left + w, top + h)) return;
+    _addText(left, top, left + w, top + h);
     canvas.drawParagraph(para, Offset(left, top));
   }
 

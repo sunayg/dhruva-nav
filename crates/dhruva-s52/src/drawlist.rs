@@ -128,6 +128,14 @@
 //!   parts, or taking the larger cut, would leave a faint line).
 //!   `ClipReset` makes all visible again. The mask cuts every later item
 //!   of every kind, edges anti-aliased.
+//! - **Texts across tiles (ruling R33).** A painter that draws many tiles
+//!   on one screen keeps one list of the screen boxes of the texts it drew
+//!   this frame, across all tiles, and leaves out a text whose box
+//!   overlaps one in the list (touching is not overlapping). Tiles are
+//!   drawn in (z, x, y) order and each tile's items in list order, so the
+//!   first text wins on every frame. Symbols are never left out. The app's
+//!   painter does this; a painter of one tile, such as [`crate::paint`],
+//!   has nothing to compare against.
 //! - **Out of range.** Every number `decode` accepts is finite, but may be
 //!   huge. A painter draws only the part of a line or area near the tile,
 //!   and leaves out a symbol or text wholly off the tile; it never fails

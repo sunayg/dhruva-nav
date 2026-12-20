@@ -703,16 +703,21 @@ void main() {
         hjust,
         vjust,
       ];
+      // Left-top and right-bottom boxes only touch; the centred one would
+      // overlap both (and be left out), so it is painted on its own.
       final list = DrawList.decode(
-        listBytes([...text(3, 3), ...text(2, 1), ...text(1, 2)], 3),
+        listBytes([...text(3, 3), ...text(2, 1)], 2),
       );
+      final centred = DrawList.decode(listBytes(text(1, 2), 1));
       final cam = camera(rotation: 30);
       final canvas = RecordingCanvas();
-      VectorPainter(
-        camera: cam,
-        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
-        style: style(),
-      ).paint(canvas, size);
+      for (final l in [list, centred]) {
+        VectorPainter(
+          camera: cam,
+          tiles: [VectorTileView(z, x, y, PreparedTile(l))],
+          style: style(),
+        ).paint(canvas, size);
+      }
       expect(canvas.paragraphs.length, 3);
       final at = cam.latLngToScreenOffset(
         tileUnitsToLatLng(z, x, y, 2048, 2048),
@@ -733,6 +738,80 @@ void main() {
       expect(o2.dy, (ry - h / 2).roundToDouble());
       // No canvas rotation: the text is drawn upright.
       expect(canvas.calls.where((c) => c == 'transform').length, lessThan(3));
+    });
+
+    /// A text item: 'WWWW' at (u, v), 10 px, left-top justified.
+    List<int> textAt(double u, double v) => [
+      3,
+      ...u32(4),
+      ...'WWWW'.codeUnits,
+      ...f32(u),
+      ...f32(v),
+      ...f32(0),
+      ...f32(0),
+      ...f32(10),
+      ...u16(0),
+      3,
+      3,
+    ];
+
+    test('overlapping_texts_of_neighbouring_tiles_draw_once', () {
+      // Ruling R33: the left tile's text runs past its edge onto the right
+      // tile's text. One is drawn: the left tile's, whatever order the
+      // tiles come in, on every frame.
+      final (z, x, y) = centreTile();
+      final left = PreparedTile(
+        DrawList.decode(listBytes(textAt(4080, 2048), 1)),
+      );
+      final right = PreparedTile(
+        DrawList.decode(
+          listBytes([...textAt(16, 2048), ...symbolItem(7, 16, 2048, 0)], 2),
+        ),
+      );
+      final at = camera().latLngToScreenOffset(
+        tileUnitsToLatLng(z, x, y, 4080, 2048),
+      );
+      for (final order in [
+        [VectorTileView(z, x, y, left), VectorTileView(z, x + 1, y, right)],
+        [VectorTileView(z, x + 1, y, right), VectorTileView(z, x, y, left)],
+      ]) {
+        final painter = VectorPainter(
+          camera: camera(),
+          tiles: order,
+          style: style(),
+        );
+        for (var frame = 0; frame < 2; frame++) {
+          final canvas = RecordingCanvas();
+          painter.paint(canvas, size);
+          expect(canvas.paragraphs.length, 1);
+          expect(
+            canvas.paragraphs.single.$2.dx,
+            closeTo(at.dx.roundToDouble(), 0.5),
+          );
+          // The symbol under the dropped text is still drawn.
+          expect(canvas.atlasTransforms.length, 1);
+        }
+      }
+    });
+
+    test('texts_of_neighbouring_tiles_that_do_not_overlap_both_draw', () {
+      final (z, x, y) = centreTile();
+      final left = PreparedTile(
+        DrawList.decode(listBytes(textAt(2048, 2048), 1)),
+      );
+      final right = PreparedTile(
+        DrawList.decode(listBytes(textAt(2048, 2048), 1)),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [
+          VectorTileView(z, x, y, left),
+          VectorTileView(z, x + 1, y, right),
+        ],
+        style: style(),
+      ).paint(canvas, size);
+      expect(canvas.paragraphs.length, 2);
     });
 
     test('symbols_of_a_tile_draw_in_one_batch', () {
