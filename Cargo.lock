@@ -325,6 +325,8 @@ dependencies = [
 name = "dhruva-s57"
 version = "0.1.0"
 dependencies = [
+ "dhruva-core",
+ "tempfile",
  "thiserror",
 ]
 
