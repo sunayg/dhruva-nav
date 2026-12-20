@@ -78,6 +78,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
+  ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
+
+  @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
 
   @protected
@@ -111,6 +114,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
 
   @protected
+  ChartGroupDto dco_decode_chart_group_dto(dynamic raw);
+
+  @protected
   ChartInfoDto dco_decode_chart_info_dto(dynamic raw);
 
   @protected
@@ -135,10 +141,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
 
   @protected
+  GroupElementDto dco_decode_group_element_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  int dco_decode_i_8(dynamic raw);
 
   @protected
   LatLonDto dco_decode_lat_lon_dto(dynamic raw);
@@ -150,7 +162,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChartErrorDto> dco_decode_list_chart_error_dto(dynamic raw);
 
   @protected
+  List<ChartGroupDto> dco_decode_list_chart_group_dto(dynamic raw);
+
+  @protected
   List<ChartInfoDto> dco_decode_list_chart_info_dto(dynamic raw);
+
+  @protected
+  List<GroupElementDto> dco_decode_list_group_element_dto(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -288,6 +306,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  ChartGroupDto sse_decode_box_autoadd_chart_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
@@ -327,6 +350,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
 
   @protected
+  ChartGroupDto sse_decode_chart_group_dto(SseDeserializer deserializer);
+
+  @protected
   ChartInfoDto sse_decode_chart_info_dto(SseDeserializer deserializer);
 
   @protected
@@ -351,10 +377,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
 
   @protected
+  GroupElementDto sse_decode_group_element_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_i_8(SseDeserializer deserializer);
 
   @protected
   LatLonDto sse_decode_lat_lon_dto(SseDeserializer deserializer);
@@ -368,7 +400,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChartGroupDto> sse_decode_list_chart_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ChartInfoDto> sse_decode_list_chart_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupElementDto> sse_decode_list_group_element_dto(
     SseDeserializer deserializer,
   );
 
@@ -544,6 +586,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_chart_group_dto(
+    ChartGroupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -601,6 +649,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_chart_group_dto(ChartGroupDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_chart_info_dto(ChartInfoDto self, SseSerializer serializer);
 
   @protected
@@ -634,10 +685,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_element_dto(
+    GroupElementDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_i_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_lat_lon_dto(LatLonDto self, SseSerializer serializer);
@@ -652,8 +712,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_chart_group_dto(
+    List<ChartGroupDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_chart_info_dto(
     List<ChartInfoDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_element_dto(
+    List<GroupElementDto> self,
     SseSerializer serializer,
   );
 

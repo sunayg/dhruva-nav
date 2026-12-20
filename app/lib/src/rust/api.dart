@@ -8,11 +8,17 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+
+/// A fresh id (UUID v4 string) for a new chart group. Ids are made here
+/// because the Dart side has no uuid dependency.
+String newChartGroupId() => RustLib.instance.api.crateApiNewChartGroupId();
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>>
 abstract class DhruvaEngine implements RustOpaqueInterface {
   void activateRoute({required String id});
+
+  String? activeChartGroup();
 
   String? activeRouteId();
 
@@ -28,6 +34,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   bool? boatGps();
 
+  int chartDetail();
+
   List<String> chartDirs();
 
   List<ChartErrorDto> chartErrors();
@@ -35,6 +43,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   List<ChartInfoDto> charts();
 
   void deactivateRoute();
+
+  void deleteChartGroup({required String id});
 
   void deleteRoute({required String id});
 
@@ -55,7 +65,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   TrackDto getTrack({required String id});
 
+  /// Whether the group (all charts for `None`) has a visible chart
+  /// covering the point; an unknown id covers nothing.
+  bool groupCovers({String? id, required double lat, required double lon});
+
+  List<String> hiddenCharts();
+
   PositionFixDto? lastFix();
+
+  List<ChartGroupDto> listChartGroups();
 
   List<RouteSummaryDto> listRoutes();
 
@@ -86,13 +104,24 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required ColourModeDto mode,
   });
 
+  /// Insert or update by id. A blank or duplicate name is InvalidInput.
+  void saveChartGroup({required ChartGroupDto g});
+
   void saveRoute({required RouteDto r});
 
   void saveWaypoint({required WaypointDto w});
 
+  /// `None` is all charts; an unknown id is InvalidInput.
+  void setActiveChartGroup({String? id});
+
   void setBoatGps({required bool v});
 
+  /// Outside -5..=5 is InvalidInput.
+  void setChartDetail({required int d});
+
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
+
+  void setChartHidden({required String path, required bool hidden});
 
   /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
   /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
@@ -206,6 +235,30 @@ class ChartErrorDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           message == other.message;
+}
+
+class ChartGroupDto {
+  final String id;
+  final String name;
+  final List<GroupElementDto> elements;
+
+  const ChartGroupDto({
+    required this.id,
+    required this.name,
+    required this.elements,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ elements.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartGroupDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          elements == other.elements;
 }
 
 class ChartInfoDto {
@@ -345,6 +398,24 @@ class FollowStatusDto {
           xteNm == other.xteNm &&
           etaMs == other.etaMs &&
           finished == other.finished;
+}
+
+class GroupElementDto {
+  final String path;
+  final List<String> excluded;
+
+  const GroupElementDto({required this.path, required this.excluded});
+
+  @override
+  int get hashCode => path.hashCode ^ excluded.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupElementDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          excluded == other.excluded;
 }
 
 class LatLonDto {

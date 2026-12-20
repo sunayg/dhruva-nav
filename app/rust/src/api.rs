@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use dhruva_charts::{ChartInfo, ChartKind};
+use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, Engine, EngineConfig, EngineError, EngineEvent, FixSource,
@@ -544,6 +544,66 @@ fn forward_events(
         })
 }
 
+// Chart groups.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupElementDto {
+    pub path: String,
+    pub excluded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartGroupDto {
+    pub id: String,
+    pub name: String,
+    pub elements: Vec<GroupElementDto>,
+}
+
+impl From<ChartGroup> for ChartGroupDto {
+    fn from(g: ChartGroup) -> Self {
+        ChartGroupDto {
+            id: g.id,
+            name: g.name,
+            elements: g
+                .elements
+                .into_iter()
+                .map(|e| GroupElementDto {
+                    path: e.path.to_string_lossy().into_owned(),
+                    excluded: e
+                        .excluded
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<ChartGroupDto> for ChartGroup {
+    fn from(g: ChartGroupDto) -> Self {
+        ChartGroup {
+            id: g.id,
+            name: g.name,
+            elements: g
+                .elements
+                .into_iter()
+                .map(|e| GroupElement {
+                    path: PathBuf::from(e.path),
+                    excluded: e.excluded.into_iter().map(PathBuf::from).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A fresh id (UUID v4 string) for a new chart group. Ids are made here
+/// because the Dart side has no uuid dependency.
+#[frb(sync)]
+pub fn new_chart_group_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -612,6 +672,74 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn chart_errors(&self) -> Vec<ChartErrorDto> {
         chart_errors(self.engine.chart_errors())
+    }
+
+    // Chart groups and quilt settings.
+
+    #[frb(sync)]
+    pub fn list_chart_groups(&self) -> Result<Vec<ChartGroupDto>, BridgeError> {
+        Ok(self
+            .engine
+            .list_chart_groups()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Insert or update by id. A blank or duplicate name is InvalidInput.
+    #[frb(sync)]
+    pub fn save_chart_group(&self, g: ChartGroupDto) -> Result<(), BridgeError> {
+        Ok(self.engine.save_chart_group(&g.into())?)
+    }
+
+    #[frb(sync)]
+    pub fn delete_chart_group(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.delete_chart_group(&id)?)
+    }
+
+    #[frb(sync)]
+    pub fn active_chart_group(&self) -> Option<String> {
+        self.engine.active_chart_group()
+    }
+
+    /// `None` is all charts; an unknown id is InvalidInput.
+    #[frb(sync)]
+    pub fn set_active_chart_group(&self, id: Option<String>) -> Result<(), BridgeError> {
+        Ok(self.engine.set_active_chart_group(id.as_deref())?)
+    }
+
+    #[frb(sync)]
+    pub fn chart_detail(&self) -> i8 {
+        self.engine.chart_detail()
+    }
+
+    /// Outside -5..=5 is InvalidInput.
+    #[frb(sync)]
+    pub fn set_chart_detail(&self, d: i8) -> Result<(), BridgeError> {
+        Ok(self.engine.set_chart_detail(d)?)
+    }
+
+    #[frb(sync)]
+    pub fn hidden_charts(&self) -> Vec<String> {
+        self.engine
+            .hidden_charts()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[frb(sync)]
+    pub fn set_chart_hidden(&self, path: String, hidden: bool) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .set_chart_hidden(std::path::Path::new(&path), hidden)?)
+    }
+
+    /// Whether the group (all charts for `None`) has a visible chart
+    /// covering the point; an unknown id covers nothing.
+    #[frb(sync)]
+    pub fn group_covers(&self, id: Option<String>, lat: f64, lon: f64) -> bool {
+        self.engine.group_covers(id.as_deref(), LatLon { lat, lon })
     }
 
     // Position.
@@ -866,5 +994,30 @@ mod tests {
                 Ok(_) => panic!("accepted {bad:?}"),
             }
         }
+    }
+
+    #[test]
+    fn dto_round_trip_group() {
+        let dto = ChartGroupDto {
+            id: "g1".into(),
+            name: "Coast".into(),
+            elements: vec![GroupElementDto {
+                path: "/charts/in".into(),
+                excluded: vec!["/charts/in/skip".into(), "/charts/in/b.kap".into()],
+            }],
+        };
+        let g = ChartGroup::from(dto.clone());
+        assert_eq!(g.id, "g1");
+        assert_eq!(g.elements[0].path, PathBuf::from("/charts/in"));
+        assert_eq!(g.elements[0].excluded.len(), 2);
+        let back = ChartGroupDto::from(g);
+        assert_eq!(back, dto);
+    }
+
+    #[test]
+    fn new_chart_group_ids_are_distinct_uuids() {
+        let (a, b) = (new_chart_group_id(), new_chart_group_id());
+        assert_ne!(a, b);
+        assert!(Uuid::parse_str(&a).is_ok());
     }
 }

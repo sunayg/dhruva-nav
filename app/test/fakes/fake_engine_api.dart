@@ -84,6 +84,138 @@ class FakeEngineApi extends EngineApi {
   @override
   List<ChartErrorDto> chartErrors() => chartErrorList;
 
+  /// Chart groups in order, the active one, detail and hidden paths, held
+  /// as the engine holds them (paths normalised lexically, names trimmed).
+  final groups = <ChartGroupDto>[];
+  String? activeGroup;
+  int detail = 0;
+  final hidden = <String>{};
+  int _groupIds = 0;
+
+  static String _norm(String p) {
+    final abs = p.startsWith('/');
+    final parts = [
+      for (final s in p.split('/'))
+        if (s.isNotEmpty && s != '.') s,
+    ];
+    return (abs ? '/' : '') + parts.join('/');
+  }
+
+  static bool _under(String path, String base) =>
+      path == base || path.startsWith(base.endsWith('/') ? base : '$base/');
+
+  static BridgeError _invalid(String m) =>
+      BridgeError(kind: BridgeErrorKind.invalidInput, message: m);
+
+  void _chartsChanged() =>
+      emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+
+  @override
+  List<ChartGroupDto> listChartGroups() => List.of(groups);
+
+  @override
+  void saveChartGroup(ChartGroupDto g) {
+    final name = g.name.trim();
+    if (name.isEmpty) throw _invalid('group name must not be blank');
+    for (final o in groups) {
+      if (o.id != g.id && o.name.trim().toLowerCase() == name.toLowerCase()) {
+        throw _invalid('a group named ${o.name} already exists');
+      }
+    }
+    final n = ChartGroupDto(
+      id: g.id,
+      name: name,
+      elements: [
+        for (final e in g.elements)
+          GroupElementDto(
+            path: _norm(e.path),
+            excluded: [for (final x in e.excluded) _norm(x)],
+          ),
+      ],
+    );
+    final i = groups.indexWhere((x) => x.id == g.id);
+    if (i >= 0) {
+      groups[i] = n;
+    } else {
+      groups.add(n);
+    }
+    if (activeGroup == g.id) _chartsChanged();
+  }
+
+  @override
+  void deleteChartGroup(String id) {
+    groups.removeWhere((x) => x.id == id);
+    if (activeGroup == id) {
+      activeGroup = null;
+      _chartsChanged();
+    }
+  }
+
+  @override
+  String? activeChartGroup() => activeGroup;
+
+  @override
+  void setActiveChartGroup(String? id) {
+    if (id != null && !groups.any((g) => g.id == id)) {
+      throw _invalid('no chart group with id $id');
+    }
+    activeGroup = id;
+    _chartsChanged();
+  }
+
+  @override
+  int chartDetail() => detail;
+
+  @override
+  void setChartDetail(int d) {
+    if (d < -5 || d > 5) throw _invalid('chart detail $d is outside -5..=5');
+    detail = d;
+    _chartsChanged();
+  }
+
+  @override
+  List<String> hiddenCharts() => hidden.toList()..sort();
+
+  @override
+  void setChartHidden(String path, bool h) {
+    final p = _norm(path);
+    if (h) {
+      hidden.add(p);
+    } else {
+      hidden.remove(p);
+    }
+    _chartsChanged();
+  }
+
+  @override
+  bool groupCovers(String? id, double lat, double lon) {
+    ChartGroupDto? g;
+    if (id != null) {
+      final i = groups.indexWhere((x) => x.id == id);
+      if (i < 0) return false;
+      g = groups[i];
+    }
+    return chartList.any((c) {
+      if (c.kind == ChartKindDto.basemap || hidden.contains(_norm(c.path))) {
+        return false;
+      }
+      final p = _norm(c.path);
+      final inGroup =
+          g == null ||
+          g.elements.any(
+            (e) => _under(p, e.path) && !e.excluded.any((x) => _under(p, x)),
+          );
+      return inGroup &&
+          lat >= c.south &&
+          lat <= c.north &&
+          lon >= c.west &&
+          lon <= c.east;
+    });
+  }
+
+  @override
+  String newChartGroupId() => 'group-${++_groupIds}';
+
   /// When set, the next [pushFix] throws it (once).
   Object? failPushFix;
 

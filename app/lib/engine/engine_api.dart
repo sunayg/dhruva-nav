@@ -7,6 +7,7 @@ library;
 import 'package:flutter/foundation.dart';
 
 import '../src/rust/api.dart';
+import '../src/rust/api.dart' as rust;
 
 export '../src/rust/api.dart';
 
@@ -28,6 +29,33 @@ abstract class EngineApi {
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
   List<ChartInfoDto> charts();
   List<ChartErrorDto> chartErrors();
+
+  // Chart groups and quilt settings. Errors are BridgeError (invalidInput).
+  List<ChartGroupDto> listChartGroups();
+
+  /// Insert or update by id. A blank name, or one another group has
+  /// (ignoring case and spaces at the ends), is invalidInput.
+  void saveChartGroup(ChartGroupDto g);
+
+  /// Deleting the active group makes all charts active.
+  void deleteChartGroup(String id);
+  String? activeChartGroup();
+
+  /// Null is all charts; an unknown id is invalidInput.
+  void setActiveChartGroup(String? id);
+
+  /// OpenCPN's chart zoom modifier, -5 to 5; outside that is invalidInput.
+  int chartDetail();
+  void setChartDetail(int d);
+  List<String> hiddenCharts();
+  void setChartHidden(String path, bool hidden);
+
+  /// Whether a visible chart of the group (all charts for null) covers the
+  /// point; an unknown id covers nothing.
+  bool groupCovers(String? id, double lat, double lon);
+
+  /// A fresh id for a new chart group (made in Rust: no uuid package).
+  String newChartGroupId();
 
   // Position.
   void pushFix(PositionFixDto fix);
@@ -106,6 +134,31 @@ class BridgeEngineApi extends EngineApi {
   List<ChartInfoDto> charts() => _engine.charts();
   @override
   List<ChartErrorDto> chartErrors() => _engine.chartErrors();
+
+  @override
+  List<ChartGroupDto> listChartGroups() => _engine.listChartGroups();
+  @override
+  void saveChartGroup(ChartGroupDto g) => _engine.saveChartGroup(g: g);
+  @override
+  void deleteChartGroup(String id) => _engine.deleteChartGroup(id: id);
+  @override
+  String? activeChartGroup() => _engine.activeChartGroup();
+  @override
+  void setActiveChartGroup(String? id) => _engine.setActiveChartGroup(id: id);
+  @override
+  int chartDetail() => _engine.chartDetail();
+  @override
+  void setChartDetail(int d) => _engine.setChartDetail(d: d);
+  @override
+  List<String> hiddenCharts() => _engine.hiddenCharts();
+  @override
+  void setChartHidden(String path, bool hidden) =>
+      _engine.setChartHidden(path: path, hidden: hidden);
+  @override
+  bool groupCovers(String? id, double lat, double lon) =>
+      _engine.groupCovers(id: id, lat: lat, lon: lon);
+  @override
+  String newChartGroupId() => rust.newChartGroupId();
 
   @override
   void pushFix(PositionFixDto fix) => _engine.pushFix(fix: fix);
