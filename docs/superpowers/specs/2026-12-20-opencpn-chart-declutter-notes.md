@@ -60,6 +60,10 @@ font (S:2531-2551). A source comment says NOAA's requested sizes "look
 very disproportioned". The user text scale is `2^(n/5)`, and its default
 is n = 0 (S:11383).
 
+Text offsets: OpenCPN moves a label by `xoffs` average character widths
+and `yoffs` rendered text heights (S:2279-2282). Dhruva scales both by the
+text size (the em), so its x offsets are about 1.7 to 2 times OpenCPN's.
+
 ## Symbol and line size
 
 - **Symbols.** Raster symbols are drawn at their file pixels times a user

@@ -72,7 +72,8 @@ class SymbolItem extends DrawItem {
 }
 
 /// One line of text. hjust: 1 centre, 2 right, 3 left; vjust: 1 bottom,
-/// 2 centre, 3 top.
+/// 2 centre, 3 top. [important]: the S-52 text group is under 20
+/// (clearances, depths and the like), ruling R35.
 class TextItem extends DrawItem {
   const TextItem(
     this.text,
@@ -83,8 +84,9 @@ class TextItem extends DrawItem {
     this.sizePx,
     this.colour,
     this.hjust,
-    this.vjust,
-  );
+    this.vjust, [
+    this.important = false,
+  ]);
   final String text;
   final double x;
   final double y;
@@ -94,6 +96,7 @@ class TextItem extends DrawItem {
   final int colour;
   final int hjust;
   final int vjust;
+  final bool important;
 }
 
 /// Removes the union of [rings] (even-odd) from every later item, up to
@@ -113,7 +116,8 @@ class DrawList {
   final List<DrawItem> items;
 
   /// Decodes an encoded list. Throws only [FormatException]: on a bad
-  /// magic, an unknown kind or dash, text that is not UTF-8, a NaN or
+  /// magic (the old "DDL1" too), an unknown kind or dash, an important
+  /// byte other than 0 or 1, text that is not UTF-8, a NaN or
   /// infinite number, a vertex count that is not a multiple of 3, a
   /// truncated list or trailing bytes. Every count is checked against the
   /// bytes left before anything is allocated.
@@ -123,7 +127,7 @@ class DrawList {
     if (magic[0] != 0x44 ||
         magic[1] != 0x44 ||
         magic[2] != 0x4C ||
-        magic[3] != 0x31) {
+        magic[3] != 0x32) {
       throw const FormatException('not a draw list (bad magic)');
     }
     // The smallest item is a ClipReset: 1 byte.
@@ -173,6 +177,11 @@ class DrawList {
               r.u16(),
               r.u8(),
               r.u8(),
+              switch (r.u8()) {
+                0 => false,
+                1 => true,
+                final k => throw FormatException('bad important flag $k'),
+              },
             ),
           );
         case 4:

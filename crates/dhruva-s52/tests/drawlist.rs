@@ -30,6 +30,17 @@ fn sample() -> DrawList {
                 colour: 9,
                 hjust: 1,
                 vjust: 2,
+                important: true,
+            },
+            DrawItem::Text {
+                text: "Name".to_string(),
+                at: [600.0, 300.0],
+                offset_px: [0.0, 0.0],
+                size_px: 16.0,
+                colour: 2,
+                hjust: 3,
+                vjust: 1,
+                important: false,
             },
             DrawItem::ClipOut {
                 rings: vec![
@@ -43,7 +54,7 @@ fn sample() -> DrawList {
 }
 
 fn header(count: u32) -> Vec<u8> {
-    let mut b = b"DDL1".to_vec();
+    let mut b = b"DDL2".to_vec();
     b.extend_from_slice(&count.to_le_bytes());
     b
 }
@@ -122,7 +133,40 @@ fn decode_rejects_non_utf8_text() {
     b.push(3);
     b.extend_from_slice(&2u32.to_le_bytes());
     b.extend_from_slice(&[0xff, 0xfe]);
-    b.extend_from_slice(&[0; 4 * 5 + 2 + 2]);
+    b.extend_from_slice(&[0; 4 * 5 + 2 + 3]);
+    assert!(DrawList::decode(&b).is_err());
+}
+
+/// One text item ("A", all numbers 0) with `important` as given.
+fn text_with_flag(flag: u8) -> Vec<u8> {
+    let mut b = header(1);
+    b.push(3);
+    b.extend_from_slice(&1u32.to_le_bytes());
+    b.push(b'A');
+    b.extend_from_slice(&[0; 4 * 5 + 2]);
+    b.extend_from_slice(&[1, 1, flag]);
+    b
+}
+
+#[test]
+fn text_important_flag_is_one_byte_0_or_1() {
+    // Ruling R35: text items carry an important flag (S-52 text group
+    // under 20); the format is DDL2.
+    for (flag, want) in [(0, false), (1, true)] {
+        let l = DrawList::decode(&text_with_flag(flag)).unwrap();
+        let [DrawItem::Text { important, .. }] = l.items.as_slice() else {
+            panic!("{l:?}");
+        };
+        assert_eq!(*important, want);
+    }
+    assert!(DrawList::decode(&text_with_flag(2)).is_err());
+    // Without the flag byte: truncated.
+    let mut b = text_with_flag(0);
+    b.pop();
+    assert!(DrawList::decode(&b).is_err());
+    // The old format is refused.
+    let mut b = text_with_flag(0);
+    b[3] = b'1';
     assert!(DrawList::decode(&b).is_err());
 }
 
@@ -264,8 +308,9 @@ fn json(list: &DrawList) -> String {
                 colour,
                 hjust,
                 vjust,
+                important,
             } => format!(
-                "{{\"kind\":\"text\",\"text\":{},\"at\":{},\"offset_px\":{},\"size_px\":{size_px:?},\"colour\":{colour},\"hjust\":{hjust},\"vjust\":{vjust}}}",
+                "{{\"kind\":\"text\",\"text\":{},\"at\":{},\"offset_px\":{},\"size_px\":{size_px:?},\"colour\":{colour},\"hjust\":{hjust},\"vjust\":{vjust},\"important\":{important}}}",
                 jstr(text),
                 pt(at),
                 pt(offset_px)

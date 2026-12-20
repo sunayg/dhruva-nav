@@ -125,7 +125,7 @@ LatLng tileUnitsToLatLng(int z, int x, int y, double u, double v) =>
 
 Uint8List listBytes(List<int> body, int count) {
   final b = BytesBuilder()
-    ..add('DDL1'.codeUnits)
+    ..add('DDL2'.codeUnits)
     ..add(
       (ByteData(4)..setUint32(0, count, Endian.little)).buffer.asUint8List(),
     )
@@ -728,6 +728,7 @@ void main() {
         ...u16(0),
         hjust,
         vjust,
+        0,
       ];
       // Left-top and right-bottom boxes only touch; the centred one would
       // overlap both (and be left out), so it is painted on its own.
@@ -766,11 +767,17 @@ void main() {
       expect(canvas.calls.where((c) => c == 'transform').length, lessThan(3));
     });
 
-    /// A text item: 'WWWW' at (u, v), 10 px, left-top justified.
-    List<int> textAt(double u, double v) => [
+    /// A text item: [text] at (u, v), 10 px, left-top justified;
+    /// [important] as the engine marks S-52 text groups under 20.
+    List<int> textAt(
+      double u,
+      double v, {
+      String text = 'WWWW',
+      bool important = false,
+    }) => [
       3,
-      ...u32(4),
-      ...'WWWW'.codeUnits,
+      ...u32(text.length),
+      ...text.codeUnits,
       ...f32(u),
       ...f32(v),
       ...f32(0),
@@ -779,7 +786,39 @@ void main() {
       ...u16(0),
       3,
       3,
+      if (important) 1 else 0,
     ];
+
+    test('important_text_of_a_later_tile_wins_over_a_name', () {
+      // Ruling R35: a name in an earlier tile overlapping a bridge
+      // clearance in a later tile leaves the clearance drawn.
+      final (z, x, y) = centreTile();
+      final left = PreparedTile(
+        DrawList.decode(listBytes(textAt(4080, 2048, text: 'Name'), 1)),
+      );
+      final right = PreparedTile(
+        DrawList.decode(
+          listBytes(textAt(16, 2048, text: 'clr 12.0', important: true), 1),
+        ),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [
+          VectorTileView(z, x, y, left),
+          VectorTileView(z, x + 1, y, right),
+        ],
+        style: style(),
+      ).paint(canvas, size);
+      expect(canvas.paragraphs.length, 1);
+      final at = camera().latLngToScreenOffset(
+        tileUnitsToLatLng(z, x + 1, y, 16, 2048),
+      );
+      expect(
+        canvas.paragraphs.single.$2.dx,
+        closeTo(at.dx.roundToDouble(), 0.5),
+      );
+    });
 
     test('overlapping_texts_of_neighbouring_tiles_draw_once', () {
       // Ruling R33: the left tile's text runs past its edge onto the right
@@ -854,6 +893,7 @@ void main() {
         ...u16(0),
         1,
         1,
+        0,
       ];
       final list = DrawList.decode(
         listBytes([

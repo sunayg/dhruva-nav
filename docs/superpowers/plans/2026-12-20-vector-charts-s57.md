@@ -163,7 +163,7 @@ pub enum DrawItem {
 }
 impl DrawList { pub fn encode(&self) -> Vec<u8>; pub fn decode(b: &[u8]) -> Result<DrawList, String>; }
 ```
-Binary layout (little-endian): magic `b"DDL1"`, `u32` item count, then per item a `u8` kind (0 Triangles, 1 Line, 2 Symbol, 3 Text, 4 ClipOut) followed by its fields in the order above; vectors as `u32` length then data; strings as `u32` byte length then UTF-8. `colour` is the index into `Library::colour_tokens()`.
+Binary layout (little-endian; ruling R35 later made it `b"DDL2"`, with a `u8 important` flag ending each Text item, see `drawlist.rs`): magic `b"DDL1"`, `u32` item count, then per item a `u8` kind (0 Triangles, 1 Line, 2 Symbol, 3 Text, 4 ClipOut) followed by its fields in the order above; vectors as `u32` length then data; strings as `u32` byte length then UTF-8. `colour` is the index into `Library::colour_tokens()`.
 
 - [ ] **Step 1: Failing tests:** `round_trip_every_kind`, `decode_rejects_bad_magic`, `decode_rejects_truncated` (no panic), `writes_dart_fixture` (a list with one of each kind; writes the `.bin` and a JSON of the same list into `app/test/fixtures/`; the test fails if the committed files differ, so the Dart decoder test always matches).
 - [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5: Commit** "S-52: draw list format and Dart fixture".

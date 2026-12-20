@@ -105,6 +105,7 @@ pub fn paint(
                 colour,
                 hjust,
                 vjust,
+                ..
             } => p.text(text, *at, *offset_px, *size_px, *colour, *hjust, *vjust),
             DrawItem::ClipOut { rings } => p.clip_out(rings),
             DrawItem::ClipReset => p.visible = None,

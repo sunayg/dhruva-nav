@@ -78,7 +78,13 @@ class VectorTileView {
 /// once here, text paragraphs and symbol batches once per colour table and
 /// atlas.
 class PreparedTile {
-  PreparedTile._(this.pxPerMm, this._geom, this._labels);
+  PreparedTile._(
+    this.pxPerMm,
+    this._geom,
+    this._labels,
+    this._firstRound,
+    this._plainText,
+  );
 
   /// [pxPerMm] is the density the list was built at; by default the
   /// platform's ([logicalPxPerMm]).
@@ -129,7 +135,14 @@ class PreparedTile {
       }
     }
     flush();
-    return PreparedTile._(ppm, geom, anyLabel ? _labelOps(labels) : []);
+    final kept = anyLabel ? _labelOps(labels) : <_Op>[];
+    return PreparedTile._(
+      ppm,
+      geom,
+      kept,
+      kept.any((o) => o is _Symbols || (o is _Text && o.item.important)),
+      kept.any((o) => o is _Text && !o.item.important),
+    );
   }
 
   /// [ops] without the clips the label pass need not replay: a ClipOut
@@ -174,6 +187,12 @@ class PreparedTile {
   final double pxPerMm;
   final List<_Op> _geom;
   final List<_Op> _labels;
+
+  /// The tile has symbols or important text: the first label round.
+  final bool _firstRound;
+
+  /// The tile has text that is not important: the second label round.
+  final bool _plainText;
   bool _disposed = false;
   bool get disposed => _disposed;
 
@@ -326,9 +345,13 @@ class _Text extends _Op {
 /// list per render, `CheckTextRectList`): the engine de-overlaps one tile
 /// at a time, so two tiles' labels can still meet at their edge. A text
 /// whose screen box overlaps one already drawn this frame, in any tile, is
-/// left out; the first drawn wins. Tiles are painted in (z, x, y) order and
-/// each tile's labels in list order, so the same text wins on every frame
-/// and labels do not flicker while panning. Symbols are never left out.
+/// left out; the first drawn wins. Labels go in two rounds over all tiles
+/// (ruling R35): symbols and important text (S-52 text group under 20,
+/// such as a bridge clearance) first, then the rest, so a name never hides
+/// a clearance. Within a round, tiles go in (z, x, y) order and each
+/// tile's labels in list order, so the same text wins on every frame with
+/// the same tiles; a label can still change once when a tile arrives.
+/// Symbols are never left out.
 class VectorPainter extends CustomPainter {
   VectorPainter({
     required this.camera,
@@ -393,7 +416,14 @@ class VectorPainter extends CustomPainter {
     }
     _textCount = 0;
     for (final (view, xf) in views) {
-      _labels(canvas, view.tile, xf, size);
+      if (view.tile._firstRound) {
+        _labels(canvas, view.tile, xf, size, important: true);
+      }
+    }
+    for (final (view, xf) in views) {
+      if (view.tile._plainText) {
+        _labels(canvas, view.tile, xf, size, important: false);
+      }
     }
   }
 
@@ -458,7 +488,15 @@ class VectorPainter extends CustomPainter {
     canvas.transform(xf.inv);
   }
 
-  void _labels(Canvas canvas, PreparedTile tile, _Xform xf, Size size) {
+  /// One label round of [tile]: with [important], its symbols and important
+  /// texts; without, its other texts. Its clips are replayed in each.
+  void _labels(
+    Canvas canvas,
+    PreparedTile tile,
+    _Xform xf,
+    Size size, {
+    required bool important,
+  }) {
     if (tile._labels.isEmpty) return;
     canvas.save();
     for (final op in tile._labels) {
@@ -470,11 +508,11 @@ class VectorPainter extends CustomPainter {
           canvas.save();
         case _Symbols():
           final atlas = style.atlas;
-          if (atlas == null) break;
+          if (atlas == null || !important) break;
           op.resolve(atlas, style.symbols, tile.pxPerMm);
           _drawSymbols(canvas, op, atlas, xf);
         case _Text():
-          _drawText(canvas, op, xf, size);
+          if (op.item.important == important) _drawText(canvas, op, xf, size);
         case _Tris() || _Stroke():
           break;
       }

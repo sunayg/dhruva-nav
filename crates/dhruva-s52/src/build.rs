@@ -46,7 +46,8 @@
 //! is de-cluttered. Every symbol label (buoys, beacons, lights, flares,
 //! soundings, isolated dangers, ...) is placed, first and never dropped;
 //! SCAMIN and the display category still thin symbols. Text is then placed
-//! by display priority, highest first; then finer cells first, then file
+//! important first (S-52 text group under 20, ruling R35), then by display
+//! priority, highest first; then finer cells first, then file
 //! order. A text whose box overlaps a box placed before (a symbol, or a
 //! text of another feature) is dropped. Each sounding is one label, and
 //! its own feature for placement, so a text gives way to it. Area
@@ -122,6 +123,10 @@ const MAX_GRID_ANCHORS: usize = 4096;
 const MAX_REPEATS: usize = 4096;
 /// Pattern and line-style repeats shorter than this (mm) are not drawn.
 const MIN_REPEAT_MM: f64 = 1.0;
+/// S-52 text groups under this are important text (OpenCPN's "important
+/// text only" keeps them, `s52plib.cpp` 2460): clearances, depths and the
+/// like (ruling R35).
+const IMPORTANT_TEXT_GROUP: u32 = 20;
 /// Millimetres per point.
 const MM_PER_PT: f64 = 25.4 / 72.0;
 /// OpenCPN's chart text base size in points: its default chart font.
@@ -447,6 +452,8 @@ struct Label {
     priority: u8,
     rank: u8,
     force: bool,
+    /// Text of an S-52 group under 20: placed before other text.
+    important: bool,
     seq: u64,
     owned: bool,
     owner: u64,
@@ -812,6 +819,7 @@ impl Builder<'_> {
                     body_pt,
                     colour,
                     offset_body,
+                    group,
                     ..
                 } => {
                     let Some(a) = anchor else { continue };
@@ -826,6 +834,7 @@ impl Builder<'_> {
                         body_pt,
                         &colour,
                         offset_body,
+                        group,
                         priority,
                         section,
                         owner,
@@ -865,6 +874,13 @@ impl Builder<'_> {
     /// light at a position gets text: OpenCPN compares with the last light
     /// drawn, this with every light drawn in the tile, so the order of
     /// features does not matter.
+    ///
+    /// A light's position is marked here, before placement, even when the
+    /// label is then dropped (under finer coverage, or by de-overlap). So
+    /// a second light at that spot never shows its text instead: as in
+    /// OpenCPN, whose check also runs before its text is placed, one
+    /// light's text stands for all the lights of one structure, and if it
+    /// cannot be drawn none is.
     fn text_shown(&mut self, aton: Option<Aton>) -> bool {
         if !self.s.text {
             return false;
@@ -988,6 +1004,7 @@ impl Builder<'_> {
             rank: RANK_SYMBOL,
             // Ruling R17: a symbol is never dropped by placement.
             force: true,
+            important: false,
             seq,
             owned: self.fr.owns(w),
             owner,
@@ -1006,6 +1023,7 @@ impl Builder<'_> {
         body_pt: f32,
         colour: &str,
         offset_body: [f32; 2],
+        group: u32,
         priority: u8,
         section: usize,
         owner: u64,
@@ -1043,6 +1061,7 @@ impl Builder<'_> {
             colour: self.colours.get(colour),
             hjust,
             vjust,
+            important: group < IMPORTANT_TEXT_GROUP,
         };
         let seq = self.next_seq();
         self.labels.push(Label {
@@ -1050,6 +1069,7 @@ impl Builder<'_> {
             priority,
             rank: RANK_TEXT,
             force: false,
+            important: group < IMPORTANT_TEXT_GROUP,
             seq,
             owned: self.fr.owns(w),
             owner,
@@ -1326,6 +1346,7 @@ impl Builder<'_> {
         labels.sort_by_key(|l| {
             (
                 !l.force,
+                !l.important,
                 std::cmp::Reverse(l.priority),
                 l.rank,
                 l.section,

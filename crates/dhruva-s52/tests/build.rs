@@ -2083,3 +2083,88 @@ fn only_the_first_light_at_a_position_gets_text() {
     assert_eq!(v.len(), 2, "one text here, one there: {v:?}");
     assert!(v.iter().any(|t| t.contains("4s")), "the first: {v:?}");
 }
+
+/// Each text's string and important flag.
+fn text_flags(list: &DrawList) -> Vec<(String, bool)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text {
+                text, important, ..
+            } => Some((text.clone(), *important)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_group_under_20_is_important() {
+    // Ruling R35: TE('clr %4.1lf','VERCLR',..,11) is important, the
+    // bridge's TX(OBJNAM,..,21) is not.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let bridge = feature(
+        "BRIDGE",
+        Geometry::Area(vec![square(at, 0.0003)]),
+        &[("OBJNAM", "High Bridge"), ("VERCLR", "12")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![bridge]);
+    let v = text_flags(&build_draw_list(&[&cell], &request(t), lib()));
+    assert!(v.contains(&("clr 12.0".to_string(), true)), "{v:?}");
+    assert!(v.contains(&("High Bridge".to_string(), false)), "{v:?}");
+}
+
+#[test]
+fn important_text_wins_placement_over_a_name() {
+    // Ruling R35: the engine places important text before other text of
+    // any priority, so a buoy name drawn first in file order gives way to
+    // a bridge clearance it overlaps.
+    let b = ll(40.07, -73.95);
+    let t = tile_at(b, 16);
+    let buoy = feature(
+        "BOYLAT",
+        Geometry::Point(b),
+        &[
+            ("CATLAM", "1"),
+            ("COLOUR", "3"),
+            ("OBJNAM", "Outer Harbour Entrance"),
+        ],
+    );
+    let req = VectorRequest {
+        settings: with_text(true, false),
+        ..request(t)
+    };
+    let alone = build_draw_list(
+        &[&hand_cell(10_000, square(b, 0.05), vec![buoy.clone()])],
+        &req,
+        lib(),
+    );
+    let name = texts_at(&alone);
+    let [(_, p)] = &name[..] else {
+        panic!("{name:?}")
+    };
+    // The name box (right, bottom justified) ends at p. Put the clearance
+    // text (left, bottom; offset one text size right and down) on the
+    // same line, starting halfway along the name, well clear of the buoy.
+    let size = 16.0 * 16.0;
+    let name_w = 0.6 * size * 22.0;
+    let anchor = [p[0] - name_w / 2.0 - size, p[1] - size];
+    let a = world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + anchor[0] / 16.0,
+        f64::from(t.y) * 256.0 + anchor[1] / 16.0,
+        t.z,
+    );
+    let half = 30.0 / 16.0 / 256.0 / 2f64.powi(16) * 360.0;
+    let bridge = feature(
+        "BRIDGE",
+        Geometry::Area(vec![square(a, half)]),
+        &[("VERCLR", "12")],
+    );
+    let list = build_draw_list(
+        &[&hand_cell(10_000, square(b, 0.05), vec![buoy, bridge])],
+        &req,
+        lib(),
+    );
+    let v = text_flags(&list);
+    assert_eq!(v, vec![("clr 12.0".to_string(), true)], "{v:?}");
+}

@@ -29,7 +29,7 @@ class W {
 }
 
 W header(int count) => W()
-  ..bytes(ascii.encode('DDL1'))
+  ..bytes(ascii.encode('DDL2'))
   ..u32(count);
 
 List<List<double>> pts(Float32List f) => [
@@ -100,6 +100,7 @@ void main() {
           expect(got.colour, w['colour']);
           expect(got.hjust, w['hjust']);
           expect(got.vjust, w['vjust']);
+          expect(got.important, w['important']);
         case 'clip_out':
           got as ClipOutItem;
           expect(
@@ -180,8 +181,38 @@ void main() {
       ..u8(3)
       ..u32(2)
       ..bytes([0xff, 0xfe])
-      ..bytes(List.filled(4 * 5 + 2 + 2, 0));
+      ..bytes(List.filled(4 * 5 + 2 + 3, 0));
     expect(() => DrawList.decode(b.out), throwsFormatException);
+  });
+
+  /// One text item ("A", numbers 0) whose important byte is [flag].
+  W textWithFlag(int flag, {String magic = 'DDL2'}) => W()
+    ..bytes(ascii.encode(magic))
+    ..u32(1)
+    ..u8(3)
+    ..u32(1)
+    ..bytes([0x41])
+    ..bytes(List.filled(4 * 5 + 2, 0))
+    ..u8(1)
+    ..u8(1)
+    ..u8(flag);
+
+  test('text_important_flag_is_0_or_1', () {
+    // Ruling R35: DDL2 text items end with an important byte.
+    for (final (flag, want) in [(0, false), (1, true)]) {
+      final t = DrawList.decode(textWithFlag(flag).out).items.single;
+      expect((t as TextItem).important, want);
+    }
+    expect(() => DrawList.decode(textWithFlag(2).out), throwsFormatException);
+    final short = textWithFlag(0).out;
+    expect(
+      () => DrawList.decode(Uint8List.sublistView(short, 0, short.length - 1)),
+      throwsFormatException,
+    );
+    expect(
+      () => DrawList.decode(textWithFlag(0, magic: 'DDL1').out),
+      throwsFormatException,
+    );
   });
 
   test('huge_lengths_fail_fast_without_allocating', () {

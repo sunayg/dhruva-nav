@@ -218,6 +218,7 @@ fn clip_out_cuts_symbols_and_text() {
             colour: colour("CHBLK"),
             hjust: 1,
             vjust: 2,
+            important: false,
         });
         v
     };
@@ -639,6 +640,7 @@ fn text(s: &str, hjust: u8, vjust: u8, offset_px: [f32; 2]) -> DrawItem {
         colour: colour("CHBLK"),
         hjust,
         vjust,
+        important: false,
     }
 }
 
@@ -715,6 +717,7 @@ fn text_runs_off_the_tile_edge_unclipped() {
             colour: colour("CHBLK"),
             hjust: 3,
             vjust: 2,
+            important: false,
         }],
     };
     paint(&list, lib(), ColourMode::Day, PPM, &mut c);
@@ -766,6 +769,7 @@ fn sample() -> DrawList {
                 colour: 9,
                 hjust: 1,
                 vjust: 2,
+                important: false,
             },
             DrawItem::ClipOut {
                 rings: vec![
@@ -820,6 +824,7 @@ fn night_tile_has_no_white_pixel() {
             colour: i,
             hjust: 1,
             vjust: 2,
+            important: false,
         });
     }
     for (k, s) in lib().symbols().iter().enumerate() {
@@ -911,6 +916,7 @@ fn extreme_items_never_panic() {
                     colour: u16::MAX,
                     hjust: 0,
                     vjust: 255,
+                    important: false,
                 });
             }
         }
@@ -923,6 +929,7 @@ fn extreme_items_never_panic() {
         colour: 0,
         hjust: 1,
         vjust: 1,
+        important: false,
     });
     items.push(DrawItem::ClipReset);
     items.push(DrawItem::ClipReset);

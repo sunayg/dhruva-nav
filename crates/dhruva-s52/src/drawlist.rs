@@ -14,7 +14,7 @@
 //! must be finite: `decode` rejects NaN and infinity.
 //!
 //! ```text
-//! list     = "DDL1" (4 bytes) | u32 item_count | item * item_count
+//! list     = "DDL2" (4 bytes) | u32 item_count | item * item_count
 //! item     = u8 kind | fields
 //! points   = u32 count | (f32 x, f32 y) * count          (8 bytes per point)
 //! string   = u32 byte_length | UTF-8 bytes               (no terminator)
@@ -24,14 +24,15 @@
 //! kind 2 Symbol:    u16 id | f32 at_x | f32 at_y | f32 rotation_deg
 //! kind 3 Text:      string text | f32 at_x | f32 at_y | f32 offset_x
 //!                   | f32 offset_y | f32 size_px | u16 colour | u8 hjust
-//!                   | u8 vjust
+//!                   | u8 vjust | u8 important
 //! kind 4 ClipOut:   u32 ring_count | points * ring_count
 //! kind 5 ClipReset: (no fields)
 //! ```
 //!
 //! The list ends exactly after the last item: trailing bytes are an error.
-//! `decode` also rejects a bad magic, an unknown item kind, an unknown `dash`
-//! byte, text that is not UTF-8, a truncated list, and a count that claims
+//! `decode` also rejects a bad magic (the first format, "DDL1", had no
+//! `important` byte), an unknown item kind, an unknown `dash` byte, an
+//! `important` byte other than 0 or 1, text that is not UTF-8, a truncated list, and a count that claims
 //! more data than the bytes left. It never allocates from an untrusted count
 //! beyond the bytes that are really there.
 //!
@@ -48,7 +49,9 @@
 //! - `Text`: `at` is the anchor; `offset_px` is added to it in pixels (x
 //!   right, y down). `hjust` follows S-52: 1 centre, 2 right, 3 left (the
 //!   text sits to the left of the anchor for right). `vjust`: 1 bottom,
-//!   2 centre, 3 top. Other values are drawn as centre.
+//!   2 centre, 3 top. Other values are drawn as centre. `important`: 1
+//!   when the S-52 text group is under 20 (OpenCPN's "important text",
+//!   `s52plib.cpp` 2460: clearances, depths and the like), else 0.
 //! - `ClipOut`: rings are closed (the last point joins the first); the
 //!   union of the rings is removed from everything drawn by later items,
 //!   up to the next `ClipReset`.
@@ -134,9 +137,11 @@
 //!   this frame, across all tiles, and leaves out a text whose box
 //!   overlaps one in the list (touching is not overlapping). Tiles are
 //!   drawn in (z, x, y) order and each tile's items in list order, so the
-//!   first text wins on every frame. Symbols are never left out. The app's
-//!   painter does this; a painter of one tile, such as [`crate::paint`],
-//!   has nothing to compare against.
+//!   first text wins on every frame. Important texts go first (ruling
+//!   R35): one round over all tiles for them, then one for the rest, so a
+//!   name never hides a bridge clearance. Symbols are never left out. The
+//!   app's painter does this; a painter of one tile, such as
+//!   [`crate::paint`], has nothing to compare against.
 //! - **Out of range.** Every number `decode` accepts is finite, but may be
 //!   huge. A painter draws only the part of a line or area near the tile,
 //!   and leaves out a symbol or text wholly off the tile; it never fails
@@ -154,7 +159,7 @@
 //! finer cell's coverage or a more detailed raster are left out by the
 //! builder, not clipped.
 
-const MAGIC: &[u8; 4] = b"DDL1";
+const MAGIC: &[u8; 4] = b"DDL2";
 
 /// Most elements `decode` reserves room for up front.
 const MAX_RESERVE: usize = 4096;
@@ -197,6 +202,8 @@ pub enum DrawItem {
         colour: u16,
         hjust: u8,
         vjust: u8,
+        /// The S-52 text group is under 20 (ruling R35).
+        important: bool,
     },
     /// Applies to all later items, up to the next `ClipReset`.
     ClipOut { rings: Vec<Vec<[f32; 2]>> },
@@ -261,6 +268,7 @@ impl DrawList {
                     colour,
                     hjust,
                     vjust,
+                    important,
                 } => {
                     o.push(3);
                     put_len(&mut o, text.len());
@@ -271,6 +279,7 @@ impl DrawList {
                     o.extend_from_slice(&colour.to_le_bytes());
                     o.push(*hjust);
                     o.push(*vjust);
+                    o.push(u8::from(*important));
                 }
                 DrawItem::ClipOut { rings } => {
                     o.push(4);
@@ -338,6 +347,11 @@ impl DrawList {
                         colour: r.u16()?,
                         hjust: r.u8()?,
                         vjust: r.u8()?,
+                        important: match r.u8()? {
+                            0 => false,
+                            1 => true,
+                            k => return Err(format!("bad important flag {k}")),
+                        },
                     }
                 }
                 4 => {
