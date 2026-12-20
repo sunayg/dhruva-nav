@@ -22,6 +22,7 @@ import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/simulator_banner.dart';
 import 'engine_tile_provider.dart';
+import 'group_button.dart';
 import 'overlays.dart';
 
 export '../widgets/simulator_banner.dart';
@@ -94,6 +95,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// route; cleared when following stops or the route is finished.
   RouteDto? _activeRoute;
 
+  /// The chart groups in order and the active one (null: all charts).
+  List<ChartGroupDto> _groups = const [];
+  String? _activeGroup;
+
   /// Non-null while the chart is in route edit mode.
   RouteEdit? _edit;
 
@@ -114,9 +119,11 @@ class _ChartScreenState extends State<ChartScreen> {
     _sub = widget.api.events().listen(_onEvent);
     _readState();
     _applySystemUi();
+    HardwareKeyboard.instance.addHandler(_onKey);
   }
 
   void _readState() {
+    _readGroups();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     // Not through [_try]: no snackbar is possible before the first build.
@@ -133,6 +140,110 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// The groups and the active one as the engine has them now. A group
+  /// that no longer exists is not active.
+  void _readGroups() {
+    try {
+      _groups = widget.api.listChartGroups();
+      final active = widget.api.activeChartGroup();
+      _activeGroup = _groups.any((g) => g.id == active) ? active : null;
+    } on BridgeError {
+      // Keep what is shown.
+    }
+  }
+
+  String get _groupName {
+    for (final g in _groups) {
+      if (g.id == _activeGroup) return g.name;
+    }
+    return allChartsName;
+  }
+
+  Future<void> _openGroups() async {
+    _readGroups();
+    final choice = await showGroupSheet(
+      context,
+      groups: _groups,
+      active: _activeGroup,
+    );
+    if (choice == null || !mounted) return;
+    _switchGroup(choice == allChartsChoice ? null : choice);
+  }
+
+  void _switchGroup(String? id) {
+    if (id == _activeGroup) return;
+    try {
+      widget.api.setActiveChartGroup(id);
+    } on BridgeError catch (e) {
+      // E.g. the group was deleted meanwhile: show what the engine has.
+      setState(_readGroups);
+      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      return;
+    }
+    setState(_readGroups);
+    final at = _mapReady
+        ? _map.camera.center
+        : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos));
+    bool covered;
+    try {
+      covered = widget.api.groupCovers(id, at.latitude, at.longitude);
+    } on BridgeError {
+      return;
+    }
+    if (!covered) {
+      _say(
+        'No charts in $_groupName cover this area',
+        duration: const Duration(seconds: 4),
+      );
+    }
+  }
+
+  static const _digitKeys = [
+    LogicalKeyboardKey.digit0,
+    LogicalKeyboardKey.digit1,
+    LogicalKeyboardKey.digit2,
+    LogicalKeyboardKey.digit3,
+    LogicalKeyboardKey.digit4,
+    LogicalKeyboardKey.digit5,
+    LogicalKeyboardKey.digit6,
+    LogicalKeyboardKey.digit7,
+    LogicalKeyboardKey.digit8,
+    LogicalKeyboardKey.digit9,
+  ];
+  static const _numpadKeys = [
+    LogicalKeyboardKey.numpad0,
+    LogicalKeyboardKey.numpad1,
+    LogicalKeyboardKey.numpad2,
+    LogicalKeyboardKey.numpad3,
+    LogicalKeyboardKey.numpad4,
+    LogicalKeyboardKey.numpad5,
+    LogicalKeyboardKey.numpad6,
+    LogicalKeyboardKey.numpad7,
+    LogicalKeyboardKey.numpad8,
+    LogicalKeyboardKey.numpad9,
+  ];
+
+  /// Keys 0-9 as in OpenCPN: 0 is all charts, 1-9 the groups in order.
+  bool _onKey(KeyEvent e) {
+    if (e is! KeyDownEvent || !mounted) return false;
+    var n = _digitKeys.indexOf(e.logicalKey);
+    if (n < 0) n = _numpadKeys.indexOf(e.logicalKey);
+    if (n < 0) return false;
+    // Not while typing, nor with a dialog, sheet or other page on top.
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
+    final focus = FocusManager.instance.primaryFocus?.context;
+    if (focus != null &&
+        (focus.widget is EditableText ||
+            focus.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return false;
+    }
+    if (_edit != null) return false;
+    _readGroups();
+    if (n > _groups.length) return false;
+    _switchGroup(n == 0 ? null : _groups[n - 1].id);
+    return true;
+  }
+
   /// The marks as the engine has them now; the old list if that fails.
   void _reloadMarks() {
     try {
@@ -143,10 +254,15 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _say(String message) {
+  void _say(String message, {Duration? duration}) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: duration ?? const Duration(seconds: 4),
+        ),
+      );
   }
 
   /// Run an engine call; a bridge error is told to the user, not thrown.
@@ -168,6 +284,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _sub?.cancel();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -208,7 +325,10 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.chartsChanged:
         // The generation is part of every tile's image key, so the new
         // tile layer renders afresh instead of reusing old-chart images.
-        setState(() => _chartsGeneration++);
+        setState(() {
+          _chartsGeneration++;
+          _readGroups();
+        });
     }
   }
 
@@ -713,7 +833,14 @@ class _ChartScreenState extends State<ChartScreen> {
                         child: SafeArea(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              GroupButton(
+                                key: const Key('groupButton'),
+                                name: _groupName,
+                                onPressed: _openGroups,
+                              ),
+                              const SizedBox(height: 16),
                               FloatingActionButton(
                                 key: const Key('menuButton'),
                                 heroTag: null,
