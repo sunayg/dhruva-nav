@@ -2441,15 +2441,16 @@ fn wire__crate__api__DhruvaEngine_stop_track_impl(
     )
 }
 fn wire__crate__api__DhruvaEngine_vector_tile_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "DhruvaEngine_vector_tile",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
         move || {
             let message = unsafe {
@@ -2469,30 +2470,32 @@ fn wire__crate__api__DhruvaEngine_vector_tile_impl(
             let api_y = <u32>::sse_decode(&mut deserializer);
             let api_px_per_mm = <f32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, crate::api::BridgeError>((move || {
-                let mut api_that_guard = None;
-                let decode_indices_ =
-                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
-                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, false,
-                        ),
-                    ]);
-                for i in decode_indices_ {
-                    match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
-                        _ => unreachable!(),
+            move |context| {
+                transform_result_sse::<_, crate::api::BridgeError>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
                     }
-                }
-                let api_that_guard = api_that_guard.unwrap();
-                let output_ok = crate::api::DhruvaEngine::vector_tile(
-                    &*api_that_guard,
-                    api_z,
-                    api_x,
-                    api_y,
-                    api_px_per_mm,
-                )?;
-                std::result::Result::Ok(output_ok)
-            })())
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::DhruvaEngine::vector_tile(
+                        &*api_that_guard,
+                        api_z,
+                        api_x,
+                        api_y,
+                        api_px_per_mm,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
         },
     )
 }
@@ -3384,6 +3387,7 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         45 => wire__crate__api__DhruvaEngine_set_chart_dirs_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
         52 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
@@ -3445,7 +3449,6 @@ fn pde_ffi_dispatcher_sync_impl(
         48 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
         49 => wire__crate__api__DhruvaEngine_start_track_impl(ptr, rust_vec_len, data_len),
         50 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__DhruvaEngine_vector_tile_impl(ptr, rust_vec_len, data_len),
         53 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }

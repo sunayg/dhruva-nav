@@ -104,9 +104,9 @@ class FakeEngineApi extends EngineApi {
   );
 
   @override
-  Uint8List? vectorTile(int z, int x, int y, double pxPerMm) {
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm) {
     vectorTileRequests.add((z, x, y, pxPerMm));
-    return vectorTileBytes;
+    return Future.value(vectorTileBytes);
   }
 
   /// Two colours, black and grey.

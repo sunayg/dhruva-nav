@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -141,12 +142,20 @@ void main() {
   // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
   // native library that unit tests cannot load.
 
-  test('fake vector tile is the draw list fixture', () {
-    final bytes = api.vectorTile(16, 19300, 24630, 160 / 25.4);
+  test('fake vector tile is the draw list fixture', () async {
+    final bytes = await api.vectorTile(16, 19300, 24630, 160 / 25.4);
     expect(bytes, File('test/fixtures/draw_list_sample.bin').readAsBytesSync());
     expect(api.vectorTileRequests, [(16, 19300, 24630, 160 / 25.4)]);
     api.vectorTileBytes = null;
-    expect(api.vectorTile(16, 0, 0, 1), isNull);
+    expect(await api.vectorTile(16, 0, 0, 1), isNull);
+  });
+
+  // R24: a cache miss builds on the bridge's worker thread, never on the
+  // UI thread, so the call hands back a Future.
+  test('vector tile is fetched asynchronously', () {
+    final EngineApi engine = api;
+    final Object pending = engine.vectorTile(16, 0, 0, 1);
+    expect(pending, isA<Future<Uint8List?>>());
   });
 
   test('fake_matches_rules: S-52 settings checked, saved, announced', () async {

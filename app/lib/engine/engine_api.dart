@@ -34,8 +34,9 @@ abstract class EngineApi {
   // paints the draw lists.
 
   /// Encoded draw list of one tile; null when no vector chart is drawn
-  /// there. A tile off the world is invalidInput.
-  Uint8List? vectorTile(int z, int x, int y, double pxPerMm);
+  /// there. A tile off the world is invalidInput. Async (ruling R24): a
+  /// cache miss is built off the UI thread.
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm);
 
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
@@ -178,7 +179,7 @@ class BridgeEngineApi extends EngineApi {
   }
 
   @override
-  Uint8List? vectorTile(int z, int x, int y, double pxPerMm) {
+  Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm) async {
     _checkTile(z, x, y);
     return _engine.vectorTile(z: z, x: x, y: y, pxPerMm: pxPerMm);
   }

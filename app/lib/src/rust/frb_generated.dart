@@ -288,7 +288,7 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiDhruvaEngineStopTrack({required DhruvaEngine that});
 
-  Uint8List? crateApiDhruvaEngineVectorTile({
+  Future<Uint8List?> crateApiDhruvaEngineVectorTile({
     required DhruvaEngine that,
     required int z,
     required int x,
@@ -1928,16 +1928,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Uint8List? crateApiDhruvaEngineVectorTile({
+  Future<Uint8List?> crateApiDhruvaEngineVectorTile({
     required DhruvaEngine that,
     required int z,
     required int x,
     required int y,
     required double pxPerMm,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
@@ -1947,7 +1947,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(x, serializer);
           sse_encode_u_32(y, serializer);
           sse_encode_f_32(pxPerMm, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 51,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
@@ -4499,9 +4504,10 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
       RustLib.instance.api.crateApiDhruvaEngineStopTrack(that: this);
 
   /// The encoded draw list of one tile, or null when no vector chart is
-  /// drawn there. Cheap on a cache hit: the only work is the copy to
-  /// Dart.
-  Uint8List? vectorTile({
+  /// drawn there. Async (ruling R24): a cache miss builds the list, and
+  /// may load a cell from disk, on the bridge's worker thread, never on
+  /// the UI thread. A cache hit costs only the copy to Dart.
+  Future<Uint8List?> vectorTile({
     required int z,
     required int x,
     required int y,

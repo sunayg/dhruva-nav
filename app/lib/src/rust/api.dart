@@ -158,9 +158,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   void stopTrack();
 
   /// The encoded draw list of one tile, or null when no vector chart is
-  /// drawn there. Cheap on a cache hit: the only work is the copy to
-  /// Dart.
-  Uint8List? vectorTile({
+  /// drawn there. Async (ruling R24): a cache miss builds the list, and
+  /// may load a cell from disk, on the bridge's worker thread, never on
+  /// the UI thread. A cache hit costs only the copy to Dart.
+  Future<Uint8List?> vectorTile({
     required int z,
     required int x,
     required int y,
