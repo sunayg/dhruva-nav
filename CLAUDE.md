@@ -102,6 +102,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
   hang). CI also builds `flutter build linux` and `flutter build apk --debug`.
 - Real-chart tests are `#[ignore]`d unless `DHRUVA_TEST_CHARTS` points at a
   chart folder.
+- Real ENC tests are `#[ignore]`d unless `DHRUVA_TEST_ENC` points at a
+  folder of S-57 cells laid out as NOAA zips unpack
+  (`<CELL>/ENC_ROOT/<CELL>/<CELL>.000`). Run timing tests with `--release`:
+  `cargo test --release -p dhruva-s52 --test perf -- --ignored`.
 - No network access at runtime in engine or app code, unless a design
   allows it for that feature.
 
