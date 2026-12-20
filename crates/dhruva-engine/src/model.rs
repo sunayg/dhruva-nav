@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use dhruva_core::LatLon;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,4 +47,12 @@ pub struct TrackSummary {
     pub name: String,
     pub started: DateTime<Utc>,
     pub length_nm: f64,
+}
+
+/// One element of a chart group as stored (JSON in `chart_groups.elements`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredElement {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub excluded: Vec<PathBuf>,
 }

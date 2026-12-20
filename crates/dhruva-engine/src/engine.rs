@@ -40,14 +40,17 @@
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
-use dhruva_charts::{Catalog, ChartInfo, QuiltSettings, TileRenderer};
+use dhruva_charts::{
+    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, QuiltSettings, TileRenderer,
+};
 use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
 use uuid::Uuid;
 
@@ -67,6 +70,11 @@ const DB_FILE: &str = "dhruva.sqlite";
 const KEY_ANCHOR: &str = "anchor";
 const KEY_BOAT_GPS: &str = "boat_gps";
 const KEY_CHART_DIRS: &str = "chart_dirs";
+const KEY_GROUP_ACTIVE: &str = "chart_group_active";
+const KEY_DETAIL: &str = "chart_detail";
+const KEY_HIDDEN: &str = "hidden_charts";
+/// OpenCPN's chart zoom modifier range.
+const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
 
 /// Fixes worse than this are not used for route following or tracks.
@@ -141,9 +149,63 @@ struct Charts {
     /// Counts installed chart sets (the first scan's result is installed
     /// only if this has not moved since it started).
     generation: u64,
+    /// A chart scan has been installed (by `set_chart_dirs` or the first
+    /// scan); the first scan's result is dropped if one has.
+    scanned: bool,
+    /// Quilt settings: the renderer is rebuilt from these and the catalog
+    /// whenever either changes.
+    detail: i8,
+    /// The active group (`None`: all charts), as last saved.
+    group: Option<ChartGroup>,
+    hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped) and its event
     /// has been sent.
     first_scan_done: bool,
+}
+
+impl Charts {
+    /// Rebuild the renderer from the catalog and the current settings.
+    fn rebuild(&mut self) {
+        self.renderer = Arc::new(TileRenderer::new(
+            self.catalog.clone(),
+            QuiltSettings {
+                detail: self.detail,
+                group: self.group.clone(),
+                hidden: self.hidden.clone(),
+            },
+        ));
+        self.generation += 1;
+    }
+
+    /// Install a scan's result.
+    fn install(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
+        self.catalog = catalog;
+        self.errors = errors;
+        self.scanned = true;
+        self.rebuild();
+    }
+}
+
+/// A path as chart paths are formed (folder joined with the entries found):
+/// components only, so trailing slashes and `.` are gone. Purely lexical;
+/// the file system is not touched.
+fn normalise(p: &Path) -> PathBuf {
+    p.components().collect()
+}
+
+fn normalise_group(g: &ChartGroup) -> ChartGroup {
+    ChartGroup {
+        id: g.id.clone(),
+        name: g.name.trim().to_owned(),
+        elements: g
+            .elements
+            .iter()
+            .map(|e| GroupElement {
+                path: normalise(&e.path),
+                excluded: e.excluded.iter().map(|x| normalise(x)).collect(),
+            })
+            .collect(),
+    }
 }
 
 struct Inner {
@@ -183,16 +245,14 @@ fn usable_for_nav(fix: &PositionFix) -> bool {
             .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
 }
 
-fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Arc<TileRenderer>, Vec<(PathBuf, String)>) {
+fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
     let report = Catalog::scan(dirs);
     let errors = report
         .errors
         .into_iter()
         .map(|(p, e)| (p, e.to_string()))
         .collect();
-    let catalog = Arc::new(report.catalog);
-    let renderer = Arc::new(TileRenderer::new(catalog.clone(), QuiltSettings::default()));
-    (catalog, renderer, errors)
+    (Arc::new(report.catalog), errors)
 }
 
 /// Draw one small-scale tile on a background thread so the base map's
@@ -267,7 +327,45 @@ impl Engine {
         };
         // Charts come from a background scan started below.
         let catalog = Arc::new(Catalog::default());
-        let renderer = Arc::new(TileRenderer::new(catalog.clone(), QuiltSettings::default()));
+
+        // Unreadable chart settings fall back to their defaults.
+        let detail = match store.get_setting(KEY_DETAIL)? {
+            Some(s) => s
+                .trim()
+                .parse::<i8>()
+                .ok()
+                .filter(|d| DETAIL_RANGE.contains(d))
+                .unwrap_or_else(|| {
+                    eprintln!("dhruva: stored chart detail is unreadable: {s}");
+                    0
+                }),
+            None => 0,
+        };
+        let hidden: HashSet<PathBuf> = match store.get_setting(KEY_HIDDEN)? {
+            Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
+                .map(|v| v.iter().map(|p| normalise(p)).collect())
+                .unwrap_or_else(|e| {
+                    eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
+                    HashSet::new()
+                }),
+            None => HashSet::new(),
+        };
+        // A stored active group that no longer exists is no group.
+        let group = match store.get_setting(KEY_GROUP_ACTIVE)? {
+            Some(id) => store.get_chart_group(&id).unwrap_or_else(|e| {
+                eprintln!("dhruva: stored chart group {id} is unreadable: {e}");
+                None
+            }),
+            None => None,
+        };
+        let renderer = Arc::new(TileRenderer::new(
+            catalog.clone(),
+            QuiltSettings {
+                detail,
+                group: group.clone(),
+                hidden: hidden.clone(),
+            },
+        ));
 
         let anchor_sent = anchor.state();
         let inner = Arc::new(Inner {
@@ -292,6 +390,10 @@ impl Engine {
                 catalog,
                 errors: Vec::new(),
                 generation: 0,
+                scanned: false,
+                detail,
+                group,
+                hidden,
                 first_scan_done: false,
             }),
             first_scan: Condvar::new(),
@@ -390,17 +492,15 @@ impl Engine {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let (catalog, renderer, scan_errors) = scan(&dirs);
+        let (catalog, scan_errors) = scan(&dirs);
         errors.extend(scan_errors.iter().cloned());
-        warm(renderer.clone());
-        {
+        let renderer = {
             let mut c = lock(&self.inner.charts);
             c.dirs = dirs;
-            c.renderer = renderer;
-            c.catalog = catalog;
-            c.errors = scan_errors;
-            c.generation += 1;
-        }
+            c.install(catalog, scan_errors);
+            c.renderer.clone()
+        };
+        warm(renderer);
         self.inner.emit(EngineEvent::ChartsChanged);
         errors
     }
@@ -413,6 +513,167 @@ impl Engine {
     /// Files and folders that failed in the latest chart scan.
     pub fn chart_errors(&self) -> Vec<(PathBuf, String)> {
         lock(&self.inner.charts).errors.clone()
+    }
+
+    // Chart groups and quilt settings.
+
+    pub fn list_chart_groups(&self) -> Result<Vec<ChartGroup>> {
+        lock(&self.inner.core).store.list_chart_groups()
+    }
+
+    /// Insert or update a group by id (a new one goes last). Its paths are
+    /// stored in the form of chart paths: lexically normalised (no trailing
+    /// slash or `.`), file system untouched. A blank name, or one another
+    /// group already has (ignoring case), is `InvalidInput`. Saving the
+    /// active group changes what is drawn.
+    pub fn save_chart_group(&self, g: &ChartGroup) -> Result<()> {
+        let g = normalise_group(g);
+        let mut core = lock(&self.inner.core);
+        core.store.save_chart_group(&g)?;
+        let changed = {
+            let mut c = lock(&self.inner.charts);
+            if c.group.as_ref().is_some_and(|a| a.id == g.id) {
+                c.group = Some(g);
+                c.rebuild();
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.inner.emit(EngineEvent::ChartsChanged);
+        }
+        Ok(())
+    }
+
+    /// Deleting the active group makes all charts active.
+    pub fn delete_chart_group(&self, id: &str) -> Result<()> {
+        let core = lock(&self.inner.core);
+        let was_active = lock(&self.inner.charts)
+            .group
+            .as_ref()
+            .is_some_and(|a| a.id == id);
+        if was_active {
+            // First, so a failure leaves everything as it was.
+            core.store.delete_setting(KEY_GROUP_ACTIVE)?;
+        }
+        core.store.delete_chart_group(id)?;
+        if was_active {
+            let mut c = lock(&self.inner.charts);
+            c.group = None;
+            c.rebuild();
+            drop(c);
+            self.inner.emit(EngineEvent::ChartsChanged);
+        }
+        Ok(())
+    }
+
+    /// Id of the active group; `None` is all charts.
+    pub fn active_chart_group(&self) -> Option<String> {
+        lock(&self.inner.charts)
+            .group
+            .as_ref()
+            .map(|g| g.id.clone())
+    }
+
+    /// `None` makes all charts active; an unknown id is `InvalidInput`.
+    pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
+        let core = lock(&self.inner.core);
+        let group = match id {
+            Some(id) => Some(core.store.get_chart_group(id)?.ok_or_else(|| {
+                EngineError::InvalidInput(format!("no chart group with id {id:?}"))
+            })?),
+            None => None,
+        };
+        match id {
+            Some(id) => core.store.set_setting(KEY_GROUP_ACTIVE, id)?,
+            None => core.store.delete_setting(KEY_GROUP_ACTIVE)?,
+        }
+        {
+            let mut c = lock(&self.inner.charts);
+            c.group = group;
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// OpenCPN's chart zoom modifier, -5 (less detail) to 5 (more).
+    pub fn chart_detail(&self) -> i8 {
+        lock(&self.inner.charts).detail
+    }
+
+    pub fn set_chart_detail(&self, d: i8) -> Result<()> {
+        if !DETAIL_RANGE.contains(&d) {
+            return Err(EngineError::InvalidInput(format!(
+                "chart detail {d} is outside -5..=5"
+            )));
+        }
+        let core = lock(&self.inner.core);
+        core.store.set_setting(KEY_DETAIL, &d.to_string())?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.detail = d;
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// Charts hidden from the quilt, in path order.
+    pub fn hidden_charts(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = lock(&self.inner.charts).hidden.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// Hide or show one chart. `path` is a chart's `ChartInfo.path`
+    /// (normalised lexically before use).
+    pub fn set_chart_hidden(&self, path: &Path, hidden: bool) -> Result<()> {
+        let path = normalise(path);
+        let core = lock(&self.inner.core);
+        let mut set = lock(&self.inner.charts).hidden.clone();
+        if hidden {
+            set.insert(path);
+        } else {
+            set.remove(&path);
+        }
+        let mut list: Vec<&PathBuf> = set.iter().collect();
+        list.sort();
+        let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
+        core.store.set_setting(KEY_HIDDEN, &json)?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.hidden = set;
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// Whether any chart (other than a base map) of group `id` (all charts
+    /// for `None`) that is not hidden has bounds containing `at`. An unknown
+    /// id covers nothing.
+    pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
+        let group = match id {
+            Some(id) => match lock(&self.inner.core).store.get_chart_group(id) {
+                Ok(Some(g)) => Some(g),
+                _ => return false,
+            },
+            None => None,
+        };
+        let (catalog, hidden) = {
+            let c = lock(&self.inner.charts);
+            (c.catalog.clone(), c.hidden.clone())
+        };
+        catalog.charts().into_iter().any(|i| {
+            i.kind != ChartKind::Basemap
+                && !hidden.contains(&i.path)
+                && group
+                    .as_ref()
+                    .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+                && i.bounds.contains(at)
+        })
     }
 
     // Position.
@@ -652,21 +913,20 @@ impl Drop for Engine {
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>) {
-    let (catalog, renderer, errors) = scan(&dirs);
+    let (catalog, errors) = scan(&dirs);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
         let mut c = lock(&inner.charts);
-        // A `set_chart_dirs` since `open` has installed newer charts.
-        let fresh = c.generation == 0;
+        // A `set_chart_dirs` since `open` has installed newer charts. Other
+        // generation bumps (settings) do not count: the renderer is built
+        // here, from the settings as they are now.
+        let fresh = !c.scanned;
         if fresh {
-            c.renderer = renderer.clone();
-            c.catalog = catalog;
-            c.errors = errors;
-            c.generation += 1;
+            c.install(catalog, errors);
         }
-        fresh
+        fresh.then(|| c.renderer.clone())
     };
-    if installed {
+    if let Some(renderer) = installed {
         warm(renderer);
         inner.emit(EngineEvent::ChartsChanged);
     }

@@ -890,3 +890,314 @@ fn set_chart_dirs_during_the_first_scan_wins() {
     assert_eq!(e.chart_dirs(), vec![other]);
     assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
 }
+
+// Chart groups, detail and hidden charts.
+
+mod groups {
+    use super::*;
+    use dhruva_charts::{ChartGroup, GroupElement};
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use rusqlite::{Connection, params};
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    const RED: [u8; 4] = [200, 20, 20, 255];
+    const GREEN: [u8; 4] = [20, 200, 20, 255];
+
+    /// A one-tile MBTiles pack (zoom 0, world) of a single colour.
+    fn pack(dir: &Path, colour: [u8; 4]) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("pack.mbtiles");
+        let db = Connection::open(&p).unwrap();
+        db.execute_batch(
+            "CREATE TABLE metadata (name TEXT, value TEXT);
+             CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+             INSERT INTO metadata VALUES ('maxzoom', '0');",
+        )
+        .unwrap();
+        let mut png = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(256, 256, Rgba(colour))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        db.execute(
+            "INSERT INTO tiles VALUES (0, 0, 0, ?1)",
+            params![png.into_inner()],
+        )
+        .unwrap();
+        p
+    }
+
+    fn group(id: &str, name: &str, path: &Path) -> ChartGroup {
+        ChartGroup {
+            id: id.into(),
+            name: name.into(),
+            elements: vec![GroupElement {
+                path: path.to_path_buf(),
+                excluded: vec![],
+            }],
+        }
+    }
+
+    fn centre_pixel(e: &Engine) -> [u8; 4] {
+        let png = e.render_tile(0, 0, 0, ColourMode::Day).unwrap();
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        img.get_pixel(128, 128).0
+    }
+
+    /// Two equal-scale packs over the same area: A is red, B is green.
+    struct Fixture {
+        dir: TempDir,
+        clock: FakeClock,
+        a: PathBuf,
+        b: PathBuf,
+        charts: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = TempDir::new().unwrap();
+        let charts = dir.path().join("charts");
+        let a = charts.join("a");
+        let b = charts.join("b");
+        pack(&a, RED);
+        pack(&b, GREEN);
+        Fixture {
+            dir,
+            clock: FakeClock::new(),
+            a,
+            b,
+            charts,
+        }
+    }
+
+    fn open_fx(f: &Fixture) -> Engine {
+        let e = open(config(f.dir.path(), &f.clock));
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        e
+    }
+
+    #[test]
+    fn groups_round_trip_across_reopen() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            let mut g = group("ga", "Alpha", &f.a);
+            g.elements[0].excluded = vec![f.a.join("old")];
+            e.save_chart_group(&g).unwrap();
+            e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
+            // Updating keeps the place in the list.
+            let mut g2 = group("ga", "Alpha 2", &f.a);
+            g2.elements[0].excluded = vec![f.a.join("old")];
+            e.save_chart_group(&g2).unwrap();
+            let ids: Vec<_> = e
+                .list_chart_groups()
+                .unwrap()
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            assert_eq!(ids, ["ga", "gb"]);
+        }
+        let e = open_fx(&f);
+        let gs = e.list_chart_groups().unwrap();
+        assert_eq!(gs.len(), 2);
+        assert_eq!(gs[0].name, "Alpha 2");
+        assert_eq!(gs[0].elements[0].path, f.a);
+        assert_eq!(gs[0].elements[0].excluded, vec![f.a.join("old")]);
+        assert_eq!(gs[1].id, "gb");
+    }
+
+    #[test]
+    fn active_group_and_detail_persist_across_reopen() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+            e.set_active_chart_group(Some("ga")).unwrap();
+            e.set_chart_detail(-3).unwrap();
+            assert_eq!(e.active_chart_group().as_deref(), Some("ga"));
+            assert_eq!(e.chart_detail(), -3);
+        }
+        let e = open_fx(&f);
+        assert_eq!(e.active_chart_group().as_deref(), Some("ga"));
+        assert_eq!(e.chart_detail(), -3);
+    }
+
+    #[test]
+    fn stale_active_group_and_bad_settings_use_defaults() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+            e.set_active_chart_group(Some("ga")).unwrap();
+        }
+        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        db.execute("DELETE FROM chart_groups", []).unwrap();
+        for (k, v) in [("chart_detail", "lots"), ("hidden_charts", "{oops")] {
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = ?2",
+                params![k, v],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let e = open_fx(&f);
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(e.chart_detail(), 0);
+        assert!(e.hidden_charts().is_empty());
+    }
+
+    #[test]
+    fn deleting_active_group_falls_back_to_all() {
+        let f = fixture();
+        let e = open_fx(&f);
+        e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+        e.set_active_chart_group(Some("ga")).unwrap();
+        assert_eq!(centre_pixel(&e), RED);
+        let rx = e.subscribe();
+        e.delete_chart_group("ga").unwrap();
+        assert_eq!(e.active_chart_group(), None);
+        assert!(e.list_chart_groups().unwrap().is_empty());
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        // Not in group A any more: either pack may draw.
+        assert!([RED, GREEN].contains(&centre_pixel(&e)));
+        drop(e);
+        let e = open_fx(&f);
+        assert_eq!(e.active_chart_group(), None);
+    }
+
+    #[test]
+    fn duplicate_or_blank_group_name_rejected() {
+        let f = fixture();
+        let e = open_fx(&f);
+        e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+        for name in ["", "   ", "alpha", " ALPHA "] {
+            assert!(
+                matches!(
+                    e.save_chart_group(&group("gb", name, &f.b)),
+                    Err(EngineError::InvalidInput(_))
+                ),
+                "{name:?}"
+            );
+        }
+        // Saving a group under its own name is fine.
+        e.save_chart_group(&group("ga", "ALPHA", &f.a)).unwrap();
+        assert_eq!(e.list_chart_groups().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn detail_out_of_range_rejected() {
+        let f = fixture();
+        let e = open_fx(&f);
+        for d in [-6, 6, i8::MIN, i8::MAX] {
+            assert!(matches!(
+                e.set_chart_detail(d),
+                Err(EngineError::InvalidInput(_))
+            ));
+        }
+        e.set_chart_detail(5).unwrap();
+        e.set_chart_detail(-5).unwrap();
+        assert_eq!(e.chart_detail(), -5);
+        assert!(matches!(
+            e.set_active_chart_group(Some("nope")),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn group_with_missing_folder_is_kept_and_empty() {
+        let f = fixture();
+        let missing = f.dir.path().join("gone");
+        {
+            let e = open_fx(&f);
+            e.save_chart_group(&group("gm", "Gone", &missing)).unwrap();
+            e.set_active_chart_group(Some("gm")).unwrap();
+            let at = LatLon { lat: 0.0, lon: 0.0 };
+            assert!(!e.group_covers(Some("gm"), at));
+            assert!(e.group_covers(None, at));
+            assert!(!e.group_covers(Some("unknown"), at));
+            // Only the base map (none here) draws: neither pack.
+            assert!(![RED, GREEN].contains(&centre_pixel(&e)));
+        }
+        let e = open_fx(&f);
+        assert_eq!(e.list_chart_groups().unwrap().len(), 1);
+        assert_eq!(e.active_chart_group().as_deref(), Some("gm"));
+    }
+
+    #[test]
+    fn setting_group_sends_charts_changed() {
+        let f = fixture();
+        let e = open_fx(&f);
+        e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+        let rx = e.subscribe();
+        e.set_active_chart_group(Some("ga")).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        // Saving the active group changes drawing too.
+        e.save_chart_group(&group("ga", "Alpha", &f.b)).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        e.set_chart_detail(2).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        let path = e.charts()[0].path.clone();
+        e.set_chart_hidden(&path, true).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        // Saving a group that is not active draws nothing new.
+        e.set_active_chart_group(None).unwrap();
+        drain(&rx);
+        e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
+        assert!(!drain(&rx).contains(&EngineEvent::ChartsChanged));
+    }
+
+    #[test]
+    fn render_tile_respects_active_group() {
+        let f = fixture();
+        let e = open_fx(&f);
+        e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
+        e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
+        e.set_active_chart_group(Some("ga")).unwrap();
+        assert_eq!(centre_pixel(&e), RED);
+        e.set_active_chart_group(Some("gb")).unwrap();
+        assert_eq!(centre_pixel(&e), GREEN);
+    }
+
+    #[test]
+    fn group_element_with_trailing_slash_still_selects_charts() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let slashed = PathBuf::from(format!("{}/", f.a.display()));
+        let dotted = f.charts.join(".").join("a");
+        for p in [slashed, dotted] {
+            e.save_chart_group(&group("ga", "Alpha", &p)).unwrap();
+            // Stored in the same form as chart paths.
+            assert_eq!(e.list_chart_groups().unwrap()[0].elements[0].path, f.a);
+            e.set_active_chart_group(Some("ga")).unwrap();
+            assert!(e.group_covers(Some("ga"), LatLon { lat: 0.0, lon: 0.0 }));
+            assert_eq!(centre_pixel(&e), RED);
+        }
+        // Hidden paths are normalised too.
+        let chart = e.charts()[0].path.clone();
+        let slashed = PathBuf::from(format!("{}/", chart.display()));
+        e.set_chart_hidden(&slashed, true).unwrap();
+        assert_eq!(e.hidden_charts(), vec![chart]);
+    }
+
+    #[test]
+    fn hidden_chart_persists_and_is_not_drawn() {
+        let f = fixture();
+        let a_pack = f.a.join("pack.mbtiles");
+        {
+            let e = open_fx(&f);
+            e.set_chart_hidden(&a_pack, true).unwrap();
+            assert_eq!(e.hidden_charts(), vec![a_pack.clone()]);
+            assert_eq!(centre_pixel(&e), GREEN);
+        }
+        let e = open_fx(&f);
+        assert_eq!(e.hidden_charts(), vec![a_pack.clone()]);
+        assert_eq!(centre_pixel(&e), GREEN);
+        e.set_chart_hidden(&a_pack, false).unwrap();
+        assert!(e.hidden_charts().is_empty());
+        // Hiding both leaves nothing to cover the point.
+        e.set_chart_hidden(&a_pack, true).unwrap();
+        e.set_chart_hidden(&f.b.join("pack.mbtiles"), true).unwrap();
+        assert!(!e.group_covers(None, LatLon { lat: 0.0, lon: 0.0 }));
+    }
+}

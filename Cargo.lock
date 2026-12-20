@@ -312,6 +312,7 @@ dependencies = [
  "chrono",
  "dhruva-charts",
  "dhruva-core",
+ "image",
  "rusqlite",
  "serde",
  "serde_json",

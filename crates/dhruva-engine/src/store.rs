@@ -2,18 +2,20 @@
 
 use std::path::Path;
 
+use dhruva_charts::{ChartGroup, GroupElement};
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use dhruva_core::{LatLon, distance_nm};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::error::EngineError;
-use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
+use crate::model::{Route, RouteSummary, StoredElement, Track, TrackPoint, TrackSummary, Waypoint};
 
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE waypoints (
@@ -54,8 +56,34 @@ CREATE TABLE settings (
 );
 ";
 
+/// Chart groups. `elements` is JSON: `[{"path":..,"excluded":[..]}]`.
+const SCHEMA_V2: &str = "
+CREATE TABLE chart_groups (
+    id       TEXT PRIMARY KEY NOT NULL,
+    name     TEXT NOT NULL UNIQUE,
+    sort     INTEGER NOT NULL,
+    elements TEXT NOT NULL
+);
+";
+
 fn bad(what: &str, e: impl std::fmt::Display) -> EngineError {
     EngineError::Store(format!("bad {what} in database: {e}"))
+}
+
+fn group_from_row(id: String, name: String, elements: &str) -> Result<ChartGroup> {
+    let stored: Vec<StoredElement> =
+        serde_json::from_str(elements).map_err(|e| bad("chart group elements", e))?;
+    Ok(ChartGroup {
+        id,
+        name,
+        elements: stored
+            .into_iter()
+            .map(|e| GroupElement {
+                path: e.path,
+                excluded: e.excluded,
+            })
+            .collect(),
+    })
 }
 
 fn parse_uuid(s: &str) -> Result<Uuid> {
@@ -153,7 +181,110 @@ impl Store {
             tx.execute_batch(SCHEMA_V1)?;
             tx.pragma_update(None, "user_version", 1)?;
         }
+        if version < 2 {
+            tx.execute_batch(SCHEMA_V2)?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
         tx.commit()?;
+        Ok(())
+    }
+
+    // Chart groups.
+
+    /// All groups, in list order.
+    pub fn list_chart_groups(&self) -> Result<Vec<ChartGroup>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, elements FROM chart_groups ORDER BY sort, rowid")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, elements) = row?;
+            out.push(group_from_row(id, name, &elements)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_chart_group(&self, id: &str) -> Result<Option<ChartGroup>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, name, elements FROM chart_groups WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(id, name, elements)| group_from_row(id, name, &elements))
+            .transpose()
+    }
+
+    /// Insert (last in the list) or update by id. The name must be
+    /// non-blank and not used by another group (case-insensitive). The
+    /// group is stored as given: the caller normalises its paths.
+    pub fn save_chart_group(&mut self, g: &ChartGroup) -> Result<()> {
+        let name = g.name.trim();
+        if name.is_empty() {
+            return Err(EngineError::InvalidInput(
+                "group name must not be blank".into(),
+            ));
+        }
+        let elements: Vec<StoredElement> = g
+            .elements
+            .iter()
+            .map(|e| StoredElement {
+                path: e.path.clone(),
+                excluded: e.excluded.clone(),
+            })
+            .collect();
+        let json =
+            serde_json::to_string(&elements).map_err(|e| EngineError::Store(e.to_string()))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let wanted = name.to_lowercase();
+            let mut stmt = tx.prepare("SELECT id, name FROM chart_groups")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, other) = row?;
+                if id != g.id && other.trim().to_lowercase() == wanted {
+                    return Err(EngineError::InvalidInput(format!(
+                        "a group named {other:?} already exists"
+                    )));
+                }
+            }
+        }
+        let last: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort), -1) FROM chart_groups",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO chart_groups (id, name, sort, elements) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = ?2, elements = ?4",
+            params![g.id, name, last + 1, json],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deleting a group that does not exist is not an error.
+    pub fn delete_chart_group(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM chart_groups WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -617,7 +748,32 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
-        assert_eq!(ver, 1);
+        assert_eq!(ver, 2);
+    }
+
+    #[test]
+    fn migration_from_v1_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        let w = wp("Old", 1.0, 2.0);
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute(
+                "INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, 1.0, 2.0)",
+                params![w.id.to_string(), w.name],
+            )
+            .unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.list_waypoints().unwrap(), vec![w]);
+        assert!(s.list_chart_groups().unwrap().is_empty());
+        let ver: i64 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 2);
     }
 
     #[test]
