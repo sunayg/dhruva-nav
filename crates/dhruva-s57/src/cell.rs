@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! S-57 base cell (`.000`) reader: dataset parameters, vector records and
-//! features with their geometry (IHO S-57 Edition 3.1, Part 3).
+//! S-57 cell reader: a base cell (`.000`), with or without its update files,
+//! read into dataset parameters and features with their geometry (IHO S-57
+//! Edition 3.1, Part 3).
 //!
 //! Records are read in two passes, so their order in the file does not
 //! matter. A feature that points at a missing or unusable vector record
@@ -11,6 +12,7 @@
 use crate::geometry::{self, NodeId, UsedEdge};
 use crate::iso8211::Iso8211;
 use crate::raw::{RCNM_VC, RCNM_VE, RCNM_VI, Raw, RawFeature, corrupt};
+use crate::update::{self, UpdateIssue};
 use crate::{S57Error, catalogue};
 use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
@@ -54,19 +56,24 @@ pub struct Feature {
     pub scamin: Option<u32>,
 }
 
-/// A base cell.
+/// A cell: a base cell and the update files applied to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct S57Cell {
     /// Dataset name without its extension (`US5NY1DE`).
     pub name: String,
     pub edition: u32,
+    /// The last update applied (the base's UPDN if none was).
     pub update: u32,
+    /// DSID ISDT of the base or of the last update applied, `YYYYMMDD`.
+    pub issue_date: String,
     /// Compilation scale denominator (DSPM CSCL).
     pub compilation_scale: u32,
     /// Outer rings of the `M_COVR` areas with `CATCOV=1`.
     pub coverage: Vec<Vec<LatLon>>,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
+    /// Update files that were not applied, and why.
+    pub update_issues: Vec<UpdateIssue>,
 }
 
 /// An edge ready to use: its nodes and every point.
@@ -231,9 +238,20 @@ impl S57Cell {
 
     /// Read a base cell (`.000`). Update files are not applied.
     pub fn open(path: &Path) -> Result<S57Cell, S57Error> {
-        let bytes = std::fs::read(path)?;
-        let (iso, records) = Iso8211::open(&bytes)?;
-        let raw = Raw::read(&iso, &records)?;
+        Self::build(read_raw(path)?, Vec::new())
+    }
+
+    /// Read a base cell (`.000`) with its update files applied (see
+    /// [`crate::update_files`]). An update file that cannot be applied
+    /// stops the updates there and is listed in `update_issues`; the cell
+    /// still opens with the updates before it. Only a bad base is an error.
+    pub fn open_updated(base: &Path) -> Result<S57Cell, S57Error> {
+        let mut raw = read_raw(base)?;
+        let issues = update::apply_updates(&mut raw, base);
+        Self::build(raw, issues)
+    }
+
+    fn build(raw: Raw, update_issues: Vec<UpdateIssue>) -> Result<S57Cell, S57Error> {
         let name = raw
             .name
             .clone()
@@ -284,10 +302,18 @@ impl S57Cell {
             name,
             edition: raw.edition,
             update: raw.update,
+            issue_date: raw.issue_date.clone(),
             compilation_scale: raw.cscl,
             coverage,
             bounds,
             features,
+            update_issues,
         })
     }
+}
+
+fn read_raw(path: &Path) -> Result<Raw, S57Error> {
+    let bytes = std::fs::read(path)?;
+    let (iso, records) = Iso8211::open(&bytes)?;
+    Raw::read(&iso, &records)
 }

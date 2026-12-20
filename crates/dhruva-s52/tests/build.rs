@@ -130,10 +130,12 @@ fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> Prepa
         name: "DH5HAND1".into(),
         edition: 1,
         update: 0,
+        issue_date: String::new(),
         compilation_scale: scale,
         bounds: bounds_of(&coverage),
         coverage: vec![coverage],
         features,
+        update_issues: Vec::new(),
     })
 }
 

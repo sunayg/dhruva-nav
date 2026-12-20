@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! S-57 update files (`.001`, `.002`, …) merged into the raw records of a
+//! base cell (IHO S-57 Edition 3.1, Part 3, §8; the record rules follow
+//! GDAL's `S57Reader::ApplyRecordUpdate`).
+//!
+//! Each file is applied to a copy of the records and kept only if every
+//! record in it applied, so a cell is never left half-updated. The first
+//! file that cannot be applied stops the merge: later files build on it.
+
+use crate::S57Error;
+use crate::iso8211::Iso8211;
+use crate::raw::{
+    Control, FeatureRecord, RCNM_VC, RCNM_VE, RCNM_VF, RCNM_VI, Raw, VectorRecord, read_feature,
+    read_vector,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// An update file that could not be applied, or was ignored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpdateIssue {
+    /// File name, e.g. `US5NY1BE.003`.
+    pub file: String,
+    pub message: String,
+}
+
+/// The update files of the base cell `base`: files beside it with the same
+/// stem and a 3-digit extension `001`–`999`, sorted by number.
+pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
+    let Some(stem) = base.file_stem() else {
+        return Vec::new();
+    };
+    let dir = match base.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        .filter_map(|e| {
+            let path = e.path();
+            if path.file_stem() != Some(stem) {
+                return None;
+            }
+            let ext = path.extension()?.to_str()?;
+            if ext.len() != 3 || !ext.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n: u32 = ext.parse().ok()?;
+            (n >= 1).then_some((n, path))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Merge the update files of `base` into `raw`, in order from the one after
+/// the base's own update number. Returns what could not be applied.
+pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
+    let stem = base
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut issues = Vec::new();
+    let mut expected = raw.update.saturating_add(1);
+    for (n, path) in update_files(base) {
+        // At or below the base's UPDN: already in a re-issued base.
+        if n < expected {
+            continue;
+        }
+        let file = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stale = |reason: &str, applied: u32| {
+            format!("{reason}; chart shown up to update {applied} and may be out of date")
+        };
+        if n > expected {
+            issues.push(UpdateIssue {
+                file: format!("{stem}.{expected:03}"),
+                message: stale(&format!("update {expected} is missing"), raw.update),
+            });
+            break;
+        }
+        match read_update(raw, &path) {
+            Ok(Read::Applied(next)) => {
+                *raw = next;
+                raw.update = n;
+                expected = n.saturating_add(1);
+            }
+            Ok(Read::OtherEdition(edition)) => issues.push(UpdateIssue {
+                file,
+                message: format!(
+                    "belongs to edition {edition}, not edition {}; ignored",
+                    raw.edition
+                ),
+            }),
+            Err(reason) => {
+                issues.push(UpdateIssue {
+                    file,
+                    message: stale(&reason, raw.update),
+                });
+                break;
+            }
+        }
+    }
+    issues
+}
+
+enum Read {
+    /// The records with the update applied.
+    Applied(Raw),
+    /// The update is for this other edition.
+    OtherEdition(u32),
+}
+
+/// Read one update file and apply it to a copy of `raw`.
+fn read_update(raw: &Raw, path: &Path) -> Result<Read, String> {
+    let text = |e: S57Error| e.to_string();
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+    let (iso, records) = Iso8211::open(&bytes).map_err(text)?;
+    let head = Raw::read_header(&iso, &records).map_err(text)?;
+    if head.name.is_none() {
+        return Err("not an S-57 update file: no DSID".into());
+    }
+    if head.edition != raw.edition {
+        return Ok(Read::OtherEdition(head.edition));
+    }
+    let nall = if head.nall == 0 { raw.nall } else { head.nall };
+
+    let mut next = raw.clone();
+    for rec in &records {
+        if rec.fields.iter().any(|f| f.tag == "VRID") {
+            apply_vector(&mut next, read_vector(&iso, rec).map_err(text)?)?;
+        } else if rec.fields.iter().any(|f| f.tag == "FRID") {
+            apply_feature(&mut next, read_feature(&iso, rec, nall).map_err(text)?)?;
+        }
+    }
+    if !head.issue_date.is_empty() {
+        next.issue_date = head.issue_date;
+    }
+    Ok(Read::Applied(next))
+}
+
+fn vector_name((rcnm, rcid): (u8, u32)) -> String {
+    match rcnm {
+        RCNM_VI => format!("isolated node {rcid}"),
+        RCNM_VC => format!("connected node {rcid}"),
+        RCNM_VE => format!("edge {rcid}"),
+        RCNM_VF => format!("face {rcid}"),
+        _ => format!("vector record {rcnm}/{rcid}"),
+    }
+}
+
+/// A modify or delete must carry the record's next version.
+fn check_version(what: &str, old: u16, new: u16) -> Result<(), String> {
+    if u32::from(old) + 1 == u32::from(new) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} is at version {old}, but the update is version {new}"
+        ))
+    }
+}
+
+fn apply_vector(raw: &mut Raw, r: VectorRecord) -> Result<(), String> {
+    let what = vector_name(r.key);
+    if !matches!(r.key.0, RCNM_VI | RCNM_VC | RCNM_VE | RCNM_VF) {
+        return Err(format!("{what} has an unknown record type"));
+    }
+    let missing = || format!("{what} is not in the chart");
+    match r.ruin {
+        1 => {
+            if raw.vectors.contains_key(&r.key) {
+                return Err(format!("{what} is inserted but already exists"));
+            }
+            raw.vectors.insert(r.key, r.vector);
+        }
+        2 => {
+            let old = raw.vectors.get(&r.key).ok_or_else(missing)?;
+            check_version(&what, old.rver, r.vector.rver)?;
+            raw.vectors.remove(&r.key);
+        }
+        3 => {
+            let old = raw.vectors.get_mut(&r.key).ok_or_else(missing)?;
+            check_version(&what, old.rver, r.vector.rver)?;
+            old.rver = r.vector.rver;
+            let new = r.vector;
+            if let Some(c) = r.vrpc {
+                edit(&mut old.pointers, c, &new.pointers, &what, "VRPT")?;
+            }
+            if let Some(c) = r.sgcc {
+                // Soundings keep their coordinates in SG3D.
+                if old.sg2d.is_empty() && !old.sg3d.is_empty() {
+                    edit(&mut old.sg3d, c, &new.sg3d, &what, "SG3D")?;
+                } else {
+                    edit(&mut old.sg2d, c, &new.sg2d, &what, "SG2D")?;
+                }
+            } else if !new.sg2d.is_empty() {
+                // SG2D without SGCC replaces them all (as GDAL does,
+                // GDAL issue 5306).
+                old.sg2d = new.sg2d;
+            }
+            set_attributes(&mut old.attrs, &new.attrs);
+        }
+        ruin => return Err(format!("{what} has an unknown update instruction {ruin}")),
+    }
+    Ok(())
+}
+
+fn apply_feature(raw: &mut Raw, r: FeatureRecord) -> Result<(), String> {
+    let rcid = r.feature.rcid;
+    let what = format!("feature {rcid}");
+    let found = raw
+        .feature_index
+        .get(&rcid)
+        .copied()
+        .filter(|&i| raw.features.get(i).is_some_and(Option::is_some));
+    let missing = || format!("{what} is not in the chart");
+    match r.ruin {
+        1 => {
+            if found.is_some() {
+                return Err(format!("{what} is inserted but already exists"));
+            }
+            raw.feature_index.insert(rcid, raw.features.len());
+            raw.features.push(Some(r.feature));
+        }
+        2 => {
+            let i = found.ok_or_else(missing)?;
+            let old = raw.features[i].as_ref().ok_or_else(missing)?;
+            check_version(&what, old.rver, r.feature.rver)?;
+            raw.features[i] = None;
+            raw.feature_index.remove(&rcid);
+        }
+        3 => {
+            let i = found.ok_or_else(missing)?;
+            let old = raw.features[i].as_mut().ok_or_else(missing)?;
+            check_version(&what, old.rver, r.feature.rver)?;
+            old.rver = r.feature.rver;
+            if let Some(c) = r.fspc {
+                edit(&mut old.pointers, c, &r.feature.pointers, &what, "FSPT")?;
+            }
+            // FFPC/FFPT (links between features) are not read.
+            set_attributes(&mut old.attrs, &r.feature.attrs);
+        }
+        ruin => return Err(format!("{what} has an unknown update instruction {ruin}")),
+    }
+    Ok(())
+}
+
+/// Apply a control field to `list` with the update's `rows`: insert
+/// `count` rows before row `index` (1-based; one past the end appends),
+/// delete `count` rows from `index`, or replace `count` rows from `index`.
+fn edit<T: Clone>(
+    list: &mut Vec<T>,
+    c: Control,
+    rows: &[T],
+    what: &str,
+    field: &str,
+) -> Result<(), String> {
+    let bad = || {
+        format!(
+            "{what}: {field} update (instruction {}, row {}, count {}) does not fit its {} rows",
+            c.instruction,
+            c.index,
+            c.count,
+            list.len()
+        )
+    };
+    let start = c.index.checked_sub(1).ok_or_else(bad)?;
+    let end = start.checked_add(c.count).ok_or_else(bad)?;
+    let given = rows.get(..c.count);
+    match c.instruction {
+        1 => {
+            let (true, Some(new)) = (start <= list.len(), given) else {
+                return Err(bad());
+            };
+            list.splice(start..start, new.iter().cloned());
+        }
+        2 => {
+            if end > list.len() {
+                return Err(bad());
+            }
+            list.drain(start..end);
+        }
+        3 => {
+            let (true, Some(new)) = (end <= list.len(), given) else {
+                return Err(bad());
+            };
+            list[start..end].clone_from_slice(new);
+        }
+        _ => return Err(bad()),
+    }
+    Ok(())
+}
+
+/// Set each attribute of `rows` in `attrs`; a value starting with the
+/// delete marker 0x7F removes the attribute (if it is there).
+fn set_attributes(attrs: &mut Vec<(u16, String)>, rows: &[(u16, String)]) {
+    for (code, value) in rows {
+        let at = attrs.iter().rposition(|(c, _)| c == code);
+        match (value.starts_with('\u{7f}'), at) {
+            (true, Some(i)) => {
+                attrs.remove(i);
+            }
+            (true, None) => {}
+            (false, Some(i)) => attrs[i].1.clone_from(value),
+            (false, None) => attrs.push((*code, value.clone())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(instruction: u8, index: usize, count: usize) -> Control {
+        Control {
+            instruction,
+            index,
+            count,
+        }
+    }
+
+    fn edited(ctl: Control, rows: &[u8]) -> Result<Vec<u8>, String> {
+        let mut list = vec![1, 2, 3];
+        edit(&mut list, ctl, rows, "edge 1", "VRPT").map(|()| list)
+    }
+
+    #[test]
+    fn edit_inserts_before_index() {
+        assert_eq!(edited(c(1, 1, 2), &[8, 9]), Ok(vec![8, 9, 1, 2, 3]));
+        assert_eq!(edited(c(1, 3, 1), &[8]), Ok(vec![1, 2, 8, 3]));
+        // One past the end appends.
+        assert_eq!(edited(c(1, 4, 1), &[8]), Ok(vec![1, 2, 3, 8]));
+    }
+
+    #[test]
+    fn edit_deletes_and_replaces_from_index() {
+        assert_eq!(edited(c(2, 2, 2), &[]), Ok(vec![1]));
+        assert_eq!(edited(c(3, 2, 2), &[8, 9]), Ok(vec![1, 8, 9]));
+    }
+
+    #[test]
+    fn edit_out_of_range_is_an_error_not_a_panic() {
+        for ctl in [
+            c(1, 0, 1),
+            c(1, 5, 1),
+            c(1, 1, 3),
+            c(2, 0, 1),
+            c(2, 3, 2),
+            c(2, usize::MAX, 2),
+            c(3, 3, 2),
+            c(3, 1, 2),
+            c(4, 1, 1),
+        ] {
+            let err = edited(ctl, &[8]).unwrap_err();
+            assert!(err.starts_with("edge 1: VRPT update"), "{err}");
+        }
+    }
+
+    #[test]
+    fn set_attributes_sets_adds_and_deletes() {
+        let mut attrs = vec![(75, "3".to_string()), (116, "A".to_string())];
+        let rows = [
+            (75, "4".to_string()),
+            (116, "\u{7f}".to_string()),
+            (301, "Bouée".to_string()),
+            (999, "\u{7f}".to_string()),
+        ];
+        set_attributes(&mut attrs, &rows);
+        assert_eq!(
+            attrs,
+            vec![(75, "4".to_string()), (301, "Bouée".to_string())]
+        );
+    }
+}

@@ -12,8 +12,10 @@ mod raw;
 #[cfg(test)]
 #[path = "../tests/support/s57_writer.rs"]
 mod raw_test_writer;
+mod update;
 
 pub use cell::{Feature, Geometry, Prim, S57Cell};
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
 pub use prepared::{PREPARED_VERSION, PreparedCell, depth_contours, open_prepared};
+pub use update::{UpdateIssue, update_files};

@@ -2,20 +2,21 @@
 
 //! The records of an S-57 cell as stored, read from ISO 8211 with their
 //! versions, pointers and masks kept whole. [`crate::cell`] builds features
-//! from them.
-
-// Versions, masks and the feature index are kept for applying updates; the
-// reader does not read them yet.
-#![allow(dead_code)]
+//! from them, after [`crate::update`] has merged any update files in.
+//!
+//! A base cell that repeats a record id keeps the first record with that id
+//! and drops the later ones, for vector and feature records alike, so an
+//! update always finds the record that is drawn.
 
 use crate::S57Error;
 use crate::iso8211::{DdrField, Field, Iso8211, Record, Value};
 use std::collections::HashMap;
 
-const RCNM_FE: u8 = 100;
+pub(crate) const RCNM_FE: u8 = 100;
 pub(crate) const RCNM_VI: u8 = 110;
 pub(crate) const RCNM_VC: u8 = 120;
 pub(crate) const RCNM_VE: u8 = 130;
+pub(crate) const RCNM_VF: u8 = 140;
 
 pub(crate) fn corrupt(msg: impl Into<String>) -> S57Error {
     S57Error::Corrupt(msg.into())
@@ -88,6 +89,16 @@ fn one_row<'a>(iso: &'a Iso8211, field: &Field) -> Result<(&'a DdrField, Vec<Val
     Ok((ddr, row))
 }
 
+/// A pointer's ORNT, USAG, TOPI or MASK: 255 (null) if the subfield is not
+/// described or its value is not a number from 0 to 255. A bad value only
+/// spoils one pointer, so it must not lose the whole cell.
+fn pointer_num(ddr: &DdrField, row: &[Value], label: &str) -> u8 {
+    col(ddr, label)
+        .ok()
+        .and_then(|i| int_as(row, i).ok())
+        .unwrap_or(255)
+}
+
 /// A numeric subfield that older files may lack: `default` if it is not
 /// described.
 fn opt_int_as<T: TryFrom<i64>>(
@@ -103,7 +114,7 @@ fn opt_int_as<T: TryFrom<i64>>(
 }
 
 /// A vector record as stored: coordinates still in file units.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct RawVector {
     /// RVER: the record's version.
     pub rver: u16,
@@ -119,9 +130,14 @@ pub(crate) struct RawVector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VectorPointer {
     pub target: (u8, u32),
+    // Not read for drawing: edges are drawn whole.
+    #[allow(dead_code)]
     pub ornt: u8,
+    #[allow(dead_code)]
     pub usag: u8,
     pub topi: u8,
+    // Read for masked edges in a later step.
+    #[allow(dead_code)]
     pub mask: u8,
 }
 
@@ -143,10 +159,12 @@ pub(crate) struct Pointer {
     pub target: (u8, u32),
     pub ornt: u8,
     pub usag: u8,
+    // Read for masked edges in a later step.
+    #[allow(dead_code)]
     pub mask: u8,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RawFeature {
     pub rcid: u32,
     /// RVER: the record's version.
@@ -158,7 +176,7 @@ pub(crate) struct RawFeature {
 }
 
 /// What the reader needs of a cell, with the records kept whole.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Raw {
     pub name: Option<String>,
     pub edition: u32,
@@ -170,16 +188,66 @@ pub(crate) struct Raw {
     pub comf: Option<u32>,
     pub somf: Option<u32>,
     pub vectors: HashMap<(u8, u32), RawVector>,
-    /// In file order. A deleted feature becomes `None`, so order is kept.
+    /// In file order, inserted ones last. A deleted feature becomes
+    /// `None`, so order is kept.
     pub features: Vec<Option<RawFeature>>,
-    /// RCID to index in `features`.
+    /// RCID to index in `features`, for the features not deleted.
     pub feature_index: HashMap<u32, usize>,
+}
+
+/// An update control field (VRPC, SGCC, FSPC): what to do to the pointer
+/// or coordinate rows, from which row, to how many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Control {
+    /// 1 insert before row `index`, 2 delete, 3 replace.
+    pub instruction: u8,
+    /// 1-based.
+    pub index: usize,
+    pub count: usize,
+}
+
+/// A vector record as read from a file, with its update instruction.
+#[derive(Debug)]
+pub(crate) struct VectorRecord {
+    pub key: (u8, u32),
+    /// RUIN: 1 insert, 2 delete, 3 modify. 1 if not given (a base cell).
+    pub ruin: u8,
+    pub vector: RawVector,
+    pub vrpc: Option<Control>,
+    pub sgcc: Option<Control>,
+}
+
+/// A feature record as read from a file, with its update instruction.
+#[derive(Debug)]
+pub(crate) struct FeatureRecord {
+    /// RUIN: 1 insert, 2 delete, 3 modify. 1 if not given (a base cell).
+    pub ruin: u8,
+    pub feature: RawFeature,
+    pub fspc: Option<Control>,
 }
 
 impl Raw {
     pub fn read(iso: &Iso8211, records: &[Record]) -> Result<Raw, S57Error> {
-        let mut raw = Raw::default();
         // DSSI comes before the features that need its lexical level.
+        let mut raw = Raw::read_header(iso, records)?;
+        for rec in records {
+            if rec.fields.iter().any(|f| f.tag == "VRID") {
+                let r = read_vector(iso, rec)?;
+                raw.vectors.entry(r.key).or_insert(r.vector);
+            } else if rec.fields.iter().any(|f| f.tag == "FRID") {
+                let f = read_feature(iso, rec, raw.nall)?.feature;
+                if !raw.feature_index.contains_key(&f.rcid) {
+                    raw.feature_index.insert(f.rcid, raw.features.len());
+                    raw.features.push(Some(f));
+                }
+            }
+        }
+        Ok(raw)
+    }
+
+    /// The dataset fields only (DSID, DSSI, DSPM), no records.
+    pub fn read_header(iso: &Iso8211, records: &[Record]) -> Result<Raw, S57Error> {
+        let mut raw = Raw::default();
         for rec in records {
             for f in &rec.fields {
                 match f.tag.as_str() {
@@ -191,13 +259,6 @@ impl Raw {
                     "DSPM" => raw.read_dspm(iso, f)?,
                     _ => {}
                 }
-            }
-        }
-        for rec in records {
-            if rec.fields.iter().any(|f| f.tag == "VRID") {
-                raw.read_vector(iso, rec)?;
-            } else if rec.fields.iter().any(|f| f.tag == "FRID") {
-                raw.read_feature(iso, rec)?;
             }
         }
         Ok(raw)
@@ -233,114 +294,146 @@ impl Raw {
         self.somf = Some(int_as(&row, col(ddr, "SOMF")?)?);
         Ok(())
     }
+}
 
-    fn read_vector(&mut self, iso: &Iso8211, rec: &Record) -> Result<(), S57Error> {
-        let mut key = None;
-        let mut v = RawVector::default();
-        for f in &rec.fields {
-            match f.tag.as_str() {
-                "VRID" => {
-                    let (ddr, row) = one_row(iso, f)?;
-                    key = Some((
-                        int_as(&row, col(ddr, "RCNM")?)?,
-                        int_as(&row, col(ddr, "RCID")?)?,
-                    ));
-                    v.rver = opt_int_as(ddr, &row, "RVER", 0)?;
-                }
-                "ATTV" => v.attrs.extend(attributes(iso, f)?),
-                "SG2D" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (y, x) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?);
-                    for r in rows {
-                        v.sg2d.push((int(&r, y)?, int(&r, x)?));
-                    }
-                }
-                "SG3D" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (y, x, z) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?, col(ddr, "VE3D")?);
-                    for r in rows {
-                        v.sg3d.push((int(&r, y)?, int(&r, x)?, int(&r, z)?));
-                    }
-                }
-                "VRPT" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (n, t) = (col(ddr, "NAME")?, col(ddr, "TOPI")?);
-                    for r in rows {
-                        v.pointers.push(VectorPointer {
-                            target: name(&r, n)?,
-                            ornt: opt_int_as(ddr, &r, "ORNT", 255)?,
-                            usag: opt_int_as(ddr, &r, "USAG", 255)?,
-                            topi: int_as(&r, t)?,
-                            mask: opt_int_as(ddr, &r, "MASK", 255)?,
-                        });
-                    }
-                }
-                _ => {}
+/// An update control field: instruction, index, count.
+fn control(iso: &Iso8211, f: &Field, labels: [&str; 3]) -> Result<Control, S57Error> {
+    let (ddr, row) = one_row(iso, f)?;
+    Ok(Control {
+        instruction: int_as(&row, col(ddr, labels[0])?)?,
+        index: int_as(&row, col(ddr, labels[1])?)?,
+        count: int_as(&row, col(ddr, labels[2])?)?,
+    })
+}
+
+/// A record with a VRID.
+pub(crate) fn read_vector(iso: &Iso8211, rec: &Record) -> Result<VectorRecord, S57Error> {
+    let mut key = None;
+    let mut ruin = 1;
+    let mut vrpc = None;
+    let mut sgcc = None;
+    let mut v = RawVector::default();
+    for f in &rec.fields {
+        match f.tag.as_str() {
+            "VRID" => {
+                let (ddr, row) = one_row(iso, f)?;
+                key = Some((
+                    int_as(&row, col(ddr, "RCNM")?)?,
+                    int_as(&row, col(ddr, "RCID")?)?,
+                ));
+                v.rver = opt_int_as(ddr, &row, "RVER", 0)?;
+                ruin = opt_int_as(ddr, &row, "RUIN", 1)?;
             }
+            "ATTV" => v.attrs.extend(attributes(iso, f)?),
+            "VRPC" => vrpc = Some(control(iso, f, ["VPUI", "VPIX", "NVPT"])?),
+            "SGCC" => sgcc = Some(control(iso, f, ["CCUI", "CCIX", "CCNC"])?),
+            "SG2D" => {
+                let (ddr, rows) = decode(iso, f)?;
+                let (y, x) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?);
+                for r in rows {
+                    v.sg2d.push((int(&r, y)?, int(&r, x)?));
+                }
+            }
+            "SG3D" => {
+                let (ddr, rows) = decode(iso, f)?;
+                let (y, x, z) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?, col(ddr, "VE3D")?);
+                for r in rows {
+                    v.sg3d.push((int(&r, y)?, int(&r, x)?, int(&r, z)?));
+                }
+            }
+            "VRPT" => {
+                let (ddr, rows) = decode(iso, f)?;
+                let n = col(ddr, "NAME")?;
+                for r in rows {
+                    v.pointers.push(VectorPointer {
+                        target: name(&r, n)?,
+                        ornt: pointer_num(ddr, &r, "ORNT"),
+                        usag: pointer_num(ddr, &r, "USAG"),
+                        topi: pointer_num(ddr, &r, "TOPI"),
+                        mask: pointer_num(ddr, &r, "MASK"),
+                    });
+                }
+            }
+            _ => {}
         }
-        let key = key.ok_or_else(|| corrupt("vector record without VRID"))?;
-        self.vectors.insert(key, v);
-        Ok(())
     }
+    let key = key.ok_or_else(|| corrupt("vector record without VRID"))?;
+    Ok(VectorRecord {
+        key,
+        ruin,
+        vector: v,
+        vrpc,
+        sgcc,
+    })
+}
 
-    fn read_feature(&mut self, iso: &Iso8211, rec: &Record) -> Result<(), S57Error> {
-        let mut feature = None;
-        let mut attrs = Vec::new();
-        let mut pointers = Vec::new();
-        for f in &rec.fields {
-            match f.tag.as_str() {
-                "FRID" => {
-                    let (ddr, row) = one_row(iso, f)?;
-                    let rcnm: u8 = int_as(&row, col(ddr, "RCNM")?)?;
-                    if rcnm != RCNM_FE {
-                        return Err(corrupt(format!("FRID with record name {rcnm}")));
-                    }
-                    feature = Some((
-                        int_as(&row, col(ddr, "RCID")?)?,
-                        opt_int_as(ddr, &row, "RVER", 0)?,
-                        int_as(&row, col(ddr, "PRIM")?)?,
-                        int_as(&row, col(ddr, "OBJL")?)?,
-                    ));
+/// A record with an FRID. `nall` is the lexical level of its NATF.
+pub(crate) fn read_feature(
+    iso: &Iso8211,
+    rec: &Record,
+    nall: u8,
+) -> Result<FeatureRecord, S57Error> {
+    let mut feature = None;
+    let mut ruin = 1;
+    let mut fspc = None;
+    let mut attrs = Vec::new();
+    let mut pointers = Vec::new();
+    for f in &rec.fields {
+        match f.tag.as_str() {
+            "FRID" => {
+                let (ddr, row) = one_row(iso, f)?;
+                let rcnm: u8 = int_as(&row, col(ddr, "RCNM")?)?;
+                if rcnm != RCNM_FE {
+                    return Err(corrupt(format!("FRID with record name {rcnm}")));
                 }
-                "ATTF" => attrs.extend(attributes(iso, f)?),
-                // National attributes only add names and notes: one that
-                // cannot be read is left out rather than losing the cell.
-                "NATF" => {
-                    let natf = if self.nall == 2 {
-                        Ok(ucs2_attributes(&f.data))
-                    } else {
-                        attributes(iso, f)
-                    };
-                    attrs.extend(natf.unwrap_or_default());
-                }
-                "FSPT" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (n, o, u) = (col(ddr, "NAME")?, col(ddr, "ORNT")?, col(ddr, "USAG")?);
-                    for r in rows {
-                        pointers.push(Pointer {
-                            target: name(&r, n)?,
-                            ornt: int_as(&r, o)?,
-                            usag: int_as(&r, u)?,
-                            mask: opt_int_as(ddr, &r, "MASK", 255)?,
-                        });
-                    }
-                }
-                _ => {}
+                feature = Some((
+                    int_as(&row, col(ddr, "RCID")?)?,
+                    opt_int_as(ddr, &row, "RVER", 0)?,
+                    int_as(&row, col(ddr, "PRIM")?)?,
+                    int_as(&row, col(ddr, "OBJL")?)?,
+                ));
+                ruin = opt_int_as(ddr, &row, "RUIN", 1)?;
             }
+            "ATTF" => attrs.extend(attributes(iso, f)?),
+            // National attributes only add names and notes: one that
+            // cannot be read is left out rather than losing the cell.
+            "NATF" => {
+                let natf = if nall == 2 {
+                    Ok(ucs2_attributes(&f.data))
+                } else {
+                    attributes(iso, f)
+                };
+                attrs.extend(natf.unwrap_or_default());
+            }
+            "FSPC" => fspc = Some(control(iso, f, ["FSUI", "FSIX", "NSPT"])?),
+            "FSPT" => {
+                let (ddr, rows) = decode(iso, f)?;
+                let n = col(ddr, "NAME")?;
+                for r in rows {
+                    pointers.push(Pointer {
+                        target: name(&r, n)?,
+                        ornt: pointer_num(ddr, &r, "ORNT"),
+                        usag: pointer_num(ddr, &r, "USAG"),
+                        mask: pointer_num(ddr, &r, "MASK"),
+                    });
+                }
+            }
+            _ => {}
         }
-        let (rcid, rver, prim, objl) =
-            feature.ok_or_else(|| corrupt("feature record without FRID"))?;
-        self.feature_index.insert(rcid, self.features.len());
-        self.features.push(Some(RawFeature {
+    }
+    let (rcid, rver, prim, objl) = feature.ok_or_else(|| corrupt("feature record without FRID"))?;
+    Ok(FeatureRecord {
+        ruin,
+        feature: RawFeature {
             rcid,
             rver,
             prim,
             objl,
             attrs,
             pointers,
-        }));
-        Ok(())
-    }
+        },
+        fspc,
+    })
 }
 
 /// ATTF (or a Latin-1 NATF): attribute code and value per row.
@@ -459,6 +552,62 @@ mod tests {
     #[test]
     fn keeps_dsid_issue_date() {
         assert_eq!(raw().issue_date, "20261220");
+    }
+
+    /// A copy of the first record with field `tag` whose RCID (bytes 1-4
+    /// of the field) is changed to `rcid`.
+    fn copy_as(records: &[Record], tag: &str, from: u32, rcid: u32) -> Record {
+        let mut rec = records
+            .iter()
+            .find(|r| {
+                r.fields
+                    .iter()
+                    .any(|f| f.tag == tag && f.data[1..5] == from.to_le_bytes())
+            })
+            .unwrap()
+            .clone();
+        let f = rec.fields.iter_mut().find(|f| f.tag == tag).unwrap();
+        f.data[1..5].copy_from_slice(&rcid.to_le_bytes());
+        rec
+    }
+
+    #[test]
+    fn duplicate_rcid_keeps_the_first_record() {
+        let bytes = cell_bytes(&CellSpec::default());
+        let (iso, mut records) = Iso8211::open(&bytes).unwrap();
+        // C_AGGR (7) again as feature 6 (BOYLAT); the buoy node (VI 2)
+        // again as VI 1 (the soundings).
+        let dup_feature = copy_as(&records, "FRID", 7, 6);
+        let dup_vector = copy_as(&records, "VRID", 2, 1);
+        records.extend([dup_feature, dup_vector]);
+        let raw = Raw::read(&iso, &records).unwrap();
+        assert_eq!(raw.features.len(), 8);
+        assert_eq!(feature(&raw, 6).objl, 17);
+        assert_eq!(raw.vectors[&(110, 1)].sg3d.len(), 3);
+    }
+
+    #[test]
+    fn bad_pointer_numbers_become_null() {
+        let ddr = DdrField {
+            tag: "VRPT".into(),
+            name: String::new(),
+            repeating: true,
+            subfields: ["NAME", "ORNT", "USAG", "TOPI"]
+                .iter()
+                .map(|l| (l.to_string(), crate::SubfieldFormat::Ascii(None)))
+                .collect(),
+        };
+        let row = [
+            Value::Bytes(vec![120, 1, 0, 0, 0]),
+            Value::Text("x".into()),
+            Value::Int(300),
+            Value::Int(2),
+        ];
+        assert_eq!(pointer_num(&ddr, &row, "ORNT"), 255);
+        assert_eq!(pointer_num(&ddr, &row, "USAG"), 255);
+        assert_eq!(pointer_num(&ddr, &row, "TOPI"), 2);
+        // Not described.
+        assert_eq!(pointer_num(&ddr, &row, "MASK"), 255);
     }
 
     #[test]

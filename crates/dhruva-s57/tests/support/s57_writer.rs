@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Test-support S-57 base cell writer. Writes one small cell with the same
-//! DDR layout as NOAA cells: DSID/DSSI, DSPM, connected and isolated nodes,
-//! edges and the features listed on [`write_cell`].
+//! Test-support S-57 writer. Writes one small base cell with the same DDR
+//! layout as NOAA cells: DSID/DSSI, DSPM, connected and isolated nodes,
+//! edges and the features listed on [`cell_bytes`]; and update files
+//! (`.001`, …) for it with the DDR of a NOAA update file.
 #![allow(dead_code)]
 
 #[path = "iso8211_writer.rs"]
@@ -87,12 +88,27 @@ pub const UNKNOWN_CLASS: u16 = 9999;
 /// Attribute code not in the catalogue.
 pub const UNKNOWN_ATTR: u16 = 9998;
 
-const RCNM_DS: u8 = 10;
-const RCNM_DP: u8 = 20;
-const RCNM_FE: u8 = 100;
-const RCNM_VI: u8 = 110;
-const RCNM_VC: u8 = 120;
-const RCNM_VE: u8 = 130;
+// RCIDs of the base cell's records.
+
+pub const M_COVR_RCID: u32 = 1;
+pub const DEPARE_RCID: u32 = 2;
+pub const DEPCNT_RCID: u32 = 3;
+pub const SOUNDG_RCID: u32 = 4;
+pub const LNDARE_RCID: u32 = 5;
+pub const BOYLAT_RCID: u32 = 6;
+pub const C_AGGR_RCID: u32 = 7;
+pub const UNKNOWN_RCID: u32 = 8;
+/// The isolated node of the soundings.
+pub const SOUNDINGS_NODE_RCID: u32 = 1;
+/// The isolated node of the buoy (BOYLAT and the unknown-class feature).
+pub const BUOY_NODE_RCID: u32 = 2;
+
+pub const RCNM_DS: u8 = 10;
+pub const RCNM_DP: u8 = 20;
+pub const RCNM_FE: u8 = 100;
+pub const RCNM_VI: u8 = 110;
+pub const RCNM_VC: u8 = 120;
+pub const RCNM_VE: u8 = 130;
 
 const PRIM_POINT: u8 = 1;
 const PRIM_LINE: u8 = 2;
@@ -467,4 +483,226 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
 /// Write the cell to `path`.
 pub fn write_cell(path: &Path, spec: CellSpec) {
     std::fs::write(path, cell_bytes(&spec)).unwrap();
+}
+
+// Update files.
+
+/// The DDR of an update file: the base's without DSPM, plus the update
+/// control fields VRPC, SGCC, FFPC and FSPC.
+fn update_ddr() -> Vec<DdrSpec> {
+    let control = |tag: &str, name: &str, labels: &[&str]| {
+        DdrSpec::new(tag, name, false, labels, "(b11,2b12)")
+    };
+    let mut out: Vec<DdrSpec> = ddr().into_iter().filter(|d| d.tag != "DSPM").collect();
+    out.extend([
+        control(
+            "VRPC",
+            "Vector record pointer control field",
+            &["VPUI", "VPIX", "NVPT"],
+        ),
+        control(
+            "SGCC",
+            "Coordinate control field",
+            &["CCUI", "CCIX", "CCNC"],
+        ),
+        control(
+            "FFPC",
+            "Feature record to feature object pointer control field",
+            &["FFUI", "FFIX", "NFPT"],
+        ),
+        control(
+            "FSPC",
+            "Feature record to spatial record pointer control field",
+            &["FSUI", "FSIX", "NSPT"],
+        ),
+    ]);
+    out
+}
+
+/// An update file for the cell named `name`.
+#[derive(Clone, Debug)]
+pub struct UpdateSpec {
+    /// Written to DSNM as `<name>.<update as 3 digits>`.
+    pub name: String,
+    pub edition: u32,
+    pub update: u32,
+    pub records: Vec<UpdateRecord>,
+}
+
+/// One record of an update file. RVER is the record's new version: the
+/// base's records have version 1.
+#[derive(Clone, Debug)]
+pub enum UpdateRecord {
+    /// Insert an isolated node with RCID `rcid` at `at` (lat, lon) and a
+    /// point feature with RCID `rcid` on it.
+    InsertPoint {
+        rcid: u32,
+        objl: u16,
+        attrs: Vec<(u16, String)>,
+        at: (f64, f64),
+    },
+    DeleteFeature {
+        rcid: u32,
+        rver: u16,
+    },
+    /// Modify a feature's attributes (ATTF rows). A value of `"\x7f"`
+    /// deletes the attribute.
+    ModifyAttrs {
+        rcid: u32,
+        rver: u16,
+        set: Vec<(u16, String)>,
+    },
+    /// Move a node: replace its first coordinate (SGCC modify, index 1).
+    MoveNode {
+        rcnm: u8,
+        rcid: u32,
+        rver: u16,
+        to: (f64, f64),
+    },
+    /// A record's fields as given (the `0001` field is added).
+    Raw(Vec<(String, Vec<u8>)>),
+}
+
+/// ISDT written to an update file's DSID: `2027MMDD` with MMDD = 0100 +
+/// the update number (update 1: `20270101`).
+pub fn update_issue_date(update: u32) -> String {
+    format!("2027{:04}", 100 + update)
+}
+
+/// A VRID or FRID-style key: `NAME` then RVER and RUIN.
+pub fn vrid(rcnm: u8, rcid: u32, rver: u16, ruin: u8) -> (String, Vec<u8>) {
+    let mut v = name(rcnm, rcid);
+    v.extend(b12(rver));
+    v.extend(b11(ruin));
+    field("VRID", v)
+}
+
+/// FRID for an update. PRIM, GRUP and OBJL are only meaningful on insert.
+pub fn frid(rcid: u32, prim: u8, objl: u16, rver: u16, ruin: u8) -> (String, Vec<u8>) {
+    let mut v = name(RCNM_FE, rcid);
+    v.extend(b11(prim));
+    v.extend(b11(2)); // GRUP
+    v.extend(b12(objl));
+    v.extend(b12(rver));
+    v.extend(b11(ruin));
+    field("FRID", v)
+}
+
+/// A control field (VRPC, SGCC, FFPC, FSPC): instruction, 1-based index,
+/// count.
+pub fn control(tag: &str, ui: u8, ix: u16, n: u16) -> (String, Vec<u8>) {
+    let mut v = b11(ui);
+    v.extend(b12(ix));
+    v.extend(b12(n));
+    field(tag, v)
+}
+
+/// ATTF (or NATF, or ATTV) rows.
+pub fn attf(tag: &str, rows: &[(u16, &str)]) -> (String, Vec<u8>) {
+    let mut v = Vec::new();
+    for &(code, val) in rows {
+        v.extend(b12(code));
+        v.extend(ascii_ut(val));
+    }
+    field(tag, v)
+}
+
+/// FSPT rows: (RCNM, RCID, ORNT, USAG, MASK).
+pub fn fspt(rows: &[(u8, u32, u8, u8, u8)]) -> (String, Vec<u8>) {
+    let mut v = Vec::new();
+    for &(rcnm, id, ornt, usag, mask) in rows {
+        v.extend(name(rcnm, id));
+        v.extend([ornt, usag, mask]);
+    }
+    field("FSPT", v)
+}
+
+/// SG2D rows in degrees (lat, lon), at the base cell's default COMF.
+pub fn sg2d(pts: &[(f64, f64)]) -> (String, Vec<u8>) {
+    let comf = f64::from(CellSpec::default().comf);
+    let mut v = Vec::new();
+    for &(lat, lon) in pts {
+        v.extend(b24((lat * comf).round() as i32));
+        v.extend(b24((lon * comf).round() as i32));
+    }
+    field("SG2D", v)
+}
+
+pub fn update_bytes(spec: &UpdateSpec) -> Vec<u8> {
+    let mut records: Vec<Rec> = Vec::new();
+    let mut push = |fields: Vec<(String, Vec<u8>)>| {
+        let id = records.len() as u16 + 1;
+        let mut rec = vec![field("0001", b12(id))];
+        rec.extend(fields);
+        records.push(rec);
+    };
+
+    let mut dsid = name(RCNM_DS, 1);
+    dsid.extend(b11(2)); // EXPP: revision
+    dsid.extend(b11(5)); // INTU
+    dsid.extend(ascii_ut(&format!("{}.{:03}", spec.name, spec.update)));
+    dsid.extend(ascii_ut(&spec.edition.to_string()));
+    dsid.extend(ascii_ut(&spec.update.to_string()));
+    dsid.extend(b"20261220"); // UADT
+    dsid.extend(update_issue_date(spec.update).bytes()); // ISDT
+    dsid.extend(b"03.1"); // STED
+    dsid.extend(b11(1)); // PRSP: ENC
+    dsid.extend(ascii_ut("")); // PSDN
+    dsid.extend(ascii_ut("2.0")); // PRED
+    dsid.extend(b11(1)); // PROF
+    dsid.extend(b12(550)); // AGEN
+    dsid.extend(ascii_ut("Dhruva test update"));
+    let mut dssi = b11(2); // DSTR
+    dssi.extend(b11(1)); // AALL
+    dssi.extend(b11(1)); // NALL
+    for _ in 0..8 {
+        dssi.extend(b14(0));
+    }
+    push(vec![field("DSID", dsid), field("DSSI", dssi)]);
+
+    for r in &spec.records {
+        match r {
+            UpdateRecord::InsertPoint {
+                rcid,
+                objl,
+                attrs,
+                at,
+            } => {
+                push(vec![vrid(RCNM_VI, *rcid, 1, 1), sg2d(&[*at])]);
+                let rows: Vec<(u16, &str)> = attrs.iter().map(|(c, v)| (*c, v.as_str())).collect();
+                let mut fields = vec![frid(*rcid, PRIM_POINT, *objl, 1, 1)];
+                if !rows.is_empty() {
+                    fields.push(attf("ATTF", &rows));
+                }
+                fields.push(fspt(&[(RCNM_VI, *rcid, 255, 255, 255)]));
+                push(fields);
+            }
+            UpdateRecord::DeleteFeature { rcid, rver } => {
+                push(vec![frid(*rcid, 0, 0, *rver, 2)]);
+            }
+            UpdateRecord::ModifyAttrs { rcid, rver, set } => {
+                let rows: Vec<(u16, &str)> = set.iter().map(|(c, v)| (*c, v.as_str())).collect();
+                push(vec![frid(*rcid, 0, 0, *rver, 3), attf("ATTF", &rows)]);
+            }
+            UpdateRecord::MoveNode {
+                rcnm,
+                rcid,
+                rver,
+                to,
+            } => {
+                push(vec![
+                    vrid(*rcnm, *rcid, *rver, 3),
+                    control("SGCC", 3, 1, 1),
+                    sg2d(&[*to]),
+                ]);
+            }
+            UpdateRecord::Raw(fields) => push(fields.clone()),
+        }
+    }
+    write_iso8211(&update_ddr(), &records)
+}
+
+/// Write the update file to `path`.
+pub fn write_update(path: &Path, spec: &UpdateSpec) {
+    std::fs::write(path, update_bytes(spec)).unwrap();
 }
