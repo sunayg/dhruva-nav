@@ -8,6 +8,7 @@ license.workspace = true
 dhruva-core = { path = "../dhruva-core" }
 dhruva-charts = { path = "../dhruva-charts" }
 dhruva-s52 = { path = "../dhruva-s52" }
+dhruva-s57 = { path = "../dhruva-s57" }
 tiny-skia.workspace = true
 serde_json.workspace = true
 serde.workspace = true

@@ -347,6 +347,7 @@ dependencies = [
  "dhruva-charts",
  "dhruva-core",
  "dhruva-s52",
+ "dhruva-s57",
  "image",
  "rusqlite",
  "serde",

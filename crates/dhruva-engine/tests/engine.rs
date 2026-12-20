@@ -1850,4 +1850,62 @@ mod vectors {
         assert!((size_mm[0] - f32::from(rect[2]) * 25.4 / 96.0).abs() < 1e-4);
         assert!((size_mm[1] - f32::from(rect[3]) * 25.4 / 96.0).abs() < 1e-4);
     }
+
+    #[test]
+    fn rescan_prunes_prepared() {
+        let f = fixture((0.0, 5.0));
+        let prepared = f.root.join("data").join("prepared");
+        let e = open_fx(&f);
+        assert_eq!(prepared_files(&prepared).len(), 1);
+        let empty = f.root.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let errs = e.set_chart_dirs(vec![empty]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(prepared_files(&prepared).is_empty());
+    }
+
+    #[test]
+    fn first_scan_prunes_prepared() {
+        let f = fixture((0.0, 5.0));
+        let prepared = f.root.join("data").join("prepared");
+        drop(open_fx(&f));
+        // A prepared cell no chart uses any more.
+        let orphan = prepared.join("0123456789abcdef.dpc");
+        std::fs::write(&orphan, b"old").unwrap();
+        let e = open_fx(&f);
+        assert_eq!(e.charts().len(), 1);
+        assert!(!orphan.exists());
+        assert_eq!(prepared_files(&prepared).len(), 1);
+    }
+
+    #[test]
+    fn incomplete_scan_does_not_prune() {
+        let f = fixture((0.0, 5.0));
+        let prepared = f.root.join("data").join("prepared");
+        let e = open_fx(&f);
+        let before = prepared_files(&prepared);
+        assert_eq!(before.len(), 1);
+        // A chart folder that cannot be read (a card not mounted): its
+        // cells may come back, so their prepared copies stay.
+        let errs = e.set_chart_dirs(vec![f.root.join("not-mounted")]);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(e.charts().is_empty());
+        assert_eq!(prepared_files(&prepared), before);
+    }
+
+    #[test]
+    fn update_issue_in_chart_errors() {
+        let f = fixture((0.0, 5.0));
+        let bad = f.charts.join("DH5TEST1.001");
+        std::fs::write(&bad, b"not an update file").unwrap();
+        let e = open(config(&f.root, &f.clock));
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, bad);
+        assert!(errs[0].1.contains("may be out of date"), "{}", errs[0].1);
+        assert_eq!(e.chart_errors(), errs);
+        // The cell is still listed and drawn.
+        assert_eq!(e.charts().len(), 1);
+        assert!(tile_bytes(&e, enc_tile()).is_some());
+    }
 }

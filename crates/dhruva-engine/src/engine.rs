@@ -22,6 +22,10 @@
 //!   folder never delays the watch. Until it ends the chart set is empty;
 //!   it then sends `ChartsChanged`. A `set_chart_dirs` meanwhile wins: the
 //!   first scan's result is dropped if the chart set changed under it.
+//! * After a scan is installed, prepared ENC cells (`.dpc`) no chart uses
+//!   are deleted, with only `rescan` held (so no other scan is preparing
+//!   cells meanwhile), and only if every chart folder could be read. The
+//!   first scan prunes after it has sent `ChartsChanged`.
 //! * `subscribers` is a leaf lock: nothing else is taken while it is held.
 //!   Events are sent while `core` is held so that every subscriber sees them
 //!   in the order they happened (sending on an unbounded channel never
@@ -64,6 +68,7 @@ use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, S52Settings, VectorRequest,
     build_draw_list,
 };
+use dhruva_s57::prune_prepared;
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
@@ -188,8 +193,8 @@ struct Charts {
     /// The active group (`None`: all charts), as last saved.
     group: Option<ChartGroup>,
     hidden: HashSet<PathBuf>,
-    /// The first scan has finished (installed or dropped) and its event
-    /// has been sent.
+    /// The first scan has finished (installed or dropped), its event has
+    /// been sent and its prepared cells pruned.
     first_scan_done: bool,
     /// The S-52 display settings, as last saved.
     s52: S52Settings,
@@ -316,16 +321,45 @@ fn usable_for_nav(fix: &PositionFix) -> bool {
             .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
 }
 
+/// A chart scan, errors as text.
+struct Scanned {
+    catalog: Arc<Catalog>,
+    errors: Vec<(PathBuf, String)>,
+    /// Every chart folder was read (see `ScanReport::complete`).
+    complete: bool,
+}
+
 /// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
 /// runs).
-fn scan(dirs: &[PathBuf], options: &ScanOptions) -> (Arc<Catalog>, Vec<(PathBuf, String)>) {
+fn scan(dirs: &[PathBuf], options: &ScanOptions) -> Scanned {
     let report = Catalog::scan_with_options(dirs, options);
     let errors = report
         .errors
         .into_iter()
         .map(|(p, e)| (p, e.to_string()))
         .collect();
-    (Arc::new(report.catalog), errors)
+    Scanned {
+        catalog: Arc::new(report.catalog),
+        errors,
+        complete: report.complete,
+    }
+}
+
+/// Delete the prepared cells (`.dpc`) in `options.prepared_dir` that no
+/// ENC of `catalog` uses. Only after a complete scan: the cells of a chart
+/// folder that could not be read (a card not mounted) may come back.
+/// Called with `rescan` held and no other engine lock.
+fn prune(catalog: &Catalog, complete: bool, options: &ScanOptions) {
+    if !complete {
+        return;
+    }
+    let keep: Vec<PathBuf> = catalog
+        .charts()
+        .into_iter()
+        .filter(|c| c.kind == ChartKind::Enc)
+        .map(|c| c.path.clone())
+        .collect();
+    prune_prepared(&options.prepared_dir, &keep);
 }
 
 /// The tile, if it is on the world at a zoom the renderers draw.
@@ -814,14 +848,16 @@ impl Engine {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let (catalog, scan_errors) = scan(&dirs, &self.inner.scan_options);
-        errors.extend(scan_errors.iter().cloned());
+        let scanned = scan(&dirs, &self.inner.scan_options);
+        errors.extend(scanned.errors.iter().cloned());
         let renderer = {
             let mut c = lock(&self.inner.charts);
             c.dirs = dirs;
-            c.install(catalog, scan_errors);
+            c.install(scanned.catalog.clone(), scanned.errors);
             c.renderer.clone()
         };
+        // `rescan` is still held: no other scan is writing cells meanwhile.
+        prune(&scanned.catalog, scanned.complete, &self.inner.scan_options);
         warm(renderer);
         self.inner.emit(EngineEvent::ChartsChanged);
         errors
@@ -1236,7 +1272,7 @@ impl Drop for Engine {
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions) {
-    let (catalog, errors) = scan(&dirs, &options);
+    let scanned = scan(&dirs, &options);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
         let mut c = lock(&inner.charts);
@@ -1245,13 +1281,21 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions) {
         // here, from the settings as they are now.
         let fresh = !c.scanned;
         if fresh {
-            c.install(catalog, errors);
+            c.install(scanned.catalog.clone(), scanned.errors);
         }
         fresh.then(|| c.renderer.clone())
     };
     if let Some(renderer) = installed {
         warm(renderer);
         inner.emit(EngineEvent::ChartsChanged);
+        // Not while a `set_chart_dirs` scans: its new cells are not in
+        // this catalog. If one has installed since, this catalog is no
+        // longer the chart set, and that scan has pruned already.
+        let _rescan = lock(&inner.rescan);
+        let current = lock(&inner.charts).catalog.clone();
+        if Arc::ptr_eq(&current, &scanned.catalog) {
+            prune(&scanned.catalog, scanned.complete, &options);
+        }
     }
     lock(&inner.charts).first_scan_done = true;
     inner.first_scan.notify_all();

@@ -162,6 +162,41 @@ fn update_issues_survive_in_meta() {
 }
 
 #[test]
+fn unstattable_update_does_not_fail_cell() {
+    let f = fixture(CellSpec::default());
+    // A dangling link: listed as an update file, but cannot be stat'ed.
+    std::os::unix::fs::symlink(f.dir.path().join("gone"), f.update_path(1)).unwrap();
+    let c = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(c.cell.update, 0);
+    assert_eq!(c.meta.update_issues.len(), 1, "{:?}", c.meta.update_issues);
+    assert_eq!(c.meta.update_issues[0].file, "DH5TEST1.001");
+    let meta = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(meta.update_issues, c.meta.update_issues);
+    // Once the link points at a real update, the cell is prepared again.
+    std::fs::remove_file(f.update_path(1)).unwrap();
+    f.write_update(1);
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().update, 1);
+}
+
+#[test]
+fn huge_meta_length_does_not_allocate() {
+    let f = fixture(CellSpec::default());
+    prepared_meta(&f.cell, &f.cache).unwrap();
+    let dpc = dpc_files(&f.cache).remove(0);
+    let mut bytes = std::fs::read(&dpc).unwrap();
+    // A meta length of 60 MiB (under the cap) in a file of a few kB.
+    bytes[12..16].copy_from_slice(&(60u32 << 20).to_le_bytes());
+    bytes.truncate(64);
+    std::fs::write(&dpc, &bytes).unwrap();
+    let meta = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(meta.name, "DH5TEST1");
+    assert_eq!(
+        open_prepared(&f.cell, &f.cache).unwrap().cell.name,
+        "DH5TEST1"
+    );
+}
+
+#[test]
 fn prune_keeps_live_cells_and_own_temp() {
     let f = fixture(CellSpec::default());
     open_prepared(&f.cell, &f.cache).unwrap();

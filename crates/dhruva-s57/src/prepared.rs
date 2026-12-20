@@ -330,10 +330,23 @@ fn source_stamp(source: &Path) -> Result<SourceStamp, S57Error> {
 }
 
 /// Stamps of the base and of every update file now beside it, base first.
+///
+/// An update file that cannot be stat'ed (a dangling link, or one deleted
+/// since it was listed) does not fail the cell: it gets a stamp no real
+/// file has (size `u64::MAX`, mtime 0), and reading the cell reports it as
+/// an update that could not be applied.
 fn current_stamps(base: &Path) -> Result<Vec<SourceStamp>, S57Error> {
     let mut stamps = vec![source_stamp(base)?];
     for (_, update) in update_files(base) {
-        stamps.push(source_stamp(&update)?);
+        let stamp = source_stamp(&update).unwrap_or_else(|_| SourceStamp {
+            file: update
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            size: u64::MAX,
+            mtime_ns: 0,
+        });
+        stamps.push(stamp);
     }
     Ok(stamps)
 }
@@ -356,12 +369,17 @@ fn decode_exact<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
 }
 
 /// The meta of a `.dpc`, if its prefix is intact and it was made from
-/// `stamps`. Reads only the prefix, never the cell.
+/// `stamps`. Reads only the prefix, never the cell. A meta length past the
+/// end of the file is a damaged file, found before any buffer is made.
 fn read_dpc_meta(path: &Path, stamps: &[SourceStamp]) -> Option<CellMeta> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut head = [0u8; PREFIX_LEN];
     file.read_exact(&mut head).ok()?;
     let meta_len = parse_prefix(&head)?;
+    let file_len = file.metadata().ok()?.len();
+    if u64::try_from(PREFIX_LEN + meta_len).ok()? > file_len {
+        return None;
+    }
     let mut bytes = vec![0u8; meta_len];
     file.read_exact(&mut bytes).ok()?;
     let meta: CellMeta = decode_exact(&bytes)?;
