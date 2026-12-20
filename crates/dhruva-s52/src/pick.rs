@@ -17,14 +17,29 @@ use dhruva_s57::{Feature, Geometry, PreparedCell};
 
 /// Most objects one pick lists.
 const MAX_PICKED: usize = 50;
-/// Deepest zoom a pick is worked out at.
-const MAX_ZOOM: f64 = 30.0;
+/// Deepest tile zoom the vector layer draws.
+pub const MAX_TILE_ZOOM: u8 = 22;
+
+/// The zoom of the vector tiles drawn at map zoom `zoom`: `round(zoom)`
+/// kept in 0..=[`MAX_TILE_ZOOM`]. This mirrors the app's vector layer
+/// (`app/lib/map/vector/vector_layer.dart`, `camera.zoom.round().clamp(0,
+/// 22)`), so pick decides SCAMIN at the view the map shows (ruling R7b).
+/// Both round halves away from zero. Not finite: 0.
+pub fn tile_zoom(zoom: f64) -> u8 {
+    if zoom.is_finite() {
+        zoom.round().clamp(0.0, f64::from(MAX_TILE_ZOOM)) as u8
+    } else {
+        0
+    }
+}
 
 /// Where to pick and how the chart is seen there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PickRequest {
     pub at: LatLon,
-    /// The map's zoom, fractional (Web Mercator, 256 px tiles).
+    /// The map's zoom, fractional (Web Mercator, 256 px tiles). The view
+    /// scale is that of the tiles drawn at it ([`tile_zoom`]); `radius_px`
+    /// is in pixels at this zoom.
     pub zoom: f64,
     /// How near a point or line must be, in pixels at `zoom`.
     pub radius_px: f32,
@@ -56,8 +71,10 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
     if !req.zoom.is_finite() || !req.at.lat.is_finite() || !req.at.lon.is_finite() {
         return Vec::new();
     }
-    let zoom = req.zoom.clamp(0.0, MAX_ZOOM);
-    let z = zoom.floor() as u8;
+    // The tile zoom sets the view scale (SCAMIN); the map's own zoom sets
+    // how far a pixel reaches.
+    let zoom = req.zoom;
+    let z = tile_zoom(zoom);
     let tile = tile_at(req.at, z);
     let px_per_mm = sane_px_per_mm(req.px_per_mm);
     let fr = Frame::new(tile, px_per_mm);

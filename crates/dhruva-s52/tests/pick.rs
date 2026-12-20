@@ -6,10 +6,10 @@
 #[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
 mod s57_writer;
 
-use dhruva_core::{Bounds, LatLon, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s52::{
     DisplayCategory, LOGICAL_PX_PER_MM, Library, PickRequest, Picked, RasterClip, S52Settings,
-    pick, select_lookup,
+    pick, select_lookup, view_scale,
 };
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, write_cell};
@@ -433,4 +433,39 @@ fn pick_cell_without_coverage_uses_bounds() {
     // Alone, outside its bounds: nothing.
     let alone = [&fine];
     assert!(pick(&alone, &request(outside, 16.0), lib()).is_empty());
+}
+
+/// The tile at zoom `z` that holds `p`.
+fn tile_at(p: LatLon, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(p, z);
+    TileId {
+        z,
+        x: (x / 256.0).floor() as u32,
+        y: (y / 256.0).floor() as u32,
+    }
+}
+
+#[test]
+fn pick_uses_layer_tile_zoom() {
+    // Ruling R7b: the vector layer draws tiles at round(zoom), so pick
+    // decides SCAMIN at that zoom. The writer's buoy (SCAMIN 22 000) is
+    // hidden at tile zoom n and shown at n + 1.
+    let w = written(CellSpec::default());
+    let cells = [&w.cell];
+    let buoy_at = ll(BUOY.0, BUOY.1);
+    let n = (0..22u8)
+        .find(|&z| {
+            view_scale(tile_at(buoy_at, z), LOGICAL_PX_PER_MM) > 22_000.0
+                && view_scale(tile_at(buoy_at, z + 1), LOGICAL_PX_PER_MM) < 22_000.0
+        })
+        .expect("a zoom where SCAMIN switches");
+    let has_buoy = |zoom: f64| {
+        classes(&cells, &pick(&cells, &request(buoy_at, zoom), lib()))
+            .contains(&"BOYLAT".to_string())
+    };
+    let n = f64::from(n);
+    assert!(!has_buoy(n));
+    assert!(!has_buoy(n + 0.4));
+    assert!(has_buoy(n + 0.6), "drawn at tile zoom {}", n + 1.0);
+    assert!(has_buoy(n + 1.0));
 }

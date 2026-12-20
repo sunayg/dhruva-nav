@@ -32,6 +32,6 @@ pub use library::{
     S52Error, SymbolDef,
 };
 pub use paint::paint;
-pub use pick::{PickRequest, Picked, pick};
+pub use pick::{MAX_TILE_ZOOM, PickRequest, Picked, pick, tile_zoom};
 pub use portray::{CellContext, portray, portray_lookup, scamin_exempt, select_lookup};
 pub use settings::S52Settings;
