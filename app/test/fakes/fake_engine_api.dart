@@ -124,6 +124,10 @@ class FakeEngineApi extends EngineApi {
   ObjectsAtDto objectsAtResult = const ObjectsAtDto(objects: []);
   final objectsAtRequests = <(double, double, double, double, double)>[];
 
+  /// When set, [objectsAt] returns what this gives (to hold a request
+  /// open, or to fail it).
+  Future<ObjectsAtDto> Function(double lat, double lon)? onObjectsAt;
+
   @override
   Future<ObjectsAtDto> objectsAt(
     double lat,
@@ -133,6 +137,8 @@ class FakeEngineApi extends EngineApi {
     double pxPerMm,
   ) {
     objectsAtRequests.add((lat, lon, zoom, radiusPx, pxPerMm));
+    final hook = onObjectsAt;
+    if (hook != null) return hook(lat, lon);
     return Future.value(objectsAtResult);
   }
 

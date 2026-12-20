@@ -212,7 +212,7 @@ class BridgeEngineApi extends EngineApi {
     double zoom,
     double radiusPx,
     double pxPerMm,
-  ) => _engine.objectsAt(
+  ) async => _engine.objectsAt(
     lat: lat,
     lon: lon,
     zoom: zoom,

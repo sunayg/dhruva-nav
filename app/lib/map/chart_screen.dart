@@ -23,10 +23,12 @@ import '../tracks/tracks_screen.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/simulator_banner.dart';
+import 'chart_objects_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
 import 'overlays.dart';
+import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
 
 export '../widgets/simulator_banner.dart';
@@ -521,6 +523,38 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _addEditPoint(LatLng at) => _edit?.add(at);
 
+  /// Counts taps, so only the answer to the latest one is shown.
+  int _pickSeq = 0;
+
+  /// A tap on the chart: a point while editing a route, else the objects of
+  /// the vector chart under it.
+  void _onMapTap(LatLng at) {
+    if (_edit != null) {
+      _addEditPoint(at);
+      return;
+    }
+    _showObjectsAt(at);
+  }
+
+  Future<void> _showObjectsAt(LatLng at) async {
+    final seq = ++_pickSeq;
+    final ObjectsAtDto found;
+    try {
+      found = await widget.api.objectsAt(
+        at.latitude,
+        at.longitude,
+        _map.camera.zoom,
+        DhruvaSizes.of(context).pickRadius,
+        logicalPxPerMm(),
+      );
+    } catch (e) {
+      debugPrint('objectsAt failed: $e');
+      return;
+    }
+    if (!mounted || seq != _pickSeq || _edit != null) return;
+    await showChartObjectsSheet(context, found);
+  }
+
   Future<void> _tapEditPoint(int i) async {
     final edit = _edit;
     if (edit == null) return;
@@ -826,7 +860,7 @@ class _ChartScreenState extends State<ChartScreen> {
                         ),
                         onMapReady: () => _mapReady = true,
                         onPositionChanged: _onMapMoved,
-                        onTap: (_, at) => _addEditPoint(at),
+                        onTap: (_, at) => _onMapTap(at),
                         onLongPress: (_, at) => _dropMark(at),
                       ),
                       children: [
