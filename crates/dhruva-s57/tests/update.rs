@@ -284,6 +284,57 @@ fn pointer_and_sounding_edits_apply() {
     assert_eq!(rings.len(), 2);
 }
 
+/// SG3D rows (lat, lon, depth in metres) at the default COMF and SOMF.
+fn sg3d(rows: &[(f64, f64, f64)]) -> (String, Vec<u8>) {
+    let mut v = Vec::new();
+    for &(lat, lon, depth) in rows {
+        for n in [lat * 1e7, lon * 1e7, depth * 10.0] {
+            v.extend((n.round() as i32).to_le_bytes());
+        }
+    }
+    ("SG3D".into(), v)
+}
+
+fn depths(cell: &S57Cell) -> Vec<f64> {
+    let soundg = cell.features.iter().find(|f| f.class == "SOUNDG").unwrap();
+    let Geometry::Soundings(s) = &soundg.geometry else {
+        panic!("not soundings");
+    };
+    s.iter().map(|(_, d)| *d).collect()
+}
+
+#[test]
+fn modify_soundings_without_sgcc_replaces_them() {
+    let f = fixture();
+    f.update(
+        1,
+        vec![UpdateRecord::Raw(vec![
+            vrid(RCNM_VI, SOUNDINGS_NODE_RCID, 2, 3),
+            sg3d(&[(40.03, -73.97, 3.1), (40.05, -73.92, 6.4)]),
+        ])],
+    );
+    let cell = f.open();
+    assert!(cell.update_issues.is_empty(), "{:?}", cell.update_issues);
+    assert_eq!(cell.update, 1);
+    assert_eq!(depths(&cell), vec![3.1, 6.4]);
+}
+
+#[test]
+fn sgcc_with_sg3d_rows_edits_soundings() {
+    let f = fixture();
+    f.update(
+        1,
+        vec![UpdateRecord::Raw(vec![
+            vrid(RCNM_VI, SOUNDINGS_NODE_RCID, 2, 3),
+            control("SGCC", 1, 4, 1),
+            sg3d(&[(40.09, -73.93, 20.5)]),
+        ])],
+    );
+    let cell = f.open();
+    assert!(cell.update_issues.is_empty(), "{:?}", cell.update_issues);
+    assert_eq!(depths(&cell), vec![4.2, 7.5, 12.3, 20.5]);
+}
+
 #[test]
 fn updates_apply_in_order() {
     let f = fixture();

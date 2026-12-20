@@ -219,17 +219,24 @@ fn apply_vector(raw: &mut Raw, r: VectorRecord) -> Result<(), String> {
             if let Some(c) = r.vrpc {
                 edit(&mut old.pointers, c, &new.pointers, &what, "VRPT")?;
             }
-            if let Some(c) = r.sgcc {
-                // Soundings keep their coordinates in SG3D.
-                if old.sg2d.is_empty() && !old.sg3d.is_empty() {
-                    edit(&mut old.sg3d, c, &new.sg3d, &what, "SG3D")?;
-                } else {
-                    edit(&mut old.sg2d, c, &new.sg2d, &what, "SG2D")?;
+            // Soundings keep their coordinates in SG3D: the update's SG3D
+            // rows, or (for a delete, which has no rows) a target with
+            // SG3D and no SG2D.
+            let soundings = !new.sg3d.is_empty()
+                || (new.sg2d.is_empty() && old.sg2d.is_empty() && !old.sg3d.is_empty());
+            match (r.sgcc, soundings) {
+                (Some(c), true) => edit(&mut old.sg3d, c, &new.sg3d, &what, "SG3D")?,
+                (Some(c), false) => edit(&mut old.sg2d, c, &new.sg2d, &what, "SG2D")?,
+                // Coordinates without SGCC replace them all (as GDAL does
+                // for SG2D, GDAL issue 5306), so none are silently lost.
+                (None, _) => {
+                    if !new.sg2d.is_empty() {
+                        old.sg2d = new.sg2d;
+                    }
+                    if !new.sg3d.is_empty() {
+                        old.sg3d = new.sg3d;
+                    }
                 }
-            } else if !new.sg2d.is_empty() {
-                // SG2D without SGCC replaces them all (as GDAL does,
-                // GDAL issue 5306).
-                old.sg2d = new.sg2d;
             }
             set_attributes(&mut old.attrs, &new.attrs);
         }
