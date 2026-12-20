@@ -5,7 +5,7 @@
 #[path = "support/s57_writer.rs"]
 mod s57_writer;
 
-use dhruva_s57::{Geometry, S57Cell, update_files};
+use dhruva_s57::{Geometry, S57Cell, UpdateIssueKind, update_files};
 use s57_writer::{
     BOYLAT_RCID, BUOY, BUOY_NODE_RCID, CellSpec, DEPARE_RCID, DEPCNT_RCID, LNDARE_RCID, RCNM_VE,
     RCNM_VI, SOUNDINGS_NODE_RCID, UpdateRecord, UpdateSpec, control, frid, fspt, update_bytes,
@@ -428,6 +428,7 @@ fn truncated_update_is_reported() {
     assert_eq!(boylat(&cell).attrs["COLOUR"], "3");
     assert_eq!(cell.update_issues.len(), 1);
     assert_eq!(cell.update_issues[0].file, "DH5TEST1.001");
+    assert_eq!(cell.update_issues[0].kind, UpdateIssueKind::Stale);
     assert!(cell.update_issues[0].message.contains("may be out of date"));
 }
 
@@ -468,6 +469,7 @@ fn gap_stops() {
     assert_eq!(cell.update_issues.len(), 1, "{:?}", cell.update_issues);
     let issue = &cell.update_issues[0];
     assert_eq!(issue.file, "DH5TEST1.002");
+    assert_eq!(issue.kind, UpdateIssueKind::Stale);
     assert!(issue.message.contains("update 2 is missing"), "{issue:?}");
     assert!(issue.message.contains("may be out of date"), "{issue:?}");
 }
@@ -482,10 +484,29 @@ fn other_edition_update_ignored() {
     assert_eq!(cell.update_issues.len(), 1);
     let issue = &cell.update_issues[0];
     assert_eq!(issue.file, "DH5TEST1.001");
+    assert_eq!(issue.kind, UpdateIssueKind::Ignored);
     assert_eq!(
         issue.message,
         "belongs to edition 6, not edition 7; ignored"
     );
+}
+
+#[test]
+fn cancellation_update_marks_cell_cancelled() {
+    // S-57 Part 3, §8: an update with EDTN 0 cancels the cell.
+    let f = fixture();
+    f.update(1, vec![set_colour(2, "4")])
+        .update_of(0, 2, vec![])
+        .update(3, vec![set_colour(3, "5")]);
+    let cell = f.open();
+    assert_eq!(cell.update, 1);
+    assert_eq!(boylat(&cell).attrs["COLOUR"], "4");
+    // Nothing after the cancellation is read.
+    assert_eq!(cell.update_issues.len(), 1, "{:?}", cell.update_issues);
+    let issue = &cell.update_issues[0];
+    assert_eq!(issue.file, "DH5TEST1.002");
+    assert_eq!(issue.kind, UpdateIssueKind::Cancelled);
+    assert!(issue.message.contains("cancelled"), "{issue:?}");
 }
 
 #[test]

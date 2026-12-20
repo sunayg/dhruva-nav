@@ -21,4 +21,4 @@ pub use prepared::{
     CellMeta, PREPARED_VERSION, PreparedCell, SourceStamp, depth_contours, open_prepared,
     prepared_meta, prune_prepared,
 };
-pub use update::{UpdateIssue, update_files};
+pub use update::{UpdateIssue, UpdateIssueKind, update_files};

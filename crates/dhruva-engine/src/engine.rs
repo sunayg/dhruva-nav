@@ -74,7 +74,9 @@ use dhruva_s52::{
     S52Settings, VectorRequest, build_draw_list, pick, tile_zoom,
 };
 use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
-use dhruva_s57::{CellMeta, Feature, PreparedCell, Prim, prune_prepared};
+use dhruva_s57::{
+    CellMeta, Feature, PreparedCell, Prim, UpdateIssue, UpdateIssueKind, prune_prepared,
+};
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
@@ -133,7 +135,9 @@ pub struct CellSummary {
     /// Compilation scale denominator, as in the chart list (when the cell
     /// gives none, `S57Cell::NO_SCALE`).
     pub scale: u32,
-    /// Set when some update files could not be applied.
+    /// Set when the producer has cancelled the cell, or when some of its
+    /// update files could not be applied; not for ignored files of
+    /// another edition.
     pub warning: Option<String>,
 }
 
@@ -147,6 +151,8 @@ pub struct ObjectsAt {
 
 /// Shown with a cell some of whose updates could not be applied.
 const OUT_OF_DATE: &str = "Some updates could not be applied; this chart may be out of date.";
+/// Shown with a cell its producer has cancelled.
+const CANCELLED: &str = "This chart has been cancelled by its producer and should not be used.";
 /// Most bytes of a TXTDSC/NTXTDS file read.
 const TEXT_MAX_BYTES: u64 = 16 * 1024;
 
@@ -510,7 +516,20 @@ fn cell_summary(meta: &CellMeta) -> CellSummary {
         update: meta.update,
         issue_date: meta.issue_date.clone(),
         scale: meta.scale(),
-        warning: (!meta.update_issues.is_empty()).then(|| OUT_OF_DATE.to_string()),
+        warning: cell_warning(&meta.update_issues).map(str::to_string),
+    }
+}
+
+/// The warning shown with a cell with these update issues: cancelled
+/// before out of date; none for ignored files of another edition.
+fn cell_warning(issues: &[UpdateIssue]) -> Option<&'static str> {
+    let has = |kind| issues.iter().any(|i| i.kind == kind);
+    if has(UpdateIssueKind::Cancelled) {
+        Some(CANCELLED)
+    } else if has(UpdateIssueKind::Stale) {
+        Some(OUT_OF_DATE)
+    } else {
+        None
     }
 }
 

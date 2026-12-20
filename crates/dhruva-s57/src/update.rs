@@ -17,11 +17,26 @@ use crate::raw::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// An update file that could not be applied, or was ignored.
+/// What an [`UpdateIssue`] means for the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateIssueKind {
+    /// An update of the cell's edition could not be applied: the cell is
+    /// shown up to the update before it and may be out of date.
+    Stale,
+    /// A leftover file of another edition, skipped. Harmless.
+    Ignored,
+    /// An update with EDTN 0: the producer has cancelled the cell (S-57
+    /// Part 3, §8). It should not be used.
+    Cancelled,
+}
+
+/// An update file that could not be applied, was ignored, or cancels the
+/// cell.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateIssue {
     /// File name, e.g. `US5NY1BE.003`.
     pub file: String,
+    pub kind: UpdateIssueKind,
     pub message: String,
 }
 
@@ -63,7 +78,8 @@ pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
 /// the base's own update number. Returns what could not be applied.
 ///
 /// A file of another edition is named and ignored, whatever its number, so
-/// an old edition's updates beside a new edition raise no gap.
+/// an old edition's updates beside a new edition raise no gap. A file with
+/// edition 0 cancels the cell: it is named and nothing after it is read.
 pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
     let stem = base
         .file_stem()
@@ -86,10 +102,23 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
         // A file that cannot be read counts as this edition's.
         let update = UpdateFile::read(&path);
         if let Ok(u) = &update
+            && u.head.edition == 0
+        {
+            issues.push(UpdateIssue {
+                file,
+                kind: UpdateIssueKind::Cancelled,
+                message: "edition 0: the chart is cancelled by its producer and should \
+                          not be used"
+                    .into(),
+            });
+            break;
+        }
+        if let Ok(u) = &update
             && u.head.edition != raw.edition
         {
             issues.push(UpdateIssue {
                 file,
+                kind: UpdateIssueKind::Ignored,
                 message: format!(
                     "belongs to edition {}, not edition {}; ignored",
                     u.head.edition, raw.edition
@@ -100,6 +129,7 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
         if n > expected {
             issues.push(UpdateIssue {
                 file: format!("{stem}.{expected:03}"),
+                kind: UpdateIssueKind::Stale,
                 message: stale(&format!("update {expected} is missing"), raw.update),
             });
             break;
@@ -117,6 +147,7 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
             Err(reason) => {
                 issues.push(UpdateIssue {
                     file,
+                    kind: UpdateIssueKind::Stale,
                     message: stale(&reason, raw.update),
                 });
                 break;

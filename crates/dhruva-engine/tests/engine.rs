@@ -2068,6 +2068,39 @@ mod vectors {
         );
     }
 
+    /// The cell's warning in `objects_at` with `update` (edition `edition`)
+    /// beside it as DH5TEST1.001.
+    fn warning_with_update(edition: u32) -> Option<String> {
+        let f = fixture((0.0, 5.0));
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition,
+                update: 1,
+                records: Vec::new(),
+            },
+        );
+        let e = open(config(&f.root, &f.clock));
+        // Listed in the chart errors either way.
+        assert_eq!(e.set_chart_dirs(vec![f.charts.clone()]).len(), 1);
+        objects(&e, BUOY.0, BUOY.1, 17.0).cell.unwrap().warning
+    }
+
+    #[test]
+    fn objects_at_no_warning_for_ignored_update() {
+        // A leftover update of another edition is harmless.
+        assert_eq!(warning_with_update(6), None);
+    }
+
+    #[test]
+    fn objects_at_warns_of_cancelled_cell() {
+        assert_eq!(
+            warning_with_update(0).as_deref(),
+            Some("This chart has been cancelled by its producer and should not be used.")
+        );
+    }
+
     #[test]
     fn objects_at_reads_txtdsc() {
         let f = fixture((0.0, 5.0));
