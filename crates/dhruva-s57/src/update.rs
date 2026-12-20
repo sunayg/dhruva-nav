@@ -80,11 +80,15 @@ pub fn update_files(base: &Path) -> Vec<(u32, PathBuf)> {
 /// A file of another edition is named and ignored, whatever its number, so
 /// an old edition's updates beside a new edition raise no gap. A file with
 /// edition 0 cancels the cell: it is named and nothing after it is read.
+/// A file whose DSID names another cell is refused, as a failed update:
+/// its edition says nothing about this cell.
 pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
     let stem = base
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // The cell's own name (DSNM without extension), else its file's.
+    let cell_name = raw.name.clone().unwrap_or_else(|| stem.clone());
     let mut issues = Vec::new();
     let mut expected = raw.update.saturating_add(1);
     for (n, path) in update_files(base) {
@@ -101,7 +105,14 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
         };
         // A file that cannot be read counts as this edition's.
         let update = UpdateFile::read(&path);
+        let own = |u: &UpdateFile| {
+            u.head
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&cell_name))
+        };
         if let Ok(u) = &update
+            && own(u)
             && u.head.edition == 0
         {
             issues.push(UpdateIssue {
@@ -114,6 +125,7 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
             break;
         }
         if let Ok(u) = &update
+            && own(u)
             && u.head.edition != raw.edition
         {
             issues.push(UpdateIssue {
@@ -134,9 +146,13 @@ pub(crate) fn apply_updates(raw: &mut Raw, base: &Path) -> Vec<UpdateIssue> {
             });
             break;
         }
-        let checked = update.and_then(|u| match u.head.update {
-            m if m == n => Ok(u),
-            m => Err(format!("says in its DSID that it is update {m}")),
+        let checked = update.and_then(|u| match (own(&u), u.head.update) {
+            (false, _) => Err(format!(
+                "is an update of cell {}, not of {cell_name}",
+                u.head.name.as_deref().unwrap_or("?")
+            )),
+            (true, m) if m == n => Ok(u),
+            (true, m) => Err(format!("says in its DSID that it is update {m}")),
         });
         match checked.and_then(|u| u.apply(raw)) {
             Ok(next) => {

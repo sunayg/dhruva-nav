@@ -496,6 +496,46 @@ fn update_cut_at_a_record_boundary_is_refused() {
     }
 }
 
+/// Update `update` of the cell named `name`, written as DH5TEST1's.
+fn write_update_named(f: &Fixture, name: &str, edition: u32, update: u32) {
+    let spec = UpdateSpec {
+        name: name.into(),
+        edition,
+        update,
+        records: vec![set_colour(2, "4")],
+    };
+    write_update(&f.path(update), &spec);
+}
+
+#[test]
+fn update_of_another_cell_is_refused() {
+    // Of the same edition, or of another (then it is not "ignored": the
+    // file is not this cell's at all).
+    for edition in [7, 6] {
+        let f = fixture();
+        write_update_named(&f, "DH5TEST2", edition, 1);
+        let cell = f.open();
+        assert_eq!(cell.update, 0);
+        assert_eq!(boylat(&cell).attrs["COLOUR"], "3");
+        assert_eq!(cell.update_issues.len(), 1, "{:?}", cell.update_issues);
+        let issue = &cell.update_issues[0];
+        assert_eq!(issue.file, "DH5TEST1.001");
+        assert_eq!(issue.kind, UpdateIssueKind::Stale);
+        assert!(issue.message.contains("DH5TEST2"), "{issue:?}");
+        assert!(issue.message.contains("may be out of date"), "{issue:?}");
+    }
+}
+
+#[test]
+fn update_dsnm_matched_ignoring_case() {
+    let f = fixture();
+    write_update_named(&f, "dh5test1", 7, 1);
+    let cell = f.open();
+    assert!(cell.update_issues.is_empty(), "{:?}", cell.update_issues);
+    assert_eq!(cell.update, 1);
+    assert_eq!(boylat(&cell).attrs["COLOUR"], "4");
+}
+
 #[test]
 fn mislabelled_update_is_refused() {
     let f = fixture();
