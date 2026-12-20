@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../widgets/dhruva_page.dart';
+import 'chart_group_edit_screen.dart';
+
+/// "All charts", then the chart groups with Rename and Delete, and
+/// "New group". Tapping a group opens it in the editor.
+class ChartGroupsScreen extends StatefulWidget {
+  const ChartGroupsScreen({super.key, required this.api});
+
+  final EngineApi api;
+
+  @override
+  State<ChartGroupsScreen> createState() => _ChartGroupsScreenState();
+}
+
+class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
+  List<ChartGroupDto> _groups = const [];
+  String? _error;
+
+  EngineApi get _api => widget.api;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  void _reload() {
+    try {
+      _groups = _api.listChartGroups();
+      _error = null;
+    } catch (e) {
+      _error = 'Could not read the chart groups: ${errorText(e)}';
+    }
+  }
+
+  /// Saves [make] of the typed name; the engine's error, if any, in words.
+  String? _save(ChartGroupDto Function(String name) make, String name) {
+    try {
+      _api.saveChartGroup(make(name));
+      return null;
+    } catch (e) {
+      return errorText(e);
+    }
+  }
+
+  Future<void> _new() async {
+    final id = _api.newChartGroupId();
+    final saved = await askGroupName(
+      context,
+      title: 'New group',
+      initial: '',
+      save: (name) => _save(
+        (n) => ChartGroupDto(id: id, name: n, elements: const []),
+        name,
+      ),
+    );
+    if (!saved || !mounted) return;
+    setState(_reload);
+    final group = _groups.where((g) => g.id == id).firstOrNull;
+    if (group != null) await _edit(group);
+  }
+
+  Future<void> _rename(ChartGroupDto g) async {
+    final saved = await askGroupName(
+      context,
+      title: 'Rename group',
+      initial: g.name,
+      save: (name) => _save(
+        (n) => ChartGroupDto(id: g.id, name: n, elements: g.elements),
+        name,
+      ),
+    );
+    if (saved && mounted) setState(_reload);
+  }
+
+  Future<void> _delete(ChartGroupDto g) async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Delete group ${g.name}?',
+      body: 'The charts themselves are not deleted.',
+    );
+    if (!ok || !mounted) return;
+    setState(() {
+      try {
+        _api.deleteChartGroup(g.id);
+        _reload();
+      } catch (e) {
+        _error = errorText(e);
+      }
+    });
+  }
+
+  Future<void> _edit(ChartGroupDto g) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChartGroupEditScreen(api: _api, group: g),
+      ),
+    );
+    if (mounted) setState(_reload);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    return DhruvaPage(
+      api: _api,
+      title: 'Chart groups',
+      child: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          SizedBox(
+            height: 56,
+            child: FilledButton.icon(
+              key: const Key('newGroupButton'),
+              onPressed: _new,
+              icon: const Icon(Icons.add),
+              label: const Text('New group'),
+            ),
+          ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(_error!, style: text.titleMedium),
+            ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 64),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('All charts', style: text.titleLarge),
+                  Text(
+                    'Every chart in the chart folders. Not editable.',
+                    style: text.bodyLarge,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          for (final g in _groups) ...[
+            const Divider(height: 1),
+            InkWell(
+              key: Key('editGroup_${g.id}'),
+              onTap: () => _edit(g),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 64),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(g.name, style: text.titleLarge)),
+                      IconButton(
+                        key: Key('renameGroup_${g.id}'),
+                        tooltip: 'Rename',
+                        constraints: const BoxConstraints.tightFor(
+                          width: 56,
+                          height: 56,
+                        ),
+                        onPressed: () => _rename(g),
+                        icon: const Icon(Icons.edit),
+                      ),
+                      IconButton(
+                        key: Key('deleteGroup_${g.id}'),
+                        tooltip: 'Delete',
+                        constraints: const BoxConstraints.tightFor(
+                          width: 56,
+                          height: 56,
+                        ),
+                        onPressed: () => _delete(g),
+                        icon: const Icon(Icons.delete),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Asks for a group name and calls [save] with it, which returns the
+/// engine's error or null. An error shows under the field and the dialog
+/// stays open. True once saved.
+Future<bool> askGroupName(
+  BuildContext context, {
+  required String title,
+  required String initial,
+  required String? Function(String name) save,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (_) =>
+          _GroupNameDialog(title: title, initial: initial, save: save),
+    ) ??
+    false;
+
+/// Owns its text controller, so it is disposed with the dialog.
+class _GroupNameDialog extends StatefulWidget {
+  const _GroupNameDialog({
+    required this.title,
+    required this.initial,
+    required this.save,
+  });
+
+  final String title;
+  final String initial;
+  final String? Function(String name) save;
+
+  @override
+  State<_GroupNameDialog> createState() => _GroupNameDialogState();
+}
+
+class _GroupNameDialogState extends State<_GroupNameDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _ok() {
+    final error = widget.save(_controller.text);
+    if (error == null) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() => _error = error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      key: const Key('nameField'),
+      controller: _controller,
+      autofocus: true,
+      style: Theme.of(context).textTheme.titleLarge,
+      decoration: InputDecoration(labelText: 'Name', errorText: _error),
+      onSubmitted: (_) => _ok(),
+    ),
+    actions: [
+      TextButton(
+        key: const Key('cancelButton'),
+        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        onPressed: () => Navigator.of(context).pop(false),
+        child: const Text('Cancel'),
+      ),
+      TextButton(
+        key: const Key('okButton'),
+        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        onPressed: _ok,
+        child: const Text('OK'),
+      ),
+    ],
+  );
+}
