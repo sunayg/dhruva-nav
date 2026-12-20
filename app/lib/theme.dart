@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine/engine_api.dart';
+import 'settings/ui_prefs.dart';
 
 /// Night red, as in the brief.
 const nightRed = Color(0xFFB00000);
@@ -55,8 +56,127 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   }
 }
 
+/// Control sizes for the Size setting. Comfortable is the touch-first
+/// size; Compact gives the chart more room on a laptop. No tap target in
+/// either is under 40, and instrument numerals never go below 40.
+@immutable
+class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
+  const DhruvaSizes._({
+    required this.density,
+    required this.icon,
+    required this.fab,
+    required this.fabIcon,
+    required this.tile,
+    required this.button,
+    required this.buttonMinWidth,
+    required this.smallButton,
+    required this.bigButton,
+    required this.stripMin,
+    required this.bannerMin,
+    required this.numeral,
+    required this.instrumentLabel,
+    required this.instrumentPadV,
+    required this.instrumentSpacing,
+  });
+
+  static const comfortable = DhruvaSizes._(
+    density: UiDensity.comfortable,
+    icon: 32,
+    fab: 64,
+    fabIcon: 34,
+    tile: 64,
+    button: 56,
+    buttonMinWidth: 96,
+    smallButton: 48,
+    bigButton: 64,
+    stripMin: 56,
+    bannerMin: 48,
+    numeral: 44,
+    instrumentLabel: 18,
+    instrumentPadV: 6,
+    instrumentSpacing: 24,
+  );
+
+  static const compact = DhruvaSizes._(
+    density: UiDensity.compact,
+    icon: 24,
+    fab: 40,
+    fabIcon: 24,
+    tile: 48,
+    button: 40,
+    buttonMinWidth: 64,
+    smallButton: 40,
+    bigButton: 48,
+    stripMin: 40,
+    bannerMin: 40,
+    numeral: 40,
+    instrumentLabel: 14,
+    instrumentPadV: 2,
+    instrumentSpacing: 16,
+  );
+
+  static DhruvaSizes forDensity(UiDensity d) => switch (d) {
+    UiDensity.comfortable => comfortable,
+    UiDensity.compact => compact,
+  };
+
+  /// The sizes in [context]'s theme; Comfortable if the theme has none.
+  static DhruvaSizes of(BuildContext context) =>
+      Theme.of(context).extension<DhruvaSizes>() ?? comfortable;
+
+  final UiDensity density;
+  final double icon;
+  final double fab;
+  final double fabIcon;
+
+  /// List rows and settings rows.
+  final double tile;
+
+  /// Buttons and the Back button: height, and a dialog button's width.
+  final double button;
+  final double buttonMinWidth;
+
+  /// Buttons inside list rows (routes, tracks).
+  final double smallButton;
+
+  /// The main button of a bar (route editing Done).
+  final double bigButton;
+
+  /// Minimum heights of the anchor strip and the GPS-off banner.
+  final double stripMin;
+  final double bannerMin;
+
+  /// Instrument strip.
+  final double numeral;
+  final double instrumentLabel;
+  final double instrumentPadV;
+  final double instrumentSpacing;
+
+  /// A dialog button's minimum size.
+  Size get dialogButton => Size(buttonMinWidth, button);
+
+  /// A list-row button's minimum size.
+  Size get rowButton => Size(buttonMinWidth, smallButton);
+
+  bool get isCompact => density == UiDensity.compact;
+
+  TextStyle? pageTitle(TextTheme t) =>
+      isCompact ? t.titleLarge : t.headlineMedium;
+
+  @override
+  DhruvaSizes copyWith() => this;
+
+  /// No animation between sizes.
+  @override
+  DhruvaSizes lerp(DhruvaSizes? other, double t) =>
+      other == null || t < 0.5 ? this : other;
+}
+
 abstract final class DhruvaTheme {
-  static ThemeData of(ColourModeDto mode) => switch (mode) {
+  static ThemeData of(
+    ColourModeDto mode, {
+    UiDensity density = UiDensity.comfortable,
+  }) => switch (mode) {
     ColourModeDto.day => _build(
       brightness: Brightness.light,
       background: const Color(0xFFF4F4F0),
@@ -64,6 +184,7 @@ abstract final class DhruvaTheme {
       accent: const Color(0xFF0B3D91),
       onAccent: const Color(0xFFFFFFFF),
       container: const Color(0xFFE2E2DC),
+      sizes: DhruvaSizes.forDensity(density),
       colors: const DhruvaColors(
         boat: Color(0xFFC00060),
         boatOutline: Color(0xFF000000),
@@ -79,6 +200,7 @@ abstract final class DhruvaTheme {
       accent: const Color(0xFFE0C48A),
       onAccent: const Color(0xFF1A2226),
       container: const Color(0xFF2A3439),
+      sizes: DhruvaSizes.forDensity(density),
       colors: const DhruvaColors(
         boat: Color(0xFFE07030),
         boatOutline: Color(0xFF000000),
@@ -94,6 +216,7 @@ abstract final class DhruvaTheme {
       accent: nightRed,
       onAccent: _black,
       container: const Color(0xFF200000),
+      sizes: DhruvaSizes.forDensity(density),
       colors: const DhruvaColors(
         boat: nightRed,
         boatOutline: _black,
@@ -131,6 +254,7 @@ abstract final class DhruvaTheme {
     required Color onAccent,
     required Color container,
     required DhruvaColors colors,
+    required DhruvaSizes sizes,
   }) {
     final scheme = ColorScheme(
       brightness: brightness,
@@ -189,8 +313,16 @@ abstract final class DhruvaTheme {
       shadowColor: _black,
       textTheme: textTheme,
       primaryTextTheme: textTheme,
-      iconTheme: IconThemeData(color: text, size: 32),
-      extensions: [colors],
+      iconTheme: IconThemeData(color: text, size: sizes.icon),
+      extensions: [colors, sizes],
+      // Compact buttons are their own size, not padded out to 48; the
+      // smallest is still 40. Comfortable keeps the platform default.
+      materialTapTargetSize: sizes.isCompact
+          ? MaterialTapTargetSize.shrinkWrap
+          : null,
+      // Desktops default to VisualDensity.compact, which would take another
+      // 8 px off Compact's 40 px buttons. Comfortable keeps the default.
+      visualDensity: sizes.isCompact ? VisualDensity.standard : null,
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: background,
         foregroundColor: text,
@@ -198,8 +330,11 @@ abstract final class DhruvaTheme {
         focusColor: text.withAlpha(0x30),
         hoverColor: text.withAlpha(0x20),
         shape: fabShape,
-        iconSize: 34,
-        sizeConstraints: const BoxConstraints.tightFor(width: 64, height: 64),
+        iconSize: sizes.fabIcon,
+        sizeConstraints: BoxConstraints.tightFor(
+          width: sizes.fab,
+          height: sizes.fab,
+        ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: background,
@@ -229,7 +364,7 @@ abstract final class DhruvaTheme {
       listTileTheme: ListTileThemeData(
         iconColor: text,
         textColor: text,
-        minTileHeight: 64,
+        minTileHeight: sizes.tile,
         titleTextStyle: textTheme.titleLarge,
       ),
       scrollbarTheme: ScrollbarThemeData(

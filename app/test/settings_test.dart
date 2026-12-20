@@ -5,6 +5,7 @@ import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,8 @@ void main() {
   late AnchorWatch watch;
   late ValueNotifier<ColourModeDto> mode;
   final modesSet = <ColourModeDto>[];
+  late ValueNotifier<UiSize> size;
+  final sizesSet = <UiSize>[];
 
   setUp(() {
     api = FakeEngineApi();
@@ -51,6 +54,8 @@ void main() {
     )..start();
     mode = ValueNotifier(ColourModeDto.day);
     modesSet.clear();
+    size = ValueNotifier(UiSize.auto);
+    sizesSet.clear();
   });
   tearDown(() {
     watch.dispose();
@@ -75,6 +80,11 @@ void main() {
             modesSet.add(m);
             mode.value = m;
           },
+          size: size,
+          onSizeChanged: (s) {
+            sizesSet.add(s);
+            size.value = s;
+          },
           mapCentre: () => const LatLng(10.5, 70.25),
           platform: platform,
         ),
@@ -88,6 +98,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(watch.armed, isTrue);
   }
+
+  testWidgets('size_section_sets_size', (tester) async {
+    await pumpSettings(tester);
+    final compact = find.byKey(const Key('size_compact'));
+    await tester.ensureVisible(compact);
+    await tester.tap(compact);
+    await tester.pump();
+    expect(sizesSet, [UiSize.compact]);
+    expect(tester.widget(compact), isA<FilledButton>());
+  });
+
+  testWidgets('auto_label_shows_resolution', (tester) async {
+    await pumpSettings(tester);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('size_auto')),
+        matching: find.text('Auto (Comfortable)'),
+      ),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('adding_folder_calls_set_chart_dirs', (tester) async {
     api.dirs = ['/home/a/Charts'];

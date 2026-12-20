@@ -9,10 +9,12 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
 import 'charts_list_screen.dart';
 import 'settings_platform.dart';
+import 'ui_prefs.dart';
 
 const appName = 'Dhruva: Marine Navigator';
 const licenceLine = 'Free software under the GNU GPL v3 or later';
@@ -39,6 +41,8 @@ class SettingsScreen extends StatefulWidget {
     required this.watch,
     required this.mode,
     required this.onModeChanged,
+    required this.size,
+    required this.onSizeChanged,
     required this.mapCentre,
     this.platform,
   });
@@ -49,6 +53,10 @@ class SettingsScreen extends StatefulWidget {
   /// The colour mode now; the app sets the theme from it.
   final ValueListenable<ColourModeDto> mode;
   final ValueChanged<ColourModeDto> onModeChanged;
+
+  /// The Size choice now; the app sets the theme from it.
+  final ValueListenable<UiSize> size;
+  final ValueChanged<UiSize> onSizeChanged;
 
   /// Where the simulator starts: the centre of the chart.
   final LatLng Function() mapCentre;
@@ -349,13 +357,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             key: const Key('confirmCancel'),
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(false),
             child: const Text('Cancel'),
           ),
           TextButton(
             key: okKey,
-            style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
             onPressed: () => Navigator.of(dialog).pop(true),
             child: Text(okLabel),
           ),
@@ -423,6 +435,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 8),
           _modes(),
           const SizedBox(height: 32),
+          Text('Size', style: heading),
+          const SizedBox(height: 8),
+          _sizes(),
+          const SizedBox(height: 32),
           Text('About', key: const Key('aboutSection'), style: heading),
           const SizedBox(height: 8),
           ..._about(theme),
@@ -452,7 +468,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }) => InkWell(
     onTap: onChanged == null ? null : () => onChanged(!value),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 64),
+      constraints: BoxConstraints(minHeight: DhruvaSizes.of(context).tile),
       child: Row(
         children: [
           Expanded(
@@ -488,7 +504,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       for (var i = 0; i < _dirs.length; i++)
         ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
+          constraints: BoxConstraints(
+            minHeight: DhruvaSizes.of(context).button,
+          ),
           child: Row(
             children: [
               Expanded(
@@ -497,9 +515,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               IconButton(
                 key: Key('removeFolder$i'),
                 tooltip: 'Remove folder',
-                constraints: const BoxConstraints.tightFor(
-                  width: 56,
-                  height: 56,
+                constraints: BoxConstraints.tightFor(
+                  width: DhruvaSizes.of(context).button,
+                  height: DhruvaSizes.of(context).button,
                 ),
                 onPressed: _scanning ? null : () => _removeFolder(i),
                 icon: const Icon(Icons.delete),
@@ -509,7 +527,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       const SizedBox(height: 8),
       SizedBox(
-        height: 56,
+        height: DhruvaSizes.of(context).button,
         child: FilledButton.icon(
           key: const Key('addFolderButton'),
           onPressed: _scanning ? null : _addFolder,
@@ -519,7 +537,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       if (!_typing)
         SizedBox(
-          height: 56,
+          height: DhruvaSizes.of(context).button,
           child: TextButton(
             key: const Key('typePathButton'),
             onPressed: _scanning ? null : () => setState(() => _typing = true),
@@ -542,7 +560,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 8),
         SizedBox(
-          height: 56,
+          height: DhruvaSizes.of(context).button,
           child: OutlinedButton(
             key: const Key('folderPathAdd'),
             onPressed: _scanning ? null : _addTyped,
@@ -600,27 +618,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   );
 
+  // The labels go under the slider, not beside it: beside it they leave a
+  // narrow phone no room for the slider.
   List<Widget> _detailSlider(ThemeData theme) => [
-    ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 56),
-      child: Row(
-        children: [
-          Text('Less detail', style: theme.textTheme.titleMedium),
-          Expanded(
-            child: Slider(
-              key: const Key('chartDetailSlider'),
-              min: -5,
-              max: 5,
-              divisions: 10,
-              value: _detail.toDouble(),
-              label: _detail > 0 ? '+$_detail' : '$_detail',
-              onChanged: (v) => setState(() => _detail = v.round()),
-              onChangeEnd: _setDetail,
-            ),
-          ),
-          Text('More detail', style: theme.textTheme.titleMedium),
-        ],
+    SizedBox(
+      height: 56,
+      child: Slider(
+        key: const Key('chartDetailSlider'),
+        min: -5,
+        max: 5,
+        divisions: 10,
+        value: _detail.toDouble(),
+        label: _detail > 0 ? '+$_detail' : '$_detail',
+        onChanged: (v) => setState(() => _detail = v.round()),
+        onChangeEnd: _setDetail,
       ),
+    ),
+    Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: Text('Less detail', style: theme.textTheme.titleMedium),
+        ),
+        const SizedBox(width: 16),
+        Flexible(
+          child: Text(
+            'More detail',
+            textAlign: TextAlign.end,
+            style: theme.textTheme.titleMedium,
+          ),
+        ),
+      ],
     ),
     if (_detailError != null)
       _notice(theme, _detailError!, key: const Key('detailError')),
@@ -685,25 +713,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   ];
 
-  Widget _modes() => ValueListenableBuilder<ColourModeDto>(
-    valueListenable: widget.mode,
+  Widget _modes() => _choice(
+    listenable: widget.mode,
+    values: ColourModeDto.values,
+    keyPrefix: 'mode',
+    name: _modeName,
+    onChanged: widget.onModeChanged,
+  );
+
+  Widget _sizes() => _choice(
+    listenable: widget.size,
+    values: UiSize.values,
+    keyPrefix: 'size',
+    name: _sizeName,
+    onChanged: widget.onSizeChanged,
+  );
+
+  /// One button per value; the current one filled.
+  Widget _choice<T extends Enum>({
+    required ValueListenable<T> listenable,
+    required List<T> values,
+    required String keyPrefix,
+    required String Function(T) name,
+    required ValueChanged<T> onChanged,
+  }) => ValueListenableBuilder<T>(
+    valueListenable: listenable,
     builder: (context, current, _) => Row(
       children: [
-        for (final m in ColourModeDto.values) ...[
-          if (m != ColourModeDto.values.first) const SizedBox(width: 12),
+        for (final v in values) ...[
+          if (v != values.first) const SizedBox(width: 12),
           Expanded(
             child: SizedBox(
-              height: 56,
-              child: m == current
+              height: DhruvaSizes.of(context).button,
+              child: v == current
                   ? FilledButton(
-                      key: Key('mode_${m.name}'),
-                      onPressed: () => widget.onModeChanged(m),
-                      child: Text(_modeName(m)),
+                      key: Key('${keyPrefix}_${v.name}'),
+                      onPressed: () => onChanged(v),
+                      // Shrinks to fit a narrow phone, never wraps or clips.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(name(v), maxLines: 1),
+                      ),
                     )
                   : OutlinedButton(
-                      key: Key('mode_${m.name}'),
-                      onPressed: () => widget.onModeChanged(m),
-                      child: Text(_modeName(m)),
+                      key: Key('${keyPrefix}_${v.name}'),
+                      onPressed: () => onChanged(v),
+                      // Shrinks to fit a narrow phone, never wraps or clips.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(name(v), maxLines: 1),
+                      ),
                     ),
             ),
           ),
@@ -711,6 +770,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ],
     ),
   );
+
+  String _sizeName(UiSize s) => switch (s) {
+    UiSize.auto => switch (resolveUiSize(s, defaultTargetPlatform)) {
+      UiDensity.comfortable => 'Auto (Comfortable)',
+      UiDensity.compact => 'Auto (Compact)',
+    },
+    UiSize.comfortable => 'Comfortable',
+    UiSize.compact => 'Compact',
+  };
 
   String _modeName(ColourModeDto m) => switch (m) {
     ColourModeDto.day => 'Day',

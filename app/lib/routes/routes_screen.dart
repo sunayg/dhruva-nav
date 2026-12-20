@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
+import '../theme.dart';
 
 /// Saved routes: name, length, points, and Activate / Edit / Delete.
 /// Activating or editing returns to the chart through the callbacks.
@@ -89,7 +90,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
                   child: FilledButton.icon(
                     key: const Key('newRouteButton'),
                     style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 56),
+                      minimumSize: Size(0, DhruvaSizes.of(context).button),
                     ),
                     onPressed: widget.onNew,
                     icon: const Icon(Icons.add),
@@ -102,7 +103,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
                     child: OutlinedButton(
                       key: const Key('stopFollowingButton'),
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 56),
+                        minimumSize: Size(0, DhruvaSizes.of(context).button),
                       ),
                       onPressed: widget.onStopFollowing,
                       child: const Text('Stop following'),
@@ -144,7 +145,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                               FilledButton(
                                 key: Key('activate_${r.id}'),
                                 style: FilledButton.styleFrom(
-                                  minimumSize: const Size(96, 48),
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
                                 ),
                                 onPressed: () => _run(() {
                                   final route = widget.api.getRoute(r.id);
@@ -156,7 +158,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                               OutlinedButton(
                                 key: Key('edit_${r.id}'),
                                 style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(96, 48),
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
                                 ),
                                 onPressed: () => _run(
                                   () =>
@@ -167,7 +170,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                               OutlinedButton(
                                 key: Key('delete_${r.id}'),
                                 style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(96, 48),
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
                                 ),
                                 onPressed: () => _delete(r),
                                 child: const Text('Delete'),

@@ -4,6 +4,7 @@ import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_group_edit_screen.dart';
 import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -68,6 +69,8 @@ void main() {
           watch: watch,
           mode: ValueNotifier(theme),
           onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10.5, 70.25),
           platform: FakeSettingsPlatform(),
         ),

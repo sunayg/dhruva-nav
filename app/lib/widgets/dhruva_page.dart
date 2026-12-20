@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import 'simulator_banner.dart';
+import '../theme.dart';
 
 /// A full screen other than the chart: the SIMULATOR banner on top while
 /// simulating, then a big Back button with the [title], then [child].
@@ -43,9 +44,9 @@ class DhruvaPage extends StatelessWidget {
                       IconButton(
                         key: const Key('backButton'),
                         tooltip: 'Back',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 56,
-                          height: 56,
+                        constraints: BoxConstraints.tightFor(
+                          width: DhruvaSizes.of(context).button,
+                          height: DhruvaSizes.of(context).button,
                         ),
                         onPressed: () => Navigator.of(context).maybePop(),
                         icon: const Icon(Icons.arrow_back),
@@ -54,7 +55,8 @@ class DhruvaPage extends StatelessWidget {
                       Expanded(
                         child: Text(
                           title,
-                          style: Theme.of(context).textTheme.headlineMedium,
+                          style: DhruvaSizes.of(context)
+                              .pageTitle(Theme.of(context).textTheme),
                         ),
                       ),
                       ...actions,
@@ -94,13 +96,17 @@ Future<bool> confirmDelete(
       actions: [
         TextButton(
           key: const Key('cancelButton'),
-          style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+          style: TextButton.styleFrom(
+            minimumSize: DhruvaSizes.of(dialog).dialogButton,
+          ),
           onPressed: () => Navigator.of(dialog).pop(false),
           child: const Text('Cancel'),
         ),
         TextButton(
           key: const Key('confirmDeleteButton'),
-          style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+          style: TextButton.styleFrom(
+            minimumSize: DhruvaSizes.of(dialog).dialogButton,
+          ),
           onPressed: () => Navigator.of(dialog).pop(true),
           child: Text(confirmLabel),
         ),
@@ -153,13 +159,17 @@ class _AskTextDialogState extends State<_AskTextDialog> {
     ),
     actions: [
       TextButton(
-        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(context).dialogButton,
+        ),
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('Cancel'),
       ),
       TextButton(
         key: const Key('okButton'),
-        style: TextButton.styleFrom(minimumSize: const Size(96, 56)),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(context).dialogButton,
+        ),
         onPressed: () => Navigator.of(context).pop(_controller.text),
         child: const Text('OK'),
       ),

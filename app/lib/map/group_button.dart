@@ -3,12 +3,14 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
 
 /// What the button and the sheet call "no group".
 const allChartsName = 'All charts';
 
 /// The chart screen's group button: the current group's name, or "All
-/// charts". Tap to choose another.
+/// charts". Tap to choose another. A big round-ended button in
+/// Comfortable; in Compact a slim one in the style of the map toolbar.
 class GroupButton extends StatelessWidget {
   const GroupButton({super.key, required this.name, required this.onPressed});
 
@@ -17,14 +19,42 @@ class GroupButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 180),
-      child: FloatingActionButton.extended(
-        heroTag: null,
-        tooltip: 'Chart group',
+    final sizes = DhruvaSizes.of(context);
+    final label = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis);
+    if (!sizes.isCompact) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 180),
+        child: FloatingActionButton.extended(
+          heroTag: null,
+          tooltip: 'Chart group',
+          onPressed: onPressed,
+          icon: const Icon(Icons.layers),
+          label: label,
+        ),
+      );
+    }
+    final theme = Theme.of(context);
+    final text = theme.colorScheme.onSurface;
+    return Tooltip(
+      message: 'Chart group',
+      child: TextButton.icon(
+        style: TextButton.styleFrom(
+          backgroundColor: theme.extension<DhruvaColors>()!.panel,
+          foregroundColor: text,
+          minimumSize: Size(sizes.fab, sizes.fab),
+          maximumSize: Size(180, sizes.fab),
+          fixedSize: Size.fromHeight(sizes.fab),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          textStyle: theme.textTheme.titleSmall,
+          iconSize: sizes.fabIcon,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: text, width: 2),
+          ),
+        ),
         onPressed: onPressed,
         icon: const Icon(Icons.layers),
-        label: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        label: label,
       ),
     );
   }

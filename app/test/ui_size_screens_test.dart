@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:dhruva/anchor/anchor_watch.dart';
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/routes/routes_screen.dart';
+import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/dhruva_page.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_alarm.dart';
+import 'fakes/fake_engine_api.dart';
+import 'fakes/fake_settings_platform.dart';
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() => api = FakeEngineApi());
+  tearDown(() => api.close());
+
+  Future<void> pumpIn(
+    WidgetTester tester,
+    UiDensity density,
+    Widget home,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+        home: home,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Widget page() => DhruvaPage(api: api, title: 'Page', child: const Text('x'));
+
+  testWidgets('compact_page_back_button_is_40', (tester) async {
+    await pumpIn(tester, UiDensity.compact, page());
+    expect(
+      tester.getSize(find.byKey(const Key('backButton'))),
+      const Size(40, 40),
+    );
+    await pumpIn(tester, UiDensity.comfortable, page());
+    expect(
+      tester.getSize(find.byKey(const Key('backButton'))),
+      const Size(56, 56),
+    );
+  });
+
+  testWidgets('compact_dialog_buttons_are_40_high', (tester) async {
+    await pumpIn(
+      tester,
+      UiDensity.compact,
+      Builder(
+        builder: (context) => TextButton(
+          key: const Key('ask'),
+          onPressed: () => confirmDelete(context, title: 'T', body: 'B'),
+          child: const Text('ask'),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('ask')));
+    await tester.pumpAndSettle();
+    for (final k in ['cancelButton', 'confirmDeleteButton']) {
+      expect(tester.getSize(find.byKey(Key(k))).height, 40, reason: k);
+    }
+  });
+
+  void expectTargetsAtLeast40(WidgetTester tester) {
+    final targets = [
+      ...find.byType(ButtonStyleButton).evaluate(),
+      ...find.byType(IconButton).evaluate(),
+    ];
+    expect(targets, isNotEmpty);
+    for (final e in targets) {
+      final size = tester.getSize(find.byElementPredicate((x) => x == e));
+      expect(size.width, greaterThanOrEqualTo(40), reason: '${e.widget}');
+      expect(size.height, greaterThanOrEqualTo(40), reason: '${e.widget}');
+    }
+  }
+
+  testWidgets('compact_targets_are_at_least_40', (tester) async {
+    final watch = AnchorWatch(
+      api: api,
+      service: FakeAlarmService(),
+      player: FakeAlarmPlayer(),
+    )..start();
+    addTearDown(watch.dispose);
+    await pumpIn(
+      tester,
+      UiDensity.compact,
+      SettingsScreen(
+        api: api,
+        watch: watch,
+        mode: ValueNotifier(ColourModeDto.day),
+        onModeChanged: (_) {},
+        size: ValueNotifier(UiSize.compact),
+        onSizeChanged: (_) {},
+        mapCentre: () => const LatLng(10, 70),
+        platform: FakeSettingsPlatform(),
+      ),
+    );
+    expectTargetsAtLeast40(tester);
+
+    api.routes['r1'] = const RouteDto(
+      id: 'r1',
+      name: 'Harbour',
+      points: [
+        WaypointDto(id: 'a', name: 'WP1', pos: LatLonDto(lat: 18.9, lon: 72.8)),
+        WaypointDto(id: 'b', name: 'WP2', pos: LatLonDto(lat: 19, lon: 72.7)),
+      ],
+    );
+    await pumpIn(
+      tester,
+      UiDensity.compact,
+      RoutesScreen(
+        api: api,
+        activeId: null,
+        onActivate: (_) {},
+        onEdit: (_) {},
+        onNew: () {},
+        onStopFollowing: () {},
+        onRouteDeleted: (_) {},
+      ),
+    );
+    expect(find.text('Harbour'), findsOneWidget);
+    expectTargetsAtLeast40(tester);
+  });
+
+  testWidgets('warning_strips_shown_in_compact', (tester) async {
+    api.boat = true;
+    api.anchor = const AnchorStateDto(
+      kind: AnchorStateKind.watching,
+      isAlarm: false,
+      distanceM: 12,
+      bearingDeg: 90,
+    );
+    api.config = const AnchorConfigDto(
+      anchor: LatLonDto(lat: 15, lon: 73.8),
+      radiusM: 40,
+    );
+    await tester.pumpWidget(
+      DhruvaApp(
+        api: api,
+        initialSize: UiSize.compact,
+        gpsOff: ValueNotifier('Location is off'),
+        alarmService: FakeAlarmService(),
+        alarmPlayer: FakeAlarmPlayer(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
+    expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
+    final text = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const Key('gpsOffBanner')),
+        matching: find.byType(Text),
+      ),
+    );
+    expect(text.style?.fontWeight, FontWeight.w800);
+    expect(
+      DhruvaSizes.of(tester.element(find.byKey(const Key('anchorStrip')))),
+      DhruvaSizes.compact,
+    );
+  });
+
+  // Final review: desktop platforms default to VisualDensity.compact,
+  // which took another 8 px off every Compact button on Linux.
+  testWidgets('compact_targets_are_at_least_40_on_linux', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpIn(
+      tester,
+      UiDensity.compact,
+      Builder(
+        builder: (context) => TextButton(
+          key: const Key('ask'),
+          onPressed: () => confirmDelete(context, title: 'T', body: 'B'),
+          child: const Text('ask'),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('ask')));
+    await tester.pumpAndSettle();
+    for (final k in ['cancelButton', 'confirmDeleteButton']) {
+      expect(tester.getSize(find.byKey(Key(k))).height, 40, reason: k);
+    }
+    await pumpIn(tester, UiDensity.compact, page());
+    expect(
+      tester.getSize(find.byKey(const Key('backButton'))),
+      const Size(40, 40),
+    );
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final k in [
+      'menuButton',
+      'colourModeButton',
+      'centreButton',
+      'instrumentsFoldButton',
+    ]) {
+      expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('comfortable_on_linux_keeps_platform_density', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpIn(tester, UiDensity.comfortable, page());
+    final theme = Theme.of(tester.element(find.byKey(const Key('backButton'))));
+    expect(theme.visualDensity, VisualDensity.compact);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  // Final review: on a narrow phone the Size labels must fit their buttons.
+  testWidgets('size_labels_fit_on_a_phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final watch = AnchorWatch(
+      api: api,
+      service: FakeAlarmService(),
+      player: FakeAlarmPlayer(),
+    )..start();
+    addTearDown(watch.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: SettingsScreen(
+          api: api,
+          watch: watch,
+          mode: ValueNotifier(ColourModeDto.day),
+          onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
+          mapCentre: () => const LatLng(10, 70),
+          platform: FakeSettingsPlatform(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final (key, label) in [
+      ('size_auto', 'Auto (Comfortable)'),
+      ('size_comfortable', 'Comfortable'),
+      ('size_compact', 'Compact'),
+    ]) {
+      final button = find.byKey(Key(key));
+      // The Size section may be below the list's built area, now that
+      // Settings has the chart group sections too.
+      await tester.scrollUntilVisible(
+        button,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final outer = tester.getRect(button);
+      final text = tester.getRect(
+        find.descendant(of: button, matching: find.text(label)),
+      );
+      expect(
+        outer.contains(text.topLeft) && outer.contains(text.bottomRight),
+        isTrue,
+        reason: '$label $text in $outer',
+      );
+    }
+  });
+}

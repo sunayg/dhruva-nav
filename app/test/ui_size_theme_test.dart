@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+
+class FakeUiPrefsStore implements UiPrefsStore {
+  final sizes = <UiSize>[];
+  final folds = <bool>[];
+  @override
+  Future<void> saveSize(UiSize size) async => sizes.add(size);
+  @override
+  Future<void> saveInstrumentsFolded(bool folded) async => folds.add(folded);
+}
+
+DhruvaSizes sizesAt(WidgetTester tester, Key key) =>
+    DhruvaSizes.of(tester.element(find.byKey(key)));
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() => api = FakeEngineApi());
+  tearDown(() => api.close());
+
+  test('comfortable_theme_matches_today', () {
+    final t = DhruvaTheme.of(ColourModeDto.day);
+    expect(t.iconTheme.size, 32);
+    expect(
+      t.floatingActionButtonTheme.sizeConstraints,
+      const BoxConstraints.tightFor(width: 64, height: 64),
+    );
+    expect(t.floatingActionButtonTheme.iconSize, 34);
+    expect(t.listTileTheme.minTileHeight, 64);
+    expect(t.extension<DhruvaSizes>(), DhruvaSizes.comfortable);
+  });
+
+  test('compact_theme_values', () {
+    final t = DhruvaTheme.of(ColourModeDto.day, density: UiDensity.compact);
+    expect(t.iconTheme.size, 24);
+    expect(
+      t.floatingActionButtonTheme.sizeConstraints,
+      const BoxConstraints.tightFor(width: 40, height: 40),
+    );
+    expect(t.listTileTheme.minTileHeight, 48);
+    expect(t.extension<DhruvaSizes>()!.numeral, 40);
+  });
+
+  test('numerals_never_below_40', () {
+    expect(DhruvaSizes.comfortable.numeral, greaterThanOrEqualTo(40));
+    expect(DhruvaSizes.compact.numeral, greaterThanOrEqualTo(40));
+  });
+
+  testWidgets('app_uses_saved_size', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(sizesAt(tester, const Key('menuButton')), DhruvaSizes.compact);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('changing_size_saves_it', (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = FakeUiPrefsStore();
+    await tester.pumpWidget(DhruvaApp(api: api, uiPrefsStore: store));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final compact = find.byKey(const Key('size_compact'));
+    await tester.ensureVisible(compact);
+    await tester.tap(compact);
+    await tester.pumpAndSettle();
+    expect(store.sizes, [UiSize.compact]);
+    expect(sizesAt(tester, const Key('size_compact')), DhruvaSizes.compact);
+  });
+
+  testWidgets('fold_is_saved', (tester) async {
+    final store = FakeUiPrefsStore();
+    await tester.pumpWidget(
+      DhruvaApp(api: api, initialSize: UiSize.compact, uiPrefsStore: store),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('instrumentsFoldButton')));
+    await tester.pump();
+    expect(store.folds, [true]);
+    expect(find.byKey(const Key('instrumentsFolded')), findsOneWidget);
+  });
+
+  testWidgets('auto_on_linux_is_compact', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(DhruvaApp(api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(sizesAt(tester, const Key('menuButton')), DhruvaSizes.compact);
+    debugDefaultTargetPlatformOverride = null;
+  });
+}

@@ -6,6 +6,7 @@ import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
+import '../theme.dart';
 
 /// Recorded tracks: name, start, length; show on the chart; delete.
 class TracksScreen extends StatefulWidget {
@@ -105,7 +106,10 @@ class _TracksScreenState extends State<TracksScreen> {
                               FilledButton(
                                 key: Key('show_${t.id}'),
                                 style: FilledButton.styleFrom(
-                                  minimumSize: const Size(140, 48),
+                                  minimumSize: Size(
+                                    140,
+                                    DhruvaSizes.of(context).smallButton,
+                                  ),
                                 ),
                                 onPressed: () {
                                   if (shown) {
@@ -125,7 +129,8 @@ class _TracksScreenState extends State<TracksScreen> {
                               OutlinedButton(
                                 key: Key('delete_${t.id}'),
                                 style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(96, 48),
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
                                 ),
                                 onPressed: () => _delete(t),
                                 child: const Text('Delete'),
