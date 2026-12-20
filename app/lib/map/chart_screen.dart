@@ -17,6 +17,7 @@ import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
+import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -108,6 +109,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// engine sends no event for them.
   List<WaypointDto> _marks = const [];
 
+  /// The engine could not read the saved depth settings on start and uses
+  /// the defaults: told on the chart until the user saves new ones.
+  String? _s52RestoreError;
+
   /// The route being followed, drawn thick. Set when the user activates a
   /// route; cleared when following stops or the route is finished.
   RouteDto? _activeRoute;
@@ -141,6 +146,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _readState() {
     _readGroups();
+    _readS52RestoreError();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     // Not through [_try]: no snackbar is possible before the first build.
@@ -345,7 +351,17 @@ class _ChartScreenState extends State<ChartScreen> {
         setState(() {
           _chartsGeneration++;
           _readGroups();
+          _readS52RestoreError();
         });
+    }
+  }
+
+  void _readS52RestoreError() {
+    try {
+      _s52RestoreError = widget.api.s52RestoreError();
+    } catch (e) {
+      // Unknown: say so rather than stay silent.
+      _s52RestoreError = errorText(e);
     }
   }
 
@@ -769,6 +785,8 @@ class _ChartScreenState extends State<ChartScreen> {
                         watch: widget.watch,
                         onOpen: _openAnchor,
                       ),
+                    if (_s52RestoreError != null)
+                      S52RestoreStrip(onOpen: _openSettings),
                     if (widget.watch.monitorLost)
                       Material(
                         color: Theme.of(context).colorScheme.primary,
@@ -917,6 +935,52 @@ class _TopStrips extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
+      ),
+    );
+  }
+}
+
+/// The saved depth settings (shallow, safety, deep) could not be read, so
+/// the charts use the defaults, which may be shallower than the boat
+/// needs. Tapping it opens Settings; a save there clears it.
+class S52RestoreStrip extends StatelessWidget {
+  const S52RestoreStrip({super.key, required this.onOpen});
+
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('s52RestoreStrip'),
+      color: scheme.surface,
+      child: InkWell(
+        onTap: onOpen,
+        child: Container(
+          constraints: BoxConstraints(
+            minHeight: DhruvaSizes.of(context).bannerMin,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.warning_amber, color: scheme.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  s52RestoreNotice,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

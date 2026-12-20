@@ -193,6 +193,9 @@ struct Charts {
     first_scan_done: bool,
     /// The S-52 display settings, as last saved.
     s52: S52Settings,
+    /// Why the stored S-52 settings could not be restored on open.
+    /// Cleared by `set_s52_settings`.
+    s52_restore_error: Option<String>,
     /// Encoded draw lists of vector tiles; an empty list means "no ENC in
     /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
     vectors: DrawListCache,
@@ -438,17 +441,22 @@ impl Engine {
             }),
             None => None,
         };
+        // On failure the stored value is kept (nothing is lost until the
+        // user saves) and the defaults are used; the app is told.
+        let mut s52_restore_error = None;
         let s52 = match store.get_setting(KEY_S52)? {
-            Some(json) => match serde_json::from_str::<S52Settings>(&json) {
-                Ok(s) => match s.validate() {
-                    Ok(()) => s,
-                    Err(e) => {
-                        eprintln!("dhruva: stored S-52 settings are invalid ({e}): {json}");
-                        S52Settings::default()
-                    }
-                },
-                Err(e) => {
-                    eprintln!("dhruva: stored S-52 settings are unreadable ({e}): {json}");
+            Some(json) => match serde_json::from_str::<S52Settings>(&json)
+                .map_err(|e| format!("unreadable ({e})"))
+                .and_then(|s| {
+                    s.validate()
+                        .map(|()| s)
+                        .map_err(|e| format!("invalid ({e})"))
+                }) {
+                Ok(s) => s,
+                Err(why) => {
+                    let msg = format!("stored S-52 settings are {why}: {json}");
+                    eprintln!("dhruva: {msg}");
+                    s52_restore_error = Some(msg);
                     S52Settings::default()
                 }
             },
@@ -496,6 +504,7 @@ impl Engine {
                 hidden,
                 first_scan_done: false,
                 s52,
+                s52_restore_error,
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
                 failed_cells: HashSet::new(),
             }),
@@ -688,6 +697,14 @@ impl Engine {
             .collect()
     }
 
+    /// Set when the S-52 settings saved before the last shutdown could not
+    /// be read on open: the defaults are used and the saved value is kept
+    /// until the user saves new settings, which clears this. Show it to
+    /// the user: their safety depth may be shallower than they set.
+    pub fn s52_restore_error(&self) -> Option<String> {
+        lock(&self.inner.charts).s52_restore_error.clone()
+    }
+
     pub fn s52_settings(&self) -> S52Settings {
         lock(&self.inner.charts).s52.clone()
     }
@@ -705,6 +722,7 @@ impl Engine {
         {
             let mut c = lock(&self.inner.charts);
             c.s52 = s;
+            c.s52_restore_error = None;
             c.drawing_changed();
         }
         self.inner.emit(EngineEvent::ChartsChanged);

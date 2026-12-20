@@ -11,6 +11,11 @@ import '../widgets/dhruva_page.dart' show errorText;
 const depthOrderError = 'Shallow ≤ safety ≤ deep';
 const depthNumberError = 'Depths must be numbers, in metres, like 2.5.';
 
+/// Shown when the saved S-52 settings could not be read on start.
+const s52RestoreNotice =
+    'Saved depth settings could not be read. Using defaults: check '
+    'Shallow, Safety and Deep.';
+
 /// The S-52 settings of vector charts: three depths (metres), the display
 /// category and text on or off.
 ///
@@ -37,6 +42,10 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
 
   /// What the engine has now.
   S52SettingsDto? _saved;
+
+  /// The engine could not read the saved settings on start (it uses the
+  /// defaults until a save).
+  String? _restoreError;
   String? _error;
   bool _justSaved = false;
 
@@ -56,6 +65,15 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     } catch (e) {
       _error = 'Could not read the settings: ${errorText(e)}';
     }
+    _restoreError = _readRestoreError();
+  }
+
+  String? _readRestoreError() {
+    try {
+      return widget.api.s52RestoreError();
+    } catch (e) {
+      return errorText(e);
+    }
   }
 
   StreamSubscription<EngineEventDto>? _sub;
@@ -71,6 +89,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     setState(() {
       final keep = _depthsEdited;
       _saved = s;
+      _restoreError = _readRestoreError();
       if (!keep) _fill(s);
     });
   }
@@ -160,6 +179,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     setState(() {
       _saved = s;
       _error = null;
+      _restoreError = _readRestoreError();
       _justSaved = depths;
       if (depths) _fill(s);
     });
@@ -234,6 +254,23 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_restoreError != null) ...[
+          Container(
+            key: const Key('s52RestoreNotice'),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              border: Border.all(color: theme.colorScheme.primary, width: 3),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              s52RestoreNotice,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Text(
           'Depths in metres. Shallow ≤ safety ≤ deep.',
           style: theme.textTheme.bodyLarge,

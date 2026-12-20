@@ -52,6 +52,10 @@ abstract class EngineApi {
   /// invalidInput. Sends chartsChanged.
   void setS52Settings(S52SettingsDto s);
 
+  /// Why the S-52 settings saved before the last shutdown could not be
+  /// read: the defaults are in use until the user saves. Null when fine.
+  String? s52RestoreError();
+
   /// A raster tile with its vector charts painted over (headless images).
   Future<Uint8List> renderTileWithVectors(
     int z,
@@ -194,6 +198,8 @@ class BridgeEngineApi extends EngineApi {
   S52SettingsDto s52Settings() => _engine.s52Settings();
   @override
   void setS52Settings(S52SettingsDto s) => _engine.setS52Settings(s: s);
+  @override
+  String? s52RestoreError() => _engine.s52RestoreError();
 
   @override
   Future<Uint8List> renderTileWithVectors(

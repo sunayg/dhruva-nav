@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 
 /// Display settings shared by every device: the depth contours, the
 /// display category and whether text shows.
+///
+/// A stored value missing a field (saved before the field existed) keeps
+/// its other fields; the missing one takes its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct S52Settings {
     /// Shallow contour depth in metres.
     pub shallow_m: f64,

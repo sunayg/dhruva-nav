@@ -1398,8 +1398,50 @@ mod vectors {
         assert_eq!(e.s52_settings(), mine);
     }
 
+    /// Store `json` as the saved S-52 settings of the engine in `dir`.
+    fn store_s52(dir: &Path, json: &str) {
+        let db = rusqlite::Connection::open(dir.join("data/dhruva.sqlite")).unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('s52', ?1)",
+            [json],
+        )
+        .unwrap();
+    }
+
+    fn stored_s52(dir: &Path) -> Option<String> {
+        let db = rusqlite::Connection::open(dir.join("data/dhruva.sqlite")).unwrap();
+        db.query_row("SELECT value FROM settings WHERE key = 's52'", [], |r| {
+            r.get(0)
+        })
+        .ok()
+    }
+
     #[test]
-    fn unreadable_stored_s52_settings_open_as_default() {
+    fn stored_s52_settings_missing_a_field_keep_the_others() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        drop(open(config(dir.path(), &clock)));
+        // As an older version saved them: no "text" (a field added since).
+        store_s52(
+            dir.path(),
+            r#"{"shallow_m":4.0,"safety_m":8.0,"deep_m":20.0,"category":"Other"}"#,
+        );
+        let e = open(config(dir.path(), &clock));
+        assert_eq!(
+            e.s52_settings(),
+            S52Settings {
+                shallow_m: 4.0,
+                safety_m: 8.0,
+                deep_m: 20.0,
+                category: DisplayCategory::Other,
+                ..S52Settings::default()
+            }
+        );
+        assert_eq!(e.s52_restore_error(), None);
+    }
+
+    #[test]
+    fn unreadable_stored_s52_settings_are_reported_and_kept_until_saved() {
         let dir = TempDir::new().unwrap();
         let clock = FakeClock::new();
         drop(open(config(dir.path(), &clock)));
@@ -1408,16 +1450,25 @@ mod vectors {
             "{not json",
             r#"{"shallow_m":5.0,"safety_m":3.0,"deep_m":6.0,"category":"Standard","text":true}"#,
         ] {
+            store_s52(dir.path(), bad);
             {
-                let db = rusqlite::Connection::open(dir.path().join("data/dhruva.sqlite")).unwrap();
-                db.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('s52', ?1)",
-                    [bad],
-                )
-                .unwrap();
+                let e = open(config(dir.path(), &clock));
+                // The defaults are used, and the app is told.
+                assert_eq!(e.s52_settings(), S52Settings::default(), "{bad}");
+                let err = e.s52_restore_error();
+                assert!(err.is_some(), "{bad}");
             }
+            // The stored value is untouched: a restart reports it again.
+            assert_eq!(stored_s52(dir.path()).as_deref(), Some(bad));
             let e = open(config(dir.path(), &clock));
-            assert_eq!(e.s52_settings(), S52Settings::default(), "{bad}");
+            assert!(e.s52_restore_error().is_some(), "{bad}");
+            // A save replaces it and clears the error, for good.
+            e.set_s52_settings(S52Settings::default()).unwrap();
+            assert_eq!(e.s52_restore_error(), None);
+            drop(e);
+            let e = open(config(dir.path(), &clock));
+            assert_eq!(e.s52_restore_error(), None);
+            assert_ne!(stored_s52(dir.path()).as_deref(), Some(bad));
         }
     }
 

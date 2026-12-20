@@ -122,6 +122,30 @@ void main() {
           );
         });
 
+        testWidgets('restore_error_notice_shows_until_saved', (tester) async {
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          for (final view in const [Size(800, 1600), Size(360, 640)]) {
+            await pumpSection(tester, view: view);
+            expect(tester.takeException(), isNull, reason: '$view');
+            final notice = find.byKey(const Key('s52RestoreNotice'));
+            expect(notice, findsOneWidget);
+            expect(find.text(s52RestoreNotice), findsOneWidget);
+            // Whole, inside the view.
+            final r = tester.getRect(notice);
+            expect(r.right, lessThanOrEqualTo(view.width));
+            expect(r.height, greaterThan(0));
+          }
+          // Saving (even the defaults as they are) clears it.
+          await tapKey(tester, _save);
+          expect(api.s52RestoreErrorText, isNull);
+          expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
+        testWidgets('no_notice_without_restore_error', (tester) async {
+          await pumpSection(tester);
+          expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
+        });
+
         testWidgets('changing_safety_depth_saves', (tester) async {
           await pumpSection(tester);
           await type(tester, _safety, '5.5');

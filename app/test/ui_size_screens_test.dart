@@ -6,6 +6,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/settings/vector_settings_section.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/foundation.dart';
@@ -171,6 +172,54 @@ void main() {
       DhruvaSizes.compact,
     );
   });
+
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets(
+        'depth_settings_strip_${size.name}_${linux ? 'linux' : 'android'}',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = linux
+              ? TargetPlatform.linux
+              : TargetPlatform.android;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          api.s52RestoreErrorText = 'stored S-52 settings are unreadable';
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              initialSize: size,
+              alarmService: FakeAlarmService(),
+              alarmPlayer: FakeAlarmPlayer(),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          final strip = find.byKey(const Key('s52RestoreStrip'));
+          expect(strip, findsOneWidget);
+          expect(find.text(s52RestoreNotice), findsOneWidget);
+          final sizes = DhruvaSizes.of(tester.element(strip));
+          expect(
+            sizes,
+            size == UiSize.compact
+                ? DhruvaSizes.compact
+                : DhruvaSizes.comfortable,
+          );
+          expect(
+            tester.getSize(strip).height,
+            greaterThanOrEqualTo(sizes.bannerMin),
+          );
+          // A tap opens Settings, where the depths are fixed.
+          await tester.tap(strip);
+          await tester.pumpAndSettle();
+          expect(find.byType(SettingsScreen), findsOneWidget);
+          // Saving clears it; back on the chart the strip is gone.
+          api.setS52Settings(api.s52);
+          await tester.pump(const Duration(milliseconds: 100));
+          Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
+        },
+      );
+    }
+  }
 
   // Final review: desktop platforms default to VisualDensity.compact,
   // which took another 8 px off every Compact button on Linux.

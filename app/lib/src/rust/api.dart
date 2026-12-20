@@ -120,6 +120,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The S-52 colour table of `mode`, 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours({required ColourModeDto mode});
 
+  /// Why the S-52 settings saved before the last shutdown could not be
+  /// read (the defaults are in use until the user saves). Show it.
+  String? s52RestoreError();
+
   S52SettingsDto s52Settings();
 
   /// Every S-52 symbol, indexed by id.

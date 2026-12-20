@@ -159,8 +159,15 @@ class FakeEngineApi extends EngineApi {
         s.deepM <= 1000;
     if (!ok) throw _invalid('contour depths out of order or range');
     s52 = s;
+    s52RestoreErrorText = null;
     _chartsChanged();
   }
+
+  /// What [s52RestoreError] returns; a save clears it, as in the engine.
+  String? s52RestoreErrorText;
+
+  @override
+  String? s52RestoreError() => s52RestoreErrorText;
 
   @override
   Future<Uint8List> renderTileWithVectors(

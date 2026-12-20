@@ -797,6 +797,13 @@ impl DhruvaEngine {
         self.engine.s52_settings().into()
     }
 
+    /// Why the S-52 settings saved before the last shutdown could not be
+    /// read (the defaults are in use until the user saves). Show it.
+    #[frb(sync)]
+    pub fn s52_restore_error(&self) -> Option<String> {
+        self.engine.s52_restore_error()
+    }
+
     /// Depths out of order, below 0, above 1000 m or not finite are
     /// invalidInput and change nothing.
     #[frb(sync)]
