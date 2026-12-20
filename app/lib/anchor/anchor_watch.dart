@@ -30,6 +30,10 @@ const playerCallTimeout = Duration(seconds: 10);
 /// Told on the alarm screen when stopping the sound failed.
 const soundMayBeOnText = 'Sound may still be on — tap Stop again.';
 
+/// The chart strip after the alarm screen was closed with the sound
+/// maybe still on.
+const soundMayBeOnStripText = 'SOUND MAY STILL BE ON';
+
 const monitorLostText =
     "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
     'Restart Dhruva.';
@@ -181,6 +185,15 @@ class AnchorWatch extends ChangeNotifier {
 
   /// A Stop is in flight: the alarm screen says "Stopping…".
   bool stopping = false;
+
+  /// The alarm screen was closed although stopping the sound had failed:
+  /// the chart shows a strip with a Stop that only silences (never
+  /// disarms). Cleared only by a stop that works. Not kept across a
+  /// restart of the app (process death ends the sound too).
+  bool soundMayBeOn = false;
+
+  /// A strip Stop is in flight.
+  bool silencing = false;
 
   /// Stop was tapped for a new alarm while an earlier stop was in flight.
   bool _stopAgain = false;
@@ -556,6 +569,7 @@ class AnchorWatch extends ChangeNotifier {
       await player.stop().timeout(playerCallTimeout);
       stopFailed = false;
       failedStops = 0;
+      soundMayBeOn = false;
       // A new alarm may have started while this stop was in flight: leave
       // its screen and its sound error alone.
       if (!sounding) {
@@ -614,16 +628,32 @@ class AnchorWatch extends ChangeNotifier {
       failedStops = 0;
       soundError = null;
       _setOverLockScreen(false);
-      unawaited(
-        player
-            .stop()
-            .timeout(playerCallTimeout)
-            .catchError((Object e) => debugPrint('Alarm stop on Close: $e')),
-      );
+      // The chart keeps a Stop for it until a stop works.
+      soundMayBeOn = true;
+      unawaited(silenceSound());
     }
     offerRearm = false;
     alarmScreenError = null;
     notifyListeners();
+  }
+
+  /// The chart strip's Stop after Close anyway: stop the player only (no
+  /// disarm: the watch may have been re-armed since). The strip goes only
+  /// when a stop works.
+  Future<void> silenceSound() async {
+    // A new alarm is sounding: its own screen and Stop deal with it.
+    if (silencing || sounding) return;
+    silencing = true;
+    _notify();
+    try {
+      await player.stop().timeout(playerCallTimeout);
+      soundMayBeOn = false;
+    } catch (e) {
+      debugPrint('Alarm stop from the chart strip failed: $e');
+    } finally {
+      silencing = false;
+      _notify();
+    }
   }
 
   /// Back while armed: keep running in the background.

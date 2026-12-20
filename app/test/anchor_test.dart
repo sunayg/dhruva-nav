@@ -950,4 +950,104 @@ void main() {
       expect(tester.getTopLeft(banner).dy, tester.getBottomLeft(sim).dy);
     });
   });
+
+  // Parked fix 1: Stop stays reachable after "Close anyway".
+  group('sound may be on after close', () {
+    /// Three failed stops, Close anyway, then back to the chart.
+    Future<void> closedAnyway(WidgetTester tester) async {
+      await armed(tester);
+      api.emitAnchor(dragging);
+      await tester.pump(const Duration(milliseconds: 100));
+      player.failStop = StateError('player hung');
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const Key('stopAlarmButton')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('closeAlarmButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+    }
+
+    final strip = find.byKey(const Key('soundMayBeOnStrip'));
+    final stripStop = find.byKey(const Key('soundMayBeOnStopButton'));
+
+    testWidgets('close_anyway_shows_sound_may_be_on_strip', (tester) async {
+      await closedAnyway(tester);
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+      expect(strip, findsOneWidget);
+      expect(
+        find.descendant(
+          of: strip,
+          matching: find.textContaining('SOUND MAY STILL BE ON'),
+        ),
+        findsOneWidget,
+      );
+      expect(stripStop, findsOneWidget);
+      expect(tester.getSize(stripStop).height, greaterThanOrEqualTo(56));
+    });
+
+    testWidgets('strip_stop_silences_without_disarm_and_clears', (
+      tester,
+    ) async {
+      await closedAnyway(tester);
+      final stopsBefore = player.stops;
+      player.failStop = null;
+      await tester.tap(stripStop);
+      await tester.pumpAndSettle();
+      expect(player.stops, stopsBefore + 1);
+      expect(api.disarms, 1, reason: 'silence only: never disarm again');
+      expect(strip, findsNothing);
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+    });
+
+    testWidgets('strip_stays_when_stop_fails_again', (tester) async {
+      await closedAnyway(tester);
+      final stopsBefore = player.stops;
+      await tester.tap(stripStop);
+      await tester.pumpAndSettle();
+      expect(player.stops, stopsBefore + 1);
+      expect(api.disarms, 1);
+      expect(strip, findsOneWidget);
+      expect(
+        find.byKey(const Key('alarmScreen')),
+        findsNothing,
+        reason: 'the strip stays; the full screen does not come back',
+      );
+    });
+
+    testWidgets('strip_stop_that_hangs_keeps_strip', (tester) async {
+      await closedAnyway(tester);
+      player.failStop = null;
+      player.holdStop = Completer<void>(); // never completes
+      await tester.tap(stripStop);
+      await tester.pump(const Duration(seconds: 11));
+      expect(strip, findsOneWidget);
+    });
+
+    testWidgets('night_strip_is_red_on_black', (tester) async {
+      await closedAnyway(tester);
+      final mode = find.byKey(const Key('colourModeButton'));
+      await tester.tap(mode); // Day -> Dusk
+      await tester.pumpAndSettle();
+      await tester.tap(mode); // Dusk -> Night
+      await tester.pumpAndSettle();
+      const white = Color(0xFFFFFFFF);
+      final texts = tester.widgetList<Text>(
+        find.descendant(of: strip, matching: find.byType(Text)),
+      );
+      expect(texts, isNotEmpty);
+      for (final t in texts) {
+        final c = DefaultTextStyle.of(tester.element(find.byWidget(t))).style
+            .merge(t.style)
+            .color;
+        expect(c, isNot(white), reason: '"${t.data}" is white');
+        expect(
+          c == const Color(0xFFB00000) || c == const Color(0xFF000000),
+          isTrue,
+          reason: '"${t.data}" is $c, not night red or black',
+        );
+      }
+    });
+  });
 }

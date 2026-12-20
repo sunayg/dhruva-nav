@@ -621,6 +621,8 @@ class _ChartScreenState extends State<ChartScreen> {
                   // The banner keeps clear of the status bar itself.
                   clearStatusBar: !widget.api.simulating.value,
                   children: [
+                    if (widget.watch.soundMayBeOn)
+                      SoundMayBeOnStrip(watch: widget.watch),
                     if (widget.gpsOff?.value case final why?)
                       GpsOffBanner(why: why),
                     if (widget.watch.restoreError != null)
@@ -785,6 +787,64 @@ class _TopStrips extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
+      ),
+    );
+  }
+}
+
+/// After the alarm screen was closed with the sound maybe still on: a
+/// Stop that only silences the player, until a stop works.
+class SoundMayBeOnStrip extends StatelessWidget {
+  const SoundMayBeOnStrip({super.key, required this.watch});
+
+  final AnchorWatch watch;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('soundMayBeOnStrip'),
+      color: scheme.surface,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 72),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: scheme.primary, width: 4)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.volume_up, color: scheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                soundMayBeOnStripText,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            SizedBox(
+              height: 56,
+              child: FilledButton(
+                key: const Key('soundMayBeOnStopButton'),
+                // Always enabled; a tap during a stop in flight is ignored.
+                onPressed: watch.silenceSound,
+                style: FilledButton.styleFrom(
+                  backgroundColor: scheme.primary,
+                  foregroundColor: scheme.onPrimary,
+                  textStyle: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                child: Text(watch.silencing ? 'Stopping…' : 'Stop'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
