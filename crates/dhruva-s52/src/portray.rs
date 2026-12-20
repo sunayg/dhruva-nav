@@ -3,49 +3,127 @@
 //! Choosing the S-52 look-up table entry for a feature and turning its
 //! instruction string into drawing instructions.
 
+use crate::csp::{self, conditional};
 use crate::instruction::{self, Instruction, Parsed, Rotation};
 use crate::{Library, Lookup, LookupTable, S52Settings};
-use dhruva_core::Bounds;
-use dhruva_s57::{Feature, PreparedCell, Prim};
+use dhruva_core::{Bounds, LatLon};
+use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
 
-/// What conditional symbology procedures may need beyond the feature
-/// itself: the other features of its cell, through a spatial query.
-/// Task 6 adds what the procedures use (e.g. the depth of the enclosing
-/// DEPARE); today it only gives access to the cell.
-#[derive(Clone, Copy, Default)]
+/// What conditional symbology procedures need beyond the feature itself:
+/// the other features of its cell (for the depth area around a danger)
+/// and the cell's depth contour values (for choosing the safety contour).
+#[derive(Clone, Default)]
 pub struct CellContext<'a> {
-    cell: Option<&'a PreparedCell>,
+    source: Source<'a>,
+    /// Every DEPCNT VALDCO of the cell, sorted, without repeats.
+    contours_m: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Source<'a> {
+    #[default]
+    None,
+    Cell(&'a PreparedCell),
+    /// Features without a spatial index (tests, small sets).
+    Slice(&'a [Feature]),
 }
 
 impl<'a> CellContext<'a> {
     pub fn new(cell: &'a PreparedCell) -> CellContext<'a> {
-        CellContext { cell: Some(cell) }
+        CellContext {
+            source: Source::Cell(cell),
+            contours_m: contours(&cell.cell.features),
+        }
     }
 
-    /// A context with no cell (features built by hand in tests).
+    /// A context over a plain list of features, searched one by one.
+    pub fn from_features(features: &'a [Feature]) -> CellContext<'a> {
+        CellContext {
+            source: Source::Slice(features),
+            contours_m: contours(features),
+        }
+    }
+
+    /// A context with no cell (features built by hand in tests). Nothing
+    /// is around a feature and the cell has no contours.
     pub fn empty() -> CellContext<'static> {
-        CellContext { cell: None }
+        CellContext::default()
     }
 
     pub fn cell(&self) -> Option<&'a PreparedCell> {
-        self.cell
+        match self.source {
+            Source::Cell(c) => Some(c),
+            _ => None,
+        }
     }
 
     /// The cell's features whose bounds intersect `b`, in file order.
     pub fn features_in(&self, b: &Bounds) -> Vec<&'a Feature> {
-        self.cell
-            .map(|c| c.features_in(b).collect())
-            .unwrap_or_default()
+        match self.source {
+            Source::None => Vec::new(),
+            Source::Cell(c) => c.features_in(b).collect(),
+            Source::Slice(s) => s.iter().filter(|f| f.bounds.intersects(b)).collect(),
+        }
+    }
+
+    /// The contour drawn as the safety contour: the cell's shallowest
+    /// DEPCNT depth at or below `s.safety_m`, or none if there is no such
+    /// contour or it is deeper than `s.deep_m` (OpenCPN's
+    /// `s57chart::SetSafetyContour`). Chosen on each call, so a new
+    /// setting applies at once.
+    pub fn safety_contour_m(&self, s: &S52Settings) -> Option<f64> {
+        self.contours_m
+            .iter()
+            .copied()
+            .find(|v| *v >= s.safety_m)
+            .filter(|v| *v <= s.deep_m)
+    }
+
+    /// The first depth area (DEPARE or DRGARE area, in file order) that
+    /// contains `p` (OpenCPN's `s57chart::GetAssociatedObjects`).
+    pub fn depth_area_at(&self, p: LatLon) -> Option<&'a Feature> {
+        let b = Bounds {
+            south: p.lat,
+            west: p.lon,
+            north: p.lat,
+            east: p.lon,
+        };
+        self.features_in(&b).into_iter().find(|f| {
+            matches!(f.class.as_str(), "DEPARE" | "DRGARE")
+                && f.prim == Prim::Area
+                && matches!(&f.geometry, Geometry::Area(rings) if inside(rings, p))
+        })
     }
 }
 
-/// The instruction strings for a conditional symbology procedure. Until
-/// Task 6 every procedure yields a question-mark symbol.
-pub fn conditional(_name: &str, _f: &Feature, _s: &S52Settings, _ctx: &CellContext) -> Vec<String> {
-    vec![QUESTION_MARK.to_string()]
+fn contours(features: &[Feature]) -> Vec<f64> {
+    let mut v: Vec<f64> = features
+        .iter()
+        .filter(|f| f.class == "DEPCNT")
+        .filter_map(|f| f.attrs.get("VALDCO")?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup();
+    v
 }
 
-const QUESTION_MARK: &str = "SY(QUESMRK1)";
+/// Even-odd test over all rings (holes included).
+fn inside(rings: &[Vec<LatLon>], p: LatLon) -> bool {
+    let mut odd = false;
+    for ring in rings {
+        for w in ring.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a.lat > p.lat) != (b.lat > p.lat) {
+                let lon = a.lon + (p.lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
+                if p.lon < lon {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
 
 fn table_for(prim: Prim) -> LookupTable {
     match prim {
@@ -125,8 +203,9 @@ pub fn select_lookup<'l>(f: &Feature, lib: &'l Library) -> Option<&'l Lookup> {
 
 /// What to draw for a feature, each with its display priority (0..=9).
 /// Nothing for a feature with no lookup or whose category is above
-/// `s.category`; no text when `!s.text`. Instructions that cannot be
-/// parsed become `SY(QUESMRK1)`.
+/// `s.category`, unless a conditional procedure moves it to the base
+/// category (an isolated danger, the safety contour); no text when
+/// `!s.text`. Instructions that cannot be parsed become `SY(QUESMRK1)`.
 pub fn portray(
     f: &Feature,
     lib: &Library,
@@ -137,7 +216,12 @@ pub fn portray(
         return Vec::new();
     };
     if l.category > s.category {
-        return Vec::new();
+        let promoted = instruction::parse(&l.instruction)
+            .iter()
+            .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)));
+        if !promoted {
+            return Vec::new();
+        }
     }
     let mut out = Vec::new();
     let add = |p: Parsed, out: &mut Vec<(Instruction, u8)>| match p {

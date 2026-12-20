@@ -10,6 +10,7 @@ dhruva-s57 = { path = "../dhruva-s57" }
 thiserror.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
+log.workspace = true
 
 [dev-dependencies]
 image.workspace = true

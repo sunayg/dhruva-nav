@@ -373,10 +373,15 @@ fn parses_every_instruction_form() {
 }
 
 #[test]
-fn cs_is_question_mark_until_task_6() {
+fn cs_is_expanded() {
     let f = feature("DEPARE", Prim::Area, &[("DRVAL1", "2"), ("DRVAL2", "5")]);
     let out = run(&f, &S52Settings::default());
-    assert!(symbol_names(&out).contains(&"QUESMRK1"), "{out:?}");
+    assert!(!symbol_names(&out).contains(&"QUESMRK1"), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|(i, _)| matches!(i, Instruction::AreaFill { colour, .. } if colour == "DEPMS")),
+        "{out:?}"
+    );
 }
 
 #[test]

@@ -352,6 +352,7 @@ dependencies = [
  "dhruva-core",
  "dhruva-s57",
  "image",
+ "log",
  "quick-xml",
  "serde",
  "thiserror",

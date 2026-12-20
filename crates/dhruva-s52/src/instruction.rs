@@ -6,6 +6,7 @@
 //! The forms found in `chartsymbols.xml` are:
 //! `SY(name[,rot])`, `LS(SOLD|DASH|DOTT,width,colour)`, `LC(name)`,
 //! `AC(colour[,transparency])`, `AP(name)`, `CS(procedure)`,
+//! `AR(colour,width,from_deg,to_deg,radius_mm)` (Dhruva's light sector arc),
 //! `TX(attr|'literal'|$VAR, hjust, vjust, space, 'chars', xoffs, yoffs,
 //! colour, group)` and the same with `TE('format', 'attr,list', ...)`.
 //! Anything else is [`Parsed::Unparsed`]; it never panics.
@@ -57,7 +58,14 @@ pub enum Instruction {
     AreaPattern {
         name: String,
     },
-    /// A light sector arc (made by Task 6, never parsed from a string).
+    /// A light sector arc, written `AR(colour,width_px,from_deg,to_deg,
+    /// radius_mm)` by the conditional procedures (a Dhruva form; not in
+    /// `chartsymbols.xml`). `from_deg` and `to_deg` are the charted sector
+    /// limits (S-57 SECTR1 and SECTR2): true bearings *from seaward*
+    /// towards the light. The sector runs clockwise from `from_deg` to
+    /// `to_deg`, and `to_deg > from_deg` (it may pass 360). Drawn around
+    /// the light, the arc lies at those bearings plus 180 degrees.
+    /// `radius_mm` is the arc's radius around the light.
     Arc {
         radius_mm: f32,
         from_deg: f32,
@@ -277,6 +285,17 @@ fn parse_item(item: &str) -> Option<Parsed> {
             instr(Instruction::AreaFill {
                 colour: word(c)?.to_string(),
                 transparency: code * 25,
+            })
+        }
+        ("AR", [colour, width, from, to, radius]) => {
+            let num = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite());
+            let non_negative = |s: &str| num(s).filter(|v| *v >= 0.0);
+            instr(Instruction::Arc {
+                radius_mm: non_negative(radius)?,
+                from_deg: num(from)?,
+                to_deg: num(to)?,
+                colour: word(colour)?.to_string(),
+                width_px: non_negative(width)?,
             })
         }
         // AP has no rotation in S-52; a second argument is ignored.
