@@ -8,6 +8,7 @@ pub mod error;
 mod handles;
 pub mod mbtiles;
 pub mod palette;
+pub mod quilt;
 pub mod render;
 pub mod source;
 
@@ -17,6 +18,7 @@ pub use bsb::BsbChart;
 pub use catalog::{Catalog, ScanReport};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
+pub use quilt::{ChartGroup, GroupElement, QuiltSettings};
 pub use render::TileRenderer;
 pub use source::{ChartInfo, ChartKind, ChartSource};
 

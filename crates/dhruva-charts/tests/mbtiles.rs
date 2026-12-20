@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use dhruva_charts::quilt::QuiltSettings;
 use dhruva_charts::{Catalog, ChartError, ChartKind, ChartSource, MbTilesChart};
 use dhruva_core::{ColourMode, TileId};
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -571,7 +572,10 @@ fn pack_with_gap_draws_from_nearest_level() {
     );
 }
 
-/// The catalog must offer a pack exactly at the zooms it can draw.
+/// The catalog offers a pack only at zooms it can draw, and there only
+/// within its quilt range: a lone pack reaches out to 4 x 24 its (finest
+/// level's) scale, so the z10..16 pack starts at z10, not at z6 where its
+/// z10 level could still be shrunk; the z4 pack draws at every zoom.
 #[test]
 fn catalog_selects_pack_only_where_it_draws() {
     let dir = TempDir::new().unwrap();
@@ -580,7 +584,10 @@ fn catalog_selects_pack_only_where_it_draws() {
     let quad = quadrant_pack(&quad_dir);
     // A point inside both packs' content: the z=16 tile (32000, 19200) for the
     // gap pack, and lon/lat in the red quadrant for the quadrant pack.
-    for (path, tile16, levels_min) in [(gap, (32000u32, 19200u32), 10u8), (quad, (0, 0), 4)] {
+    for (path, tile16, levels_min, first) in [
+        (gap, (32000u32, 19200u32), 10u8, 10u8),
+        (quad, (0, 0), 4, 0),
+    ] {
         let chart: Arc<dyn ChartSource> = Arc::new(MbTilesChart::open(&path).unwrap());
         let mut cat = Catalog::default();
         cat.add(chart.clone());
@@ -592,8 +599,13 @@ fn catalog_selects_pack_only_where_it_draws() {
                 (tile16.0 << (z - top), tile16.1 << (z - top))
             };
             let tile = TileId { z, x, y };
-            let selected = !cat.charts_for(tile).is_empty();
-            assert_eq!(selected, z + 4 >= levels_min, "{} z={z}", path.display());
+            let selected = !cat.charts_for(tile, &QuiltSettings::default()).is_empty();
+            assert_eq!(
+                selected,
+                z >= first && z + 4 >= levels_min,
+                "{} z={z}",
+                path.display()
+            );
             if selected {
                 let mut c = sentinel_canvas();
                 chart.render_into(tile, ColourMode::Day, &mut c).unwrap();

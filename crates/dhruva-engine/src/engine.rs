@@ -47,7 +47,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
-use dhruva_charts::{Catalog, ChartInfo, TileRenderer};
+use dhruva_charts::{Catalog, ChartInfo, QuiltSettings, TileRenderer};
 use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
 use uuid::Uuid;
 
@@ -191,7 +191,7 @@ fn scan(dirs: &[PathBuf]) -> (Arc<Catalog>, Arc<TileRenderer>, Vec<(PathBuf, Str
         .map(|(p, e)| (p, e.to_string()))
         .collect();
     let catalog = Arc::new(report.catalog);
-    let renderer = Arc::new(TileRenderer::new(catalog.clone()));
+    let renderer = Arc::new(TileRenderer::new(catalog.clone(), QuiltSettings::default()));
     (catalog, renderer, errors)
 }
 
@@ -267,7 +267,7 @@ impl Engine {
         };
         // Charts come from a background scan started below.
         let catalog = Arc::new(Catalog::default());
-        let renderer = Arc::new(TileRenderer::new(catalog.clone()));
+        let renderer = Arc::new(TileRenderer::new(catalog.clone(), QuiltSettings::default()));
 
         let anchor_sent = anchor.state();
         let inner = Arc::new(Inner {

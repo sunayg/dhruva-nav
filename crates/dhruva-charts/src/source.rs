@@ -37,6 +37,19 @@ pub trait ChartSource: Send + Sync {
         zoom_for_scale(self.info().scale).saturating_sub(MAX_ZOOM_GAP)
     }
 
+    /// Tiles in the source, if it is a tile pack (OpenCPN counts them to
+    /// decide whether a pack is too big to draw far zoomed out).
+    fn tile_count(&self) -> Option<u64> {
+        None
+    }
+
+    /// Scale (1:N) of the source's coarsest level. Tile packs holding
+    /// several zoom levels report their coarsest one; a single-scale chart
+    /// reports its own scale.
+    fn coarsest_scale(&self) -> u32 {
+        self.info().scale
+    }
+
     /// Draw the covered pixels of `tile` into `canvas` (256x256, premultiplied
     /// RGBA). Pixels this chart does not cover are left untouched.
     fn render_into(

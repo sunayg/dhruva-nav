@@ -7,6 +7,7 @@ mod gshhs_writer;
 
 use bsb_writer::{Ref, write_bsb};
 use dhruva_charts::palette::{land, sea};
+use dhruva_charts::quilt::QuiltSettings;
 use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource, TileRenderer};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
 use shapefile::{Point, Polygon, PolygonRing, ShapeWriter};
@@ -161,12 +162,17 @@ fn scan_finds_both_basemap_kinds_and_prefers_shapefile() {
             .all(|c| c.kind == ChartKind::Basemap)
     );
     let tile = island_tile();
-    let used = rep.catalog.charts_for(tile);
+    let used = rep.catalog.charts_for(tile, &QuiltSettings::default());
     assert_eq!(used.len(), 1);
     assert_eq!(used[0].info().path, shp);
     // With only GSHHG present it is used.
     let only = scan(&gs);
-    assert_eq!(only.catalog.charts_for(tile).len(), 1);
+    assert_eq!(
+        only.catalog
+            .charts_for(tile, &QuiltSettings::default())
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -198,10 +204,11 @@ fn scan_ignores_macos_resource_forks() {
 #[test]
 fn finer_chart_drawn_on_top() {
     let d = tempfile::tempdir().unwrap();
+    // z15: inside the 1:20k chart's range, so both charts are drawn.
     let tile = TileId {
-        z: 12,
-        x: 2900,
-        y: 1800,
+        z: 15,
+        x: 2900 << 3,
+        y: 1800 << 3,
     };
     let b = grow(tile_bounds(tile), 0.01);
     // Path order is the opposite of drawing order on purpose.
@@ -211,12 +218,12 @@ fn finer_chart_drawn_on_top() {
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     let order: Vec<u32> = rep
         .catalog
-        .charts_for(tile)
+        .charts_for(tile, &QuiltSettings::default())
         .iter()
         .map(|c| c.info().scale)
         .collect();
     assert_eq!(order, vec![200_000, 20_000]);
-    let r = TileRenderer::new(Arc::new(rep.catalog));
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
     let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
     assert_eq!(img.dimensions(), (256, 256));
     assert_eq!(img.get_pixel(128, 128).0, [0, 0, 255, 255]);
@@ -234,21 +241,30 @@ fn too_detailed_chart_skipped_at_low_zoom() {
     solid_kap(&d.path().join("harbour.kap"), world, [0, 0, 0], 5_000);
     let cat = scan(d.path()).catalog;
     assert_eq!(cat.charts().len(), 1);
-    assert!(cat.charts_for(TileId { z: 4, x: 8, y: 7 }).is_empty());
     assert!(
-        cat.charts_for(TileId {
-            z: 12,
-            x: 2048,
-            y: 2048
-        })
+        cat.charts_for(TileId { z: 4, x: 8, y: 7 }, &QuiltSettings::default())
+            .is_empty()
+    );
+    assert!(
+        cat.charts_for(
+            TileId {
+                z: 12,
+                x: 2048,
+                y: 2048
+            },
+            &QuiltSettings::default()
+        )
         .is_empty()
     );
     assert_eq!(
-        cat.charts_for(TileId {
-            z: 14,
-            x: 8192,
-            y: 8192
-        })
+        cat.charts_for(
+            TileId {
+                z: 14,
+                x: 8192,
+                y: 8192
+            },
+            &QuiltSettings::default()
+        )
         .len(),
         1
     );
@@ -269,20 +285,23 @@ fn far_chart_not_selected() {
         500_000,
     );
     let cat = scan(d.path()).catalog;
-    assert_eq!(cat.charts_for(tile).len(), 1);
+    assert_eq!(cat.charts_for(tile, &QuiltSettings::default()).len(), 1);
     assert!(
-        cat.charts_for(TileId {
-            z: 8,
-            x: 10,
-            y: 100
-        })
+        cat.charts_for(
+            TileId {
+                z: 8,
+                x: 10,
+                y: 100
+            },
+            &QuiltSettings::default()
+        )
         .is_empty()
     );
 }
 
 #[test]
 fn uncovered_tile_is_sea() {
-    let r = TileRenderer::new(Arc::new(Catalog::default()));
+    let r = TileRenderer::new(Arc::new(Catalog::default()), QuiltSettings::default());
     for mode in [ColourMode::Day, ColourMode::Dusk, ColourMode::Night] {
         let img = decode(&r.render_png(TileId { z: 5, x: 3, y: 4 }, mode).unwrap());
         assert!(img.pixels().all(|p| p.0 == sea(mode)));
@@ -291,7 +310,7 @@ fn uncovered_tile_is_sea() {
 
 #[test]
 fn render_is_cached() {
-    let r = TileRenderer::new(Arc::new(Catalog::default()));
+    let r = TileRenderer::new(Arc::new(Catalog::default()), QuiltSettings::default());
     let t = TileId { z: 3, x: 1, y: 2 };
     let a = r.render_png(t, ColourMode::Day).unwrap();
     let b = r.render_png(t, ColourMode::Day).unwrap();
@@ -306,7 +325,7 @@ fn basemap_land_over_sea() {
     let d = tempfile::tempdir().unwrap();
     write_shp_basemap(d.path());
     let cat = scan(d.path()).catalog;
-    let r = TileRenderer::new(Arc::new(cat));
+    let r = TileRenderer::new(Arc::new(cat), QuiltSettings::default());
     let tile = island_tile();
     let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
     let colours: std::collections::HashSet<[u8; 4]> = img.pixels().map(|p| p.0).collect();
@@ -333,10 +352,11 @@ impl ChartSource for Failing {
 #[test]
 fn failing_chart_does_not_blank_tile() {
     let d = tempfile::tempdir().unwrap();
+    // z13: the 1:100k chart is the quilt reference, so all three are drawn.
     let tile = TileId {
-        z: 8,
-        x: 140,
-        y: 100,
+        z: 13,
+        x: 140 << 5,
+        y: 100 << 5,
     };
     let b = grow(tile_bounds(tile), 0.01);
     solid_kap(&d.path().join("good.kap"), b, [0, 200, 0], 500_000);
@@ -351,7 +371,7 @@ fn failing_chart_does_not_blank_tile() {
             scale,
         })));
     }
-    let r = TileRenderer::new(Arc::new(cat));
+    let r = TileRenderer::new(Arc::new(cat), QuiltSettings::default());
     let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
     assert_eq!(img.get_pixel(128, 128).0, [0, 200, 0, 255]);
     assert_eq!(r.chart_failures(), 2);
@@ -359,7 +379,7 @@ fn failing_chart_does_not_blank_tile() {
 
 #[test]
 fn out_of_range_tiles_are_errors_not_panics() {
-    let r = TileRenderer::new(Arc::new(Catalog::default()));
+    let r = TileRenderer::new(Arc::new(Catalog::default()), QuiltSettings::default());
     let bad = [
         TileId { z: 23, x: 0, y: 0 },
         TileId { z: 255, x: 0, y: 0 },
@@ -394,7 +414,7 @@ fn out_of_range_tiles_are_errors_not_panics() {
     );
     assert!(
         Catalog::default()
-            .charts_for(TileId { z: 200, x: 0, y: 0 })
+            .charts_for(TileId { z: 200, x: 0, y: 0 }, &QuiltSettings::default())
             .is_empty()
     );
 }
@@ -416,7 +436,10 @@ fn renderer_is_send_sync_and_works_across_threads() {
         [5, 6, 7],
         500_000,
     );
-    let r = Arc::new(TileRenderer::new(Arc::new(scan(d.path()).catalog)));
+    let r = Arc::new(TileRenderer::new(
+        Arc::new(scan(d.path()).catalog),
+        QuiltSettings::default(),
+    ));
     let handles: Vec<_> = (0..8)
         .map(|_| {
             let r = r.clone();
@@ -433,7 +456,7 @@ fn renderer_is_send_sync_and_works_across_threads() {
 
 #[test]
 fn cache_holds_at_most_512_tiles() {
-    let r = TileRenderer::new(Arc::new(Catalog::default()));
+    let r = TileRenderer::new(Arc::new(Catalog::default()), QuiltSettings::default());
     let first = r
         .render_png(TileId { z: 10, x: 0, y: 0 }, ColourMode::Day)
         .unwrap();
@@ -511,7 +534,7 @@ fn a_chart_that_panics_while_drawing_is_skipped() {
         bounds: b,
         scale: 50_000,
     })));
-    let r = TileRenderer::new(Arc::new(cat));
+    let r = TileRenderer::new(Arc::new(cat), QuiltSettings::default());
     let (x, y) = lonlat_to_world_px(
         LatLon {
             lat: 10.5,

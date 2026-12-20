@@ -3,15 +3,15 @@
 //! Finds charts in the user's folders and picks the ones a tile needs.
 //!
 //! Stacking follows the idea in OpenCPN's quilt (`gui/src/quilt.cpp`): charts
-//! are drawn coarse to fine so finer charts end up on top, and a chart far too
-//! detailed for the view is left out (OpenCPN drops it when its zoom factor
-//! falls under a threshold). The rule here is the simpler one from the plan.
+//! are drawn coarse to fine so finer charts end up on top. Which charts a
+//! zoom draws is decided in [`crate::quilt`].
 
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
+use crate::quilt::{QuiltSettings, select};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{TileId, tile_bounds};
 use std::collections::HashSet;
@@ -103,34 +103,30 @@ impl Catalog {
         self.entries.iter().map(|e| e.source.info()).collect()
     }
 
-    /// Charts that intersect `tile` and draw at its zoom (not far too
-    /// detailed for it, see [`ChartSource::min_draw_zoom`]),
-    /// coarse (largest `scale`) first. Only shapefile base maps are used when
-    /// both kinds of base map exist.
-    pub fn charts_for(&self, tile: TileId) -> Vec<Arc<dyn ChartSource>> {
+    /// Charts `tile` draws, coarse (largest `scale`) first: of the charts
+    /// that intersect it and can draw at its zoom (see
+    /// [`ChartSource::min_draw_zoom`], a hard limit), those the quilt rules
+    /// pick for that zoom ([`crate::quilt::select`]), base maps first. Only
+    /// shapefile base maps are used when both kinds of base map exist.
+    pub fn charts_for(&self, tile: TileId, settings: &QuiltSettings) -> Vec<Arc<dyn ChartSource>> {
         if tile.z > 22 || u64::from(tile.x) >= 1u64 << tile.z || u64::from(tile.y) >= 1u64 << tile.z
         {
             return Vec::new();
         }
         let tb = tile_bounds(tile);
         let have_shp = self.entries.iter().any(|e| e.shapefile_basemap);
-        let mut out: Vec<Arc<dyn ChartSource>> = self
+        let candidates: Vec<Arc<dyn ChartSource>> = self
             .entries
             .iter()
             .filter(|e| {
                 !(have_shp && e.source.info().kind == ChartKind::Basemap && !e.shapefile_basemap)
             })
             .filter(|e| {
-                let i = e.source.info();
-                // Each chart says how coarse a tile it can still draw (by
-                // default MAX_ZOOM_GAP levels above its scale's zoom).
-                tile.z >= e.source.min_draw_zoom() && i.bounds.intersects(&tb)
+                tile.z >= e.source.min_draw_zoom() && e.source.info().bounds.intersects(&tb)
             })
             .map(|e| e.source.clone())
             .collect();
-        // Stable sort: equal scales keep path order.
-        out.sort_by_key(|a| std::cmp::Reverse(a.info().scale));
-        out
+        select(&candidates, tile.z, settings)
     }
 }
 
