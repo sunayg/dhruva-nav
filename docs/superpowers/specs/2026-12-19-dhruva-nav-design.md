@@ -182,18 +182,32 @@ Each stage ends in something usable on land.
    basemap; GPS position; waypoints, routes, tracks; anchor alarm; day/dusk/night; offline.
 2. **Vector charts and tides.** S-57 with S-52 symbology; CM93 via OpenCPN's GPL reader;
    tide and current stations from harmonic files (5.5).
-3. **Weather and routing.** GRIB download and display (Dhruva's own GRIB reader). Weather
-   routing **rewritten in Rust** (decided 2026-12-19), using `weather_routing_pi` 1.x as the
-   reference: same algorithms (isochrones, boat polars, route safety check against chart
-   depths). Its `testdata` and headless route runner give reference results; the Rust port must
-   match them within tolerance before it replaces anything. The port is a derived work and stays
-   GPLv3; the Apache-2.0 SuperCPN parts keep their notice. First scope: isochrone routing with
-   polars and safety check. Later: climatology, departure-time optimisation.
-4. **AI.** MCP server (read → compute → change with approvals), `dhruvad` headless,
+3. **Navigation basics** (added 2026-12-20, from a comparison with OpenCPN's core). The
+   everyday tools a sailor coming from OpenCPN misses first:
+   - **Man overboard:** one tap marks the spot, starts an alarm and routes back to it.
+     Engine-side, like the anchor alarm, and works offline.
+   - **GPX import and export** of marks, routes and tracks, so they can be shared with other
+     apps and boats.
+   - **Magnetic variation:** a world magnetic model (WMM) in the engine; bearings and courses
+     can be shown magnetic as well as true.
+4. **Plugin system** (moved ahead of weather, decided 2026-12-20). Plugins run as
+   **WebAssembly**, so one plugin build works on Linux, Android and any later platform; the
+   sandbox also keeps a faulty plugin from crashing the app. Same extensibility goals as
+   OpenCPN's plugins: chart layers, settings pages, data in and out. Plugins cannot change
+   alarms, the active route or settings without a person saying yes.
+5. **Weather and routing, as plugins** (decided 2026-12-20). GRIB download and display
+   (Dhruva's own GRIB reader). Weather routing **rewritten in Rust** (decided 2026-12-19) and
+   built as a WebAssembly plugin, using `weather_routing_pi` 1.x as the reference: same
+   algorithms (isochrones, boat polars, route safety check against chart depths). Its
+   `testdata` and headless route runner give reference results; the Rust port must match them
+   within tolerance before it replaces anything. The port is a derived work and stays GPLv3;
+   the Apache-2.0 SuperCPN parts keep their notice. First scope: isochrone routing with polars
+   and safety check. Later: climatology, departure-time optimisation.
+6. **AI.** MCP server (read → compute → change with approvals), `dhruvad` headless,
    built-in any-model assistant.
-5. **Phone, Linux desktop and watch.** Adaptive layouts; Zepp watch app showing SOG, COG,
+7. **Phone, Linux desktop and watch.** Adaptive layouts; Zepp watch app showing SOG, COG,
    next waypoint, anchor-drag buzz. Preceded by the offline watch-link spike.
-6. **Community.** Plugin system, translations, user guide, store releases.
+8. **Community.** Translations, user guide, store releases, a place to share plugins.
 
 On hold: boat data (NMEA, Signal K, instruments, AIS) — resumes when a boat with NMEA is
 available; `dhruvad` on a Raspberry Pi is the expected place to connect it.
