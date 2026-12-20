@@ -15,6 +15,7 @@ import 'chart_groups_screen.dart';
 import 'charts_list_screen.dart';
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
+import 'vector_settings_section.dart';
 
 const appName = 'Dhruva: Marine Navigator';
 const licenceLine = 'Free software under the GNU GPL v3 or later';
@@ -438,6 +439,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text('Size', style: heading),
           const SizedBox(height: 8),
           _sizes(),
+          const SizedBox(height: 32),
+          Text('Vector charts', style: heading),
+          const SizedBox(height: 8),
+          VectorSettingsSection(api: _api),
           const SizedBox(height: 32),
           Text('About', key: const Key('aboutSection'), style: heading),
           const SizedBox(height: 8),
