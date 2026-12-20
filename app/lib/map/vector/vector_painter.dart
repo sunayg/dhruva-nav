@@ -60,6 +60,18 @@ class VectorTileView {
   final int x;
   final int y;
   final PreparedTile tile;
+
+  /// Same place and the very same prepared tile.
+  @override
+  bool operator ==(Object other) =>
+      other is VectorTileView &&
+      other.z == z &&
+      other.x == x &&
+      other.y == y &&
+      identical(other.tile, tile);
+
+  @override
+  int get hashCode => Object.hash(z, x, y, identityHashCode(tile));
 }
 
 /// A decoded draw list made ready to paint: vertices and paths are built
@@ -115,8 +127,45 @@ class PreparedTile {
       }
     }
     flush();
-    if (!anyLabel) labels.clear();
-    return PreparedTile._(ppm, geom, labels);
+    return PreparedTile._(ppm, geom, anyLabel ? _labelOps(labels) : []);
+  }
+
+  /// [ops] without the clips the label pass need not replay: a ClipOut
+  /// followed by a ClipReset with no label between them, and a ClipReset
+  /// with no clip before it. The engine puts every label after the
+  /// ClipReset, so usually no clip is left.
+  static List<_Op> _labelOps(List<_Op> ops) {
+    final kept = <_Op>[];
+    var labelAhead = false;
+    for (final op in ops.reversed) {
+      switch (op) {
+        case _Symbols() || _Text():
+          labelAhead = true;
+          kept.add(op);
+        case _Reset():
+          labelAhead = false;
+          kept.add(op);
+        case _Clip():
+          if (labelAhead) kept.add(op);
+        case _Tris() || _Stroke():
+          break;
+      }
+    }
+    final out = <_Op>[];
+    var clipped = false;
+    for (final op in kept.reversed) {
+      switch (op) {
+        case _Clip():
+          clipped = true;
+          out.add(op);
+        case _Reset():
+          if (clipped) out.add(op);
+          clipped = false;
+        default:
+          out.add(op);
+      }
+    }
+    return out;
   }
 
   /// The px_per_mm the list was built with: sizes symbols.
@@ -263,7 +312,8 @@ class _Text extends _Op {
 /// Paints the visible tiles: first every tile's areas and lines, each
 /// clipped to its tile, then every tile's symbols and text, unclipped by
 /// the tile, so a label that spills into a neighbour is not painted over
-/// by the neighbour's areas. Each pass replays the tile's ClipOuts.
+/// by the neighbour's areas. Each pass replays the tile's ClipOuts (the label
+/// pass only those that still cut a label).
 ///
 /// One difference from the list order, for speed: a tile's symbols
 /// between two clip items are drawn in one batch, then its texts. Labels
@@ -437,11 +487,14 @@ class VectorPainter extends CustomPainter {
     canvas.drawParagraph(para, Offset(left, top));
   }
 
+  /// A new painter is made on every build: it repaints only when the
+  /// camera, the style or the tiles shown (each by place and identity)
+  /// changed.
   @override
   bool shouldRepaint(VectorPainter old) =>
       !identical(old.camera, camera) ||
-      !identical(old.tiles, tiles) ||
-      !identical(old.style, style);
+      !identical(old.style, style) ||
+      !listEquals(old.tiles, tiles);
 }
 
 /// Tile units of one tile to screen pixels: a scale, the map's rotation
@@ -500,14 +553,15 @@ class _Xform {
   (double, double) apply(double u, double v) =>
       (a * u - b * v + ox, b * u + a * v + oy);
 
-  Float64List get m => Float64List.fromList([
+  /// Made once per tile and frame, however many runs and clips use it.
+  late final Float64List m = Float64List.fromList([
     a, b, 0, 0, //
     -b, a, 0, 0,
     0, 0, 1, 0,
     ox, oy, 0, 1,
   ]);
 
-  Float64List get inv {
+  late final Float64List inv = () {
     final d = a * a + b * b;
     final ia = a / d, ib = -b / d;
     // Inverse of [[a, -b], [b, a]] is [[ia, -ib], [ib, ia]].
@@ -517,7 +571,7 @@ class _Xform {
       0, 0, 1, 0,
       -(ia * ox - ib * oy), -(ib * ox + ia * oy), 0, 1,
     ]);
-  }
+  }();
 }
 
 /// Triangles as GPU vertices. Triangles with no area are left out; one

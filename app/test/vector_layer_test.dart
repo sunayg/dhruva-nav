@@ -287,6 +287,92 @@ void main() {
     expect(painterOf(tester).tiles, isEmpty);
   });
 
+  testWidgets('tile_that_fails_to_prepare_is_cached_and_not_asked_again', (
+    tester,
+  ) async {
+    // Not a FormatException: any error preparing a tile.
+    VectorChartLayerState.debugPrepareTile = (_) => throw StateError('boom');
+    addTearDown(() => VectorChartLayerState.debugPrepareTile = null);
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final n = api.vectorTileRequests.length;
+    expect(n, visibleAt9().length);
+    // Rebuilds (a GPS fix, a pan back) do not ask for them again.
+    for (var i = 0; i < 3; i++) {
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        ),
+      );
+      await tester.pump();
+    }
+    expect(api.vectorTileRequests.length, n);
+    expect(painterOf(tester).tiles, isEmpty);
+  });
+
+  testWidgets('layer_paints_in_its_own_repaint_boundary', (tester) async {
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    // The layer repaints alone: a GPS fix repainting the boat does not
+    // replay the vector draw.
+    final boundary = find.descendant(
+      of: find.byType(VectorChartLayer),
+      matching: find.byType(RepaintBoundary),
+    );
+    expect(boundary, findsOneWidget);
+    expect(
+      find.descendant(
+        of: boundary,
+        matching: find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.painter is VectorPainter,
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('new_api_symbols_are_used', (tester) async {
+    api.s52SymbolList = const [sym];
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(painterOf(tester).style.symbols.keys, [7]);
+    final other = FakeEngineApi();
+    addTearDown(other.close);
+    other.s52SymbolList = const [
+      S52SymbolDto(
+        id: 9,
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+        pivotX: 2,
+        pivotY: 2,
+        widthMm: 1.28,
+        heightMm: 1.28,
+      ),
+    ];
+    await tester.pumpWidget(
+      mapWith(
+        VectorChartLayer(api: other, mode: ColourModeDto.day, generation: 0),
+      ),
+    );
+    await tester.pump();
+    expect(painterOf(tester).style.symbols.keys, [9]);
+  });
+
   testWidgets('at_most_four_requests_in_flight', (tester) async {
     final held = <Completer<Uint8List?>>[];
     api.onVectorTile = (z, x, y) {
@@ -535,8 +621,9 @@ void main() {
         tiles: [VectorTileView(z, x, y, PreparedTile(list))],
         style: style(),
       ).paint(canvas, size);
-      // Once for the geometry pass, once for the label pass.
-      expect(canvas.clipPaths.length, 2);
+      // Once, for the geometry pass: the labels come after the reset, so
+      // the label pass needs no clip.
+      expect(canvas.clipPaths.length, 1);
       final p = canvas.clipPaths.first;
       expect(p.fillType, PathFillType.evenOdd);
       // In tile units, far beyond the tile: it covers the whole view.
@@ -630,6 +717,70 @@ void main() {
         'text',
       ]);
       expect(canvas.atlasTransforms.single.length, 8);
+    });
+
+    test('label_pass_skips_clips_a_reset_undoes', () {
+      final (z, x, y) = centreTile();
+      final clip = [
+        4, ...u32(1), ...u32(3), //
+        ...f32(0), ...f32(0), ...f32(2048), ...f32(0), ...f32(2048),
+        ...f32(2048),
+      ];
+      // A clip with a label under it, then one with none before the
+      // reset: only the first is replayed for labels.
+      final list = DrawList.decode(
+        listBytes([
+          ...clip,
+          ...symbolItem(7, 3000, 3000, 0),
+          ...clip,
+          ...trianglesItem(),
+          5,
+          ...symbolItem(7, 2048, 2048, 0),
+        ], 6),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+      // Geometry: both clips. Labels: the first only.
+      expect(canvas.clipPaths.length, 3);
+      expect(canvas.atlasTransforms.length, 2);
+      expect(canvas.depth, 0);
+    });
+
+    test('should_repaint_only_on_a_real_change', () {
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(listBytes(trianglesItem(), 1));
+      final a = PreparedTile(list), b = PreparedTile(list);
+      final cam = camera();
+      final st = style();
+      VectorPainter painter(List<VectorTileView> tiles, {MapCamera? c}) =>
+          VectorPainter(camera: c ?? cam, tiles: tiles, style: st);
+      final old = painter([VectorTileView(z, x, y, a)]);
+      // A new list with the same tiles (every build makes one).
+      expect(painter([VectorTileView(z, x, y, a)]).shouldRepaint(old), isFalse);
+      expect(painter([VectorTileView(z, x, y, b)]).shouldRepaint(old), isTrue);
+      expect(
+        painter([VectorTileView(z, x + 1, y, a)]).shouldRepaint(old),
+        isTrue,
+      );
+      expect(painter([]).shouldRepaint(old), isTrue);
+      expect(
+        painter([
+          VectorTileView(z, x, y, a),
+        ], c: camera(zoom: 9.5)).shouldRepaint(old),
+        isTrue,
+      );
+      expect(
+        VectorPainter(
+          camera: cam,
+          tiles: [VectorTileView(z, x, y, a)],
+          style: style(),
+        ).shouldRepaint(old),
+        isTrue,
+      );
     });
 
     test('dash_phase_runs_on_across_vertices', () {

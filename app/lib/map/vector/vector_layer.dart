@@ -69,6 +69,10 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @visibleForTesting
   Iterable<VectorTileKey> get debugCachedKeys => _cache.keys;
 
+  /// When set, tiles are prepared with this instead (to make one fail).
+  @visibleForTesting
+  static PreparedTile Function(Uint8List bytes)? debugPrepareTile;
+
   @override
   void initState() {
     super.initState();
@@ -78,6 +82,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void didUpdateWidget(VectorChartLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.api, widget.api)) _symbols = null;
     if (oldWidget.mode != widget.mode ||
         !identical(oldWidget.api, widget.api)) {
       _loadStyle(widget.mode);
@@ -166,9 +171,13 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     }
     _wanted = wanted;
     _capacity = math.max(minCached, 2 * wanted.length);
-    return SizedBox.expand(
-      child: CustomPaint(
-        painter: VectorPainter(camera: camera, tiles: views, style: _style!),
+    // Its own layer: a repaint elsewhere (the boat on a GPS fix) does not
+    // replay the vector draw, and the painter repaints only on a change.
+    return RepaintBoundary(
+      child: SizedBox.expand(
+        child: CustomPaint(
+          painter: VectorPainter(camera: camera, tiles: views, style: _style!),
+        ),
       ),
     );
   }
@@ -195,9 +204,13 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     PreparedTile? tile;
     if (!failed && bytes != null) {
       try {
-        tile = PreparedTile(DrawList.decode(bytes));
-      } on FormatException catch (e) {
-        debugPrint('Vector tile $z/$x/$y is not a draw list: $e');
+        final prepare = debugPrepareTile;
+        tile = prepare != null
+            ? prepare(bytes)
+            : PreparedTile(DrawList.decode(bytes));
+      } catch (e) {
+        // Any error, not only a bad list: the tile is kept as empty below.
+        debugPrint('Vector tile $z/$x/$y cannot be drawn: $e');
       }
     }
     // A failed tile is kept as empty until the next generation, so it is
