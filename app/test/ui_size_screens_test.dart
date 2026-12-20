@@ -8,6 +8,7 @@ import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -169,5 +170,99 @@ void main() {
       DhruvaSizes.of(tester.element(find.byKey(const Key('anchorStrip')))),
       DhruvaSizes.compact,
     );
+  });
+
+  // Final review: desktop platforms default to VisualDensity.compact,
+  // which took another 8 px off every Compact button on Linux.
+  testWidgets('compact_targets_are_at_least_40_on_linux', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpIn(
+      tester,
+      UiDensity.compact,
+      Builder(
+        builder: (context) => TextButton(
+          key: const Key('ask'),
+          onPressed: () => confirmDelete(context, title: 'T', body: 'B'),
+          child: const Text('ask'),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('ask')));
+    await tester.pumpAndSettle();
+    for (final k in ['cancelButton', 'confirmDeleteButton']) {
+      expect(tester.getSize(find.byKey(Key(k))).height, 40, reason: k);
+    }
+    await pumpIn(tester, UiDensity.compact, page());
+    expect(
+      tester.getSize(find.byKey(const Key('backButton'))),
+      const Size(40, 40),
+    );
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final k in [
+      'menuButton',
+      'colourModeButton',
+      'centreButton',
+      'instrumentsFoldButton',
+    ]) {
+      expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('comfortable_on_linux_keeps_platform_density', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpIn(tester, UiDensity.comfortable, page());
+    final theme = Theme.of(tester.element(find.byKey(const Key('backButton'))));
+    expect(theme.visualDensity, VisualDensity.compact);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  // Final review: on a narrow phone the Size labels must fit their buttons.
+  testWidgets('size_labels_fit_on_a_phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final watch = AnchorWatch(
+      api: api,
+      service: FakeAlarmService(),
+      player: FakeAlarmPlayer(),
+    )..start();
+    addTearDown(watch.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: SettingsScreen(
+          api: api,
+          watch: watch,
+          mode: ValueNotifier(ColourModeDto.day),
+          onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
+          mapCentre: () => const LatLng(10, 70),
+          platform: FakeSettingsPlatform(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final (key, label) in [
+      ('size_auto', 'Auto (Comfortable)'),
+      ('size_comfortable', 'Comfortable'),
+      ('size_compact', 'Compact'),
+    ]) {
+      final button = find.byKey(Key(key));
+      await tester.ensureVisible(button);
+      final outer = tester.getRect(button);
+      final text = tester.getRect(
+        find.descendant(of: button, matching: find.text(label)),
+      );
+      expect(
+        outer.contains(text.topLeft) && outer.contains(text.bottomRight),
+        isTrue,
+        reason: '$label $text in $outer',
+      );
+    }
   });
 }

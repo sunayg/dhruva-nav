@@ -649,12 +649,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ? FilledButton(
                       key: Key('${keyPrefix}_${v.name}'),
                       onPressed: () => onChanged(v),
-                      child: Text(name(v)),
+                      // Shrinks to fit a narrow phone, never wraps or clips.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(name(v), maxLines: 1),
+                      ),
                     )
                   : OutlinedButton(
                       key: Key('${keyPrefix}_${v.name}'),
                       onPressed: () => onChanged(v),
-                      child: Text(name(v)),
+                      // Shrinks to fit a narrow phone, never wraps or clips.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(name(v), maxLines: 1),
+                      ),
                     ),
             ),
           ),

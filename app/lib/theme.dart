@@ -320,6 +320,9 @@ abstract final class DhruvaTheme {
       materialTapTargetSize: sizes.isCompact
           ? MaterialTapTargetSize.shrinkWrap
           : null,
+      // Desktops default to VisualDensity.compact, which would take another
+      // 8 px off Compact's 40 px buttons. Comfortable keeps the default.
+      visualDensity: sizes.isCompact ? VisualDensity.standard : null,
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: background,
         foregroundColor: text,
