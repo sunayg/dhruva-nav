@@ -64,22 +64,44 @@ android {
 // by name. Always a release build: debug-built tile rendering is too slow.
 // Needs `cargo install cargo-ndk` and the Rust Android targets (listed in
 // rust-toolchain.toml).
+//
+// Only the ABIs Flutter is building for: `flutter build apk
+// --target-platform android-arm64` passes `-Ptarget-platform=android-arm64`,
+// so the APK gets no Rust library for an ABI it has no Flutter engine for.
+// Without the property, all three.
+val rustAbis =
+    (findProperty("target-platform") as String?)
+        ?.split(",")
+        ?.mapNotNull {
+            mapOf(
+                "android-arm64" to "arm64-v8a",
+                "android-arm" to "armeabi-v7a",
+                "android-x64" to "x86_64",
+            )[it.trim()]
+        }?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
 // The NDK for `ndkVersion`, through the new variant API (the old
 // `android.ndkDirectory` needs the legacy DSL). Read when the task runs.
 val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
 
 val buildRust by tasks.registering(Exec::class) {
-    description = "Builds libdhruva_bridge.so for every Android ABI with cargo-ndk."
+    description = "Builds libdhruva_bridge.so for the target Android ABIs with cargo-ndk."
     workingDir = repoRoot
-    doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath) }
+    doFirst {
+        // Drop ABIs left by an earlier build for other targets.
+        rustJniLibs.deleteRecursively()
+        environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
+    }
     environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
     commandLine(
-        "cargo", "ndk",
-        "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64",
-        "--platform", "26",
-        "-o", rustJniLibs.absolutePath,
-        "build", "--release", "-p", "dhruva_bridge",
+        listOf("cargo", "ndk") +
+            rustAbis.flatMap { listOf("-t", it) } +
+            listOf(
+                "--platform", "26",
+                "-o", rustJniLibs.absolutePath,
+                "build", "--release", "-p", "dhruva_bridge",
+            ),
     )
 }
 
