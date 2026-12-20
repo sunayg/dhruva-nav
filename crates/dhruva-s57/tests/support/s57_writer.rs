@@ -27,6 +27,9 @@ pub struct CellSpec {
     pub shift_deg: (f64, f64),
     /// The DEPARE's DRVAL1 and DRVAL2, in metres.
     pub depare_m: (f64, f64),
+    /// Write non-default pointer values: edge 1's VRPT pointers get
+    /// ORNT 1, USAG 1, MASK 1, and DEPARE's first FSPT pointer gets MASK 1.
+    pub marked_pointers: bool,
 }
 
 impl Default for CellSpec {
@@ -41,6 +44,7 @@ impl Default for CellSpec {
             nall: 1,
             shift_deg: (0.0, 0.0),
             depare_m: (0.0, 5.0),
+            marked_pointers: false,
         }
     }
 }
@@ -270,7 +274,12 @@ impl Writer<'_> {
         let mut vrpt = Vec::new();
         for (node, topi) in [(end, 2u8), (begin, 1u8)] {
             vrpt.extend(name(RCNM_VC, node));
-            vrpt.extend([255, 255, topi, 255]); // ORNT, USAG, TOPI, MASK
+            let (ornt, usag, mask) = if self.spec.marked_pointers && rcid == 1 {
+                (1, 1, 1)
+            } else {
+                (255, 255, 255)
+            };
+            vrpt.extend([ornt, usag, topi, mask]); // ORNT, USAG, TOPI, MASK
         }
         let mut fields = vec![Self::vrid(RCNM_VE, rcid), field("VRPT", vrpt)];
         if !interior.is_empty() {
@@ -323,9 +332,14 @@ impl Writer<'_> {
         }
         if !fspt.is_empty() {
             let mut v = Vec::new();
-            for &(rcnm, id, ornt, usag) in fspt {
+            for (i, &(rcnm, id, ornt, usag)) in fspt.iter().enumerate() {
+                let mask = if self.spec.marked_pointers && rcid == 2 && i == 0 {
+                    1
+                } else {
+                    255
+                };
                 v.extend(name(rcnm, id));
-                v.extend([ornt, usag, 255]);
+                v.extend([ornt, usag, mask]);
             }
             fields.push(field("FSPT", v));
         }

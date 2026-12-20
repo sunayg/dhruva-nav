@@ -383,7 +383,11 @@ mod tests {
     use s57_writer::{CellSpec, cell_bytes};
 
     fn raw() -> Raw {
-        let bytes = cell_bytes(&CellSpec::default());
+        raw_of(CellSpec::default())
+    }
+
+    fn raw_of(spec: CellSpec) -> Raw {
+        let bytes = cell_bytes(&spec);
         let (iso, records) = Iso8211::open(&bytes).unwrap();
         Raw::read(&iso, &records).unwrap()
     }
@@ -455,5 +459,22 @@ mod tests {
     #[test]
     fn keeps_dsid_issue_date() {
         assert_eq!(raw().issue_date, "20261220");
+    }
+
+    #[test]
+    fn keeps_non_default_pointer_values() {
+        let raw = raw_of(CellSpec {
+            marked_pointers: true,
+            ..CellSpec::default()
+        });
+        let p = &raw.vectors[&(130, 1)].pointers;
+        assert!(p.iter().all(|p| (p.ornt, p.usag, p.mask) == (1, 1, 1)));
+        assert_eq!(p[0].topi, 2);
+        assert_eq!(p[1].topi, 1);
+        let other = &raw.vectors[&(130, 2)].pointers;
+        assert!(other.iter().all(|p| p.mask == 255));
+        let depare = feature(&raw, 2);
+        assert_eq!(depare.pointers[0].mask, 1);
+        assert_eq!(depare.pointers[1].mask, 255);
     }
 }
