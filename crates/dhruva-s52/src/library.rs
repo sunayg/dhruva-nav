@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use dhruva_core::ColourMode;
 use dhruva_s57::Prim;
 use quick_xml::events::Event;
+use serde::{Deserialize, Serialize};
 
 use crate::colours::ColourTables;
 
@@ -86,8 +87,8 @@ impl LookupTable {
     }
 }
 
-/// S-52 display category of a lookup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// S-52 display category of a lookup, ordered from least to most detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DisplayCategory {
     /// "Displaybase": always shown.
     Base,

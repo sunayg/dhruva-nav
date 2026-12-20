@@ -5,10 +5,16 @@
 //! `chartsymbols.xml` (see `data/NOTICE`).
 
 mod colours;
+pub mod instruction;
 mod library;
+mod portray;
+mod settings;
 
 pub use colours::UNKNOWN_COLOUR;
+pub use instruction::{Instruction, LineKind, Rotation};
 pub use library::{
     DisplayCategory, Library, LineStyleDef, Lookup, LookupTable, PatternDef, RASTER_MM_PER_PX,
     S52Error, SymbolDef,
 };
+pub use portray::{CellContext, conditional, portray, select_lookup};
+pub use settings::S52Settings;

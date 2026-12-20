@@ -353,6 +353,7 @@ dependencies = [
  "dhruva-s57",
  "image",
  "quick-xml",
+ "serde",
  "thiserror",
 ]
 
