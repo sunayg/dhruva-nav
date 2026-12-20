@@ -1976,4 +1976,208 @@ mod vectors {
         assert_eq!(enc_charts(&e), 1);
         assert!(tile_bytes(&e, enc_tile()).is_some());
     }
+
+    // Objects under a point (`objects_at`).
+
+    use crate::s57_writer::{BOYLAT_RCID, BUOY, SOUNDINGS, UpdateRecord, UpdateSpec, write_update};
+    use dhruva_engine::{ChartObject, ObjectsAt, Prim};
+
+    /// Attribute code of TXTDSC.
+    const TXTDSC: u16 = 158;
+
+    fn objects(e: &Engine, lat: f64, lon: f64, zoom: f64) -> ObjectsAt {
+        e.objects_at(LatLon { lat, lon }, zoom, 16.0, LOGICAL_PX_PER_MM)
+            .unwrap()
+    }
+
+    fn buoy_of(o: &ObjectsAt) -> &ChartObject {
+        o.objects
+            .iter()
+            .find(|o| o.class == "BOYLAT")
+            .unwrap_or_else(|| panic!("no buoy in {o:?}"))
+    }
+
+    #[test]
+    fn objects_at_lists_buoy_with_decoded_colour() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        // The buoy has SCAMIN 22 000: shown at zoom 17.
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        let buoy = buoy_of(&o);
+        assert_eq!(buoy.class_name, "Buoy, lateral");
+        assert_eq!(buoy.prim, Prim::Point);
+        // Only a national name (NOBJNM): no OBJNAM.
+        assert_eq!(buoy.name, None);
+        let colour = buoy
+            .attributes
+            .iter()
+            .find(|a| a.acronym == "COLOUR")
+            .expect("COLOUR listed");
+        assert_eq!(colour.name, "Colour");
+        assert_eq!(colour.value, "red");
+        // By acronym.
+        let acronyms: Vec<&str> = buoy.attributes.iter().map(|a| a.acronym.as_str()).collect();
+        let mut sorted = acronyms.clone();
+        sorted.sort();
+        assert_eq!(acronyms, sorted);
+        assert_eq!(buoy.text, None);
+        let cell = o.cell.as_ref().expect("cell summary");
+        assert_eq!(cell.name, "DH5TEST1");
+        assert_eq!(cell.edition, 7);
+        assert_eq!(cell.update, 0);
+        assert_eq!(cell.scale, 22_000);
+        assert_eq!(cell.warning, None);
+        // The depth area under it is listed too, after the points.
+        assert!(o.objects.iter().any(|o| o.class == "DEPARE"), "{o:?}");
+        // Hidden at zoom 13 (SCAMIN), as on the chart.
+        let far_out = objects(&e, BUOY.0, BUOY.1, 13.0);
+        assert!(far_out.objects.iter().all(|o| o.class != "BOYLAT"));
+    }
+
+    #[test]
+    fn objects_at_empty_without_enc() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        let empty = ObjectsAt {
+            cell: None,
+            objects: Vec::new(),
+        };
+        assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);
+        // Away from the cell, also with one.
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        assert_eq!(objects(&e, 10.0, 10.0, 17.0), empty);
+        // Odd input finds nothing and never fails.
+        assert_eq!(objects(&e, f64::NAN, BUOY.1, 17.0), empty);
+        assert_eq!(objects(&e, BUOY.0, BUOY.1, f64::INFINITY), empty);
+        assert_eq!(objects(&e, 90.0, 180.0, 30.0), empty);
+    }
+
+    #[test]
+    fn objects_at_reports_out_of_date_cell() {
+        let f = fixture((0.0, 5.0));
+        std::fs::write(f.charts.join("DH5TEST1.001"), b"not an update file").unwrap();
+        let e = open(config(&f.root, &f.clock));
+        assert_eq!(e.set_chart_dirs(vec![f.charts.clone()]).len(), 1);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        buoy_of(&o);
+        assert_eq!(
+            o.cell.unwrap().warning.as_deref(),
+            Some("Some updates could not be applied; this chart may be out of date.")
+        );
+    }
+
+    #[test]
+    fn objects_at_reads_txtdsc() {
+        let f = fixture((0.0, 5.0));
+        let set_txtdsc = |update: u32, rver: u16, value: &str| {
+            write_update(
+                &f.charts.join(format!("DH5TEST1.{update:03}")),
+                &UpdateSpec {
+                    name: "DH5TEST1".into(),
+                    edition: 7,
+                    update,
+                    records: vec![UpdateRecord::ModifyAttrs {
+                        rcid: BOYLAT_RCID,
+                        rver,
+                        set: vec![(TXTDSC, value.into())],
+                    }],
+                },
+            );
+        };
+        set_txtdsc(1, 2, "DH5NOTE.TXT");
+        std::fs::write(f.charts.join("DH5NOTE.TXT"), "Lit at night.\n").unwrap();
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        let buoy = buoy_of(&o);
+        assert_eq!(buoy.text.as_deref(), Some("Lit at night.\n"));
+        let txtdsc = buoy.attributes.iter().find(|a| a.acronym == "TXTDSC");
+        assert_eq!(txtdsc.unwrap().value, "DH5NOTE.TXT");
+
+        // A long file: its first 16 KiB, read lossily.
+        let mut long = vec![b'a'; 20 * 1024];
+        long[0] = 0xff;
+        std::fs::write(f.charts.join("DH5LONG.TXT"), &long).unwrap();
+        set_txtdsc(2, 3, "DH5LONG.TXT");
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        let text = buoy_of(&o).text.clone().expect("text");
+        assert!(text.starts_with('\u{fffd}'), "{:?}", &text[..8]);
+        assert_eq!(text.chars().count(), 16 * 1024);
+
+        // A name with a path in it is read from the cell's folder only.
+        let outside = f.root.join("DH5OUT.TXT");
+        std::fs::write(&outside, "outside").unwrap();
+        std::fs::write(f.charts.join("DH5OUT.TXT"), "inside").unwrap();
+        set_txtdsc(3, 4, r"..\DH5OUT.TXT");
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text.as_deref(), Some("inside"));
+
+        set_txtdsc(4, 5, "../DH5OUT.TXT");
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text.as_deref(), Some("inside"));
+
+        // A missing file: no text.
+        set_txtdsc(5, 6, "DH5NONE.TXT");
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).text, None);
+    }
+
+    #[test]
+    fn objects_at_lists_sounding_depth() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        // Soundings are in the Other category.
+        e.set_s52_settings(S52Settings {
+            category: DisplayCategory::Other,
+            ..e.s52_settings()
+        })
+        .unwrap();
+        let (lat, lon, _) = SOUNDINGS[1];
+        let o = objects(&e, lat, lon, 17.0);
+        let sounding = o
+            .objects
+            .iter()
+            .find(|o| o.class == "SOUNDG")
+            .unwrap_or_else(|| panic!("no sounding in {o:?}"));
+        let valsou = sounding
+            .attributes
+            .iter()
+            .find(|a| a.acronym == "VALSOU")
+            .expect("VALSOU listed");
+        assert_eq!(valsou.name, "Value of sounding");
+        assert_eq!(valsou.value, "7.5 m");
+    }
+
+    #[test]
+    fn objects_at_reports_a_cell_that_fails_to_load() {
+        let f = fixture((0.0, 5.0));
+        // No cell kept in memory, so it is loaded again for each pick.
+        let mut cfg = config(&f.root, &f.clock);
+        cfg.prepared_cache_bytes = Some(0);
+        let e = open(cfg);
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        buoy_of(&objects(&e, BUOY.0, BUOY.1, 17.0));
+        let rx = e.subscribe();
+        // The card is pulled: the cell and its prepared copy are gone.
+        std::fs::remove_file(f.charts.join("DH5TEST1.000")).unwrap();
+        for p in prepared_files(&f.root.join("data").join("prepared")) {
+            std::fs::remove_file(p).unwrap();
+        }
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(o.cell, None);
+        assert!(o.objects.is_empty());
+        assert!(
+            e.chart_errors()
+                .iter()
+                .any(|(p, _)| p == &f.charts.join("DH5TEST1.000")),
+            "{:?}",
+            e.chart_errors()
+        );
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+    }
 }

@@ -17,6 +17,9 @@
 //!   meanwhile. Every change of what is drawn (a scan installed, a group,
 //!   detail, hidden chart or S-52 settings change) bumps the generation
 //!   and empties the cache, so a cached list never outlives it.
+//!   `objects_at` takes and loads the same way, and records a cell that
+//!   failed to load only if the generation has not moved; it caches
+//!   nothing.
 //! * The first chart scan runs on its own thread, started after the anchor
 //!   watch is restored and the tick thread runs, so a slow or huge chart
 //!   folder never delays the watch. Until it ends the chart set is empty;
@@ -51,7 +54,8 @@
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -64,12 +68,13 @@ use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
     ScanOptions, TileRenderer,
 };
-use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm};
+use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px};
 use dhruva_s52::{
-    CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, S52Settings, VectorRequest,
-    build_draw_list,
+    CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
+    S52Settings, VectorRequest, build_draw_list, pick, tile_zoom,
 };
-use dhruva_s57::prune_prepared;
+use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
+use dhruva_s57::{CellMeta, Feature, PreparedCell, Prim, prune_prepared};
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
@@ -87,6 +92,63 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 /// One S-52 symbol: (id, atlas rect x/y/w/h in pixels, pivot in pixels
 /// from the rect's top-left, drawn width and height in millimetres).
 pub type S52Symbol = (u16, [u16; 4], [i16; 2], [f32; 2]);
+
+/// One attribute of a chart object, as a person reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectAttribute {
+    /// S-57 acronym (`COLOUR`), or the code as text if unknown.
+    pub acronym: String,
+    /// Readable name (`Colour`); the acronym if unknown.
+    pub name: String,
+    /// Decoded value (`red`, `2.4 m`).
+    pub value: String,
+}
+
+/// One chart object under a point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartObject {
+    /// Object class acronym (`BOYLAT`).
+    pub class: String,
+    /// Readable class name (`Buoy, lateral`); the acronym if unknown.
+    pub class_name: String,
+    /// OBJNAM, if it has one.
+    pub name: Option<String>,
+    pub prim: Prim,
+    /// Every attribute, by acronym, OBJNAM included. A sounding's depth is
+    /// its `VALSOU`.
+    pub attributes: Vec<ObjectAttribute>,
+    /// The text of the file TXTDSC (or else NTXTDS) names, from the cell's
+    /// folder: its first 16 KiB. `None` when there is none or it cannot be
+    /// read.
+    pub text: Option<String>,
+}
+
+/// The cell the objects come from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellSummary {
+    pub name: String,
+    pub edition: u32,
+    pub update: u32,
+    pub issue_date: String,
+    /// Compilation scale denominator, as in the chart list (when the cell
+    /// gives none, `S57Cell::NO_SCALE`).
+    pub scale: u32,
+    /// Set when some update files could not be applied.
+    pub warning: Option<String>,
+}
+
+/// What a tap on a vector chart finds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectsAt {
+    /// `None` when nothing was found.
+    pub cell: Option<CellSummary>,
+    pub objects: Vec<ChartObject>,
+}
+
+/// Shown with a cell some of whose updates could not be applied.
+const OUT_OF_DATE: &str = "Some updates could not be applied; this chart may be out of date.";
+/// Most bytes of a TXTDSC/NTXTDS file read.
+const TEXT_MAX_BYTES: u64 = 16 * 1024;
 
 /// Folder (in the data folder) the built-in base map's files are written to.
 const BUILTIN_BASEMAP_DIR: &str = "builtin-basemap";
@@ -246,6 +308,21 @@ impl Charts {
         true
     }
 
+    /// Record the cells that could not be loaded for work done at chart
+    /// generation `generation` (see [`Charts::cell_failed`]). Only against
+    /// the chart set it was done with: a rescan or a settings change since
+    /// may have fixed or dropped the cell, and later work tries it again.
+    /// True when any is new. Every newly failed cell counts (no
+    /// short-circuit).
+    fn cells_failed(&mut self, generation: u64, failed: Vec<(PathBuf, String)>) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        failed
+            .into_iter()
+            .fold(false, |new, (path, why)| self.cell_failed(&path, why) | new)
+    }
+
     /// What is drawn has changed: cached draw lists are stale.
     fn drawing_changed(&mut self) {
         self.generation += 1;
@@ -381,6 +458,111 @@ fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
         )));
     }
     Ok(TileId { z, x, y })
+}
+
+/// The tile at zoom `z` holding `at` (kept on the world).
+fn tile_holding(at: LatLon, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(at, z);
+    let last = (1u32 << z) - 1;
+    // `as` saturates: west of the world is 0.
+    let index = |v: f64| ((v / 256.0).floor() as u32).min(last);
+    TileId {
+        z,
+        x: index(x),
+        y: index(y),
+    }
+}
+
+/// Cells loaded for a tile, each with its chart's path.
+type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
+
+/// The ENC cells the quilt draws in `tile` (coarse to fine), loaded, and
+/// where raster charts win. A cell that cannot be loaded is left out and
+/// returned in the last list, with why.
+fn load_vector_cells(
+    renderer: &TileRenderer,
+    tile: TileId,
+) -> (LoadedCells, Vec<RasterClip>, Vec<(PathBuf, String)>) {
+    let (sources, clip_out) = renderer.vector_cells_for(tile);
+    let mut failed: Vec<(PathBuf, String)> = Vec::new();
+    let cells = sources
+        .iter()
+        .filter_map(|s| {
+            let enc = s.as_vector()?;
+            let path = s.info().path.clone();
+            match enc.prepared() {
+                Ok(cell) => Some((path, cell)),
+                Err(e) => {
+                    eprintln!("dhruva: vector chart skipped: {e}");
+                    failed.push((path, e.to_string()));
+                    None
+                }
+            }
+        })
+        .collect();
+    (cells, clip_out, failed)
+}
+
+fn cell_summary(meta: &CellMeta) -> CellSummary {
+    CellSummary {
+        name: meta.name.clone(),
+        edition: meta.edition,
+        update: meta.update,
+        issue_date: meta.issue_date.clone(),
+        scale: meta.scale(),
+        warning: (!meta.update_issues.is_empty()).then(|| OUT_OF_DATE.to_string()),
+    }
+}
+
+/// Feature `f` as listed to a person. `depth_m`: a sounding's depth;
+/// `folder`: the cell's folder, where TXTDSC/NTXTDS files are.
+fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> ChartObject {
+    let mut attrs: BTreeMap<&str, String> = f
+        .attrs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    if let Some(d) = depth_m {
+        attrs.insert("VALSOU", d.to_string());
+    }
+    let text = folder.and_then(|dir| {
+        ["TXTDSC", "NTXTDS"]
+            .iter()
+            .filter_map(|a| f.attrs.get(*a))
+            .find_map(|name| read_text_file(dir, name))
+    });
+    ChartObject {
+        class: f.class.clone(),
+        class_name: object_class_name(&f.class).unwrap_or(&f.class).to_string(),
+        name: f.attrs.get("OBJNAM").cloned(),
+        prim: f.prim,
+        attributes: attrs
+            .iter()
+            .map(|(acronym, raw)| ObjectAttribute {
+                acronym: acronym.to_string(),
+                name: attribute_name(acronym).unwrap_or(acronym).to_string(),
+                value: describe_value(acronym, raw),
+            })
+            .collect(),
+        text,
+    }
+}
+
+/// The first [`TEXT_MAX_BYTES`] of the file `value` names, read from
+/// `folder` only: any path in `value` (with `/` or `\`) is dropped. Read
+/// lossily as UTF-8; `None` if it cannot be read.
+fn read_text_file(folder: &Path, value: &str) -> Option<String> {
+    let name = value.rsplit(['/', '\\']).next()?.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(folder.join(name))
+        .ok()?
+        .take(TEXT_MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Draw one small-scale tile on a background thread so the base map's
@@ -667,20 +849,7 @@ impl Engine {
             (c.renderer.clone(), c.s52.clone(), key)
         };
         // Built with no lock held.
-        let (sources, clip_out) = renderer.vector_cells_for(tile);
-        let mut failed: Vec<(PathBuf, String)> = Vec::new();
-        let cells: Vec<_> = sources
-            .iter()
-            .filter_map(|s| {
-                let enc = s.as_vector()?;
-                enc.prepared()
-                    .map_err(|e| {
-                        eprintln!("dhruva: vector chart skipped: {e}");
-                        failed.push((s.info().path.clone(), e.to_string()));
-                    })
-                    .ok()
-            })
-            .collect();
+        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -690,7 +859,7 @@ impl Engine {
                 px_per_mm,
                 clip_out,
             };
-            let refs: Vec<_> = cells.iter().map(|c| c.as_ref()).collect();
+            let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
             let list = catch_unwind(AssertUnwindSafe(|| {
                 build_draw_list(&refs, &req, Library::builtin()).encode()
             }))
@@ -701,26 +870,93 @@ impl Engine {
         };
         let newly_failed = {
             let mut c = lock(&self.inner.charts);
-            // Only against the chart set it was built from: a rescan or a
-            // settings change since may have fixed or dropped the cell, and
-            // a later tile then tries it again.
-            if c.generation != key.generation {
-                false
-            } else if failed.is_empty() {
+            // Kept only if built from the current chart set, and never
+            // when it lacks a cell.
+            let generation = key.generation;
+            if c.generation == generation && failed.is_empty() {
                 c.vectors.insert(key, bytes.clone());
-                false
-            } else {
-                // Never cached: it lacks a cell. Every newly failed cell
-                // counts (no short-circuit).
-                failed
-                    .into_iter()
-                    .fold(false, |new, (path, why)| c.cell_failed(&path, why) | new)
             }
+            c.cells_failed(generation, failed)
         };
         if newly_failed {
             self.inner.emit(EngineEvent::ChartsChanged);
         }
         Ok((!bytes.is_empty()).then_some(bytes))
+    }
+
+    /// The vector chart objects drawn at `at`, for "what is this?" on a
+    /// tap: those within `radius_px` (pixels at map zoom `zoom`) of a point
+    /// or line, and the areas holding `at`, from the one cell drawn there,
+    /// by the same rules as [`Engine::vector_tile`] at the tile zoom the
+    /// map draws at `zoom` (`dhruva_s52::tile_zoom`) and the current S-52
+    /// settings. Attributes come decoded; a sounding's depth is its
+    /// `VALSOU`. Nothing is found where no vector chart is drawn, nor for a
+    /// position or zoom that is not finite.
+    ///
+    /// A cell that cannot be loaded is handled as in [`Engine::vector_tile`].
+    pub fn objects_at(
+        &self,
+        at: LatLon,
+        zoom: f64,
+        radius_px: f32,
+        px_per_mm: f32,
+    ) -> Result<ObjectsAt> {
+        let nothing = ObjectsAt {
+            cell: None,
+            objects: Vec::new(),
+        };
+        if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
+            return Ok(nothing);
+        }
+        let tile = tile_holding(at, tile_zoom(zoom));
+        let (renderer, settings, generation) = {
+            let c = lock(&self.inner.charts);
+            (c.renderer.clone(), c.s52.clone(), c.generation)
+        };
+        // Loaded and searched with no lock held.
+        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
+        let found = if cells.is_empty() {
+            nothing
+        } else {
+            let req = PickRequest {
+                at,
+                zoom,
+                radius_px,
+                px_per_mm,
+                settings,
+                clip_out,
+            };
+            let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
+            let picked = catch_unwind(AssertUnwindSafe(|| pick(&refs, &req, Library::builtin())))
+                .map_err(|_| {
+                EngineError::Chart(format!(
+                    "chart objects at {:.5}, {:.5} could not be read",
+                    at.lat, at.lon
+                ))
+            })?;
+            // Every object comes from the same cell.
+            match picked.first().and_then(|p| cells.get(p.cell)) {
+                None => nothing,
+                Some((path, cell)) => {
+                    let folder = path.parent();
+                    ObjectsAt {
+                        cell: Some(cell_summary(&cell.meta)),
+                        objects: picked
+                            .iter()
+                            .filter_map(|p| {
+                                let f = cells.get(p.cell)?.1.cell.features.get(p.feature)?;
+                                Some(chart_object(f, p.depth_m, folder))
+                            })
+                            .collect(),
+                    }
+                }
+            }
+        };
+        let newly_failed = lock(&self.inner.charts).cells_failed(generation, failed);
+        if newly_failed {
+            self.inner.emit(EngineEvent::ChartsChanged);
+        }
+        Ok(found)
     }
 
     /// Test hook: draw lists held in the vector tile cache.

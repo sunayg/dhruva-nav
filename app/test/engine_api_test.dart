@@ -160,6 +160,38 @@ void main() {
     expect(pending, isA<Future<Uint8List?>>());
   });
 
+  test('fake objects at a point: settable result, calls recorded', () async {
+    final none = await api.objectsAt(40.07, -73.95, 17.5, 16, 6.3);
+    expect(none.cell, isNull);
+    expect(none.objects, isEmpty);
+    const found = ObjectsAtDto(
+      cell: CellSummaryDto(
+        name: 'DH5TEST1',
+        edition: 7,
+        update: 2,
+        issueDate: '20270102',
+        scale: 22000,
+      ),
+      objects: [
+        ChartObjectDto(
+          classAcronym: 'BOYLAT',
+          className: 'Buoy, lateral',
+          prim: 'point',
+          attributes: [
+            ObjectAttributeDto(acronym: 'COLOUR', name: 'Colour', value: 'red'),
+          ],
+        ),
+      ],
+    );
+    api.objectsAtResult = found;
+    final EngineApi engine = api;
+    expect(await engine.objectsAt(40, -74, 12, 20, 4), same(found));
+    expect(api.objectsAtRequests, [
+      (40.07, -73.95, 17.5, 16.0, 6.3),
+      (40.0, -74.0, 12.0, 20.0, 4.0),
+    ]);
+  });
+
   test('fake_matches_rules: S-52 settings checked, saved, announced', () async {
     S52SettingsDto s(double shallow, double safety, double deep) =>
         S52SettingsDto(
