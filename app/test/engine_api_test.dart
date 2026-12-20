@@ -101,6 +101,44 @@ void main() {
     ]);
   });
 
+  test('fake_matches_rules: covers skips out-of-group and excluded', () {
+    api.chartList = [
+      chart('/c/in/a.kap', 0, 0, 20, 20),
+      chart('/c/out/b.kap', 0, 0, 20, 20),
+    ];
+    api.saveChartGroup(group('g', 'G', ['/c/in']));
+    expect(api.groupCovers('g', 10, 10), isTrue);
+    api.saveChartGroup(
+      ChartGroupDto(
+        id: 'g',
+        name: 'G',
+        elements: [
+          GroupElementDto(path: '/c/in', excluded: ['/c/in/a.kap']),
+        ],
+      ),
+    );
+    expect(api.groupCovers('g', 10, 10), isFalse);
+    expect(api.groupCovers(null, 10, 10), isTrue);
+  });
+
+  test('fake_matches_rules: saving the active group emits', () async {
+    api.saveChartGroup(group('a', 'A'));
+    api.saveChartGroup(group('b', 'B'));
+    api.setActiveChartGroup('a');
+    await Future<void>.delayed(Duration.zero);
+    kinds.clear();
+    api.saveChartGroup(group('b', 'B2')); // not active: silent
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, isEmpty);
+    api.saveChartGroup(group('a', 'A2'));
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, [EngineEventKind.chartsChanged]);
+  });
+
+  // BridgeEngineApi.setChartDetail (range check before the i8 bridge call)
+  // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
+  // native library that unit tests cannot load.
+
   test('new ids differ', () {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));
   });

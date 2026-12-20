@@ -148,7 +148,18 @@ class BridgeEngineApi extends EngineApi {
   @override
   int chartDetail() => _engine.chartDetail();
   @override
-  void setChartDetail(int d) => _engine.setChartDetail(d: d);
+  void setChartDetail(int d) {
+    // The bridge sends an i8 and keeps only the low 8 bits, so 256 would
+    // arrive as 0. Check here, as the engine does.
+    if (d < -5 || d > 5) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'chart detail $d is outside -5..=5',
+      );
+    }
+    _engine.setChartDetail(d: d);
+  }
+
   @override
   List<String> hiddenCharts() => _engine.hiddenCharts();
   @override
