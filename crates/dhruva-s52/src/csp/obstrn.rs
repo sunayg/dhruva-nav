@@ -28,8 +28,8 @@ use dhruva_s57::{Feature, Geometry, Prim};
 /// than it get the isolated danger symbol; others are drawn by their depth
 /// and water level.
 pub(super) fn obstrn04(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<String> {
-    let valsou = num(f, "VALSOU");
-    let sndfrm02 = valsou.map(|v| sounding(f, v, s)).unwrap_or_default();
+    let valsou_m = num(f, "VALSOU");
+    let sndfrm02 = valsou_m.map(|v| sounding(f, v, s)).unwrap_or_default();
     let udwhaz = udwhaz03(f, obstrn_depth(f), s, ctx);
     let quapnt = quapnt01(f);
     let mut out = Vec::new();
@@ -43,7 +43,7 @@ pub(super) fn obstrn04(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
                 out.extend(quapnt);
             } else {
                 let mut with_sounding = false;
-                let symbol = match valsou {
+                let symbol = match valsou_m {
                     Some(v) if v <= 20.0 => {
                         with_sounding = true;
                         if uwtroc {
@@ -101,11 +101,11 @@ pub(super) fn obstrn04(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
                 // The isolated danger symbol is not drawn on lines.
                 out.push("LS(DOTT,2,CHBLK)".to_string());
             } else {
-                match valsou {
+                match valsou_m {
                     Some(v) if v > 20.0 => out.push("LS(DASH,2,CHBLK)".to_string()),
                     _ => out.push("LS(DOTT,2,CHBLK)".to_string()),
                 }
-                if valsou.is_some_and(|v| v <= 20.0) {
+                if valsou_m.is_some_and(|v| v <= 20.0) {
                     out.extend(sndfrm02);
                 }
             }
@@ -114,7 +114,7 @@ pub(super) fn obstrn04(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
             if !udwhaz.is_empty() {
                 push(&mut out, "AC(DEPVS);AP(FOULAR01);LS(DOTT,2,CHBLK)");
                 out.extend(udwhaz);
-            } else if let Some(v) = valsou {
+            } else if let Some(v) = valsou_m {
                 let edge = if v <= 20.0 {
                     "LS(DOTT,2,CHBLK)"
                 } else {
@@ -197,7 +197,7 @@ pub(super) fn isolated_danger(
     s: &S52Settings,
     ctx: &CellContext,
 ) -> bool {
-    let safety = s.safety_m;
+    let safety_m = s.safety_m;
     // As in OpenCPN, EXPSOU is only read when the depth is unknown.
     let expsou = if depth.is_none() {
         int(f, "EXPSOU")
@@ -207,14 +207,14 @@ pub(super) fn isolated_danger(
     if depth.is_none() && expsou != Some(1) {
         return true;
     }
-    if expsou != Some(1) && !depth.is_some_and(|d| d <= safety) {
+    if expsou != Some(1) && !depth.is_some_and(|d| d <= safety_m) {
         return false;
     }
     // OpenCPN also tests a DRVAL2 for line depth areas, but only areas are
     // ever found around a danger.
     reference_point(f)
         .and_then(|p| ctx.depth_area_at(p))
-        .is_some_and(|area| num(area, "DRVAL1").unwrap_or(0.0) >= safety && expsou != Some(1))
+        .is_some_and(|area| num(area, "DRVAL1").unwrap_or(0.0) >= safety_m && expsou != Some(1))
 }
 
 /// QUAPNT01: a symbol for low positional accuracy (QUAPOS 2..=9).

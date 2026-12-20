@@ -31,7 +31,7 @@ use dhruva_s57::Feature;
 /// label placement removes overlaps.
 pub(super) fn lights06(f: &Feature) -> Vec<String> {
     let mut out = Vec::new();
-    let valnmr = num(f, "VALNMR").unwrap_or(9.0);
+    let valnmr_nm = num(f, "VALNMR").unwrap_or(9.0);
     let catlit = list(f, "CATLIT");
     if catlit.iter().any(|c| matches!(c, 8 | 11)) {
         out.push("SY(LIGHTS82)".to_string());
@@ -43,15 +43,21 @@ pub(super) fn lights06(f: &Feature) -> Vec<String> {
             colours.push(12); // magenta
         }
         match (num(f, "SECTR1"), num(f, "SECTR2")) {
-            (Some(s1), Some(s2)) if !valid_sector(s1) || !valid_sector(s2) => {
-                log::debug!("light sector {s1}..{s2} is not a bearing; no arc");
+            (Some(sectr1_deg), Some(sectr2_deg))
+                if !valid_sector(sectr1_deg) || !valid_sector(sectr2_deg) =>
+            {
+                log::debug!("light sector {sectr1_deg}..{sectr2_deg} is not a bearing; no arc");
             }
-            (Some(s1), Some(s2)) => {
-                let sweep = if s1 > s2 { s2 - s1 + 360.0 } else { s2 - s1 };
-                if sweep < 1.0 || sweep == 360.0 {
-                    all_round(&mut out, &colours, valnmr);
+            (Some(sectr1_deg), Some(sectr2_deg)) => {
+                let sweep = if sectr1_deg > sectr2_deg {
+                    sectr2_deg - sectr1_deg + 360.0
                 } else {
-                    sector(&mut out, f, &colours, valnmr, s1, s2);
+                    sectr2_deg - sectr1_deg
+                };
+                if sweep < 1.0 || sweep == 360.0 {
+                    all_round(&mut out, &colours, valnmr_nm);
+                } else {
+                    sector(&mut out, f, &colours, valnmr_nm, sectr1_deg, sectr2_deg);
                 }
             }
             _ => {
@@ -60,10 +66,10 @@ pub(super) fn lights06(f: &Feature) -> Vec<String> {
                 // without sectors is always a question mark.
                 if catlit.iter().any(|c| matches!(c, 1 | 14)) {
                     out.push("SY(QUESMRK1)".to_string());
-                } else if valnmr < 10.0 {
+                } else if valnmr_nm < 10.0 {
                     out.push(format!("SY({},135)", flare_symbol(&colours)));
                 } else {
-                    all_round(&mut out, &colours, valnmr);
+                    all_round(&mut out, &colours, valnmr_nm);
                 }
             }
         }
@@ -103,13 +109,13 @@ fn flare_symbol(colours: &[i64]) -> &'static str {
 
 /// `_selSYcol` for an all-round light: a full circle whose colour and
 /// radius follow the light's colour and range (an OpenCPN extension).
-fn all_round(out: &mut Vec<String>, colours: &[i64], valnmr: f64) {
-    let radius = if valnmr > 0.0 {
-        if valnmr < 7.0 {
+fn all_round(out: &mut Vec<String>, colours: &[i64], valnmr_nm: f64) {
+    let radius_mm = if valnmr_nm > 0.0 {
+        if valnmr_nm < 7.0 {
             3
-        } else if valnmr < 15.0 {
+        } else if valnmr_nm < 15.0 {
             10
-        } else if valnmr < 30.0 {
+        } else if valnmr_nm < 30.0 {
             15
         } else {
             20
@@ -126,17 +132,24 @@ fn all_round(out: &mut Vec<String>, colours: &[i64], valnmr: f64) {
         2 if has_any(colours, &[1]) && has_any(colours, &[4]) => ("LITGN", 0),
         _ => ("CHMGD", 5),
     };
-    let r = radius + extra;
-    out.push(format!("AR(OUTLW,4,0,360,{r})"));
-    out.push(format!("AR({colour},2,0,360,{r})"));
+    let r_mm = radius_mm + extra;
+    out.push(format!("AR(OUTLW,4,0,360,{r_mm})"));
+    out.push(format!("AR({colour},2,0,360,{r_mm})"));
 }
 
 /// A sector light: an outline arc and a coloured arc over the sector.
-fn sector(out: &mut Vec<String>, f: &Feature, colours: &[i64], valnmr: f64, s1: f64, s2: f64) {
-    let radius_mm = if valnmr > 0.0 {
-        if valnmr < 15.0 {
+fn sector(
+    out: &mut Vec<String>,
+    f: &Feature,
+    colours: &[i64],
+    valnmr_nm: f64,
+    sectr1_deg: f64,
+    sectr2_deg: f64,
+) {
+    let radius_mm = if valnmr_nm > 0.0 {
+        if valnmr_nm < 15.0 {
             10.0
-        } else if valnmr < 30.0 {
+        } else if valnmr_nm < 30.0 {
             15.0
         } else {
             20.0
@@ -157,10 +170,16 @@ fn sector(out: &mut Vec<String>, f: &Feature, colours: &[i64], valnmr: f64, s1: 
         outline = ("CHBLK", 4);
         colour = ("CHBRN", 1);
     }
-    let to = if s2 <= s1 { s2 + 360.0 } else { s2 };
+    let to = if sectr2_deg <= sectr1_deg {
+        sectr2_deg + 360.0
+    } else {
+        sectr2_deg
+    };
     // The legs go with the outline only, so they are drawn once.
     for ((c, w), leg_mm) in [(outline, SECTOR_LEG_MM), (colour, 0.0)] {
-        out.push(format!("AR({c},{w},{s1},{to},{radius_mm},{leg_mm})"));
+        out.push(format!(
+            "AR({c},{w},{sectr1_deg},{to},{radius_mm},{leg_mm})"
+        ));
     }
 }
 
@@ -279,10 +298,10 @@ fn litdsn01(f: &Feature) -> String {
     if let Some(height) = num(f, "HEIGHT") {
         text.push_str(&format!(" {height:.0}m"));
     }
-    if let Some(valnmr) = num(f, "VALNMR")
+    if let Some(valnmr_nm) = num(f, "VALNMR")
         && !sectored
     {
-        text.push_str(&format!(" {valnmr:.0}Nm"));
+        text.push_str(&format!(" {valnmr_nm:.0}Nm"));
     }
     text.push_str(post);
     text.trim().to_string()

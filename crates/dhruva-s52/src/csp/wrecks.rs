@@ -26,10 +26,10 @@ use dhruva_s57::{Feature, Prim};
 /// isolated danger symbol (UDWHAZ03); others are drawn by their depth,
 /// category and water level.
 pub(super) fn wrecks02(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<String> {
-    let valsou = num(f, "VALSOU");
+    let valsou_m = num(f, "VALSOU");
     let watlev = int(f, "WATLEV");
     let catwrk = int(f, "CATWRK");
-    let sndfrm02 = valsou.map(|v| sounding(f, v, s)).unwrap_or_default();
+    let sndfrm02 = valsou_m.map(|v| sounding(f, v, s)).unwrap_or_default();
     let safe_clearance = safe_clearance(f);
     let udwhaz = if safe_clearance {
         Vec::new()
@@ -43,7 +43,7 @@ pub(super) fn wrecks02(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
         if !udwhaz.is_empty() {
             out.extend(udwhaz);
             out.extend(quapnt);
-        } else if let Some(v) = valsou {
+        } else if let Some(v) = valsou_m {
             let symbol = if v < s.safety_m {
                 "DANGER51"
             } else {
@@ -78,7 +78,7 @@ pub(super) fn wrecks02(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
     } else if !udwhaz.is_empty() {
         "LS(DOTT,2,CHBLK)"
     } else {
-        match (valsou, watlev) {
+        match (valsou_m, watlev) {
             (Some(v), _) if v <= 20.0 => "LS(DOTT,2,CHBLK)",
             (Some(_), _) => "LS(DASH,2,CHBLK)",
             (None, Some(1 | 2)) => "LS(SOLD,2,CSTLN)",
@@ -87,7 +87,7 @@ pub(super) fn wrecks02(f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<S
         }
     };
     out.push(edge.to_string());
-    match valsou {
+    match valsou_m {
         Some(v) => {
             out.extend(udwhaz);
             out.extend(quapnt);
