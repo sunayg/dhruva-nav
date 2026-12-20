@@ -401,8 +401,12 @@ impl Painter<'_> {
                 self.visible.insert(v)
             }
         };
+        // Union by adding cut coverage (capped): two ClipOuts that share an
+        // edge mid-pixel each cut half that pixel, and together cut all of
+        // it. Multiplying the visible parts left a quarter showing, and
+        // max(old_cut, new_cut) half: both a faint seam.
         for (v, c) in vis.data_mut().iter_mut().zip(cut.data()) {
-            *v = ((u32::from(*v) * (255 - u32::from(*c)) + 127) / 255) as u8;
+            *v = v.saturating_sub(*c);
         }
     }
 }

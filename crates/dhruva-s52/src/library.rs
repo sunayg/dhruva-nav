@@ -17,8 +17,12 @@ const ATLAS_DAY: &[u8] = include_bytes!("../data/rastersymbols-day.png");
 const ATLAS_DUSK: &[u8] = include_bytes!("../data/rastersymbols-dusk.png");
 const ATLAS_DARK: &[u8] = include_bytes!("../data/rastersymbols-dark.png");
 
-/// Millimetres per pixel of OpenCPN's raster symbol bitmaps. Used for a
-/// symbol's size when the XML gives no vector size.
+/// Millimetres per pixel of OpenCPN's raster symbol bitmaps: the S-52
+/// raster pitch. OpenCPN itself draws bitmaps pixel for pixel on screen
+/// (`s52plib.cpp` 3161-3206, 3276-3277) and gives no mm size; 0.32 is
+/// what `chartsymbols.xml` bears out, where a symbol's vector mm over its
+/// bitmap pixels is 0.29-0.34 for nearly every symbol with both. Every
+/// symbol, line width unit and raster-only pattern is sized with it.
 pub const RASTER_MM_PER_PX: f32 = 0.32;
 
 /// Vector (HPGL) units are 0.01 mm.
@@ -161,10 +165,34 @@ pub struct SymbolDef {
     pub atlas_rect: [u16; 4],
     /// Pivot point in pixels from the rect's top-left corner.
     pub pivot: [i16; 2],
-    /// Drawn width and height in millimetres: the vector size when the XML
-    /// gives one, else the bitmap size at 0.32 mm per pixel.
+    /// Drawn width and height in millimetres: the bitmap at
+    /// [`RASTER_MM_PER_PX`] a pixel, since the symbol is drawn from its
+    /// bitmap. A symbol with no bitmap (it draws nothing) has its vector
+    /// size.
     pub size_mm: [f32; 2],
+    /// Whether the instruction's angle (fixed or `ORIENT`) turns it. True
+    /// for `definition V`, which OpenCPN draws from the vector, turned
+    /// (`s52plib.cpp` `RenderSY`, 3637-3644). False for `definition R`:
+    /// OpenCPN's `RenderRasterSymbol` (3159-3600) never reads the angle.
+    pub rotates: bool,
+    /// The angle the bitmap is already drawn at, clockwise degrees, from
+    /// `PRE_ROTATED` in this file (the light flares); 0 for every other
+    /// symbol. The builder takes it off the instruction's angle.
+    pub bitmap_angle_deg: f32,
 }
+
+/// Symbols whose atlas bitmap is drawn already turned, while their vector
+/// points up (all four bitmaps are 22 × 22 px; the vectors about
+/// 2.4-2.9 × 7-8 mm). Checked against the atlas pixels by
+/// `flare_bitmaps_are_pre_rotated` in tests/library.rs: every coloured
+/// pixel of LIGHTS11/12/13 lies right of and below the pivot (135°), and
+/// of LIGHTDEF right of and above it (45°).
+const PRE_ROTATED: [(&str, f32); 4] = [
+    ("LIGHTS11", 135.0),
+    ("LIGHTS12", 135.0),
+    ("LIGHTS13", 135.0),
+    ("LIGHTDEF", 45.0),
+];
 
 /// A complex line style (`LC`), vector only.
 #[derive(Clone, Debug, PartialEq)]
@@ -641,13 +669,20 @@ fn parse_symbols(symbols: &Element) -> Result<(Vec<SymbolDef>, HashMap<String, u
             Some(b) => bitmap_geometry(b).map_err(ctx)?,
             None => ([0; 4], [0; 2]),
         };
-        let size_mm = match s.child("vector") {
-            Some(v) => vector_size_mm(v).map_err(ctx)?,
-            None => [
+        // Drawn from the bitmap, so sized from its pixels (OpenCPN draws a
+        // bitmap from its own pixels, s52plib.cpp 3276-3277).
+        let size_mm = match (atlas_rect[2] > 0 && atlas_rect[3] > 0, s.child("vector")) {
+            (false, Some(v)) => vector_size_mm(v).map_err(ctx)?,
+            _ => [
                 f32::from(atlas_rect[2]) * RASTER_MM_PER_PX,
                 f32::from(atlas_rect[3]) * RASTER_MM_PER_PX,
             ],
         };
+        let rotates = s.text_or_empty("definition").trim() != "R";
+        let bitmap_angle_deg = PRE_ROTATED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0.0, |(_, a)| *a);
         let id = index.get(&name).copied().unwrap_or(list.len());
         let id = u16::try_from(id).map_err(|_| invalid("more than 65535 symbols"))?;
         let def = SymbolDef {
@@ -655,6 +690,8 @@ fn parse_symbols(symbols: &Element) -> Result<(Vec<SymbolDef>, HashMap<String, u
             atlas_rect,
             pivot,
             size_mm,
+            rotates,
+            bitmap_angle_deg,
         };
         insert_named(&mut list, &mut index, name, def);
     }

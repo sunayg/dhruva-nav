@@ -362,7 +362,8 @@ fn overlapping_labels_keep_higher_priority() {
     let lb = dhruva_s52::select_lookup(&buoy, lib()).unwrap();
     let lp = dhruva_s52::select_lookup(&pile, lib()).unwrap();
     assert!(lb.priority > lp.priority);
-    // The pile first in the file: priority, not order, decides.
+    // Ruling R17: symbols are never dropped, so both stay, the higher
+    // priority drawn last (on top).
     let buoy_symbol = match &dhruva_s52::portray(
         &buoy,
         lib(),
@@ -376,12 +377,161 @@ fn overlapping_labels_keep_higher_priority() {
     let cell = hand_cell(10_000, square(at, 0.05), vec![pile, buoy]);
     let list = build_draw_list(&[&cell], &request(t), lib());
     let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
-    assert_eq!(ids, [buoy_symbol]);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids.last(), Some(&buoy_symbol));
 }
 
 #[test]
-fn soundings_of_one_feature_declutter() {
-    // Two soundings of one SOUNDG feature, 1 m apart: only one is drawn.
+fn overlapping_symbols_are_all_kept() {
+    // A lit beacon: the beacon and its light flare at one point. Placement
+    // used to drop one under the other; under R17 both are drawn.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let beacon = feature(
+        "BCNLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("BCNSHP", "1")],
+    );
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("COLOUR", "3"), ("LITCHR", "2")],
+    );
+    let req = VectorRequest {
+        settings: other(),
+        ..request(t)
+    };
+    let ids_of = |fs: Vec<Feature>| -> Vec<u16> {
+        let c = hand_cell(10_000, square(at, 0.05), fs);
+        symbols(&build_draw_list(&[&c], &req, lib()))
+            .iter()
+            .map(|s| s.0)
+            .collect()
+    };
+    let b = ids_of(vec![beacon.clone()]);
+    let l = ids_of(vec![light.clone()]);
+    assert!(!b.is_empty(), "{b:?}");
+    assert!(l.contains(&symbol_id("LIGHTS11")), "{l:?}");
+    let lb = dhruva_s52::select_lookup(&beacon, lib()).unwrap();
+    let ll_ = dhruva_s52::select_lookup(&light, lib()).unwrap();
+    assert_eq!(lb.priority, ll_.priority, "same display priority");
+    let both = ids_of(vec![beacon, light]);
+    for id in b.iter().chain(&l) {
+        assert!(both.contains(id), "{id} missing from {both:?}");
+    }
+}
+
+/// The texts of a list, with their reference points in tile units.
+fn texts_at(list: &DrawList) -> Vec<(String, [f64; 2])> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Text {
+                text,
+                at,
+                offset_px,
+                ..
+            } => Some((
+                text.clone(),
+                [
+                    f64::from(at[0]) + f64::from(offset_px[0]) * 16.0,
+                    f64::from(at[1]) + f64::from(offset_px[1]) * 16.0,
+                ],
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_still_gives_way_to_symbols() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let named = feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", "Outer")],
+    );
+    let req = VectorRequest {
+        settings: other(),
+        ..request(t)
+    };
+    let alone = build_draw_list(
+        &[&hand_cell(10_000, square(at, 0.05), vec![named.clone()])],
+        &req,
+        lib(),
+    );
+    let name = texts_at(&alone);
+    let [(text, p)] = &name[..] else {
+        panic!("{name:?}")
+    };
+    assert!(text.contains("Outer"), "{text}");
+    // A pile of another feature just inside the name's box.
+    let pile_at = world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + (p[0] + 16.0) / 16.0,
+        f64::from(t.y) * 256.0 + p[1] / 16.0,
+        t.z,
+    );
+    let pile = feature("PILPNT", Geometry::Point(pile_at), &[]);
+    let list = build_draw_list(
+        &[&hand_cell(10_000, square(at, 0.05), vec![named, pile])],
+        &req,
+        lib(),
+    );
+    assert!(texts_at(&list).is_empty(), "{:?}", texts_at(&list));
+    assert_eq!(symbols(&list).len(), 2, "{:?}", symbols(&list));
+}
+
+/// The (id, rotation) of every symbol in a list.
+fn rotations(list: &DrawList) -> Vec<(u16, f32)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol {
+                id, rotation_deg, ..
+            } => Some((*id, *rotation_deg)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn flare_points_as_charted() {
+    // LIGHTS05 gives SY(LIGHTS11,135). The bitmap is drawn already turned
+    // to 135 degrees, so the item turns it by 0.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(at),
+        &[("COLOUR", "3"), ("LITCHR", "2")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![light]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let r = rotations(&list);
+    assert!(r.contains(&(symbol_id("LIGHTS11"), 0.0)), "{r:?}");
+}
+
+#[test]
+fn directional_symbol_follows_orient() {
+    // TSSLPT51 is definition V: OpenCPN turns its vector by ORIENT.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 15);
+    let lane = feature(
+        "TSSLPT",
+        Geometry::Area(vec![square(at, 0.002)]),
+        &[("ORIENT", "90")],
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![lane]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let r = rotations(&list);
+    assert!(r.contains(&(symbol_id("TSSLPT51"), 90.0)), "{r:?}");
+}
+
+#[test]
+fn soundings_of_one_feature_are_all_drawn() {
+    // Two soundings of one SOUNDG feature, 1 m apart: both are drawn
+    // (ruling R17: placement never drops a symbol).
     let at = ll(40.07, -73.95);
     let t = tile_at(at, 16);
     let soundg = feature(
@@ -399,14 +549,14 @@ fn soundings_of_one_feature_declutter() {
         lib(),
     );
     let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
-    assert_eq!(ids, [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")]);
+    assert_eq!(ids.len(), 4, "two digits each: {ids:?}");
+    assert_eq!(ids[..2], [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")]);
 }
 
 #[test]
-fn obstruction_that_is_no_danger_gives_way() {
+fn obstruction_that_is_no_danger_is_not_isolated_danger() {
     // An obstruction deeper than the safety depth is not an isolated
-    // danger: its symbol is an ordinary label, and the buoy (higher
-    // display priority) beside it stays.
+    // danger, and the buoy beside it stays.
     let at = ll(40.07, -73.95);
     let t = tile_at(at, 15);
     let deep = feature(

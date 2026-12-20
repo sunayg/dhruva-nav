@@ -138,17 +138,107 @@ fn symbol_boylat_exists() {
 #[test]
 fn symbol_geometry_matches_xml() {
     let lib = Library::builtin();
-    // ACHARE02: bitmap 13x16 at (10,10), pivot (6,8); vector 402x503.
+    // ACHARE02: bitmap 13x16 at (10,10), pivot (6,8); vector 402x503,
+    // definition V. Drawn from the bitmap, so sized from it at 0.32 mm/px.
     let s = lib.symbol("ACHARE02").expect("ACHARE02");
     assert_eq!(s.atlas_rect, [10, 10, 13, 16]);
     assert_eq!(s.pivot, [6, 8]);
-    assert!((s.size_mm[0] - 4.02).abs() < 1e-4 && (s.size_mm[1] - 5.03).abs() < 1e-4);
+    assert!((s.size_mm[0] - 4.16).abs() < 1e-4 && (s.size_mm[1] - 5.12).abs() < 1e-4);
+    assert!(s.rotates);
     // BCNGEN01 is defined twice; the later definition wins (as in OpenCPN):
     // bitmap 10x18 at (147,415), pivot (4,15), no vector -> 0.32 mm/px.
     let b = lib.symbol("BCNGEN01").expect("BCNGEN01");
     assert_eq!(b.atlas_rect, [147, 415, 10, 18]);
     assert_eq!(b.pivot, [4, 15]);
     assert!((b.size_mm[0] - 3.2).abs() < 1e-4 && (b.size_mm[1] - 5.76).abs() < 1e-4);
+    // The later BCNGEN01 is definition R: OpenCPN never turns it.
+    assert!(!b.rotates);
+}
+
+#[test]
+fn raster_only_symbols_do_not_rotate() {
+    let lib = Library::builtin();
+    // definition R in chartsymbols.xml, used as SY(name,ORIENT).
+    for name in ["NMKINF40", "NMKPRH14", "SOUNDG10"] {
+        assert!(!lib.symbol(name).unwrap().rotates, "{name}");
+    }
+    for name in ["TSSLPT51", "DIRBOY01", "LIGHTS11", "BOYLAT13"] {
+        assert!(lib.symbol(name).unwrap().rotates, "{name}");
+    }
+}
+
+#[test]
+fn symbol_size_is_bitmap_pixels() {
+    let lib = Library::builtin();
+    for s in lib.symbols() {
+        let [_, _, w, h] = s.atlas_rect;
+        if w > 0 && h > 0 {
+            assert!((s.size_mm[0] - f32::from(w) * 0.32).abs() < 1e-4, "{s:?}");
+            assert!((s.size_mm[1] - f32::from(h) * 0.32).abs() < 1e-4, "{s:?}");
+        }
+    }
+    // The flare: 22 px, so 7.04 mm (its vector is only 2.85 mm wide).
+    assert!((lib.symbol("LIGHTS11").unwrap().size_mm[0] - 7.04).abs() < 1e-4);
+}
+
+/// Atlas pixels of a symbol with some colour, as offsets from its pivot.
+fn inked(lib: &Library, name: &str) -> Vec<(i32, i32)> {
+    let atlas = image::load_from_memory(lib.atlas_png(ColourMode::Day))
+        .unwrap()
+        .to_rgba8();
+    let s = lib.symbol(name).unwrap();
+    let [x, y, w, h] = s.atlas_rect.map(u32::from);
+    let mut out = Vec::new();
+    for dy in 0..h {
+        for dx in 0..w {
+            if atlas.get_pixel(x + dx, y + dy)[3] > 0 {
+                out.push((
+                    dx as i32 - i32::from(s.pivot[0]),
+                    dy as i32 - i32::from(s.pivot[1]),
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn flare_bitmaps_are_pre_rotated() {
+    let lib = Library::builtin();
+    // The flares' vectors point up; their bitmaps are drawn already turned.
+    // LIGHTS11/12/13 point to 135 degrees: every coloured pixel lies right
+    // of and below the pivot. LIGHTDEF points to 45: right of and above.
+    for (name, want_deg, quadrant) in [
+        ("LIGHTS11", 135.0, (1, 1)),
+        ("LIGHTS12", 135.0, (1, 1)),
+        ("LIGHTS13", 135.0, (1, 1)),
+        ("LIGHTDEF", 45.0, (1, -1)),
+    ] {
+        let ink = inked(lib, name);
+        assert!(ink.len() > 20, "{name}: {} pixels", ink.len());
+        assert!(
+            ink.iter()
+                .all(|&(dx, dy)| dx * quadrant.0 >= 0 && dy * quadrant.1 >= 0),
+            "{name}: {ink:?}"
+        );
+        // Mean direction of the ink from the pivot, clockwise from up.
+        let (sx, sy) = ink.iter().fold((0.0f64, 0.0f64), |(a, b), &(dx, dy)| {
+            (a + f64::from(dx), b + f64::from(dy))
+        });
+        let deg = sx.atan2(-sy).to_degrees().rem_euclid(360.0);
+        assert!((deg - want_deg).abs() < 10.0, "{name}: ink points to {deg}");
+        let got = lib.symbol(name).unwrap().bitmap_angle_deg;
+        assert_eq!(f64::from(got), want_deg, "{name}");
+    }
+    // Every other bitmap is drawn upright, as its vector is.
+    for s in lib.symbols() {
+        let pre = ["LIGHTS11", "LIGHTS12", "LIGHTS13", "LIGHTDEF"]
+            .iter()
+            .any(|n| lib.symbol(n).unwrap().id == s.id);
+        if !pre {
+            assert_eq!(s.bitmap_angle_deg, 0.0, "{s:?}");
+        }
+    }
 }
 
 #[test]

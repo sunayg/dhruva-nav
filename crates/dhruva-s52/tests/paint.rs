@@ -439,6 +439,180 @@ fn symbol_without_bitmap_draws_nothing() {
     assert!(c.pixels().iter().all(|p| p.alpha() == 0));
 }
 
+/// The draw list of one LIGHTS feature (red, no sectors) in the middle of
+/// its zoom-16 tile, and the tile-unit anchor of the light.
+fn light_list() -> (DrawList, [f32; 2]) {
+    use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell};
+    let ll = |lat, lon| LatLon { lat, lon };
+    let probe = tile_at(ll(40.07, -73.95), 16);
+    let at = dhruva_core::world_px_to_lonlat(
+        f64::from(probe.x) * 256.0 + 128.0,
+        f64::from(probe.y) * 256.0 + 128.0,
+        16,
+    );
+    let b = |h: f64| dhruva_core::Bounds {
+        south: at.lat - h,
+        west: at.lon - h,
+        north: at.lat + h,
+        east: at.lon + h,
+    };
+    let light = Feature {
+        class: "LIGHTS".into(),
+        prim: Prim::Point,
+        attrs: [("COLOUR", "3"), ("LITCHR", "2")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        geometry: Geometry::Point(at),
+        bounds: b(0.0),
+        scamin: None,
+    };
+    let h = 0.05;
+    let ring = vec![
+        ll(at.lat - h, at.lon - h),
+        ll(at.lat + h, at.lon - h),
+        ll(at.lat + h, at.lon + h),
+        ll(at.lat - h, at.lon + h),
+        ll(at.lat - h, at.lon - h),
+    ];
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5HAND1".into(),
+        edition: 1,
+        update: 0,
+        compilation_scale: 10_000,
+        bounds: b(h),
+        coverage: vec![ring],
+        features: vec![light],
+    });
+    let req = VectorRequest {
+        tile: tile_at(at, 16),
+        settings: S52Settings::default(),
+        px_per_mm: PPM,
+        clip_out: Vec::new(),
+    };
+    let list = build_draw_list(&[&cell], &req, lib());
+    let flare = lib().symbol("LIGHTS11").unwrap().id;
+    let anchor = list
+        .items
+        .iter()
+        .find_map(|i| match i {
+            DrawItem::Symbol { id, at, .. } if *id == flare => Some(*at),
+            _ => None,
+        })
+        .expect("a flare");
+    (list, anchor)
+}
+
+#[test]
+fn flare_points_as_charted() {
+    // S-52 draws the flare at 135 degrees: from the light down and to the
+    // right on screen.
+    let (list, at) = light_list();
+    let mut c = canvas();
+    paint(&list, lib(), ColourMode::Day, PPM, &mut c);
+    let (ax, ay) = (at[0] / 16.0, at[1] / 16.0);
+    let mut lower_right = 0;
+    let mut elsewhere = 0;
+    for y in 0..256u32 {
+        for x in 0..256u32 {
+            let p = px(&c, x, y);
+            // The flare's red (LITRD-like), not the light's other marks.
+            if p[3] > 128 && p[0] > 150 && p[1] < 100 && p[2] < 100 {
+                let (dx, dy) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
+                if dx > -1.0 && dy > -1.0 {
+                    lower_right += 1;
+                } else {
+                    elsewhere += 1;
+                }
+            }
+        }
+    }
+    assert!(lower_right > 50, "lower right {lower_right}");
+    assert_eq!(elsewhere, 0, "red pixels outside the lower right");
+}
+
+#[test]
+fn raster_symbol_size_matches_bitmap() {
+    // OpenCPN draws a raster symbol from its own pixels (s52plib.cpp
+    // 3276-3277); Dhruva takes one bitmap pixel as 0.32 mm. The 22 px
+    // flare is 7.04 mm, not the 2.85 mm width of its upright vector.
+    let s = lib().symbol("LIGHTS11").unwrap();
+    for ppm in [PPM, 2.0 * PPM] {
+        let c = draw(
+            vec![DrawItem::Symbol {
+                id: s.id,
+                at: [1024.0, 1024.0],
+                rotation_deg: 0.0,
+            }],
+            ColourMode::Day,
+            ppm,
+        );
+        // Ink width in the atlas, in bitmap pixels.
+        let atlas = Pixmap::decode_png(lib().atlas_png(ColourMode::Day)).unwrap();
+        let [x, y, w, h] = s.atlas_rect.map(u32::from);
+        let cols: Vec<u32> = (0..w)
+            .filter(|dx| (0..h).any(|dy| atlas.pixel(x + dx, y + dy).unwrap().alpha() > 0))
+            .collect();
+        let bitmap_px = (cols.last().unwrap() - cols[0] + 1) as f32;
+        let (x0, _, x1, _) = ink(&c).unwrap();
+        let drawn = (x1 - x0 + 1) as f32;
+        let want = bitmap_px * RASTER_MM_PER_PX * ppm;
+        // Bilinear filtering spreads each edge by up to half a scaled
+        // bitmap pixel.
+        let slack = 2.0 + RASTER_MM_PER_PX * ppm;
+        assert!(
+            (drawn - want).abs() <= slack,
+            "drawn {drawn} px, want {want}"
+        );
+        // Not the old size from the 2.85 mm vector width.
+        assert!(drawn > 1.5 * 2.85 * ppm, "drawn {drawn} px");
+    }
+}
+
+#[test]
+fn directional_symbol_follows_orient() {
+    // TSSLPT51 is a tall arrow, pointing up. Turned 90 degrees (ORIENT
+    // 90) it lies across: wider than tall, pointing right.
+    let s = lib().symbol("TSSLPT51").unwrap();
+    let paint_at = |r: f32| {
+        draw(
+            vec![DrawItem::Symbol {
+                id: s.id,
+                at: [2048.0, 2048.0],
+                rotation_deg: r,
+            }],
+            ColourMode::Day,
+            PPM,
+        )
+    };
+    let (x0, y0, x1, y1) = ink(&paint_at(0.0)).unwrap();
+    assert!(y1 - y0 > x1 - x0, "upright is tall");
+    let (x0, y0, x1, y1) = ink(&paint_at(90.0)).unwrap();
+    assert!(x1 - x0 > y1 - y0, "turned is wide");
+}
+
+#[test]
+fn clip_outs_union_without_seam() {
+    // Two ClipOuts share an edge in the middle of a pixel column (x =
+    // 100.5 px). Together they cut the whole column: no faint line.
+    let edge = 100.5 * 16.0;
+    let c = draw(
+        vec![
+            DrawItem::ClipOut {
+                rings: vec![square(0.0, 0.0, edge, 4096.0)],
+            },
+            DrawItem::ClipOut {
+                rings: vec![square(edge, 0.0, 4096.0, 4096.0)],
+            },
+            whole_tile(colour("DEPDW")),
+        ],
+        ColourMode::Day,
+        PPM,
+    );
+    let worst = c.pixels().iter().map(|p| p.alpha()).max().unwrap();
+    assert!(worst <= 2, "seam alpha {worst}");
+}
+
 /// Bounding box (x0, y0, x1, y1) of painted pixels, inclusive.
 fn ink(c: &Pixmap) -> Option<(u32, u32, u32, u32)> {
     let mut b: Option<(u32, u32, u32, u32)> = None;

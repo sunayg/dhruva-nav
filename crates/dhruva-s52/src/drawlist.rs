@@ -100,7 +100,12 @@
 //!   its `pivot` pixel on the anchor, then turned `rotation_deg` clockwise
 //!   about the pivot, with bilinear filtering. A symbol with an empty
 //!   `atlas_rect`, an unknown id, or a rect outside the atlas draws
-//!   nothing.
+//!   nothing. `size_mm` is the bitmap's pixels at 0.32 mm each
+//!   ([`crate::RASTER_MM_PER_PX`]), so one bitmap pixel is
+//!   `0.32 × px_per_mm` screen pixels (ruling R18). `rotation_deg` is
+//!   final: the builder has already left out the angle a bitmap is drawn
+//!   at (the light flares) and the angle of a raster-only symbol, so a
+//!   painter turns by it and nothing else.
 //! - **Text.** Font DejaVu Sans (`data/font/`), one line, no kerning.
 //!   `size_px` is the em size (the font's units-per-em scaled to
 //!   `size_px` pixels); text under 1 px or over 256 px is not drawn. A
@@ -115,8 +120,13 @@
 //! - **ClipOut.** A mask, at first all visible. Each `ClipOut` fills all
 //!   its rings as one shape with the even-odd rule (so a ring inside a
 //!   ring is a hole that stays visible) and removes that shape from the
-//!   mask; `ClipOut`s add up. `ClipReset` makes all visible again. The mask
-//!   cuts every later item of every kind, edges anti-aliased.
+//!   mask. `ClipOut`s join as a union by adding their cut coverage,
+//!   capped at full: `visible = max(0, visible − cut)`, on 0..255 alpha.
+//!   So two `ClipOut`s that share an edge through the middle of a pixel
+//!   cut all of that pixel and leave no seam (multiplying the visible
+//!   parts, or taking the larger cut, would leave a faint line).
+//!   `ClipReset` makes all visible again. The mask cuts every later item
+//!   of every kind, edges anti-aliased.
 //! - **Out of range.** Every number `decode` accepts is finite, but may be
 //!   huge. A painter draws only the part of a line or area near the tile,
 //!   and leaves out a symbol or text wholly off the tile; it never fails

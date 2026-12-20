@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Label placement: point symbols and texts are placed one by one, and one
-//! whose box overlaps a box already placed is dropped.
+//! Label placement: point symbols and texts are placed one by one. A
+//! forced label is always placed; the builder forces every symbol (ruling
+//! R17), so only a text whose box overlaps a box already placed is
+//! dropped. Placed symbols still reserve their boxes.
 //!
 //! Boxes are in tile units. A label's own boxes never collide with each
 //! other, nor with other labels of the same feature (a buoy's name may

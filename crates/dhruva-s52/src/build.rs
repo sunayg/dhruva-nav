@@ -40,14 +40,23 @@
 //! holds its anchor (half-open: `0 <= x < 4096`), worked out in world
 //! units so two tiles never both claim it. Labels with an anchor within 64
 //! units outside the tile still take part in placement, so this tile's
-//! labels give way to them, but are not drawn here. Labels are placed with
-//! isolated dangers (symbol groups holding ISODGR01) first, never dropped;
-//! then by display priority, highest first; at one priority symbols before
-//! text; then finer cells first, then file order. A label whose box
-//! overlaps one placed before (of another feature) is dropped. Each
-//! sounding is one label, and its own feature for placement: its digits are
-//! placed or dropped together, and it gives way to other soundings. Area
+//! labels give way to them, but are not drawn here. Ruling R17: only text
+//! is de-cluttered. Every symbol label (buoys, beacons, lights, flares,
+//! soundings, isolated dangers, ...) is placed, first and never dropped;
+//! SCAMIN and the display category still thin symbols. Text is then placed
+//! by display priority, highest first; then finer cells first, then file
+//! order. A text whose box overlaps a box placed before (a symbol, or a
+//! text of another feature) is dropped. Each sounding is one label, and
+//! its own feature for placement, so a text gives way to it. Area
 //! patterns, complex-line symbols and light arcs are not labels.
+//!
+//! # Symbol angles (ruling R18)
+//!
+//! A symbol OpenCPN marks `definition V` is turned by the instruction's
+//! angle (fixed, or `ORIENT`), less the angle its bitmap is already drawn
+//! at ([`crate::SymbolDef::bitmap_angle_deg`]: the light flares). A
+//! `definition R` symbol is drawn upright, as OpenCPN draws raster
+//! symbols. See `symbol_rotation`.
 //!
 //! # Sizes
 //!
@@ -60,7 +69,7 @@ use crate::drawlist::{self, DrawItem, DrawList};
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
-use crate::{CellContext, Library, RASTER_MM_PER_PX, S52Settings, portray};
+use crate::{CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray};
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
 use std::collections::HashMap;
@@ -99,11 +108,8 @@ const TEXT_WIDTH_PER_CHAR: f64 = 0.6;
 const M_PER_PX_Z0: f64 = 156_543.033_928_040_97;
 /// `px_per_mm` is kept in this range (a bad value becomes the app's).
 const PX_PER_MM_RANGE: (f32, f32) = (0.5, 50.0);
-/// The isolated danger symbol (UDWHAZ03's output): a label holding it is
-/// placed first and never dropped.
-const ISOLATED_DANGER: &str = "ISODGR01";
 /// Set in a sounding's label owner, so each sounding is its own feature
-/// for placement (the soundings of one SOUNDG feature declutter).
+/// for placement (a text gives way to every sounding).
 const SOUNDING_OWNER: u64 = 1 << 63;
 
 // Drawing order within one display priority.
@@ -438,7 +444,6 @@ struct Builder<'a> {
     colours: Colours<'a>,
     scale: f64,
     question_mark: Option<u16>,
-    isolated_danger: Option<u16>,
     labels: Vec<Label>,
     sections: Vec<Section>,
     seq: u64,
@@ -455,7 +460,6 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         fr,
         colours: Colours::new(lib),
         question_mark: lib.symbol("QUESMRK1").map(|d| d.id),
-        isolated_danger: lib.symbol(ISOLATED_DANGER).map(|d| d.id),
         labels: Vec::new(),
         sections: Vec::new(),
         seq: 0,
@@ -703,10 +707,11 @@ impl Builder<'_> {
                 }
                 Instruction::Symbol { name, rotation } => {
                     if let Some(id) = self.symbol_id(&name) {
-                        let r = match rotation {
-                            Rotation::Degrees(d) if d.is_finite() => d,
-                            _ => 0.0,
-                        };
+                        let r = self
+                            .lib
+                            .symbols()
+                            .get(usize::from(id))
+                            .map_or(0.0, |d| symbol_rotation(d, &rotation));
                         group.push((id, r));
                         group_priority = group_priority.max(priority);
                     }
@@ -751,10 +756,7 @@ impl Builder<'_> {
         if !group.is_empty()
             && let Some(a) = anchor
         {
-            let force = group
-                .iter()
-                .any(|(id, _)| Some(*id) == self.isolated_danger);
-            self.symbol_label(a, &group, group_priority, force, section, owner, covered);
+            self.symbol_label(a, &group, group_priority, section, owner, covered);
         }
     }
 
@@ -792,7 +794,7 @@ impl Builder<'_> {
                 // Its own owner: soundings of one feature must not all
                 // be exempt from each other.
                 let own = SOUNDING_OWNER | self.next_seq();
-                self.symbol_label(w, &group, priority, false, section, own, covered);
+                self.symbol_label(w, &group, priority, section, own, covered);
             }
         }
     }
@@ -840,7 +842,6 @@ impl Builder<'_> {
         w: P,
         group: &[(u16, f32)],
         priority: u8,
-        force: bool,
         section: usize,
         owner: u64,
         covered: &[Vec<P>],
@@ -866,7 +867,8 @@ impl Builder<'_> {
             section,
             priority,
             rank: RANK_SYMBOL,
-            force,
+            // Ruling R17: a symbol is never dropped by placement.
+            force: true,
             seq,
             owned: self.fr.owns(w),
             owner,
@@ -954,7 +956,7 @@ impl Builder<'_> {
         covered: &[Vec<P>],
     ) {
         if let (Some(a), Some(q)) = (anchor, self.question_mark) {
-            self.symbol_label(a, &[(q, 0.0)], priority, false, section, owner, covered);
+            self.symbol_label(a, &[(q, 0.0)], priority, section, owner, covered);
         }
     }
 
@@ -1225,6 +1227,23 @@ impl Builder<'_> {
     }
 }
 
+/// The clockwise angle to draw a symbol at, for an instruction's
+/// rotation (ruling R18, following OpenCPN's `RenderSY`, `s52plib.cpp`
+/// 3602-3653). A `definition V` symbol turns by the angle, less the angle
+/// its bitmap is already drawn at (the light flares' 135). A
+/// `definition R` symbol is drawn upright: OpenCPN's `RenderRasterSymbol`
+/// never reads the angle, `ORIENT` included.
+fn symbol_rotation(def: &SymbolDef, rotation: &Rotation) -> f32 {
+    if !def.rotates {
+        return 0.0;
+    }
+    let r = match rotation {
+        Rotation::Degrees(d) if d.is_finite() => *d,
+        _ => 0.0,
+    };
+    r - def.bitmap_angle_deg
+}
+
 /// The pen width of a line style: its first `SWn`, else 1.
 fn pen_width(hpgl: &str) -> f32 {
     hpgl.split(';')
@@ -1253,6 +1272,27 @@ mod tests {
         assert_eq!(sector(0.0, f32::INFINITY), None);
         assert_eq!(sector(0.0, 1e30), None);
         assert_eq!(sector(-1e30, 0.0), None);
+    }
+
+    #[test]
+    fn raster_symbol_with_orient_is_upright() {
+        // NMKPRH14 and NMKINF40 are definition R, used as SY(name,ORIENT)
+        // (only from the Paper point table, which Dhruva does not use yet).
+        // OpenCPN's RenderRasterSymbol never reads the angle: upright.
+        let lib = Library::builtin();
+        for name in ["NMKPRH14", "NMKINF40"] {
+            let d = lib.symbol(name).unwrap();
+            assert_eq!(symbol_rotation(d, &Rotation::Degrees(90.0)), 0.0, "{name}");
+        }
+        // A V symbol turns by the angle; a pre-rotated flare by the angle
+        // less its built-in 135 degrees.
+        let lane = lib.symbol("TSSLPT51").unwrap();
+        assert_eq!(symbol_rotation(lane, &Rotation::Degrees(90.0)), 90.0);
+        assert_eq!(symbol_rotation(lane, &Rotation::None), 0.0);
+        let flare = lib.symbol("LIGHTS11").unwrap();
+        assert_eq!(symbol_rotation(flare, &Rotation::Degrees(135.0)), 0.0);
+        assert_eq!(symbol_rotation(flare, &Rotation::None), -135.0);
+        assert_eq!(symbol_rotation(lane, &Rotation::Degrees(f32::NAN)), 0.0);
     }
 
     #[test]
