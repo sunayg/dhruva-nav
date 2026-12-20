@@ -1,6 +1,6 @@
 # Dhruva watch app (Zepp OS)
 
-Skeleton only. The real watch app is built in stage 5. Today the project
+Skeleton only. The real watch app is built in stage 7. Today the project
 builds and its single page shows "Dhruva" in 64 px centred text.
 
 - Target: Amazfit T-Rex 3 (480 px round), Zepp OS API level 3.0 or newer.
@@ -18,7 +18,7 @@ builds and its single page shows "Dhruva" in 64 px centred text.
 ## Open risk (spec 5.3)
 
 Whether the phone-to-watch link works with no internet (on a boat) is not
-known. It must be tested before stage 5 starts. The earlier Zepp OS project
+known. It must be tested before stage 7 starts. The earlier Zepp OS project
 dropped direct BLE in favour of the side-service route, and that route may
 depend on the Zepp phone app's cloud. This spike decides how the watch gets
 position, route and alarm data.
