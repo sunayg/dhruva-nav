@@ -16,6 +16,7 @@ import '../engine/ids.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/settings_screen.dart';
+import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -38,6 +39,10 @@ class ChartScreen extends StatefulWidget {
     required this.onCycleMode,
     required this.modeListenable,
     required this.onSetMode,
+    required this.sizeListenable,
+    required this.onSetSize,
+    required this.foldedListenable,
+    required this.onSetFolded,
     this.mapController,
     this.gpsOff,
   });
@@ -56,6 +61,15 @@ class ChartScreen extends StatefulWidget {
   /// it changes, and the way to set it directly.
   final ValueListenable<ColourModeDto> modeListenable;
   final ValueChanged<ColourModeDto> onSetMode;
+
+  /// The Size choice, for Settings, and the way to set it.
+  final ValueListenable<UiSize> sizeListenable;
+  final ValueChanged<UiSize> onSetSize;
+
+  /// Whether the instrument strip is folded (Compact only), and the way to
+  /// fold or unfold it.
+  final ValueListenable<bool> foldedListenable;
+  final ValueChanged<bool> onSetFolded;
   final MapController? mapController;
 
   /// Where the chart opens before any fix: Mumbai.

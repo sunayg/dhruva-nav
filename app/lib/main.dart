@@ -12,6 +12,7 @@ import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
 
@@ -59,6 +60,8 @@ typedef _Started = ({
   DeviceGps gps,
   ColourModeDto mode,
   ColourModeStore modeStore,
+  ({UiSize size, bool instrumentsFolded}) ui,
+  UiPrefsStore uiStore,
 });
 
 Future<_Started> _openEngine() async {
@@ -86,11 +89,14 @@ Future<_Started> _openEngine() async {
   // Read before the first frame, so a launch at night never flashes Day.
   final modeFile = File('$dataDir/colour_mode');
   final mode = await FileColourModeStore.load(modeFile) ?? ColourModeDto.day;
+  final ui = await FileUiPrefsStore.load(Directory(dataDir));
   return (
     api: api,
     gps: gps,
     mode: mode,
     modeStore: FileColourModeStore(modeFile),
+    ui: ui,
+    uiStore: FileUiPrefsStore(Directory(dataDir)),
   );
 }
 
@@ -116,6 +122,9 @@ class _BootAppState extends State<BootApp> {
           gpsOff: started.gps.off,
           initialMode: started.mode,
           modeStore: started.modeStore,
+          initialSize: started.ui.size,
+          initialInstrumentsFolded: started.ui.instrumentsFolded,
+          uiPrefsStore: started.uiStore,
         );
       }
       return MaterialApp(

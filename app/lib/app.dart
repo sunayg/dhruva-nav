@@ -2,7 +2,8 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, defaultTargetPlatform;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,6 +13,7 @@ import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/ui_prefs.dart';
 import 'theme.dart';
 
 /// The app once the engine is open. Owns the colour mode, since it sets
@@ -26,7 +28,17 @@ class DhruvaApp extends StatefulWidget {
     this.gpsOff,
     this.initialMode = ColourModeDto.day,
     this.modeStore,
+    this.initialSize = UiSize.auto,
+    this.initialInstrumentsFolded = false,
+    this.uiPrefsStore,
   });
+
+  /// The Size choice and instrument-strip fold saved last time.
+  final UiSize initialSize;
+  final bool initialInstrumentsFolded;
+
+  /// Where those are saved; none in tests.
+  final UiPrefsStore? uiPrefsStore;
 
   /// The colour mode to open in (the one saved last time).
   final ColourModeDto initialMode;
@@ -50,6 +62,8 @@ class DhruvaApp extends StatefulWidget {
 class _DhruvaAppState extends State<DhruvaApp> {
   late ColourModeDto _mode = widget.initialMode;
   late final _modeNotifier = ValueNotifier(widget.initialMode);
+  late final _sizeNotifier = ValueNotifier(widget.initialSize);
+  late final _foldedNotifier = ValueNotifier(widget.initialInstrumentsFolded);
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -70,6 +84,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
   void dispose() {
     _watch.dispose();
     _modeNotifier.dispose();
+    _sizeNotifier.dispose();
+    _foldedNotifier.dispose();
     super.dispose();
   }
 
@@ -86,6 +102,28 @@ class _DhruvaAppState extends State<DhruvaApp> {
     }
   }
 
+  void _setSize(UiSize s) {
+    setState(() => _sizeNotifier.value = s);
+    _save(widget.uiPrefsStore?.saveSize(s), 'Size');
+  }
+
+  void _setFolded(bool folded) {
+    _foldedNotifier.value = folded;
+    _save(
+      widget.uiPrefsStore?.saveInstrumentsFolded(folded),
+      'Instrument fold',
+    );
+  }
+
+  void _save(Future<void>? saving, String what) {
+    if (saving == null) return;
+    unawaited(
+      saving.catchError((Object e) {
+        debugPrint('$what not saved: $e');
+      }),
+    );
+  }
+
   void _cycleMode() => _setMode(switch (_mode) {
     ColourModeDto.day => ColourModeDto.dusk,
     ColourModeDto.dusk => ColourModeDto.night,
@@ -96,7 +134,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Dhruva',
     debugShowCheckedModeBanner: false,
-    theme: DhruvaTheme.of(_mode),
+    theme: DhruvaTheme.of(
+      _mode,
+      density: resolveUiSize(_sizeNotifier.value, defaultTargetPlatform),
+    ),
     // The alarm screen sits above every page and dialog.
     builder: (context, child) => Stack(
       children: [
@@ -113,6 +154,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
       onCycleMode: _cycleMode,
       modeListenable: _modeNotifier,
       onSetMode: _setMode,
+      sizeListenable: _sizeNotifier,
+      onSetSize: _setSize,
+      foldedListenable: _foldedNotifier,
+      onSetFolded: _setFolded,
       mapController: widget.mapController,
       gpsOff: widget.gpsOff,
     ),
