@@ -90,12 +90,22 @@ class MapButtons extends StatelessWidget {
     // others then shrink to the smallest touch size (48) and the gaps with
     // them, so every button, MOB first, still fits on the screen.
     final squeezed = !sizes.isCompact && height < oneColumn;
-    final small = squeezed ? 48.0 : null;
-    final spacing = squeezed ? 8.0 : gap;
+    final small = squeezed ? sizes.squeezedButton : null;
+    final spacing = squeezed ? sizes.squeezedGap : gap;
     Widget fit(Widget w) =>
         small == null ? w : SizedBox.square(dimension: small, child: w);
     // MOB keeps its full size: only the others give way.
-    final mob = MobButton(onPressed: onMob);
+    // While a sheet or page is over the chart, the app's own MOB button
+    // above everything is the one to press: this one keeps its space (so
+    // nothing moves) but is not drawn, so exactly one MOB button shows.
+    final covered = ModalRoute.of(context)?.isCurrent == false;
+    final mob = Visibility(
+      visible: !covered,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: MobButton(onPressed: onMob),
+    );
     final group = GroupButton(
       key: const Key('groupButton'),
       name: groupName,

@@ -1030,6 +1030,24 @@ void main() {
           // Visible = a button a finger can reach. The chart's own button
           // stays in the tree under a screen that covers it.
           final button = find.byKey(const Key('mobButton')).hitTestable();
+          // Painted = in the tree and not hidden: a button hidden by
+          // Visibility, Offstage or zero opacity is not drawn.
+          int painted() {
+            var n = 0;
+            for (final e in find.byKey(const Key('mobButton')).evaluate()) {
+              var shown = true;
+              e.visitAncestorElements((a) {
+                final w = a.widget;
+                if (w is Visibility && !w.visible) shown = false;
+                if (w is Offstage && w.offstage) shown = false;
+                if (w is Opacity && w.opacity == 0) shown = false;
+                return shown;
+              });
+              if (shown) n++;
+            }
+            return n;
+          }
+
           api.boat = true;
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
           api.anchor = const AnchorStateDto(
@@ -1043,9 +1061,11 @@ void main() {
           await tester.tap(find.byKey(const Key('menuButton')));
           await tester.pumpAndSettle();
           expect(button, findsOneWidget, reason: 'sheet');
+          expect(painted(), 1, reason: 'sheet: one MOB button is drawn');
           await tester.tap(find.text('Settings'));
           await tester.pumpAndSettle();
           expect(button, findsOneWidget, reason: 'pushed page');
+          expect(painted(), 1, reason: 'pushed page: one MOB button is drawn');
           await tester.tap(find.byKey(const Key('backButton')));
           await tester.pumpAndSettle();
           // The Marks page, and the GPX import sheet over it.
@@ -1996,13 +2016,96 @@ void main() {
         ]) {
           expect(f, findsOneWidget, reason: what);
           final r = tester.getRect(f);
+          // The numbers stay put; the notices below them scroll when there
+          // are too many for the strip. Each is in the strip's scroll area,
+          // and the first one is seen without scrolling.
           expect(
-            r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
-            isTrue,
-            reason: '$what $r is not wholly inside the strip $box',
+            find.descendant(
+              of: find.descendant(of: strip, matching: find.byType(Scrollable)),
+              matching: f,
+            ),
+            findsOneWidget,
+            reason: '$what is not in the strip\'s scroll area',
           );
-          expect(r.bottom, lessThanOrEqualTo(label.top + 0.01), reason: what);
+          if (what == 'press error') {
+            expect(
+              r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
+              isTrue,
+              reason: '$what $r is not wholly inside the strip $box',
+            );
+          }
+          // The numbers row stays on top; the notices follow it.
+          expect(r.top, greaterThanOrEqualTo(label.top - 0.01), reason: what);
         }
+      });
+
+      testWidgets('strip_numbers_stay_visible_with_every_urgent_line_on', (
+        tester,
+      ) async {
+        player.failPlay = StateError('no audio device');
+        await pumpApp(
+          tester,
+          run,
+          bearings: BearingMode.both,
+          view: const Size(360, 640),
+        );
+        api.mobRestoreErrorText = 'the saved MOB is unreadable';
+        await raise(
+          tester,
+          _state(
+            saveError: 'disk full',
+            restored: true,
+            simulatorNote: true,
+            marks: [
+              _mark(1, simulated: true, filledLateS: 120),
+              _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 360),
+            ],
+            targetId: 'm2',
+            guidance: _guidance(),
+            causes: const [
+              MobCauseDto(kind: MobCauseKind.stateLost, acknowledged: false),
+              MobCauseDto(kind: MobCauseKind.poorAccuracy, acknowledged: false),
+              MobCauseDto(
+                kind: MobCauseKind.gpsLost,
+                acknowledged: false,
+                sinceMs: 1,
+              ),
+            ],
+          ),
+        );
+        await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
+        api.markMobError = StateError('engine gone');
+        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(chart);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        final box = tester.getRect(strip);
+        final figures = tester.getRect(
+          find.byKey(const Key('mobStripFigures')),
+        );
+        expect(
+          figures.top >= box.top - 0.01 && figures.bottom <= box.bottom + 0.01,
+          isTrue,
+          reason: 'the numbers $figures are not wholly inside the strip $box',
+        );
+        // Only the notices scroll: the strip has a scroll area, and it
+        // does not hold the numbers.
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('mobStripFigures')),
+            matching: find.byType(Scrollable),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(Scrollable),
+            matching: find.byKey(const Key('mobStripFigures')),
+          ),
+          findsNothing,
+          reason: 'the numbers are outside the scrolling part',
+        );
       });
 
       testWidgets('clear_is_far_from_silence_when_scrolled_to_the_end', (

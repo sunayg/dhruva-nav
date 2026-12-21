@@ -162,6 +162,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.noticeBorder,
     required this.noticeRadius,
     required this.rowPadV,
+    required this.squeezedButton,
+    required this.squeezedGap,
+    required this.clusterBadge,
+    required this.clusterCellPx,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -207,6 +211,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     noticeBorder: 3,
     noticeRadius: 8,
     rowPadV: 4,
+    squeezedButton: 48,
+    squeezedGap: 8,
+    clusterBadge: 56,
+    clusterCellPx: 64,
   );
 
   static const compact = DhruvaSizes._(
@@ -252,6 +260,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     noticeBorder: 2,
     noticeRadius: 6,
     rowPadV: 2,
+    squeezedButton: 40,
+    squeezedGap: 6,
+    clusterBadge: 44,
+    clusterCellPx: 52,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -357,6 +369,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double noticeBorder;
   final double noticeRadius;
   final double rowPadV;
+
+  /// The map buttons when the screen is too short for one column: the
+  /// button size and the gap between them.
+  final double squeezedButton;
+  final double squeezedGap;
+
+  /// A cluster of marks on the chart: the badge's diameter (also its tap
+  /// target) and the cell, in px, the engine groups marks in.
+  final double clusterBadge;
+  final double clusterCellPx;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

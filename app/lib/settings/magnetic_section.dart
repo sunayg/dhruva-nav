@@ -314,7 +314,7 @@ class _MagneticSectionState extends State<MagneticSection> {
     padding: EdgeInsets.all(sizes.gap),
     decoration: BoxDecoration(
       border: Border.all(color: color, width: sizes.noteBorder),
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(sizes.noticeRadius),
     ),
     child: Text(text, style: theme.textTheme.titleMedium),
   );
