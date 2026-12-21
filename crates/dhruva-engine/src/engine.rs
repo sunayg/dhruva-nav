@@ -544,7 +544,8 @@ struct Inner {
     /// Test hook: the next MOB track start fails.
     fail_mob_track: AtomicBool,
     /// Held for a whole GPX import, so two imports never run together.
-    /// Never held with `core` or `aux`.
+    /// Never held while `aux` is taken; `core` is taken under it only to
+    /// send `DataChanged` (no path takes this lock while holding `core`).
     import_lock: Mutex<()>,
     /// Test hooks for a GPX import (a failure part way, a crash).
     import_hooks: crate::gpx::ImportHooks,
@@ -2253,6 +2254,13 @@ impl Engine {
     #[doc(hidden)]
     pub fn import_rows_written(&self) -> usize {
         self.inner.import_hooks.rows.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: items and points the running (or last) import has been
+    /// handed so far, whether or not it wrote them.
+    #[doc(hidden)]
+    pub fn import_calls_seen(&self) -> usize {
+        self.inner.import_hooks.calls.load(Ordering::Relaxed)
     }
 
     /// Test hook: the next import stops before its last commit, as a

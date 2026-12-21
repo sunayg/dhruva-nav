@@ -46,8 +46,9 @@ pub struct PreviewItem {
     pub index: usize,
     pub name: String,
     pub points: usize,
-    /// Why the item will not be imported, e.g. "already in Dhruva".
-    pub duplicate: Option<String>,
+    /// Why the item will not be imported (greyed in the preview): "already in
+    /// Dhruva", "no valid points" or "fewer than 2 points".
+    pub skip_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +93,8 @@ pub(crate) struct ImportHooks {
     pub crash: AtomicBool,
     /// Rows the running (or last) import has written.
     pub rows: AtomicUsize,
+    /// Items and points the reader has handed to the import so far.
+    pub calls: AtomicUsize,
 }
 
 impl Default for ImportHooks {
@@ -100,6 +103,7 @@ impl Default for ImportHooks {
             fail_after: AtomicUsize::new(usize::MAX),
             crash: AtomicBool::new(false),
             rows: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
         }
     }
 }
@@ -141,6 +145,152 @@ fn non_empty(s: Option<String>) -> Option<String> {
 }
 
 const ALREADY: &str = "already in Dhruva";
+
+/// Longest item name the preview keeps.
+const PREVIEW_NAME_CHARS: usize = 200;
+
+/// `s` cut to `PREVIEW_NAME_CHARS` characters (never inside one).
+fn cap_name(s: String) -> String {
+    match s.char_indices().nth(PREVIEW_NAME_CHARS) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s,
+    }
+}
+
+/// What to do with a mark whose id may be known (§2.5 "Duplicates").
+#[derive(Debug, PartialEq, Eq)]
+enum MarkMatch {
+    /// Unknown id: insert it as it is.
+    Insert,
+    /// The same mark is already there.
+    Skip,
+    /// A known id elsewhere: new id.
+    NewId,
+    /// A known id elsewhere with the same name: new id and `-Dup-` name.
+    NewIdDup,
+}
+
+/// Decide for a mark. Reads only, outside any write transaction. `own` is
+/// the id of the running import: its hidden rows count, other hidden rows
+/// (a crash's leftovers, waiting for the cleanup) never match.
+fn mark_match(
+    conn: &Connection,
+    id: Uuid,
+    name: &str,
+    pos: LatLon,
+    own: Option<&str>,
+) -> Result<MarkMatch> {
+    let existing = conn
+        .prepare_cached("SELECT lat, lon, name, import_id FROM waypoints WHERE id = ?1")?
+        .query_row([id.to_string()], |r| {
+            Ok((
+                LatLon {
+                    lat: r.get(0)?,
+                    lon: r.get(1)?,
+                },
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .optional()?;
+    let Some((epos, ename, tag)) = existing else {
+        return Ok(MarkMatch::Insert);
+    };
+    if tag.as_deref().is_some_and(|t| Some(t) != own) {
+        return Ok(MarkMatch::NewId);
+    }
+    if same_pos(epos, pos) {
+        return Ok(MarkMatch::Skip);
+    }
+    // A copy an earlier import made of this very mark: visible, at the
+    // file's position, with its name or its `-Dup-` name.
+    let dup_prefix = format!("{name}-Dup-");
+    let mut stmt = conn.prepare_cached(
+        "SELECT name FROM waypoints WHERE import_id IS NULL
+         AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4",
+    )?;
+    let names = stmt.query_map(
+        params![
+            pos.lat - 1e-6,
+            pos.lat + 1e-6,
+            pos.lon - 1e-6,
+            pos.lon + 1e-6
+        ],
+        |r| r.get::<_, String>(0),
+    )?;
+    for n in names {
+        let n = n?;
+        if n == name || n.starts_with(&dup_prefix) {
+            return Ok(MarkMatch::Skip);
+        }
+    }
+    Ok(if ename == name {
+        MarkMatch::NewIdDup
+    } else {
+        MarkMatch::NewId
+    })
+}
+
+/// What to do with a route whose id may be known.
+#[derive(Debug, PartialEq, Eq)]
+enum RouteMatch {
+    Insert,
+    /// Same id, same point count, same first and last point.
+    Skip,
+    NewId,
+}
+
+fn route_match(
+    conn: &Connection,
+    id: Uuid,
+    count: usize,
+    first: LatLon,
+    last: LatLon,
+) -> Result<RouteMatch> {
+    let key = id.to_string();
+    let tag = conn
+        .prepare_cached("SELECT import_id FROM routes WHERE id = ?1")?
+        .query_row([&key], |r| r.get::<_, Option<String>>(0))
+        .optional()?;
+    match tag {
+        None => return Ok(RouteMatch::Insert),
+        // Hidden: not the user's route.
+        Some(Some(_)) => return Ok(RouteMatch::NewId),
+        Some(None) => {}
+    }
+    let n: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM route_points WHERE route_id = ?1")?
+        .query_row([&key], |r| r.get(0))?;
+    if n as usize != count {
+        return Ok(RouteMatch::NewId);
+    }
+    let end = |order: &str| -> Result<Option<LatLon>> {
+        Ok(conn
+            .prepare_cached(&format!(
+                "SELECT lat, lon FROM route_points WHERE route_id = ?1
+                 ORDER BY idx {order} LIMIT 1"
+            ))?
+            .query_row([&key], |r| {
+                Ok(LatLon {
+                    lat: r.get(0)?,
+                    lon: r.get(1)?,
+                })
+            })
+            .optional()?)
+    };
+    let same = end("ASC")?.is_some_and(|p| same_pos(p, first))
+        && end("DESC")?.is_some_and(|p| same_pos(p, last));
+    Ok(if same {
+        RouteMatch::Skip
+    } else {
+        RouteMatch::NewId
+    })
+}
+
+fn is_constraint(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _)
+        if f.code == rusqlite::ErrorCode::ConstraintViolation)
+}
 
 /// A stored track's size and ends, to tell a duplicate.
 struct Signature {
@@ -204,6 +354,15 @@ fn track_signature(conn: &Connection, key: &str) -> Result<Option<Signature>> {
 
 // ---- Preview ----
 
+struct RouteInfo {
+    index: usize,
+    name: String,
+    id: Uuid,
+    points: usize,
+    /// First and last point; `None` for a route with no points.
+    ends: Option<(LatLon, LatLon)>,
+}
+
 struct TrackInfo {
     index: usize,
     name: String,
@@ -217,27 +376,38 @@ struct TrackInfo {
 #[derive(Default)]
 struct PreviewSink {
     marks: Vec<(usize, String, Uuid, LatLon)>,
-    routes: Vec<(usize, String, usize)>,
+    routes: Vec<RouteInfo>,
     tracks: Vec<TrackInfo>,
     problems: Vec<String>,
 }
 
 impl GpxSink for PreviewSink {
     fn waypoint(&mut self, index: usize, p: GpxPoint) -> std::result::Result<(), SinkStop> {
-        let name = display_name(p.name.as_deref(), "Mark", index);
+        let name = cap_name(display_name(p.name.as_deref(), "Mark", index));
         self.marks
             .push((index, name, id_for(p.guid.as_deref()), p.pos));
         Ok(())
     }
     fn route(&mut self, index: usize, r: GpxRoute) -> std::result::Result<(), SinkStop> {
-        let name = display_name(r.name.as_deref(), "Route", index);
-        self.routes.push((index, name, r.points.len()));
+        let name = cap_name(display_name(r.name.as_deref(), "Route", index));
+        let ends = r
+            .points
+            .first()
+            .zip(r.points.last())
+            .map(|(a, b)| (a.pos, b.pos));
+        self.routes.push(RouteInfo {
+            index,
+            name,
+            id: id_for(r.guid.as_deref()),
+            points: r.points.len(),
+            ends,
+        });
         Ok(())
     }
     fn track_start(&mut self, index: usize, t: GpxTrackHead) -> std::result::Result<(), SinkStop> {
         self.tracks.push(TrackInfo {
             index,
-            name: display_name(t.name.as_deref(), "Track", index),
+            name: cap_name(display_name(t.name.as_deref(), "Track", index)),
             id: id_for(t.guid.as_deref()),
             count: 0,
             first: None,
@@ -278,37 +448,40 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
     for batch in sink.marks.chunks(PREVIEW_BATCH) {
         let aux = lock(aux);
         for (index, mark_name, id, pos) in batch {
-            let known = aux
-                .conn()
-                .query_row(
-                    "SELECT lat, lon FROM waypoints WHERE id = ?1 AND import_id IS NULL",
-                    [id.to_string()],
-                    |r| {
-                        Ok(LatLon {
-                            lat: r.get(0)?,
-                            lon: r.get(1)?,
-                        })
-                    },
-                )
-                .optional()?;
+            let skip = mark_match(aux.conn(), *id, mark_name, *pos, None)? == MarkMatch::Skip;
             waypoints.push(PreviewItem {
                 index: *index,
                 name: mark_name.clone(),
                 points: 1,
-                duplicate: known.filter(|q| same_pos(*q, *pos)).map(|_| ALREADY.into()),
+                skip_reason: skip.then(|| ALREADY.into()),
             });
         }
     }
-    let routes = sink
-        .routes
-        .iter()
-        .map(|(index, name, points)| PreviewItem {
-            index: *index,
-            name: name.clone(),
-            points: *points,
-            duplicate: (*points == 0).then(|| "no valid points".into()),
-        })
-        .collect();
+    let mut routes = Vec::with_capacity(sink.routes.len());
+    for batch in sink.routes.chunks(PREVIEW_BATCH) {
+        let aux = lock(aux);
+        for RouteInfo {
+            index,
+            name: route_name,
+            id,
+            points,
+            ends,
+        } in batch
+        {
+            let skip_reason = match ends {
+                None => Some("no valid points".to_string()),
+                Some((first, last)) => (route_match(aux.conn(), *id, *points, *first, *last)?
+                    == RouteMatch::Skip)
+                    .then(|| ALREADY.to_string()),
+            };
+            routes.push(PreviewItem {
+                index: *index,
+                name: route_name.clone(),
+                points: *points,
+                skip_reason,
+            });
+        }
+    }
     let mut tracks = Vec::with_capacity(sink.tracks.len());
     for batch in sink.tracks.chunks(PREVIEW_BATCH) {
         let aux = lock(aux);
@@ -328,7 +501,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
                 index: t.index,
                 name: t.name.clone(),
                 points: t.count,
-                duplicate,
+                skip_reason: duplicate,
             });
         }
     }
@@ -343,6 +516,9 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
 }
 
 // ---- Import ----
+
+/// A write transaction stays open at most this long before it is committed.
+const MAX_TX_OPEN: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Lines of `skipped` kept; the rest are counted.
 const MAX_SKIPPED_LINES: usize = 200;
@@ -430,6 +606,8 @@ struct ImportSink<'a> {
     /// file that changed since the preview.
     seen: [usize; 3],
     in_tx: bool,
+    /// When the open transaction began.
+    opened: Option<std::time::Instant>,
     pending: usize,
     written: usize,
     imported: [usize; 3],
@@ -448,6 +626,7 @@ impl ImportSink<'_> {
         if !self.in_tx {
             self.store.conn().execute_batch("BEGIN IMMEDIATE")?;
             self.in_tx = true;
+            self.opened = Some(std::time::Instant::now());
         }
         Ok(())
     }
@@ -456,7 +635,21 @@ impl ImportSink<'_> {
         if self.in_tx {
             self.store.conn().execute_batch("COMMIT")?;
             self.in_tx = false;
+            self.opened = None;
             self.pending = 0;
+        }
+        Ok(())
+    }
+
+    /// The write lock is held for milliseconds, never for as long as the
+    /// parser takes: a transaction open for `MAX_TX_OPEN` is committed
+    /// (and the writers waiting get their turn). Called from every
+    /// callback, written or not, so a skipped item or a long run of
+    /// unselected points cannot keep a transaction open.
+    fn pace(&mut self) -> Result<()> {
+        if self.opened.is_some_and(|t| t.elapsed() >= MAX_TX_OPEN) {
+            self.commit()?;
+            std::thread::sleep(DELETE_YIELD);
         }
         Ok(())
     }
@@ -474,8 +667,10 @@ impl ImportSink<'_> {
         if self.pending >= DELETE_CHUNK {
             self.commit()?;
             std::thread::sleep(DELETE_YIELD);
+            Ok(())
+        } else {
+            self.pace()
         }
-        Ok(())
     }
 
     fn skip(&mut self, line: String) {
@@ -493,70 +688,68 @@ impl ImportSink<'_> {
     }
 
     fn do_waypoint(&mut self, index: usize, p: GpxPoint) -> Result<()> {
+        self.hooks.calls.fetch_add(1, Ordering::Relaxed);
         self.seen[0] = self.seen[0].max(index + 1);
         if !self.waypoints.contains(&index) {
             return Ok(());
         }
+        let name = display_name(p.name.as_deref(), "Mark", index);
+        let wanted = id_for(p.guid.as_deref());
+        // The lookups run outside any write transaction.
+        let (mut id, name) = match mark_match(
+            self.store.conn(),
+            wanted,
+            &name,
+            p.pos,
+            Some(&self.import_id),
+        )? {
+            MarkMatch::Skip => {
+                self.skip(format!("mark \"{name}\": {ALREADY}"));
+                return Ok(());
+            }
+            MarkMatch::Insert => (wanted, name),
+            MarkMatch::NewId => (Uuid::new_v4(), name),
+            MarkMatch::NewIdDup => (Uuid::new_v4(), format!("{name}-Dup-{}", self.today)),
+        };
+        let note = non_empty(p.desc).or(non_empty(p.cmt));
+        let sym = non_empty(p.sym);
+        let created = p.time.as_ref().map(format_time);
         self.begin()?;
-        let mut name = display_name(p.name.as_deref(), "Mark", index);
-        let mut id = id_for(p.guid.as_deref());
-        let existing = self
-            .store
-            .conn()
-            .query_row(
-                "SELECT lat, lon, name, import_id FROM waypoints WHERE id = ?1",
-                [id.to_string()],
-                |r| {
-                    Ok((
-                        LatLon {
-                            lat: r.get(0)?,
-                            lon: r.get(1)?,
-                        },
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((pos, existing_name, tag)) = existing {
-            match tag {
-                // A hidden row of an import that never finished: it is not
-                // the user's yet and will be deleted, so it is no match.
-                Some(t) if t != self.import_id => id = Uuid::new_v4(),
-                _ => {
-                    if same_pos(pos, p.pos) {
-                        self.skip(format!("mark \"{name}\": {ALREADY}"));
-                        return Ok(());
-                    }
+        for attempt in 0..2 {
+            let r = self
+                .store
+                .conn()
+                .prepare_cached(
+                    "INSERT INTO waypoints (id, name, lat, lon, sym, note, created, import_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(params![
+                    id.to_string(),
+                    name,
+                    p.pos.lat,
+                    p.pos.lon,
+                    sym,
+                    note,
+                    created,
+                    self.import_id
+                ]);
+            match r {
+                Ok(_) => break,
+                // The id was taken since the lookup (the user saved a mark):
+                // a plain INSERT never overwrites it. Once more, new id.
+                Err(e) if attempt == 0 && is_constraint(&e) => {
                     id = Uuid::new_v4();
-                    if existing_name == name {
-                        name = format!("{name}-Dup-{}", self.today);
-                    }
                 }
+                Err(e) => return Err(e.into()),
             }
         }
-        self.store
-            .conn()
-            .prepare_cached(
-                "INSERT INTO waypoints (id, name, lat, lon, sym, note, created, import_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?
-            .execute(params![
-                id.to_string(),
-                name,
-                p.pos.lat,
-                p.pos.lon,
-                non_empty(p.sym),
-                non_empty(p.desc).or(non_empty(p.cmt)),
-                p.time.as_ref().map(format_time),
-                self.import_id
-            ])?;
         self.imported[0] += 1;
         self.bounds.add(p.pos);
         self.rows(1)
     }
 
     fn do_route(&mut self, index: usize, r: GpxRoute) -> Result<()> {
+        self.hooks.calls.fetch_add(1, Ordering::Relaxed);
         self.seen[1] = self.seen[1].max(index + 1);
         if !self.routes.contains(&index) {
             return Ok(());
@@ -566,25 +759,30 @@ impl ImportSink<'_> {
             self.skip(format!("route \"{name}\": no valid points"));
             return Ok(());
         }
+        let wanted = id_for(r.guid.as_deref());
+        let (first, last) = (r.points[0].pos, r.points[r.points.len() - 1].pos);
+        let mut id = match route_match(self.store.conn(), wanted, r.points.len(), first, last)? {
+            RouteMatch::Skip => {
+                self.skip(format!("route \"{name}\": {ALREADY}"));
+                return Ok(());
+            }
+            RouteMatch::Insert => wanted,
+            RouteMatch::NewId => Uuid::new_v4(),
+        };
         self.begin()?;
-        let mut id = id_for(r.guid.as_deref());
-        let known = self
-            .store
-            .conn()
-            .query_row(
-                "SELECT 1 FROM routes WHERE id = ?1",
-                [id.to_string()],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if known.is_some() {
-            id = Uuid::new_v4();
+        for attempt in 0..2 {
+            let r = self
+                .store
+                .conn()
+                .prepare_cached("INSERT INTO routes (id, name, import_id) VALUES (?1, ?2, ?3)")?
+                .execute(params![id.to_string(), name, self.import_id]);
+            match r {
+                Ok(_) => break,
+                Err(e) if attempt == 0 && is_constraint(&e) => id = Uuid::new_v4(),
+                Err(e) => return Err(e.into()),
+            }
         }
         let key = id.to_string();
-        self.store
-            .conn()
-            .prepare_cached("INSERT INTO routes (id, name, import_id) VALUES (?1, ?2, ?3)")?
-            .execute(params![key, name, self.import_id])?;
         self.rows(1)?;
         for (i, p) in r.points.iter().enumerate() {
             // A chunk may have been committed.
@@ -611,12 +809,12 @@ impl ImportSink<'_> {
     }
 
     fn do_track_start(&mut self, index: usize, t: GpxTrackHead) -> Result<()> {
+        self.hooks.calls.fetch_add(1, Ordering::Relaxed);
         self.seen[2] = self.seen[2].max(index + 1);
         if !self.tracks.contains(&index) {
             self.track = Some(OpenTrack::skipped());
             return Ok(());
         }
-        self.begin()?;
         let wanted = id_for(t.guid.as_deref());
         let tag = self
             .store
@@ -640,14 +838,30 @@ impl ImportSink<'_> {
             Some(Some(_)) => (Uuid::new_v4(), None),
         };
         let name = display_name(t.name.as_deref(), "Track", index);
+        let mut id = id;
+        // The comparison above ran outside any write transaction.
+        self.begin()?;
+        for attempt in 0..2 {
+            let r = self
+                .store
+                .conn()
+                .prepare_cached(
+                    "INSERT INTO tracks (id, name, started, length_nm, points, import_id)
+                     VALUES (?1, ?2, ?3, 0.0, 0, ?4)",
+                )?
+                .execute(params![
+                    id.to_string(),
+                    name,
+                    format_time(&self.now),
+                    self.import_id
+                ]);
+            match r {
+                Ok(_) => break,
+                Err(e) if attempt == 0 && is_constraint(&e) => id = Uuid::new_v4(),
+                Err(e) => return Err(e.into()),
+            }
+        }
         let key = id.to_string();
-        self.store
-            .conn()
-            .prepare_cached(
-                "INSERT INTO tracks (id, name, started, length_nm, points, import_id)
-                 VALUES (?1, ?2, ?3, 0.0, 0, ?4)",
-            )?
-            .execute(params![key, name, format_time(&self.now), self.import_id])?;
         self.track = Some(OpenTrack {
             skip: false,
             id,
@@ -670,6 +884,7 @@ impl ImportSink<'_> {
         pos: LatLon,
         time: Option<DateTime<Utc>>,
     ) -> Result<()> {
+        self.hooks.calls.fetch_add(1, Ordering::Relaxed);
         if self.track.as_ref().is_none_or(|t| t.skip) {
             return Ok(());
         }
@@ -748,6 +963,9 @@ impl ImportSink<'_> {
     /// The file is read to its end: check the selection, then make the
     /// rows visible in one last transaction.
     fn finish(&mut self, file: &str) -> Result<()> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
         self.commit()?;
         let sets = [&self.waypoints, &self.routes, &self.tracks];
         for (set, seen) in sets.iter().zip(self.seen) {
@@ -761,14 +979,39 @@ impl ImportSink<'_> {
                 "simulated crash before the last commit".into(),
             ));
         }
-        self.begin()?;
-        for table in ["waypoints", "routes", "tracks"] {
-            self.store.conn().execute(
-                &format!("UPDATE {table} SET import_id = NULL WHERE import_id = ?1"),
-                [&self.import_id],
-            )?;
+        // Make the rows visible. A small import does it in one transaction
+        // (all or nothing). A huge one (100,000 marks) would hold the write
+        // lock for too long, so it does it a chunk at a time; a crash part
+        // way then leaves part of the import (the rest is cleaned up).
+        let parents: usize = self.imported.iter().sum();
+        if parents <= DELETE_CHUNK {
+            self.begin()?;
+            for table in ["waypoints", "routes", "tracks"] {
+                self.store.conn().execute(
+                    &format!("UPDATE {table} SET import_id = NULL WHERE import_id = ?1"),
+                    [&self.import_id],
+                )?;
+            }
+            return self.commit();
         }
-        self.commit()
+        for table in ["tracks", "routes", "waypoints"] {
+            loop {
+                self.begin()?;
+                let n = self.store.conn().execute(
+                    &format!(
+                        "UPDATE {table} SET import_id = NULL WHERE rowid IN
+                         (SELECT rowid FROM {table} WHERE import_id = ?1 LIMIT ?2)"
+                    ),
+                    params![self.import_id, DELETE_CHUNK as i64],
+                )?;
+                self.commit()?;
+                if n < DELETE_CHUNK {
+                    break;
+                }
+                std::thread::sleep(DELETE_YIELD);
+            }
+        }
+        Ok(())
     }
 
     /// Delete everything this import wrote, in chunks, with the pause
@@ -793,15 +1036,27 @@ impl ImportSink<'_> {
     }
 }
 
+impl ImportSink<'_> {
+    /// Pace the transaction, then run one callback; the real error is kept
+    /// and only its text goes back to the reader.
+    fn run(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> std::result::Result<(), SinkStop> {
+        let r = self.pace().and_then(|()| f(self));
+        r.map_err(|e| self.stop(e))
+    }
+}
+
 impl GpxSink for ImportSink<'_> {
     fn waypoint(&mut self, index: usize, p: GpxPoint) -> std::result::Result<(), SinkStop> {
-        self.do_waypoint(index, p).map_err(|e| self.stop(e))
+        self.run(|s| s.do_waypoint(index, p))
     }
     fn route(&mut self, index: usize, r: GpxRoute) -> std::result::Result<(), SinkStop> {
-        self.do_route(index, r).map_err(|e| self.stop(e))
+        self.run(|s| s.do_route(index, r))
     }
     fn track_start(&mut self, index: usize, t: GpxTrackHead) -> std::result::Result<(), SinkStop> {
-        self.do_track_start(index, t).map_err(|e| self.stop(e))
+        self.run(|s| s.do_track_start(index, t))
     }
     fn track_point(
         &mut self,
@@ -809,14 +1064,17 @@ impl GpxSink for ImportSink<'_> {
         pos: LatLon,
         time: Option<DateTime<Utc>>,
     ) -> std::result::Result<(), SinkStop> {
-        self.do_track_point(segment, pos, time)
-            .map_err(|e| self.stop(e))
+        self.run(|s| s.do_track_point(segment, pos, time))
     }
     fn track_end(&mut self) -> std::result::Result<(), SinkStop> {
-        self.do_track_end().map_err(|e| self.stop(e))
+        self.run(|s| s.do_track_end())
     }
     fn problem(&mut self, p: Problem) {
         self.skip(p.text);
+        // A failure to commit surfaces at the next callback or the end.
+        if let Err(e) = self.pace() {
+            self.error.get_or_insert(e);
+        }
     }
 }
 
@@ -828,6 +1086,7 @@ pub(crate) fn import(
     hooks: &ImportHooks,
 ) -> Result<GpxImportReport> {
     hooks.rows.store(0, Ordering::Relaxed);
+    hooks.calls.store(0, Ordering::Relaxed);
     if sel.waypoints.is_empty() && sel.routes.is_empty() && sel.tracks.is_empty() {
         return Ok(GpxImportReport::default());
     }
@@ -845,6 +1104,7 @@ pub(crate) fn import(
         tracks: sel.tracks.iter().copied().collect(),
         seen: [0; 3],
         in_tx: false,
+        opened: None,
         pending: 0,
         written: 0,
         imported: [0; 3],

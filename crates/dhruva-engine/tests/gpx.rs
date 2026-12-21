@@ -11,7 +11,7 @@ use dhruva_engine::{
     Engine, EngineConfig, EngineError, EngineEvent, ExportSelection, GpxSelection, MobState, Route,
     Waypoint,
 };
-use dhruva_gpx::{Collect, GpxTrackHead, GpxWriter, Limits, read_file};
+use dhruva_gpx::{Collect, GpxPoint, GpxTrackHead, GpxWriter, Limits, read_file};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,11 +139,11 @@ fn preview_counts_names_duplicates_problems() {
     assert_eq!(p.waypoints[0].name, "Known");
     assert_eq!(p.waypoints[0].index, 0);
     assert_eq!(
-        p.waypoints[0].duplicate.as_deref(),
+        p.waypoints[0].skip_reason.as_deref(),
         Some("already in Dhruva")
     );
     assert_eq!(p.waypoints[1].name, "New");
-    assert_eq!(p.waypoints[1].duplicate, None);
+    assert_eq!(p.waypoints[1].skip_reason, None);
     assert_eq!(p.routes.len(), 1);
     assert_eq!(p.routes[0].name, "Run");
     assert_eq!(p.routes[0].points, 2);
@@ -163,7 +163,10 @@ fn preview_flags_a_known_track_and_names_the_file_on_a_whole_file_error() {
     let f = write_gpx(dir.path(), "t.gpx", &body);
     e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
     let p = e.gpx_preview(&f).unwrap();
-    assert_eq!(p.tracks[0].duplicate.as_deref(), Some("already in Dhruva"));
+    assert_eq!(
+        p.tracks[0].skip_reason.as_deref(),
+        Some("already in Dhruva")
+    );
     let bad = dir.path().join("notgpx.gpx");
     std::fs::write(&bad, "hello").unwrap();
     match e.gpx_preview(&bad) {
@@ -290,20 +293,17 @@ fn import_twice_skips_duplicates() {
         wpt("A", 15.0, 73.0, Some(Uuid::new_v4())),
         wpt("B", 15.1, 73.1, Some(Uuid::new_v4())),
         trk("T", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]),
-        // A route with a known id gets a new one, so it is imported again.
         rte("R", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]),
     );
     let f = write_gpx(dir.path(), "d.gpx", &body);
     let r1 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
     assert_eq!((r1.waypoints, r1.routes, r1.tracks), (2, 1, 1));
     let r2 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
-    assert_eq!((r2.waypoints, r2.routes, r2.tracks), (0, 1, 0));
-    assert_eq!(r2.skipped.len(), 3, "{:?}", r2.skipped);
+    assert_eq!((r2.waypoints, r2.routes, r2.tracks), (0, 0, 0));
+    assert_eq!(r2.skipped.len(), 4, "{:?}", r2.skipped);
     assert_eq!(e.list_waypoints().unwrap().len(), 2);
     assert_eq!(e.list_tracks().unwrap().len(), 1);
-    let routes = e.list_routes().unwrap();
-    assert_eq!(routes.len(), 2);
-    assert_ne!(routes[0].id, routes[1].id);
+    assert_eq!(e.list_routes().unwrap().len(), 1);
 }
 
 #[test]
@@ -1014,5 +1014,240 @@ fn mob_pressed_during_import_sounds_at_once() {
     match e.mob_state() {
         MobState::Active(a) => assert_eq!(a.save_error, None),
         MobState::Inactive => panic!("MOB is not active"),
+    }
+}
+
+// ---- Fix round 1: the write lock is held for milliseconds, whatever the file holds ----
+
+/// A file of `n` marks with fixed guids (so a second import finds them),
+/// then, if `track_points > 0`, one track.
+fn write_marks_file(path: &Path, n: usize, track_points: usize) {
+    let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut w = GpxWriter::new(f, "test").unwrap();
+    for i in 0..n {
+        w.waypoint(&GpxPoint {
+            pos: LatLon {
+                lat: 10.0 + (i / 1000) as f64 * 1e-3,
+                lon: 70.0 + (i % 1000) as f64 * 1e-4,
+            },
+            name: Some(format!("M{i}")),
+            time: None,
+            sym: None,
+            desc: None,
+            cmt: None,
+            guid: Some(Uuid::from_u128(i as u128 + 1).to_string()),
+        })
+        .unwrap();
+    }
+    if track_points > 0 {
+        w.begin_track(&GpxTrackHead {
+            name: Some("Big".into()),
+            guid: None,
+        })
+        .unwrap();
+        for i in 0..track_points {
+            let pos = LatLon {
+                lat: 20.0 + i as f64 * 1e-6,
+                lon: 70.0,
+            };
+            w.track_point(0, pos, None).unwrap();
+        }
+        w.end_track().unwrap();
+    }
+    w.finish().unwrap().flush().unwrap();
+}
+
+/// Tries to take the write lock with no wait, over and over, until `done`.
+/// Returns how often it got it and the longest stretch it was refused.
+fn lock_probe(
+    db: PathBuf,
+    done: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<(usize, std::time::Duration)> {
+    std::thread::spawn(move || {
+        let c = rusqlite::Connection::open(db).unwrap();
+        c.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let (mut got, mut longest) = (0usize, std::time::Duration::ZERO);
+        let mut busy_since: Option<Instant> = None;
+        while !done.load(Ordering::Relaxed) {
+            if c.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                c.execute_batch("ROLLBACK").unwrap();
+                got += 1;
+                if let Some(t) = busy_since.take() {
+                    longest = longest.max(t.elapsed());
+                }
+            } else {
+                busy_since.get_or_insert_with(Instant::now);
+            }
+            std::thread::yield_now();
+        }
+        if let Some(t) = busy_since {
+            longest = longest.max(t.elapsed());
+        }
+        (got, longest)
+    })
+}
+
+/// Run `sel` on `file` while the watches work: ticks every 100 ms, an
+/// anchor arm, a MOB press and a fix, each under a second, and the write
+/// lock never refused for a stretch near the MOB save's 250 ms.
+fn watched_import(e: &Arc<Engine>, db: &Path, file: &Path, sel: GpxSelection, wait_calls: usize) {
+    let here = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here));
+    let ticker = Ticker::start(e);
+    let done = Arc::new(AtomicBool::new(false));
+    let imp = {
+        let (e, f, done) = (e.clone(), file.to_path_buf(), done.clone());
+        std::thread::spawn(move || {
+            let r = e.gpx_import(&f, &sel).map(|_| ());
+            done.store(true, Ordering::Relaxed);
+            r
+        })
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while e.import_calls_seen() < wait_calls {
+        assert!(Instant::now() < deadline, "the import did not start");
+        assert!(!imp.is_finished(), "the import ended early");
+        std::thread::yield_now();
+    }
+    let probe = lock_probe(db.to_path_buf(), done.clone());
+    timed("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
+    let st = timed("mark_mob", || e.mark_mob());
+    assert!(matches!(st, MobState::Active(_)));
+    timed("push_fix", || e.push_fix(live_fix(here)));
+    imp.join().unwrap().unwrap();
+    let (got, longest) = probe.join().unwrap();
+    assert!(got > 0, "the write lock was never free");
+    assert!(
+        longest.as_millis() < 200,
+        "the write lock was held for {longest:?} at a stretch"
+    );
+    let (worst, ticks) = ticker.finish();
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
+    e.tick();
+    assert!(matches!(e.mob_state(), MobState::Active(ref a) if a.save_error.is_none()));
+}
+
+fn db_in(dir: &TempDir) -> PathBuf {
+    dir.path().join("data").join("dhruva.sqlite")
+}
+
+#[test]
+fn reimport_100k_duplicate_marks_does_not_delay_ticks() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("marks.gpx");
+    write_marks_file(&file, 100_000, 0);
+    let first = e.gpx_import(&file, &sel_all(&e, &file)).unwrap();
+    assert_eq!(first.waypoints, 100_000);
+    let sel = GpxSelection {
+        waypoints: (0..100_000).collect(),
+        ..Default::default()
+    };
+    watched_import(&e, &db_in(&dir), &file, sel, 2_000);
+    // Nothing was added by the second import.
+    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+}
+
+#[test]
+fn selected_mark_then_big_unselected_track_does_not_delay_ticks() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("mark_track.gpx");
+    write_marks_file(&file, 1, 300_000);
+    let sel = GpxSelection {
+        waypoints: vec![0],
+        ..Default::default()
+    };
+    watched_import(&e, &db_in(&dir), &file, sel, 6_000);
+    assert_eq!(e.list_waypoints().unwrap().len(), 1);
+}
+
+#[test]
+fn fresh_import_of_100k_marks_does_not_delay_ticks() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("marks.gpx");
+    write_marks_file(&file, 100_000, 0);
+    let sel = GpxSelection {
+        waypoints: (0..100_000).collect(),
+        ..Default::default()
+    };
+    watched_import(&e, &db_in(&dir), &file, sel, 6_000);
+    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+}
+
+#[test]
+fn reimport_same_files_adds_nothing() {
+    let (dir, _clock, e) = setup();
+    // The user's mark, which the file has moved.
+    let mine = mark("Pier", 15.0, 73.0);
+    e.save_waypoint(&mine).unwrap();
+    let body = format!(
+        "{}{}{}",
+        wpt("Pier", 15.01, 73.0, Some(mine.id)),
+        rte(
+            "R",
+            Some(Uuid::new_v4()),
+            &[(15.0, 73.0), (15.1, 73.1), (15.2, 73.2)]
+        ),
+        trk("T", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]),
+    );
+    let f = write_gpx(dir.path(), "again.gpx", &body);
+    let r1 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r1.waypoints, r1.routes, r1.tracks), (1, 1, 1));
+    let p = e.gpx_preview(&f).unwrap();
+    assert!(p.waypoints[0].skip_reason.is_some(), "{p:?}");
+    assert!(p.routes[0].skip_reason.is_some(), "{p:?}");
+    let r2 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r2.waypoints, r2.routes, r2.tracks), (0, 0, 0), "{r2:?}");
+    assert_eq!(r2.skipped.len(), 3, "{:?}", r2.skipped);
+    assert_eq!(e.list_waypoints().unwrap().len(), 2);
+    assert_eq!(e.list_routes().unwrap().len(), 1);
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
+    // A route with a known id but other points is still imported, as a copy.
+    let g = Uuid::new_v4();
+    let a = write_gpx(
+        dir.path(),
+        "ra.gpx",
+        &rte("R", Some(g), &[(15.0, 73.0), (15.1, 73.1)]),
+    );
+    let b = write_gpx(
+        dir.path(),
+        "rb.gpx",
+        &rte("R", Some(g), &[(15.0, 73.0), (15.5, 73.5)]),
+    );
+    e.gpx_import(&a, &sel_all(&e, &a)).unwrap();
+    assert_eq!(e.gpx_import(&b, &sel_all(&e, &b)).unwrap().routes, 1);
+}
+
+#[test]
+fn preview_names_are_cut_to_200_chars_on_a_char_boundary() {
+    let (dir, _clock, e) = setup();
+    let long = "é".repeat(1000);
+    let f = write_gpx(dir.path(), "long.gpx", &wpt(&long, 15.0, 73.0, None));
+    let p = e.gpx_preview(&f).unwrap();
+    assert_eq!(p.waypoints[0].name.chars().count(), 200);
+    assert!(p.waypoints[0].name.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn import_id_columns_are_indexed() {
+    let (dir, _clock, _e) = setup();
+    let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+    for table in ["waypoints", "routes", "tracks"] {
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_list(?1) i
+                 JOIN pragma_index_info(i.name) x WHERE x.name = 'import_id'",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(n >= 1, "{table} has no import_id index");
     }
 }

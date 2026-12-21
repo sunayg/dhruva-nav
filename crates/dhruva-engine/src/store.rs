@@ -99,6 +99,9 @@ CREATE INDEX idx_track_points2_import ON track_points2 (import_id);
 ALTER TABLE waypoints ADD COLUMN import_id TEXT;
 ALTER TABLE routes ADD COLUMN import_id TEXT;
 ALTER TABLE tracks ADD COLUMN import_id TEXT;
+CREATE INDEX idx_waypoints_import ON waypoints (import_id);
+CREATE INDEX idx_routes_import ON routes (import_id);
+CREATE INDEX idx_tracks_import ON tracks (import_id);
 ";
 
 fn bad(what: &str, e: impl std::fmt::Display) -> EngineError {
