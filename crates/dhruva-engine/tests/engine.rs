@@ -46,6 +46,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         clock: Some(Arc::new(move || c.now())),
         no_tick_thread: true,
         prepared_cache_bytes: None,
+        no_tides: true,
     }
 }
 
@@ -76,7 +77,25 @@ fn fix_at(pos: LatLon, clock: &FakeClock) -> PositionFix {
 }
 
 fn drain(rx: &Receiver<EngineEvent>) -> Vec<EngineEvent> {
-    rx.try_iter().collect()
+    rx.try_iter()
+        .filter(|e| *e != EngineEvent::TidesChanged)
+        .collect()
+}
+
+/// The next event that is not `TidesChanged` (the tide library may load at
+/// any time after open).
+fn recv_event(
+    rx: &Receiver<EngineEvent>,
+    timeout: std::time::Duration,
+) -> Result<EngineEvent, std::sync::mpsc::RecvTimeoutError> {
+    let end = std::time::Instant::now() + timeout;
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left)? {
+            EngineEvent::TidesChanged => {}
+            ev => return Ok(ev),
+        }
+    }
 }
 
 #[test]
@@ -580,7 +599,7 @@ fn tick_thread_runs_and_drop_does_not_hang() {
         cog_deg: 0.0,
     }));
     // The tick thread produces a simulator fix about once a second.
-    let ev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let ev = recv_event(&rx, std::time::Duration::from_secs(5)).unwrap();
     assert!(matches!(ev, EngineEvent::Fix { .. }));
     let t = std::time::Instant::now();
     drop(e);
@@ -933,9 +952,7 @@ fn open_does_not_wait_for_the_chart_scan() {
 
     let events = e.subscribe();
     release_fifo(&fifo);
-    let ev = events
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
     assert_eq!(ev, EngineEvent::ChartsChanged);
     let errors = e.chart_errors();
     assert!(errors.iter().any(|(p, _)| p == &fifo), "{errors:?}");
@@ -2086,6 +2103,64 @@ mod vectors {
         // Hidden at zoom 13 (SCAMIN), as on the chart.
         let far_out = objects(&e, BUOY.0, BUOY.1, 13.0);
         assert!(far_out.objects.iter().all(|o| o.class != "BOYLAT"));
+    }
+
+    #[test]
+    fn objects_at_normalises_longitude() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        write_cell(
+            &charts.join("DH5TEST1.000"),
+            CellSpec {
+                shift_deg: (-57.0, 253.95),
+                ..CellSpec::default()
+            },
+        );
+        let e = open(config(dir.path(), &clock));
+        let errs = e.set_chart_dirs(vec![charts]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let west = objects(&e, -16.95, -179.97, 14.0);
+        let east = objects(&e, -16.95, 180.03, 14.0);
+        let name = |o: &ObjectsAt| o.cell.as_ref().map(|c| c.name.clone());
+        assert_eq!(name(&west).as_deref(), Some("DH5TEST1"), "{west:?}");
+        assert!(west.objects.iter().any(|o| o.class == "DEPARE"), "{west:?}");
+        assert_eq!(name(&east), name(&west));
+        assert_eq!(east.objects, west.objects);
+        for lon in [540.03, -539.97] {
+            let far = objects(&e, -16.95, lon, 14.0);
+            assert_eq!(name(&far), name(&west), "lon {lon}: {far:?}");
+            assert_eq!(far.objects, west.objects, "lon {lon}");
+        }
+    }
+
+    #[test]
+    fn objects_at_whole_turn_away_finds_west_cell() {
+        // A cell wholly west of 180 deg (-179.9 .. -179.8). Longitude 540.15
+        // is the same place, but unnormalised it falls in the last tile
+        // column, east of 180, where this cell is not.
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        write_cell(
+            &charts.join("DH5TEST1.000"),
+            CellSpec {
+                shift_deg: (-57.0, -105.9),
+                ..CellSpec::default()
+            },
+        );
+        let e = open(config(dir.path(), &clock));
+        let errs = e.set_chart_dirs(vec![charts]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let home = objects(&e, -16.95, -179.85, 14.0);
+        assert!(home.cell.is_some(), "{home:?}");
+        for lon in [540.15, -539.85] {
+            let far = objects(&e, -16.95, lon, 14.0);
+            assert_eq!(far.cell, home.cell, "lon {lon}");
+            assert_eq!(far.objects, home.objects, "lon {lon}");
+        }
     }
 
     #[test]

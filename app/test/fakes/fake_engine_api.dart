@@ -964,4 +964,76 @@ class FakeEngineApi extends EngineApi {
     deletedTracks.add(id);
     tracks.remove(id);
   }
+
+  // Tides. Set the results; the calls are recorded.
+  List<TideSourceDto> tideSourceList = [];
+  List<TideStationStateDto> tideStates = [];
+  TidePredictionDto? tidePredictionResult;
+  BridgeError? tidePredictionError;
+  TideDayDto tideDay = const TideDayDto(startMs: 0, endMs: 86400000);
+
+  /// Paths of each `addTideFiles` call.
+  final addedTideFiles = <List<String>>[];
+
+  /// `stationsIn` arguments: (south, west, north, east, atMs, max).
+  final tideStationQueries = <(double, double, double, double, int, int)>[];
+
+  /// `tidePrediction` arguments: (id, fromMs, toMs).
+  final tidePredictionQueries = <(String, int, int)>[];
+
+  /// Source changes and day lookups, as short strings.
+  final tideCalls = <String>[];
+
+  @override
+  List<TideSourceDto> tideSources() => tideSourceList;
+
+  /// When set, `addTideFiles` throws it (after recording the paths).
+  BridgeError? addTideError;
+
+  @override
+  Future<void> addTideFiles(List<String> paths) async {
+    addedTideFiles.add(List.of(paths));
+    final e = addTideError;
+    if (e != null) throw e;
+  }
+
+  @override
+  void removeTideSource(String key) => tideCalls.add('remove $key');
+  @override
+  void moveTideSource(String key, bool up) =>
+      tideCalls.add('move $key ${up ? 'up' : 'down'}');
+  @override
+  void setBuiltinTidesEnabled(String key, bool on) =>
+      tideCalls.add('builtin $key ${on ? 'on' : 'off'}');
+  @override
+  Future<List<TideStationStateDto>> tideStationsIn(
+    double south,
+    double west,
+    double north,
+    double east,
+    int atMs,
+    int max,
+  ) async {
+    tideStationQueries.add((south, west, north, east, atMs, max));
+    return tideStates;
+  }
+
+  @override
+  Future<TidePredictionDto> tidePrediction(
+    String id,
+    int fromMs,
+    int toMs,
+  ) async {
+    tidePredictionQueries.add((id, fromMs, toMs));
+    final err = tidePredictionError;
+    if (err != null) throw err;
+    return tidePredictionResult ??
+        (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  }
+
+  @override
+  TideDayDto tideStationDay(String id, int year, int month, int day) {
+    tideCalls.add('day $id $year-$month-$day');
+    return tideDay;
+  }
 }

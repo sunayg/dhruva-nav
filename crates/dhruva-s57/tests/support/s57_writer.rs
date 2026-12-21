@@ -9,6 +9,7 @@
 #[path = "iso8211_writer.rs"]
 mod iso8211_writer;
 
+use dhruva_core::norm_lon;
 use iso8211_writer::{DdrSpec, ascii_ut, b11, b12, b14, b24, write_iso8211};
 use std::path::Path;
 
@@ -57,6 +58,15 @@ pub struct CellSpec {
     /// Add feature 13, an `M_COVR` with CATCOV 2 over [`AROUND`] with the
     /// square as its hole (node 11, edge 10; edges 1-4 shared).
     pub no_coverage_around: bool,
+    /// Leave out feature 1, the CATCOV 1 `M_COVR`: the cell has no coverage.
+    pub no_coverage: bool,
+    /// Feature 1's ring is these (lat, lon) points (closed: last = first)
+    /// on their own node 12 and edge 11, in place of the square. The
+    /// DEPARE keeps the square.
+    pub coverage_override: Option<Vec<(f64, f64)>>,
+    /// Add feature 14, a `COALNE` along these (lat, lon) points on their
+    /// own node 13, node 14 and edge 12.
+    pub wide_line: Option<Vec<(f64, f64)>>,
 }
 
 impl Default for CellSpec {
@@ -81,6 +91,9 @@ impl Default for CellSpec {
             no_coverage_beside: false,
             no_coverage_in_hole: false,
             no_coverage_around: false,
+            no_coverage: false,
+            coverage_override: None,
+            wide_line: None,
         }
     }
 }
@@ -176,6 +189,7 @@ pub const NO_COVERAGE_RCID: u32 = 10;
 pub const BESIDE_RCID: u32 = 11;
 pub const IN_HOLE_RCID: u32 = 12;
 pub const AROUND_RCID: u32 = 13;
+pub const WIDE_LINE_RCID: u32 = 14;
 /// The isolated node of the soundings.
 pub const SOUNDINGS_NODE_RCID: u32 = 1;
 /// The isolated node of the buoy (BOYLAT and the unknown-class feature).
@@ -339,7 +353,7 @@ impl Writer<'_> {
         let mut v = Vec::new();
         for &(lat, lon) in pts {
             v.extend(self.coord(lat + self.spec.shift_deg.0));
-            v.extend(self.coord(lon + self.spec.shift_deg.1));
+            v.extend(self.coord(norm_lon(lon + self.spec.shift_deg.1)));
         }
         v
     }
@@ -463,7 +477,8 @@ impl Writer<'_> {
 /// with `spec.no_coverage_beside`; 12 `M_COVR` (CATCOV 2) over
 /// [`COVER_HOLE`], only with `spec.no_coverage_in_hole`; 13 `M_COVR`
 /// (CATCOV 2) over [`AROUND`] with the square as its hole, only with
-/// `spec.no_coverage_around`. With `spec.coverage_hole` feature 1 has the
+/// `spec.no_coverage_around`; 14 `COALNE` over `spec.wide_line`, only with
+/// it. With `spec.coverage_hole` feature 1 has the
 /// hole [`COVER_HOLE`].
 pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut w = Writer {
@@ -507,7 +522,7 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut sg3d = Vec::new();
     for &(lat, lon, depth) in &SOUNDINGS {
         sg3d.extend(w.coord(lat + spec.shift_deg.0));
-        sg3d.extend(w.coord(lon + spec.shift_deg.1));
+        sg3d.extend(w.coord(norm_lon(lon + spec.shift_deg.1)));
         sg3d.extend(b24((depth * f64::from(spec.somf)).round() as i32));
     }
     w.push(vec![Writer::vrid(RCNM_VI, 1), field("SG3D", sg3d)]);
@@ -533,6 +548,13 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     if spec.no_coverage_around {
         w.node(RCNM_VC, 11, AROUND[0]);
     }
+    if let Some(ring) = &spec.coverage_override {
+        w.node(RCNM_VC, 12, ring[0]);
+    }
+    if let Some(line) = &spec.wide_line {
+        w.node(RCNM_VC, 13, line[0]);
+        w.node(RCNM_VC, 14, line[line.len() - 1]);
+    }
 
     // Edges: 1-4 the square's sides, 5 the hole, 6 the contour.
     for i in 0..4u32 {
@@ -552,13 +574,27 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     if spec.no_coverage_around {
         w.edge(10, 11, 11, &AROUND[1..4]);
     }
+    if let Some(ring) = &spec.coverage_override {
+        w.edge(11, 12, 12, &ring[1..ring.len().saturating_sub(1)]);
+    }
+    if let Some(line) = &spec.wide_line {
+        w.edge(12, 13, 14, &line[1..line.len() - 1]);
+    }
 
     let square: Vec<(u8, u32, u8, u8)> = (1..=4).map(|e| (RCNM_VE, e, 1, 1)).collect();
     let mut cover = square.clone();
     if spec.coverage_hole {
         cover.push((RCNM_VE, 7, 1, 2));
     }
-    w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &cover);
+    if spec.coverage_override.is_some() {
+        cover = vec![(RCNM_VE, 11, 1, 1)];
+        if spec.coverage_hole {
+            cover.push((RCNM_VE, 7, 1, 2));
+        }
+    }
+    if !spec.no_coverage {
+        w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &cover);
+    }
     let mut depare = vec![(RCNM_VE, 5, 1, 2)];
     depare.extend(square.iter().map(|&(rcnm, e, ornt, usag)| {
         let usag = if spec.cell_limit_edge == Some(e) {
@@ -607,6 +643,16 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
             &[],
             &[],
             &[(RCNM_VE, 2, 1, 255), (RCNM_VE, 3, 1, 255)],
+        );
+    }
+    if spec.wide_line.is_some() {
+        w.feature(
+            WIDE_LINE_RCID,
+            PRIM_LINE,
+            30,
+            &[],
+            &[],
+            &[(RCNM_VE, 12, 1, 255)],
         );
     }
     if spec.no_coverage_area {

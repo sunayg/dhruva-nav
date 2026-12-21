@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `known_accuracy`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `parse_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -21,6 +21,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String? activeChartGroup();
 
   String? activeRouteId();
+
+  /// Copy tide files into the data folder and load them. Async: it
+  /// copies files.
+  Future<void> addTideFiles({required List<String> paths});
 
   AnchorConfigDto? anchorConfig();
 
@@ -112,6 +116,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void moveMobMark({required String id, required LatLonDto to});
 
+  void moveTideSource({required String key, required bool up});
+
   /// The vector chart objects drawn at (`lat`, `lon`): points and lines
   /// within `radius_px` (pixels at map zoom `zoom`), areas holding it,
   /// with decoded attributes. Async, like `vector_tile`: it may load a
@@ -148,6 +154,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Back to the built-in model; deletes the user's file.
   Future<ModelInfoDto> removeMagneticModel();
+
+  void removeTideSource({required String key});
 
   Future<Uint8List> renderTile({
     required int z,
@@ -199,6 +207,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void setBoatGps({required bool v});
 
+  void setBuiltinTidesEnabled({required String key, required bool on_});
+
   /// Outside -5..=5 is InvalidInput.
   void setChartDetail({required int d});
 
@@ -226,6 +236,36 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String startTrack({required String name});
 
   void stopTrack();
+
+  /// The curve and events of a station. Async (ruling 9). A failure
+  /// carries the engine's text (ruling 14).
+  Future<TidePredictionDto> tidePrediction({
+    required String id,
+    required PlatformInt64 fromMsUtc,
+    required PlatformInt64 toMsUtc,
+  });
+
+  /// The sources, user files first, then the built-in ones.
+  List<TideSourceDto> tideSources();
+
+  /// The UTC start and end of a calendar day in the station's zone.
+  TideDayDto tideStationDay({
+    required String id,
+    required int year,
+    required int month,
+    required int day,
+  });
+
+  /// Stations in the box with their state at `at_ms`, at most `max`.
+  /// Async (ruling 9): 300 stations take about 0.4 s.
+  Future<List<TideStationStateDto>> tideStationsIn({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    required PlatformInt64 atMs,
+    required int max,
+  });
 
   VariationDto variationAt({required double lat, required double lon});
 
@@ -590,6 +630,9 @@ enum EngineEventKind {
   /// `mob` is set; sent once a second while a MOB is active, and on
   /// every change.
   mob,
+
+  /// The tide library finished a (re)load.
+  tidesChanged,
 }
 
 enum FixSourceDto { device, simulator }
@@ -1255,6 +1298,271 @@ class SimConfigDto {
           start == other.start &&
           sogKn == other.sogKn &&
           cogDeg == other.cogDeg;
+}
+
+/// A calendar day of a station, as UTC times.
+class TideDayDto {
+  final PlatformInt64 startMs;
+  final PlatformInt64 endMs;
+
+  const TideDayDto({required this.startMs, required this.endMs});
+
+  @override
+  int get hashCode => startMs.hashCode ^ endMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideDayDto &&
+          runtimeType == other.runtimeType &&
+          startMs == other.startMs &&
+          endMs == other.endMs;
+}
+
+class TideEventDto {
+  final PlatformInt64 tMs;
+  final TideEventKindDto kind;
+  final double value;
+
+  /// The station zone's offset from UTC at this event, in seconds.
+  final int stationOffsetS;
+
+  const TideEventDto({
+    required this.tMs,
+    required this.kind,
+    required this.value,
+    required this.stationOffsetS,
+  });
+
+  @override
+  int get hashCode =>
+      tMs.hashCode ^ kind.hashCode ^ value.hashCode ^ stationOffsetS.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideEventDto &&
+          runtimeType == other.runtimeType &&
+          tMs == other.tMs &&
+          kind == other.kind &&
+          value == other.value &&
+          stationOffsetS == other.stationOffsetS;
+}
+
+enum TideEventKindDto { high, low, slack, maxFlood, maxEbb }
+
+/// The curve (a point every 10 minutes) and events of a station.
+class TidePredictionDto {
+  final TideStationInfoDto info;
+  final Int64List pointsMs;
+  final Float64List values;
+  final List<TideEventDto> events;
+
+  /// The station zone's offset from UTC at the start, in seconds.
+  final int stationOffsetS;
+
+  /// From the last fix, if there is one.
+  final double? distanceNm;
+  final double? bearingDeg;
+
+  const TidePredictionDto({
+    required this.info,
+    required this.pointsMs,
+    required this.values,
+    required this.events,
+    required this.stationOffsetS,
+    this.distanceNm,
+    this.bearingDeg,
+  });
+
+  @override
+  int get hashCode =>
+      info.hashCode ^
+      pointsMs.hashCode ^
+      values.hashCode ^
+      events.hashCode ^
+      stationOffsetS.hashCode ^
+      distanceNm.hashCode ^
+      bearingDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TidePredictionDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          pointsMs == other.pointsMs &&
+          values == other.values &&
+          events == other.events &&
+          stationOffsetS == other.stationOffsetS &&
+          distanceNm == other.distanceNm &&
+          bearingDeg == other.bearingDeg;
+}
+
+/// A source of tide data (a built-in file or one the user added).
+class TideSourceDto {
+  final String key;
+  final String name;
+  final bool builtin;
+  final bool enabled;
+  final bool loading;
+  final int stations;
+  final String? error;
+  final List<String> warnings;
+
+  const TideSourceDto({
+    required this.key,
+    required this.name,
+    required this.builtin,
+    required this.enabled,
+    required this.loading,
+    required this.stations,
+    this.error,
+    required this.warnings,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      name.hashCode ^
+      builtin.hashCode ^
+      enabled.hashCode ^
+      loading.hashCode ^
+      stations.hashCode ^
+      error.hashCode ^
+      warnings.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideSourceDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          name == other.name &&
+          builtin == other.builtin &&
+          enabled == other.enabled &&
+          loading == other.loading &&
+          stations == other.stations &&
+          error == other.error &&
+          warnings == other.warnings;
+}
+
+class TideStationInfoDto {
+  final String id;
+  final String name;
+  final TideStationKindDto kind;
+  final bool isReference;
+  final double lat;
+  final double lon;
+
+  /// IANA zone name of the station.
+  final String zone;
+  final bool zoneKnown;
+  final String sourceName;
+  final String dataSource;
+  final String? referenceName;
+  final double? floodDirDeg;
+  final double? ebbDirDeg;
+
+  const TideStationInfoDto({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.isReference,
+    required this.lat,
+    required this.lon,
+    required this.zone,
+    required this.zoneKnown,
+    required this.sourceName,
+    required this.dataSource,
+    this.referenceName,
+    this.floodDirDeg,
+    this.ebbDirDeg,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      kind.hashCode ^
+      isReference.hashCode ^
+      lat.hashCode ^
+      lon.hashCode ^
+      zone.hashCode ^
+      zoneKnown.hashCode ^
+      sourceName.hashCode ^
+      dataSource.hashCode ^
+      referenceName.hashCode ^
+      floodDirDeg.hashCode ^
+      ebbDirDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideStationInfoDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          kind == other.kind &&
+          isReference == other.isReference &&
+          lat == other.lat &&
+          lon == other.lon &&
+          zone == other.zone &&
+          zoneKnown == other.zoneKnown &&
+          sourceName == other.sourceName &&
+          dataSource == other.dataSource &&
+          referenceName == other.referenceName &&
+          floodDirDeg == other.floodDirDeg &&
+          ebbDirDeg == other.ebbDirDeg;
+}
+
+enum TideStationKindDto { tide, current }
+
+/// A station and its state at one time. `value` is metres (tide) or knots
+/// (current).
+class TideStationStateDto {
+  final TideStationInfoDto info;
+  final double value;
+  final bool rising;
+  final double levelFraction;
+  final double? directionDeg;
+  final bool slack;
+
+  /// Why there is no prediction (value is NaN then).
+  final String? error;
+
+  const TideStationStateDto({
+    required this.info,
+    required this.value,
+    required this.rising,
+    required this.levelFraction,
+    this.directionDeg,
+    required this.slack,
+    this.error,
+  });
+
+  @override
+  int get hashCode =>
+      info.hashCode ^
+      value.hashCode ^
+      rising.hashCode ^
+      levelFraction.hashCode ^
+      directionDeg.hashCode ^
+      slack.hashCode ^
+      error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideStationStateDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          value == other.value &&
+          rising == other.rising &&
+          levelFraction == other.levelFraction &&
+          directionDeg == other.directionDeg &&
+          slack == other.slack &&
+          error == other.error;
 }
 
 class TrackDto {

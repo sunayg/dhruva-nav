@@ -11,6 +11,7 @@ use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 
 use crate::colours::ColourTables;
+use crate::hpgl::{HpglDrawing, parse_colour_ref};
 
 const CHARTSYMBOLS_XML: &[u8] = include_bytes!("../data/chartsymbols.xml");
 const ATLAS_DAY: &[u8] = include_bytes!("../data/rastersymbols-day.png");
@@ -213,6 +214,13 @@ pub struct LineStyleDef {
     pub hpgl: String,
     /// Colour reference as written, e.g. `ACHMGD` (pen letter + token).
     pub colour_ref: String,
+    /// Colour tokens of the reference, in order; a stroke's `colour`
+    /// indexes this.
+    pub colours: Vec<String>,
+    /// The HPGL, parsed.
+    pub drawing: HpglDrawing,
+    /// Length of one repeat along the line, in millimetres.
+    pub repeat_mm: f32,
 }
 
 /// An area fill pattern (`AP`).
@@ -241,6 +249,16 @@ pub struct PatternDef {
     pub atlas_rect: Option<[u16; 4]>,
     /// Pivot of the raster version, from its top-left corner.
     pub atlas_pivot: Option<[i16; 2]>,
+    /// Colour tokens of the reference, in order.
+    pub colours: Vec<String>,
+    /// The HPGL, parsed.
+    pub drawing: HpglDrawing,
+    /// One cell (box plus minimum distance) in millimetres.
+    pub cell_mm: [f32; 2],
+    /// Top-left of the box in HPGL units.
+    pub box_min_units: [i32; 2],
+    /// Symbol drawn in place of the vector, for a pattern with a bitmap.
+    pub raster_symbol: Option<u16>,
 }
 
 /// The S-52 presentation library.
@@ -276,9 +294,9 @@ impl Library {
         }
         let (colours, atlas) = parse_colour_tables(root.child_req("color-tables")?)?;
         let (lookups, lookup_counts) = parse_lookups(root.child_req("lookups")?)?;
-        let (symbols, symbol_index) = parse_symbols(root.child_req("symbols")?)?;
+        let (mut symbols, symbol_index) = parse_symbols(root.child_req("symbols")?)?;
         let line_styles = parse_line_styles(root.child_req("line-styles")?)?;
-        let (patterns, pattern_index) = parse_patterns(root.child_req("patterns")?)?;
+        let (patterns, pattern_index) = parse_patterns(root.child_req("patterns")?, &mut symbols)?;
         Ok(Library {
             colours,
             lookups,
@@ -341,6 +359,11 @@ impl Library {
 
     pub fn line_style(&self, name: &str) -> Option<&LineStyleDef> {
         self.line_styles.get(name)
+    }
+
+    /// All line styles (order unspecified).
+    pub fn line_styles(&self) -> impl Iterator<Item = &LineStyleDef> {
+        self.line_styles.values()
     }
 
     /// Number of distinct line styles.
@@ -710,21 +733,67 @@ fn parse_line_styles(styles: &Element) -> Result<HashMap<String, LineStyleDef>, 
         let name = l.text_of("name")?.to_string();
         let ctx = |e| context(&format!("line style {name}"), e);
         let v = l.child_req("vector").map_err(ctx)?;
+        let hpgl = hpgl(l);
+        let colour_ref = l.text_or_empty("color-ref").to_string();
+        let (pens, colours) = split_colour_ref(&colour_ref);
+        // The repeat is the vector width plus origin x minus pivot x
+        // (OpenCPN s52plib.cpp:5562-5565; chartsymbols.cpp:530-540).
+        let size_mm = vector_size_mm(v).map_err(ctx)?;
+        let pivot: [i32; 2] = xy(v, "pivot").map_err(ctx)?;
+        let origin: [i32; 2] = xy(v, "origin").map_err(ctx)?;
+        let repeat_units =
+            (size_mm[0] * VECTOR_UNITS_PER_MM).round() + (origin[0] - pivot[0]) as f32;
         let def = LineStyleDef {
             name: name.clone(),
-            size_mm: vector_size_mm(v).map_err(ctx)?,
-            pivot: xy(v, "pivot").map_err(ctx)?,
-            origin: xy(v, "origin").map_err(ctx)?,
-            hpgl: hpgl(l),
-            colour_ref: l.text_or_empty("color-ref").to_string(),
+            size_mm,
+            pivot,
+            origin,
+            drawing: HpglDrawing::parse_named(&hpgl, &pens, &name),
+            hpgl,
+            colour_ref,
+            colours,
+            repeat_mm: repeat_units / VECTOR_UNITS_PER_MM,
         };
         map.insert(name, def);
     }
     Ok(map)
 }
 
+/// Pen letters and colour tokens of a colour reference.
+fn split_colour_ref(colour_ref: &str) -> (Vec<char>, Vec<String>) {
+    parse_colour_ref(colour_ref).into_iter().unzip()
+}
+
+/// The pattern cell in millimetres and the box's top-left in HPGL units:
+/// the box from origin to origin + size, grown to hold the pivot, plus the
+/// minimum distance on both axes (OpenCPN `CreatePatternBufferSpec`,
+/// s52plib.cpp:10209-10225).
+fn pattern_cell(
+    size_mm: [f32; 2],
+    pivot: [i32; 2],
+    origin: [i32; 2],
+    min_mm: f32,
+) -> ([f32; 2], [i32; 2]) {
+    let size = size_mm.map(|v| (v * VECTOR_UNITS_PER_MM).round() as i32);
+    let lo = [origin[0].min(pivot[0]), origin[1].min(pivot[1])];
+    let hi = [
+        (origin[0] + size[0]).max(pivot[0]),
+        (origin[1] + size[1]).max(pivot[1]),
+    ];
+    let cell = [
+        (hi[0] - lo[0]) as f32 / VECTOR_UNITS_PER_MM + min_mm,
+        (hi[1] - lo[1]) as f32 / VECTOR_UNITS_PER_MM + min_mm,
+    ];
+    (cell, lo)
+}
+
+/// Parses `<patterns>`. A pattern with a bitmap gets a [`SymbolDef`]
+/// appended to `symbols` (not named) and is drawn from it, as OpenCPN
+/// prefers the bitmap (chartsymbols.cpp:322, 572) unless the pattern says
+/// `<prefer-bitmap>no</prefer-bitmap>`.
 fn parse_patterns(
     patterns: &Element,
+    symbols: &mut Vec<SymbolDef>,
 ) -> Result<(Vec<PatternDef>, HashMap<String, usize>), S52Error> {
     let mut list = Vec::new();
     let mut index = HashMap::new();
@@ -768,6 +837,45 @@ fn parse_patterns(
                 }
                 (None, None) => return Err(invalid("neither <vector> nor <bitmap>")),
             };
+            let hpgl = hpgl(p);
+            let colour_ref = p.text_or_empty("color-ref").to_string();
+            let (pens, colours) = split_colour_ref(&colour_ref);
+            let prefers_vector = matches!(p.text_or_empty("prefer-bitmap"), "no" | "false");
+            let raster_symbol = match (atlas_rect, atlas_pivot) {
+                (Some(rect), Some(pv)) if !prefers_vector => {
+                    let id = u16::try_from(symbols.len())
+                        .map_err(|_| invalid("more than 65535 symbols"))?;
+                    symbols.push(SymbolDef {
+                        id,
+                        atlas_rect: rect,
+                        pivot: pv,
+                        size_mm: [
+                            f32::from(rect[2]) * RASTER_MM_PER_PX,
+                            f32::from(rect[3]) * RASTER_MM_PER_PX,
+                        ],
+                        rotates: false,
+                        bitmap_angle_deg: 0.0,
+                    });
+                    Some(id)
+                }
+                _ => None,
+            };
+            // A pattern drawn from its bitmap steps by the bitmap size alone:
+            // OpenCPN sets PADF='R' and the size to the bitmap
+            // (chartsymbols.cpp:572-578) and adds the minimum distance only
+            // in the vector branch (s52plib.cpp:10224-10225). The cell is
+            // laid out from the bitmap's top-left (box_min 0,0); the symbol
+            // keeps its own pivot.
+            let (cell_mm, box_min_units) = match (raster_symbol, atlas_rect) {
+                (Some(_), Some(r)) => (
+                    [
+                        f32::from(r[2]) * RASTER_MM_PER_PX,
+                        f32::from(r[3]) * RASTER_MM_PER_PX,
+                    ],
+                    [0, 0],
+                ),
+                _ => pattern_cell(size_mm, pivot, origin, distance_mm[0]),
+            };
             Ok(PatternDef {
                 name: name.clone(),
                 size_mm,
@@ -776,10 +884,15 @@ fn parse_patterns(
                 distance_mm,
                 staggered: p.text_or_empty("filltype") == "S",
                 constant_spacing: p.text_or_empty("spacing") != "V",
-                hpgl: hpgl(p),
-                colour_ref: p.text_or_empty("color-ref").to_string(),
+                drawing: HpglDrawing::parse_named(&hpgl, &pens, &name),
+                hpgl,
+                colour_ref,
                 atlas_rect,
                 atlas_pivot,
+                colours,
+                cell_mm,
+                box_min_units,
+                raster_symbol,
             })
         })()
         .map_err(ctx)?;

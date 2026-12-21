@@ -10,6 +10,8 @@ import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../tides/tide_prefs.dart';
+import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
 import 'charts_list_screen.dart';
@@ -49,6 +51,7 @@ class SettingsScreen extends StatefulWidget {
     this.onBearingsChanged,
     required this.mapCentre,
     this.platform,
+    this.tidePrefs,
   });
 
   final EngineApi api;
@@ -70,6 +73,9 @@ class SettingsScreen extends StatefulWidget {
   /// Where the simulator starts: the centre of the chart.
   final LatLng Function() mapCentre;
   final SettingsPlatform? platform;
+
+  /// The tide height unit and time zone; the Tide data page edits them.
+  final TidePrefsController? tidePrefs;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -462,6 +468,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text('Vector charts', style: heading),
           const SizedBox(height: 8),
           VectorSettingsSection(api: _api),
+          const SizedBox(height: 32),
+          Text('Tide data', style: heading),
+          const SizedBox(height: 8),
+          _pageButton(
+            key: const Key('tideDataTile'),
+            icon: Icons.waves,
+            label: 'Tide data sets and units',
+            onPressed: () => _open(
+              () => TideSettingsScreen(
+                api: _api,
+                prefs: widget.tidePrefs ?? TidePrefsController(),
+                platform: _platform,
+              ),
+            ),
+          ),
           const SizedBox(height: 32),
           Text('About', key: const Key('aboutSection'), style: heading),
           const SizedBox(height: 8),

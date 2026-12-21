@@ -9,10 +9,12 @@
 //! more detailed than that cell wins, and in that cell only the features
 //! [`shown`] at this view (lookup, display category, SCAMIN).
 
-use crate::build::{Frame, Shown, UNITS_PER_PX, feature_index, sane_px_per_mm, shown};
+use crate::build::{CLIP_MARGIN, Frame, Shown, UNITS_PER_PX, feature_index, sane_px_per_mm, shown};
 use crate::tessellate::{self, P};
 use crate::{CellContext, Library, S52Settings, view_scale};
-use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_core::{
+    Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, norm_lon, world_px_to_lonlat,
+};
 use dhruva_s57::{Feature, Geometry, PreparedCell};
 
 /// Most objects one pick lists.
@@ -91,7 +93,7 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, c)| covers(&fr, c, at))
+        .find(|(_, c)| covers(&fr, c, at, req.at))
     else {
         return Vec::new();
     };
@@ -143,12 +145,11 @@ fn tile_at(p: LatLon, z: u8) -> TileId {
     }
 }
 
-/// Rings in world units, without points that are not finite.
+/// Rings in world units, without points that are not finite, as the
+/// builder draws them: all in one phase, once per world copy that reaches
+/// the tile (so a ring across 180 degrees holds points on both sides).
 fn world_rings(fr: &Frame, rings: &[Vec<LatLon>]) -> Vec<Vec<P>> {
-    rings
-        .iter()
-        .map(|r| r.iter().filter_map(|p| fr.world_of(*p)).collect())
-        .collect()
+    fr.world_paths(rings, CLIP_MARGIN)
 }
 
 /// Whether `rings`, read even-odd, hold the world point `at`.
@@ -156,32 +157,19 @@ fn inside(fr: &Frame, rings: &[Vec<LatLon>], at: P) -> bool {
     !rings.is_empty() && tessellate::inside(&world_rings(fr, rings), at)
 }
 
-/// Whether `cell` covers the world point `at`: its coverage, read
-/// even-odd, or its bounds rectangle if it has no coverage.
-fn covers(fr: &Frame, cell: &PreparedCell, at: P) -> bool {
+/// Whether `cell` covers the world point `at` (`at_ll` in degrees): its
+/// coverage, read even-odd, or its bounds box if it has no coverage or
+/// covers nothing (a cell too wide for a ring: its band).
+fn covers(fr: &Frame, cell: &PreparedCell, at: P, at_ll: LatLon) -> bool {
     if !cell.cell.coverage.is_empty() {
         return inside(fr, &cell.cell.coverage, at);
     }
-    let b = cell.cell.bounds;
-    let ring = vec![
-        LatLon {
-            lat: b.south,
-            lon: b.west,
-        },
-        LatLon {
-            lat: b.north,
-            lon: b.west,
-        },
-        LatLon {
-            lat: b.north,
-            lon: b.east,
-        },
-        LatLon {
-            lat: b.south,
-            lon: b.east,
-        },
-    ];
-    inside(fr, std::slice::from_ref(&ring), at)
+    // A box is tested as a box, so one across 180 degrees or wider than
+    // 180 needs no ring.
+    cell.cell.bounds.contains(LatLon {
+        lat: at_ll.lat,
+        lon: norm_lon(at_ll.lon),
+    })
 }
 
 /// The box `radius` world units (at zoom `z`) round `at`, in degrees.

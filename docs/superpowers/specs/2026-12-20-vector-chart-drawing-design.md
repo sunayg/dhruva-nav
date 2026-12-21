@@ -158,6 +158,9 @@ draws them in one GPU call per colour without working out shapes itself.
 
 **Symbols.** The S-52 symbol and pattern library is sent to the app once (for
 example as an image atlas plus a table), not inside every draw list.
+*Exception (approved 2026-12-21):* HPGL line styles and vector area
+patterns are expanded by the engine into plain lines and shapes inside
+the draw list. See `2026-12-21-vector-hpgl-and-180-design.md`.
 
 ## Left to the builder
 

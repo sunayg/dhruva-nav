@@ -1,0 +1,4 @@
+# the bad line is line 3
+TTst:Bd:: 5.0 6.0 0:0 Alpha
+TTst:Bd:: not-a-number 6.0 0:0 Broken
+TTst:Bd:: 7.0 8.0 0:0 Beta

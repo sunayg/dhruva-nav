@@ -245,6 +245,245 @@ pub(crate) fn inside(rings: &[Vec<P>], p: P) -> bool {
     odd
 }
 
+/// Bands the y range of a [`RingIndex`] is cut into.
+const BANDS: usize = 128;
+
+/// The edges of some rings (each closed by its last edge), kept by y band
+/// so a test or a cut looks only at the edges near it, however many
+/// vertices the rings have. Edges with a non-finite end, or none long, are
+/// left out.
+#[derive(Debug)]
+pub(crate) struct RingIndex {
+    edges: Vec<[P; 2]>,
+    /// Lowest y and the height of one band.
+    y0: f64,
+    band: f64,
+    /// The edges (by number) whose y range meets each band.
+    bands: Vec<Vec<u32>>,
+    /// Box of all the edges.
+    lo: P,
+    hi: P,
+}
+
+impl RingIndex {
+    pub fn new(rings: &[Vec<P>]) -> RingIndex {
+        let mut edges: Vec<[P; 2]> = Vec::new();
+        for r in rings {
+            for i in 0..r.len() {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                if a.iter().chain(&b).all(|v| v.is_finite()) && a != b {
+                    edges.push([a, b]);
+                }
+            }
+        }
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for e in &edges {
+            for p in e {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+        let n = if edges.is_empty() { 0 } else { BANDS };
+        let band = if n > 0 {
+            (hi[1] - lo[1]) / n as f64
+        } else {
+            0.0
+        };
+        let mut index = RingIndex {
+            y0: lo[1],
+            band,
+            bands: vec![Vec::new(); n],
+            edges,
+            lo,
+            hi,
+        };
+        for (i, e) in index.edges.iter().enumerate() {
+            let (y0, y1) = (e[0][1].min(e[1][1]), e[0][1].max(e[1][1]));
+            for b in index.band_of(y0)..=index.band_of(y1) {
+                index.bands[b].push(i as u32);
+            }
+        }
+        index
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+    }
+
+    /// Corners of the box of all the edges (infinite when there are none).
+    pub fn lo(&self) -> P {
+        self.lo
+    }
+
+    pub fn hi(&self) -> P {
+        self.hi
+    }
+
+    fn band_of(&self, y: f64) -> usize {
+        if self.band > 0.0 {
+            (((y - self.y0) / self.band) as usize).min(self.bands.len() - 1)
+        } else {
+            0
+        }
+    }
+
+    /// The bands a y range meets (none when it misses the rings).
+    fn bands_of(&self, y0: f64, y1: f64) -> std::ops::Range<usize> {
+        if self.is_empty()
+            || y0.is_nan()
+            || y1.is_nan()
+            || y0 > y1
+            || y1 < self.lo[1]
+            || y0 > self.hi[1]
+        {
+            return 0..0;
+        }
+        self.band_of(y0.max(self.lo[1]))..self.band_of(y1) + 1
+    }
+
+    /// Even-odd test, as [`inside`] over the same rings.
+    pub fn inside(&self, p: P) -> bool {
+        if self.is_empty() || !p[1].is_finite() || !p[0].is_finite() {
+            return false;
+        }
+        if p[1] < self.lo[1] || p[1] > self.hi[1] {
+            return false;
+        }
+        let mut odd = false;
+        for &i in &self.bands[self.band_of(p[1])] {
+            let [a, b] = self.edges[i as usize];
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                if p[0] < x {
+                    odd = !odd;
+                }
+            }
+        }
+        odd
+    }
+
+    /// Whether the box of some edge meets the box `lo`..`hi`. If none does,
+    /// the box is all inside the rings or all outside them.
+    pub fn edge_near(&self, lo: P, hi: P) -> bool {
+        self.bands_of(lo[1], hi[1]).any(|b| {
+            self.bands[b].iter().any(|&i| {
+                let [a, c] = self.edges[i as usize];
+                a[0].max(c[0]) >= lo[0]
+                    && a[0].min(c[0]) <= hi[0]
+                    && a[1].max(c[1]) >= lo[1]
+                    && a[1].min(c[1]) <= hi[1]
+            })
+        })
+    }
+
+    /// Whether any vertex of the rings lies inside `poly` (a closed ring,
+    /// last point = first or not).
+    pub fn has_vertex_in(&self, poly: &[P]) -> bool {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in poly {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let polys = [poly.to_vec()];
+        self.bands_of(lo[1], hi[1]).any(|b| {
+            self.bands[b].iter().any(|&i| {
+                let [a, _] = self.edges[i as usize];
+                (lo[0]..=hi[0]).contains(&a[0])
+                    && (lo[1]..=hi[1]).contains(&a[1])
+                    && inside(&polys, a)
+            })
+        })
+    }
+
+    /// The parts of the polyline `path` inside the rings: see
+    /// [`clip_line_to_rings`].
+    pub fn clip_line(&self, path: &[P]) -> Vec<Vec<P>> {
+        let mut parts: Vec<Vec<P>> = Vec::new();
+        let mut cur: Vec<P> = Vec::new();
+        if self.is_empty() {
+            return parts;
+        }
+        for w in path.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a.iter().chain(&b).any(|v| !v.is_finite()) {
+                if cur.len() >= 2 {
+                    parts.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+                continue;
+            }
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let (blo, bhi) = (
+                [a[0].min(b[0]), a[1].min(b[1])],
+                [a[0].max(b[0]), a[1].max(b[1])],
+            );
+            let mut cuts = vec![0.0f64, 1.0];
+            for band in self.bands_of(blo[1], bhi[1]) {
+                for &i in &self.bands[band] {
+                    let [p, q] = self.edges[i as usize];
+                    if p[0].max(q[0]) < blo[0]
+                        || p[0].min(q[0]) > bhi[0]
+                        || p[1].max(q[1]) < blo[1]
+                        || p[1].min(q[1]) > bhi[1]
+                    {
+                        continue;
+                    }
+                    let e = [q[0] - p[0], q[1] - p[1]];
+                    let den = d[0] * e[1] - d[1] * e[0];
+                    if den == 0.0 {
+                        continue;
+                    }
+                    let t = ((p[0] - a[0]) * e[1] - (p[1] - a[1]) * e[0]) / den;
+                    let u = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) / den;
+                    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                        cuts.push(t);
+                    }
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup();
+            let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
+            for c in cuts.windows(2) {
+                let (p, q) = (at(c[0]), at(c[1]));
+                if self.inside(at((c[0] + c[1]) / 2.0)) {
+                    if cur.last() != Some(&p) {
+                        if cur.len() >= 2 {
+                            parts.push(std::mem::take(&mut cur));
+                        }
+                        cur.clear();
+                        cur.push(p);
+                    }
+                    cur.push(q);
+                } else {
+                    if cur.len() >= 2 {
+                        parts.push(std::mem::take(&mut cur));
+                    }
+                    cur.clear();
+                }
+            }
+        }
+        if cur.len() >= 2 {
+            parts.push(cur);
+        }
+        parts
+    }
+}
+
+/// The parts of the polyline `path` inside `rings` (even-odd): each segment
+/// is cut where it crosses a ring edge, and a piece is kept if its middle
+/// is inside. Pieces that meet are joined. Nothing for a path or rings that
+/// are empty or not finite. To clip many paths to the same rings, build a
+/// [`RingIndex`] once (the builder does).
+#[cfg(test)]
+pub(crate) fn clip_line_to_rings(path: &[P], rings: &[Vec<P>]) -> Vec<Vec<P>> {
+    RingIndex::new(rings).clip_line(path)
+}
+
 /// Twice the signed area of a ring (closed or not).
 fn signed_area2(ring: &[P]) -> f64 {
     let n = ring.len();
@@ -393,5 +632,81 @@ mod tests {
         assert!(inside(&u, p), "{p:?}");
         assert!(inside_point(&[vec![]]).is_none());
         assert!(inside_point(&[vec![[f64::NAN, 0.0], [1.0, 1.0], [2.0, 0.0]]]).is_none());
+    }
+    fn square_ring(lo: f64, hi: f64) -> Vec<P> {
+        vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]]
+    }
+
+    #[test]
+    fn clip_line_to_rings_square() {
+        let rings = vec![square_ring(0.0, 10.0)];
+        let parts = clip_line_to_rings(&[[-5.0, 5.0], [15.0, 5.0]], &rings);
+        assert_eq!(parts, vec![vec![[0.0, 5.0], [10.0, 5.0]]]);
+        // A bend inside stays one piece with its corner.
+        let parts = clip_line_to_rings(&[[2.0, 2.0], [8.0, 2.0], [8.0, 8.0]], &rings);
+        assert_eq!(parts, vec![vec![[2.0, 2.0], [8.0, 2.0], [8.0, 8.0]]]);
+        // Wholly outside: nothing.
+        assert!(clip_line_to_rings(&[[20.0, 0.0], [30.0, 5.0]], &rings).is_empty());
+    }
+
+    #[test]
+    fn clip_line_to_rings_hole() {
+        let rings = vec![square_ring(0.0, 30.0), square_ring(10.0, 20.0)];
+        let parts = clip_line_to_rings(&[[-5.0, 15.0], [35.0, 15.0]], &rings);
+        assert_eq!(
+            parts,
+            vec![
+                vec![[0.0, 15.0], [10.0, 15.0]],
+                vec![[20.0, 15.0], [30.0, 15.0]]
+            ]
+        );
+    }
+
+    #[test]
+    fn clip_line_degenerate_never_panics() {
+        let rings = vec![square_ring(0.0, 10.0)];
+        let nan = f64::NAN;
+        assert!(clip_line_to_rings(&[], &rings).is_empty());
+        assert!(clip_line_to_rings(&[[1.0, 1.0]], &rings).is_empty());
+        assert!(clip_line_to_rings(&[[1.0, 1.0], [2.0, 2.0]], &[]).is_empty());
+        assert!(clip_line_to_rings(&[[1.0, 1.0], [2.0, 2.0]], &[vec![]]).is_empty());
+        assert!(clip_line_to_rings(&[[1.0, 1.0], [2.0, 2.0]], &[vec![[1.0, 1.0]]]).is_empty());
+        // A zero-length stroke and a zero-area ring.
+        let _ = clip_line_to_rings(&[[5.0, 5.0], [5.0, 5.0]], &rings);
+        let flat = vec![vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]]];
+        let _ = clip_line_to_rings(&[[0.0, 0.0], [10.0, 0.0]], &flat);
+        // Non-finite points, in the path and in a ring.
+        let _ = clip_line_to_rings(&[[nan, 1.0], [2.0, 2.0]], &rings);
+        let _ = clip_line_to_rings(&[[1.0, 1.0], [f64::INFINITY, 2.0]], &rings);
+        let bad = vec![vec![[nan, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]];
+        let _ = clip_line_to_rings(&[[-5.0, 5.0], [15.0, 5.0]], &bad);
+        // A line along a ring edge and through a ring corner.
+        let _ = clip_line_to_rings(&[[0.0, -5.0], [0.0, 15.0]], &rings);
+        let _ = clip_line_to_rings(&[[-5.0, -5.0], [15.0, 15.0]], &rings);
+    }
+
+    #[test]
+    fn clip_line_to_rings_many_vertices_is_exact_and_quick() {
+        // A circle of 5 000 vertices: every stroke through it is cut at the
+        // circle, in the same places a plain scan of the edges would.
+        let n = 5000;
+        let ring: Vec<P> = (0..n)
+            .map(|i| {
+                let a = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+                [1000.0 + 500.0 * a.cos(), 1000.0 + 500.0 * a.sin()]
+            })
+            .collect();
+        let rings = vec![ring];
+        let started = std::time::Instant::now();
+        for k in 0..400 {
+            let y = 520.0 + f64::from(k);
+            let parts = clip_line_to_rings(&[[0.0, y], [2000.0, y]], &rings);
+            assert_eq!(parts.len(), 1, "y {y}");
+            let (a, b) = (parts[0][0], parts[0][parts[0].len() - 1]);
+            let half = (500.0f64 * 500.0 - (y - 1000.0) * (y - 1000.0)).sqrt();
+            assert!((a[0] - (1000.0 - half)).abs() < 0.5, "{a:?} y {y}");
+            assert!((b[0] - (1000.0 + half)).abs() < 0.5, "{b:?} y {y}");
+        }
+        assert!(started.elapsed().as_secs_f64() < 2.0);
     }
 }

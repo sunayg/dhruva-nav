@@ -487,6 +487,7 @@ fn light_list() -> (DrawList, [f32; 2]) {
         bounds: b(h),
         coverage: vec![ring],
         features: vec![light],
+        covers_nothing: false,
         update_issues: Vec::new(),
     });
     let req = VectorRequest {
@@ -785,14 +786,42 @@ fn sample() -> DrawList {
     }
 }
 
+/// Pixels that look white: alpha of at least 32 (an anti-aliased fringe
+/// below that adds under 13% to the screen, and its colour is lost to
+/// rounding: premultiplied (1, 1, 1, 1) demultiplies to 255) and every
+/// straight channel at 180 or more. Opaque white and half-transparent
+/// white both count; a dark colour at any alpha does not.
 fn white_pixels(c: &Pixmap) -> usize {
     c.pixels()
         .iter()
         .filter(|p| {
             let p = p.demultiply();
-            p.alpha() > 0 && p.red() >= 180 && p.green() >= 180 && p.blue() >= 180
+            p.alpha() >= 32 && p.red() >= 180 && p.green() >= 180 && p.blue() >= 180
         })
         .count()
+}
+
+/// Sets one premultiplied pixel.
+fn set(c: &mut Pixmap, x: usize, y: usize, rgba: [u8; 4]) {
+    let i = (y * 256 + x) * 4;
+    c.data_mut()[i..i + 4].copy_from_slice(&rgba);
+}
+
+#[test]
+fn night_dark_edge_pixels_are_not_white() {
+    // Anti-aliased fringes of dark Night colours: alpha 1 to 8 with
+    // premultiplied channels of 1 (what tiny-skia leaves), and a real
+    // dark pixel. None is white.
+    let mut c = canvas();
+    for a in 1..=8u8 {
+        set(&mut c, usize::from(a), 0, [1, 1, 1, a]);
+    }
+    set(&mut c, 20, 0, [52, 18, 52, 255]);
+    assert_eq!(white_pixels(&c), 0);
+    // Real white is counted: opaque, and semi-transparent over black.
+    set(&mut c, 30, 0, [255, 255, 255, 255]);
+    set(&mut c, 31, 0, [128, 128, 128, 128]);
+    assert_eq!(white_pixels(&c), 2);
 }
 
 #[test]
@@ -1089,5 +1118,198 @@ fn real_cells_paint_check() {
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HPGL line styles and patterns in every colour mode
+
+/// A cell built by hand, covering `coverage`.
+fn hand_cell(
+    coverage: Vec<LatLon>,
+    features: Vec<dhruva_s57::Feature>,
+) -> dhruva_s57::PreparedCell {
+    let b = |f: fn(&LatLon) -> f64, hi: bool| {
+        let it = coverage.iter().map(f);
+        if hi {
+            it.fold(f64::MIN, f64::max)
+        } else {
+            it.fold(f64::MAX, f64::min)
+        }
+    };
+    dhruva_s57::PreparedCell::new(dhruva_s57::S57Cell {
+        name: "DH5HAND1".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: dhruva_core::Bounds {
+            south: b(|p| p.lat, false),
+            west: b(|p| p.lon, false),
+            north: b(|p| p.lat, true),
+            east: b(|p| p.lon, true),
+        },
+        coverage: vec![coverage],
+        features,
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    })
+}
+
+fn feature(
+    class: &str,
+    geometry: dhruva_s57::Geometry,
+    attrs: &[(&str, &str)],
+) -> dhruva_s57::Feature {
+    let (prim, points): (dhruva_s57::Prim, Vec<LatLon>) = match &geometry {
+        dhruva_s57::Geometry::Line(l) => (dhruva_s57::Prim::Line, l.concat()),
+        dhruva_s57::Geometry::Area(a) => (dhruva_s57::Prim::Area, a.concat()),
+        _ => unreachable!("lines and areas only"),
+    };
+    let lat = points.iter().map(|p| p.lat);
+    let lon = points.iter().map(|p| p.lon);
+    dhruva_s57::Feature {
+        class: class.to_string(),
+        prim,
+        attrs: attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        bounds: dhruva_core::Bounds {
+            south: lat.clone().fold(f64::MAX, f64::min),
+            north: lat.fold(f64::MIN, f64::max),
+            west: lon.clone().fold(f64::MAX, f64::min),
+            east: lon.fold(f64::MIN, f64::max),
+        },
+        geometry,
+        scamin: None,
+        strokes: None,
+    }
+}
+
+/// A point of the tile, given in tile units.
+fn at_units(t: TileId, x: f64, y: f64) -> LatLon {
+    dhruva_core::world_px_to_lonlat(
+        f64::from(t.x) * 256.0 + x / 16.0,
+        f64::from(t.y) * 256.0 + y / 16.0,
+        t.z,
+    )
+}
+
+fn area_ring(t: TileId, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<LatLon> {
+    let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+    pts.iter().map(|p| at_units(t, p.0, p.1)).collect()
+}
+
+/// How many pixels of `c` are this exact straight RGB.
+fn pixels_of(c: &Pixmap, rgb: [u8; 4]) -> usize {
+    c.pixels()
+        .iter()
+        .filter(|p| {
+            let p = p.demultiply();
+            p.alpha() == 255 && [p.red(), p.green(), p.blue()] == [rgb[0], rgb[1], rgb[2]]
+        })
+        .count()
+}
+
+/// One z15 tile with a submarine cable (CBLSUB06, a complex line), a
+/// dredged area (DRGARE, whose edge is a complex line) and a foul area
+/// (OBSTRN CATOBS 6, the FOULAR01 bitmap pattern), painted in each mode.
+#[test]
+fn hpgl_lines_and_patterns_paint_in_every_mode() {
+    use dhruva_s57::Geometry;
+    let t = tile_at(
+        LatLon {
+            lat: 40.07,
+            lon: -73.95,
+        },
+        15,
+    );
+    let cable = feature(
+        "CBLSUB",
+        Geometry::Line(vec![vec![
+            at_units(t, 200.0, 600.0),
+            at_units(t, 3900.0, 700.0),
+        ]]),
+        &[],
+    );
+    let dredged = feature(
+        "DRGARE",
+        Geometry::Area(vec![area_ring(t, 300.0, 1000.0, 1900.0, 2600.0)]),
+        &[("DRVAL1", "5")],
+    );
+    let foul = feature(
+        "OBSTRN",
+        Geometry::Area(vec![area_ring(t, 2200.0, 1000.0, 3800.0, 2600.0)]),
+        &[("WATLEV", "3"), ("CATOBS", "6")],
+    );
+    let cell = hand_cell(
+        area_ring(t, -2000.0, -2000.0, 6000.0, 6000.0),
+        vec![cable, dredged, foul],
+    );
+    let req = VectorRequest {
+        tile: t,
+        settings: S52Settings {
+            category: DisplayCategory::Other,
+            ..S52Settings::default()
+        },
+        px_per_mm: PPM,
+        clip_out: Vec::new(),
+    };
+    let list = build_draw_list(&[&cell], &req, lib());
+
+    // The three features really use HPGL styles and patterns.
+    let lib = lib();
+    let cable_colour = &lib.line_style("CBLSUB06").unwrap().colours[0];
+    let pattern = lib.pattern("FOULAR01").unwrap();
+    let id = pattern.raster_symbol.expect("FOULAR01 is a bitmap pattern");
+    let marks = list
+        .items
+        .iter()
+        .filter(|i| matches!(i, DrawItem::Symbol { id: s, .. } if *s == id))
+        .count();
+    assert!(marks >= 4, "{marks} FOULAR01 marks");
+    let cable_lines = list
+        .items
+        .iter()
+        .filter(|i| matches!(i, DrawItem::Line { colour: c, .. } if *c == colour(cable_colour)))
+        .count();
+    assert!(cable_lines > 4, "{cable_lines} cable strokes");
+
+    let mut images = Vec::new();
+    for mode in [ColourMode::Day, ColourMode::Dusk, ColourMode::Night] {
+        let mut c = canvas();
+        paint(&list, lib, mode, PPM, &mut c);
+        assert!(c.pixels().iter().any(|p| p.alpha() > 0), "{mode:?} blank");
+        // The cable's own colour is on the tile in each mode.
+        assert!(
+            pixels_of(&c, lib.colour(cable_colour, mode)) > 0,
+            "{mode:?}: no {cable_colour} pixels"
+        );
+        images.push((mode, c));
+    }
+    // The dredged area (left) and the foul area (right) both paint ink in
+    // every mode.
+    for (mode, c) in &images {
+        for (name, x0, x1) in [("dredged", 25, 115), ("foul", 140, 235)] {
+            let ink = (x0..x1)
+                .flat_map(|x| (65..160).map(move |y| (x, y)))
+                .filter(|&(x, y)| painted(c, x, y))
+                .count();
+            assert!(ink > 200, "{mode:?}: {name} area has {ink} painted pixels");
+        }
+    }
+    // Night is S-52 red on black: no white anywhere.
+    let night = &images[2].1;
+    assert_eq!(white_pixels(night), 0, "white in the Night tile");
+    // The three modes differ from one another.
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        assert_ne!(
+            images[a].1.data(),
+            images[b].1.data(),
+            "{:?} and {:?} paint alike",
+            images[a].0,
+            images[b].0
+        );
     }
 }

@@ -142,6 +142,7 @@ fn hand_cell_rings(scale: u32, rings: Vec<Vec<LatLon>>, features: Vec<Feature>) 
         bounds: bounds_of(&rings[0]),
         coverage: rings,
         features,
+        covers_nothing: false,
         update_issues: Vec::new(),
     })
 }
@@ -1409,94 +1410,13 @@ fn text_off_drops_text() {
 }
 
 #[test]
-fn pattern_anchors_line_up_across_tiles() {
-    // AIRARE02 has a symbol of the same name: the pattern draws it on a
-    // grid fixed to the world, so two tiles' anchors share one grid.
-    assert!(lib().symbol("AIRARE02").is_some());
-    let z = 15;
-    let at = ll(40.07, -73.95);
-    let left = tile_at(at, z);
-    let right = TileId {
-        x: left.x + 1,
-        ..left
-    };
-    let edge = tile_bounds(right).west;
-    let airport = feature(
-        "AIRARE",
-        Geometry::Area(vec![square(ll(40.07, edge), 0.01)]),
-        &[],
-    );
-    let cell = hand_cell(10_000, square(at, 0.05), vec![airport]);
-    let id = symbol_id("AIRARE02");
-    let grid = |t: TileId| -> Vec<[f64; 2]> {
-        let req = VectorRequest {
-            settings: other(),
-            ..request(t)
-        };
-        let list = build_draw_list(&[&cell], &req, lib());
-        symbols(&list)
-            .into_iter()
-            .filter(|s| s.0 == id)
-            .map(|s| {
-                // Back to world units at this zoom.
-                [
-                    f64::from(s.1[0]) + f64::from(t.x) * TILE_UNITS,
-                    f64::from(s.1[1]) + f64::from(t.y) * TILE_UNITS,
-                ]
-            })
-            .collect()
-    };
-    let (a, b) = (grid(left), grid(right));
-    assert!(
-        !a.is_empty() && !b.is_empty(),
-        "{} and {}",
-        a.len(),
-        b.len()
-    );
-    // One lattice: x steps of size + spacing, rows likewise; a staggered
-    // pattern moves every other row by half a step.
-    let def = lib().pattern("AIRARE02").unwrap();
-    let ppu = f64::from(LOGICAL_PX_PER_MM) * 16.0;
-    let step = [
-        f64::from(def.size_mm[0] + def.distance_mm[0]) * ppu,
-        f64::from(def.size_mm[1] + def.distance_mm[0]) * ppu,
-    ];
-    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
-    let o = all[0];
-    let mut rows_shared = false;
-    for p in &all {
-        let rows = (p[1] - o[1]) / step[1];
-        assert!(
-            (rows - rows.round()).abs() * step[1] < 1.0,
-            "{p:?} off the rows"
-        );
-        let shift = if def.staggered && (rows.round() as i64) % 2 != 0 {
-            step[0] / 2.0
-        } else {
-            0.0
-        };
-        let cols = (p[0] - o[0] - shift) / step[0];
-        assert!(
-            (cols - cols.round()).abs() * step[0] < 1.0,
-            "{p:?} off the columns"
-        );
-    }
-    for p in &a {
-        rows_shared |= b.iter().any(|q| (q[1] - p[1]).abs() < 1.0);
-    }
-    assert!(rows_shared, "no row in both tiles");
-}
-
-#[test]
-fn complex_line_draws_line_and_repeated_symbol() {
-    // LC(FSHFAC02): a line in the style's colour and the FSHFAC02 symbol
-    // repeated along it.
+fn complex_line_draws_hpgl_repeats_not_a_symbol() {
+    // LC(FSHFAC02): the style's own HPGL drawing, repeated along the line
+    // (it used to be a solid line plus the same-named symbol).
     let z = 16;
     let at = ll(40.07, -73.95);
     let t = tile_at(at, z);
     let style = lib().line_style("FSHFAC02").unwrap();
-    let id = symbol_id("FSHFAC02");
-    // Across most of the tile, inside it.
     let in_tile = |x: f64, y: f64| {
         world_px_to_lonlat(
             f64::from(t.x) * 256.0 + x / 16.0,
@@ -1521,36 +1441,26 @@ fn complex_line_draws_line_and_repeated_symbol() {
         },
         lib(),
     );
-    let token = style.colour_ref[1..].to_string();
     assert!(
-        list.items
-            .iter()
-            .any(|i| matches!(i, DrawItem::Line { colour, .. } if *colour == colour_of(&token))),
+        !symbols(&list).iter().any(|s| s.0 == symbol_id("FSHFAC02")),
         "{:?}",
         list.items
     );
-    let along: Vec<[f32; 2]> = symbols(&list)
-        .into_iter()
-        .filter(|s| s.0 == id)
-        .map(|s| s.1)
-        .collect();
-    // One symbol per repeat.
-    let len = 3500.0;
-    let repeat = f64::from(style.size_mm[0]) * f64::from(LOGICAL_PX_PER_MM) * 16.0;
-    let want = (len / repeat).floor() as usize;
-    assert!(
-        along.len() + 1 >= want && along.len() <= want + 1,
-        "{} symbols, want about {want}",
-        along.len()
+    let token = style.colours[0].clone();
+    assert!(line_colours(&list).iter().all(|c| *c == colour_of(&token)));
+    // One drawing per repeat, then the plain tail.
+    let repeat = f64::from(style.repeat_mm) * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let repeats = (3500.0 / repeat).ceil() as usize - 1;
+    assert_eq!(
+        all_lines(&list).len(),
+        repeats * style.drawing.strokes.len() + 1,
+        "{repeats} repeats"
     );
-    // On the line.
-    let y = 2000.0;
-    assert!(along.iter().all(|p| (f64::from(p[1]) - y).abs() < 1.0));
 }
 
 #[test]
-fn complex_line_without_symbol_is_a_plain_line() {
-    // CBLSUB06 has no symbol of its own: a line only.
+fn complex_line_of_a_style_without_a_symbol_still_draws() {
+    // CBLSUB06 has no symbol of its own: lines only, no symbol.
     assert!(lib().symbol("CBLSUB06").is_none());
     let at = ll(40.07, -73.95);
     let t = tile_at(at, 16);
@@ -2362,7 +2272,7 @@ fn two_edge_line(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
 }
 
 /// SLCONS03 draws a low-accuracy shoreline construction `LC(LOWACC01)`
-/// (a thin DEPSC line with the LOWACC01 symbol along it) and a normal one
+/// (a thin DEPSC line with small boxes, LOWACC01's HPGL, along it) and a normal one
 /// `LS(SOLD,2,CSTLN)`: each part by its own edge's QUAPOS.
 #[test]
 fn low_accuracy_shoreline_part_uses_lowacc_line() {
@@ -2378,16 +2288,26 @@ fn low_accuracy_shoreline_part_uses_lowacc_line() {
     assert!(!along(&low, c[2], c[3]), "{low:?}");
     assert!(along(&normal, c[2], c[3]), "{normal:?}");
     assert!(!along(&normal, c[1], c[2]), "{normal:?}");
-    let marks: Vec<[f32; 2]> = symbols(&list)
-        .into_iter()
-        .filter(|s| s.0 == symbol_id("LOWACC01"))
-        .map(|s| s.1)
-        .collect();
-    assert!(!marks.is_empty());
+    // LOWACC01 is a line style now, not a symbol: its repeats are small
+    // boxes (five-point lines in its colour), all on the low-accuracy edge.
     assert!(
-        marks.iter().all(|p| on_segment(*p, c[1], c[2])),
-        "{marks:?}"
+        !symbols(&list).iter().any(|s| s.0 == symbol_id("LOWACC01")),
+        "{:?}",
+        list.items
     );
+    let reach = 2.0 * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let boxes: Vec<_> = low.iter().filter(|l| l.1.len() == 5).collect();
+    assert!(!boxes.is_empty(), "{low:?}");
+    for (_, pts) in boxes {
+        for p in pts {
+            let p = [f64::from(p[0]), f64::from(p[1])];
+            let (a, b) = (c[1], c[2]);
+            let (e, f) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let t = ((e[0] * f[0] + e[1] * f[1]) / (e[0] * e[0] + e[1] * e[1])).clamp(0.0, 1.0);
+            let d = (a[0] + t * e[0] - p[0]).hypot(a[1] + t * e[1] - p[1]);
+            assert!(d < reach, "{p:?} is {d} from the edge");
+        }
+    }
 }
 
 /// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
@@ -2417,4 +2337,1468 @@ fn low_accuracy_contour_part_is_dashed() {
     };
     assert_eq!(kinds(c[1], c[2]), [LineKind::Dash], "{lines:?}");
     assert_eq!(kinds(c[2], c[3]), [LineKind::Solid], "{lines:?}");
+}
+
+// ---- complex lines (LC) drawn from HPGL ----
+
+fn cable_list(t: TileId, pts: Vec<LatLon>) -> DrawList {
+    let cable = feature("CBLSUB", Geometry::Line(vec![pts]), &[]);
+    let lookup = dhruva_s52::select_lookup(&cable, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(CBLSUB06)"), "{lookup:?}");
+    let cell = hand_cell(
+        10_000,
+        square(at_units(t, 2048.0, 2048.0), 0.05),
+        vec![cable],
+    );
+    build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    )
+}
+
+fn all_lines(list: &DrawList) -> Vec<(f32, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line {
+                width_px, points, ..
+            } => Some((*width_px, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CBLSUB06's repeat in tile units at the default density, and its
+/// drawing's x extent about the pivot, in tile units.
+fn cable_style() -> (f64, f64, f64) {
+    let d = lib().line_style("CBLSUB06").unwrap();
+    let s = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let bb = d.drawing.bbox_units().unwrap();
+    let pivot = f64::from(d.pivot[0]);
+    (
+        f64::from(d.repeat_mm) * s,
+        (f64::from(bb[0]) - pivot) * s / 100.0,
+        (f64::from(bb[2]) - pivot) * s / 100.0,
+    )
+}
+
+#[test]
+fn lc_has_no_solid_underline() {
+    // 100 mm of CBLSUB06 across a z16 tile: short strokes only, and some
+    // leave the line by more than 0.5 mm (the wave).
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let mm = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let (x0, x1, y) = (-1000.0, -1000.0 + 100.0 * mm, 2000.0);
+    let list = cable_list(t, vec![at_units(t, x0, y), at_units(t, x1, y)]);
+    let (repeat, _, _) = cable_style();
+    let lines = all_lines(&list);
+    assert!(lines.len() >= 10, "{} lines", lines.len());
+    for (_, pts) in &lines {
+        let xs = pts.iter().map(|p| f64::from(p[0]));
+        let span = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
+        assert!(span < repeat, "a line {span} units long: {pts:?}");
+    }
+    let wave = lines
+        .iter()
+        .flat_map(|l| &l.1)
+        .any(|p| (f64::from(p[1]) - y).abs() > 0.5 * mm);
+    assert!(wave, "no point leaves the line");
+}
+
+#[test]
+fn lc_line_just_outside_tile_still_drawn_by_neighbour() {
+    // A cable 96 units inside the bottom tile: past the 64-unit margin of
+    // the top tile, but its waves reach 100+ units up into it. The top
+    // tile draws the strokes that fall in it, the same as the bottom one.
+    let top = tile_at(ll(40.07, -73.95), 16);
+    let bottom = TileId {
+        y: top.y + 1,
+        ..top
+    };
+    let build =
+        |t: TileId, y: f64| cable_list(t, vec![at_units(t, -500.0, y), at_units(t, 4600.0, y)]);
+    let up = all_lines(&build(top, TILE_UNITS + 96.0));
+    let down = all_lines(&build(bottom, 96.0));
+    // The bottom tile's items in the top tile's units that reach into it.
+    let reaching: Vec<Vec<[f32; 2]>> = down
+        .iter()
+        .map(|l| {
+            l.1.iter()
+                .map(|p| [p[0], p[1] + TILE_UNITS as f32])
+                .collect::<Vec<_>>()
+        })
+        .filter(|pts| pts.iter().any(|p| f64::from(p[1]) < TILE_UNITS))
+        .collect();
+    assert!(!reaching.is_empty(), "no wave reaches the top tile");
+    for pts in &reaching {
+        assert!(
+            up.iter().any(|(_, u)| u.len() == pts.len()
+                && u.iter()
+                    .zip(pts)
+                    .all(|(a, b)| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5)),
+            "the top tile lacks {pts:?}"
+        );
+    }
+}
+
+#[test]
+fn lc_colours_are_tokens() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let list = cable_list(
+        t,
+        vec![at_units(t, 100.0, 2000.0), at_units(t, 3900.0, 2000.0)],
+    );
+    let token = &lib().line_style("CBLSUB06").unwrap().colours[0];
+    let want = colour(token);
+    let cols: Vec<u16> = line_colours(&list);
+    assert!(
+        cols.len() > 5 && cols.iter().all(|c| *c == want),
+        "{cols:?}"
+    );
+}
+
+#[test]
+fn lc_densely_digitised_line_gets_repeats() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let mm = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let (x0, x1, y) = (-1000.0, -1000.0 + 100.0 * mm, 2000.0);
+    let two = cable_list(t, vec![at_units(t, x0, y), at_units(t, x1, y)]);
+    let dense: Vec<LatLon> = (0..=200)
+        .map(|i| at_units(t, x0 + (x1 - x0) * f64::from(i) / 200.0, y))
+        .collect();
+    let many = cable_list(t, dense);
+    let (a, b) = (all_lines(&two), all_lines(&many));
+    assert!(a.len() >= 10, "{} lines", a.len());
+    assert_eq!(a.len(), b.len());
+    for (p, q) in a.iter().zip(&b) {
+        assert_eq!(p.1.len(), q.1.len());
+        for (u, v) in p.1.iter().zip(&q.1) {
+            assert!(
+                (u[0] - v[0]).abs() < 0.5 && (u[1] - v[1]).abs() < 0.5,
+                "{u:?} {v:?}"
+            );
+        }
+    }
+}
+
+/// The segments of `lines` (in A units, shifted by `dx`) cut to the band
+/// `lo..hi` in x, rounded, sorted.
+fn band(lines: &[(f32, Vec<[f32; 2]>)], dx: f64, lo: f64, hi: f64) -> Vec<[i64; 4]> {
+    let mut out = Vec::new();
+    for (_, pts) in lines {
+        for w in pts.windows(2) {
+            let a = [f64::from(w[0][0]) + dx, f64::from(w[0][1])];
+            let b = [f64::from(w[1][0]) + dx, f64::from(w[1][1])];
+            let (mut t0, mut t1) = (0.0f64, 1.0f64);
+            let d = b[0] - a[0];
+            if d.abs() < 1e-9 {
+                if a[0] < lo || a[0] > hi {
+                    continue;
+                }
+            } else {
+                let (u, v) = ((lo - a[0]) / d, (hi - a[0]) / d);
+                t0 = t0.max(u.min(v));
+                t1 = t1.min(u.max(v));
+            }
+            if t0 >= t1 && d.abs() >= 1e-9 {
+                continue;
+            }
+            let at = |t: f64| [a[0] + t * d, a[1] + t * (b[1] - a[1])];
+            let (p, q) = (at(t0), at(t1));
+            let r = |v: f64| (v * 2.0).round() as i64;
+            out.push([r(p[0]), r(p[1]), r(q[0]), r(q[1])]);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn lc_repeat_across_tile_edge_drawn_by_both() {
+    // A repeat whose drawing straddles the edge between two tiles is
+    // drawn by both, and the repeats before it keep their phase: the
+    // line's start is in the left tile, far from the edge.
+    let z = 16;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let (repeat, lo, hi) = cable_style();
+    // The repeat k = 3 is centred on the edge.
+    let anchor = TILE_UNITS - (lo + hi) / 2.0;
+    let y = 2000.0;
+    let start = anchor - 3.0 * repeat;
+    let end = TILE_UNITS + 3.0 * TILE_UNITS / 2.0;
+    let pts = |t: TileId, dx: f64| vec![at_units(t, start - dx, y), at_units(t, end - dx, y)];
+    let build = |t: TileId, dx: f64| {
+        let cell = hand_cell(
+            10_000,
+            square(at_units(t, 2048.0, 2048.0), 0.2),
+            vec![feature("CBLSUB", Geometry::Line(vec![pts(t, dx)]), &[])],
+        );
+        build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings: other(),
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    let a = all_lines(&build(left, 0.0));
+    let b = all_lines(&build(right, TILE_UNITS));
+    // Inside both tiles' stroke margin the two lists draw the same.
+    let (lo_x, hi_x) = (TILE_UNITS - 60.0, TILE_UNITS + 60.0);
+    let (ba, bb) = (band(&a, 0.0, lo_x, hi_x), band(&b, TILE_UNITS, lo_x, hi_x));
+    assert!(ba.len() >= 2, "{ba:?}");
+    assert_eq!(ba, bb);
+    // The straddling repeat is in both: strokes on each side of the edge.
+    let both = |lines: &[(f32, Vec<[f32; 2]>)], dx: f64| {
+        let xs: Vec<f64> = lines
+            .iter()
+            .flat_map(|l| l.1.iter().map(|p| f64::from(p[0]) + dx))
+            .collect();
+        (
+            xs.iter().any(|x| *x < TILE_UNITS),
+            xs.iter().any(|x| *x >= TILE_UNITS),
+        )
+    };
+    assert_eq!(both(&a, 0.0), (true, true));
+    assert_eq!(both(&b, TILE_UNITS), (true, true));
+}
+
+/// RESARE with CATREA 27 is `LC(ESSARE01)`: a tick toward +y at each
+/// repeat. Every point of a line that is not on the area's boundary must
+/// be inside the area (even-odd over `rings`, in tile units).
+fn assert_ticks_inside(list: &DrawList, rings: &[Vec<[f64; 2]>]) {
+    let tok = colour(&lib().line_style("ESSARE01").unwrap().colours[0]);
+    let on_ring = |p: [f64; 2]| {
+        rings.iter().any(|r| {
+            r.windows(2).any(|w| {
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let l2 = d[0] * d[0] + d[1] * d[1];
+                if l2 == 0.0 {
+                    return false;
+                }
+                let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / l2).clamp(0.0, 1.0);
+                (w[0][0] + t * d[0] - p[0]).hypot(w[0][1] + t * d[1] - p[1]) < 1.0
+            })
+        })
+    };
+    let even_odd = |p: [f64; 2]| {
+        let mut odd = false;
+        for r in rings {
+            for w in r.windows(2) {
+                if (w[0][1] > p[1]) != (w[1][1] > p[1]) {
+                    let x = w[0][0] + (p[1] - w[0][1]) / (w[1][1] - w[0][1]) * (w[1][0] - w[0][0]);
+                    if p[0] < x {
+                        odd = !odd;
+                    }
+                }
+            }
+        }
+        odd
+    };
+    let (mut off, mut bad) = (0, Vec::new());
+    for (_, pts) in lines_in(list, tok).iter().map(|l| (l.0, &l.1)) {
+        for p in pts {
+            let p = [f64::from(p[0]), f64::from(p[1])];
+            if p[0] < -60.0 || p[0] > TILE_UNITS + 60.0 || p[1] < -60.0 || p[1] > TILE_UNITS + 60.0
+            {
+                continue;
+            }
+            if on_ring(p) {
+                continue;
+            }
+            off += 1;
+            if !even_odd(p) {
+                bad.push(p);
+            }
+        }
+    }
+    assert!(off >= 6, "only {off} off-axis points");
+    assert!(bad.is_empty(), "{} ticks outside: {bad:?}", bad.len());
+}
+
+fn resare() -> (&'static str, Vec<(&'static str, &'static str)>) {
+    ("RESARE", vec![("CATREA", "27")])
+}
+
+#[test]
+fn lc_ticks_point_into_area_through_the_builder() {
+    // A clockwise ring from the hand cell (the shape the builder makes
+    // its own rings from).
+    let at = ll(40.05, -73.95);
+    let t = tile_at(at, 13);
+    let ring = square(at, 0.01);
+    let (class, attrs) = resare();
+    let f = feature(class, Geometry::Area(vec![ring.clone()]), &attrs);
+    let lookup = dhruva_s52::select_lookup(&f, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(ESSARE01)"), "{lookup:?}");
+    let cell = hand_cell(10_000, square(at, 0.05), vec![f]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let local: Vec<[f64; 2]> = ring.iter().map(|p| units(*p, t)).collect();
+    assert_ticks_inside(&list, &[local]);
+}
+
+#[test]
+fn lc_ticks_inside_on_reader_strokes() {
+    // The writer's DEPARE (square, with a hole) as a RESARE: its edges
+    // come from the reader's strokes.
+    // (The reader keeps strokes where an edge is a cell limit: edge 1.)
+    let w = written(CellSpec {
+        cell_limit_edge: Some(1),
+        ..CellSpec::default()
+    });
+    let mut cell = w.cell.cell.clone();
+    let f = cell
+        .features
+        .iter_mut()
+        .find(|f| f.class == "DEPARE")
+        .unwrap();
+    assert!(f.strokes.is_some());
+    f.class = "RESARE".into();
+    f.attrs.insert("CATREA".into(), "27".into());
+    let lookup = dhruva_s52::select_lookup(f, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(ESSARE01)"), "{lookup:?}");
+    let cell = PreparedCell::new(cell);
+    let t = tile_at(ll(40.05, -73.95), 11);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ring = |pts: &[(f64, f64)]| -> Vec<[f64; 2]> {
+        pts.iter().map(|&(a, b)| units(ll(a, b), t)).collect()
+    };
+    assert_ticks_inside(&list, &[ring(&SQUARE), ring(&HOLE)]);
+}
+
+// ---- cells across 180 degrees ----
+
+/// The box of lat −17..−16, lon 179.9 east to −179.9 (it spans 180).
+fn across_bounds() -> Bounds {
+    Bounds {
+        south: -17.0,
+        west: 179.9,
+        north: -16.0,
+        east: -179.9,
+    }
+}
+
+/// The ring of [`across_bounds`], as the reader gives it: longitudes
+/// wrapped into −180..180.
+fn across_ring() -> Vec<LatLon> {
+    vec![
+        ll(-17.0, 179.9),
+        ll(-16.0, 179.9),
+        ll(-16.0, -179.9),
+        ll(-17.0, -179.9),
+        ll(-17.0, 179.9),
+    ]
+}
+
+fn with_bounds(mut f: Feature, b: Bounds) -> Feature {
+    f.bounds = b;
+    f
+}
+
+/// A cell across 180 degrees: coverage `ring`, bounds [`across_bounds`].
+fn across_cell(scale: u32, ring: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5ACROS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: scale,
+        bounds: across_bounds(),
+        coverage: vec![ring],
+        features,
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    })
+}
+
+/// Area in tile units of `t` of the box lat −17..−16, lon 179.9..180.1
+/// that falls inside the tile, over the world copies.
+fn across_box_in_tile(t: TileId) -> f64 {
+    let (x0, y0) = {
+        let u = units(ll(-16.0, 179.9), t);
+        (u[0], u[1])
+    };
+    let (x1, y1) = {
+        let u = units(ll(-17.0, 180.1), t);
+        (u[0], u[1])
+    };
+    let world = TILE_UNITS * 2f64.powi(i32::from(t.z));
+    let overlap = |a: f64, b: f64| (b.min(TILE_UNITS) - a.max(0.0)).max(0.0);
+    let h = overlap(y0.min(y1), y0.max(y1));
+    [-world, 0.0, world]
+        .iter()
+        .map(|o| overlap(x0 + o, x1 + o) * h)
+        .sum()
+}
+
+#[test]
+fn area_across_180_fills_only_near_180() {
+    let depare = with_bounds(
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![across_ring()]),
+            &[("DRVAL1", "0"), ("DRVAL2", "5")],
+        ),
+        across_bounds(),
+    );
+    let cell = across_cell(10_000, across_ring(), vec![depare]);
+    let depvs = colour("DEPVS");
+    for z in [0u8, 2, 4, 12] {
+        let mut tiles = vec![
+            tile_at(ll(-16.5, 179.95), z),
+            tile_at(ll(-16.5, -179.95), z),
+        ];
+        tiles.dedup();
+        for t in tiles {
+            let list = build_draw_list(&[&cell], &request(t), lib());
+            let got = triangle_area(&list, depvs);
+            let want = across_box_in_tile(t);
+            assert!(want > 0.0, "z{z} {t:?}: test box misses the tile");
+            assert!(
+                (got - want).abs() / want < 0.01,
+                "z{z} {t:?}: triangles {got}, want {want}"
+            );
+        }
+    }
+    // Far from 180 nothing is filled (not a band across the world).
+    let far = tile_at(ll(-16.5, 0.0), 4);
+    let list = build_draw_list(&[&cell], &request(far), lib());
+    assert_eq!(triangle_area(&list, depvs), 0.0);
+    assert!(
+        !list
+            .items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Triangles { .. })),
+        "no triangles at lon 0"
+    );
+}
+
+#[test]
+fn line_across_180_is_continuous() {
+    let coalne = with_bounds(
+        feature(
+            "COALNE",
+            Geometry::Line(vec![vec![ll(-16.5, 179.9), ll(-16.5, -179.9)]]),
+            &[],
+        ),
+        across_bounds(),
+    );
+    let cell = across_cell(10_000, across_ring(), vec![coalne]);
+    let z = 8;
+    for (p, edge_x) in [(ll(-16.5, 179.95), 4096.0), (ll(-16.5, -179.95), 0.0)] {
+        let t = tile_at(p, z);
+        let list = build_draw_list(&[&cell], &request(t), lib());
+        let lines: Vec<&Vec<[f32; 2]>> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Line { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "{t:?}: no line");
+        for pts in &lines {
+            let len: f64 = pts
+                .windows(2)
+                .map(|w| f64::from(w[1][0] - w[0][0]).hypot(f64::from(w[1][1] - w[0][1])))
+                .sum();
+            assert!(len <= TILE_UNITS * 1.1, "{t:?}: line of {len} units");
+        }
+        let reaches = lines.iter().flat_map(|l| l.iter()).any(|p| {
+            if edge_x == 0.0 {
+                p[0] <= 1.0
+            } else {
+                p[0] >= 4095.0
+            }
+        });
+        assert!(reaches, "{t:?}: no line reaches the edge x={edge_x}");
+    }
+}
+
+#[test]
+fn wide_feature_never_panics() {
+    // A band round the world: lons −170, −50, 70, −170.
+    let ring = vec![
+        ll(-17.0, -170.0),
+        ll(-16.0, -50.0),
+        ll(-16.5, 70.0),
+        ll(-17.0, -170.0),
+    ];
+    let land = feature("LNDARE", Geometry::Area(vec![ring.clone()]), &[]);
+    let line = feature("COALNE", Geometry::Line(vec![ring.clone()]), &[]);
+    let wide = Bounds {
+        south: -17.0,
+        west: -180.0,
+        north: -16.0,
+        east: 180.0,
+    };
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5WIDE1".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: wide,
+        coverage: vec![ring],
+        features: vec![land, line],
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    });
+    for z in 0..=6u8 {
+        for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
+            let t = tile_at(ll(-16.5, lon), z);
+            let _ = build_draw_list(&[&cell], &request(t), lib());
+        }
+    }
+}
+
+#[test]
+fn coverage_across_180_cuts_coarser_cell() {
+    let area = |class: &str| {
+        with_bounds(
+            feature(
+                class,
+                Geometry::Area(vec![across_ring()]),
+                &[("DRVAL1", "0"), ("DRVAL2", "5")],
+            ),
+            across_bounds(),
+        )
+    };
+    let coarse_ring = vec![
+        ll(-18.0, 179.0),
+        ll(-15.0, 179.0),
+        ll(-15.0, -179.0),
+        ll(-18.0, -179.0),
+        ll(-18.0, 179.0),
+    ];
+    let coarse = PreparedCell::new(S57Cell {
+        name: "DH3COARS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 100_000,
+        bounds: Bounds {
+            south: -18.0,
+            west: 179.0,
+            north: -15.0,
+            east: -179.0,
+        },
+        coverage: vec![coarse_ring.clone()],
+        features: vec![with_bounds(
+            feature(
+                "DEPARE",
+                Geometry::Area(vec![coarse_ring]),
+                &[("DRVAL1", "10"), ("DRVAL2", "20")],
+            ),
+            Bounds {
+                south: -18.0,
+                west: 179.0,
+                north: -15.0,
+                east: -179.0,
+            },
+        )],
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    });
+    let fine = across_cell(10_000, across_ring(), vec![area("DEPARE")]);
+    let t = tile_at(ll(-16.5, -179.95), 10);
+    let list = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let first_clip = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipOut { .. }))
+        .expect("the fine cell's coverage cuts the coarse one");
+    let coarse_fill = list.items.iter().position(|i| {
+        matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("DEPMS") || *c == colour("DEPDW"))
+    });
+    // The fine fill (DEPVS) comes before the cut, the coarse one after.
+    let fine_fill = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("DEPVS")));
+    assert!(fine_fill.is_some_and(|p| p < first_clip), "{fine_fill:?}");
+    assert!(
+        coarse_fill.is_none_or(|p| p > first_clip),
+        "coarse fill {coarse_fill:?} before the cut {first_clip}"
+    );
+    // The cut is the fine cell's box in this tile's units: its west edge
+    // (179.9, as −180.1) lies left of the tile, its east edge (−179.9)
+    // inside it.
+    let DrawItem::ClipOut { rings } = &list.items[first_clip] else {
+        unreachable!()
+    };
+    assert_eq!(rings.len(), 1, "{rings:?}");
+    let xs: Vec<f64> = rings[0].iter().map(|p| f64::from(p[0])).collect();
+    let (min_x, max_x) = (
+        xs.iter().cloned().fold(f64::MAX, f64::min),
+        xs.iter().cloned().fold(f64::MIN, f64::max),
+    );
+    let want_min = units(ll(-16.5, -180.1), t)[0];
+    let want_max = units(ll(-16.5, -179.9), t)[0];
+    assert!(
+        (min_x - want_min).abs() < 2.0,
+        "min x {min_x}, want {want_min}"
+    );
+    assert!(
+        (max_x - want_max).abs() < 2.0,
+        "max x {max_x}, want {want_max}"
+    );
+}
+
+#[test]
+fn tiny_islet_keeps_a_handful_of_vertices() {
+    // A 2000-vertex islet a few metres wide, seen at z10 (about 1/4 px).
+    let at = ll(40.07, -73.95);
+    let ring: Vec<LatLon> = (0..=2000)
+        .map(|i| {
+            let a = f64::from(i) / 2000.0 * std::f64::consts::TAU;
+            ll(at.lat + 0.00002 * a.sin(), at.lon + 0.00002 * a.cos())
+        })
+        .collect();
+    let islet = feature("LNDARE", Geometry::Area(vec![ring]), &[]);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![islet]);
+    let list = build_draw_list(&[&cell], &request(tile_at(at, 10)), lib());
+    let vertices: usize = list
+        .items
+        .iter()
+        .map(|i| match i {
+            DrawItem::Triangles { vertices, .. } => vertices.len(),
+            DrawItem::Line { points, .. } => points.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(vertices <= 40, "{vertices} vertices for a tiny islet");
+}
+
+#[test]
+fn world_wide_feature_draws_nothing() {
+    // A band round the world is not drawn, not even as an open shape.
+    let ring = vec![
+        ll(-17.0, -170.0),
+        ll(-16.0, -50.0),
+        ll(-16.5, 70.0),
+        ll(-17.0, -170.0),
+    ];
+    let land = feature("LNDARE", Geometry::Area(vec![ring.clone()]), &[]);
+    let line = feature("COALNE", Geometry::Line(vec![ring.clone()]), &[]);
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5WIDE2".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: Bounds {
+            south: -17.0,
+            west: -180.0,
+            north: -16.0,
+            east: 180.0,
+        },
+        coverage: Vec::new(),
+        covers_nothing: true,
+        features: vec![land, line],
+        update_issues: Vec::new(),
+    });
+    for z in 0..=6u8 {
+        for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
+            let list = build_draw_list(&[&cell], &request(tile_at(ll(-16.5, lon), z)), lib());
+            assert!(
+                !list
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Triangles { .. } | DrawItem::Line { .. })),
+                "z{z} lon {lon}: {:?}",
+                list.items.len()
+            );
+        }
+    }
+}
+
+/// A cell too wide for a coverage ring: the band's bounds, no coverage.
+fn covers_nothing_cell(scale: u32, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5WIDE3".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: scale,
+        bounds: Bounds {
+            south: -18.0,
+            west: -180.0,
+            north: -15.0,
+            east: 180.0,
+        },
+        coverage: Vec::new(),
+        covers_nothing: true,
+        features,
+        update_issues: Vec::new(),
+    })
+}
+
+#[test]
+fn covers_nothing_cell_draws_and_cuts_nothing() {
+    let depare = |lo: &str, hi: &str| {
+        with_bounds(
+            feature(
+                "DEPARE",
+                Geometry::Area(vec![across_ring()]),
+                &[("DRVAL1", lo), ("DRVAL2", hi)],
+            ),
+            across_bounds(),
+        )
+    };
+    let wide = covers_nothing_cell(10_000, vec![depare("0", "5")]);
+    let coarse = across_cell(100_000, across_ring(), vec![depare("10", "20")]);
+    let t = tile_at(ll(-16.5, -179.95), 10);
+    let list = build_draw_list(&[&coarse, &wide], &request(t), lib());
+    assert!(
+        !list
+            .items
+            .iter()
+            .any(|i| matches!(i, DrawItem::ClipOut { .. })),
+        "a cell that covers nothing cuts nothing"
+    );
+    assert!(triangle_area(&list, colour("DEPVS")) > 0.0, "its DEPARE");
+    let colours: std::collections::BTreeSet<u16> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Triangles { colour, .. } => Some(*colour),
+            _ => None,
+        })
+        .collect();
+    assert!(colours.len() >= 2, "the coarse fill shows too: {colours:?}");
+}
+
+#[test]
+fn label_across_180_is_emitted_by_one_tile() {
+    // A traffic lane area across 180 degrees has one centred symbol.
+    let lane = with_bounds(
+        feature(
+            "TSSLPT",
+            Geometry::Area(vec![across_ring()]),
+            &[("ORIENT", "90")],
+        ),
+        across_bounds(),
+    );
+    let cell = across_cell(10_000, across_ring(), vec![lane]);
+    for z in [0u8, 1] {
+        let mut tiles = vec![
+            tile_at(ll(-16.5, 179.95), z),
+            tile_at(ll(-16.5, -179.95), z),
+        ];
+        tiles.dedup();
+        let per_tile: Vec<usize> = tiles
+            .iter()
+            .map(|t| symbols(&build_draw_list(&[&cell], &request(*t), lib())).len())
+            .collect();
+        assert_eq!(per_tile.iter().sum::<usize>(), 1, "z{z}: {per_tile:?}");
+    }
+}
+
+// ---- Area patterns (AP) from HPGL and bitmaps ----
+
+/// A ring from points in the tile units of `t`.
+fn ring_units(t: TileId, pts: &[(f64, f64)]) -> Vec<LatLon> {
+    let mut v: Vec<LatLon> = pts.iter().map(|p| at_units(t, p.0, p.1)).collect();
+    v.push(v[0]);
+    v
+}
+
+/// A tile's draw list for one area feature, in a cell that covers it.
+fn area_list(
+    t: TileId,
+    class: &str,
+    attrs: &[(&str, &str)],
+    ring: Vec<LatLon>,
+    px_per_mm: f32,
+) -> DrawList {
+    let f = feature(class, Geometry::Area(vec![ring]), attrs);
+    let cell = hand_cell(10_000, square(at_units(t, 2048.0, 2048.0), 0.5), vec![f]);
+    build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            px_per_mm,
+            ..request(t)
+        },
+        lib(),
+    )
+}
+
+/// The tile's four corners and a margin, as an area ring.
+fn whole_tile(t: TileId) -> Vec<LatLon> {
+    ring_units(
+        t,
+        &[
+            (-300.0, -300.0),
+            (4400.0, -300.0),
+            (4400.0, 4400.0),
+            (-300.0, 4400.0),
+        ],
+    )
+}
+
+/// Tile units per HPGL unit at `px_per_mm`.
+fn hpgl_scale(px_per_mm: f32) -> f64 {
+    f64::from(px_per_mm) * 16.0 / 100.0
+}
+
+/// The world position of the first point of every whole, unclipped
+/// drawing of the pattern's first stroke: one per cell.
+fn cell_origins(list: &DrawList, t: TileId, name: &str, px_per_mm: f32) -> Vec<[f64; 2]> {
+    let def = lib().pattern(name).unwrap();
+    let stroke = &def.drawing.strokes[0];
+    let want = colour(&def.colours[0]);
+    let sc = hpgl_scale(px_per_mm);
+    let rel: Vec<[f64; 2]> = stroke
+        .points
+        .iter()
+        .map(|q| {
+            [
+                f64::from(q[0] - stroke.points[0][0]) * sc,
+                f64::from(q[1] - stroke.points[0][1]) * sc,
+            ]
+        })
+        .collect();
+    lines_in(list, want)
+        .into_iter()
+        .filter(|l| {
+            l.1.len() == rel.len()
+                && l.1.iter().zip(&rel).all(|(p, r)| {
+                    (f64::from(p[0] - l.1[0][0]) - r[0]).abs() < 0.6
+                        && (f64::from(p[1] - l.1[0][1]) - r[1]).abs() < 0.6
+                })
+        })
+        .map(|l| {
+            [
+                f64::from(l.1[0][0]) + f64::from(t.x) * TILE_UNITS,
+                f64::from(l.1[0][1]) + f64::from(t.y) * TILE_UNITS,
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn dredged_area_draws_dots() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let (lo, hi) = (500.0, 3500.0);
+    let ring = ring_units(t, &[(lo, lo), (hi, lo), (hi, hi), (lo, hi)]);
+    let list = area_list(
+        t,
+        "DRGARE",
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+        ring,
+        LOGICAL_PX_PER_MM,
+    );
+    let def = lib().pattern("DRGARE01").unwrap();
+    let dots = lines_in(&list, colour(&def.colours[0]));
+    assert!(dots.len() >= 10, "{} dots", dots.len());
+    // A dot is one pixel long; every point is in the area, give or take
+    // its width.
+    for (_, pts) in &dots {
+        for p in pts {
+            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+            assert!(
+                (lo - 1.0..=hi + 1.0).contains(&x) && (lo - 1.0..=hi + 1.0).contains(&y),
+                "{p:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pattern_lines_stay_inside_area() {
+    // Find a drawing of AIRARE02 in the open, then cut the area through
+    // it with a diagonal edge: the drawing is cut there, not drawn whole.
+    let px = 4.0;
+    let t = tile_at(ll(40.07, -73.95), 15);
+    let def = lib().pattern("AIRARE02").unwrap();
+    let want = colour(&def.colours[0]);
+    let open = area_list(t, "AIRARE", &[], whole_tile(t), px);
+    let whole = lines_in(&open, want);
+    let w = whole
+        .iter()
+        .find(|l| {
+            l.1.iter()
+                .all(|p| p[0] > 300.0 && p[0] < 3700.0 && p[1] > 300.0 && p[1] < 3700.0)
+        })
+        .expect("a whole drawing inside the tile");
+    let xs = w.1.iter().map(|p| f64::from(p[0]));
+    let ys = w.1.iter().map(|p| f64::from(p[1]));
+    let c = [
+        (xs.clone().fold(f64::MAX, f64::min) + xs.fold(f64::MIN, f64::max)) / 2.0,
+        (ys.clone().fold(f64::MAX, f64::min) + ys.fold(f64::MIN, f64::max)) / 2.0,
+    ];
+    // A triangle whose long edge runs through `c`, the area up and left.
+    let tri = [
+        (c[0] + 250.0, c[1] - 250.0),
+        (c[0] - 250.0, c[1] + 250.0),
+        (c[0] - 250.0, c[1] - 250.0),
+    ];
+    let list = area_list(t, "AIRARE", &[], ring_units(t, &tri), px);
+    let cut = lines_in(&list, want);
+    assert!(!cut.is_empty(), "the drawing is cut, not dropped");
+    let side = c[0] + c[1];
+    let mut reaches_edge = false;
+    for (_, pts) in &cut {
+        for p in pts {
+            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+            assert!(
+                x + y <= side + 0.6 && x >= c[0] - 250.0 - 0.6 && y >= c[1] - 250.0 - 0.6,
+                "{p:?} is outside the triangle"
+            );
+            reaches_edge |= (x + y - side).abs() < 0.6;
+        }
+    }
+    assert!(reaches_edge, "the cut lines end on the edge");
+    // The open area really draws past that edge.
+    assert!(
+        whole
+            .iter()
+            .flat_map(|l| l.1.iter())
+            .any(|p| f64::from(p[0]) + f64::from(p[1]) > side + 5.0)
+    );
+}
+
+/// The cells' spacing in `list` as OpenCPN steps them: columns every
+/// `cell_mm[0]`, rows every `cell_mm[1]`, odd rows moved half a column when
+/// `staggered`. Returns the number of cells in rows that had a neighbour.
+fn assert_lattice(origins: &[[f64; 2]], name: &str, px_per_mm: f32, shifted: bool) -> usize {
+    let def = lib().pattern(name).unwrap();
+    let upm = f64::from(px_per_mm) * 16.0;
+    let step = [
+        f64::from(def.cell_mm[0]) * upm,
+        f64::from(def.cell_mm[1]) * upm,
+    ];
+    let first = origins[0];
+    let mut rows: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+    for o in origins {
+        let r = (o[1] - first[1]) / step[1];
+        assert!(
+            (r - r.round()).abs() * step[1] < 1.0,
+            "{o:?} is off the rows ({step:?})"
+        );
+        rows.entry(r.round() as i64).or_default().push(o[0]);
+    }
+    let mut pairs = 0;
+    let mut phase: BTreeMap<i64, f64> = BTreeMap::new();
+    for (r, xs) in &mut rows {
+        xs.sort_by(f64::total_cmp);
+        for w in xs.windows(2) {
+            // Whole columns apart (a cell cut by a tile edge is not here).
+            let k = ((w[1] - w[0]) / step[0]).round();
+            assert!(
+                k >= 1.0 && (w[1] - w[0] - k * step[0]).abs() <= 1.0,
+                "row {r}: {} apart, want a multiple of {}",
+                w[1] - w[0],
+                step[0]
+            );
+            pairs += usize::from(k == 1.0);
+        }
+        phase.insert(*r, xs[0].rem_euclid(step[0]));
+    }
+    // Adjacent rows: half a column apart when staggered, else the same.
+    for (r, p) in &phase {
+        if let Some(q) = phase.get(&(r + 1)) {
+            let d = (q - p).rem_euclid(step[0]);
+            let want = if shifted { step[0] / 2.0 } else { 0.0 };
+            let off = (d - want).abs().min((d - want + step[0]).abs());
+            let off = off.min((d - want - step[0]).abs());
+            assert!(off <= 1.5, "rows {r}/{}: shift {d}, want {want}", r + 1);
+        }
+    }
+    pairs
+}
+
+#[test]
+fn pattern_spacing_follows_opencpn() {
+    // AIRARE02 (staggered): 38.24 mm columns; every other row moved half.
+    let px = 1.0;
+    let def = lib().pattern("AIRARE02").unwrap();
+    assert!(def.staggered && (def.cell_mm[0] - 38.24).abs() < 0.005);
+    let t = tile_at(ll(40.07, -73.95), 15);
+    let list = area_list(t, "AIRARE", &[], whole_tile(t), px);
+    let origins = cell_origins(&list, t, "AIRARE02", px);
+    assert!(origins.len() >= 12, "{} cells", origins.len());
+    let pairs = assert_lattice(&origins, "AIRARE02", px, true);
+    assert!(pairs >= 4, "{pairs} neighbouring cells");
+    // The anchor of the drawing is HPGL point box_min on the grid point:
+    // the first stroke point sits (p0 - box_min) from it.
+    let upm = f64::from(px) * 16.0;
+    let col_step = f64::from(def.cell_mm[0]) * upm;
+    let p0 = def.drawing.strokes[0].points[0];
+    let off = f64::from(p0[0] - def.box_min_units[0] as f32) * hpgl_scale(px);
+    let g = origins[0][0] - off;
+    let row0 = (origins[0][1] - f64::from(p0[1] - def.box_min_units[1] as f32) * hpgl_scale(px))
+        / (f64::from(def.cell_mm[1]) * upm);
+    let j = row0.round() as i64;
+    let shift = if j.rem_euclid(2) == 1 {
+        col_step / 2.0
+    } else {
+        0.0
+    };
+    let cols = (g - shift) / col_step;
+    assert!(
+        (cols - cols.round()).abs() * col_step < 1.0,
+        "grid point {g} is off the world grid"
+    );
+}
+
+#[test]
+fn vector_pattern_cells_line_up_across_tiles() {
+    // One grid for the world: the cells of two neighbouring tiles share
+    // rows, columns and the stagger.
+    let px = 1.0;
+    let left = tile_at(ll(40.07, -73.95), 15);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let ring = ring_units(
+        left,
+        &[
+            (-300.0, -300.0),
+            (8500.0, -300.0),
+            (8500.0, 4400.0),
+            (-300.0, 4400.0),
+        ],
+    );
+    let f = feature("AIRARE", Geometry::Area(vec![ring]), &[]);
+    let cell = hand_cell(10_000, square(at_units(left, 4096.0, 2048.0), 0.5), vec![f]);
+    let build = |t: TileId| {
+        build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings: other(),
+                px_per_mm: px,
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    let (a, b) = (build(left), build(right));
+    let mut all = cell_origins(&a, left, "AIRARE02", px);
+    let na = all.len();
+    all.extend(cell_origins(&b, right, "AIRARE02", px));
+    assert!(na >= 6 && all.len() > na + 5, "{na} and {}", all.len() - na);
+    assert_lattice(&all, "AIRARE02", px, true);
+}
+
+/// `v` without repeats (OBSTRN's portrayal lists its pattern twice, which
+/// is not this task's business: the second copy lies on the first).
+fn distinct(mut v: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    v.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+    v.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01);
+    v
+}
+
+#[test]
+fn foul_area_draws_bitmap_pattern() {
+    let px = LOGICAL_PX_PER_MM;
+    let def = lib().pattern("FOULAR01").unwrap();
+    let id = def.raster_symbol.expect("FOULAR01 is a bitmap pattern");
+    let t = tile_at(ll(40.07, -73.95), 15);
+    let (lo, hi) = (400.0, 3700.0);
+    let ring = ring_units(t, &[(lo, lo), (hi, lo), (hi, hi), (lo, hi)]);
+    let list = area_list(t, "OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")], ring, px);
+    let marks = distinct(
+        symbols(&list)
+            .into_iter()
+            .filter(|s| s.0 == id)
+            .map(|s| [f64::from(s.1[0]), f64::from(s.1[1])])
+            .collect(),
+    );
+    assert!(marks.len() >= 6, "{} bitmap marks", marks.len());
+    for p in &marks {
+        assert!(
+            (lo..=hi).contains(&p[0]) && (lo..=hi).contains(&p[1]),
+            "{p:?} outside the area"
+        );
+    }
+    // Stepped by the bitmap size alone, from the bitmap's corner: the mark
+    // is at the grid point plus the symbol's pivot.
+    let sym = &lib().symbols()[usize::from(id)];
+    let upm = f64::from(px) * 16.0;
+    let pivot = [
+        f64::from(sym.pivot[0]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+        f64::from(sym.pivot[1]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+    ];
+    let step = [
+        f64::from(def.cell_mm[0]) * upm,
+        f64::from(def.cell_mm[1]) * upm,
+    ];
+    let bitmap = [
+        f64::from(def.atlas_rect.unwrap()[2]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+        f64::from(def.atlas_rect.unwrap()[3]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+    ];
+    assert!((step[0] - bitmap[0]).abs() < 1e-6 && (step[1] - bitmap[1]).abs() < 1e-6);
+    let world: Vec<[f64; 2]> = marks
+        .iter()
+        .map(|p| {
+            [
+                p[0] + f64::from(t.x) * TILE_UNITS - pivot[0],
+                p[1] + f64::from(t.y) * TILE_UNITS - pivot[1],
+            ]
+        })
+        .collect();
+    let pairs = assert_lattice(&world, "FOULAR01", px, def.staggered);
+    assert!(pairs >= 3, "{pairs} neighbouring marks");
+    // Nothing else is drawn for the pattern: no lines of its colours.
+    assert!(def.drawing.strokes.is_empty());
+}
+
+#[test]
+fn bitmap_pattern_cells_line_up_across_tiles() {
+    let px = LOGICAL_PX_PER_MM;
+    let def = lib().pattern("FOULAR01").unwrap();
+    let id = def.raster_symbol.unwrap();
+    let left = tile_at(ll(40.07, -73.95), 15);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let ring = ring_units(
+        left,
+        &[
+            (-300.0, -300.0),
+            (8500.0, -300.0),
+            (8500.0, 4400.0),
+            (-300.0, 4400.0),
+        ],
+    );
+    let f = feature(
+        "OBSTRN",
+        Geometry::Area(vec![ring]),
+        &[("WATLEV", "3"), ("CATOBS", "6")],
+    );
+    let cell = hand_cell(10_000, square(at_units(left, 4096.0, 2048.0), 0.5), vec![f]);
+    let marks = |t: TileId| -> Vec<[f64; 2]> {
+        let list = build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings: other(),
+                px_per_mm: px,
+                ..request(t)
+            },
+            lib(),
+        );
+        distinct(
+            symbols(&list)
+                .into_iter()
+                .filter(|s| s.0 == id)
+                .map(|s| {
+                    [
+                        f64::from(s.1[0]) + f64::from(t.x) * TILE_UNITS,
+                        f64::from(s.1[1]) + f64::from(t.y) * TILE_UNITS,
+                    ]
+                })
+                .collect(),
+        )
+    };
+    let (a, b) = (marks(left), marks(right));
+    assert!(a.len() >= 6 && b.len() >= 6, "{} and {}", a.len(), b.len());
+    // Each mark belongs to one tile only.
+    for p in &a {
+        assert!(
+            !b.iter()
+                .any(|q| (q[0] - p[0]).abs() < 0.5 && (q[1] - p[1]).abs() < 0.5)
+        );
+    }
+    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+    assert_lattice(&all, "FOULAR01", px, def.staggered);
+}
+
+#[test]
+fn pattern_cell_across_tile_edge_drawn_by_both() {
+    // Some neighbouring tile pair has a drawing straddling its edge. Each
+    // tile draws its part, cut at the edge, and the two meet at one point.
+    let px = 4.0;
+    let def = lib().pattern("AIRARE02").unwrap();
+    let want = colour(&def.colours[0]);
+    let base = tile_at(ll(40.07, -73.95), 16);
+    let mut found = 0;
+    for dx in 0..40 {
+        let left = TileId {
+            x: base.x + dx,
+            ..base
+        };
+        let right = TileId {
+            x: left.x + 1,
+            ..left
+        };
+        let ring = ring_units(
+            left,
+            &[
+                (-300.0, -300.0),
+                (8500.0, -300.0),
+                (8500.0, 4400.0),
+                (-300.0, 4400.0),
+            ],
+        );
+        let f = feature("AIRARE", Geometry::Area(vec![ring]), &[]);
+        let cell = hand_cell(10_000, square(at_units(left, 4096.0, 2048.0), 0.5), vec![f]);
+        let build = |t: TileId| {
+            build_draw_list(
+                &[&cell],
+                &VectorRequest {
+                    settings: other(),
+                    px_per_mm: px,
+                    ..request(t)
+                },
+                lib(),
+            )
+        };
+        let (a, b) = (build(left), build(right));
+        // Points on the edge: x = 4096 on the left, x = 0 on the right.
+        let ends = |list: &DrawList, x: f64| -> Vec<i64> {
+            let mut v = Vec::new();
+            for (_, pts) in lines_in(list, want) {
+                for p in pts {
+                    if (f64::from(p[0]) - x).abs() < 1e-3 {
+                        v.push((f64::from(p[1]) * 4.0).round() as i64);
+                    }
+                }
+            }
+            v.sort_unstable();
+            v
+        };
+        let (l, r) = (ends(&a, TILE_UNITS), ends(&b, 0.0));
+        if l.is_empty() && r.is_empty() {
+            continue;
+        }
+        assert_eq!(l, r, "the cut ends meet at the edge (pair {dx})");
+        found += 1;
+    }
+    assert!(found >= 1, "no drawing straddled an edge in 40 tile pairs");
+}
+
+#[test]
+fn huge_area_pattern_is_capped() {
+    // A 1 degree square at z18 with a fine cell: far more cells than the
+    // cap in one tile. Built quickly, with at most 4096 cells.
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 18);
+    let drgare = feature(
+        "DRGARE",
+        Geometry::Area(vec![square(at, 0.5)]),
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+    );
+    let cell = hand_cell(10_000, square(at, 1.0), vec![drgare]);
+    let def = lib().pattern("DRGARE01").unwrap();
+    let want = colour(&def.colours[0]);
+    // 0.5 px/mm (the least the builder takes) makes a 3.5 mm cell 28
+    // units: about 21 000 cells in the tile.
+    let list = build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            px_per_mm: 0.5,
+            ..request(t)
+        },
+        lib(),
+    );
+    let n = lines_in(&list, want).len();
+    assert!(
+        n > 1000 && n <= 4096 * def.drawing.strokes.len(),
+        "{n} dots"
+    );
+}
+
+#[test]
+fn pattern_in_a_ring_of_many_vertices() {
+    // A 5 000-vertex circle, patterned finely: quick, every stroke inside,
+    // and the cells inside are all there.
+    let px = 0.5;
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let n = 5000;
+    let (cx, cy, r) = (2048.0, 2048.0, 400.0);
+    let pts: Vec<(f64, f64)> = (0..n)
+        .map(|i| {
+            let a = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let list = area_list(
+        t,
+        "DRGARE",
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+        ring_units(t, &pts),
+        px,
+    );
+    let took = started.elapsed().as_secs_f64();
+    assert!(took < 2.0, "{took} s");
+    let def = lib().pattern("DRGARE01").unwrap();
+    let dots = lines_in(&list, colour(&def.colours[0]));
+    let upm = f64::from(px) * 16.0;
+    let cell = f64::from(def.cell_mm[0]) * upm * f64::from(def.cell_mm[1]) * upm;
+    // Two dots a cell.
+    let expect = 2.0 * std::f64::consts::PI * r * r / cell;
+    assert!(
+        dots.len() as f64 > expect * 0.7 && (dots.len() as f64) < expect * 1.4,
+        "{} dots, about {expect} cells",
+        dots.len()
+    );
+    for (_, p) in &dots {
+        for q in p {
+            let d = (f64::from(q[0]) - cx).hypot(f64::from(q[1]) - cy);
+            assert!(d <= r + 0.5, "{q:?} is {d} from the centre");
+        }
+    }
+}
+
+#[test]
+fn same_named_symbol_not_used_for_vector_pattern() {
+    // AIRARE02 is both a pattern and a point symbol; the area draws the
+    // pattern's drawing, not the symbol.
+    let t = tile_at(ll(40.07, -73.95), 15);
+    let list = area_list(t, "AIRARE", &[], whole_tile(t), 1.0);
+    assert!(
+        !symbols(&list).iter().any(|s| s.0 == symbol_id("AIRARE02")),
+        "{:?}",
+        list.items.len()
+    );
+    assert!(!all_lines(&list).is_empty());
+}
+
+// ---- Pattern grids across 180 degrees ----
+
+/// A ring from lon 100 east across 180 to lon -100 (160 degrees wide).
+fn wide_across_ring() -> Vec<LatLon> {
+    vec![
+        ll(-50.0, 100.0),
+        ll(50.0, 100.0),
+        ll(50.0, -100.0),
+        ll(-50.0, -100.0),
+        ll(-50.0, 100.0),
+    ]
+}
+
+fn wide_across_cell(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
+    let f = with_bounds(
+        feature(class, Geometry::Area(vec![wide_across_ring()]), attrs),
+        Bounds {
+            south: -50.0,
+            west: 100.0,
+            north: 50.0,
+            east: -100.0,
+        },
+    );
+    PreparedCell::new(S57Cell {
+        name: "DH5ACRO2".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: Bounds {
+            south: -50.0,
+            west: 100.0,
+            north: 50.0,
+            east: -100.0,
+        },
+        coverage: vec![wide_across_ring()],
+        features: vec![f],
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    })
+}
+
+/// World units of a tile's point, taken east of 180 degrees (past one
+/// world width) when it is on the western half: one frame for both sides.
+fn unwrapped(p: [f64; 2], z: u8) -> [f64; 2] {
+    let w = TILE_UNITS * f64::from(1u32 << z);
+    [if p[0] < w / 2.0 { p[0] + w } else { p[0] }, p[1]]
+}
+
+fn build_px(cell: &PreparedCell, t: TileId, px: f32) -> DrawList {
+    build_draw_list(
+        &[cell],
+        &VectorRequest {
+            settings: other(),
+            px_per_mm: px,
+            ..request(t)
+        },
+        lib(),
+    )
+}
+
+#[test]
+fn pattern_grid_seamless_across_180() {
+    let px = 0.5;
+    let vector = wide_across_cell("AIRARE", &[]);
+    // The tiles either side of 180 at z3, and the one tile of z0 that
+    // holds both ends.
+    for (z, tiles) in [
+        (
+            3u8,
+            vec![
+                tile_at(ll(10.0, 170.0), 3),
+                tile_at(ll(10.0, -170.0), 3),
+                tile_at(ll(-10.0, 170.0), 3),
+                tile_at(ll(-10.0, -170.0), 3),
+            ],
+        ),
+        (0u8, vec![tile_at(ll(0.0, 0.0), 0)]),
+    ] {
+        let mut all: Vec<[f64; 2]> = Vec::new();
+        for t in &tiles {
+            let list = build_px(&vector, *t, px);
+            all.extend(
+                cell_origins(&list, *t, "AIRARE02", px)
+                    .into_iter()
+                    .map(|o| unwrapped(o, z)),
+            );
+        }
+        assert!(all.len() >= 10, "z{z}: {} cells", all.len());
+        // Both sides of 180 are there.
+        let w = TILE_UNITS * f64::from(1u32 << z);
+        assert!(
+            all.iter().any(|o| o[0] < w) && all.iter().any(|o| o[0] >= w),
+            "z{z}"
+        );
+        assert_lattice(&all, "AIRARE02", px, true);
+    }
+    // Bitmap marks: one lattice, and no mark doubled where copies meet.
+    let def = lib().pattern("FOULAR01").unwrap();
+    let id = def.raster_symbol.unwrap();
+    let foul = wide_across_cell("OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")]);
+    let t = tile_at(ll(0.0, 0.0), 0);
+    let list = build_px(&foul, t, px);
+    let marks = distinct(
+        symbols(&list)
+            .into_iter()
+            .filter(|s| s.0 == id)
+            .map(|s| unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0))
+            .collect(),
+    );
+    assert!(marks.len() >= 10, "{} marks", marks.len());
+    let sym = &lib().symbols()[usize::from(id)];
+    let upm = f64::from(px) * 16.0;
+    let pivot = [
+        f64::from(sym.pivot[0]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+        f64::from(sym.pivot[1]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+    ];
+    let grid: Vec<[f64; 2]> = marks
+        .iter()
+        .map(|m| [m[0] - pivot[0], m[1] - pivot[1]])
+        .collect();
+    assert_lattice(&grid, "FOULAR01", px, def.staggered);
+    let step = f64::from(def.cell_mm[0]) * upm;
+    for (i, a) in marks.iter().enumerate() {
+        for b in &marks[i + 1..] {
+            assert!(
+                (a[0] - b[0]).hypot(a[1] - b[1]) > step - 1.0,
+                "marks {a:?} and {b:?} are closer than one cell"
+            );
+        }
+    }
 }

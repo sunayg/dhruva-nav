@@ -349,6 +349,7 @@ class AnchorWatch extends ChangeNotifier {
         if (changed) notifyListeners();
       case EngineEventKind.follow:
       case EngineEventKind.chartsChanged:
+      case EngineEventKind.tidesChanged:
       // The MOB alarm is not the anchor watch's; the MOB screens use it.
       case EngineEventKind.mob:
         break;

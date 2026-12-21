@@ -24,3 +24,5 @@ A person releases a version by pushing a tag such as `v0.2.0`; CI builds the fil
 ## Licence
 
 GPL-3.0-or-later. See `LICENSE`.
+
+The built-in tide data has its own licences: see `crates/dhruva-tides/data/README.md`.

@@ -3,7 +3,7 @@
 #[path = "support/s57_writer.rs"]
 mod s57_writer;
 
-use dhruva_core::LatLon;
+use dhruva_core::{Bounds, LatLon, unwrap_lons};
 use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
 use s57_writer::{
     AROUND, BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
@@ -471,6 +471,158 @@ fn real_cells_open() {
         );
         assert!(!c.features.is_empty(), "{}: no features", p.display());
         assert!(!c.coverage.is_empty(), "{}: no coverage", p.display());
-        assert!(c.bounds.north > c.bounds.south && c.bounds.east > c.bounds.west);
+        assert!(c.bounds.north > c.bounds.south && c.bounds.lon_span_deg() > 0.0);
     }
+}
+
+// Cells across 180°.
+
+/// The test square moved to lon 179.95 .. -179.95, lat about -17.
+fn across_180() -> CellSpec {
+    CellSpec {
+        shift_deg: (-57.0, 253.95),
+        ..CellSpec::default()
+    }
+}
+
+fn unwrapped_span_deg(points: &[LatLon]) -> f64 {
+    let pts = unwrap_lons(points, points[0].lon);
+    let lo = pts.iter().map(|p| p.lon).fold(f64::MAX, f64::min);
+    let hi = pts.iter().map(|p| p.lon).fold(f64::MIN, f64::max);
+    hi - lo
+}
+
+fn bbox(south: f64, west: f64, north: f64, east: f64) -> Bounds {
+    Bounds {
+        south,
+        west,
+        north,
+        east,
+    }
+}
+
+#[test]
+fn cell_across_180_reads() {
+    let c = open(across_180());
+    assert!(c.bounds.west > c.bounds.east, "{:?}", c.bounds);
+    assert!(c.bounds.lon_span_deg() < 1.0, "{:?}", c.bounds);
+    let Geometry::Area(rings) = &feature(&c, "DEPARE").geometry else {
+        panic!("DEPARE is not an area");
+    };
+    // Points keep their sign: some east of 179, some west of -179.
+    let pts: Vec<&LatLon> = rings.iter().flatten().collect();
+    assert!(pts.iter().any(|p| p.lon > 179.0));
+    assert!(pts.iter().any(|p| p.lon < -179.0));
+    assert!(pts.iter().all(|p| p.lon.abs() > 179.0));
+    // Found from both sides of 180.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("DH5TEST1.000");
+    write_cell(&path, across_180());
+    let prepared = dhruva_s57::open_prepared(&path, dir.path()).unwrap();
+    for q in [
+        bbox(-16.99, 179.96, -16.95, 179.99),
+        bbox(-16.99, -179.99, -16.95, -179.96),
+    ] {
+        assert!(
+            prepared.features_in(&q).any(|f| f.class == "DEPARE"),
+            "{q:?}"
+        );
+    }
+}
+
+#[test]
+fn cell_across_180_without_coverage_has_wrapped_bounds() {
+    let c = open(CellSpec {
+        no_coverage: true,
+        ..across_180()
+    });
+    assert!(c.coverage.is_empty());
+    assert!(c.bounds.west > c.bounds.east, "{:?}", c.bounds);
+    assert!(c.bounds.lon_span_deg() < 1.0, "{:?}", c.bounds);
+}
+
+#[test]
+fn no_coverage_area_across_180_cuts_coverage() {
+    let c = open(CellSpec {
+        no_coverage_area: true,
+        ..across_180()
+    });
+    // The square's ring and the CATCOV 2 ring.
+    assert_eq!(c.coverage.len(), 2);
+}
+
+/// Opens a cell whose coverage is `ring`, which is too wide for a ring.
+fn wide_cell(ring: Vec<(f64, f64)>) -> S57Cell {
+    open(CellSpec {
+        coverage_override: Some(ring),
+        ..CellSpec::default()
+    })
+}
+
+fn assert_covers_nothing(c: &S57Cell) {
+    assert!(c.covers_nothing);
+    assert!(c.coverage.is_empty(), "{:?}", c.coverage);
+    assert_eq!((c.bounds.west, c.bounds.east), (-180.0, 180.0));
+    assert!(c.bounds.south <= c.bounds.north);
+    assert!(!c.features.is_empty());
+}
+
+#[test]
+fn cell_wrapping_world_opens_and_covers_nothing() {
+    let c = wide_cell(vec![
+        (10.0, -170.0),
+        (10.0, -50.0),
+        (11.0, 70.0),
+        (10.0, -170.0),
+    ]);
+    assert_covers_nothing(&c);
+    assert!(
+        c.bounds.south <= 10.0 && c.bounds.north >= 11.0,
+        "{:?}",
+        c.bounds
+    );
+    assert!(!cell().covers_nothing);
+}
+
+#[test]
+fn cell_spanning_half_the_world_opens_and_covers_nothing() {
+    // Closed, but 240 degrees wide.
+    let c = wide_cell(vec![
+        (10.0, -120.0),
+        (11.0, -60.0),
+        (11.0, 0.0),
+        (11.0, 60.0),
+        (10.0, 120.0),
+        (10.0, 60.0),
+        (10.0, 0.0),
+        (10.0, -60.0),
+        (10.0, -120.0),
+    ]);
+    assert_covers_nothing(&c);
+}
+
+#[test]
+fn wide_feature_is_dropped() {
+    let c = open(CellSpec {
+        wide_line: Some(vec![
+            (10.0, -170.0),
+            (10.0, -50.0),
+            (10.0, 70.0),
+            (10.0, 150.0),
+        ]),
+        ..CellSpec::default()
+    });
+    assert!(!c.features.is_empty());
+    for f in &c.features {
+        let pts: Vec<LatLon> = match &f.geometry {
+            Geometry::Point(p) => vec![*p],
+            Geometry::Soundings(s) => s.iter().map(|(p, _)| *p).collect(),
+            Geometry::Line(parts) | Geometry::Area(parts) => {
+                parts.iter().flatten().copied().collect()
+            }
+        };
+        assert!(unwrapped_span_deg(&pts) < 180.0, "{}", f.class);
+    }
+    // The line is gone; the coastline class is not otherwise in the cell.
+    assert!(c.features.iter().all(|f| f.class != "COALNE"));
 }

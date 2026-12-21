@@ -9,10 +9,12 @@ pub mod model;
 pub mod position;
 pub(crate) mod signal;
 pub mod store;
+pub mod tides;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use dhruva_s57::Prim;
+pub use dhruva_tides::{Prediction, StationInfo, StationState};
 #[doc(hidden)]
 pub use engine::TickStage;
 pub use engine::{
@@ -25,4 +27,5 @@ pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, Mo
 pub use model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 pub use store::Store;
+pub use tides::TideSourceInfo;
 pub use variation::{ModelInfo, ModelSource, Variation, VariationSource};

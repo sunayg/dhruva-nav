@@ -26,7 +26,7 @@ numbers and code names.
 - Ruling R9: follow S-52 DEPCNT02 ("default to the next deeper contour"), no cap at deep_m — a missing safety contour is a safety defect; spec says S-52 symbology — cost if wrong: our safety contour differs from OpenCPN's on some cells. Fix round 1 to the Task 6 implementer.
 - Ruling R10: QUAPOS lives on S-57 edges and the reader does not copy it to features, so SLCONS/QUAPOS low-accuracy styles never fire on real data — defer (reader change) to part 2 with updates; ledger for final review — cost if wrong: low-accuracy coastline not shown dashed until part 2.
 - Ruling R11: painter semantics left open by the format (dash/dot pattern lengths, vjust anchor meaning, ClipOut fill rule = even-odd, Text size_px = em size, px units) are defined by Task 9 (engine painter = reference) and written into drawlist.rs module docs there; Task 12 copies them — cost if wrong: app and engine images differ slightly.
-- Ruling R13: AP/LC whose pattern/style has only a vector (HPGL) definition fall back to no fill / plain line in the style's colour in part 1 — drawing HPGL is not in the plan; colour and line still show the boundary — cost if wrong: patterned areas and complex lines look plainer than OpenCPN until a follow-up. Final review must list it as a known gap.
+- Ruling R13: AP/LC whose pattern/style has only a vector (HPGL) definition fall back to no fill / plain line in the style's colour in part 1 — drawing HPGL is not in the plan; colour and line still show the boundary — cost if wrong: patterned areas and complex lines look plainer than OpenCPN until a follow-up. Final review must list it as a known gap. **Resolved** by `2026-12-21-vector-hpgl-and-180.md`: HPGL line styles and patterns now draw as OpenCPN does (R37–R44).
 - Ruling R14: SCAMIN uses the true screen scale at px_per_mm (S-52 defines SCAMIN against display scale; OpenCPN does the same from display DPI). Task 10 (quilt) must use the same scale definition as the builder so chart choice and SCAMIN agree — cost if wrong: soundings appear one zoom later than a user might expect.
 - Ruling R15 (carry to Task 9 and Task 12): symbols and text are emitted only by the tile holding their anchor; painters must NOT clip Symbol/Text items to the tile bounds (triangles/lines may be clipped). Task 12's flutter layer must allow overflow beyond a tile.
 - Ruling R15 amended: painters clip Triangles and Lines to the tile rect; Symbol and Text are drawn unclipped (only the anchor tile emits them). Builder clips lines to tile + BUFFER, areas exactly.
@@ -55,6 +55,22 @@ numbers and code names.
 - Ruling R35 (amends R33): draw-list Text items carry an "important" flag (S-52 text group < 20); the Dart label pass runs two rounds across all tiles, important first, then the rest; tile order breaks ties. Format bump, fixture, both decoders, Rust painter updated. — cost if wrong: one byte per text item.
 - Ruling R36: GPU speed approach — measure on the Linux desktop in profile mode (relative numbers only), then rasterize each vector tile's geometry once into a cached ui.Image (per tile, zoom, generation, colour mode, px_per_mm), bounded in bytes; labels and symbols stay live so screen-wide de-clutter keeps working. Retest on the Tab A8 when Test Lab quota resets. — cost if wrong: slight blur during pinch zoom until the new zoom's tiles render; a memory budget to tune.
 
+Rulings of `2026-12-21-vector-hpgl-and-180.md` (HPGL line styles and patterns,
+cells across 180°). The design is `specs/2026-12-21-vector-hpgl-and-180-design.md`.
+
+- Ruling R37: the builder expands HPGL into ordinary `Line` and `Triangles` items (and `Symbol` items for bitmap patterns), in tile units, with colours as S-52 tokens. No draw-list format change, no Dart or bridge change; both painters draw it alike, and Night follows S-52 with no white. This departs from the first design's "the library is sent to the app once"; the user approved it on 2026-12-21. — cost if wrong: draw lists are bigger where there are patterns (bounded: 4096 repeats and 4096 pattern cells per feature per tile, none under 1 mm); sending the library once would need a format change and new Dart code. Known limit: the app's painter (`vector_painter.dart`) sends every `Symbol` item to its label pass, so bitmap pattern marks draw over lines and contours and are redrawn every frame, while the engine painter keeps them in the pattern rank; the app and headless images differ in the draw order of bitmap pattern marks until a follow-up.
+- Ruling R38: the tick side of an asymmetric line style (the T of ENTRES51, ADMARE01) falls inside the area. HPGL +y, turned with the line, lies to the right of travel; Dhruva rings run with the area on the right. OpenCPN assumes one fixed winding. Tests pin it on rings and on the reader's edge strokes. — cost if wrong: ticks point out of the area on every symbolised edge.
+- Ruling R39: pattern rows are staggered only for patterns marked `S`, as OpenCPN's non-GL fill does (`s52plib.cpp:8669`). OpenCPN's GL shader staggers every pattern: the compiled AP fragment shader (`s52shaders.cpp:310-329`; the variant at 287-307 is `#if 0`) shifts alternate rows at 324-325 and never reads `staggerFactor`, which `s52plib.cpp:10002-10005` sets only for staggered patterns. Spacing type `V` is drawn as constant (OpenCPN never reads it). Complex-line repeats follow `RenderLC`. — cost if wrong: some patterns look a half-cell off from OpenCPN's GL view; one flag.
+- Ruling R40: bitmap area patterns (eight, FOULAR01 among them) repeat at the bitmap size only, as OpenCPN does (`chartsymbols.cpp:572–578`, `s52plib.cpp:10224–10225`). The minimum distance applies only to vector patterns. A bitmap is drawn whole at each grid point inside the area, so a mark may overhang the edge by up to its own size; OpenCPN clips exactly and a `Symbol` cannot be clipped. — cost if wrong: marks too close or too far apart, or a mark that pokes over an area's edge. Known limit: in the app, bitmap pattern marks (`Symbol` items) are drawn in the label pass, over lines and contours, not at the pattern rank as in the engine painter (see R37).
+- Ruling R41: a pattern grid is fixed per feature, in one canonical world copy. A patterned area across 180° keeps one seamless lattice on both sides, and tiles line up. — cost if wrong: a seam or a shifted lattice at 180°.
+- Ruling R42 (amends design decision 11): a cell 180° or more wide, or whose coverage wraps the world, still opens. It gets full-width bounds and empty coverage and is flagged `covers_nothing`: it cuts nothing (no raster mask, no coarser-cell cut) but is still drawn and still picked within its band. It is not refused. A single feature 180° or more wide is dropped with a warning naming the cell and the class, since it cannot be drawn without sweeping the world. Neither panics. — cost if wrong: a chart that OpenCPN would refuse is shown, and its band may overdraw coarser charts' detail; or one huge feature is missing.
+- Ruling R43: complex-line thinning (Douglas-Peucker at 2 px) keeps only the end points; OpenCPN's `reduceLOD` also keeps point n−2 and only thins paths over 5 points. It has a work budget and falls back to the unthinned path. — cost if wrong: a repeat or two differs near the end of a line; a very long path draws more repeats than needed (still capped).
+- Ruling R44: PLNRTE03 is a fill-only line style (a filled circle), so "every line style has a stroke" does not hold. Lines ignore `ST` opacity (draw-list lines have no alpha). — cost if wrong: a route mark looks solid where OpenCPN shades it.
+- Known limit: rings and closed lines under about 0.25 px across now draw as specks at low zoom (bounded, at most 16 points); before this work they were dropped.
+- Known limit: a `covers_nothing` cell counts in `quilt.rs` as an overlapping neighbour of every chart in its latitude band, which can change zoom ranges (rare).
+- Known limit: a feature that circles a pole is dropped, because its unwrapped ring spans 360°.
+- Known: OBSTRN CATOBS 6 portrayal emits `AP(FOULAR01)` twice. This is older than this work and is not fixed here.
+
 ## Deferred items
 
 - Task 1: minor (deferred): no tests for nested groups / nA(m) / delimited I / Float(Some(n)) / Unsupported paths.
@@ -64,11 +80,9 @@ numbers and code names.
 - Task 1: minor (deferred): MAX_NESTING inserted between MAX_FORMATS doc comment and const — doc comments swapped.
 - Task 2: minor (deferred): broken ring chain closed with a straight line; leftovers become extra exterior rings (geometry.rs:117,127) — consider dropping rings where at != start.
 - Task 2: minor (deferred): area ORNT untested by unit tests (signed-area normalisation masks it).
-- Task 2: minor (deferred): real_cells_open asserts east > west, fails on 180° cells; no-coverage bounds fallback ignores 180°.
 - Task 2: minor (deferred): NALL=1 test writes UTF-8 not Latin-1.
 - Task 3: minor (deferred): size+mtime stale check trusts same-size rewrite within mtime grain (FAT/exFAT 2 s) — document.
 - Task 3: minor (deferred): vacuous edition comparison (want.edition = header.edition).
-- Task 3: minor (deferred): wrapped-grid branches untested/dead (cell bounds never wrap).
 - Task 3: minor (deferred): lon_ranges duplicated from Bounds::lon_ranges.
 - Task 3: minor (deferred): .dpc doesn't store canonical path; 64-bit hash collision trusted.
 - Task 3: minor (deferred): whole-cell features pushed into all 4096 buckets.
@@ -84,7 +98,6 @@ numbers and code names.
 - Task 5: minor (deferred): lib.rs both pub mod instruction and re-exports.
 - Task 5: minor (deferred): NEWOBJ01 referenced by SY/LC but no such symbol/pattern defined; no test for dangling names. Carry to Task 8: unknown symbol/pattern name → draw QUESMRK1, never panic.
 - Task 6: minor (deferred): bad_attribute_values_never_panic uses one value for all attrs; SECTR2 1e39 overflows f32 → Unparsed arc → QUESMRK1; sweep >360° not normalised (Task 8 must expect or port normalises).
-- Task 6: minor (deferred): inside() ignores antimeridian.
 - Task 6: minor (deferred): unit names missing (_m, _nm, _mm, _deg) in obstrn.rs, wrecks.rs, lights.rs (CLAUDE.md rule) — final review should require fixing.
 - Task 6: minor (deferred): contours() repeats csp::num logic.
 - Task 6: minor (deferred): isolated_danger runs twice per promoted OBSTRN/WRECKS — watch in Task 14 timing.
@@ -107,7 +120,7 @@ numbers and code names.
 - Task 9: minor (deferred): per-ClipOut full-tile masks, per-glyph recolour Vec, per-call colour table — watch in Task 14 timing.
 - Task 9: minor (deferred): night AA blend of two night colours not proven < 180 (holds for real table).
 - Task 9b: minor (deferred): capped-add ClipOut can over-cut one edge pixel on overlapping rings (note in comment); forced label with non-finite box still dropped (likely unreachable); rotation not normalised to 0..360; duplicate symbol names could disagree on V/R.
-- Task 10: minor (deferred): M_COVR holes not handled; rings near 180° may clip wrongly.
+- Task 10: minor (deferred): M_COVR holes not handled.
 - Task 10: minor (deferred): cold-cell duplicate loads (no in-flight guard); over-budget cell never kept; scan decodes every cell for metadata (cache a header); EncChart::open makes its own 256 MiB cache (doc as test-only); no test for .dpc corrupted after scan; per-miss allocations (coverage clones, canvas clone).
 - Task 11: minor (deferred): item 2 tested only via rescan (add group/hide test); no test proves CellContext borrow; corrupt stored s52 only on stderr (safety-relevant: carry to final review — surface like anchor_restore_error); render_tile_with_vectors takes two snapshots; CacheKey raw px_per_mm bits; Library::builtin() first parse may block UI (warm in Engine::open).
 - Task 13: minor (deferred): engine value with >2 decimals shows rounded and reads as "Not saved" (compare after rounding); hint shifts layout; error-box literals not in DhruvaSizes.

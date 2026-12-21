@@ -19,6 +19,11 @@ import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
+import '../tides/tide_layer.dart';
+import '../tides/tide_panel.dart';
+import '../tides/tide_prefs.dart';
+import '../tides/tide_refresh.dart';
+import '../tides/tides_layer_switch.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../mob/mob_button.dart';
@@ -60,6 +65,7 @@ class ChartScreen extends StatefulWidget {
     required this.onSetFolded,
     this.mapController,
     this.gpsOff,
+    this.tidePrefs,
   });
 
   final EngineApi api;
@@ -95,6 +101,9 @@ class ChartScreen extends StatefulWidget {
   final ValueChanged<bool> onSetFolded;
   final MapController? mapController;
 
+  /// The tide preferences (the app owns them); defaults if none.
+  final TidePrefsController? tidePrefs;
+
   /// Where the chart opens before any fix: Mumbai.
   static const home = LatLng(18.92, 72.83);
   static const homeZoom = 9.0;
@@ -112,6 +121,13 @@ class _ChartScreenState extends State<ChartScreen> {
   );
   StreamSubscription<EngineEventDto>? _sub;
   bool _mapReady = false;
+  late final TidePrefsController _tidePrefs =
+      widget.tidePrefs ?? TidePrefsController();
+  String? _tidePanelId; // the station in the Compact side panel
+  late final TideStationsController _tides = TideStationsController(
+    api: widget.api,
+    prefs: _tidePrefs,
+  );
 
   /// Bumped when the chart set or the S-52 settings change (the engine
   /// sends chartsChanged for both), to rebuild the tile layers.
@@ -356,6 +372,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _sub?.cancel();
+    _tides.dispose();
     _hover.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -408,6 +425,8 @@ class _ChartScreenState extends State<ChartScreen> {
           _readGroups();
           _readS52RestoreError();
         });
+      case EngineEventKind.tidesChanged:
+        _tides.refreshNow();
     }
   }
 
@@ -448,6 +467,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _onMapMoved(MapCamera camera, bool hasGesture) {
     if (hasGesture && _following) setState(() => _following = false);
+    _tides.viewChanged(TideView.fromCamera(camera));
   }
 
   // Marks.
@@ -863,6 +883,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 recording ? 'Stop recording' : 'Start recording',
                 _toggleRecording,
               ),
+              TidesLayerSwitch(prefs: _tidePrefs),
               item(Icons.anchor, 'Anchor', _openAnchor),
               item(Icons.settings, 'Settings', _openSettings),
             ],
@@ -884,6 +905,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onSizeChanged: widget.onSetSize,
           bearings: widget.bearingsListenable,
           onBearingsChanged: widget.onSetBearings,
+          tidePrefs: _tidePrefs,
           mapCentre: () => _mapReady
               ? _map.camera.center
               : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos)),
@@ -1031,7 +1053,11 @@ class _ChartScreenState extends State<ChartScreen> {
                   ],
                 ),
               ),
-              Expanded(
+              TideBeside(
+                api: widget.api,
+                prefs: _tidePrefs,
+                stationId: _tidePanelId,
+                onClose: () => setState(() => _tidePanelId = null),
                 child: Stack(
                   children: [
                     MouseRegion(
@@ -1055,7 +1081,12 @@ class _ChartScreenState extends State<ChartScreen> {
                             flags:
                                 InteractiveFlag.all & ~InteractiveFlag.rotate,
                           ),
-                          onMapReady: () => _mapReady = true,
+                          onMapReady: () {
+                            _mapReady = true;
+                            _tides.viewChanged(
+                              TideView.fromCamera(_map.camera),
+                            );
+                          },
                           onPositionChanged: _onMapMoved,
                           onTap: (_, at) => _onMapTap(at),
                           onLongPress: (_, at) => _dropMark(at),
@@ -1085,6 +1116,17 @@ class _ChartScreenState extends State<ChartScreen> {
                               route: _activeRoute!,
                               nextIndex: _follow?.nextIndex,
                             ),
+                          TideStationsLayer(
+                            controller: _tides,
+                            onTap: (id) => showTidePanel(
+                              context,
+                              api: widget.api,
+                              prefs: _tidePrefs,
+                              id: id,
+                              openSide: (id) =>
+                                  setState(() => _tidePanelId = id),
+                            ),
+                          ),
                           MarksLayer(marks: _marks, onTap: _openMark),
                           MobLayer(mob: widget.mob, onTapMark: _openMobMark),
                           if (widget.watch.config case final cfg?)

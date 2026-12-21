@@ -14,7 +14,7 @@ use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartKind, ChartSource};
-use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px};
+use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -185,27 +185,50 @@ fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
         return Clip::None;
     };
     let (ox, oy) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    let world = 256.0 * (1u64 << tile.z) as f64;
     for c in charts {
         let mut pb = tiny_skia::PathBuilder::new();
         for ring in c.coverage() {
-            let pts: Vec<(f64, f64)> = ring
-                .iter()
-                .map(|p| {
-                    let (x, y) = lonlat_to_world_px(*p, tile.z);
-                    (x - ox, y - oy)
-                })
-                .collect();
-            // Each ring cut to the same square keeps the even-odd count
-            // of every point inside it.
-            let pts = clip_ring(&pts, -MASK_MARGIN_PX, 256.0 + MASK_MARGIN_PX);
-            if pts.len() < 3 {
+            let Some(first) = ring.first() else {
+                continue;
+            };
+            // Unwrapped from its first point, a ring across 180 degrees
+            // keeps its shape; one 180 degrees wide or more has no sound
+            // reading and covers nothing.
+            let unwrapped = unwrap_lons(&ring, first.lon);
+            let xs = unwrapped.iter().map(|p| lonlat_to_world_px(*p, tile.z).0);
+            let (min_x, max_x) =
+                xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            if !(min_x.is_finite() && max_x.is_finite()) || max_x - min_x >= world / 2.0 {
                 continue;
             }
-            pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
-            for p in &pts[1..] {
-                pb.line_to(p.0 as f32, p.1 as f32);
+            // One copy per world the ring meets the tile in.
+            for off in wrap_offsets(
+                min_x,
+                max_x,
+                world,
+                ox - MASK_MARGIN_PX,
+                ox + 256.0 + MASK_MARGIN_PX,
+            ) {
+                let pts: Vec<(f64, f64)> = unwrapped
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = lonlat_to_world_px(*p, tile.z);
+                        (x + off - ox, y - oy)
+                    })
+                    .collect();
+                // Each ring cut to the same square keeps the even-odd
+                // count of every point inside it.
+                let pts = clip_ring(&pts, -MASK_MARGIN_PX, 256.0 + MASK_MARGIN_PX);
+                if pts.len() < 3 {
+                    continue;
+                }
+                pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
+                for p in &pts[1..] {
+                    pb.line_to(p.0 as f32, p.1 as f32);
+                }
+                pb.close();
             }
-            pb.close();
         }
         // One fill per chart: the mask keeps what earlier charts covered.
         if let Some(path) = pb.finish() {
@@ -299,4 +322,123 @@ fn encode_png(canvas: &tiny_skia::Pixmap) -> Result<Vec<u8>, ChartError> {
         .write_image(&rgba, 256, 256, ExtendedColorType::Rgba8)
         .map_err(|e| ChartError::Unsupported(format!("PNG encoding failed: {e}")))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ChartError;
+    use crate::source::ChartInfo;
+    use dhruva_core::{Bounds, LatLon};
+    use std::path::PathBuf;
+
+    /// A chart with fixed coverage rings.
+    struct Fake {
+        info: ChartInfo,
+        rings: Vec<Vec<LatLon>>,
+    }
+
+    impl ChartSource for Fake {
+        fn info(&self) -> &ChartInfo {
+            &self.info
+        }
+        fn coverage(&self) -> Vec<Vec<LatLon>> {
+            self.rings.clone()
+        }
+        fn render_into(
+            &self,
+            _: TileId,
+            _: ColourMode,
+            _: &mut tiny_skia::Pixmap,
+        ) -> Result<(), ChartError> {
+            Ok(())
+        }
+    }
+
+    fn fake(rings: Vec<Vec<LatLon>>) -> Arc<dyn ChartSource> {
+        Arc::new(Fake {
+            info: ChartInfo {
+                path: PathBuf::from("fake"),
+                name: "fake".into(),
+                kind: ChartKind::Enc,
+                bounds: Bounds {
+                    south: -17.0,
+                    west: 179.9,
+                    north: -16.0,
+                    east: -179.9,
+                },
+                scale: 50_000,
+            },
+            rings,
+        })
+    }
+
+    fn ll(lat: f64, lon: f64) -> LatLon {
+        LatLon { lat, lon }
+    }
+
+    fn tile_at(p: LatLon, z: u8) -> TileId {
+        let (x, y) = lonlat_to_world_px(p, z);
+        TileId {
+            z,
+            x: (x / 256.0) as u32,
+            y: (y / 256.0) as u32,
+        }
+    }
+
+    fn kind(c: &Clip) -> &'static str {
+        match c {
+            Clip::None => "None",
+            Clip::Full => "Full",
+            Clip::Part(_) => "Part",
+        }
+    }
+
+    #[test]
+    fn coverage_mask_across_180() {
+        // Lat -17..-16, lon 179.9 .. -179.9, ring points in order.
+        let c = fake(vec![vec![
+            ll(-17.0, 179.9),
+            ll(-17.0, -179.9),
+            ll(-16.0, -179.9),
+            ll(-16.0, 179.9),
+        ]]);
+        let charts = [&c];
+        for (lat, lon, want) in [
+            (-16.5, 179.95, "Part"),
+            (-16.5, -179.95, "Part"),
+            (-16.5, 0.0, "None"),
+        ] {
+            let t = tile_at(ll(lat, lon), 2);
+            assert_eq!(kind(&coverage_clip(t, &charts)), want, "at {lat},{lon}");
+        }
+        // The same at a deeper zoom.
+        for lon in [179.95, -179.95] {
+            let t = tile_at(ll(-16.5, lon), 8);
+            assert_eq!(kind(&coverage_clip(t, &charts)), "Part", "z8 at {lon}");
+        }
+    }
+
+    #[test]
+    fn empty_coverage_covers_nothing() {
+        // A cell that covers nothing reports no rings.
+        let c = fake(vec![]);
+        let t = tile_at(ll(-16.5, 179.95), 2);
+        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+    }
+
+    #[test]
+    fn ring_180_wide_or_more_is_skipped() {
+        // A ring 270 degrees wide (unwrapped) must not fill tiles.
+        let c = fake(vec![vec![
+            ll(-17.0, 0.0),
+            ll(-17.0, 100.0),
+            ll(-17.0, 200.0),
+            ll(-17.0, 270.0),
+            ll(-16.0, 270.0),
+            ll(-16.0, 0.0),
+        ]]);
+        let t = tile_at(ll(-16.5, 50.0), 2);
+        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+    }
 }

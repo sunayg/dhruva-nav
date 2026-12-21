@@ -102,6 +102,7 @@ fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> Prepa
         bounds: bounds_of(&coverage),
         coverage: vec![coverage],
         features,
+        covers_nothing: false,
         update_issues: Vec::new(),
     })
 }
@@ -468,4 +469,123 @@ fn pick_uses_layer_tile_zoom() {
     assert!(!has_buoy(n + 0.4));
     assert!(has_buoy(n + 0.6), "drawn at tile zoom {}", n + 1.0);
     assert!(has_buoy(n + 1.0));
+}
+
+#[test]
+fn pick_across_180_both_sides() {
+    let ring = vec![
+        ll(-17.0, 179.9),
+        ll(-16.0, 179.9),
+        ll(-16.0, -179.9),
+        ll(-17.0, -179.9),
+        ll(-17.0, 179.9),
+    ];
+    let b = Bounds {
+        south: -17.0,
+        west: 179.9,
+        north: -16.0,
+        east: -179.9,
+    };
+    let mut depare = feature(
+        "DEPARE",
+        Geometry::Area(vec![ring.clone()]),
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+    );
+    depare.bounds = b;
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5ACROS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: b,
+        coverage: vec![ring],
+        features: vec![depare],
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    });
+    let cells = [&cell];
+    for zoom in [0.0, 1.0, 2.0, 12.0] {
+        for lon in [179.95, -179.95] {
+            let got = classes(&cells, &pick(&cells, &request(ll(-16.5, lon), zoom), lib()));
+            assert_eq!(got, ["DEPARE"], "at lon {lon}, zoom {zoom}");
+        }
+        // Outside the box on either side: nothing.
+        for lon in [179.8, -179.8, 0.0] {
+            let got = classes(&cells, &pick(&cells, &request(ll(-16.5, lon), zoom), lib()));
+            assert!(got.is_empty(), "at lon {lon}, zoom {zoom}: {got:?}");
+        }
+    }
+}
+
+fn depare_box(west: f64, east: f64) -> Feature {
+    let ring = vec![
+        ll(-17.0, west),
+        ll(-16.0, west),
+        ll(-16.0, east),
+        ll(-17.0, east),
+        ll(-17.0, west),
+    ];
+    feature(
+        "DEPARE",
+        Geometry::Area(vec![ring]),
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+    )
+}
+
+fn cell_without_coverage(b: Bounds, covers_nothing: bool, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5WIDE4".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: b,
+        coverage: Vec::new(),
+        covers_nothing,
+        features,
+        update_issues: Vec::new(),
+    })
+}
+
+#[test]
+fn pick_in_a_covers_nothing_cell() {
+    let b = Bounds {
+        south: -18.0,
+        west: -180.0,
+        north: -15.0,
+        east: 180.0,
+    };
+    let mut near_180 = depare_box(179.9, -179.9);
+    near_180.bounds = Bounds {
+        south: -17.0,
+        west: 179.9,
+        north: -16.0,
+        east: -179.9,
+    };
+    let cell = cell_without_coverage(b, true, vec![near_180, depare_box(-10.0, 10.0)]);
+    let cells = [&cell];
+    for (lon, want) in [(179.95, 1), (-179.95, 1), (0.0, 1), (90.0, 0)] {
+        let got = classes(&cells, &pick(&cells, &request(ll(-16.5, lon), 10.0), lib()));
+        assert_eq!(got.len(), want, "at lon {lon}: {got:?}");
+    }
+    // Outside its latitude band nothing is covered.
+    assert!(classes(&cells, &pick(&cells, &request(ll(-30.0, 0.0), 10.0), lib())).is_empty());
+}
+
+#[test]
+fn pick_in_a_cell_with_wide_bounds_and_no_coverage() {
+    // Bounds -170..170 (not across 180) are 340 degrees wide.
+    let b = Bounds {
+        south: -18.0,
+        west: -170.0,
+        north: -15.0,
+        east: 170.0,
+    };
+    let cell = cell_without_coverage(b, false, vec![depare_box(-10.0, 10.0)]);
+    let cells = [&cell];
+    let got = |lon: f64| classes(&cells, &pick(&cells, &request(ll(-16.5, lon), 10.0), lib()));
+    assert_eq!(got(0.0), ["DEPARE"]);
+    assert!(got(175.0).is_empty());
+    assert!(got(-175.0).is_empty());
 }

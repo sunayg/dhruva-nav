@@ -1,0 +1,16 @@
+[package]
+name = "dhruva-tides"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+dhruva-core = { path = "../dhruva-core" }
+chrono.workspace = true
+chrono-tz.workspace = true
+lru.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "dhruva-tides-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dhruva-tides = { path = ".." }
+
+[[bin]]
+name = "tcd"
+path = "fuzz_targets/tcd.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the main workspace.
+[workspace]

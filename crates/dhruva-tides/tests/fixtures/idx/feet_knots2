@@ -1,0 +1,46 @@
+# Invented test data. Not real stations.
+# Number of constituents
+3
+# Constituent speeds
+M2   28.9841042
+S2   30.0000000
+K1   15.0410686
+# First year
+2026
+# Number of years
+3
+# Equilibrium arguments
+M2
+100.00 200.00 300.00
+S2
+0.00 90.00 180.00
+K1
+10.50 20.50 30.50
+*END*
+# Node factors
+3
+M2
+1.0100 1.0200 1.0300
+S2
+1.0000 1.0000 1.0000
+K1
+0.9000 0.9100 0.9200
+*END*
+Feetville, Footland
+10:00 :Australia/Hobart
+4.0000 feet
+M2 2.0000 50.00
+S2 0.5000 60.00
+K1 0.2000 70.00
+Squid Narrows Current
+10:30 :Australia/Adelaide
+0.0000 knots^2
+M2 3.0000 80.00
+S2 1.0000 90.00
+K1 0.5000 100.00
+Plain Knot Strait Current
+-03:30 :America/St_Johns
+0.1000 knots
+M2 1.0000 110.00
+S2 0.2000 120.00
+K1 0.1000 130.00
