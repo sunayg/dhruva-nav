@@ -3,7 +3,7 @@
 
 Date: 2026-12-21. Status: approach and open questions answered by the user
 (2026-12-21, passed on by the coordinator session). Independent review done
-(see §14). No plan and no code yet.
+(see §15). No plan and no code yet.
 
 Builds on: `2026-12-19-dhruva-nav-design.md` §8 stage 4, and the approved
 "what shows on the chart" design (`2026-12-21-what-shows-on-the-chart-design.md`,
@@ -20,7 +20,7 @@ design, the code as it stands, or the user's answers below.
 
 1. **Isolation: plugins run in a separate plugin-host process** (approach B,
    §5). The engine process never runs plugin code. Android goes first as a
-   spike (§12). If the spike fails, Android falls back to running the host
+   spike (§13). If the spike fails, Android falls back to running the host
    inside the engine process (approach C) and the app says so plainly in
    Settings → Plugins; Linux stays on B.
 2. **Runtime: Wasmtime, on a long-term-support release**, with the Cranelift
@@ -29,7 +29,7 @@ design, the code as it stands, or the user's answers below.
 3. **Licence.** Dhruva stays GPL-3.0-or-later. The plugin API files (WIT) and
    the plugin SDK are **"Apache-2.0 OR MIT"**, so any plugin author can copy
    them. This is the one exception to CLAUDE.md's "every file GPL" rule
-   (§11).
+   so far (§11); §11.6 proposes a second, waiting for the user's yes.
 4. **Commercial plugins are welcome**, including closed ones where the law
    allows. The design must say what Dhruva promises plugin authors, which
    plugin shapes a closed plugin may take, and the open legal risk (§11).
@@ -109,6 +109,7 @@ Anti-goals (failure even if it works):
 | A crashing, hanging or memory-hungry plugin is stopped and named; the app carries on | Separate process, per-call time limits, per-plugin memory caps, a supervisor that restarts the host and names the plugin (§6.3, §6.4) |
 | Plugin changes to routes, alarms or settings are drafts | The drafts queue (§9.5); there is no API that changes them directly |
 | Plugins can be turned off | Per plugin, all at once, and a start without plugins (§8.4) |
+| Engine never waits on plugins | Host messages are untrusted and never block the engine (§6.7) |
 | Caches and memory stay bounded | Every store has a byte or entry cap (§6.6) |
 | Rust holds the logic; Dart only shows | Plugin manager, drafts, layers, panels and settings live in the engine; Dart renders what the engine gives it (§9) |
 | Both UI sizes, Day, Dusk and Night | Plugins send no sizes and no raw colours; the app draws every plugin widget from `DhruvaSizes` and `DhruvaColors` (§9.1, §9.8) |
@@ -161,8 +162,8 @@ route activation, plugin-owned alarms, the unchecked catalogue.
 | Approach | For | Against | |
 |---|---|---|---|
 | A. Wasmtime inside the engine process, on worker threads with epoch deadlines and memory caps | Simplest and fastest; no copying between processes | Wasmtime's own advisories in December 2026 include guest-triggered host panics and aborts (R2.5, verified at the source), and `ResourceLimiter` does not cap the runtime's own memory (R2.5). An abort cannot be caught. One bad plugin could kill the engine, and the anchor and MOB alarms with it. | Rejected |
-| **B. A separate plugin-host process** (the same Rust code base, its own entry point), talking to the engine by messages | A plugin crash, abort or memory blow-up kills only the host process. The engine names the plugin, restarts the host without it, and alarms are untouched. The OS caps the process's memory. The message boundary also suits licences (§11). | Data is copied between processes; a second process to supervise; on Android a separate-process service, which must be proven | **Chosen** |
-| C. A now, with every boundary shaped as messages so B can be swapped in later | Less work in stage 4 | Leaves the crash risk until later | Fallback for Android only, if the spike fails (§12) |
+| **B. A separate plugin-host process** (the same Rust code base, its own entry point), talking to the engine by messages | A plugin crash, abort or memory blow-up kills only the host process. The engine names the plugin, restarts the host without it, and alarms are untouched. Its memory is watched and capped as a whole. On Android it can run with none of the app's permissions. The message boundary also suits licences (§11). | Data is copied between processes; a second process to supervise; on Android a separate-process service, which must be proven | **Chosen** |
+| C. A now, with every boundary shaped as messages so B can be swapped in later | Less work in stage 4 | Leaves the crash risk until later | Fallback for Android only, if the spike fails (§13) |
 
 Also ruled out early: native plugins (the stage 4 decision is WebAssembly),
 and scripting languages (Lua, JavaScript), which give neither one portable
@@ -198,49 +199,83 @@ binary for Rust-heavy work like routing nor a typed API.
 ### 6.1 Overview
 
 ```
- Flutter app ──EngineApi── Engine (Rust, engine process) ──messages── Plugin host (Rust, own process)
+ Flutter app ──EngineApi── Engine (Rust, engine process) ──messages── Plugin host (own process)
  (shows)                    │ plugin manager & supervisor              │ Wasmtime (Cranelift)
-                            │ permissions, settings, storage quotas    │ one Store per plugin
+                            │ permissions, quotas (enforced here)      │ one Store per plugin
                             │ drafts queue (shared with AI, stage 6)   │ epoch deadlines,
-                            │ layer store → draw lists, raster tiles   │ memory caps
-                            │ field store (weather grids)              │
-                            │ panels, notices, time bar, network broker│
-                            │ anchor, MOB, route following (no plugin  │
-                            │   code anywhere near them)               │
+                            │ plugin layer store → draw lists          │ memory caps
+                            │ panels, notices, plugin settings         │ no network, no files
+                            │ network broker, file access (stage 5)    │ of its own
+                            │ anchor, MOB, route following: never wait │
+                            │   on any of the above                    │
 ```
 
 - **Engine process:** the app's process (Flutter plus the Rust engine), or
   `dhruvad` when headless (stage 6). It keeps everything a plugin has given
-  it (layers, fields, panels, drafts) and serves it. It never loads
-  Wasmtime.
-- **Plugin-host process:** runs all enabled plugins. It holds no Dhruva
-  state that matters: it can be killed and restarted at any time.
-- **One host process for all plugins** (my call). One process per plugin
-  would blame crashes perfectly, but costs memory per plugin, and on Android
-  each separate-process service must be declared in the app's manifest
-  ahead of time. Blame with one process is handled in §6.4.
+  it (layers, panels, drafts; fields in stage 5) and serves it. It never
+  loads Wasmtime.
+- **Plugin-host process:** runs the enabled plugins. It holds no Dhruva
+  state that matters: it can be killed and restarted at any time. It has no
+  network and no file access of its own: the engine does all network and
+  file work and hands the host open file handles (§6.2).
+- **One host process for plugins under GPL-compatible licences, and a
+  second one for any others** (my call; §11.6 needs it). One process per
+  plugin would blame crashes perfectly, but costs memory per plugin, and on
+  Android each separate-process service must be declared in the app's
+  manifest ahead of time. Blame within one process is handled in §6.4.
   **Left to the builder:** an "own process" option per plugin on Linux, if
   the spike shows it is cheap.
 
 ### 6.2 Where the host process comes from
 
-- **Linux:** a small executable, `dhruva-plugin-host`, shipped in the app
-  bundle beside the app, and with `dhruvad`. The engine starts it.
-- **Android:** an Android `Service` declared with its own process
-  (`android:process=":plugins"`). Its start-up loads the Rust library and
-  runs the host's main loop. The app binds to it. **This is the spike
-  (§12).** If it fails, Android runs the same host code on threads inside
-  the engine process (approach C), and Settings → Plugins says "Plugins run
-  inside the app on this device: a faulty plugin can stop the app".
-- **Messages:** one local socket per host (a Unix domain socket on both
-  platforms), carrying length-prefixed messages encoded with `postcard`
-  (already a dependency). Each message has a protocol version. A host that
-  speaks the wrong version is stopped and reported, never half-used. (My
-  calls; the exact transport is left to the builder if the spike finds a
-  better one, such as Android Binder.)
-- **Big data** (grids, feature sets) goes over the same socket. A 4 MB grid
-  is a few milliseconds of copying (R3.4); this is measured in the spike.
-  Shared memory is a later option, not needed now.
+- **Linux:** a small executable, `dhruva-plugin-host`, shipped inside the
+  one release tarball next to the app's executable (the release workflow
+  expects exactly one tarball), and with `dhruvad` later. The engine starts
+  it at low CPU priority (`setpriority`). After opening what it was handed,
+  the host drops network and filesystem access where the kernel allows it
+  (landlock, seccomp; left to the builder, best effort: Linux desktop users
+  run what they install, and the threat model here is a buggy plugin or a
+  Wasmtime escape, not a hostile user).
+- **Android:** an Android `Service` with its own process and
+  **`android:isolatedProcess="true"`**. An isolated process has none of the
+  app's permissions: no location, no network, no storage, and it cannot
+  open the engine's database. That matters because the app holds
+  `MANAGE_EXTERNAL_STORAGE`, background location and network
+  (`app/android/app/src/main/AndroidManifest.xml`); a normal `:plugins`
+  process would inherit them all. The host process loads only its own
+  small native library, not the engine's.
+  - The app (Kotlin) binds the service with flags that keep it unimportant
+    (`BIND_WAIVE_PRIORITY`, not `BIND_IMPORTANT`), so under memory pressure
+    Android drops the host rather than raise it to the app's importance.
+    Even so, the host's memory counts against the device: the engine reads
+    the host's memory use and kills it over its budget (§6.6). (Nothing in
+    the research shows that Android always kills the separate process
+    first; this design does not rely on it.)
+  - A small **Kotlin shim** does what needs an Android `Context` (bind,
+    unbind, kill, pass the socket), called from the Rust supervisor through
+    the existing Flutter–Rust bridge or a method channel. Shape left to the
+    builder.
+  - **Background policy:** when the app goes to the background, plugins
+    get a "paused" event and quick calls stop; a running job may finish.
+    The host may be frozen or killed by Android while the app is in the
+    background. That is never a strike, and it never touches the anchor
+    watch, which keeps running in the engine under the existing location
+    foreground service.
+  - **This is the spike (§13).** If it fails, Android runs the same host
+    code on threads inside the engine process (approach C), and Settings →
+    Plugins says "Plugins run inside the app on this device: a faulty
+    plugin can stop the app".
+- **Messages:** a connected socket pair made by the engine (Linux) or
+  passed through the service binding (Android), so no named socket another
+  app could reach; the engine checks the peer. Length-prefixed messages,
+  encoded with `postcard` (already a dependency), each with a protocol
+  version. A host that speaks the wrong version is stopped and reported,
+  never half-used. File handles (a plugin's folder, a file the user
+  picked) are passed over it. (My calls; the exact transport is left to the
+  builder if the spike finds a better one, such as Binder.)
+- **Big data** (feature sets; grids in stage 5) goes over the same socket.
+  A 4 MB grid is a few milliseconds of copying (R3.4); this is measured in
+  the spike.
 
 ### 6.3 Running plugin code
 
@@ -248,11 +283,14 @@ binary for Rust-heavy work like routing nor a typed API.
   prebuilt native code (`.cwasm`). Google Play forbids downloading `.so`
   files but exempts "code that runs in a virtual machine or an interpreter"
   (R2.1, verified at the source); compiling on the device keeps Dhruva on
-  the right side of that. The host compiles each plugin once with
-  Cranelift, keeps the result in app-private storage keyed by the plugin's
-  sha256, the Wasmtime version and the CPU, and loads it from bytes (not by
-  mapping the file executable, R2.1). A bad cache entry is thrown away and
-  compiled again.
+  the right side of that. The **host** compiles each plugin with
+  Cranelift (the engine never does) and returns the compiled bytes. The
+  engine keeps them in app-private storage, keyed by the plugin's sha256,
+  the Wasmtime version and the CPU, with a check value only the engine can
+  make, and hands them back on later starts. The host loads them from bytes
+  (not by mapping a file executable, R2.1). An entry that fails its check,
+  or a compile during which the host died, is thrown away. Settings →
+  Plugins has "Clear compiled plugins".
 - **One Wasmtime `Store` per plugin**, each with:
   - a memory cap (`StoreLimits`): the manifest asks for an amount (default
     128 MiB, at most 1 GiB on Linux and 512 MiB on Android; my calls); the
@@ -261,83 +299,126 @@ binary for Rust-heavy work like routing nor a typed API.
     it (R2.5);
   - **epoch interruption**: a timer thread in the host ticks the epoch every
     10 ms (my call), and every call has a deadline.
-- **Two kinds of call** (my call):
-  - **Quick calls** (events, UI events, settings changes, layer and panel
-    requests): a 2-second deadline. Overrunning is a fault (§6.4).
-  - **Jobs** (a routing run, a GRIB decode): no deadline, but they report
-    progress, the user can cancel them, and cancel works: the host first
-    sets a cancel flag the plugin can read, and after 5 s bumps the epoch so
-    the plugin traps. A job's time and progress show in the plugin's panel.
+- **Kinds of call** (my calls):
+  - **`init`**: 10 s the first time after install or update, 5 s after.
+  - **Quick calls** (events, UI events, settings changes, commands that
+    are not jobs): 2 s, counted from when the call starts running, not
+    from when it was queued. Overrunning is a fault (§6.4).
+  - **Jobs** (in stage 5: a routing run, a GRIB decode): no deadline, but
+    they report progress, the user can cancel them, and cancel works: the
+    host first sets a cancel flag the plugin can read, and after 5 s bumps
+    the epoch so the plugin traps. A job's time and progress show in the
+    plugin's panel.
 - **One call at a time per plugin**, so a plugin needs no locks. Different
-  plugins run in parallel on a small pool of worker threads (size left to
-  the builder). A plugin that wants parallel work (routing) may ask for a
-  job to run on several instances; left to stage 5.
+  plugins run in parallel on a worker pool of at most (CPU cores − 1),
+  with one worker kept for quick calls so a long job never makes another
+  plugin's quick call miss its deadline. The whole host runs at low CPU
+  priority, so plugins cannot starve the chart, the UI or the engine tick.
+  Running one job on several instances (for routing) is stage 5; its
+  memory then counts as instances × cap (§6.6).
 - **Synchronous calls on worker threads**, no async fibers. The Android
   pointer-authentication crash was in async fibers (R2.1), and it keeps
   the host simple. WASI 0.3 async is not used in stage 4.
 - **Events to plugins are bounded.** Each plugin has a queue of at most 64
-  messages. Position fixes are coalesced: a plugin gets at most one per
-  second, always the latest. If the queue fills, the oldest coalescable
-  events are dropped and counted.
+  messages. Position fixes, the active route and colour mode are
+  coalesced: a plugin gets only the latest, fixes at most once a second.
+  Other events (UI actions, draft results) are never coalesced; if 64 of
+  them are waiting, new ones are refused and the user's tap shows "plugin
+  busy".
+- **The heartbeat** is answered by its own host thread, not a worker, so a
+  busy plugin never looks like a dead host.
 
 ### 6.4 Faults, blame and restart
-
-What happens, by fault:
 
 | Fault | Seen by | What happens |
 |---|---|---|
 | A plugin traps (bug, out of memory under its cap, stack overflow) | Host | The plugin's `Store` is dropped. The engine marks it **Stopped: crashed** with the trap text, and gives it a strike. Other plugins carry on. |
-| A quick call overruns 2 s | Host (epoch) | It traps; same as above, reason "did not answer in time". |
+| A call overruns its deadline | Host (epoch) | It traps; same as above, reason "did not answer in time". |
 | A plugin asks for more memory than its cap | Host | `memory.grow` fails inside the plugin (most plugins then trap). |
-| **The host process dies** (abort, panic, OS kill, segfault) | Engine (socket closed or process exit) | Every plugin that had a call running at that moment gets a strike, and the engine names them: "Plugins stopped while Weather routing was running." The engine restarts the host after a short back-off, with the other plugins. |
-| The host stops answering (stuck runtime) | Engine heartbeat: a ping every 2 s, no answer in 10 s | The engine kills the host process; then as above. |
-| The host's memory goes over the whole-host budget | Engine (Linux: reads the host's memory use; Android: the system kills the separate process first under pressure) | Killed and restarted as above. The plugin with the biggest share gets the strike. |
+| **The host process dies** (abort, panic, segfault) | Engine (socket closed or process exit) | If exactly one plugin had a call running, it gets a strike and is named. If several did, nobody gets a strike (the cause is unclear), and the engine names them all: "Plugins stopped while Weather routing and Range rings were running." The engine restarts the host after a back-off. |
+| The host stops answering | Engine heartbeat: a ping every 2 s, no answer in 10 s while the app is in the foreground | The engine kills the host; then as above. |
+| The host goes over its memory budget | Engine (reads the host's memory use) | Killed and restarted. The plugin using the most memory gets the strike. |
+| Android or Linux kills the host (low memory, background freeze) | Engine | Restarted when the app is in the foreground. Never a strike. |
+| The host sends a bad message | Engine (§6.7) | The host is killed and restarted; the plugin named in the message, if any, gets a strike. |
 
 - **Three strikes in 10 minutes and a plugin is turned off** until the user
   turns it on again. The user sees "Weather routing was turned off: it
   crashed 3 times. Turn on again?" (my call).
+- **Unclear deaths:** five host deaths without a single culprit within 10
+  minutes turn all plugins off, and the user is told (my call).
 - **Back-off** for host restarts: 1 s, 5 s, 30 s, then every 5 minutes; a
   quiet hour resets it (my call).
 - **Start check:** if the host dies three times in a row while loading
   plugins at start, the engine starts with all plugins off and says so
   (better than OpenCPN, whose safe-mode question times out to a normal
   start, R1.7).
-- A plugin's layers, fields and panels **stay in the engine** after a crash,
+- A plugin's layers and panels **stay in the engine** after a crash,
   marked "(stopped)" in the Overlays list and the panel header, until the
-  plugin restarts or is turned off. A weather picture stays useful after its
-  plugin dies. Turning a plugin off removes them (my call).
+  plugin restarts or is turned off. Turning a plugin off removes them (my
+  call).
 - Faults are written to the engine log with the plugin id and version.
 
 ### 6.5 Plugin state the engine keeps
 
-The engine store (SQLite) gets plugin tables (schema left to the builder):
+Plugin tables live in **their own SQLite file** (`plugins.sqlite`), opened
+on its own connection, never under the engine's `core` lock, which the
+anchor watch uses (my call). Schema left to the builder:
 
 - installed plugins: id, version, sha256, signing key, install source,
   on/off, granted permissions, memory cap, strikes;
 - each plugin's settings values (validated against its schema);
-- trusted author keys per plugin id (§8.3).
+- trusted author keys per plugin id (§8.3), kept after a plugin is removed,
+  so removing and reinstalling does not reset trust.
 
 Each plugin also gets a **private data folder** in app storage, with a quota
 (default 64 MiB, the manifest may ask up to 1 GiB, shown at install; my
-calls). The plugin sees only that folder (WASI preopen). GRIB downloads are
-kept there.
+calls). The engine opens it and hands the host a handle; the plugin sees
+only that folder (WASI preopen).
 
 ### 6.6 Bounds (all my calls; the builder may tune the numbers)
 
 | What | Bound |
 |---|---|
-| Plugin memory (Wasmtime store) | 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android |
-| Whole host process | sum of caps + 256 MiB, and never more than half the device's RAM |
+| Plugin memory (Wasmtime store) | 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android; a multi-instance job (stage 5) counts instances × cap |
+| Whole host process | sum of caps + 256 MiB, never more than half the RAM on Linux or a quarter on Android |
+| Engine-side plugin data (all plugins together) | 128 MiB on Linux, 64 MiB on Android in stage 4 (layers and panels); the field store's own budget is set in stage 5, and on Android it should be on disk |
 | Plugin data folder | 64 MiB default, ≤ 1 GiB |
-| Layer features per plugin (engine) | 32 MiB encoded, 200,000 features |
-| Field store (all plugins, engine) | 512 MiB Linux, 256 MiB Android, least recently used field dropped first; a plugin is told when its field is dropped |
-| Layer draw lists | the existing byte-bounded draw-list cache, with the layer in the key |
-| Plugin raster ramp tiles | an LRU of their own, like the pack layer's in the chart sheet design |
-| Panel tree | 2,000 nodes and 256 KiB per panel |
-| Event queue | 64 messages per plugin |
+| Layer data per plugin | 32 MiB encoded, 200,000 features, 10,000 points per feature; replaced at most once a second |
+| Plugin draw lists | **a cache of their own**, byte-bounded (16 MiB, 8 MiB on Android), never the chart's |
+| Panel tree | 2,000 nodes, 256 KiB and 16 levels deep per panel; sent to the app at most 10 times a second |
+| Settings schema | 64 KiB, 200 fields |
+| Event queue | 64 messages per plugin (§6.3) |
 | Drafts waiting | 20 per source, gone after 24 h |
 | Notices | 1 per minute per plugin shown, more are folded into a count |
-| Network | per plugin: 4 requests at once, 256 MiB per download, counted against the data folder |
+| Network (stage 5) | per plugin: 4 requests at once, 30 s to connect, downloads counted against the data folder |
+| Calls from the host to the engine | rate-limited per plugin (100 a second) and per host |
+
+### 6.7 The engine does not trust the host
+
+The host runs untrusted code in a runtime that has had escapes (§5.1), so
+everything it sends is untrusted input (my call, from the review):
+
+- **Decoding:** a length prefix is checked against a cap (16 MiB) before
+  anything is allocated; decoding is bounded; every number is checked
+  (finite coordinates, grid sizes that do not overflow and match their byte
+  count); trees are checked for depth before they are walked.
+- **Who sent it:** with one host for several plugins, the host says which
+  plugin a message is from. A broken host could lie. So every permission,
+  quota, host list and rate limit is **enforced in the engine**, keyed by
+  plugin id; the host's own checks are only a second line. Licence
+  separation (§6.1) limits what a lying host can reach.
+- **Never blocking:** the engine writes to the host from one thread with a
+  bounded queue that coalesces like §6.3; it never waits for the host while
+  holding a lock. Reads a plugin asks for (routes, its settings) are served
+  from copies, never by taking `core` on the host's behalf.
+- **Engine work on plugin data** (tiling layers; in stage 5 drawing fields
+  and `check-segments`) runs on a small engine worker pool of its own, with
+  a time budget per request, and never under the `core` lock. Layer
+  features are kept in a spatial index so a tile touches only what it
+  needs. Plugin draw lists use their own cache and generation: a plugin
+  update never empties or evicts the chart's draw lists.
+- **A test** (§16): a host that stops reading, floods, or sends garbage
+  never delays an anchor or MOB event.
 
 ---
 
@@ -378,35 +459,43 @@ What the **plugin exports** (the host calls these):
   settings and granted permissions. Returns what the plugin offers:
   layers, panels, commands, settings schema, events it wants.
 - `on-event(event)`: position fix, active route changed, follow status,
-  colour mode, chart time changed, settings changed, network response,
-  field dropped. Room for boat data later (new event cases in a new
-  `@since` interface, never by changing this variant).
+  colour mode, settings changed, paused and resumed (app in the
+  background), draft approved or dismissed. Stage 5 adds chart time
+  changed, network response and field dropped. Room for boat data later
+  (new event cases in a new `@since` interface, never by changing this
+  variant).
 - `on-ui(panel, node-id, action, value)`: a button, toggle, field or slider
   in one of its panels.
 - `run-command(name, args) -> result`: a named command. Commands are how
   panels, the chart's long-press menu and (stage 6) MCP ask a plugin to do
-  something. A command declares typed arguments and whether it is a job.
+  something. A command declares typed arguments, whether it is a job, and
+  its **effect class**: `reads` (only reads data), `computes` (works on
+  data, no outside effect), `network` (talks to its hosts) or `proposes`
+  (may make drafts). Stage 6 offers only `reads` and `computes` commands
+  to an AI without asking (my call).
 - `run-job(job-id, name, args)`: a long job (see §6.3).
 
 What the **host provides** (the plugin calls these), each behind a
-permission where marked:
+permission where marked. The engine enforces every permission (§6.7). The
+"Stage" column says when each is built; the rest is reserved in the WIT as
+`@unstable` so stage 5 is not blocked, but not built early (CLAUDE.md):
 
-| Interface | What it gives | Permission |
-|---|---|---|
-| `log` | log lines, tagged with the plugin id | none |
-| `settings` | read its own settings | none |
-| `storage` | its private folder (WASI filesystem preopen) | none (quota) |
-| `nav` | latest fix, COG, SOG; magnetic variation at a point | `position` |
-| `routes` | read saved routes, marks and tracks; the active route id and follow status | `routes-read` |
-| `files` | ask the user to pick a file (for example a GRIB file); the plugin gets a read handle to that file only | `files` |
-| `net` | HTTP GET/POST through the engine, only to the hosts in its manifest (§10.2) | `network` |
-| `layers` | publish and update vector layers (§9.2) | none |
-| `fields` | publish gridded fields; read fields (its own, or shared ones) (§9.3) | `fields-read` to read other plugins' fields |
-| `ui` | set panel trees, update one node, show progress | none |
-| `notices` | raise a notice (§9.6) | `notices` |
-| `drafts` | propose a change for a person to approve (§9.5) | `propose` |
-| `jobs` | report progress, check the cancel flag | none |
-| `chart-query` | land and depth checks along segments, in batches (§7.5) | `chart-query` |
+| Interface | What it gives | Permission | Stage |
+|---|---|---|---|
+| `log` | log lines, tagged with the plugin id | none | 4 |
+| `settings` | read its own settings | none | 4 |
+| `storage` | its private folder (WASI filesystem preopen) | none (quota) | 4 |
+| `nav` | latest fix, COG, SOG; magnetic variation at a point | `position` | 4 |
+| `routes` | read saved routes, marks and tracks; the active route id and follow status | `routes-read` | 4 |
+| `layers` | publish and update vector layers (§9.2) | none | 4 |
+| `ui` | set panel trees, update one node | none | 4 |
+| `notices` | raise a notice (§9.6) | `notices` | 4 |
+| `drafts` | propose a change for a person to approve (§9.5) | `propose` | 4 (new route, marks, track); 6 (activate route, arm anchor) |
+| `files` | ask the user to pick a file (for example a GRIB file); the plugin gets a read handle to that file only | `files` | 5 |
+| `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 5 |
+| `fields` | publish gridded fields; read fields (§9.3) | `fields-read` to read other plugins' fields | 5 |
+| `jobs` | long jobs: progress, the cancel flag | none | 5 |
+| `chart-query` | land and depth checks along segments, in batches (§7.5) | `chart-query` | 5 |
 
 **Never available, whatever a plugin asks:** changing settings, alarms or
 the active route directly; silencing an alarm; other plugins' settings or
@@ -433,15 +522,27 @@ New interfaces, each added with `@since`, without changing the ones above:
 So stage 5 is not blocked, the API reserves (as `@unstable` in `0.x`):
 
 - **`chart-query.check-segments(list<segment>, min-depth-m)`**: for each
-  segment, crosses land? crosses water shallower than the given depth?
-  Computed by the engine from the base map and vector charts. Batched,
-  because routing checks thousands of segments per step. Weather routing's
-  "route safety check against chart depths" (main design §8 stage 5) uses it.
+  segment, one of **land**, **shallow** (crosses water shallower than the
+  given depth), **clear**, or **unknown** (no vector chart with depths
+  there, for example raster charts only). Unknown is never reported as
+  clear; the plugin must show it to the user. Computed by the engine from
+  the base map and vector charts, on its plugin worker pool with a cap per
+  call (10,000 segments) and a CPU budget per second. Batched, because
+  routing checks thousands of segments per step. Weather routing's "route
+  safety check against chart depths" (main design §8 stage 5) uses it.
 - **`chart-query.land-mask(bbox, cell-size)`**: a coarse land grid the
   plugin can keep in its own memory for fast first checks.
 - **`fields.sample(field-ids, points, time)`** in batches, and
   **`fields.read-grid(field-id, bbox, time-range)`**, which copies a grid
   into the plugin once so a routing run samples it in its own memory.
+- **Field metadata** (fixed now so GRIB and routing agree): model run time
+  and valid time of each step, all UTC; vector fields as u (towards east)
+  and v (towards north) in m/s; NaN means "no data"; the publishing plugin
+  and the source (model name). When two plugins publish the same quantity
+  for the same area and time, the user picks which one shows and which one
+  routing reads; there is no silent winner.
+- **Polars** are a file in the routing plugin's folder, picked by the user
+  (`files`); they need nothing new from the host.
 
 ## 8. Packages, install, update, off
 
@@ -455,8 +556,9 @@ One file, `<id>-<version>.dhruvaplugin` (a zip, my call), holding:
     (an SPDX expression, or `LicenseRef-Proprietary`), `source` (URL,
     required unless the licence is proprietary), `description`;
   - `permissions`, with a one-line reason for each, shown to the user;
-  - `network.hosts` (exact host names; wildcards only one level deep,
-    e.g. `*.noaa.gov`);
+  - `network.hosts` (exact host names; a wildcard only as the leftmost
+    label of a name that is not a public suffix, e.g. `*.noaa.gov`, never
+    `*.com`);
   - `memory` and `storage` asks;
   - `sha256` of every other file in the package;
 - `plugin.wasm`, the component;
@@ -469,15 +571,23 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
 - **From a file** the user picks: the Linux file dialog, or Android's
   Storage Access Framework (no storage permission needed). The package is
   copied into app-private storage (R3.8).
-- The engine checks, in order: the zip is sound and has no paths that
-  escape it; the manifest parses; every sha256 matches; the API version is
-  supported; the signature (§8.3); the component compiles.
+- The engine checks, in order:
+  - the zip: at most 64 entries and 256 MiB unpacked (the `.wasm` at most
+    64 MiB), no paths that escape it, no links, no duplicate names, and no
+    file that the manifest does not list;
+  - the manifest parses, and its id is not reserved: `org.dhruva.*` ids
+    and the names of built-in plugins belong to the project;
+  - every sha256 matches; the API version is supported; the signature
+    (§8.3);
+  - then the **host** compiles the component (the engine never does, §6.3).
 - Then the install screen: name, version, author, licence, signed or not
   (and the key's short fingerprint), memory and storage asks, and each
   permission in plain words with the plugin's reason. Network hosts are
-  listed. **Install** or **Cancel**.
-- A new plugin starts **off** until the user turns it on from that screen's
-  switch, which defaults to on (my call: one tap, but a visible choice).
+  listed. A plugin with both `position` and `network` gets a plain line:
+  "It can send your boat's position to: …". **Install** or **Cancel**.
+- The install screen has a "Turn on now" switch, on by default; the plugin
+  starts in whichever state it shows (my call: one tap, but a visible
+  choice).
 
 ### 8.3 Signing and updates
 
@@ -507,8 +617,9 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
 - A single **"Plugins" master switch** at the top turns them all off.
 - **Start without plugins:** Linux `--no-plugins`; on both platforms the
   automatic start check in §6.4.
-- Removing a plugin deletes its folder, settings, layers, fields and waiting
-  drafts, after a confirm.
+- Removing a plugin deletes its folder, settings, layers, fields, compiled
+  code and waiting drafts, after a confirm. Its trusted key is kept
+  (§6.5).
 - Built-in plugins can be turned off but not removed.
 
 ### 8.5 Room for the stage 8 catalogue
@@ -516,7 +627,9 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
 The catalogue will be a signed index (id, version, sha256, URL, author key)
 built by CI from a reviewed repository, as Zed does (R3.3). The package
 format and signatures above stay as they are. Downloads from it will be
-opt-in, as F-Droid requires (R3.8). Nothing in stage 4 talks to a catalogue.
+opt-in, as F-Droid requires (R3.8). If the catalogue ever lists closed
+plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
+(R3.8); that is a stage 8 choice. Nothing in stage 4 talks to a catalogue.
 
 ---
 
@@ -531,7 +644,7 @@ opt-in, as F-Droid requires (R3.8). Nothing in stage 4 talks to a catalogue.
 | Chart sheet → Overlays | One row per plugin layer, a switch (the approved chart sheet design adds overlays this way) |
 | Chart long-press / tap sheet | Plugin commands that take a position ("Route from here") |
 | Settings → Plugins | The list (§8.4) and each plugin's settings page |
-| Time bar | Shown at the bottom while a time-based layer is on (§9.4) |
+| Time bar (stage 5) | Shown at the bottom while a time-based layer is on (§9.4) |
 | Drafts strip | "Weather routing proposes a route" (§9.5) |
 | Notice banner | §9.6 |
 
@@ -548,22 +661,28 @@ opt-in, as F-Droid requires (R3.8). Nothing in stage 4 talks to a catalogue.
   the chart's symbol set plus a small plugin set (arrow, barb, dot, cross,
   flag, boat outline), expanded by the engine into draw-list lines and
   triangles, as HPGL styles already are (R4.1).
-- The engine stores the features (bounded, §6.6), tiles them itself into
-  the existing **draw-list format**, and caches the lists in the existing
-  byte-bounded cache with the layer, its data version and the chart time in
-  the key. No plugin call per tile. The colour table for plugin roles is a
-  separate table the painter also gets (my call; the exact way the draw
-  list refers to it is left to the builder).
+- The engine stores the features (bounded, §6.6) in a spatial index,
+  tiles them itself into the existing **draw-list format** on its plugin
+  worker pool (§6.7), and caches the lists in **a cache of their own**,
+  keyed by layer, data version, tile and `px_per_mm`. A plugin update
+  never touches the chart's draw-list cache or its generation, so a busy
+  plugin cannot make the chart redraw. No plugin call per tile. The colour
+  table for plugin roles is a separate table the painter also gets (my
+  call; the exact way the draw list refers to it is left to the builder).
+- **Plugins cannot hide the chart** (my call, from the review): the engine
+  caps the opacity of area fills at 50% (35% at Night), and the user can
+  lower each layer's opacity further in the Overlays row. Lines and
+  symbols are drawn as given.
 - The app draws plugin layers in their own vector layer **above the charts
-  and packs and below the track, route, marks, anchor ring and boat**
-  (`chart_screen.dart` order, R4.1), matching the chart sheet design's rule
-  that overlays never cover those.
-- A layer may be **time-based**: features carry a time range, and the
-  engine shows those at the chart time.
+  and packs and below the track, route, tide stations, marks, anchor ring
+  and boat** (`chart_screen.dart` order, R4.1), matching the chart sheet
+  design's rule that overlays never cover those.
+- A layer may be **time-based** (stage 5, with the chart time): features
+  carry a time range, and the engine shows those at the chart time.
 - A feature may carry an id and short details; tapping it shows them in the
   chart's existing object sheet (my call).
 
-### 9.3 Weather fields
+### 9.3 Weather fields (designed here, built in stage 5)
 
 - A plugin publishes a **field**: a regular lat/lon grid (origin, step,
   size), a quantity (from a fixed list with units: wind, gust, current,
@@ -586,15 +705,19 @@ opt-in, as F-Droid requires (R3.8). Nothing in stage 4 talks to a catalogue.
   area; the engine answers from the store, so the GRIB plugin does not have
   to be running to answer.
 - The same store answers MCP in stage 6 ("wind along this route").
+- A field whose plugin has stopped shows its age ("from 14:00 yesterday")
+  in its Overlays row.
 
-### 9.4 Chart time and the time bar
+### 9.4 Chart time and the time bar (designed here, built in stage 5)
 
 - The engine gets one **chart time** (my call): the time time-based layers
   show. Normally "now"; the user can move it.
 - While any time-based layer is on, a **time bar** shows along the bottom
   of the chart: Previous and Next step, Now, Play (loops), and a slider with
   day ticks. It shows local time and "+N h from now". The steps come from
-  the plugins' fields and layers.
+  the plugins' fields and layers. Whenever chart time is not now, the bar
+  says so in the `caution` role ("Showing Tue 14:00, not now"), so nobody
+  mistakes a forecast for the present.
 - It never covers a safety strip, the SIMULATOR banner or the alarm screen.
   In Compact it is a slim bar; in Comfortable its buttons are full touch
   size. Sizes come from new `DhruvaSizes` fields with both values.
@@ -606,14 +729,22 @@ This is the engine's **drafts queue**. Stage 4 builds it; stage 6's AI uses
 the same queue (main design §7.1), so there is one approval path, not two
 (my call).
 
-- A draft has: a source (a plugin id, later an AI client), a kind, a plain
-  one-line summary, the data, and a created time.
-- **Kinds in stage 4:**
-  - new route, new marks, new track (saved, not activated);
-  - activate a saved route;
-  - arm the anchor watch at a position and radius;
-  - change a core setting, only from a published list of settings plugins
-    may propose (the list is empty in stage 4 and grows by design review).
+- A draft has: a source (a plugin id, later an AI client), a kind, the
+  data, a created time, and a hash of its contents.
+- **A draft never changes once made.** A plugin that wants something else
+  makes a new draft. Approve applies exactly the version the user saw
+  (checked by hash) and checks it again first.
+- **The summary is written by the engine from the data** ("New route
+  'Passage to X', 4 legs, 38.2 nm"), not by the plugin. Any text the plugin
+  adds is shown as a quote under its name, so a plugin cannot write
+  "Dhruva says: approve this".
+- **Kinds built in stage 4:** new route, new marks, new track (saved, not
+  activated). That is what weather routing needs (R1.9).
+- **Kinds designed here, built with stage 6** (when the AI needs them):
+  activate a saved route; arm the anchor watch at a position and radius.
+  Arming through a draft touches the anchor alarm, so it comes with its own
+  failure-path tests then. Changing core settings through drafts is left to
+  stage 6's design.
 - **Never a draft kind:** disarming or silencing an alarm, clearing a MOB,
   turning the anchor watch off, deleting anything (my call).
 - The user sees a **drafts strip** below the safety strips: "Weather routing
@@ -621,8 +752,8 @@ the same queue (main design §7.1), so there is one approval path, not two
   chart dashed in the `caution` role, its summary, **Approve** and
   **Dismiss**. Nothing happens until Approve.
 - Approving runs **the same engine call a person's tap would**, with all its
-  checks. Arming the anchor through a draft still needs the Boat GPS
-  device; if the check fails the user sees why.
+  checks (for example, arming the anchor will still need the Boat GPS
+  device); if a check fails the user sees why.
 - Plugins cannot pre-approve anything (the stage 6 config file that may
   pre-approve kinds of AI change does not apply to plugins).
 - Drafts live in engine memory, are bounded (§6.6), and are not kept over
@@ -671,7 +802,12 @@ the same queue (main design §7.1), so there is one approval path, not two
   and every colour mode come for free. Tap targets keep the floors in
   CLAUDE.md (40 px, 48 px in Comfortable).
 - The engine keeps the current tree of each panel. The app asks for it
-  through `EngineApi` and gets a change event when the plugin updates it.
+  through `EngineApi` and gets a change event when the plugin updates it,
+  at most 10 times a second (later changes are folded into the next one).
+- Panel text, labels and notices come from the plugin and are **untrusted
+  text**: shown as plain text, never as markup or links that run anything.
+  In stage 6, plugin text passed to an AI is marked as coming from the
+  plugin, so it cannot pose as the user or as Dhruva.
 
 ### 9.8 Both sizes and every colour mode
 
@@ -694,30 +830,41 @@ widget in both sizes, on Linux and Android density, in Night.
   event when the active route or follow status changes.
 - Writes go only through drafts (§9.5).
 
-### 10.2 Network
+### 10.2 Network (designed here, built in stage 5)
 
 CLAUDE.md allows runtime network only where a design allows it. This design
 allows it for plugins, under these rules:
 
-- Only through the engine's **network broker**: HTTP(S) GET and POST, TLS
-  verified, no raw sockets. (Unlike OpenCPN's downloader, which turns TLS
-  peer checks off, R1.7.)
+- Only through the engine's **network broker**, in the engine process (the
+  host has no network of its own, §6.2): HTTPS GET and POST, TLS verified,
+  no raw sockets. Plain HTTP only for a host the manifest marks as such,
+  shown at install. (Unlike OpenCPN's downloader, which turns TLS peer
+  checks off, R1.7.)
 - Only to the hosts listed in the manifest and shown at install.
+- **Never to the boat's own network or the device itself:** after DNS
+  lookup, addresses that are loopback, link-local, private (RFC 1918),
+  unique-local, carrier-grade NAT or multicast are refused, and the
+  connection uses the address that was checked, so a DNS change cannot
+  slip one in. This keeps plugins off the boat LAN, the router and, in
+  stage 6, `dhruvad`'s own HTTP server.
+- Each redirect is checked against the host list and the address rules
+  again, at most 5 redirects. No cookies are kept, no proxy is taken from
+  the environment, and every request has a time-out.
 - A **"Plugins may use the internet"** switch in Settings → Plugins, on by
   default, turns all plugin network off (my call). Each plugin's network
   permission can also be turned off on its own.
 - Bounded (§6.6). Responses are written to the plugin's folder or returned
   in memory up to 4 MiB.
 - No safety path, chart or alarm ever uses the network broker.
-- On Android, plugin downloads happen in the plugin host's process, which
-  needs the app's existing network permission; no new Android permission.
+- No new Android permission: the engine process already has network
+  access.
 
 ### 10.3 Files
 
 - A plugin's own folder: always.
-- Other files: only those the user picks through the host's file picker
-  for that plugin. On Android this is the Storage Access Framework, so no
-  storage permission is needed.
+- Other files (stage 5): only those the user picks through the host's file
+  picker for that plugin. The engine opens the file and passes a read-only
+  handle to the host. On Android this is the Storage Access Framework.
 
 ### 10.4 Out of Dhruva
 
@@ -796,11 +943,11 @@ From safest to least certain (our reading, not legal advice):
 | Shape | Example | Our reading |
 |---|---|---|
 | **Data, not code**, under any licence | Boat polars, colour ramps, chart data, a GRIB subscription | Very low risk: data is not a program (R5.5). Data that is really a script with bindings falls into the third row. |
-| **A closed program or service at arm's length**, reached over the network by a plugin that is itself open and GPL-compatible | A paid routing or weather service; the open plugin sends a request through the network broker and shows the reply | Low risk: two separate programs talking at arm's length with simple messages. This is the shape OpenCPN's closed chart plugins use (§11.4). A remote service is not even distributed to the user (R5.5). |
-| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the plugin-host process | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk** (R5.5). The FSF's interpreter entry points toward "linked". The separate process, no shared memory and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. §11.6 lowers the risk further if the user agrees. |
+| **A closed program or service at arm's length**, reached over the network by a plugin that is itself open and GPL-compatible | A paid routing or weather service; the open plugin sends a request through the network broker and shows the reply | Low risk: two separate programs talking at arm's length with simple messages. OpenCPN's closed chart plugins use a *local* closed helper program in this way (§11.4); a remote service is further apart still, and is not even distributed to the user (R5.5). |
+| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the second plugin-host process (§6.1), never beside GPL plugins | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk** (R5.5). The FSF's interpreter entry points toward "linked". The separate process, no shared memory and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. §11.6 lowers the risk further if the user agrees. |
 | A closed plugin that needs Dhruva internals or GPL code | — | Not possible: the API exposes no internals, and copying GPL code into a plugin makes it GPL. |
 
-On Android in fallback C (§12), the plugin host runs inside the GPL engine
+On Android in fallback C (§13), the plugin host runs inside the GPL engine
 process, so the third row gets weaker there. The app and the docs say so.
 
 ### 11.4 How OpenCPN's closed chart plugins are built
@@ -847,22 +994,61 @@ stronger (R5.5, inference there and here):
   reading for its own code. It cannot bind OpenCPN's authors, so it is a
   statement, not an exception.
 
-Cost: the host and protocol crates join the API and SDK as a second
-exception to "every file GPL", and the host may not reuse engine code. The
-design works either way; this only changes licences and where code lives.
-If the user says no, the host is GPL like the engine and §11.3's third row
-stays as written.
+What it needs to hold:
+- **Closed plugins never share a host with GPL plugins.** The built-in
+  weather routing plugin is a derived work of `weather_routing_pi` (GPL,
+  main design §8), so it runs in the first host; plugins whose manifest
+  licence is not on a GPL-compatible list run in the second (§6.1).
+- **On Android, the host process must not run the app's GPL code.** An
+  Android app's `Application` class starts in every process of the app,
+  the host's included. The builder makes sure that, in the host process,
+  only permissive code runs (for example a tiny permissively licensed
+  `Application` that does nothing in that process). This is checked in the
+  spike.
+- Contributions to the API, SDK, host and protocol are accepted under
+  "Apache-2.0 OR MIT" only; a line in CONTRIBUTING says so.
 
-## 12. Spikes and measurements before the plan
+Cost: the host and protocol crates join the API and SDK as a second
+exception to "every file GPL", and the host may not reuse engine code.
+CLAUDE.md's SPDX rule needs a line naming these crates. The design works
+either way; this only changes licences and where code lives. If the user
+says no, the host is GPL like the engine, the second host is still used for
+non-GPL plugins, and §11.3's third row stays as written.
+
+## 12. What stage 4 builds, and what waits
+
+So stage 4 does not build stage 5 or 6 early (CLAUDE.md), it builds:
+- the plugin host (Linux process, Android isolated service, or the C
+  fallback), the supervisor, faults and strikes, and the untrusted-message
+  rules (§6);
+- packages, install, signing, update, turning off, removing (§8);
+- the WIT package `dhruva:plugin@0.x` with the stage 4 interfaces (§7.3),
+  and the stage 5 and 6 ones reserved as `@unstable`;
+- vector layers (§9.2), panels and settings pages (§9.7), notices (§9.6);
+- the drafts queue with the kinds new route, new marks and new track
+  (§9.5);
+- the Settings → Plugins screen, the Menu rows and the Overlays rows;
+- the sample plugins and the bad test plugins (§16).
+
+Designed here and built with stage 5: jobs, files, the network broker, the
+field store and its renderers, chart time and the time bar, chart queries,
+time-based layers. With stage 6: the activate-route and arm-anchor draft
+kinds, MCP access to plugin commands, panels and fields.
+
+## 13. Spikes and measurements before the plan
 
 1. **Android plugin host (blocking).** On a real arm64 phone and the
-   emulator, API 26 and the newest: a `:plugins` separate-process service
-   loading the Rust library; Wasmtime LTS with Cranelift; a socket to the
-   engine; compile and run a test component; epoch interrupt; memory cap;
-   a trap; a deliberate abort in the host; kill and restart; 16 KB page
-   builds (R2.1). Measure: APK growth, compile time for a 5–10 MB module,
-   memory of an idle host. **Pass:** all of these work and the app's anchor
-   watch keeps running while the host is killed. **Fail:** fall back to C on
+   emulator, API 26 and the newest: an **isolated-process** service
+   (`android:isolatedProcess="true"`) loading the host's own small native
+   library; Wasmtime LTS with Cranelift JIT working inside an isolated
+   process; a socket and file handles passed in from the engine; compile
+   and run a test component; epoch interrupt; memory cap; a trap; a
+   deliberate abort in the host; kill and restart; bind flags that keep the
+   host unimportant; the app's `Application` class not running GPL code in
+   that process (§11.6); 16 KB page builds (R2.1). Measure: APK growth,
+   compile time for a 5–10 MB module, memory of an idle host. **Pass:** all
+   of these work and the app's anchor watch keeps running and alarming
+   while the host is killed, frozen or flooding. **Fail:** fall back to C on
    Android (decision 1).
 2. **Copy cost:** a 4 MB and a 16 MB grid over the socket, both ways.
 3. **Pulley versus Cranelift** speed for a routing-like loop, in case
@@ -871,7 +1057,7 @@ stays as written.
 Wasmtime on Android is Tier 3 (no upstream CI, R2.1, verified), so Android
 CI of our own runs the host's tests on an emulator from stage 4 on.
 
-## 13. Failure cases
+## 14. Failure cases
 
 | Case | What happens |
 |---|---|
@@ -881,7 +1067,10 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
 | Unsigned, or a new key on update | Warning screen (§8.3) |
 | Component fails to compile | Not installed (or, at start, Stopped: "could not load"), named |
 | Plugin traps, overruns, or exceeds its memory | Stopped and named; strike (§6.4) |
-| Host process dies or hangs | Restarted; running plugins named and given strikes |
+| Host process dies or hangs | Restarted; running plugins named; a strike only when one plugin was running (§6.4) |
+| Android or Linux kills or freezes the host (low memory, background) | Restarted when the app is in front; never a strike |
+| Host sends a bad or oversized message | Host killed and restarted; the plugin named in it, if any, gets a strike (§6.7) |
+| Host stops reading what the engine sends | The engine's bounded queue fills and coalesces; nothing in the engine waits (§6.7) |
 | Three strikes | Plugin turned off; the user is told |
 | Host keeps dying at start | All plugins start off; the user is told |
 | A core alarm sounds while plugins are busy or broken | No effect: alarms are in the engine process and never wait on plugins |
@@ -889,16 +1078,42 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
 | Network off, host not listed, or permission off | The call fails with a clear error the plugin can show |
 | Plugin's folder full | Writes fail inside the plugin; Settings shows the folder full |
 | A field dropped from the store | The owner is told and can publish again |
-| Draft approved but the engine check fails (no Boat GPS) | Not done; the user sees why; the plugin is told |
+| Draft approved but the engine check fails | Not done; the user sees why; the plugin is told |
+| Plugin layer would hide the chart (opaque area) | Area opacity capped by the engine (§9.2) |
+| Plugin tries a reserved id or a built-in plugin's name | Refused at install |
 | Protocol version mismatch between engine and host | Host stopped and reported; plugins off until fixed |
 | `dhruva-plugin-host` missing from a Linux install | Plugins show "Plugin host not found"; everything else works |
 | App killed during a job | The job is lost; the plugin starts fresh next time |
 
-## 14. Review
+## 15. Review
 
-(Filled in after the independent review.)
+An independent reviewer (a fresh session on the most capable model) read
+this design, CLAUDE.md, the main design, the chart sheet design and the
+code on 2026-12-21. What it found and what changed:
 
-## 15. Tests
+| Finding | Change |
+|---|---|
+| Plugin layers shared the chart's draw-list cache and generation, so a busy plugin could flush the chart; engine work on plugin data had no thread or budget | Own cache and generation, own engine worker pool with time budgets, spatial index, caps on points and update rate (§6.6, §6.7, §9.2) |
+| The engine trusted the host and could block on it; plugin reads could take the `core` lock the anchor watch uses | §6.7 "The engine does not trust the host"; plugin tables in their own SQLite file (§6.5); a test (§16) |
+| On Android a `:plugins` process would inherit all the app's permissions (storage, location, network); §10.2 contradicted itself on where network runs | Isolated process with no permissions; the engine does all network and file work and passes handles (§6.2, §10.2) |
+| Android lifecycle and memory claims were unsupported | Bind flags, engine-side memory budget, OS kills never a strike, Kotlin shim, background policy (§6.2, §6.4, §6.6) |
+| No CPU isolation | Low priority host, at most cores − 1 workers, one kept for quick calls, deadlines from start (§6.3) |
+| Strikes punished plugins that were only running beside the culprit | A strike only when exactly one plugin was running (§6.4) |
+| Network broker open to the boat LAN, DNS changes and redirects; position privacy | Address rules, redirect checks, HTTPS by default, install-screen line for position plus network (§8.2, §10.2) |
+| Plugin layers could hide soundings and hazards | Engine caps area opacity; user opacity per layer (§9.2) |
+| Drafts could change after being shown, and their text could pose as Dhruva | Drafts never change; the engine writes the summary; reserved ids and names (§8.2, §9.5) |
+| Install said the engine compiles; zip checks thin; compiled-code cache trusted; TOFU reset by reinstall; "starts off" contradicted itself | Host compiles; full zip checks; engine-checked cache; keys kept; one clear switch (§6.3, §6.5, §8.2) |
+| Stage 4 built stage 5 and 6 features early | §12 lists what stage 4 builds; fields, time bar, network, files, jobs, chart queries and two draft kinds moved to stages 5 and 6 |
+| Stage 5 gaps: "unknown" depth, field metadata, multi-instance memory, download size | Four-way `check-segments` answer, field metadata fixed, memory accounting, download counted against the folder (§6.6, §7.5) |
+| §11.6 did not hold: GPL built-in plugins beside closed ones, Android `Application` class in every process; wrong precedent wording | Second host for non-GPL plugins; `Application` class rule and spike check; inbound licence line; wording fixed (§6.1, §11.3, §11.6) |
+| Several devices and stage 6 not covered: command side effects, prompt injection, AI managing plugins | Effect classes, plugin text marked untrusted, AI cannot manage plugins, several-device note (§7.3, §9.7, §18) |
+| Minor: panel update rate, heartbeat thread, `init` deadline, non-coalescable queue, "not now" on the time bar, field age, schema size, Linux tarball | All taken (§6.2, §6.3, §6.6, §9.3, §9.4, §9.7) |
+
+Not taken: restarting suspects one per host to find a culprit (one or two
+host processes cannot do that cheaply; ambiguous deaths give no strike and
+five of them turn plugins off instead).
+
+## 16. Tests
 
 - **Engine, failure paths first** (CLAUDE.md asks this near the anchor
   alarm): with a fake plugin host that aborts, hangs, floods or sends bad
@@ -908,26 +1123,36 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
   checks the alarm still fires on drag.
 - **Host:** a set of deliberately bad test plugins (infinite loop in a
   quick call, in a job, memory hog, stack overflow, trap, huge layer,
-  notice flood) each ends as designed in §13.
+  notice flood) each ends as designed in §14.
 - **API:** a plugin built for an older `0.x` still loads; calls it lacks
   get "not available".
-- **Packages:** hash, signature, trust-on-first-use, key change, permission
-  growth on update, zip path escape.
+- **Untrusted host:** a host that stops reading, floods, sends oversized
+  lengths, bad grids, deep trees or another plugin's id never delays an
+  anchor or MOB event, and the engine's permission checks hold even when
+  the host lies.
+- **Packages:** hash, signature, trust-on-first-use (kept after remove),
+  key change, permission growth on update, zip path escape, links,
+  duplicates, unlisted files, size caps, reserved ids.
 - **Drafts:** a plugin cannot change a route, alarm or setting except by an
-  approved draft; approval runs the normal engine checks; never-kinds are
-  refused.
-- **Layers and fields:** draw lists from plugin layers match between the
-  app painter and the headless painter; Night uses only the night table;
-  caches stay within bounds.
-- **Widgets:** every plugin widget and the time bar, drafts strip and
-  notice banner in Compact and Comfortable, Linux and Android density, Day
-  and Night; tap floors hold; safety strips stay visible.
+  approved draft; a draft cannot change after it was shown; the summary
+  comes from the engine; approval runs the normal engine checks;
+  never-kinds are refused.
+- **Layers:** draw lists from plugin layers match between the app painter
+  and the headless painter; Night uses only the night table; area opacity
+  is capped; a plugin updating its layer every second never empties the
+  chart's draw-list cache; caches stay within bounds.
+- **Widgets:** every plugin widget, the drafts strip and the notice banner
+  in Compact and Comfortable, Linux and Android density, Day and Night;
+  tap floors hold; safety strips stay visible.
+- **Stage 5 adds:** network broker address rules (loopback, private, LAN,
+  DNS change, redirects), `check-segments` never says clear where there is
+  no depth data, the time bar.
 - **Android CI:** the host tests on an emulator.
 - **Sample plugins** in the repo, used by the tests and as examples: a
   small layer plugin (range rings around a mark, with settings) and the bad
   plugins above.
 
-## 16. Left to the builder
+## 17. Left to the builder
 
 - Crate layout. Suggested: `dhruva-plugin-api` (WIT + SDK, Apache-2.0 OR
   MIT), `dhruva-plugin-protocol` (engine ↔ host messages), `dhruva-plugin-host`
@@ -938,9 +1163,10 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
 - Worker pool size, epoch tick, and the exact numbers in §6.6.
 - How the draw list refers to the plugin colour table.
 - The socket transport details, or Binder on Android if the spike shows it
-  is better.
+  is better; the Kotlin shim's shape.
+- Linux sandboxing of the host (landlock, seccomp), best effort.
 
-## 17. How stage 5 and stage 6 fit
+## 18. How stage 5 and stage 6 fit
 
 **Stage 5, GRIB:** a built-in plugin `org.dhruva.weather` with `files`,
 `network` (to the GRIB sources the user picks), and `notices`. It
@@ -958,9 +1184,19 @@ isochrones as a time-based vector layer, and proposes the best route as a
 draft. The user approves it as a saved route; activating it is a second,
 normal step.
 
-**Stage 6, MCP:** plugin commands, with their typed arguments and
-descriptions, can be offered as MCP compute tools; plugin panels can be
-read as text; the field store answers "weather along a route"; chart
-images include plugin layers because the engine draws them; and any change
-an AI makes goes into the same drafts queue as plugin changes. A plugin
-never calls the AI, and the AI cannot change a plugin's permissions.
+**Stage 6, MCP:** plugin commands, with their typed arguments,
+descriptions and effect class (§7.3), can be offered as MCP tools: `reads`
+and `computes` commands as read and compute tools; `network` and
+`proposes` ones only with the user's yes. Plugin panels can be read as
+text, marked as plugin text (§9.7). The field store answers "weather along
+a route"; chart images include plugin layers because the engine draws
+them; and any change an AI makes goes into the same drafts queue as plugin
+changes. A plugin never calls the AI. **The AI cannot install, remove, turn
+on or off, or change the permissions of any plugin.**
+
+**Several devices aboard** (main design §7): today each device runs its
+own engine, so each runs its own plugins. Once clients connect to the Boat
+GPS device's engine, plugins run there, drafts go to that engine's queue
+(approvable from any connected app, as AI drafts are), and clients see
+plugin layers and panels through the network API. How that API carries
+them is part of that stage's design.
