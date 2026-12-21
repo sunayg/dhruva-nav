@@ -19,9 +19,11 @@ import '../engine/engine_api.dart';
 /// How long the MOB button is held before it marks.
 const mobHoldDuration = Duration(seconds: 1);
 
-/// The engine sends a MOB event every tick (1 s) while a MOB is active.
-/// This long without one, the engine's MOB stage is stuck.
-const mobSilenceLimit = Duration(seconds: 5);
+/// The engine sends a MOB event every tick (1 s) while a MOB is active, and
+/// each one moves `elapsedS` on. This long without such an event, the
+/// engine's MOB stage is stuck. Longer than the 5 s database busy timeout,
+/// so one slow write is not taken for a stuck engine.
+const mobSilenceLimit = Duration(seconds: 10);
 
 /// After the crew silenced the "not monitored" alarm, it sounds again after
 /// this long if the MOB is still not monitored.
@@ -107,7 +109,8 @@ class MobWatch extends ChangeNotifier {
   /// The engine's event stream ended.
   bool _eventsDone = false;
 
-  /// No MOB event for [mobSilenceLimit] while a MOB is active.
+  /// No tick (a MOB event with `elapsedS` moved on) for [mobSilenceLimit]
+  /// while a MOB is active. Action events (a silence, a move) are not ticks.
   bool _silent = false;
   Timer? _watchdog;
 
@@ -122,6 +125,7 @@ class MobWatch extends ChangeNotifier {
   bool _soundOn = false;
   String _soundReason = '';
   bool _overLock = false;
+  bool _lockBusy = false;
   bool _disposed = false;
 
   /// Subscribe to engine events FIRST, then read the state, as the anchor
@@ -161,6 +165,7 @@ class MobWatch extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     hub.removeListener(_notify);
     _sub?.cancel();
@@ -211,10 +216,16 @@ class MobWatch extends ChangeNotifier {
   void _apply(MobStateDto s, {bool heard = false}) {
     final before = state;
     state = s;
-    if (heard) {
+    // Only a tick shows the engine's MOB stage is alive: a user action
+    // (silence, move, press) sends an event too, with the same elapsedS.
+    final tick =
+        heard && (!before.active || !s.active || s.elapsedS != before.elapsedS);
+    if (tick) {
       _silent = false;
       _watchdog?.cancel();
       _watchdog = s.active ? Timer(mobSilenceLimit, _onWatchdog) : null;
+    } else if (s.active && _watchdog == null && !_silent) {
+      _watchdog = Timer(mobSilenceLimit, _onWatchdog);
     }
     if (!s.active) {
       _watchdog?.cancel();
@@ -283,17 +294,29 @@ class MobWatch extends ChangeNotifier {
 
   void _syncLockScreen() {
     final on = state.active && (_soundOn || showFullScreen);
-    if (_overLock == on) return;
-    _overLock = on;
+    if (_overLock == on || _lockBusy || _disposed) return;
+    _lockBusy = true;
+    Future<void> call;
     try {
-      unawaited(
-        hub.showOverLockScreen(AlarmKind.mob, on).catchError((Object e) {
-          debugPrint('MOB watch: lock screen setting failed: $e');
-        }),
-      );
+      call = hub.showOverLockScreen(AlarmKind.mob, on);
     } catch (e) {
-      debugPrint('MOB watch: lock screen setting failed: $e');
+      call = Future<void>.error(e);
     }
+    // Only a call that worked counts: a failed one is tried again at the
+    // next state change.
+    unawaited(
+      call.then<void>(
+        (_) {
+          _overLock = on;
+          _lockBusy = false;
+          if (!_disposed) _syncLockScreen();
+        },
+        onError: (Object e) {
+          debugPrint('MOB watch: lock screen setting failed: $e');
+          _lockBusy = false;
+        },
+      ),
+    );
   }
 
   Future<void> _play() async {
@@ -340,6 +363,7 @@ class MobWatch extends ChangeNotifier {
     try {
       final s = api.markMob();
       error = null;
+      if (_disposed) return; // the press was made; nothing is left to show it
       showFullScreen = true;
       _apply(s, heard: true);
     } catch (e, st) {
@@ -357,6 +381,9 @@ class MobWatch extends ChangeNotifier {
     } catch (e) {
       error = 'Could not silence MOB: ${_errorText(e)}.';
     }
+    // Read back first: the engine may have been sounding when the monitor
+    // was lost, and this silence just ended that.
+    _readBack();
     if (monitorLost && !state.sounding) {
       // Acknowledge the "not monitored" alarm, and sound it again later.
       _lostAcked = true;
@@ -367,7 +394,6 @@ class MobWatch extends ChangeNotifier {
         _syncSound();
       });
     }
-    _readBack();
     _syncSound(); // also tries again to stop a sound that failed to stop
     _notify();
   }

@@ -158,14 +158,76 @@ void main() {
         expect(api.mobCalls, ['markMob']);
       });
 
+      testWidgets('mob_button_works_in_route_edit_mode', (tester) async {
+        await pumpApp(tester, run);
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('New route'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('doneButton')), findsOneWidget);
+        expect(mobButton, findsOneWidget);
+        final g = await tester.startGesture(tester.getCenter(mobButton));
+        await tester.pump(mobHoldDuration);
+        await g.up();
+        expect(api.mobCalls, ['markMob']);
+      });
+
+      testWidgets('a_fix_arriving_during_a_hold_does_not_cancel_it', (
+        tester,
+      ) async {
+        await pumpApp(tester, run);
+        final g = await tester.startGesture(tester.getCenter(mobButton));
+        await tester.pump(const Duration(milliseconds: 500));
+        api.emitFix(
+          PositionFixDto(
+            pos: const LatLonDto(lat: 18.92, lon: 72.83),
+            timeMs: 1,
+            source: FixSourceDto.device,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(api.mobCalls, ['markMob']);
+        await g.up();
+      });
+
+      testWidgets('a_second_pointer_neither_restarts_nor_cancels_the_hold', (
+        tester,
+      ) async {
+        await pumpApp(tester, run);
+        final c = tester.getCenter(mobButton);
+        final g1 = await tester.startGesture(c);
+        await tester.pump(const Duration(milliseconds: 600));
+        final g2 = await tester.startGesture(c, pointer: 7);
+        await tester.pump(const Duration(milliseconds: 100));
+        await g2.up();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(api.mobCalls, ['markMob'], reason: 'fired 1 s after the first');
+        await g1.up();
+        await tester.pump(const Duration(seconds: 2));
+        expect(api.mobCalls, ['markMob']);
+      });
+
       testWidgets('ctrl_space_marks_with_text_field_focused', (tester) async {
         await pumpApp(tester, run);
+        // What reaches the text field (the field's own key handler).
+        final reached = <LogicalKeyboardKey>[];
+        final node = FocusNode(
+          onKeyEvent: (_, e) {
+            if (e is KeyDownEvent) reached.add(e.logicalKey);
+            return KeyEventResult.ignored;
+          },
+        );
+        addTearDown(node.dispose);
         final context = tester.element(find.byType(Scaffold).first);
         unawaited(
           showDialog<void>(
             context: context,
-            builder: (_) => const AlertDialog(
-              content: TextField(key: Key('field'), autofocus: true),
+            builder: (_) => AlertDialog(
+              content: TextField(
+                key: const Key('field'),
+                autofocus: true,
+                focusNode: node,
+              ),
             ),
           ),
         );
@@ -176,15 +238,25 @@ void main() {
           isNotNull,
           reason: 'the text field has focus',
         );
-        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        // The result is what the platform is told: "handled" means the text
+        // input never sees the key, so no space is typed.
+        final plainHandled = await tester.sendKeyDownEvent(
+          LogicalKeyboardKey.space,
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
         expect(api.mobCalls, isEmpty, reason: 'plain space is only a space');
+        expect(plainHandled, isFalse, reason: 'plain space is left to type');
+        expect(reached, [LogicalKeyboardKey.space]);
 
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        final ctrlHandled = await tester.sendKeyDownEvent(
+          LogicalKeyboardKey.space,
+        );
         await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pump();
         expect(api.mobCalls, ['markMob']);
+        expect(ctrlHandled, isTrue, reason: 'used up: no space is typed');
       });
 
       testWidgets('pause_key_marks', (tester) async {
@@ -201,6 +273,14 @@ void main() {
         await tester.pump();
         expect(tester.takeException(), isNull);
         expect(api.mobCalls, ['markMob']);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('mobError')),
+            matching: find.textContaining('engine gone'),
+          ),
+          findsOneWidget,
+          reason: 'the failed press is told on the chart',
+        );
         // The button still answers afterwards.
         api.markMobError = null;
         final g = await tester.startGesture(tester.getCenter(mobButton));
@@ -242,6 +322,29 @@ void main() {
         expect(colours.where(white), isEmpty, reason: 'while held: $colours');
         await g.up();
         await tester.pump(const Duration(seconds: 1));
+      });
+    }
+  });
+
+  group('mob error night', () {
+    for (final run in [_Run.comfortable, _Run.compact]) {
+      testWidgets('error_strip_has_no_white_${run.name}', (tester) async {
+        await pumpApp(tester, run, mode: ColourModeDto.night);
+        api.markMobError = StateError('engine gone');
+        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+        await tester.pump();
+        final strip = find.byKey(const Key('mobError'));
+        expect(strip, findsOneWidget);
+        bool white(Color c) => c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5;
+        expect(white(tester.widget<Material>(strip).color!), isFalse);
+        final text = tester.widget<Text>(
+          find.descendant(of: strip, matching: find.byType(Text)),
+        );
+        expect(white(text.style!.color!), isFalse);
+        expect(
+          tester.getSize(strip).height,
+          greaterThanOrEqualTo(DhruvaSizes.of(tester.element(strip)).bannerMin),
+        );
       });
     }
   });

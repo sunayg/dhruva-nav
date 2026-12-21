@@ -16,6 +16,7 @@ MobStateDto _mob({
     MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
   ],
   bool restored = false,
+  int elapsedS = 0,
 }) => MobStateDto(
   active: active,
   marks: active
@@ -32,7 +33,7 @@ MobStateDto _mob({
   targetId: active ? 'mob-mark-1' : null,
   causes: active ? causes : const [],
   sounding: active && sounding,
-  elapsedS: 0,
+  elapsedS: elapsedS,
   restored: restored,
   simulatorNote: false,
 );
@@ -297,6 +298,32 @@ void main() {
     });
   });
 
+  group('lock screen', () {
+    mobTest('failed_lock_screen_call_is_retried', (tester) async {
+      service.failLockScreen = StateError('no window flag');
+      watch.start();
+      api.emitMob(_mob(elapsedS: 0));
+      await settle(tester);
+      expect(service.lockScreen, isEmpty);
+      service.failLockScreen = null;
+      api.emitMob(_mob(elapsedS: 1));
+      await settle(tester);
+      expect(service.lockScreen, [true]);
+    });
+  });
+
+  group('after dispose', () {
+    mobTest('press_after_dispose_makes_no_timer_and_does_not_throw', (
+      tester,
+    ) async {
+      watch.start();
+      watch.dispose();
+      watch.press();
+      expect(api.mobCalls, ['markMob'], reason: 'a press is never lost');
+      // A pending timer would fail the test's end.
+    });
+  });
+
   group('monitor lost', () {
     mobTest('events_done_during_mob_sounds_monitor_lost', (tester) async {
       watch.start();
@@ -325,11 +352,11 @@ void main() {
       expect(player.playing, isFalse);
     });
 
-    mobTest('no_mob_event_for_5s_sounds_monitor_lost', (tester) async {
+    mobTest('no_mob_event_for_10s_sounds_monitor_lost', (tester) async {
       watch.start();
       api.emitMob(_mob(sounding: false));
       await settle(tester);
-      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(seconds: 9));
       expect(watch.monitorLost, isFalse);
       expect(player.playing, isFalse);
       await tester.pump(const Duration(seconds: 2));
@@ -340,8 +367,8 @@ void main() {
 
     mobTest('a_mob_event_every_second_is_never_lost', (tester) async {
       watch.start();
-      for (var i = 0; i < 12; i++) {
-        api.emitMob(_mob(sounding: false));
+      for (var i = 0; i < 30; i++) {
+        api.emitMob(_mob(sounding: false, elapsedS: i));
         await tester.pump(const Duration(seconds: 1));
       }
       expect(watch.monitorLost, isFalse);
@@ -351,12 +378,44 @@ void main() {
     mobTest('monitor_lost_clears_when_events_resume', (tester) async {
       watch.start();
       api.emitMob(_mob(sounding: false));
-      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 11));
       expect(watch.monitorLost, isTrue);
-      api.emitMob(_mob(sounding: false));
+      api.emitMob(_mob(sounding: false, elapsedS: 11));
       await settle(tester);
       expect(watch.monitorLost, isFalse);
       expect(player.playing, isFalse, reason: 'the lost-monitor sound ends');
+    });
+
+    mobTest('action_events_are_not_heartbeats', (tester) async {
+      // The stream is open but the engine's tick is stuck: elapsedS never
+      // moves. Silence sends an event, which is not a sign of life.
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await tester.pump(const Duration(seconds: 11));
+      expect(watch.monitorLost, isTrue);
+      watch.silence();
+      await settle(tester);
+      expect(watch.monitorLost, isTrue, reason: 'an action is not a tick');
+      expect(player.playing, isFalse);
+      await tester.pump(const Duration(minutes: 1, seconds: 30));
+      expect(player.playing, isFalse, reason: 'quiet for the full 2 minutes');
+      await tester.pump(const Duration(seconds: 40));
+      expect(player.playing, isTrue);
+    });
+
+    mobTest('silence_after_monitor_lost_from_sounding_state_stops', (
+      tester,
+    ) async {
+      watch.start();
+      api.emitMob(_mob()); // sounding
+      await settle(tester);
+      await api.close();
+      await settle(tester);
+      expect(watch.monitorLost, isTrue);
+      expect(player.playing, isTrue);
+      watch.silence();
+      await settle(tester);
+      expect(player.playing, isFalse);
     });
 
     mobTest('silence_stops_monitor_lost_sound_then_it_sounds_again', (

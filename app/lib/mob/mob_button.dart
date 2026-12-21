@@ -36,6 +36,9 @@ class _MobButtonState extends State<MobButton>
   );
   Timer? _hold;
 
+  /// The pointer that started the hold. Others are ignored.
+  int? _pointer;
+
   @override
   void dispose() {
     _hold?.cancel();
@@ -43,7 +46,9 @@ class _MobButtonState extends State<MobButton>
     super.dispose();
   }
 
-  void _down() {
+  void _down(int pointer) {
+    if (_pointer != null) return;
+    _pointer = pointer;
     _hold?.cancel();
     _ring.forward(from: 0);
     _hold = Timer(mobHoldDuration, _fire);
@@ -51,11 +56,14 @@ class _MobButtonState extends State<MobButton>
 
   void _fire() {
     _hold = null;
+    _pointer = null;
     _ring.value = 0;
     widget.onPressed();
   }
 
-  void _release() {
+  void _release(int pointer) {
+    if (pointer != _pointer) return;
+    _pointer = null;
     _hold?.cancel();
     _hold = null;
     _ring.value = 0;
@@ -75,9 +83,9 @@ class _MobButtonState extends State<MobButton>
         excludeSemantics: true,
         child: Listener(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: (_) => _down(),
-          onPointerUp: (_) => _release(),
-          onPointerCancel: (_) => _release(),
+          onPointerDown: (e) => _down(e.pointer),
+          onPointerUp: (e) => _release(e.pointer),
+          onPointerCancel: (e) => _release(e.pointer),
           child: SizedBox(
             key: const Key('mobButton'),
             width: size,

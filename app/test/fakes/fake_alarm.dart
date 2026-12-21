@@ -110,7 +110,14 @@ class FakeAlarmService implements AlarmService {
   /// Every showOverLockScreen call, in order.
   final lockScreen = <bool>[];
   @override
-  Future<void> showOverLockScreen(bool on) async => lockScreen.add(on);
+  Future<void> showOverLockScreen(bool on) async {
+    final fail = failLockScreen;
+    if (fail != null) throw fail;
+    lockScreen.add(on);
+  }
+
+  /// When set, [showOverLockScreen] throws it.
+  Object? failLockScreen;
 
   /// What [notificationProblem] reports.
   String? notificationWarning;

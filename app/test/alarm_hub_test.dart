@@ -390,4 +390,15 @@ void main() {
     expect(hub.serviceError, contains('boom'));
     expect(hub.serviceError!.toLowerCase(), isNot(contains('anchor')));
   });
+
+  test('lock_screen_failure_is_retried_by_the_next_call', () async {
+    service.failLockScreen = StateError('no flag');
+    await expectLater(
+      hub.showOverLockScreen(AlarmKind.mob, true),
+      throwsStateError,
+    );
+    service.failLockScreen = null;
+    await hub.showOverLockScreen(AlarmKind.mob, true);
+    expect(service.lockScreen, [true]);
+  });
 }

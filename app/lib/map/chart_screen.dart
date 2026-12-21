@@ -20,6 +20,7 @@ import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
+import '../mob/mob_button.dart';
 import '../mob/mob_watch.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart';
@@ -913,6 +914,7 @@ class _ChartScreenState extends State<ChartScreen> {
               ListenableBuilder(
                 listenable: Listenable.merge([
                   widget.watch,
+                  widget.mob,
                   widget.gpsOff,
                   widget.api.simulating,
                 ]),
@@ -931,6 +933,8 @@ class _ChartScreenState extends State<ChartScreen> {
                       ),
                     if (_s52RestoreError != null)
                       S52RestoreStrip(onOpen: _openSettings),
+                    if (widget.mob.error case final why?)
+                      MobErrorStrip(why: why),
                     if (widget.watch.monitorLost)
                       Material(
                         color: Theme.of(context).colorScheme.primary,
@@ -1050,6 +1054,9 @@ class _ChartScreenState extends State<ChartScreen> {
                       ),
                     if (_edit == null)
                       Positioned(
+                        // Keyed: a fix appearing (the readout above) must not
+                        // shift this and dispose the MOB button mid-hold.
+                        key: const ValueKey('mapButtons'),
                         right: MapButtons.inset(context),
                         bottom: MapButtons.inset(context),
                         // Bounded height, so the buttons wrap into another
@@ -1066,6 +1073,16 @@ class _ChartScreenState extends State<ChartScreen> {
                             onCentre: _onCentrePressed,
                             onMob: widget.mob.press,
                           ),
+                        ),
+                      )
+                    else
+                      // Route editing has no map buttons, but MOB stays.
+                      Positioned(
+                        key: const ValueKey('mobEdit'),
+                        right: MapButtons.inset(context),
+                        bottom: MapButtons.inset(context),
+                        child: SafeArea(
+                          child: MobButton(onPressed: widget.mob.press),
                         ),
                       ),
                   ],
@@ -1167,6 +1184,38 @@ class S52RestoreStrip extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A MOB press (or silence, clear) that failed, told across the top of the
+/// chart until the next one works. Never folds and never hides.
+class MobErrorStrip extends StatelessWidget {
+  const MobErrorStrip({super.key, required this.why});
+
+  final String why;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('mobError'),
+      color: scheme.primary,
+      child: Container(
+        constraints: BoxConstraints(
+          minHeight: DhruvaSizes.of(context).bannerMin,
+        ),
+        padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
+        alignment: Alignment.centerLeft,
+        child: Text(
+          why,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: scheme.onPrimary,
+            fontWeight: FontWeight.w900,
           ),
         ),
       ),

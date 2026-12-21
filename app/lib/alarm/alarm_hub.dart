@@ -286,13 +286,25 @@ class AlarmHub extends ChangeNotifier {
   /// when none does. One kind's Stop never takes the other off the screen.
   Future<void> showOverLockScreen(AlarmKind kind, bool on) async {
     final was = _lockScreen.isNotEmpty;
+    final hadKind = _lockScreen.contains(kind);
     if (on) {
       _lockScreen.add(kind);
     } else {
       _lockScreen.remove(kind);
     }
     final now = _lockScreen.isNotEmpty;
-    if (now != was) await service.showOverLockScreen(now);
+    if (now == was) return;
+    try {
+      await service.showOverLockScreen(now);
+    } catch (_) {
+      // The setting did not change: let the next call try again.
+      if (hadKind) {
+        _lockScreen.add(kind);
+      } else {
+        _lockScreen.remove(kind);
+      }
+      rethrow;
+    }
   }
 
   @override
