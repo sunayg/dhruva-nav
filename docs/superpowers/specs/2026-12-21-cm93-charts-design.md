@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts part 3: CM93 charts — design
 
-Date: 2026-12-21. Status: draft, waiting on two answers from the user
-(see "Questions for the user"). Issue #27. Stage 2 of the main design
+Date: 2026-12-21. Status: draft. Question 1 answered by the user 2026-12-21; question 2
+(the offset screen) still open (see "Questions for the user"). Issue #27. Stage 2 of the main design
 (`2026-12-19-dhruva-nav-design.md` §8: "CM93 via OpenCPN's GPL reader").
 
 OpenCPN references are to commit `bf400eb05242c8f67dd28d99ad17cd5a25032e47`
@@ -195,7 +195,7 @@ format:
 ## Anti-goals (failure even if it works)
 
 - CM93 hides a better chart: an official ENC or raster chart the user has
-  is covered by CM93 where both have data (pending question 1).
+  is covered by CM93 where both have data.
 - CM93 data looks official. A user tapping a CM93 object must be able to
   see it came from CM93.
 - One bad cell stops the set, or the app, from opening.
@@ -229,8 +229,8 @@ For how CM93 sits in the quilt there are two ways:
 
 | Approach | Trade-off | Decision |
 |---|---|---|
-| Q-a. **CM93 is an underlay**: it fills only where no other chart covers, whatever the scales (OpenCPN's rule) | Official charts always show where the user has them. CM93 never needs its coverage worked out before drawing raster tiles, so no scan of the set. | Recommended (question 1) |
-| Q-b. CM93 competes by scale like an ENC | A CM93 G cell (1:7,500) would beat a 1:20,000 ENC. Raster tiles would need CM93 coverage to clip themselves, which means reading CM93 cells to draw any raster tile. | Not recommended |
+| Q-a. **CM93 is an underlay**: it fills only where no other chart covers, whatever the scales (OpenCPN's rule) | Official charts always show where the user has them. CM93 never needs its coverage worked out before drawing raster tiles, so no scan of the set. | **Chosen** (user, 2026-12-21) |
+| Q-b. CM93 competes by scale like an ENC | A CM93 G cell (1:7,500) would beat a 1:20,000 ENC. Raster tiles would need CM93 coverage to clip themselves, which means reading CM93 cells to draw any raster tile. | Rejected |
 
 ## How
 
@@ -345,7 +345,8 @@ choose differently and show seams. *(my call)*
 
 ### 5. Quilting with S-57 and raster charts
 
-*Pending question 1; written for the recommended answer, Q-a.*
+*Decided by the user 2026-12-21: the official chart wins; CM93 only fills
+the gaps (Q-a).*
 
 - A CM93 set is drawn under every other chart, whatever the scales: base
   map, then CM93, then KAPs, ENCs and tile packs as today. It is never
@@ -363,9 +364,6 @@ choose differently and show seams. *(my call)*
 - Tile packs (MBTiles) and base maps stay an underlay (ruling R22): CM93
   draws over a tile pack where CM93 has data. Users who want the pack use
   a chart group without CM93. *(my call; same rule as for ENCs)*
-
-If the user picks Q-b instead, CM93 cells compete by scale like ENCs,
-raster tiles must read CM93 coverage, and this section is rewritten.
 
 ### 6. Drawing: changes inside the S-52 pipeline
 
@@ -392,6 +390,17 @@ like any coarse cell's. *(my call: one rule for all vector labels)*
 ### 7. Offsets
 
 *Pending question 2; written for the recommended answer.*
+
+What OpenCPN offers: a "CM93 Offset Dialog…" item in the chart's
+right-click menu, shown only in single-chart mode (not quilting) with the
+CM93 composite as the chart, and not with basic menus
+(`canvas_menu.cpp:571-575`, opened at 1435-1452). It lists the CM93 areas
+in view and sets an X and Y offset in metres, −10,000 to 10,000, for the
+selected one (`cm93.cpp:6400-6532`, 6565-6592). Offsets are saved in
+OpenCPN's CM93 cache file, per set and level, and reloaded at start
+(`covr_set::~covr_set` 287-310, `covr_set::Init` 312-417,
+`WriteWKB`/`ReadWKB` 139-215). Dhruva's screen differs in being reachable
+while quilting, from the tap-for-details sheet.
 
 - An offset belongs to one CM93 area: set, level, cell index, subcell and
   the `M_COVR` object's number (OpenCPN's key). It is stored as ground
@@ -517,10 +526,9 @@ object details.
 
 ## Questions for the user
 
-1. **When CM93 and an official chart (ENC or raster) cover the same
-   water, which shows?** Recommended: the official chart always wins and
-   CM93 only fills gaps (OpenCPN's rule; CM93 is old and unofficial). The
-   other way, a more detailed CM93 cell would hide an official chart.
+1. *Answered 2026-12-21:* where CM93 and an official chart (ENC or
+   raster) cover the same water, the official chart wins and CM93 only
+   fills gaps (§5).
 2. **Build the offset screen now, or only engine support?** Recommended:
    build the small screen now (§7). CM93 areas are often off by tens of
    metres, and without it users cannot fix that.
