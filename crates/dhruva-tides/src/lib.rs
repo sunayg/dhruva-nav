@@ -4,6 +4,8 @@
 
 mod bits;
 mod error;
+mod events;
+mod export;
 mod file;
 mod idx;
 mod predict;
@@ -13,6 +15,8 @@ mod tcd;
 
 pub use bits::{BitReader, BitsError};
 pub use error::{Place, TideError};
+pub use events::{Event, EventKind, find_events};
+pub use export::write_idx_pair;
 pub use file::{DataFile, open_data_file};
 pub use idx::IdxFile;
 pub use predict::{Curve, ReferencePredictor};
