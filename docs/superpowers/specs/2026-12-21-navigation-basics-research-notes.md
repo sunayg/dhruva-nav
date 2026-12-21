@@ -218,11 +218,12 @@ https://github.com/OpenCPN/OpenCPN/blob/6994b84716637769cdb9b2640cb3fffcefb07a63
     extensions are not implemented". Checked 2026-12-21.
   - It fails a whole file on one point at `lon="180"`.
   - It does not stream.
-- **`quick-xml`.** MIT, v0.42.0
+- **`quick-xml`.** MIT, v0.43.0 (2026-12-20, checked on crates.io 2026-12-21)
   (https://github.com/tafia/quick-xml).
   - It is a streaming pull reader and writer.
   - DOCTYPE comes through as a raw event and is not processed, and only
-    the 5 predefined entities are resolved.
+    the 5 predefined entities and numeric character references (`&#65;`) are
+    resolved. Neither can expand into more text than it replaces.
 
 ## 3. Magnetic variation
 

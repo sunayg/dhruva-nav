@@ -51,8 +51,10 @@ known gaps gets a fix in this design:
 
 ### 1.2 Goals
 
-- **The press is never refused.** Any device, with or without a fix, with or without a
-  working database.
+- **The press is never refused.** Any device, with or without a fix, and even when the
+  database cannot save. This holds once the engine is open: today `Engine::open` fails as
+  a whole if the store cannot open, and then there is no engine to press MOB on. That is
+  an existing gap for the anchor watch too, and is left as a follow-up.
 - **An engine-side alarm** sounds from the press until a person silences it.
   - **Silencing is not clearing.** The mark, the guidance and the elapsed time stay until
     a separate, confirmed Clear. Raymarine and B&G work the same way (research §1.2).
@@ -102,23 +104,47 @@ pick another (two people overboard is rare but real). Each mark has:
 - `pressed_at`, the receive clock: the system time of the press, like `AnchorWatch`;
 - `pos: Option<LatLon>`. It is `None` while "position pending";
 - `fix_time`, `fix_age_s` and `accuracy_m` of the fix used;
-- `source` (`Device` / `Simulator`).
+- `filled_at`: when a pending position was filled (equal to `pressed_at` when the fix was
+  fresh at the press);
+- `source` (`Device` / `Simulator`);
+- `history`: earlier positions after a `move_mob_mark`, at most 10 kept.
+
+**Fix bookkeeping.** `Core` keeps a `last_device_fix` with its **receive time**, apart
+from `last_fix` (which holds the simulator fix while it runs and only GPS `fix.time`).
 
 **Where the mark comes from** (my call):
 
 | Case | What happens |
 |---|---|
-| A device fix arrived in the last 30 s | Use it. Device fixes are always preferred, also while the simulator runs: the anchor rule that "a forgotten simulator never hides the real boat". |
+| A usable device fix (accuracy ≤ 100 m, finite) arrived in the last 30 s | Use it. Device fixes are always preferred, also while the simulator runs: the anchor rule that "a forgotten simulator never hides the real boat". |
 | Else, the simulator runs and no device fix has arrived since it started (land testing) | Use the simulator fix. The mark is shown as SIMULATED. |
-| Else | `pos` is **pending** and filled from the next usable fix. The last known fix, if any, is kept as `last_known` with its age. The app shows it as "last known position, 6 min old", never as the mark. |
+| Else | `pos` is **pending** and filled from the next usable fix (same accuracy rule) that arrives **within 10 minutes of the press** (my call). The screen then says "marked 2 min after the press". After 10 minutes it stays pending, with "No position — place the mark by hand" (`move_mob_mark`). The last known fix, if any, is kept as `last_known` with its age. The app shows it as "last known position, 6 min old", never as the mark. A restart does not restart the 10 minutes; they run from `pressed_at`. |
 
 OpenCPN silently drops the mark at the stale position (research §1.1); this replaces
 that.
 
-**Fixes for guidance** follow the anchor-watch path. Every device fix reaches the MOB
-watch. Simulator fixes reach it only until the first device fix since the MOB. Guidance
-gives:
-- `distance_nm` and `bearing_deg` (true) from the boat to the target;
+**Fixes for the MOB path.**
+- **Not gated on Boat GPS** (decision 2). Unlike the anchor path, which needs
+  `boat_gps == Some(true)` (engine.rs `handle_fix`), every device fix reaches the MOB
+  watch on any device. Otherwise a non-Boat-GPS device would sound GpsLost for ever.
+- Every device fix reaches it, also while the simulator runs.
+- Simulator fixes reach it only until the first device fix since the MOB. MOB has **its
+  own latch** (`mob_sim_latched_out`). Arming the anchor or starting the simulator must
+  not reset it while a MOB is active. The anchor's shared `sim_latched_out` is reset by
+  both, and re-using it would let simulator fixes back in, and could cancel a GpsLost.
+- **One source for everything MOB shows.** `Guidance` carries the boat's position, COG
+  and SOG from the same fix that gave the bearing, so the arrow, the boat-to-mark line
+  and the numbers never mix a device fix with a simulator fix.
+- **The MOB track** (decision 4) records the fixes on the MOB path, not the display path.
+  While a MOB is active the track recorder takes MOB-path fixes only, so a running
+  simulator can't put fake points in the search record.
+- While the simulator runs and device fixes arrive, the MOB screen shows "SIMULATOR ON —
+  MOB uses the device GPS".
+
+`Guidance` gives:
+- `distance_nm` and `bearing_deg` (true) from the boat to the target, plus `var_deg` and
+  `bearing_mag_deg` at the boat (§3);
+- the boat's `pos`, `cog_deg`, `sog_kn` and the fix's receive time;
 - `elapsed`, from `pressed_at`.
 
 **Alarm state**, re-using the anchor watch's rules:
@@ -132,18 +158,25 @@ gives:
 
 `MobState`:
 - `Inactive`
-- `Active { marks, target, guidance: Option<Guidance>, alarm: MobAlarm, silenced: bool, save_error }`
-- `MobAlarm` is one of:
-  - `Sounding` (the press);
-  - `GpsLost { since }`;
-  - `PoorAccuracy { accuracy_m }`;
-  - `None`, once silenced and the GPS is fine.
+- `Active { marks, target, guidance: Option<Guidance>, causes, sounding: bool, save_error, restored }`
 
-**Silence** (`silence_mob`):
-- stops the press alarm;
-- `GpsLost` and `PoorAccuracy` raised **after** the silence sound again, then can be
-  silenced again;
-- holds the GPS alarm until a good fix, as the anchor watch does.
+**Alarm causes.** Each cause is tracked on its own, with a `raised` and an `acknowledged`
+flag:
+
+| Cause | Raised when | Cleared when |
+|---|---|---|
+| `Press` | Each `mark_mob` (the first and every later one) | Never while active; only acknowledged |
+| `GpsLost { since }` | No MOB-path fix for 30 s | A good fix arrives |
+| `PoorAccuracy { accuracy_m }` | Fixes arrive but none ≤ 100 m for 30 s | A good fix arrives |
+| `StateLost` | The saved MOB could not be read on open | Clear |
+
+- **Sound rule:** `sounding` is true while any raised cause is not acknowledged.
+- **Silence** (`silence_mob`) acknowledges every cause raised at that moment.
+- A cause that is cleared and later raised again comes back **unacknowledged**, so it
+  sounds. So does a second press.
+- `GpsLost` and `PoorAccuracy` are not held after a good fix, unlike the anchor watch,
+  which holds them until the boat is back inside the circle. MOB has no circle, and a
+  good fix is all guidance needs.
 
 **API on `Engine`**:
 
@@ -160,9 +193,22 @@ gives:
 
 **Persistence** (settings key `mob`, JSON):
 - The marks, the target and `silenced` are saved on every change.
-- **The press is never held back by the save.** The watch goes active in memory first.
-  If the save fails, `save_error` is set; the app shows it in the MOB strip ("MOB NOT
-  SAVED — will be lost if Dhruva closes") and the engine retries on each tick.
+- **The press is never held back by the save.** `mark_mob` builds the new `MobState` and
+  sends `EngineEvent::Mob` **before** any store write, so the alarm starts at once even if
+  the write then waits.
+- MOB saves use a short busy timeout (250 ms, my call), not the store's 5 s. A save that
+  waits longer fails at once rather than holding `core`.
+- If the save fails, `save_error` is set. The app shows it in the MOB strip ("MOB NOT
+  SAVED — will be lost if Dhruva closes"). The engine retries every 10 s, not on every
+  tick, so a stuck database can't turn every 1 s tick into a long wait.
+- **Keep `core` short for everyone** (this also guards the anchor watch):
+  - `mark_mob` has to take `core`, so `core` must never be held for seconds by reads.
+  - Today `list_tracks` walks every point of every track and `get_track` parses every
+    timestamp, both under `core` (store.rs `list_tracks`, `get_track`). After a large
+    import these take seconds.
+  - Store `length_nm` and the point count in `tracks`, updated as points are added.
+  - Serve track reads, exports and deletes through a separate read or write connection
+    that does not take `core`.
 - This is the reverse of `arm_anchor`, which saves first and refuses on failure. The
   break is deliberate: refusing a MOB is never safer.
 
@@ -173,18 +219,23 @@ gives:
   "Restored after restart".
 - The GPS timers start from `open`.
 - **Unreadable setting** (my call, fail safe):
-  - The setting is kept, as with the anchor.
-  - The engine goes to `Active` with no marks and the alarm `Sounding`.
+  - The unreadable JSON is copied to a `mob_unreadable` key **before any MOB write**, so
+    the first silence or retry can't overwrite it. A failed copy is reported in
+    `mob_restore_error` too.
+  - The engine goes to `Active` with no marks and the `StateLost` cause raised.
   - `mob_restore_error` is set and the strip says "MOB STATE LOST ON RESTART — mark again
     if still needed".
   - An unreadable MOB must never come back as silence.
 
-**Clear** (`clear_mob`):
-- deletes the setting first. If that fails, the MOB stays active (same rule as
-  `disarm_anchor`) and the error is returned;
-- saves each mark as an ordinary waypoint "MOB 1 14:03Z" (sym `mob`; see §2 for `sym`),
-  so the positions are kept for the log (my call);
-- after the clear, a route that was active before the MOB is offered again (below).
+**Clear** (`clear_mob`), my call to keep the marks:
+- **In one transaction**, it upserts each mark as an ordinary waypoint "MOB 1 14:03Z"
+  (sym `mob`, keyed by the mark id, so a retry does not duplicate them) and deletes the
+  `mob` setting. If the transaction fails, nothing changes, the MOB stays active (same
+  rule as `disarm_anchor`) and the error is returned.
+- A mark whose position is still pending is saved at its `last_known` position with the
+  note "MOB position never fixed; last known position, 6 min old". If there is no
+  `last_known` either, it is skipped and the clear result says so.
+- After the clear, a route that was active before the MOB is offered again (below).
 
 **Track** (decision 4): `mark_mob` starts a track when none is recording.
 
@@ -213,7 +264,10 @@ gives:
   Comfortable and 40 px Compact.
 - It never folds into a menu.
 - A 1-second press-and-hold (decision 1) with a filling ring.
-- Desktop: Ctrl+Space.
+- Desktop: Ctrl+Space (decision 1), bound at the app root so it works while a text field
+  or sheet has focus. Ctrl+Space is also the default input-method switch for fcitx and
+  some IBus setups, which may swallow it. Also bind **Pause**, as OpenCPN does, and test
+  both under IBus and fcitx.
 
 **MOB screen.**
 - Full screen, over every page, as the anchor alarm screen does.
@@ -235,9 +289,23 @@ gives:
   when this is approved.
 
 **Android.**
-- `AlarmService` (the location foreground service) runs while a MOB is active, as while
-  the anchor is armed. So the screen-off alarm and GPS keep going.
+- Today the foreground service, its heartbeat and watchdog, and the alarm sound all
+  belong to the anchor watch:
+  - they start and stop with anchor `armed` (`anchor_watch.dart`);
+  - the watchdog says "ANCHOR WATCH STOPPED";
+  - the channel is `anchor_alarm_v2` (`alarm_service.dart`).
+  As they stand, disarming the anchor during a MOB would stop the service, and the
+  anchor's Stop would silence a sounding MOB through the shared player.
+- **One Dart owner** for the service, heartbeat and sound. It runs while *any* watch is
+  active or sounding, and sounds while *any* engine state says so.
+  - Stop on the anchor screen only acts on the anchor.
+  - Silence on the MOB screen only acts on MOB.
+- MOB gets its own watchdog text ("MOB WATCH STOPPED — open Dhruva") and its own
+  notification channel.
 - The notification says "Man overboard — tap to open".
+- Widget/unit tests: anchor disarmed during a MOB keeps the service up; anchor Stop while
+  MOB sounds leaves the MOB sound on; MOB Clear with the anchor armed keeps the service
+  up.
 
 **Linux.**
 - As for the anchor, the alarm only sounds while the app is open.
@@ -254,7 +322,17 @@ gives:
 #### Failure and safety: tests needed (failure paths first)
 
 - Press with no fix: pending, then filled from the next good fix. A poor first fix
-  (> 100 m) does not fill it.
+  (> 100 m) does not fill it. A first good fix after 10 minutes does not fill it.
+- Press on a device that is **not** the Boat GPS: fixes reach MOB, and there is no
+  GpsLost.
+- Arming the anchor or starting the simulator during a MOB does not let simulator fixes
+  into MOB.
+- A save that hits a locked database: the event is sent first, the tick is not delayed
+  past 1 s, and the retry comes after 10 s.
+- Unreadable setting, then silence: `mob_unreadable` still holds the original JSON.
+- Clear with a pending mark: saved at `last_known` with the note, or skipped and
+  reported.
+- Clear whose transaction fails: no waypoints written, MOB still active.
 - Press with a stale fix (> 30 s): pending, with the last known position kept apart.
 - Press while the simulator runs but device fixes arrive: the device position is used.
 - The store's save fails: still active, `save_error` set, retried on tick.
@@ -265,7 +343,9 @@ gives:
 - Clear fails to delete the setting: stays active.
 - Clear during an active route: the route is offered back.
 - Two marks: the target switches, and both are saved as waypoints on Clear.
-- A tick panic does not stop MOB ticks (the existing `catch_unwind`).
+- A tick panic in MOB code does not skip the anchor's tick, or the reverse. Today one
+  `catch_unwind` wraps the whole tick (engine.rs `tick_loop`). Wrap each watch's tick on
+  its own.
 
 ---
 
@@ -344,7 +424,7 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 
 | Limit | Value |
 |---|---|
-| File | 256 MiB |
+| File | 1 GiB (streamed from disk, so memory does not grow with it) |
 | Track points per file | 2,000,000 |
 | Marks per file | 100,000 |
 | Routes per file | 10,000 |
@@ -366,31 +446,56 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 | `trk` name, `trkseg`, `trkpt` lat/lon, time | `Track` | See below |
 | `ele`, `magvar`, `hdop`, fix fields, `link`, `gpxx:*`, `gpxtpx:*` | – | |
 
-**Store changes** (schema v3, a migration):
-- `waypoints`: add `sym TEXT`, `note TEXT`, `created TEXT` (nullable).
-- `track_points.time` becomes **nullable** (my call). GPX times are optional and Dhruva
-  must not make them up. `TrackPoint.time` becomes `Option<DateTime<Utc>>`. The track
-  recorder always sets it.
-- `track_points`: add `segment INTEGER NOT NULL DEFAULT 0`, so a `trkseg` break is not
-  drawn as a straight line across the gap. A recorded track resumed after a restart
-  could use it too.
-- `tracks.started`: the first point's time, or the import time when none has a time.
+**Store changes.** Every migration must be quick: it runs in `Store::open`, before the
+anchor watch is restored. No table rebuilds.
+- **v3 (with MOB, §4):**
+  - `waypoints`: add `sym TEXT`, `note TEXT`, `created TEXT` (nullable);
+  - `tracks`: add `length_nm REAL` and `points INTEGER`, filled in lazily, not inside
+    the migration.
+- **v4 (with GPX):**
+  - **Track times become optional** (my call). GPX times are optional and Dhruva must not
+    make them up. `TrackPoint.time` becomes `Option<DateTime<Utc>>`, and the track
+    recorder always sets it.
+  - SQLite cannot drop `NOT NULL` without rebuilding `track_points`, which could take
+    seconds on a large store. So add a new table instead: `track_points2 (seq,
+    track_id, lat, lon, time NULL, segment INTEGER NOT NULL DEFAULT 0, import_id NULL)`.
+  - All new points, recorded and imported, go there. Old points stay in `track_points`,
+    and reads join both tables in `seq` order.
+  - `segment` stops a `trkseg` break being drawn as a straight line across the gap.
+  - `tracks.started`: the first point's time, or the import time when no point has a
+    time.
 
-**Duplicates** (as OpenCPN, research §2.2):
-- The same id at the same position (1e-6°) is skipped and counted.
-- The same id at another position gets a new id. With the same name it is named
-  "<name> (import 2026-12-21)".
-- A route or track with a known id gets a new id.
+**Ids.** An `opencpn:guid` that parses as a UUID is used as the id. Any other guid
+string is turned into a UUIDv5 under a fixed Dhruva namespace, so importing the same file
+twice gives the same ids and is caught as a duplicate. An item with no guid gets a fresh
+UUIDv4.
+
+**Duplicates** (my call; marks follow OpenCPN, research §2.2):
+- **Mark:**
+  - the same id at the same position (1e-6°) is skipped and counted;
+  - the same id at another position gets a new id. With the same name it is renamed
+    "<name>-Dup-2026-12-21", OpenCPN's form.
+- **Route:** a known id gets a new id, as in OpenCPN.
+- **Track:**
+  - a known id with the same point count and the same first and last point is skipped as
+    a duplicate;
+  - any other known id gets a new id. OpenCPN does not check tracks.
+- A track with fewer than 2 points is skipped with a note, as OpenCPN does.
 
 **Import API.**
-1. `gpx_preview(file_name, bytes) -> GpxPreview` lists:
+1. `gpx_preview(path) -> GpxPreview` lists:
    - the counts;
    - the names, with a duplicate flag per item;
    - the problems;
    - whole-file errors.
-2. `gpx_import(file_name, bytes, selection) -> GpxImportReport` writes the selected
-   items in **one transaction**. It reports what was imported, skipped and why.
-- The app passes **bytes**, not a path. Android's file picker returns content URIs.
+2. `gpx_import(path, selection) -> GpxImportReport` streams the file again and writes
+   the selected items (see Locking). It reports what was imported, skipped and why.
+- **Paths, not bytes.** Passing a 200 MB file as bytes would hold it in Dart and copy it
+  into Rust twice. On a budget tablet that can OOM-kill the process that runs the alarms.
+  - On Android the app copies the picker's content URI to a file in the app's cache
+    folder and passes that path. Linux passes the chosen path.
+  - The preview keeps only the summary, never the parsed items.
+  - The cache copy is deleted after import or cancel, and on the next start.
 
 **Locking** (my call, important):
 - Parsing runs with no engine lock.
@@ -404,17 +509,26 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
   - The import writes through its own connection, in **chunks of at most 5,000 rows,
     each its own short transaction**, so the write lock is held for milliseconds at a
     time.
+  - **Between chunks the import yields** for at least 50 ms (my call). SQLite's busy
+    handler polls and is not a fair queue, so an import that re-takes the lock at once
+    could starve a waiting write under `core` until its timeout. That write would be a
+    track point, an anchor arm or a MOB save.
   - Rows carry an `import_id` and stay hidden from lists and the chart until the last
     chunk marks the import complete.
-  - If the import fails or the app dies part way, the hidden rows are deleted. This
-    happens at once on failure, or on the next `open`.
+  - If the import fails, its hidden rows are deleted at once. If the app dies part way,
+    they are deleted after the next start, **on a background thread, in chunks, after
+    the anchor and MOB watches are restored and the tick runs**. They are never deleted
+    inside `open`.
   - The user still sees an all-or-nothing import.
 - `core` is taken only to send a `DataChanged` event at the end.
 - **Test:** a 2,000,000-point import runs while a simulated MOB and an anchor watch
-  tick, and no tick is delayed by more than 1 s.
+  tick:
+  - no tick is delayed by more than 1 s;
+  - an `arm_anchor` and a MOB save during the import both succeed;
+  - listing, opening and deleting the imported track keep the same 1 s tick bound.
 
 **Export API.**
-- `gpx_export(selection) -> bytes` writes GPX 1.1:
+- `gpx_export(selection, path)` writes GPX 1.1:
   - `creator="Dhruva <version>"`;
   - namespaces for GPX 1.1 and `xmlns:opencpn="http://www.opencpn.org"`, with that exact
     prefix, because OpenCPN matches the literal name;
@@ -422,8 +536,13 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
   - times in UTC with `Z`;
   - coordinates with 8 decimals;
   - route points as `rtept` with their own guid;
-  - each track segment as a `trkseg`.
-- Writing is streamed into a buffer.
+  - each track segment as a `trkseg`;
+  - children in the XSD's order (e.g. `time` before `name`, `sym` after `link`), since
+    strict readers check it.
+- Writing is streamed to a file (Linux: the chosen path; Android: a cache file handed
+  to the share or save sheet).
+- An export of more than 2,000,000 track points warns that Dhruva itself would refuse
+  the file, and offers to export track by track.
 - The app saves it with the system file dialog (Linux) or the share/save sheet (Android).
 
 **Never panic.**
@@ -435,7 +554,8 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
   - files with no namespace;
   - a billion-laughs file;
   - an XXE file;
-  - a 200 MB synthetic track (`#[ignore]`d, run on demand).
+  - a 200 MB synthetic track (`#[ignore]`d, run on demand);
+  - a round trip: export, then import, gives the same items and ids.
 - A file over a limit fails fast, without reading on.
 
 ### 2.6 App side
@@ -456,7 +576,8 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 **Sizes, colours and import from outside.**
 - Both sizes: rows use `sheetRow`, buttons use `button`.
 - Night mode: preview and report are red on black. Warnings need a warning colour per
-  mode, so add a `warning` field to `DhruvaColors`, with no white in Night.
+  mode, so add a `warning` field to `DhruvaColors`. In Night it is a brighter red: red
+  tones only, no white or amber.
 - **Android "Open with" Dhruva** for `.gpx` files: an intent filter, so a file from email
   or chat opens the same preview (my call; small and expected).
 
@@ -476,8 +597,7 @@ magnetic too, worked out offline from the World Magnetic Model.
 - **Display:** Bearings **True / Magnetic / Both** (decision 3: True by default).
   - It applies to COG, bearing to waypoint, route leg bearings, the cursor's range and
     bearing, and the MOB bearing.
-  - Magnetic values are marked °M and true °T whenever "Both" is on or the setting is
-    Magnetic.
+  - Every bearing label carries °T or °M, whatever the setting (§3.6).
 - **Show the variation itself:** at the boat (in the instrument strip, optional), at the
   cursor, and in Settings with the model name and its valid dates.
 - **Safe at the edges:**
@@ -513,8 +633,8 @@ magnetic too, worked out offline from the World Magnetic Model.
 **Model (`crates/dhruva-core/src/wmm.rs`).**
 - Parses the `WMM.COF` format: header epoch and name, then `n m g h gdot hdot` rows, then
   the end lines. NOAA's format page and the zip are cited in the research notes.
-- Computes the spherical-harmonic field from geodetic lat/lon, height 0 (sea level) and a
-  decimal year. It is f64 throughout. It returns:
+- Computes the spherical-harmonic field from geodetic lat/lon, height (a parameter: the
+  app always passes 0, sea level; NOAA's test rows also use 100 km) and a decimal year. It is f64 throughout. It returns:
   - `var_deg`, with **east positive**, as NOAA writes it;
   - the annual change;
   - the horizontal intensity `h_nt`;
@@ -525,10 +645,13 @@ magnetic too, worked out offline from the World Magnetic Model.
 **Bundled file and drop-in file.**
 - The bundled file is `WMM.COF` (WMM2025, from NOAA, public domain). It goes in at build
   time with `include_str!`, with a note that names its source.
-- A user may put a newer `WMM.COF` in the data folder.
-- It is used if it parses and has degree 12 and finite values.
-  - Do not compare epochs. An out-of-cycle fix such as WMM2015v2 kept its epoch (2015.0),
-    and an epoch check would reject exactly that case.
+- A user may add a newer `WMM.COF` with **Settings → Magnetic model → Load file**. It
+  uses the file picker (Android users cannot reach the data folder), and Dhruva copies
+  the file to its data folder.
+- It is used if it parses, has degree 12 and finite values, and its epoch is **at or
+  after** the bundled one. With an **equal** epoch the file wins. That covers an
+  out-of-cycle fix such as WMM2015v2, which kept its epoch (2015.0). An older epoch is
+  refused with a reason.
   - Settings shows the file's model name and its coefficient date (the header's third
     field), so the user can see which model is in use.
   - The user can remove the file to go back to the bundled model.
@@ -536,9 +659,13 @@ magnetic too, worked out offline from the World Magnetic Model.
 
 **Date** (my call):
 - The date is the engine clock, the same receive clock the alarms use, as a decimal
-  year.
-- GPS time is not used. Variation changes by about 0.1° a year, so clock skew does not
-  matter here. One clock in the engine keeps it simple.
+  year. Variation changes by about 0.1° a year, so ordinary clock skew does not matter.
+- **A clock that is badly wrong does matter.** A tablet with no network may reset to
+  1970 or 2000. So when the system date differs from the latest device fix's GPS date by
+  more than 30 days, the GPS date is used.
+- With no fix either, a date before the model's epoch is flagged like an expired model
+  ("Device date looks wrong — magnetic values may be off"). It is never a silent wrong
+  number.
 
 **After expiry** (my call):
 - Keep computing, extrapolating the secular variation as NOAA's own C code does when the
@@ -563,8 +690,14 @@ magnetic too, worked out offline from the World Magnetic Model.
 - `Engine::variation_at(LatLon) -> Variation`.
 - `Engine::magnetic_model() -> ModelInfo`: name, epoch, valid to, source (bundled /
   file), and the file error if any.
-- `Fix` events and `FollowStatus` carry `var_deg` at the boat, so magnetic values are
-  computed in Rust. The `api.rs` DTOs add the `*_mag_deg` fields; Dart only shows them.
+- `Fix` events, `FollowStatus` and MOB `Guidance` carry `var_deg` at the boat, so
+  magnetic values are computed in Rust. The `api.rs` DTOs add the `*_mag_deg` fields;
+  Dart only shows them.
+- **Where variation is taken** (my call):
+  - for bearings from the boat (COG, BTW, MOB bearing, pointer range and bearing): at the
+    boat;
+  - for route leg bearings in the route editor and route list: at each leg's start
+    point.
 
 **Naming rule** (my call, approved with the design; to be added to CLAUDE.md "Units and names"):
 - `_deg` stays **degrees true**.
@@ -577,8 +710,8 @@ magnetic too, worked out offline from the World Magnetic Model.
 - Cross-check: a grid of points against `world_magnetic_model`, as a dev-dependency.
 - The expiry flag on 2030-01-01.
 - The blackout zone at a point near the north magnetic pole.
-- Bad `.COF` files: truncated, wrong degree, NaN, older epoch. Each is reported, and the
-  bundled model is used.
+- Bad `.COF` files: truncated, wrong degree, NaN, an older epoch. Each is reported, and
+  the bundled model is used. An equal-epoch file is used.
 - Wrap-around: a magnetic bearing is always in 0–360.
 
 ### 3.6 App side
@@ -591,15 +724,21 @@ magnetic too, worked out offline from the World Magnetic Model.
 **Labels.**
 - Every bearing label carries °T or °M.
 - With "Both", the instrument strip shows two lines in Comfortable, e.g. "247°T / 251°M".
-- In Compact the strip shows the chosen one, and the other appears on tap. The
-  instrument number stays at least 40 px in both sizes.
+- In Compact with "Both", the instrument number is the true value, and the magnetic
+  value sits in the cell's small label line (e.g. "BTW °T · 251°M"). The instrument
+  number stays at least 40 px in both sizes.
 
 **Variation readout.**
-- Long-press on the chart shows "Var 1°12′ W (2026)" with the cursor's range and
-  bearing.
+- Long-press on the chart already drops a mark (`chart_screen.dart`), so it stays as it
+  is.
+- Desktop: the pointer readout (range and bearing from the boat) adds "Var 1°12′ W".
+- Touch: tapping the position cell of the instrument strip opens the position panel,
+  which shows the variation at the boat with the model's name.
+- A mark's sheet also shows the variation at the mark.
 
 **Night mode.**
-- Notes and the ⚠ are red-amber on black, with no white.
+- Notes and the ⚠ use the Night `warning` colour (red tones only) on black, with no
+  white.
 
 ---
 
@@ -609,11 +748,12 @@ My call. Each step ends usable and tested.
 
 1. **Magnetic variation.** Small and pure, and MOB and route screens then show magnetic
    from the start.
-2. **Man overboard.** The schema v3 waypoint columns (`sym`, `note`, `created`) land
-   here, because MOB saves its marks as waypoints with `sym` `mob`. Then the
+2. **Man overboard.** Schema v3 lands here (waypoint `sym`, `note`, `created`;
+   track `length_nm` and `points`), because MOB saves its marks as waypoints with `sym`
+   `mob`, and `core` must stay short. Then the one Dart owner for the alarm service, the
    `SignalWatch` refactor, `mob.rs`, persistence and the app screens. This is the safety
    work, so it gets review before merge.
-3. **GPX.** The rest of the store changes (nullable track time, `segment`, `import_id`),
+3. **GPX.** Schema v4 (`track_points2` with optional time, `segment` and `import_id`),
    the `dhruva-gpx` crate, then the import and export screens.
 
 ## 5. Left to the builder
