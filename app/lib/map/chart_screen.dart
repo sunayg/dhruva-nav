@@ -1203,11 +1203,6 @@ class _ChartScreenState extends State<ChartScreen> {
                           ),
                           if (_shownTrack != null)
                             TrackLayer(track: _shownTrack!),
-                          if (_activeRoute != null)
-                            ActiveRouteLayer(
-                              route: _activeRoute!,
-                              nextIndex: _follow?.nextIndex,
-                            ),
                           TideStationsLayer(
                             controller: _tides,
                             onTap: (id) => showTidePanel(
@@ -1227,6 +1222,13 @@ class _ChartScreenState extends State<ChartScreen> {
                               'Could not read the marks: ${errorText(e)}',
                             ),
                           ),
+                          // The followed route is above the marks and their
+                          // clusters: a badge never covers a route point.
+                          if (_activeRoute != null)
+                            ActiveRouteLayer(
+                              route: _activeRoute!,
+                              nextIndex: _follow?.nextIndex,
+                            ),
                           MobLayer(mob: widget.mob, onTapMark: _openMobMark),
                           if (widget.watch.config case final cfg?)
                             ...anchorLayers(

@@ -260,7 +260,7 @@ void main() {
           expect(map.camera.zoom, greaterThan(zoomBefore));
         });
 
-        testWidgets('route_and_mob_marks_stay_single_among_100k', (
+        testWidgets('route_stays_on_top_of_100k_marks_and_their_clusters', (
           tester,
         ) async {
           final many = [
@@ -269,21 +269,63 @@ void main() {
           ];
           api.waypoints.addAll(many);
           api.waypoints.add(_wp('mobmark', 20.0003, 70.0003, sym: 'mob'));
-          api.waypoints.add(_wp('rp1', 20.0101, 70.0101));
+          // A followed route (a Go-to or an imported one): its points are
+          // not marks, and lie in the thick of the clusters.
           api.routes['r1'] = RouteDto(
             id: 'r1',
             name: 'R',
-            points: [_wp('rp1', 20.0101, 70.0101)],
+            points: [
+              _wp('rp0', 19.8, 69.8),
+              _wp('rp1', 20.0, 70.0),
+              _wp('rp2', 20.2, 70.2),
+            ],
           );
           api.activeId = 'r1';
+          api.follow = const FollowStatusDto(
+            nextIndex: 1,
+            nextName: 'rp1',
+            dtwNm: 1,
+            btwDeg: 45,
+            xteNm: 0,
+            finished: false,
+          );
           final map = MapController();
           addTearDown(map.dispose);
           await pumpApp(tester, run: run, mode: mode, map: map);
           map.move(const LatLng(20, 70), 8);
           await settle(tester);
-          expect(find.byKey(const Key('mark_mobmark')), findsOneWidget);
-          expect(find.byKey(const Key('mark_rp1')), findsOneWidget);
           expect(find.byType(ClusterBadge), findsWidgets);
+          expect(find.byKey(const Key('mark_mobmark')), findsOneWidget);
+          final zoom = map.camera.zoom;
+          for (var i = 0; i < 3; i++) {
+            final dot = find.byKey(Key('routePoint$i'));
+            expect(dot, findsOneWidget, reason: 'route point $i');
+            // On top: nothing covers it, so a tap reaches the route.
+            // The first thing a tap at the dot's centre reaches is part of
+            // the dot itself, not a cluster badge or a mark.
+            final inside = <RenderObject>{};
+            void collect(Element e) {
+              final ro = e.renderObject;
+              if (ro != null) inside.add(ro);
+              e.visitChildren(collect);
+            }
+
+            collect(dot.evaluate().single);
+            final top = tester
+                .hitTestOnBinding(tester.getCenter(dot))
+                .path
+                .map((h) => h.target)
+                .whereType<RenderObject>()
+                .first;
+            expect(inside, contains(top), reason: 'route point $i is covered');
+          }
+          final next = tester.widget<NumberedDot>(
+            find.byKey(const Key('routePoint1')),
+          );
+          expect(next.highlighted, isTrue);
+          await tester.tap(find.byKey(const Key('routePoint1')));
+          await settle(tester);
+          expect(map.camera.zoom, zoom, reason: 'the tap went to a cluster');
         });
 
         if (mode == ColourModeDto.night) {

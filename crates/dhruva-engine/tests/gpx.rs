@@ -1990,18 +1990,10 @@ fn up_to_300_marks_are_sent_one_by_one_and_301_cluster() {
 }
 
 #[test]
-fn route_and_mob_marks_are_never_clustered() {
+fn mob_marks_are_never_clustered() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
-    let all = grid_marks(&e, 400);
-    // Two marks of the followed route, deep inside the dense cells.
-    let route = Route {
-        id: Uuid::new_v4(),
-        name: "R".into(),
-        points: vec![all[5].clone(), all[100].clone()],
-    };
-    e.save_route(&route).unwrap();
-    e.activate_route(route.id).unwrap();
+    grid_marks(&e, 400);
     // A MOB mark, saved among them.
     let mut mob = plain_mark("MOB 12:00", 10.01, 70.01);
     mob.sym = Some("mob".into());
@@ -2012,7 +2004,7 @@ fn route_and_mob_marks_are_never_clustered() {
     let got = e.marks_in_view(&view(9.0, 69.0, 12.0, 72.0)).unwrap();
     assert_eq!(got.total, 402);
     assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 402);
-    for name in ["g5", "g100", "MOB 12:00", "Garmin"] {
+    for name in ["MOB 12:00", "Garmin"] {
         assert!(
             got.items
                 .iter()

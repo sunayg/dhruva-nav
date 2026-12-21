@@ -1854,14 +1854,12 @@ impl Engine {
     }
 
     /// What the chart draws for the marks in `view`: every mark up to 300,
-    /// clusters above. Reads on the second connection (`core` is taken only
-    /// first, and let go, to learn the route being followed).
+    /// clusters above. Reads on the second connection, never `core`.
     pub fn marks_in_view(
         &self,
         view: &crate::model::MarkView,
     ) -> Result<crate::model::MarksInView> {
-        let active = self.active_route_id();
-        lock(&self.inner.aux).marks_in_view(view, active)
+        lock(&self.inner.aux).marks_in_view(view)
     }
 
     /// One page of marks by name, with a name search. Reads on the second

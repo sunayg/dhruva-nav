@@ -617,7 +617,6 @@ class FakeEngineApi extends EngineApi {
         total: inBox.length,
       );
     }
-    final pinned = {...?routes[activeId]?.points.map((p) => p.id)};
     final cellLon = cellPx * 360 / (256 * math.pow(2, zoom));
     final cellLat =
         cellLon * math.max(0.05, math.cos((south + north) / 2 * math.pi / 180));
@@ -625,7 +624,7 @@ class FakeEngineApi extends EngineApi {
     final items = <MarkItemDto>[];
     for (final w in inBox) {
       final sym = (w.sym ?? '').toLowerCase();
-      if (sym == 'mob' || sym == 'man overboard' || pinned.contains(w.id)) {
+      if (sym == 'mob' || sym == 'man overboard') {
         items.add(one(w));
         continue;
       }

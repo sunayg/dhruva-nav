@@ -552,15 +552,10 @@ impl Store {
 
     /// The marks in view: all of them up to `MAX_EXACT_MARKS`; above that,
     /// clusters on a grid of screen cells (one mark alone in a cell stays a
-    /// mark). Marks of the route `active_route` and marks with a MOB symbol
-    /// are never clustered. A cell is `cell_px` wide on a 256 px Web
+    /// mark). Marks with a MOB symbol are never clustered. A cell is `cell_px` wide on a 256 px Web
     /// Mercator world at `zoom`; its height is the same in degrees, scaled
     /// by the cosine of the view's middle latitude.
-    pub fn marks_in_view(
-        &self,
-        view: &MarkView,
-        active_route: Option<Uuid>,
-    ) -> Result<MarksInView> {
+    pub fn marks_in_view(&self, view: &MarkView) -> Result<MarksInView> {
         let MarkView {
             south,
             west,
@@ -593,13 +588,12 @@ impl Store {
                 total,
             });
         }
-        let route = active_route.map(|r| r.to_string());
         let zoom = zoom.clamp(0.0, 30.0);
         let cell_lon = cell_px.clamp(8.0, 512.0) * 360.0 / (256.0 * zoom.exp2());
         let cell_lat = cell_lon * ((south + north) / 2.0).to_radians().cos().max(0.05);
-        // Marks that are never clustered: MOB symbols and the followed route.
-        const PINNED: &str = "(lower(COALESCE(sym, '')) IN ('mob', 'man overboard')
-             OR id IN (SELECT wp_id FROM route_points WHERE route_id = ?5))";
+        // Marks that are never clustered: MOB symbols. (Route points are not
+        // marks: the chart draws the followed route itself, above the marks.)
+        const PINNED: &str = "(lower(COALESCE(sym, '')) IN ('mob', 'man overboard'))";
         let mut items = Vec::new();
         let mut cells: std::collections::HashMap<(i64, i64), CellAcc> = Default::default();
         for (k, &(lo, hi)) in ranges.iter().enumerate() {
@@ -611,23 +605,21 @@ impl Store {
                  WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
                    AND {PINNED} LIMIT 1000"
             ))?;
-            let rows = stmt.query_map(params![south, north, lo, hi, route], waypoint_row)?;
+            let rows = stmt.query_map(params![south, north, lo, hi], waypoint_row)?;
             for row in rows {
                 items.push(MarkItem::Mark(row?.into_waypoint()?));
             }
             let mut stmt = self.conn.prepare(&format!(
-                "SELECT CAST((lon + ?6) / ?7 AS INTEGER) AS cx,
-                        CAST((lat - ?1) / ?8 AS INTEGER) AS cy,
-                        COUNT(*), MIN(lat), MAX(lat), MIN(lon + ?6), MAX(lon + ?6),
-                        SUM(lat), SUM(lon + ?6), MIN(id)
+                "SELECT CAST((lon + ?5) / ?6 AS INTEGER) AS cx,
+                        CAST((lat - ?1) / ?7 AS INTEGER) AS cy,
+                        COUNT(*), MIN(lat), MAX(lat), MIN(lon + ?5), MAX(lon + ?5),
+                        SUM(lat), SUM(lon + ?5), MIN(id)
                  FROM waypoints
                  WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
                    AND NOT {PINNED}
                  GROUP BY cx, cy"
             ))?;
-            let mut rows = stmt.query(params![
-                south, north, lo, hi, route, off, cell_lon, cell_lat
-            ])?;
+            let mut rows = stmt.query(params![south, north, lo, hi, off, cell_lon, cell_lat])?;
             while let Some(r) = rows.next()? {
                 let key = (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?);
                 let n = usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0);
