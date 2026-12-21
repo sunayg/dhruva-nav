@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Plugin system (stage 4): design
 
-Date: 2026-12-21. Status: approach and open questions answered by the user
-(2026-12-21, passed on by the coordinator session). Independent review done
-(see §15). No plan and no code yet.
+Date: 2026-12-21. Status: **approved by the user (2026-12-21)**, after the
+independent review (§15). Plan:
+`docs/superpowers/plans/2026-12-21-plugin-system.md`.
 
 Builds on: `2026-12-19-dhruva-nav-design.md` §8 stage 4, and the approved
 "what shows on the chart" design (`2026-12-21-what-shows-on-the-chart-design.md`,
@@ -28,8 +28,8 @@ design, the code as it stands, or the user's answers below.
    unworkable on Android.
 3. **Licence.** Dhruva stays GPL-3.0-or-later. The plugin API files (WIT) and
    the plugin SDK are **"Apache-2.0 OR MIT"**, so any plugin author can copy
-   them. This is the one exception to CLAUDE.md's "every file GPL" rule
-   so far (§11); §11.6 proposes a second, waiting for the user's yes.
+   them. This is an exception to CLAUDE.md's "every file GPL" rule (§11);
+   decision 7 adds a second.
 4. **Commercial plugins are welcome**, including closed ones where the law
    allows. The design must say what Dhruva promises plugin authors, which
    plugin shapes a closed plugin may take, and the open legal risk (§11).
@@ -38,6 +38,16 @@ design, the code as it stands, or the user's answers below.
    can never silence a core alarm (§9.6).
 6. **Unsigned plugins install after a clear warning.** Signed plugins install
    normally; an update must be signed with the same key (§8.3).
+7. **The plugin host and its message protocol are "Apache-2.0 OR MIT"**
+   too (§11.6, chosen 2026-12-21): no GPL code runs in the plugin host.
+   This is the second exception to "every file GPL"; the plan adds the
+   CLAUDE.md line naming these crates.
+8. **Calls made after the first answers, approved with the design:** the
+   Android host is an isolated process with no permissions (§6.2); a
+   second host for plugins that are not GPL-compatible (§6.1); plugin area
+   fills capped at 50% opacity, 35% at Night (§9.2); drafts never change
+   once shown and the engine writes their summary (§9.5); the stage 4, 5
+   and 6 split (§12).
 
 ---
 
@@ -947,7 +957,7 @@ From safest to least certain (our reading, not legal advice):
 |---|---|---|
 | **Data, not code**, under any licence | Boat polars, colour ramps, chart data, a GRIB subscription | Very low risk: data is not a program (R5.5). Data that is really a script with bindings falls into the third row. |
 | **A closed program or service at arm's length**, reached over the network by a plugin that is itself open and GPL-compatible | A paid routing or weather service; the open plugin sends a request through the network broker and shows the reply | Low risk: two separate programs talking at arm's length with simple messages. OpenCPN's closed chart plugins use a *local* closed helper program in this way (§11.4); a remote service is further apart still, and is not even distributed to the user (R5.5). |
-| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the second plugin-host process (§6.1), never beside GPL plugins | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk** (R5.5). The FSF's interpreter entry points toward "linked". The separate process, no shared memory and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. §11.6 lowers the risk further if the user agrees. |
+| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the second plugin-host process (§6.1), never beside GPL plugins | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk** (R5.5). The FSF's interpreter entry points toward "linked". The separate process, no shared memory, a host with no GPL code (§11.6) and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. |
 | A closed plugin that needs Dhruva internals or GPL code | — | Not possible: the API exposes no internals, and copying GPL code into a plugin makes it GPL. |
 
 On Android in fallback C (§13), the plugin host runs inside the GPL engine
@@ -979,7 +989,7 @@ it is allowed, and the docs will say so in these words. A seller of a
 closed plugin should take legal advice; the arm's-length service is the
 shape with precedent behind it.
 
-### 11.6 Proposal, needs the user's yes: no GPL code in the plugin host
+### 11.6 No GPL code in the plugin host (chosen by the user, 2026-12-21)
 
 The research suggests one more step that makes the third row much
 stronger (R5.5, inference there and here):
@@ -1014,9 +1024,7 @@ What it needs to hold:
 Cost: the host and protocol crates join the API and SDK as a second
 exception to "every file GPL", and the host may not reuse engine code.
 CLAUDE.md's SPDX rule needs a line naming these crates. The design works
-either way; this only changes licences and where code lives. If the user
-says no, the host is GPL like the engine, the second host is still used for
-non-GPL plugins, and §11.3's third row stays as written.
+either way; this only changes licences and where code lives.
 
 ## 12. What stage 4 builds, and what waits
 
