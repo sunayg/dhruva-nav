@@ -17,7 +17,7 @@ pub mod bounds;
 pub mod frame;
 pub mod msg;
 
-pub use bounds::{decode_budget, *};
+pub use bounds::*;
 pub use frame::*;
 pub use msg::*;
 

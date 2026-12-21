@@ -43,7 +43,8 @@ unsafe impl GlobalAlloc for Counting {
 static A: Counting = Counting;
 
 /// The stated bound: the 16 MiB body copy, plus the 64 MiB decode budget with
-/// room for one `Vec` growth step, plus slack.
+/// room for one `Vec` growth step, plus slack. The allocator here counts the
+/// bytes *requested* (`Layout::size`), not allocator overhead or slack.
 const MEM_BOUND: usize = 128 << 20;
 const TARGET_BODY: usize = MAX_FRAME_BYTES as usize - 1024;
 
@@ -664,6 +665,23 @@ fn legit_messages_at_the_limits_are_not_refused() {
     assert!(back::<FromHost>(&m).is_ok(), "200,000 minimal features");
     let m = reply(Reply::Route(Some(route(vec![pt(); MAX_ROUTE_POINTS]))));
     assert!(back::<ToHost>(&m).is_ok(), "100,000 route points");
+    // A table at its limits: a cell is 1-2 wire bytes but 24 bytes in memory
+    // (the worst ratio of any valid message).
+    for cell in ["", "x"] {
+        let rows = vec![vec![cell.to_string(); MAX_TABLE_COLUMNS]; MAX_TABLE_ROWS];
+        let kind = UiKind::Table {
+            columns: vec![],
+            rows,
+        };
+        let m = request(Request::SetPanel {
+            panel: s(),
+            tree: UiNode::new("t", kind, vec![]),
+        });
+        assert!(
+            back::<FromHost>(&m).is_ok(),
+            "500 x 64 table of {cell:?} cells"
+        );
+    }
 }
 
 #[test]
@@ -680,4 +698,81 @@ fn crafted_frames_are_well_formed() {
         "malformed crafted frames:\n{}",
         bad.join("\n")
     );
+}
+
+fn tables_body(leaves: usize) -> Vec<u8> {
+    let leaf = postcard::to_allocvec(&(
+        "a".to_string(),
+        UiKind::Table {
+            columns: vec![],
+            rows: vec![vec![s(); MAX_TABLE_COLUMNS]; MAX_TABLE_ROWS],
+        },
+        0u32,
+    ))
+    .unwrap();
+    let root = postcard::to_allocvec(&("r".to_string(), UiKind::Column, leaves as u32)).unwrap();
+    let root0 = postcard::to_allocvec(&("r".to_string(), UiKind::Column, 0u32)).unwrap();
+    let t = postcard::to_allocvec(&request(Request::SetPanel {
+        panel: s(),
+        tree: UiNode::new("r", UiKind::Column, vec![]),
+    }))
+    .unwrap();
+    // The template ends with: node count (1 byte), then the root element.
+    let mut body = t[..t.len() - (1 + root0.len())].to_vec();
+    varint(leaves as u64 + 1, &mut body);
+    body.extend_from_slice(&root);
+    for _ in 0..leaves {
+        body.extend_from_slice(&leaf);
+    }
+    body
+}
+
+#[test]
+fn many_small_collections_spend_the_budget_and_stop() {
+    let _one_at_a_time = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // A panel of 500 tables, each 500 rows x 64 empty cells: every table is
+    // legal and small on the wire (32 KB), but together they would decode to
+    // ~380 MB. The budget refuses the frame part-way.
+    let (ok, _, what) = peak_of::<FromHost>(&tables_body(1));
+    assert!(
+        what == "decoded Ok",
+        "well-formed with 1 table: {ok} {what}"
+    );
+    let body = tables_body(500);
+    assert!(body.len() <= MAX_FRAME_BYTES as usize, "{}", body.len());
+    let (decode_err, peak, what) = peak_of::<FromHost>(&body);
+    println!(
+        "tables: body {} B, peak {} MiB, {what}",
+        body.len(),
+        peak >> 20
+    );
+    assert!(decode_err, "{what}");
+    assert!(peak <= MEM_BOUND, "peak {} MiB", peak >> 20);
+}
+
+#[test]
+fn large_honest_frames_are_accepted() {
+    let _one_at_a_time = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let big = TARGET_BODY - 64;
+    let text = FromHost::LoadFailed {
+        plugin: PluginId(s()),
+        text: "x".repeat(big),
+    };
+    let compiled = FromHost::Loaded {
+        plugin: PluginId(s()),
+        offers: no_offers(),
+        compiled: Some(vec![7; big]),
+    };
+    for (name, m) in [("LoadFailed.text", text), ("Loaded.compiled", compiled)] {
+        let body = postcard::to_allocvec(&m).unwrap();
+        drop(m);
+        let (decode_err, peak, what) = peak_of::<FromHost>(&body);
+        println!(
+            "{name}: body {} B, peak {} MiB, {what}",
+            body.len(),
+            peak >> 20
+        );
+        assert!(!decode_err && what == "decoded Ok", "{name}: {what}");
+        assert!(peak <= MEM_BOUND, "{name}: peak {} MiB", peak >> 20);
+    }
 }
