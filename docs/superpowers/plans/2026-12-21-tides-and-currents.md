@@ -11,8 +11,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-21-tides-and-currents-design.md`. Research: `docs/superpowers/specs/2026-12-21-opencpn-tides-and-data-notes.md` (§2.2 holds the 2025 file check). Project rules: `CLAUDE.md`.
 
-**Reference code to port (read, do not copy blindly):** OpenCPN master `6994b847`, copied to
-`/tmp/claude-1000/s/968037445530/scratchpad/ocpn/` (`tcmgr.cpp`, `tcmgr.h`, `tcds_binary_harmonic.cpp`, `tcds_ascii_harmonic.cpp`, `tc_win.cpp`). If that folder is gone, the same files are in `/home/sunay/code/dhruva-nav/.claude/worktrees/tides-design-96222f/target/tmp/OpenCPN/gui/`. libtcd (public domain) starts at `tcmgr.cpp:1122`: `read_tide_db_header` 4799, `unpack_partial_tide_record` 4686, `unpack_tide_record` 6401, `bit_unpack` 7335, `signed_bit_unpack` 7427. Prediction: `time2tide`/`blend_tide` 387–525, `BOGUS_amplitude` 67–82, `time2asecondary` 185–339. Keep the GPL v2+ notice of OpenCPN/XTide code you port (David S. Register; David Flater; Jean-Pierre Lapointe algorithm) in a comment at the top of the ported file.
+**Reference code to port (read, do not copy blindly; reading is fine, do not build or run it):**
+- OpenCPN master `6994b847`, `gui/src/tcmgr.cpp`, `gui/include/gui/tcmgr.h`, `gui/src/tcds_binary_harmonic.cpp`, `gui/src/tcds_ascii_harmonic.cpp`, `gui/src/tc_win.cpp`. libtcd (public domain) starts at `tcmgr.cpp:1122`: `read_tide_db_header` 4799, `unpack_partial_tide_record` 4686, `unpack_tide_record` 6401, `bit_unpack` 7335, `signed_bit_unpack` 7427. Prediction: `time2tide`/`blend_tide` 387–525, `BOGUS_amplitude` 67–82, `time2asecondary` 185–339.
+- libtcd 2.2.7 (`tide_db.c`, `bit_pack.c`): the authoritative TCD layout.
+- XTide 2.16 `libxtide/`: `HarmonicsFile.cc` (how a TCD record becomes a constituent set; the meridian: "To compensate for a negative meridian requires a positive offset", line ~324), `ConstituentSet.cc` (prediction, year blending), `SubordinateStation.cc` and `Offsets.cc` (subordinate stations).
+- Local copies for the build sessions: the `tides-ref/` folder in the session notes folder (path given in each task brief). Keep the GPL v2+ notice of OpenCPN/XTide code you port (David S. Register; David Flater; Jean-Pierre Lapointe algorithm) in a comment at the top of the ported file.
+
+**Tolerances are fixed by the plan.** If a comparison with NOAA fails, find the cause first (systematic debugging). Do not widen a limit; if one truly must move, report it to the controller with the measured errors, and never past 15 min for the meridian or subordinate tests.
 
 Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both TCD files, README, XTide COPYING) and `crates/dhruva-tides/tests/fixtures/noaa/` (NOAA predictions, `fetch.sh`, README).
 
@@ -51,6 +56,8 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
 12. **Station panel distance/bearing** come from the engine (last fix), so geodesy stays in Rust; none shown without a fix.
 13. **Time zone choice** (device default, station, UTC) and **height units** (m default, ft) are app preferences in files beside `ui_size`, like `UiPrefs`. The engine does all zone maths: it returns event times in UTC ms plus the station's UTC offset at each event, and the UTC range of a station-time day.
 14. **Year outside the tables:** the error text is exactly `No prediction for <year> in this data`; any other prediction error shows as `No prediction: <reason>`.
+
+15. **Current stations at several depths** (names that differ only in "(depth N ft)", same position, e.g. Golden Gate `SFB1202_1`, `_12`, `_17`): all stay loaded and can be predicted, but `stations_in` puts the shallowest first among them, so thinning shows the surface current, as OpenCPN keeps the shallowest (`tcmgr.cpp:693–737`).
 
 ## Review Focus
 
@@ -183,6 +190,7 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
   - `sf_high_low_match_noaa`, `battery_high_low_match_noaa`: for each NOAA event in January 2027 there is an event of the same kind within 3 min and 0.05 m, and the counts are equal.
   - `golden_gate_current_events_match_noaa` (2025 file, `SFB1202_17`): each NOAA flood/ebb/slack within 3 min, flood/ebb speeds within 0.1 kn; counts equal.
   - `meridian_nonzero_matches_noaa`: the `golden_gate_2021` IDX fixture (meridian −08:00) events vs the same NOAA file within 10 min and 0.2 kn (older constants). A wrong sign is hours off and fails.
+  - `meridian_2021_agrees_with_2025`: no NOAA involved: for 2027-01-01..07 the events of the `golden_gate_2021` IDX fixture (meridian −08:00) and of the 2025 TCD `SFB1202_17` (meridian 0) pair up within 10 min. A wrong or missing meridian sign is hours off.
   - `meridian_tcd_and_idx_agree` `#[ignore]` (`DHRUVA_TEST_TIDES`): the 2021 TCD record `SFB1202_17` and the IDX fixture give the same values (1e-6) at 100 times.
   - `flat_station_has_no_events`: a `Curve` stub returning a constant → `Ok(vec![])` quickly.
   - `events_inside_window_only`: no event outside [from, to).
@@ -236,6 +244,7 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
   - `duplicate_higher_wins`: the TICON file loaded twice under two keys → second has 0 visible stations listed in `stations_in` for Europe, first has them; `SourceStatus.stations` counts stations loaded (1690 each).
   - `stations_in_bounds_and_max`: SF Bay box returns San Francisco; `max = 5` returns 5 with references first.
   - `stations_in_crosses_antimeridian`: bounds west 170, east −170 around Fiji/Samoa (lat −20..−10): includes Apia (TICON, lon −171.8) and Suva (lon 178.4).
+  - `shallowest_depth_first`: `stations_in` around Golden Gate Bridge 0.88 nmi NE (37.8164, −122.4698 ± 0.01°) lists `SFB1202_17` (21 ft) before `SFB1202_12` and `SFB1202_1` (ruling 15).
   - `state_of_tide_and_current`: at 2027-01-01T03:13Z SF is near high (`level_fraction > 0.9`); Golden Gate at a NOAA flood time has `direction_deg == Some(52.0)`, value > 1 kn.
   - `predict_window_points_and_events`: SF one day → 145 points, 3–4 events, `utc_offset_s == -28800` in January.
   - `station_day_spans_dst_change`: SF on 2027-03-14 → end − start == 23 h; on 2027-11-07 → 25 h; normal day 24 h.
@@ -357,5 +366,5 @@ Screen: the source list (name, Built in / Your file, station count, or the error
 **Files:**
 - Modify: `CLAUDE.md` (layout line for `crates/dhruva-tides`; the `DHRUVA_TEST_TIDES` rule beside the other real-data rules), `docs/superpowers/specs/2026-12-21-tides-and-currents-design.md` status line → "Approved 2026-12-21; built (see plan)".
 
-- [ ] **Step 1:** Full gates: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`; with `DHRUVA_TEST_TIDES=/usr/share/opencpn/tcdata cargo test -p dhruva-tides -- --ignored`; in `app/`: `flutter analyze`, `dart format --set-exit-if-changed lib test`, `flutter test -j 1`; `flutter build linux` (allowed locally; never the APK).
+- [ ] **Step 1:** Full gates: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`; with `DHRUVA_TEST_TIDES=/usr/share/opencpn/tcdata cargo test -p dhruva-tides -- --ignored`; in `app/`: `flutter analyze`, `dart format --set-exit-if-changed lib test`, `flutter test -j 1`. The Linux and APK builds are left to CI (memory on the shared machine).
 - [ ] **Step 2:** Commit `Tides: CLAUDE.md and design status`.
