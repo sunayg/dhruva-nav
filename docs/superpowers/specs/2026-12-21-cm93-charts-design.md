@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts part 3: CM93 charts — design
 
-Date: 2026-12-21. Status: draft. Question 1 answered by the user 2026-12-21; question 2
-(the offset screen) still open (see "Questions for the user"). Issue #27. Stage 2 of the main design
+Date: 2026-12-21. Status: draft for approval. Both questions answered by the user
+2026-12-21. Issue #27. Stage 2 of the main design
 (`2026-12-19-dhruva-nav-design.md` §8: "CM93 via OpenCPN's GPL reader").
 
 OpenCPN references are to commit `bf400eb05242c8f67dd28d99ad17cd5a25032e47`
@@ -180,7 +180,7 @@ format:
   the set draws. Nothing in the reader panics on any input.
 - Tap-for-details works on CM93 objects as on S-57 objects.
 - Users can correct a misplaced CM93 area with an offset, as in OpenCPN
-  (pending question 2).
+  (decided: the offset screen is built in this part).
 
 ## Non-goals
 
@@ -389,7 +389,10 @@ like any coarse cell's. *(my call: one rule for all vector labels)*
 
 ### 7. Offsets
 
-*Pending question 2; written for the recommended answer.*
+*Decided by the user 2026-12-21: build the offset screen in this part.
+It opens from the tap-for-details sheet and works in the quilted view;
+offsets are saved per area; it works in Compact and Comfortable and in
+Day, Dusk and Night.*
 
 What OpenCPN offers: a "CM93 Offset Dialog…" item in the chart's
 right-click menu, shown only in single-chart mode (not quilting) with the
@@ -529,9 +532,7 @@ object details.
 1. *Answered 2026-12-21:* where CM93 and an official chart (ENC or
    raster) cover the same water, the official chart wins and CM93 only
    fills gaps (§5).
-2. **Build the offset screen now, or only engine support?** Recommended:
-   build the small screen now (§7). CM93 areas are often off by tens of
-   metres, and without it users cannot fix that.
+2. *Answered 2026-12-21:* build the offset screen in this part (§7).
 
 ## Left to the builder
 
