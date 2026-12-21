@@ -507,8 +507,12 @@ fn extra_fds_on_receive_are_refused_and_closed() {
     let err = read_frame_with_fds::<ToHost>(&b).unwrap_err();
     assert!(matches!(err, FrameError::TooManyFds(_)), "{err:?}");
     for (i, w) in watch.iter_mut().enumerate() {
+        // A leaked fd keeps the far end open: the read would block forever,
+        // so a timeout turns a leak into a failure.
+        w.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut one = [0u8; 1];
-        assert_eq!(w.read(&mut one).unwrap(), 0, "fd {i} closed");
+        let got = w.read(&mut one);
+        assert_eq!(got.as_ref().ok(), Some(&0), "fd {i} not closed: {got:?}");
     }
 }
 
