@@ -34,6 +34,16 @@ pub struct Event {
 /// while ebbing (or minimum while flooding) is not reported (ruling 11). Any
 /// error of the curve, such as a year outside the tables, is returned.
 pub fn find_events(curve: &mut dyn Curve, from_s: i64, to_s: i64) -> Result<Vec<Event>, TideError> {
+    scan_events(curve, from_s, to_s)
+}
+
+/// `find_events` for any curve, also one that is not a trait object (the
+/// default of `Curve::events`).
+pub(crate) fn scan_events<C: Curve + ?Sized>(
+    curve: &mut C,
+    from_s: i64,
+    to_s: i64,
+) -> Result<Vec<Event>, TideError> {
     let mut out = Vec::new();
     if to_s <= from_s {
         return Ok(out);

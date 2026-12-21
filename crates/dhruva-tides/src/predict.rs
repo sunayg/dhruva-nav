@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use crate::error::TideError;
+use crate::events::Event;
 use crate::station::{Constants, StationDetail, StationKind, StationRecord, Units};
 use crate::tables::Tables;
 
@@ -21,6 +22,8 @@ use crate::tables::Tables;
 const M_PER_FT: f64 = 0.3048;
 /// Half-width of the blend around New Year, seconds (XTide `TIDE_BLEND_TIME`).
 const BLEND_S: f64 = 3600.0;
+/// Constituents slower than this (rad/s) make up XTide's "mean level".
+const LONG_PERIOD_RAD_S: f64 = 6e-6;
 /// Years of terms kept per predictor.
 const CACHE_YEARS: usize = 4;
 
@@ -31,6 +34,11 @@ pub trait Curve {
     fn value(&mut self, t_s: i64) -> Result<f64, TideError>;
     /// Rate of change per second, in the unit of `value`.
     fn slope(&mut self, t_s: i64) -> Result<f64, TideError>;
+    /// Events inside `[from_s, to_s)`, sorted. The default scans the curve
+    /// (`find_events`); a subordinate station overrides it.
+    fn events(&mut self, from_s: i64, to_s: i64) -> Result<Vec<Event>, TideError> {
+        crate::events::scan_events(self, from_s, to_s)
+    }
 }
 
 /// Per-constituent terms of one year: A·f, phase offset (rad), ω (rad/s).
@@ -175,6 +183,40 @@ impl ReferencePredictor {
         let value = left.0 + w * (right.0 - left.0);
         let slope = left.1 + w * (right.1 - left.1) + dw * (right.0 - left.0);
         Ok((value, slope))
+    }
+}
+
+impl ReferencePredictor {
+    /// XTide's `time2tide`, denormalized: the blended harmonic sum in the
+    /// station's units, without the datum offset.
+    pub(crate) fn sum(&mut self, t_s: i64) -> Result<f64, TideError> {
+        Ok(self.blended(t_s)?.0)
+    }
+
+    /// XTide's `time2mean`, denormalized: the sum of the long-period
+    /// constituents only (speed under 6e-6 rad/s), with the coefficients of
+    /// the year of `t_s` and no blending over New Year.
+    pub(crate) fn mean_sum(&mut self, t_s: i64) -> Result<f64, TideError> {
+        let year = year_of(t_s);
+        if !self.tables.years().contains(&year) {
+            return Err(TideError::YearOutOfRange { year });
+        }
+        let i = self.terms(year)?;
+        let terms = &self.cache[i];
+        let dt = (t_s - terms.start_s) as f64 + self.meridian_s;
+        Ok(terms
+            .amp_f
+            .iter()
+            .zip(&terms.phase_rad)
+            .zip(&self.omega_rad_s)
+            .filter(|(_, w)| **w < LONG_PERIOD_RAD_S)
+            .map(|((a, p), w)| a * (w * dt + p).cos())
+            .sum())
+    }
+
+    /// The station's datum offset, in its own units.
+    pub(crate) fn datum_offset(&self) -> f64 {
+        self.datum_offset
     }
 }
 

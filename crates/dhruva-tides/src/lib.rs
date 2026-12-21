@@ -10,6 +10,7 @@ mod file;
 mod idx;
 mod predict;
 mod station;
+mod subordinate;
 mod tables;
 mod tcd;
 
@@ -21,5 +22,6 @@ pub use file::{DataFile, open_data_file};
 pub use idx::IdxFile;
 pub use predict::{Curve, ReferencePredictor};
 pub use station::{Constants, Offsets, StationDetail, StationKind, StationRecord, Units};
+pub use subordinate::{SubordinatePredictor, build_curve};
 pub use tables::{Constituent, Tables};
 pub use tcd::{TcdFile, is_tcd, read_tables};
