@@ -84,8 +84,9 @@ of the test set: every one decodes and passes the length check below.
 object indices), `0x20` one extra `u16`, `0x80` an attribute block
 (1570-1626); `0x40` carries no data (1616). An edge reference is a
 `u16`: the low 13 bits are the edge index and bit 15 (`0x8000`) means
-"use the edge backwards" (1500-1510, 2654-2690). Bits 13 and 14 have no
-known meaning; OpenCPN ignores them. On the test set bit 13 is set on
+"use the edge backwards" (1500-1510, 2654-2690). Bit 13 marks an edge
+another feature owns, as the S-57 MASK flag does (see "Area outlines"
+below); bit 14 has no known meaning and is ignored, as OpenCPN ignores it. On the test set bit 13 is set on
 almost every edge lying on a cell border, and on many others too.
 
 **Coordinates.** Points are `u16` steps across the cell's box in a
@@ -309,12 +310,16 @@ later) beside Dhruva's SPDX line.
   as the S-57 reader winds them (outer clockwise, holes counter-clockwise),
   the first ring taken as the outer one, as OpenCPN takes it for `M_COVR`
   (3483).
-- **Area outlines (`Feature.strokes`).** Bits 13 and 14 of an edge
-  reference are ignored, as OpenCPN does, and areas keep `strokes: None`
-  (the whole ring is stroked), as OpenCPN draws them. The real-set test
-  draws a cell corner to an image for a person to check; if lines along
-  cell borders show where OpenCPN shows none, a later change may use
-  bit 13. *(my call: match OpenCPN first)*
+- **Area outlines (`Feature.strokes`).** Bit 13 of an edge reference
+  marks an edge another feature owns, the same as the S-57 MASK flag.
+  Area outlines skip those edges: `strokes` holds only the edges with bit
+  13 clear, consecutive kept edges joined into one run and a skipped edge
+  breaking the run. This gives OpenCPN's visible result (a coast edge
+  shared by LNDARE, MIPARE and CTNARE shows once, as the coast). OpenCPN's
+  own route is per-edge display priority. When no edge is skipped,
+  `strokes` is `None` (the whole ring). Rings, fill and coverage are
+  unchanged; bit 14 stays ignored. Strokes take the area's offset like the
+  ring. ENC equivalent: #30. *(my call: use bit 13 as MASK)*
 - Soundings follow the `z` rule. Points and soundings take their geometry
   from the 2-D and 3-D tables.
 - The geometry kind is the low four bits of the geometry byte. An object

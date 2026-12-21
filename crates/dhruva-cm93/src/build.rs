@@ -36,7 +36,7 @@ use crate::mapping::{attributes, coverage_date, map_feature};
 use crate::parse::{RawCell, RawObject, parse};
 use crate::{Cm93Error, Dictionary};
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
-use dhruva_s57::{CellArea, CellSource, Feature, Geometry, Prim, S57Cell};
+use dhruva_s57::{CellArea, CellSource, Feature, Geometry, Prim, S57Cell, StrokePart};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use std::collections::BTreeMap;
 
@@ -274,7 +274,7 @@ fn bounds_of<'a>(points: impl IntoIterator<Item = &'a LatLon>) -> Option<Bounds>
 }
 
 /// The points of one edge reference, reversed when bit 15 is set. Bits 13
-/// and 14 are ignored.
+/// and 14 are ignored here (see `stroke_runs` for bit 13).
 fn edge_points(cell: &RawCell, r: u16) -> Option<impl Iterator<Item = (u16, u16)> + '_> {
     let pts = cell.edges.get(usize::from(r & 0x1fff))?;
     let back = r & 0x8000 != 0;
@@ -333,6 +333,41 @@ fn line_parts(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
     parts
 }
 
+/// The runs of an area's outline that are stroked, in file units: only
+/// edges with bit 13 clear (an edge another feature owns, like S-57 MASK).
+/// Kept edges join while each starts where the last ended; a skipped edge
+/// breaks the run. `None` when no edge is skipped: the whole ring is
+/// stroked.
+fn stroke_runs(cell: &RawCell, obj: &RawObject) -> Option<Vec<Vec<(u16, u16)>>> {
+    let mut skipped = false;
+    let mut runs: Vec<Vec<(u16, u16)>> = Vec::new();
+    let mut open = false;
+    for &r in &obj.edges {
+        let Some(it) = edge_points(cell, r) else {
+            continue;
+        };
+        if r & 0x2000 != 0 {
+            skipped = true;
+            open = false;
+            continue;
+        }
+        let pts: Vec<(u16, u16)> = it.collect();
+        let Some(&first) = pts.first() else { continue };
+        match runs.last_mut() {
+            Some(last) if open && last.last() == Some(&first) => {
+                last.extend(pts.into_iter().skip(1));
+            }
+            _ => runs.push(pts),
+        }
+        open = true;
+    }
+    if !skipped {
+        return None;
+    }
+    runs.retain(|p| p.len() >= 2);
+    Some(runs)
+}
+
 /// A ring wound clockwise (outer) or counter-clockwise (hole).
 fn wind(mut ring: Vec<LatLon>, clockwise: bool) -> Vec<LatLon> {
     let a = signed_area(&ring);
@@ -365,6 +400,7 @@ fn build_feature(
     attrs: BTreeMap<String, String>,
 ) -> Option<Feature> {
     let member: Option<usize>;
+    let mut strokes: Option<Vec<StrokePart>> = None;
     let (prim, geometry, all): (Prim, Geometry, Vec<LatLon>) = match obj.kind() {
         1 => {
             let q = *cell.points2d.get(usize::from(obj.point?))?;
@@ -401,6 +437,14 @@ fn build_feature(
             if rings.is_empty() {
                 return None;
             }
+            strokes = stroke_runs(cell, obj).map(|runs| {
+                runs.into_iter()
+                    .map(|r| StrokePart {
+                        points: r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
+                        quapos: None,
+                    })
+                    .collect()
+            });
             let all = rings.iter().flatten().copied().collect();
             (Prim::Area, Geometry::Area(rings), all)
         }
@@ -438,7 +482,7 @@ fn build_feature(
         geometry,
         bounds: bounds_of(&all)?,
         scamin: None,
-        strokes: None,
+        strokes,
         area: member.and_then(|i| u16::try_from(i).ok()),
     })
 }

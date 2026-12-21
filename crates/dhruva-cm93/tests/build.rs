@@ -505,3 +505,105 @@ fn impossible_header_boxes_are_corrupt() {
         assert!(matches!(r, Err(Cm93Error::Corrupt(_))), "{name}: {r:?}");
     }
 }
+
+/// A land area of four separate edges; the edges in `masked` get bit 13.
+fn four_edge_area(masked: &[usize]) -> CellWriter {
+    let mut w = e_cell();
+    covr(&mut w, 100, 100, 60000, 60000);
+    let (a, b) = (1000, 9000);
+    let e = [
+        w.edge(&[(a, a), (b, a)]),
+        w.edge(&[(b, a), (b, b)]),
+        w.edge(&[(b, b), (a, b)]),
+        w.edge(&[(a, b), (a, a)]),
+    ];
+    let refs: Vec<u16> = e
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            if masked.contains(&i) {
+                r | (1 << 13)
+            } else {
+                r
+            }
+        })
+        .collect();
+    w.object(LNDARE, 4, &area_payload(&refs), &[]);
+    w
+}
+
+fn read_shifted(w: &CellWriter, east_m: f64, north_m: f64) -> S57Cell {
+    let d = dict();
+    let off = move |_: &str| (east_m, north_m);
+    let ctx = ReadContext {
+        dict: &d,
+        level: Level::E,
+        cell_index: E_INDEX,
+        subcell: 'A',
+        set_id: "set",
+        offsets: &off,
+    };
+    read_cell(&w.raw(), &ctx).unwrap().cell
+}
+
+#[test]
+fn bit13_edges_not_stroked() {
+    let c = read_e(&four_edge_area(&[1, 3]));
+    let f = feature(&c, "LNDARE");
+    // The ring is whole: bit 13 does not change the fill.
+    let Geometry::Area(rings) = &f.geometry else {
+        panic!()
+    };
+    assert_eq!(rings.len(), 1);
+    // Strokes: edge 0 and edge 2 only, as two runs (a skipped edge breaks).
+    let strokes = f.strokes.as_ref().expect("strokes set");
+    let want: [[(u16, u16); 2]; 2] = [[(1000, 1000), (9000, 1000)], [(9000, 9000), (1000, 9000)]];
+    assert_eq!(strokes.len(), 2);
+    for (s, w) in strokes.iter().zip(want) {
+        assert_eq!(s.points.len(), 2);
+        assert_eq!(s.quapos, None);
+        for (p, (x, y)) in s.points.iter().zip(w) {
+            near(p.lon, e_lon(x));
+            near(p.lat, e_lat(y));
+        }
+    }
+    // Nothing masked: the whole ring is stroked (strokes None).
+    let c = read_e(&four_edge_area(&[]));
+    assert!(feature(&c, "LNDARE").strokes.is_none());
+    // Adjacent kept edges join into one run.
+    let c = read_e(&four_edge_area(&[0, 3]));
+    let s = feature(&c, "LNDARE").strokes.as_ref().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].points.len(), 3);
+    // Every edge masked: nothing is stroked.
+    let c = read_e(&four_edge_area(&[0, 1, 2, 3]));
+    assert_eq!(feature(&c, "LNDARE").strokes, Some(Vec::new()));
+}
+
+#[test]
+fn area_strokes_follow_offset() {
+    let w = four_edge_area(&[1, 3]);
+    let a = read_e(&w);
+    let b = read_shifted(&w, 100.0, 0.0);
+    let (sa, sb) = (
+        feature(&a, "LNDARE").strokes.as_ref().unwrap(),
+        feature(&b, "LNDARE").strokes.as_ref().unwrap(),
+    );
+    assert_eq!(sa.len(), sb.len());
+    let (Geometry::Area(ra), Geometry::Area(rb)) = (
+        &feature(&a, "LNDARE").geometry,
+        &feature(&b, "LNDARE").geometry,
+    ) else {
+        panic!()
+    };
+    for (p, q) in sa.iter().zip(sb) {
+        for (p0, p1) in p.points.iter().zip(&q.points) {
+            let east = (p1.lon - p0.lon).to_radians() * R * p0.lat.to_radians().cos();
+            assert!((east - 100.0).abs() < 1.0, "{east}");
+            assert!((p1.lat - p0.lat).abs() < 1e-6);
+        }
+    }
+    // The ring moved by the same amount as its strokes.
+    let east = (rb[0][0].lon - ra[0][0].lon).to_radians() * R * ra[0][0].lat.to_radians().cos();
+    assert!((east - 100.0).abs() < 1.0, "{east}");
+}
