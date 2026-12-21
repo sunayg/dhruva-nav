@@ -821,3 +821,42 @@ fn late_track_name_is_reported_not_dropped_silently() {
         vec!["track 1: name comes after the first point and is ignored"]
     );
 }
+
+#[test]
+fn hostile_route_keeps_at_most_4_mib_of_text() {
+    // 10,000 route points with 4 KiB in every text field: the reader keeps
+    // names and ids only, and only up to a budget per route.
+    let big = "x".repeat(4096);
+    let mut body = String::from("<rte><name>R</name>");
+    for i in 0..10_000 {
+        body.push_str(&format!(
+            "<rtept lat=\"1\" lon=\"{}\"><name>{big}</name><desc>{big}</desc><cmt>{big}</cmt><sym>{big}</sym></rtept>",
+            (i % 100) as f64 * 0.01
+        ));
+    }
+    body.push_str("</rte>");
+    let (r, c) = read_str(&gpx(&body));
+    r.unwrap();
+    assert_eq!(c.routes.len(), 1);
+    let pts = &c.routes[0].points;
+    assert_eq!(pts.len(), 10_000, "the points are still read");
+    let text: usize = pts
+        .iter()
+        .map(|p| {
+            [&p.name, &p.guid, &p.sym, &p.desc, &p.cmt]
+                .iter()
+                .map(|f| f.as_ref().map_or(0, |s| s.len()))
+                .sum::<usize>()
+        })
+        .sum();
+    assert!(text <= 4 << 20, "{text} bytes of text kept");
+    assert!(
+        pts.iter()
+            .all(|p| p.sym.is_none() && p.desc.is_none() && p.cmt.is_none())
+    );
+    let notes: Vec<_> = problems(&c)
+        .into_iter()
+        .filter(|p| p.contains("names"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}

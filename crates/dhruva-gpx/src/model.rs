@@ -12,6 +12,9 @@ pub struct Limits {
     pub route_points: usize,
     /// Longest text field kept. Longer text is cut, with a problem.
     pub text_bytes: usize,
+    /// Most text one route keeps in its point names and ids. Past it, names
+    /// are dropped (the points are kept), with one problem line.
+    pub route_text_bytes: usize,
     pub depth: usize,
 }
 
@@ -28,6 +31,7 @@ impl Default for Limits {
             routes: 10_000,
             route_points: 10_000,
             text_bytes: 4096,
+            route_text_bytes: 4 << 20,
             depth: 64,
         }
     }

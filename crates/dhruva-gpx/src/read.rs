@@ -284,6 +284,10 @@ struct RouteBuild {
     guid: Option<String>,
     points: Vec<GpxPoint>,
     seen: usize,
+    /// Bytes of point names and ids kept so far.
+    text: usize,
+    /// The text budget was passed and said so.
+    over_budget: bool,
 }
 
 struct TrackBuild {
@@ -736,6 +740,8 @@ impl<'a, S: GpxSink> Parser<'a, S> {
             guid: None,
             points: Vec::new(),
             seen: 0,
+            text: 0,
+            over_budget: false,
         });
         Ok(())
     }
@@ -806,13 +812,19 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         } else {
             return;
         };
+        let route_pt = self
+            .pt
+            .as_ref()
+            .is_some_and(|p| matches!(p.kind, PtKind::RoutePt));
         let field = if depth == holder_depth + 1 {
             match local {
                 "name" => Some(Field::Name),
                 "time" if is_point => Some(Field::Time),
-                "sym" if is_point => Some(Field::Sym),
-                "desc" if is_point => Some(Field::Desc),
-                "cmt" if is_point => Some(Field::Cmt),
+                // Route points keep no symbol or note (they are dropped
+                // later anyway), so they are never captured.
+                "sym" if is_point && !route_pt => Some(Field::Sym),
+                "desc" if is_point && !route_pt => Some(Field::Desc),
+                "cmt" if is_point && !route_pt => Some(Field::Cmt),
                 "guid" if opencpn => Some(Field::Guid),
                 _ => None,
             }
@@ -948,16 +960,37 @@ impl<'a, S: GpxSink> Parser<'a, S> {
                 self.last_done = Some(format!("mark {}", self.marks));
             }
             PtKind::RoutePt => {
+                let budget = self.limits.route_text_bytes;
+                let label = self.label();
+                let mut note = None;
                 if let Some(r) = self.route.as_mut() {
+                    let (mut name, mut guid) = (pt.name, pt.guid);
+                    let len =
+                        name.as_ref().map_or(0, String::len) + guid.as_ref().map_or(0, String::len);
+                    if r.text + len > budget {
+                        name = None;
+                        guid = None;
+                        if !r.over_budget {
+                            r.over_budget = true;
+                            note = Some(format!(
+                                "{label}: too much text in point names, later names dropped"
+                            ));
+                        }
+                    } else {
+                        r.text += len;
+                    }
                     r.points.push(GpxPoint {
                         pos,
-                        name: pt.name,
+                        name,
                         time,
-                        sym: pt.sym,
-                        desc: pt.desc,
-                        cmt: pt.cmt,
-                        guid: pt.guid,
+                        sym: None,
+                        desc: None,
+                        cmt: None,
+                        guid,
                     });
+                }
+                if let Some(n) = note {
+                    self.problem(n);
                 }
             }
             PtKind::TrackPt => {
