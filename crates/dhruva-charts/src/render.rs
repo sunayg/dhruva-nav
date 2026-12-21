@@ -308,17 +308,20 @@ enum Clip {
 fn coverage_clip_of(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
     let rings: Vec<Vec<Vec<LatLon>>> = charts.iter().map(|c| c.coverage()).collect();
     let refs: Vec<&[Vec<LatLon>]> = rings.iter().map(Vec::as_slice).collect();
-    coverage_clip(tile, &refs)
+    coverage_clip(tile, &refs, true)
 }
 
 /// Whether the union of `coverages` (one set of rings per chart, each read
 /// even-odd) covers the whole of `tile`.
 pub(crate) fn tile_fully_covered(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> bool {
-    matches!(coverage_clip(tile, coverages), Clip::Full)
+    // Not anti-aliased: a pixel counts when its centre is inside, so two
+    // cells sharing an edge cover every pixel along it (anti-aliased, each
+    // gives the seam pixel half and the pair reaches only 75%).
+    matches!(coverage_clip(tile, coverages, false), Clip::Full)
 }
 
 /// The part of `tile` the coverages cover; see [`coverage_clip_of`].
-fn coverage_clip(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> Clip {
+fn coverage_clip(tile: TileId, coverages: &[&[Vec<LatLon>]], anti_alias: bool) -> Clip {
     let Some(mut mask) = tiny_skia::Mask::new(256, 256) else {
         return Clip::None;
     };
@@ -373,7 +376,7 @@ fn coverage_clip(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> Clip {
             mask.fill_path(
                 &path,
                 tiny_skia::FillRule::EvenOdd,
-                true,
+                anti_alias,
                 tiny_skia::Transform::identity(),
             );
         }

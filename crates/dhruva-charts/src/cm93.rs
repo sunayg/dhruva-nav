@@ -109,6 +109,7 @@ impl Cm93Set {
             if name.len() != 8 || !name.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
+            // An unreadable level folder is treated as having no cells.
             let Ok(levels) = std::fs::read_dir(block.path()) else {
                 continue;
             };
@@ -241,10 +242,29 @@ impl Cm93Set {
         })
     }
 
+    /// Record a cell that failed to load. True if the caller should report
+    /// it: not if it was already marked bad (another thread failed on it
+    /// first).
+    fn mark_bad(&self, path: &Path, rel: PathBuf) -> bool {
+        let mut bad = lock(&self.bad);
+        if bad.contains(path) {
+            return false;
+        }
+        if bad.len() < MAX_BAD_CELLS {
+            bad.insert(path.to_path_buf());
+        } else {
+            // With the bad set full, the file-name answers keep it from
+            // being read again.
+            lock(&self.names).put(rel, None);
+        }
+        true
+    }
+
     fn note_areas(&self, cell: &PreparedCell) {
         let mut a = lock(&self.areas);
         for area in &cell.cell.areas {
-            if !a.contains(&area.key) {
+            // `get` refreshes recency; a new area is added.
+            if a.get(&area.key).is_none() {
                 a.put(area.key.clone(), area.clone());
             }
         }
@@ -290,16 +310,10 @@ impl Cm93Set {
                             here.push((path, c));
                         }
                         Err(e) => {
-                            let kept = {
-                                let mut bad = lock(&self.bad);
-                                bad.len() < MAX_BAD_CELLS && bad.insert(path.clone())
-                            };
-                            // With the bad set full, the file-name answers
-                            // keep it from being read again.
-                            if !kept {
-                                lock(&self.names).put(rel, None);
+                            // Reported once, even if two threads fail on it.
+                            if self.mark_bad(&path, rel) {
+                                newly_bad.push((path, e.to_string()));
                             }
-                            newly_bad.push((path, e.to_string()));
                         }
                     }
                 }
@@ -357,5 +371,23 @@ impl ChartSource for Cm93Set {
         _canvas: &mut tiny_skia::Pixmap,
     ) -> Result<(), ChartError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_cell_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict");
+        let cache = PreparedCache::new(dir.path().join("prep"), 1 << 20);
+        let set = Cm93Set::open(dir.path(), &dict, &cache).unwrap();
+        let p = dir.path().join("x/E/00000000.E");
+        // Two threads failing on the same cell: only the first reports it.
+        assert!(set.mark_bad(&p, PathBuf::from("x")));
+        assert!(!set.mark_bad(&p, PathBuf::from("x")));
+        assert_eq!(set.bad_cells(), 1);
     }
 }

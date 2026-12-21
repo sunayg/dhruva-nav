@@ -92,8 +92,8 @@ fn find_tile(level: Level, want: impl Fn(&Bounds) -> bool) -> (TileId, i8) {
                 continue;
             }
             for i in 0..12 {
-                for j in 0..12 {
-                    let t = tile_at(z, 49.9 + f64::from(i) * 0.05, 99.9 + f64::from(j) * 0.05);
+                for j in 0..120 {
+                    let t = tile_at(z, 49.9 + f64::from(i) * 0.05, 99.9 + f64::from(j) * 0.01);
                     if want(&tile_bounds(t)) {
                         return (t, detail);
                     }
@@ -354,4 +354,35 @@ fn area_outline_from_loaded_area() {
     let moved = set.area_outline(&area.key, 100.0, 0.0).unwrap();
     assert_ne!(moved, area.ring_raw);
     assert_eq!(moved.len(), area.ring_raw.len());
+}
+
+#[test]
+fn covered_across_a_cell_seam_loads_no_coarser() {
+    // Two E cells one above the other; the tile crosses their shared edge
+    // (lat 50.3333), which falls inside a pixel row of the tile.
+    let seam = 50.0 + 1.0 / 3.0;
+    let (tile, detail) = find_tile(Level::E, |b| {
+        let merc = |lat: f64| {
+            let l = lat.to_radians();
+            (1.0 - (l.tan() + 1.0 / l.cos()).ln() / std::f64::consts::PI) / 2.0
+        };
+        let (top, bottom) = (merc(b.north), merc(b.south));
+        let px = (merc(seam) - top) / (bottom - top) * 256.0;
+        inside(b, 50.0, 100.0, 50.0 + 2.0 / 3.0, 100.0 + 1.0 / 3.0)
+            && b.south < seam
+            && b.north > seam
+            && (0.15..0.85).contains(&px.fract())
+    });
+    let upper = INDEX + 10_000;
+    let f = Fixture::new();
+    let d = cell_index(50.1, 100.1, Level::D);
+    f.write(&[
+        (rel(Level::E, INDEX, '0', false), cell('E', INDEX, false)),
+        (rel(Level::E, upper, '0', false), cell('E', upper, false)),
+        (rel(Level::D, d, '0', false), cell('D', d, false)),
+    ]);
+    let set = f.open();
+    let t = set.cells_for(tile, detail);
+    assert_eq!(t.cells.len(), 2);
+    assert_eq!(set.loads(), 2, "the coarser D cell was opened");
 }
