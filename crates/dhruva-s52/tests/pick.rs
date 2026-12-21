@@ -88,6 +88,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 
@@ -104,6 +105,8 @@ fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> Prepa
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -503,6 +506,8 @@ fn pick_across_180_both_sides() {
         features: vec![depare],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     let cells = [&cell];
     for zoom in [0.0, 1.0, 2.0, 12.0] {
@@ -545,6 +550,8 @@ fn cell_without_coverage(b: Bounds, covers_nothing: bool, features: Vec<Feature>
         covers_nothing,
         features,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 

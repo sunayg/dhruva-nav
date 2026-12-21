@@ -35,6 +35,7 @@ fn feature(class: &str, prim: Prim, attrs: &[(&str, &str)]) -> Feature {
         },
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 

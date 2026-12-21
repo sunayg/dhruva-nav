@@ -469,6 +469,7 @@ fn light_list() -> (DrawList, [f32; 2]) {
         bounds: b(0.0),
         scamin: None,
         strokes: None,
+        area: None,
     };
     let h = 0.05;
     let ring = vec![
@@ -489,6 +490,8 @@ fn light_list() -> (DrawList, [f32; 2]) {
         features: vec![light],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     let req = VectorRequest {
         tile: tile_at(at, 16),
@@ -1153,6 +1156,8 @@ fn hand_cell(
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -1184,6 +1189,7 @@ fn feature(
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 

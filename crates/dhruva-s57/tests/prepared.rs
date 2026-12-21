@@ -15,8 +15,10 @@ fn estimated_bytes_is_at_least_the_prepared_file() {
     assert!(est < 512 * 1024, "{est} vs {dpc}");
 }
 
-use dhruva_core::Bounds;
-use dhruva_s57::{S57Cell, UpdateIssueKind, open_prepared, prepared_meta, prune_prepared};
+use dhruva_core::{Bounds, LatLon};
+use dhruva_s57::{
+    CellArea, CellSource, S57Cell, UpdateIssueKind, open_prepared, prepared_meta, prune_prepared,
+};
 use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -500,4 +502,71 @@ fn grid_across_180_finds_features_on_both_sides() {
     }
     // A box on the far side of the world finds nothing.
     assert_eq!(p.features_in(&b(-16.99, 0.0, -16.95, 10.0)).count(), 0);
+}
+
+/// Replace the `.dpc` of `f` with one holding `cell` and `meta`, keeping
+/// the prefix (magic, version) and the stamps of the source file.
+fn rewrite_dpc(dpc: &Path, meta: &dhruva_s57::CellMeta, cell: &S57Cell) {
+    let old = std::fs::read(dpc).unwrap();
+    let meta_bytes = postcard::to_stdvec(meta).unwrap();
+    let mut out = old[..12].to_vec();
+    out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+    out.extend(meta_bytes);
+    out.extend(postcard::to_stdvec(cell).unwrap());
+    std::fs::write(dpc, out).unwrap();
+}
+
+#[test]
+fn prepared_round_trip_keeps_source_and_areas() {
+    let f = fixture(CellSpec::default());
+    let first = open_prepared(&f.cell, &f.cache).unwrap();
+    let mut cell = first.cell.clone();
+    cell.source = CellSource::Cm93;
+    cell.areas = vec![CellArea {
+        key: "A0".into(),
+        label: "Area 0".into(),
+        ring_raw: vec![
+            LatLon {
+                lat: 40.0,
+                lon: -74.0,
+            },
+            LatLon {
+                lat: 40.1,
+                lon: -74.0,
+            },
+            LatLon {
+                lat: 40.1,
+                lon: -73.9,
+            },
+            LatLon {
+                lat: 40.0,
+                lon: -74.0,
+            },
+        ],
+        mid_lat: 40.05,
+        offset_m: (12.5, -3.0),
+        wgs_shift_m: Some((1.0, 2.0)),
+    }];
+    cell.features[0].area = Some(0);
+    let mut meta = first.meta.clone();
+    meta.source = CellSource::Cm93;
+    rewrite_dpc(&dpc_files(&f.cache)[0], &meta, &cell);
+
+    let back = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(back.cell, cell);
+    assert_eq!(back.meta.source, CellSource::Cm93);
+    assert_eq!(back.meta.rank_scale(), u32::MAX - 1);
+    assert_eq!(back.cell.rank_scale(), u32::MAX - 1);
+    assert_eq!(
+        prepared_meta(&f.cell, &f.cache).unwrap().source,
+        CellSource::Cm93
+    );
+}
+
+#[test]
+fn s57_meta_ranks_by_its_scale() {
+    let f = fixture(CellSpec::default());
+    let c = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(c.meta.source, CellSource::S57);
+    assert_eq!(c.meta.rank_scale(), 22_000);
 }

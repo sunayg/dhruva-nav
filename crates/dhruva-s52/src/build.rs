@@ -1281,6 +1281,7 @@ impl Builder<'_> {
                         bounds: f.bounds,
                         scamin: f.scamin,
                         strokes: None,
+                        area: None,
                     };
                     portray_lookup(&part, lookup, self.s, ctx)
                 }
@@ -2238,6 +2239,7 @@ mod tests {
             geometry: Geometry::Area(vec![ring]),
             scamin: None,
             strokes: None,
+            area: None,
         }
     }
 

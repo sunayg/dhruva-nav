@@ -51,6 +51,7 @@ fn with_geometry(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Fea
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 

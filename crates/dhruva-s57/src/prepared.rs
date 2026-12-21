@@ -7,7 +7,9 @@
 //! A `.dpc` is only a cache: it can always be rebuilt from the source, and a
 //! failure to read or write it never fails the open.
 
-use crate::{Feature, Geometry, S57Cell, S57Error, UpdateIssue, UpdateIssueKind, update_files};
+use crate::{
+    CellSource, Feature, Geometry, S57Cell, S57Error, UpdateIssue, UpdateIssueKind, update_files,
+};
 use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -20,7 +22,7 @@ use std::time::UNIX_EPOCH;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Bump when the `.dpc` layout or the meaning of [`S57Cell`] changes.
-pub const PREPARED_VERSION: u32 = 7;
+pub const PREPARED_VERSION: u32 = 8;
 
 const MAGIC: [u8; 8] = *b"DHRUVAPC";
 /// Grid cells along each axis.
@@ -63,6 +65,8 @@ pub struct CellMeta {
     /// As [`S57Cell::covers_nothing`].
     pub covers_nothing: bool,
     pub update_issues: Vec<UpdateIssue>,
+    #[serde(default)]
+    pub source: CellSource,
 }
 
 impl CellMeta {
@@ -78,6 +82,15 @@ impl CellMeta {
             coverage: cell.coverage.clone(),
             covers_nothing: cell.covers_nothing,
             update_issues: cell.update_issues.clone(),
+            source: cell.source,
+        }
+    }
+
+    /// As [`S57Cell::rank_scale`].
+    pub fn rank_scale(&self) -> u32 {
+        match self.source {
+            CellSource::Cm93 => crate::CM93_RANK,
+            CellSource::S57 => self.scale(),
         }
     }
 

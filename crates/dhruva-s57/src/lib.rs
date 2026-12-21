@@ -14,7 +14,10 @@ mod raw;
 mod raw_test_writer;
 mod update;
 
-pub use cell::{Feature, Geometry, Prim, S57Cell, StrokePart};
+pub use cell::{
+    CM93_RANK, CellArea, CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, Prim, S57Cell,
+    StrokePart,
+};
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};
 pub use prepared::{

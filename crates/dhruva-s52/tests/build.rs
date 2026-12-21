@@ -122,6 +122,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 
@@ -144,6 +145,8 @@ fn hand_cell_rings(scale: u32, rings: Vec<Vec<LatLon>>, features: Vec<Feature>) 
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -2717,6 +2720,8 @@ fn across_cell(scale: u32, ring: Vec<LatLon>, features: Vec<Feature>) -> Prepare
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -2852,6 +2857,8 @@ fn wide_feature_never_panics() {
         features: vec![land, line],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     for z in 0..=6u8 {
         for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
@@ -2908,6 +2915,8 @@ fn coverage_across_180_cuts_coarser_cell() {
         )],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     let fine = across_cell(10_000, across_ring(), vec![area("DEPARE")]);
     let t = tile_at(ll(-16.5, -179.95), 10);
@@ -3006,6 +3015,8 @@ fn world_wide_feature_draws_nothing() {
         covers_nothing: true,
         features: vec![land, line],
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     for z in 0..=6u8 {
         for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
@@ -3040,6 +3051,8 @@ fn covers_nothing_cell(scale: u32, features: Vec<Feature>) -> PreparedCell {
         covers_nothing: true,
         features,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -3709,6 +3722,8 @@ fn wide_across_cell(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
         features: vec![f],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
