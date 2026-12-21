@@ -69,6 +69,7 @@ impl SignalWatch {
     /// infinite or missing value becomes `f64::MAX`, which keeps the state
     /// JSON-safe.
     pub fn on_fix(&mut self, good: bool, accuracy_m: Option<f64>, now: DateTime<Utc>) {
+        debug_assert_eq!(now, self.clock, "call advance(now) before on_fix");
         self.last_fix = Some(now);
         if good {
             self.last_good = Some(now);
@@ -97,7 +98,7 @@ impl SignalWatch {
     }
 
     /// Receive time of the newest good fix.
-    #[allow(dead_code)] // used by the MOB watch (a later task)
+    #[cfg_attr(not(test), expect(dead_code))] // used by the MOB watch (a later task)
     pub fn last_good(&self) -> Option<DateTime<Utc>> {
         self.last_good
     }
@@ -210,6 +211,24 @@ mod tests {
         );
         // No step when time moves forward or stands still.
         assert_eq!(w.advance(at(40) - hour), None);
+    }
+
+    #[test]
+    fn backward_step_shifts_last_good() {
+        let hour = Duration::hours(1);
+        let mut w = SignalWatch::start(t0());
+        fix(&mut w, true, Some(5.0), 0);
+        // Clock steps back an hour; only poor fixes arrive after that. The step
+        // swallows 1 s, so the good fix is 30 s old at t=31.
+        let base = |s: i64| at(s) - hour;
+        for s in [1, 10, 20, 30] {
+            w.advance(base(s));
+            w.on_fix(false, Some(80.0), base(s));
+        }
+        assert_eq!(w.evaluate(), Signal::Ok);
+        w.advance(base(31));
+        w.on_fix(false, Some(80.0), base(31));
+        assert_eq!(w.evaluate(), Signal::PoorAccuracy { accuracy_m: 80.0 });
     }
 
     #[test]

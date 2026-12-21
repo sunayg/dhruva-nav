@@ -228,7 +228,7 @@ impl AnchorWatch {
         }
     }
 
-    /// Pure function of the stored history (with the held alarm) and `clock`; see the precedence
+    /// Pure function of the stored history (with the held alarm) and the signal timers; see the precedence
     /// list in the module docs.
     fn evaluate(&self) -> AnchorState {
         if self.cfg.is_none() {
@@ -464,7 +464,7 @@ mod tests {
             assert!(!st.is_alarm(), "t={s} {st:?}");
             s += 5;
         }
-        match w.on_fix(&fix(30, 10.0, Some(80.0)), at(30)) {
+        match w.on_fix(&fix(31, 10.0, Some(80.0)), at(30)) {
             AnchorState::PoorAccuracy { accuracy_m } => assert_eq!(accuracy_m, 80.0),
             st => panic!("{st:?}"),
         }
@@ -819,5 +819,22 @@ mod tests {
         w.on_fix(&good(31, 200.0), at(31));
         // Then the GPS goes silent: GpsLost replaces the held PoorAccuracy.
         assert_eq!(w.on_tick(at(61)), AnchorState::GpsLost { since: at(31) });
+    }
+
+    #[test]
+    fn backward_clock_step_keeps_poor_accuracy_timer() {
+        let mut w = armed();
+        let hour = Duration::hours(1);
+        w.on_fix(&good(0, 10.0), at(0));
+        // Clock steps back an hour; from then on only poor fixes arrive. The
+        // step swallows 1 s, so the good fix is 30 s old at t=31.
+        for s in [1, 10, 20, 30] {
+            let st = w.on_fix(&fix(s, 10.0, Some(80.0)), at(s) - hour);
+            assert!(!st.is_alarm(), "t={s} {st:?}");
+        }
+        assert_eq!(
+            w.on_fix(&fix(31, 10.0, Some(80.0)), at(31) - hour),
+            AnchorState::PoorAccuracy { accuracy_m: 80.0 }
+        );
     }
 }
