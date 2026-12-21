@@ -8,6 +8,7 @@
 //! Every received handle is an [`OwnedFd`], so one the message does not use
 //! is closed when dropped.
 
+use crate::bounds::{BudgetGuard, decode_budget};
 use crate::msg::UiNode;
 use crate::{MAX_FDS_PER_FRAME, MAX_FRAME_BYTES, MAX_PANEL_DEPTH};
 use rustix::io::Errno;
@@ -81,6 +82,7 @@ fn encode<M: Serialize>(m: &M) -> Result<Vec<u8>, FrameError> {
 }
 
 fn decode<M: DeserializeOwned>(body: &[u8]) -> Result<M, FrameError> {
+    let _budget = BudgetGuard::new(decode_budget(body.len()));
     let (m, rest) =
         postcard::take_from_bytes::<M>(body).map_err(|e| FrameError::Decode(e.to_string()))?;
     if !rest.is_empty() {
@@ -118,6 +120,12 @@ pub fn write_frame<W: Write, M: Serialize>(w: &mut W, m: &M) -> Result<(), Frame
 /// Read one frame. A stream that ends before the first byte gives
 /// `Io(UnexpectedEof)` (the peer closed); one that ends later gives
 /// `Truncated`.
+///
+/// Decoding is bounded in memory as well as wire size: see [`crate::bounds`]
+/// (`MAX_FRAME_BYTES` bounds the wire, a per-frame decode budget and
+/// per-collection caps bound memory; the engine still checks meaning). Any
+/// `FrameError` is fatal for the connection: the stream may be out of step,
+/// so close it.
 pub fn read_frame<R: Read, M: DeserializeOwned>(r: &mut R) -> Result<M, FrameError> {
     let mut head = [0u8; 4];
     let mut got = 0;
@@ -182,6 +190,10 @@ pub fn write_frame_with_fds<M: Serialize>(
 /// Read one frame and the handles that came with it (close-on-exec). The
 /// caller maps [`crate::FdIndex`] values onto the returned list; any it does
 /// not use are closed when the list is dropped.
+///
+/// Needs a blocking socket (a non-blocking one gives `Io(WouldBlock)` midway
+/// and loses the frame). Bounds as for [`read_frame`]; any `FrameError` is
+/// fatal for the connection.
 pub fn read_frame_with_fds<M: DeserializeOwned>(
     s: &UnixStream,
 ) -> Result<(M, Vec<OwnedFd>), FrameError> {
@@ -233,6 +245,9 @@ pub fn read_frame_with_fds<M: DeserializeOwned>(
 
 /// Like [`read_frame_with_fds`] for a channel where handles are not allowed:
 /// any that arrive are closed and `UnexpectedFds` is returned.
+///
+/// Same rules as [`read_frame_with_fds`]: blocking socket; any `FrameError`
+/// (including `UnexpectedFds`) is fatal for the connection.
 pub fn read_frame_no_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<M, FrameError> {
     let (m, fds) = read_frame_with_fds(s)?;
     if fds.is_empty() {
