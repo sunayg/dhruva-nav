@@ -15,6 +15,7 @@ import 'map/chart_screen.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
+import 'tides/tide_prefs.dart';
 
 /// The app once the engine is open. Owns the colour mode, since it sets
 /// the whole theme.
@@ -31,6 +32,7 @@ class DhruvaApp extends StatefulWidget {
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
     this.uiPrefsStore,
+    this.tidePrefs,
   });
 
   /// The Size choice and instrument-strip fold saved last time.
@@ -39,6 +41,9 @@ class DhruvaApp extends StatefulWidget {
 
   /// Where those are saved; none in tests.
   final UiPrefsStore? uiPrefsStore;
+
+  /// The tide preferences, loaded at start; defaults when none.
+  final TidePrefsController? tidePrefs;
 
   /// The colour mode to open in (the one saved last time).
   final ColourModeDto initialMode;
@@ -160,6 +165,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
       onSetFolded: _setFolded,
       mapController: widget.mapController,
       gpsOff: widget.gpsOff,
+      tidePrefs: widget.tidePrefs,
     ),
   );
 }

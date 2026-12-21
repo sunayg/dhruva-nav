@@ -18,6 +18,7 @@ import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
+import 'tides/tide_prefs.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,6 +76,7 @@ typedef _Started = ({
   ColourModeStore modeStore,
   ({UiSize size, bool instrumentsFolded}) ui,
   UiPrefsStore uiStore,
+  TidePrefsController tidePrefs,
 });
 
 Future<_Started> _openEngine() async {
@@ -103,6 +105,10 @@ Future<_Started> _openEngine() async {
   final modeFile = File('$dataDir/colour_mode');
   final mode = await FileColourModeStore.load(modeFile) ?? ColourModeDto.day;
   final ui = await FileUiPrefsStore.load(Directory(dataDir));
+  final tidePrefs = TidePrefsController(
+    initial: await FileTidePrefsStore.load(Directory(dataDir)),
+    store: FileTidePrefsStore(Directory(dataDir)),
+  );
   return (
     api: api,
     gps: gps,
@@ -110,6 +116,7 @@ Future<_Started> _openEngine() async {
     modeStore: FileColourModeStore(modeFile),
     ui: ui,
     uiStore: FileUiPrefsStore(Directory(dataDir)),
+    tidePrefs: tidePrefs,
   );
 }
 
@@ -138,6 +145,7 @@ class _BootAppState extends State<BootApp> {
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
           uiPrefsStore: started.uiStore,
+          tidePrefs: started.tidePrefs,
         );
       }
       return MaterialApp(

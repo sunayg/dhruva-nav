@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Tide and current markers on the chart: thinning, size floors, taps, the
+// zoom limit, the Menu switch, night colours, and the refresh rules
+// (debounce, stale replies dropped, no overlapping fetches).
+
+import 'dart:async';
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:dhruva/tides/tide_layer.dart';
+import 'package:dhruva/tides/tide_prefs.dart';
+import 'package:dhruva/tides/tide_refresh.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+
+TideStationStateDto station(
+  String id,
+  double lat,
+  double lon, {
+  TideStationKindDto kind = TideStationKindDto.tide,
+  double? dir,
+  bool slack = false,
+  double value = 1.0,
+}) => TideStationStateDto(
+  info: TideStationInfoDto(
+    id: id,
+    name: 'Station $id',
+    kind: kind,
+    isReference: true,
+    lat: lat,
+    lon: lon,
+    zone: 'UTC',
+    zoneKnown: true,
+    sourceName: 'test',
+    dataSource: 'test',
+  ),
+  value: value,
+  rising: true,
+  levelFraction: 0.6,
+  directionDeg: dir,
+  slack: slack,
+);
+
+const _view = TideView(south: 10, west: 70, north: 20, east: 80, zoom: 9);
+
+/// An engine whose station fetches finish when the test says so.
+class SlowApi extends FakeEngineApi {
+  final pending = <Completer<List<TideStationStateDto>>>[];
+
+  @override
+  Future<List<TideStationStateDto>> tideStationsIn(
+    double south,
+    double west,
+    double north,
+    double east,
+    int atMs,
+    int max,
+  ) {
+    tideStationQueries.add((south, west, north, east, atMs, max));
+    final c = Completer<List<TideStationStateDto>>();
+    pending.add(c);
+    return c.future;
+  }
+}
+
+class _MemStore implements TidePrefsStore {
+  final saved = <TidePrefs>[];
+  @override
+  Future<void> save(TidePrefs prefs) async => saved.add(prefs);
+}
+
+void main() {
+  group('thinStations', () {
+    Offset toScreen(double lat, double lon) => Offset(lon, lat);
+
+    test('keeps_first_of_two_close', () {
+      final a = station('a', 10, 10);
+      final b = station('b', 10, 30);
+      final out = thinStations([a, b], toScreen, 48);
+      expect(out.map((s) => s.info.id), ['a']);
+    });
+
+    test('keeps_both_when_far', () {
+      final a = station('a', 10, 10);
+      final b = station('b', 10, 100);
+      expect(thinStations([a, b], toScreen, 48).length, 2);
+    });
+
+    test('earlier_wins_even_if_later_is_between', () {
+      final list = [
+        station('a', 0, 0),
+        station('b', 0, 40),
+        station('c', 0, 80),
+      ];
+      // b is dropped (near a); c is 80 from a so it stays.
+      expect(thinStations(list, toScreen, 48).map((s) => s.info.id), [
+        'a',
+        'c',
+      ]);
+    });
+  });
+
+  test('formatHeight', () {
+    expect(formatHeight(1.234, HeightUnit.metres), '1.23 m');
+    expect(formatHeight(1.0, HeightUnit.feet), '3.3 ft');
+    expect(formatHeight(-0.5, HeightUnit.metres), '-0.50 m');
+  });
+
+  group('refresh', () {
+    late SlowApi api;
+    late TidePrefsController prefs;
+    late TideStationsController c;
+    final now = DateTime.utc(2026, 12, 21, 12);
+
+    setUp(() {
+      api = SlowApi();
+      prefs = TidePrefsController();
+    });
+
+    // Built inside the test, so its timers run on the test's fake time.
+    TideStationsController make() =>
+        c = TideStationsController(api: api, prefs: prefs, now: () => now);
+
+    tearDown(() => api.close());
+
+    testWidgets('debounce_300ms_after_map_stops', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 200));
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.tideStationQueries, isEmpty, reason: 'still moving');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(api.tideStationQueries.length, 1);
+      final q = api.tideStationQueries.single;
+      expect(q.$1, 10);
+      expect(q.$4, 80);
+      expect(q.$5, now.millisecondsSinceEpoch);
+      expect(q.$6, 300);
+      api.pending.single.complete([station('a', 15, 75)]);
+      await tester.pump();
+      expect(c.stations.single.info.id, 'a');
+      c.dispose();
+    });
+
+    testWidgets('reply_for_older_view_is_dropped', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(api.pending.length, 1);
+      // The map moves while the first fetch runs.
+      c.viewChanged(
+        const TideView(south: 30, west: 0, north: 40, east: 10, zoom: 9),
+      );
+      api.pending[0].complete([station('old', 15, 75)]);
+      await tester.pump();
+      expect(c.stations, isEmpty, reason: 'old view reply dropped');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(api.pending.length, 2);
+      api.pending[1].complete([station('new', 35, 5)]);
+      await tester.pump();
+      expect(c.stations.single.info.id, 'new');
+      c.dispose();
+    });
+
+    testWidgets('no_second_fetch_while_one_runs', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(api.pending.length, 1);
+      c.refreshNow();
+      c.refreshNow();
+      c.refreshNow();
+      await tester.pump();
+      expect(api.pending.length, 1, reason: 'one fetch at a time');
+      api.pending[0].complete([station('a', 15, 75)]);
+      await tester.pump();
+      expect(api.pending.length, 2, reason: 'once more for the dirty view');
+      expect(c.stations, isEmpty, reason: 'the first reply is stale');
+      api.pending[1].complete([station('b', 15, 75)]);
+      await tester.pump();
+      expect(api.pending.length, 2);
+      expect(c.stations.single.info.id, 'b');
+      c.dispose();
+    });
+
+    testWidgets('every_five_minutes', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending[0].complete([]);
+      await tester.pump(const Duration(minutes: 5));
+      expect(api.pending.length, 2);
+      c.dispose();
+    });
+
+    testWidgets('no_fetch_below_zoom_7_or_when_off', (tester) async {
+      make();
+      c.viewChanged(
+        const TideView(south: 10, west: 70, north: 20, east: 80, zoom: 6.5),
+      );
+      await tester.pump(const Duration(minutes: 6));
+      expect(api.tideStationQueries, isEmpty);
+      prefs.value = prefs.value.copyWith(layerOn: false);
+      c.viewChanged(_view);
+      await tester.pump(const Duration(minutes: 6));
+      expect(api.tideStationQueries, isEmpty);
+      prefs.value = prefs.value.copyWith(layerOn: true);
+      await tester.pump();
+      expect(api.pending.length, 1, reason: 'switching on fetches');
+      c.dispose();
+    });
+
+    testWidgets('failed_fetch_keeps_markers', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending[0].complete([station('a', 15, 75)]);
+      await tester.pump();
+      c.refreshNow();
+      api.pending[1].completeError(StateError('boom'));
+      await tester.pump();
+      expect(c.stations.single.info.id, 'a');
+      c.dispose();
+    });
+  });
+
+  group('layer', () {
+    late FakeEngineApi api;
+    late MapController map;
+    late TidePrefsController prefs;
+    late TideStationsController c;
+    late List<String> tapped;
+
+    setUp(() {
+      api = FakeEngineApi();
+      map = MapController();
+      prefs = TidePrefsController();
+      tapped = [];
+      c = TideStationsController(
+        api: api,
+        prefs: prefs,
+        now: () => DateTime.utc(2026, 12, 21, 12),
+      );
+      api.tideStates = [
+        station('t1', 18.9, 72.8),
+        station('t2', 18.9, 72.8001), // under t1: thinned away
+        station(
+          'c1',
+          18.95,
+          72.8,
+          kind: TideStationKindDto.current,
+          dir: 90,
+          value: 2.0,
+        ),
+        station(
+          'c2',
+          18.85,
+          72.8,
+          kind: TideStationKindDto.current,
+          slack: true,
+          value: 0,
+        ),
+      ];
+    });
+    tearDown(() {
+      c.dispose();
+      api.close();
+    });
+
+    Future<void> pumpLayer(
+      WidgetTester tester,
+      UiDensity density, {
+      ColourModeDto mode = ColourModeDto.day,
+      double zoom = 12.5,
+    }) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(mode, density: density),
+          home: FlutterMap(
+            mapController: map,
+            options: MapOptions(
+              initialCenter: const LatLng(18.9, 72.8),
+              initialZoom: zoom,
+            ),
+            children: [TideStationsLayer(controller: c, onTap: tapped.add)],
+          ),
+        ),
+      );
+      c.viewChanged(
+        TideView(south: 18, west: 72, north: 20, east: 73, zoom: zoom),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+    }
+
+    for (final linux in [false, true]) {
+      for (final density in UiDensity.values) {
+        final name = '${density.name}${linux ? '_on_linux' : ''}';
+        final sizes = DhruvaSizes.forDensity(density);
+
+        void asLinux() {
+          if (!linux) return;
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+
+        testWidgets('marker_tap_box_$name', (tester) async {
+          asLinux();
+          await pumpLayer(tester, density);
+          final box = find.byKey(const Key('tide_t1'));
+          expect(box, findsOneWidget);
+          final size = tester.getSize(box);
+          final min = density == UiDensity.compact ? 40.0 : 48.0;
+          expect(size.width, greaterThanOrEqualTo(min));
+          expect(size.height, greaterThanOrEqualTo(min));
+          expect(size.width, sizes.tideMarker);
+        });
+
+        testWidgets('tap_calls_on_tap_with_id_$name', (tester) async {
+          asLinux();
+          await pumpLayer(tester, density);
+          await tester.tap(find.byKey(const Key('tide_c1')));
+          await tester.pump();
+          expect(tapped, ['c1']);
+        });
+      }
+    }
+
+    testWidgets('close_stations_are_thinned', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable);
+      expect(find.byKey(const Key('tide_t1')), findsOneWidget);
+      expect(find.byKey(const Key('tide_t2')), findsNothing);
+    });
+
+    testWidgets('nothing_below_zoom_7', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable, zoom: 6);
+      expect(find.byKey(const Key('tide_t1')), findsNothing);
+      map.move(const LatLng(18.9, 72.8), 7);
+      await tester.pump(const Duration(milliseconds: 400));
+      c.viewChanged(
+        const TideView(south: 18, west: 72, north: 20, east: 73, zoom: 7),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(find.byKey(const Key('tide_t1')), findsOneWidget);
+    });
+
+    testWidgets('speed_text_only_from_zoom_12', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable, zoom: 11);
+      expect(find.byKey(const Key('tide_speed_c1')), findsNothing);
+      map.move(const LatLng(18.9, 72.8), 12);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('tide_speed_c1')), findsOneWidget);
+      expect(find.text('2.0 kn'), findsOneWidget);
+      // Slack: a dot, no speed.
+      expect(find.byKey(const Key('tide_speed_c2')), findsNothing);
+    });
+
+    testWidgets('off_hides_layer', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable);
+      prefs.value = prefs.value.copyWith(layerOn: false);
+      await tester.pump();
+      expect(find.byKey(const Key('tide_t1')), findsNothing);
+    });
+
+    for (final density in UiDensity.values) {
+      testWidgets('night_markers_not_bright_or_blue_${density.name}', (
+        tester,
+      ) async {
+        await pumpLayer(tester, density, mode: ColourModeDto.night);
+        final painters = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((w) => w.painter)
+            .whereType<TideMarkerPainter>()
+            .toList();
+        expect(painters.length, greaterThanOrEqualTo(3));
+        final colours = [for (final p in painters) ...p.colours];
+        // Speed text colour as well.
+        final texts = tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.style?.color)
+            .whereType<Color>();
+        for (final col in [...colours, ...texts]) {
+          final bright = [col.r, col.g, col.b].every((v) => v * 255 >= 180);
+          expect(bright, isFalse, reason: '$col is bright');
+          expect(col.b > col.r, isFalse, reason: '$col is blue');
+        }
+      });
+    }
+  });
+
+  group('chart screen', () {
+    late FakeEngineApi api;
+    late MapController map;
+    setUp(() {
+      api = FakeEngineApi();
+      map = MapController();
+      api.tideStates = [station('t1', 18.9, 72.8)];
+    });
+    tearDown(() => api.close());
+
+    Future<TidePrefsController> pumpApp(
+      WidgetTester tester, {
+      TidePrefsController? prefs,
+    }) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final p = prefs ?? TidePrefsController();
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          mapController: map,
+          tidePrefs: p,
+          initialSize: UiSize.comfortable,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      map.move(const LatLng(18.9, 72.8), 9);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      return p;
+    }
+
+    testWidgets('markers_shown_after_map_stops', (tester) async {
+      await pumpApp(tester);
+      expect(api.tideStationQueries, isNotEmpty);
+      expect(find.byKey(const Key('tide_t1')), findsOneWidget);
+    });
+
+    testWidgets('menu_switch_hides_layer_and_is_saved', (tester) async {
+      final store = _MemStore();
+      final prefs = TidePrefsController(store: store);
+      await pumpApp(tester, prefs: prefs);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      final sw = find.byKey(const Key('tidesLayerSwitch'));
+      expect(sw, findsOneWidget);
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(prefs.value.layerOn, isFalse);
+      expect(store.saved.single.layerOn, isFalse);
+      await tester.tapAt(const Offset(5, 100)); // close the sheet
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tide_t1')), findsNothing);
+    });
+
+    testWidgets('tides_changed_refreshes', (tester) async {
+      await pumpApp(tester);
+      final before = api.tideStationQueries.length;
+      expect(before, greaterThan(0));
+      api.emit(const EngineEventDto(kind: EngineEventKind.tidesChanged));
+      await tester.pump();
+      await tester.pump();
+      expect(api.tideStationQueries.length, before + 1);
+    });
+  });
+}
