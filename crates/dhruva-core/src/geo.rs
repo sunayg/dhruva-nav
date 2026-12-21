@@ -43,6 +43,55 @@ impl Bounds {
         }
     }
 
+    /// Width in degrees of longitude, `0..=360`.
+    pub fn lon_span_deg(&self) -> f64 {
+        let d = if self.west <= self.east {
+            self.east - self.west
+        } else {
+            self.east - self.west + 360.0
+        };
+        d.clamp(0.0, 360.0)
+    }
+
+    /// The smallest box (`west > east` allowed) holding both. When the
+    /// boxes are apart, the shorter way round is taken.
+    pub fn union(&self, o: &Bounds) -> Bounds {
+        let south = self.south.min(o.south);
+        let north = self.north.max(o.north);
+        let a0 = self.west;
+        let a1 = a0 + self.lon_span_deg();
+        let b_w = o.west;
+        let b_span = o.lon_span_deg();
+        let mut best: Option<(f64, f64)> = None;
+        for k in [-360.0, 0.0, 360.0] {
+            let (b0, b1) = (b_w + k, b_w + k + b_span);
+            let (lo, hi) = (a0.min(b0), a1.max(b1));
+            if best.is_none_or(|(l, h)| hi - lo < h - l) {
+                best = Some((lo, hi));
+            }
+        }
+        let (lo, hi) = best.unwrap_or((a0, a1));
+        if hi - lo >= 360.0 {
+            return Bounds {
+                south,
+                west: -180.0,
+                north,
+                east: 180.0,
+            };
+        }
+        let east = if (hi - 180.0).rem_euclid(360.0) == 0.0 {
+            180.0
+        } else {
+            norm_lon(hi)
+        };
+        Bounds {
+            south,
+            west: norm_lon(lo),
+            north,
+            east,
+        }
+    }
+
     pub fn intersects(&self, o: &Bounds) -> bool {
         if self.south > o.north || o.south > self.north {
             return false;
@@ -63,6 +112,80 @@ impl Bounds {
                 .iter()
                 .any(|&(a, b)| a <= b && p.lon >= a && p.lon <= b)
     }
+}
+
+/// Longitude moved by whole turns into `[-180, 180)`. A value that is not
+/// finite is returned unchanged.
+pub fn norm_lon(lon: f64) -> f64 {
+    if !lon.is_finite() {
+        return lon;
+    }
+    let v = (lon + 180.0).rem_euclid(360.0) - 180.0;
+    // rem_euclid can round up to exactly 360 for tiny negative inputs.
+    if v >= 180.0 { -180.0 } else { v }
+}
+
+/// Moves `lon` by whole turns to within 180 degrees of `reference`.
+fn nearest_turn(reference: f64, lon: f64) -> f64 {
+    let d = lon - reference;
+    if d.is_finite() {
+        lon - 360.0 * (d / 360.0).round()
+    } else {
+        lon
+    }
+}
+
+/// Follows a run of points across 180 degrees: the first point is moved by
+/// whole turns to within 180 degrees of `reference_lon`, each later point to
+/// within 180 degrees of the one before it. The result may leave
+/// `[-180, 180]`.
+pub fn unwrap_lons(points: &[LatLon], reference_lon: f64) -> Vec<LatLon> {
+    let mut prev = reference_lon;
+    points
+        .iter()
+        .map(|p| {
+            let lon = nearest_turn(prev, p.lon);
+            prev = lon;
+            LatLon { lat: p.lat, lon }
+        })
+        .collect()
+}
+
+/// Even-odd point-in-rings test with longitude as x, correct across 180
+/// degrees. Each ring is unwrapped from its own first point and tests `p` at
+/// `p.lon + k * 360` for the k in -1..=1 that puts it inside that ring's
+/// longitude range. An open ring is closed implicitly.
+pub fn rings_contain(rings: &[Vec<LatLon>], p: LatLon) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        let Some(first) = ring.first() else { continue };
+        let pts = unwrap_lons(ring, first.lon);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for q in &pts {
+            lo = lo.min(q.lon);
+            hi = hi.max(q.lon);
+        }
+        let Some(x) = [-1.0, 0.0, 1.0]
+            .iter()
+            .map(|k| p.lon + k * 360.0)
+            .find(|x| *x >= lo && *x <= hi)
+        else {
+            continue;
+        };
+        let mut j = pts.len() - 1;
+        let mut ring_in = false;
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[j]);
+            if (a.lat > p.lat) != (b.lat > p.lat)
+                && x < (b.lon - a.lon) * (p.lat - a.lat) / (b.lat - a.lat) + a.lon
+            {
+                ring_in = !ring_in;
+            }
+            j = i;
+        }
+        inside ^= ring_in;
+    }
+    inside
 }
 
 /// Great-circle distance in nautical miles (haversine).
@@ -182,5 +305,147 @@ mod tests {
         assert!(
             a.contains(ll(-15., 179.)) && a.contains(ll(-15., -175.)) && !a.contains(ll(-15., 0.))
         );
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    fn ll(lat: f64, lon: f64) -> LatLon {
+        LatLon { lat, lon }
+    }
+
+    fn square(lat0: f64, lat1: f64) -> Vec<LatLon> {
+        vec![
+            ll(lat0, 179.9),
+            ll(lat0, -179.9),
+            ll(lat1, -179.9),
+            ll(lat1, 179.9),
+        ]
+    }
+
+    #[test]
+    fn norm_lon_ranges() {
+        assert_eq!(norm_lon(180.0), -180.0);
+        assert!((norm_lon(190.0) + 170.0).abs() < 1e-9);
+        assert_eq!(norm_lon(-540.0), -180.0);
+        assert_eq!(norm_lon(10.0), 10.0);
+        assert!(norm_lon(f64::NAN).is_nan());
+        assert_eq!(norm_lon(f64::INFINITY), f64::INFINITY);
+    }
+
+    #[test]
+    fn unwrap_lons_continuous() {
+        let pts = [ll(0.0, 179.9), ll(0.0, -179.9), ll(0.0, -179.8)];
+        let out = unwrap_lons(&pts, 179.9);
+        let lons: Vec<f64> = out.iter().map(|p| p.lon).collect();
+        for (a, b) in lons.iter().zip([179.9, 180.1, 180.2]) {
+            assert!((a - b).abs() < 1e-9, "{lons:?}");
+        }
+    }
+
+    #[test]
+    fn unwrap_lons_first_point_near_reference() {
+        let out = unwrap_lons(&[ll(0.0, -179.0)], 181.0);
+        assert!((out[0].lon - 181.0).abs() < 1e-9);
+        assert!(unwrap_lons(&[], 0.0).is_empty());
+    }
+
+    #[test]
+    fn union_across_180() {
+        let a = Bounds {
+            south: 0.0,
+            west: 179.0,
+            north: 1.0,
+            east: 179.5,
+        };
+        let b = Bounds {
+            south: -1.0,
+            west: -179.5,
+            north: 0.5,
+            east: -179.0,
+        };
+        let u = a.union(&b);
+        assert_eq!((u.west, u.east), (179.0, -179.0));
+        assert_eq!((u.south, u.north), (-1.0, 1.0));
+        let c = Bounds {
+            south: 0.0,
+            west: 10.0,
+            north: 1.0,
+            east: 20.0,
+        };
+        let d = Bounds {
+            south: 0.0,
+            west: 30.0,
+            north: 1.0,
+            east: 40.0,
+        };
+        let u = c.union(&d);
+        assert_eq!((u.west, u.east), (10.0, 40.0));
+    }
+
+    #[test]
+    fn union_with_wrapped_and_span() {
+        let a = Bounds {
+            south: 0.0,
+            west: 170.0,
+            north: 1.0,
+            east: -170.0,
+        };
+        let b = Bounds {
+            south: 0.0,
+            west: 175.0,
+            north: 1.0,
+            east: 178.0,
+        };
+        let u = a.union(&b);
+        assert_eq!((u.west, u.east), (170.0, -170.0));
+        assert!((a.lon_span_deg() - 20.0).abs() < 1e-9);
+        let w = Bounds {
+            south: 0.0,
+            west: -180.0,
+            north: 1.0,
+            east: 180.0,
+        };
+        assert_eq!(w.lon_span_deg(), 360.0);
+        let p = Bounds {
+            south: 0.0,
+            west: 5.0,
+            north: 1.0,
+            east: 5.0,
+        };
+        assert_eq!(p.lon_span_deg(), 0.0);
+    }
+
+    #[test]
+    fn rings_contain_across_180() {
+        let rings = vec![square(-17.0, -16.0)];
+        assert!(rings_contain(&rings, ll(-16.5, 179.95)));
+        assert!(rings_contain(&rings, ll(-16.5, -179.95)));
+        assert!(!rings_contain(&rings, ll(-16.5, 0.0)));
+        assert!(!rings_contain(&rings, ll(-16.5, 179.8)));
+    }
+
+    #[test]
+    fn rings_contain_hole() {
+        let hole = vec![
+            ll(-16.6, 179.98),
+            ll(-16.6, -179.98),
+            ll(-16.4, -179.98),
+            ll(-16.4, 179.98),
+        ];
+        let rings = vec![square(-17.0, -16.0), hole];
+        assert!(!rings_contain(&rings, ll(-16.5, 180.0)));
+        assert!(rings_contain(&rings, ll(-16.9, 180.0)));
+    }
+
+    #[test]
+    fn rings_contain_plain_and_degenerate() {
+        let r = vec![vec![ll(0.0, 0.0), ll(0.0, 10.0), ll(10.0, 10.0)]]; // open
+        assert!(rings_contain(&r, ll(2.0, 8.0)));
+        assert!(!rings_contain(&r, ll(8.0, 2.0)));
+        assert!(!rings_contain(&[], ll(0.0, 0.0)));
+        assert!(!rings_contain(&[vec![]], ll(0.0, 0.0)));
     }
 }

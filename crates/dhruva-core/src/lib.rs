@@ -6,7 +6,9 @@ pub mod tiles;
 
 pub use geo::{
     Bounds, LatLon, M_PER_NM, RasterClip, along_track_nm, bearing_deg, cross_track_nm, destination,
-    distance_nm,
+    distance_nm, norm_lon, rings_contain, unwrap_lons,
 };
 pub use mode::ColourMode;
-pub use tiles::{TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat, zoom_for_scale};
+pub use tiles::{
+    TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat, wrap_offsets, zoom_for_scale,
+};

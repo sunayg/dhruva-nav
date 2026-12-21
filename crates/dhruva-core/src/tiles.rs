@@ -14,6 +14,16 @@ pub struct TileId {
     pub y: u32,
 }
 
+/// The offsets among `[-world, 0, world]`, in that order, for which the
+/// span `[min_x + o, max_x + o]` meets `[view_min, view_max]`: the world
+/// copies a shape needs on a tile.
+pub fn wrap_offsets(min_x: f64, max_x: f64, world: f64, view_min: f64, view_max: f64) -> Vec<f64> {
+    [-world, 0.0, world]
+        .into_iter()
+        .filter(|o| min_x + o <= view_max && max_x + o >= view_min)
+        .collect()
+}
+
 fn world_size(z: u8) -> f64 {
     256.0 * (1u64 << z) as f64
 }
@@ -83,5 +93,23 @@ mod tests {
     fn scale_to_zoom() {
         assert_eq!(zoom_for_scale(559_082_264), 0);
         assert_eq!(zoom_for_scale(17_061), 15);
+    }
+}
+
+#[cfg(test)]
+mod wrap_offset_tests {
+    use super::wrap_offsets;
+
+    #[test]
+    fn wrap_offsets_z0() {
+        assert_eq!(
+            wrap_offsets(4000.0, 4200.0, 4096.0, 0.0, 4096.0),
+            [-4096.0, 0.0]
+        );
+        assert_eq!(wrap_offsets(100.0, 200.0, 4096.0, 0.0, 4096.0), [0.0]);
+        assert_eq!(
+            wrap_offsets(-100.0, 50.0, 4096.0, 0.0, 4096.0),
+            [0.0, 4096.0]
+        );
     }
 }
