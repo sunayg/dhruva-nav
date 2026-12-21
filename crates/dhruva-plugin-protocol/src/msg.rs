@@ -9,13 +9,15 @@
 //! `PartialEq` do recurse: check [`crate::tree_depth`] before using them on a
 //! tree that came from the host.
 
+use crate::bounds::*;
+use crate::{MAX_PANEL_DEPTH, MAX_PANEL_NODES};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 // ---------------------------------------------------------------- ids
 
 /// Reverse-DNS plugin id, at most 128 bytes (checked by the engine).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PluginId(pub String);
+pub struct PluginId(#[serde(deserialize_with = "bytes_str::<_, MAX_PLUGIN_ID_BYTES>")] pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CallId(pub u64);
@@ -86,7 +88,9 @@ pub enum ToHost {
         compiled: Option<Vec<u8>>,
         limits: Limits,
         first_run: bool,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_SETTINGS_BYTES>")]
         settings_json: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_PERMISSIONS>")]
         permissions: Vec<Permission>,
         data_dir: Option<FdIndex>,
     },
@@ -125,11 +129,13 @@ pub enum Call {
     },
     Command {
         name: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_ARGS>")]
         args: Vec<(String, Value)>,
     },
     Job {
         job: u64,
         name: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_ARGS>")]
         args: Vec<(String, Value)>,
     },
 }
@@ -198,6 +204,7 @@ pub enum Request {
     Fetch(FetchRequest),
     PickFile {
         title: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_EXTENSIONS>")]
         extensions: Vec<String>,
     },
     Progress {
@@ -213,7 +220,7 @@ pub enum Reply {
     /// Nothing to return (log, layers, panels, notices, progress).
     Done,
     Fix(Option<FixData>),
-    Routes(Vec<RouteSummary>),
+    Routes(#[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED>")] Vec<RouteSummary>),
     Route(Option<RouteData>),
     /// A draft was queued; the id is the engine's.
     Proposed {
@@ -221,7 +228,9 @@ pub enum Reply {
     },
     Fetched {
         status: u16,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_RESPONSE_HEADERS>")]
         headers: Vec<(String, String)>,
+        #[serde(deserialize_with = "capped_bytes::<_, MAX_FETCHED_BODY>")]
         body: Vec<u8>,
         file_bytes: Option<u64>,
     },
@@ -235,11 +244,16 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offers {
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")]
     pub layers: Vec<LayerInfo>,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")]
     pub panels: Vec<PanelInfo>,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_COMMANDS>")]
     pub commands: Vec<CommandInfo>,
     /// JSON Schema subset (spec §9.7), at most 64 KiB.
+    #[serde(deserialize_with = "opt_bytes_str::<_, MAX_SETTINGS_BYTES>")]
     pub settings_schema: Option<String>,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_WANTS>")]
     pub wants: Vec<EventKind>,
 }
 
@@ -291,10 +305,16 @@ pub enum Event {
     ActiveRoute(Option<String>),
     Follow(FollowState),
     ColourMode(ColourModeKind),
-    SettingsChanged { settings_json: String },
+    SettingsChanged {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_SETTINGS_BYTES>")]
+        settings_json: String,
+    },
     Paused,
     Resumed,
-    DraftResult { draft: String, approved: bool },
+    DraftResult {
+        draft: String,
+        approved: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +370,7 @@ pub struct LogLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouteData {
     pub name: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROUTE_POINTS>")]
     pub points: Vec<LatLon>,
 }
 
@@ -363,6 +384,7 @@ pub struct MarkData {
 pub struct TrackData {
     pub name: String,
     /// `(utc_ms, position)`
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROUTE_POINTS>")]
     pub points: Vec<(i64, LatLon)>,
 }
 
@@ -379,7 +401,7 @@ pub struct RouteSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProposedData {
     NewRoute(RouteData),
-    NewMarks(Vec<MarkData>),
+    NewMarks(#[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED>")] Vec<MarkData>),
     NewTrack(TrackData),
 }
 
@@ -398,7 +420,9 @@ pub enum Level {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
+    #[serde(deserialize_with = "chars_str::<_, MAX_NOTICE_TITLE_CHARS>")]
     pub title: String,
+    #[serde(deserialize_with = "chars_str::<_, MAX_NOTICE_TEXT_CHARS>")]
     pub text: String,
     pub level: Level,
     pub sound: bool,
@@ -416,7 +440,9 @@ pub enum HttpMethod {
 pub struct FetchRequest {
     pub method: HttpMethod,
     pub url: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_REQUEST_HEADERS>")]
     pub headers: Vec<(String, String)>,
+    #[serde(deserialize_with = "capped_bytes::<_, MAX_FETCH_BODY>")]
     pub body: Vec<u8>,
     /// Name in the plugin's data folder; the body then goes to the file.
     pub to_file: Option<String>,
@@ -476,12 +502,14 @@ pub enum Geometry {
         label: Option<String>,
     },
     Polyline {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURE_POINTS>")]
         points: Vec<LatLon>,
         width_mm: f32,
         style: LineStyle,
         label: Option<String>,
     },
     Polygon {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURE_POINTS>")]
         points: Vec<LatLon>,
         width_mm: f32,
         style: LineStyle,
@@ -506,6 +534,7 @@ pub struct Feature {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerData {
     pub layer: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
     pub features: Vec<Feature>,
 }
 
@@ -546,6 +575,7 @@ pub enum Axis {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     pub name: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_SERIES_POINTS>")]
     pub points: Vec<(f64, f64)>,
 }
 
@@ -575,15 +605,19 @@ pub enum UiKind {
         quantity: Quantity,
     },
     Facts {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_FACTS_ROWS>")]
         rows: Vec<(String, String)>,
     },
     Table {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_TABLE_COLUMNS>")]
         columns: Vec<String>,
+        #[serde(deserialize_with = "capped_rows::<_, MAX_TABLE_ROWS, MAX_TABLE_COLUMNS>")]
         rows: Vec<Vec<String>>,
     },
     Chart {
         kind: ChartKind,
         x: Axis,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_SERIES>")]
         series: Vec<Series>,
     },
     Progress {
@@ -601,6 +635,7 @@ pub enum UiKind {
     },
     Choice {
         label: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_CHOICE_OPTIONS>")]
         options: Vec<String>,
         selected: u32,
     },
@@ -615,6 +650,7 @@ pub enum UiKind {
     },
     TextField {
         label: String,
+        #[serde(deserialize_with = "chars_str::<_, MAX_TEXT_FIELD_CHARS>")]
         value: String,
         max_len: u32,
     },
@@ -643,7 +679,7 @@ pub enum UiAction {
     SetBool(bool),
     SetChoice(u32),
     SetNumber(f64),
-    SetText(String),
+    SetText(#[serde(deserialize_with = "chars_str::<_, MAX_TEXT_FIELD_CHARS>")] String),
     SetDateTime(i64),
     SetPosition(LatLon),
     /// The user picked a file for a `File` node (the plugin then asks for it
@@ -705,28 +741,55 @@ impl Serialize for UiNode {
 }
 
 impl<'de> Deserialize<'de> for UiNode {
+    /// Builds the tree as elements arrive (no intermediate list) and fails as
+    /// soon as it has more than [`MAX_PANEL_NODES`] nodes or is deeper than
+    /// [`MAX_PANEL_DEPTH`], so a hostile frame cannot grow memory or stack.
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let flat = Vec::<(String, UiKind, u32)>::deserialize(d)?;
-        // Rebuild iteratively. A parent is finished when it has all children.
-        let mut stack: Vec<(UiNode, u32)> = Vec::new();
-        let mut root: Option<UiNode> = None;
-        for (id, kind, kids) in flat {
-            if root.is_some() {
-                return Err(D::Error::custom("extra nodes after the tree"));
+        use serde::de::{Error, SeqAccess, Visitor};
+        use std::fmt;
+
+        struct TreeVisitor;
+
+        impl<'de> Visitor<'de> for TreeVisitor {
+            type Value = UiNode;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a flat pre-order panel tree")
             }
-            stack.push((UiNode::new(id, kind, Vec::new()), kids));
-            while matches!(stack.last(), Some((_, 0))) {
-                let (node, _) = stack.pop().expect("checked non-empty");
-                match stack.last_mut() {
-                    Some((parent, left)) => {
-                        parent.children.push(node);
-                        *left -= 1;
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<UiNode, A::Error> {
+                // Each entry is a parent still waiting for children. A parent
+                // is finished when it has all of them.
+                let mut stack: Vec<(UiNode, u32)> = Vec::new();
+                let mut root: Option<UiNode> = None;
+                let mut count = 0usize;
+                while let Some((id, kind, kids)) = seq.next_element::<(String, UiKind, u32)>()? {
+                    if root.is_some() {
+                        return Err(A::Error::custom("extra nodes after the tree"));
                     }
-                    None => root = Some(node),
+                    count += 1;
+                    if count > MAX_PANEL_NODES {
+                        return Err(A::Error::custom("panel tree has too many nodes"));
+                    }
+                    stack.push((UiNode::new(id, kind, Vec::new()), kids));
+                    if stack.len() > MAX_PANEL_DEPTH {
+                        return Err(A::Error::custom("panel tree is too deep"));
+                    }
+                    while matches!(stack.last(), Some((_, 0))) {
+                        let (node, _) = stack.pop().expect("checked non-empty");
+                        match stack.last_mut() {
+                            Some((parent, left)) => {
+                                parent.children.push(node);
+                                *left -= 1;
+                            }
+                            None => root = Some(node),
+                        }
+                    }
                 }
+                root.ok_or_else(|| A::Error::custom("incomplete tree"))
             }
         }
-        root.ok_or_else(|| D::Error::custom("incomplete tree"))
+
+        d.deserialize_seq(TreeVisitor)
     }
 }

@@ -425,9 +425,8 @@ fn deep_tree_depth_is_iterative() {
 }
 
 #[test]
-fn deep_tree_survives_the_wire() {
-    // A hostile deep tree decodes without recursion; the engine then rejects
-    // it by its depth.
+fn deep_tree_is_refused_on_decode_without_overflow() {
+    // A hostile deep tree is refused while decoding, without recursion.
     std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(|| {
@@ -441,15 +440,76 @@ fn deep_tree_survives_the_wire() {
                 },
             )
             .unwrap();
-            let back: Request = read_frame(&mut Cursor::new(buf)).unwrap();
-            let Request::SetPanel { tree, .. } = &back else {
-                panic!("wrong request")
-            };
-            assert_eq!(tree_depth(tree), 17);
+            let err = read_frame::<_, Request>(&mut Cursor::new(buf)).unwrap_err();
+            assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+fn tree_round_trip(t: UiNode) -> Result<UiNode, FrameError> {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &t).unwrap();
+    read_frame(&mut Cursor::new(buf))
+}
+
+fn wide(nodes: usize) -> UiNode {
+    let kids = (1..nodes)
+        .map(|i| UiNode::new(format!("c{i}"), UiKind::Divider, vec![]))
+        .collect();
+    UiNode::new("root", UiKind::Column, kids)
+}
+
+#[test]
+fn panel_node_cap_is_enforced_on_decode() {
+    assert_eq!(MAX_PANEL_NODES, 2000);
+    let ok = tree_round_trip(wide(2000)).expect("2,000 nodes is allowed");
+    assert_eq!(ok.children.len(), 1999);
+    let err = tree_round_trip(wide(2001)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+}
+
+#[test]
+fn panel_depth_cap_is_enforced_on_decode() {
+    assert_eq!(MAX_PANEL_DEPTH, 16);
+    // chain(15) is 16 levels deep, chain(16) is 17.
+    let ok = tree_round_trip(chain(15)).expect("depth 16 is allowed");
+    assert_eq!(tree_depth(&ok), 16);
+    let err = tree_round_trip(chain(16)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+}
+
+#[test]
+fn extra_fds_on_receive_are_refused_and_closed() {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::io::IoSlice;
+    use std::mem::MaybeUninit;
+    // Five handles, sent by hand (the writer would refuse them).
+    let mut keep = Vec::new();
+    let mut watch = Vec::new();
+    for _ in 0..5 {
+        let (k, w) = UnixStream::pair().unwrap();
+        keep.push(k);
+        watch.push(w);
+    }
+    let body = postcard::to_allocvec(&ToHost::Pause).unwrap();
+    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    let (a, b) = UnixStream::pair().unwrap();
+    let fds: Vec<_> = keep.iter().map(|k| k.as_fd()).collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(5))];
+    let mut anc = SendAncillaryBuffer::new(&mut space);
+    assert!(anc.push(SendAncillaryMessage::ScmRights(&fds)));
+    sendmsg(&a, &[IoSlice::new(&bytes)], &mut anc, SendFlags::empty()).unwrap();
+    drop(fds);
+    drop(keep);
+    let err = read_frame_with_fds::<ToHost>(&b).unwrap_err();
+    assert!(matches!(err, FrameError::TooManyFds(_)), "{err:?}");
+    for (i, w) in watch.iter_mut().enumerate() {
+        let mut one = [0u8; 1];
+        assert_eq!(w.read(&mut one).unwrap(), 0, "fd {i} closed");
+    }
 }
 
 #[test]
