@@ -468,7 +468,14 @@ fn dropped_engine_does_not_recreate_the_data_folder() {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     drop(Engine::open(config(dir.path())).unwrap());
-    std::fs::remove_dir_all(&data).unwrap();
+    // A write still in flight can make the first tries fail; try again.
+    for _ in 0..1000 {
+        if std::fs::remove_dir_all(&data).is_ok() || !data.exists() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(!data.exists(), "could not remove data");
     // The load thread may still be running; it must not write its folders
     // again (the chart scan makes its own, so only these are checked).
     for _ in 0..1000 {
