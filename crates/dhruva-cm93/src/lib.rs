@@ -2,6 +2,7 @@
 
 //! CM93 v2 chart cells: a port of the format code in OpenCPN's `cm93.cpp`.
 
+mod build;
 mod decode;
 mod dict;
 mod error;
@@ -9,6 +10,7 @@ mod file;
 mod level;
 mod parse;
 
+pub use build::{Cm93Cell, ReadContext, read_cell};
 pub use decode::decode_in_place;
 #[doc(hidden)]
 pub use decode::{DECODE, ENCODE, encode_in_place};

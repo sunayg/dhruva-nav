@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Ported from OpenCPN gui/src/cm93.cpp (commit bf400eb).
+//
+// Copyright (C) 2010 by David S. Register
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program; if not, see <https://www.gnu.org/licenses/>.
+
+//! A parsed CM93 cell as an S-57 cell: geometry, the Mercator transform,
+//! soundings and coverage (`BuildGeom`, 2543-2911; `Transform`, 2913-2927;
+//! `CreateS57Obj`, 3180-3866).
+//!
+//! Two passes: the coverage areas first (offsets, in a later task, hang on
+//! them), then the features.
+
+use crate::level::{Level, cell_origin};
+use crate::parse::{RawCell, RawObject, parse};
+use crate::{Cm93Error, Dictionary};
+use dhruva_core::{Bounds, LatLon, unwrap_lons};
+use dhruva_s57::{CellSource, Feature, Geometry, Prim, S57Cell};
+use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
+use std::collections::BTreeMap;
+
+/// Earth radius of CM93 Mercator, metres (`cm93.h:104`).
+const RADIUS_M: f64 = 6_378_388.0;
+/// Coverage band, degrees (north edge as in `cell_index`).
+const LAT_MIN_DEG: f64 = -80.0;
+const LAT_MAX_DEG: f64 = 79.99999;
+
+/// What `read_cell` needs to know about where a cell sits in its set.
+pub struct ReadContext<'a> {
+    pub dict: &'a Dictionary,
+    pub level: Level,
+    pub cell_index: u32,
+    pub subcell: char,
+    pub set_id: &'a str,
+    /// Area key to (east_m, north_m); `(0.0, 0.0)` when none is set.
+    pub offsets: &'a dyn Fn(&str) -> (f64, f64),
+}
+
+/// A cell read from a CM93 file.
+#[derive(Debug, Clone)]
+pub struct Cm93Cell {
+    pub cell: S57Cell,
+}
+
+/// Whether a CM93 class is a coverage class. Task 6's class mapping takes
+/// this over.
+fn is_coverage_class(name: &str) -> bool {
+    name == "M_COVR" || name == "_m_sor"
+}
+
+/// File units to lat/lon (`Transform`, 2913-2927, without the WGS 84 shift).
+struct Transform {
+    x0: f64,
+    x_rate: f64,
+    y0: f64,
+    y_rate: f64,
+}
+
+impl Transform {
+    fn new(cell: &RawCell) -> Transform {
+        let h = &cell.header;
+        let mut dx = h.easting_max - h.easting_min;
+        if dx < 0.0 {
+            dx += RADIUS_M * 2.0 * std::f64::consts::PI; // one trip round
+        }
+        Transform {
+            x0: h.easting_min,
+            x_rate: dx / 65535.0,
+            y0: h.northing_min,
+            y_rate: (h.northing_max - h.northing_min) / 65535.0,
+        }
+    }
+
+    fn apply(&self, (x, y): (u16, u16)) -> LatLon {
+        let vx = f64::from(x) * self.x_rate + self.x0;
+        let vy = f64::from(y) * self.y_rate + self.y0;
+        let lat = (2.0 * (vy / RADIUS_M).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+        LatLon {
+            lat,
+            lon: wrap_lon((vx / RADIUS_M).to_degrees()),
+        }
+    }
+}
+
+/// Longitude into -180..180 (180 stays 180).
+fn wrap_lon(lon: f64) -> f64 {
+    let v = (lon + 180.0).rem_euclid(360.0) - 180.0;
+    if v == -180.0 && lon > 0.0 { 180.0 } else { v }
+}
+
+/// Twice the signed area, lon as x: negative when clockwise. Follows
+/// longitudes across 180.
+fn signed_area(ring: &[LatLon]) -> f64 {
+    let Some(first) = ring.first() else {
+        return 0.0;
+    };
+    let pts = unwrap_lons(ring, first.lon);
+    pts.windows(2)
+        .map(|w| w[0].lon * w[1].lat - w[1].lon * w[0].lat)
+        .sum()
+}
+
+/// The box round a run of points, followed from point to point so a run
+/// across 180 gives `west > east`.
+fn bounds_of<'a>(points: impl IntoIterator<Item = &'a LatLon>) -> Option<Bounds> {
+    let mut it = points.into_iter();
+    let first = it.next()?;
+    let (mut south, mut north) = (first.lat, first.lat);
+    let (mut west, mut east, mut prev) = (first.lon, first.lon, first.lon);
+    for p in it {
+        let mut lon = p.lon;
+        if lon - prev > 180.0 {
+            lon -= 360.0;
+        } else if lon - prev < -180.0 {
+            lon += 360.0;
+        }
+        south = south.min(p.lat);
+        north = north.max(p.lat);
+        west = west.min(lon);
+        east = east.max(lon);
+        prev = lon;
+    }
+    if east - west >= 360.0 {
+        return Some(Bounds {
+            south,
+            west: -180.0,
+            north,
+            east: 180.0,
+        });
+    }
+    let wrap = |l: f64| {
+        if l < -180.0 {
+            l + 360.0
+        } else if l > 180.0 {
+            l - 360.0
+        } else {
+            l
+        }
+    };
+    Some(Bounds {
+        south,
+        west: wrap(west),
+        north,
+        east: wrap(east),
+    })
+}
+
+/// The points of one edge reference, reversed when bit 15 is set. Bits 13
+/// and 14 are ignored.
+fn edge_points(cell: &RawCell, r: u16) -> Option<impl Iterator<Item = (u16, u16)> + '_> {
+    let pts = cell.edges.get(usize::from(r & 0x1fff))?;
+    let back = r & 0x8000 != 0;
+    let it: Box<dyn Iterator<Item = (u16, u16)>> = if back {
+        Box::new(pts.iter().rev().copied())
+    } else {
+        Box::new(pts.iter().copied())
+    };
+    Some(it)
+}
+
+/// Closed rings of an area in file units, in file order (`BuildGeom`
+/// case 3). A ring is closed when its end meets its start; rings that
+/// never close are dropped.
+fn area_rings(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
+    let mut rings = Vec::new();
+    let mut cur: Vec<(u16, u16)> = Vec::new();
+    for &r in &obj.edges {
+        let Some(it) = edge_points(cell, r) else {
+            continue;
+        };
+        for p in it {
+            // A segment starts where the last one ended: keep one copy.
+            if cur.last() != Some(&p) {
+                cur.push(p);
+            }
+        }
+        if cur.len() >= 2 && cur.first() == cur.last() {
+            if cur.len() >= 4 {
+                rings.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    rings
+}
+
+/// Lines in file units: edges in order, joined while each starts where the
+/// last ended.
+fn line_parts(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
+    let mut parts: Vec<Vec<(u16, u16)>> = Vec::new();
+    for &r in &obj.edges {
+        let Some(it) = edge_points(cell, r) else {
+            continue;
+        };
+        let pts: Vec<(u16, u16)> = it.collect();
+        let Some(&first) = pts.first() else { continue };
+        match parts.last_mut() {
+            Some(last) if last.last() == Some(&first) => last.extend(pts.into_iter().skip(1)),
+            _ => parts.push(pts),
+        }
+    }
+    parts.retain(|p| p.len() >= 2);
+    parts
+}
+
+/// A ring wound clockwise (outer) or counter-clockwise (hole).
+fn wind(mut ring: Vec<LatLon>, clockwise: bool) -> Vec<LatLon> {
+    let a = signed_area(&ring);
+    if (clockwise && a > 0.0) || (!clockwise && a < 0.0) {
+        ring.reverse();
+    }
+    ring
+}
+
+/// The outer ring of an area, in lat/lon, clockwise; `None` if it has none.
+fn outer_ring(cell: &RawCell, tf: &Transform, obj: &RawObject) -> Option<Vec<LatLon>> {
+    let ring = area_rings(cell, obj).into_iter().next()?;
+    Some(wind(ring.into_iter().map(|p| tf.apply(p)).collect(), true))
+}
+
+fn build_feature(cell: &RawCell, tf: &Transform, obj: &RawObject, class: &str) -> Option<Feature> {
+    let (prim, geometry, all): (Prim, Geometry, Vec<LatLon>) = match obj.kind() {
+        1 => {
+            let p = tf.apply(*cell.points2d.get(usize::from(obj.point?))?);
+            (Prim::Point, Geometry::Point(p), vec![p])
+        }
+        2 => {
+            let parts: Vec<Vec<LatLon>> = line_parts(cell, obj)
+                .into_iter()
+                .map(|p| p.into_iter().map(|q| tf.apply(q)).collect())
+                .collect();
+            if parts.is_empty() {
+                return None;
+            }
+            let all = parts.iter().flatten().copied().collect();
+            (Prim::Line, Geometry::Line(parts), all)
+        }
+        4 => {
+            let rings: Vec<Vec<LatLon>> = area_rings(cell, obj)
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| wind(r.into_iter().map(|q| tf.apply(q)).collect(), i == 0))
+                .collect();
+            if rings.is_empty() {
+                return None;
+            }
+            let all = rings.iter().flatten().copied().collect();
+            (Prim::Area, Geometry::Area(rings), all)
+        }
+        8 => {
+            let rec = cell.points3d.get(usize::from(obj.record3d?))?;
+            let s: Vec<(LatLon, f64)> = rec
+                .iter()
+                .map(|&(x, y, z)| {
+                    let depth = if z >= 12000 {
+                        f64::from(z - 12000)
+                    } else {
+                        f64::from(z) / 10.0
+                    };
+                    (tf.apply((x, y)), depth)
+                })
+                .collect();
+            if s.is_empty() {
+                return None;
+            }
+            let all = s.iter().map(|(p, _)| *p).collect();
+            (Prim::Point, Geometry::Soundings(s), all)
+        }
+        _ => return None,
+    };
+    Some(Feature {
+        class: class.to_string(),
+        prim,
+        attrs: BTreeMap::new(),
+        geometry,
+        bounds: bounds_of(&all)?,
+        scamin: None,
+        strokes: None,
+        area: None,
+    })
+}
+
+fn to_polygon(ring: &[LatLon]) -> Option<Polygon<f64>> {
+    if ring.len() < 4 {
+        return None;
+    }
+    let ls: LineString<f64> = ring.iter().map(|p| Coord { x: p.lon, y: p.lat }).collect();
+    Some(Polygon::new(ls, Vec::new()))
+}
+
+fn ring_of(ls: &LineString<f64>) -> Vec<LatLon> {
+    let mut r: Vec<LatLon> = ls
+        .coords()
+        .map(|c| LatLon {
+            lat: c.y,
+            lon: wrap_lon(c.x),
+        })
+        .collect();
+    if r.first() != r.last()
+        && let Some(&f) = r.first()
+    {
+        r.push(f);
+    }
+    r
+}
+
+/// The union of the outer rings, as closed rings (outer rings and holes).
+/// Across 180 the longitudes are followed, not jumped, for the union.
+fn union_rings(outers: &[Vec<LatLon>], crossing: bool, ref_lon: f64) -> Vec<Vec<LatLon>> {
+    let mut acc: Option<MultiPolygon<f64>> = None;
+    for ring in outers {
+        let ring: Vec<LatLon> = if crossing {
+            unwrap_lons(ring, ref_lon)
+        } else {
+            ring.clone()
+        };
+        let Some(poly) = to_polygon(&ring) else {
+            continue;
+        };
+        let mp = MultiPolygon::new(vec![poly]);
+        acc = Some(match acc {
+            None => mp,
+            Some(a) => a.union(&mp),
+        });
+    }
+    let mut out = Vec::new();
+    for poly in acc.into_iter().flat_map(|m| m.0) {
+        let outer = ring_of(poly.exterior());
+        if outer.len() >= 4 {
+            out.push(wind(outer, true));
+        }
+        for hole in poly.interiors() {
+            let h = ring_of(hole);
+            if h.len() >= 4 {
+                out.push(wind(h, false));
+            }
+        }
+    }
+    out
+}
+
+/// Turn a decoded cell file into an S-57 cell.
+pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error> {
+    let raw = parse(bytes)?;
+    let tf = Transform::new(&raw);
+    let h = &raw.header;
+
+    // The cell's box. Header longitudes run 0..360 east.
+    let width = (h.lon_max - h.lon_min).clamp(0.0, 360.0);
+    let lon_min_n = h.lon_min.rem_euclid(360.0);
+    let crossing = lon_min_n < 180.0 && lon_min_n + width > 180.0;
+    let west = if lon_min_n >= 180.0 {
+        lon_min_n - 360.0
+    } else {
+        lon_min_n
+    };
+    let east = if lon_min_n + width > 180.0 {
+        lon_min_n + width - 360.0
+    } else {
+        lon_min_n + width
+    };
+    let bounds = Bounds {
+        south: h.lat_min,
+        west,
+        north: h.lat_max,
+        east,
+    };
+
+    // Classes by object; unknown classes are dropped.
+    let class_of = |o: &RawObject| ctx.dict.class(o.class);
+
+    // Pass 1: coverage areas.
+    let mut outers: Vec<Vec<LatLon>> = Vec::new();
+    for o in &raw.objects {
+        if o.kind() == 4
+            && class_of(o).is_some_and(is_coverage_class)
+            && let Some(r) = outer_ring(&raw, &tf, o)
+        {
+            outers.push(r);
+        }
+    }
+
+    // Pass 2: features.
+    let mut features = Vec::with_capacity(raw.objects.len());
+    for o in &raw.objects {
+        let Some(class) = class_of(o) else { continue };
+        if let Some(f) = build_feature(&raw, &tf, o, class) {
+            features.push(f);
+        }
+    }
+
+    let ref_lon = west + if crossing { width / 2.0 } else { 0.0 };
+    let mut coverage = union_rings(&outers, crossing, ref_lon);
+    if coverage.is_empty() {
+        coverage = vec![cell_square(ctx)];
+    }
+
+    Ok(Cm93Cell {
+        cell: S57Cell {
+            name: format!("{}{:08}{}", ctx.level.letter(), ctx.cell_index, ctx.subcell),
+            edition: 0,
+            update: 0,
+            issue_date: String::new(),
+            compilation_scale: 0,
+            coverage,
+            covers_nothing: false,
+            bounds,
+            features,
+            update_issues: Vec::new(),
+            source: CellSource::Cm93,
+            areas: Vec::new(),
+        },
+    })
+}
+
+/// The cell's square as a closed clockwise ring, within the coverage band.
+fn cell_square(ctx: &ReadContext) -> Vec<LatLon> {
+    let (lat, lon) = cell_origin(ctx.cell_index, ctx.level);
+    let size = f64::from(ctx.level.dval()) / 3.0;
+    let s = lat.clamp(LAT_MIN_DEG, LAT_MAX_DEG);
+    let n = (lat + size).clamp(LAT_MIN_DEG, LAT_MAX_DEG);
+    let p = |la: f64, lo: f64| LatLon {
+        lat: la,
+        lon: wrap_lon(lo),
+    };
+    wind(
+        vec![
+            p(s, lon),
+            p(n, lon),
+            p(n, lon + size),
+            p(s, lon + size),
+            p(s, lon),
+        ],
+        true,
+    )
+}
