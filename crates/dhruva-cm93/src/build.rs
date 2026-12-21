@@ -70,17 +70,37 @@ struct Transform {
 }
 
 impl Transform {
-    fn new(cell: &RawCell) -> Transform {
+    fn new(cell: &RawCell) -> Result<Transform, Cm93Error> {
         let h = &cell.header;
         let mut dx = h.easting_max - h.easting_min;
         if dx < 0.0 {
             dx += RADIUS_M * 2.0 * std::f64::consts::PI; // one trip round
         }
-        Transform {
+        let tf = Transform {
             x0: h.easting_min,
             x_rate: dx / 65535.0,
             y0: h.northing_min,
             y_rate: (h.northing_max - h.northing_min) / 65535.0,
+        };
+        // Two finite header values can still overflow when subtracted.
+        let far = tf.apply((65535, 65535));
+        let near = tf.apply((0, 0));
+        let ok = [
+            tf.x_rate,
+            tf.y_rate,
+            tf.x0 + 65535.0 * tf.x_rate,
+            tf.y0 + 65535.0 * tf.y_rate,
+            far.lat,
+            far.lon,
+            near.lat,
+            near.lon,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if ok {
+            Ok(tf)
+        } else {
+            Err(Cm93Error::Corrupt("cell box does not fit the map".into()))
         }
     }
 
@@ -179,6 +199,7 @@ fn area_rings(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
     let mut cur: Vec<(u16, u16)> = Vec::new();
     for &r in &obj.edges {
         let Some(it) = edge_points(cell, r) else {
+            // An index past the table: parse checks them, so skip quietly.
             continue;
         };
         for p in it {
@@ -320,14 +341,18 @@ fn ring_of(ls: &LineString<f64>) -> Vec<LatLon> {
 
 /// The union of the outer rings, as closed rings (outer rings and holes).
 /// Across 180 the longitudes are followed, not jumped, for the union.
-fn union_rings(outers: &[Vec<LatLon>], crossing: bool, ref_lon: f64) -> Vec<Vec<LatLon>> {
+fn union_rings(outers: &[Vec<LatLon>], ref_lon: f64) -> Vec<Vec<LatLon>> {
     let mut acc: Option<MultiPolygon<f64>> = None;
     for ring in outers {
-        let ring: Vec<LatLon> = if crossing {
-            unwrap_lons(ring, ref_lon)
-        } else {
-            ring.clone()
-        };
+        if ring
+            .iter()
+            .any(|p| !p.lat.is_finite() || !p.lon.is_finite())
+        {
+            continue; // never hand geo a non-finite point
+        }
+        // Follow longitudes round the cell's middle, so an east edge that
+        // wrapped to -180 stays east of the west edge.
+        let ring = unwrap_lons(ring, ref_lon);
         let Some(poly) = to_polygon(&ring) else {
             continue;
         };
@@ -356,13 +381,19 @@ fn union_rings(outers: &[Vec<LatLon>], crossing: bool, ref_lon: f64) -> Vec<Vec<
 /// Turn a decoded cell file into an S-57 cell.
 pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error> {
     let raw = parse(bytes)?;
-    let tf = Transform::new(&raw);
+    let tf = Transform::new(&raw)?;
     let h = &raw.header;
 
     // The cell's box. Header longitudes run 0..360 east.
-    let width = (h.lon_max - h.lon_min).clamp(0.0, 360.0);
+    if h.lon_max - h.lon_min >= 360.0
+        || h.lat_min > h.lat_max
+        || h.lat_min < -90.0
+        || h.lat_max > 90.0
+    {
+        return Err(Cm93Error::Corrupt("cell box is impossible".into()));
+    }
+    let width = (h.lon_max - h.lon_min).max(0.0);
     let lon_min_n = h.lon_min.rem_euclid(360.0);
-    let crossing = lon_min_n < 180.0 && lon_min_n + width > 180.0;
     let west = if lon_min_n >= 180.0 {
         lon_min_n - 360.0
     } else {
@@ -403,8 +434,8 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
         }
     }
 
-    let ref_lon = west + if crossing { width / 2.0 } else { 0.0 };
-    let mut coverage = union_rings(&outers, crossing, ref_lon);
+    let ref_lon = west + width / 2.0;
+    let mut coverage = union_rings(&outers, ref_lon);
     if coverage.is_empty() {
         coverage = vec![cell_square(ctx)];
     }

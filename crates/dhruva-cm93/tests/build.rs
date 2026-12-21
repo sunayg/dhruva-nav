@@ -410,3 +410,98 @@ fn bad_input_is_an_error_not_a_panic() {
     };
     assert!(read_cell(&[1, 2, 3], &ctx).is_err());
 }
+
+// ---- Fix round 1: corrupt headers ----
+
+/// Header float slots after the 10-byte prolog.
+const LON_MIN: usize = 0;
+const LAT_MIN: usize = 1;
+const LON_MAX: usize = 2;
+const LAT_MAX: usize = 3;
+const E_MIN: usize = 4;
+const N_MIN: usize = 5;
+const E_MAX: usize = 6;
+const N_MAX: usize = 7;
+
+fn patched(w: &CellWriter, edits: &[(usize, f64)]) -> Vec<u8> {
+    let mut raw = w.raw();
+    for &(slot, v) in edits {
+        let at = 10 + 8 * slot;
+        raw[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    raw
+}
+
+fn read_bytes(raw: &[u8], level: Level, index: u32) -> Result<S57Cell, Cm93Error> {
+    let d = dict();
+    let none = |_: &str| (0.0, 0.0);
+    let ctx = ReadContext {
+        dict: &d,
+        level,
+        cell_index: index,
+        subcell: 'A',
+        set_id: "set",
+        offsets: &none,
+    };
+    read_cell(raw, &ctx).map(|c| c.cell)
+}
+
+fn two_covr() -> CellWriter {
+    let mut w = e_cell();
+    covr(&mut w, 1000, 1000, 30000, 30000);
+    covr(&mut w, 20000, 20000, 50000, 50000);
+    w
+}
+
+#[test]
+fn overflowing_easting_span_is_corrupt_not_a_panic() {
+    let raw = patched(&two_covr(), &[(E_MIN, 1e308), (E_MAX, -1e308)]);
+    let r = read_bytes(&raw, Level::E, E_INDEX);
+    assert!(matches!(r, Err(Cm93Error::Corrupt(_))), "{r:?}");
+}
+
+#[test]
+fn overflowing_northing_span_is_corrupt_not_a_panic() {
+    let raw = patched(&two_covr(), &[(N_MIN, -1e308), (N_MAX, 1e308)]);
+    let r = read_bytes(&raw, Level::E, E_INDEX);
+    assert!(matches!(r, Err(Cm93Error::Corrupt(_))), "{r:?}");
+}
+
+#[test]
+fn cell_ending_at_180_with_east_edge_past_it_keeps_its_coverage_narrow() {
+    // lon 179.6667 to 180, but the east easting is a hair past pi * R, so
+    // the east edge lands at -179.9999998.
+    let mut w = CellWriter::new('E', 2_850_539);
+    covr(&mut w, 0, 1000, 40000, 30000);
+    covr(&mut w, 30000, 5000, 65535, 40000);
+    let raw = patched(
+        &w,
+        &[
+            (LON_MIN, 539.0 / 3.0),
+            (LON_MAX, 180.0),
+            (E_MAX, std::f64::consts::PI * R * (1.0 + 1e-9)),
+        ],
+    );
+    let c = read_bytes(&raw, Level::E, 2_850_539).unwrap();
+    assert_eq!(c.coverage.len(), 1);
+    let at = |lon| LatLon { lat: 5.15, lon };
+    assert!(rings_contain(&c.coverage, at(179.7)));
+    assert!(rings_contain(&c.coverage, at(179.95)));
+    assert!(!rings_contain(&c.coverage, at(178.0)));
+    assert!(!rings_contain(&c.coverage, at(0.0)));
+}
+
+#[test]
+fn impossible_header_boxes_are_corrupt() {
+    let w = two_covr();
+    for (name, edits) in [
+        ("360 wide", vec![(LON_MAX, 100.0 + 360.0)]),
+        ("wider than 360", vec![(LON_MAX, 100.0 + 400.0)]),
+        ("south above north", vec![(LAT_MIN, 6.0), (LAT_MAX, 5.0)]),
+        ("south below -90", vec![(LAT_MIN, -91.0)]),
+        ("north above 90", vec![(LAT_MAX, 91.0)]),
+    ] {
+        let r = read_bytes(&patched(&w, &edits), Level::E, E_INDEX);
+        assert!(matches!(r, Err(Cm93Error::Corrupt(_))), "{name}: {r:?}");
+    }
+}
