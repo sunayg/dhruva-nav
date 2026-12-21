@@ -603,14 +603,12 @@ fn starting_off_ignores_hidden_charts_and_other_groups() {
 
 #[test]
 fn basemap_pack_cut_past_four_times_only_over_charts() {
-    let z = 12; // view scale about 136 500
-    let _ = z;
     // Pack scale 50 000: cut when view < 12 500, i.e. zoom 15 (17 066).
     // zoom 16 -> 8 533 < 12 500.
     let zc = 16u8;
     assert!(view_scale(zc) < 12_500.0 && view_scale(zc - 1) > 12_500.0);
     let kap = bsb(10_000);
-    let bm = sized_pack("/c/basemap.mbtiles", 50_000, world(), None);
+    let bm = sized_pack("/c/basemap/x.mbtiles", 50_000, world(), None);
     let all = vec![kap.clone(), bm.clone()];
     let q = Quilt::new(&all, QuiltSettings::default());
     let names = |v: Vec<Arc<dyn ChartSource>>| -> Vec<String> {
@@ -618,20 +616,44 @@ fn basemap_pack_cut_past_four_times_only_over_charts() {
     };
     // Past the cut, over a KAP: pack gone.
     let out = names(q.select(&all, zc));
-    assert!(!out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    assert!(
+        !out.contains(&"/c/basemap/x.mbtiles".to_string()),
+        "{out:?}"
+    );
     assert!(out.contains(&"10000.kap".to_string()), "{out:?}");
     // Not yet past the cut: pack still there.
     let out = names(q.select(&all, zc - 1));
-    assert!(out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    assert!(out.contains(&"/c/basemap/x.mbtiles".to_string()), "{out:?}");
     // No KAP: still selected past the cut.
     let only = vec![bm];
     let q = Quilt::new(&only, QuiltSettings::default());
     let out = names(q.select(&only, zc));
-    assert!(out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    assert!(out.contains(&"/c/basemap/x.mbtiles".to_string()), "{out:?}");
     // A pack without "basemap" in its path is not cut.
     let sat = sized_pack("/c/sat.mbtiles", 50_000, world(), None);
     let all = vec![kap, sat];
     let q = Quilt::new(&all, QuiltSettings::default());
     let out = names(q.select(&all, zc));
     assert!(out.contains(&"/c/sat.mbtiles".to_string()), "{out:?}");
+}
+
+#[test]
+fn basemap_in_file_name_only_is_not_a_basemap() {
+    // Only the folder counts, as OpenCPN tests the pack's folder.
+    let i = pack_info("/c/basemap.mbtiles");
+    assert!(!pack_starts_on(&i, Some(10 << 20), false, true));
+    let kap = bsb_at(25_000, box_at(10.0, 10.0, 11.0, 11.0));
+    let p = sized_pack("/c/basemap.mbtiles", 50_000, world(), None);
+    let off = starting_off(&[kap, p], None, &HashSet::new());
+    assert_eq!(off, HashSet::from([PathBuf::from("/c/basemap.mbtiles")]));
+    // Not cut past four times its scale either.
+    let kap = bsb(10_000);
+    let all = vec![kap, p_clone(&i)];
+    let q = Quilt::new(&all, QuiltSettings::default());
+    let out = q.select(&all, 16);
+    assert!(out.iter().any(|c| c.info().path == i.path), "cut");
+}
+
+fn p_clone(i: &ChartInfo) -> Arc<dyn ChartSource> {
+    sized_pack(i.path.to_str().unwrap(), 50_000, world(), None)
 }

@@ -76,9 +76,11 @@ fn same_family(a: ChartKind, b: ChartKind) -> bool {
     a == b || (fixed_scale(a) && fixed_scale(b))
 }
 
-/// Whether the path names a base-map pack ("basemap" in it, any case).
+/// Whether the pack sits in a base-map folder ("basemap" in the folder's
+/// path, any case; the file name does not count, as in OpenCPN).
 fn is_basemap_path(path: &Path) -> bool {
-    path.to_string_lossy().to_lowercase().contains("basemap")
+    path.parent()
+        .is_some_and(|d| d.to_string_lossy().to_lowercase().contains("basemap"))
 }
 
 /// Whether a tile pack starts switched on, as OpenCPN decides it
