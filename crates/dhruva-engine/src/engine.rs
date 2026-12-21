@@ -1794,12 +1794,16 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     inner.first_scan.notify_all();
 }
 
-/// Fill in stored track lengths, 50 tracks per turn, until none are left.
+/// Tracks filled per lock of `aux`: small, so list calls never wait behind
+/// a long batch.
+const BACKFILL_BATCH: usize = 5;
+
+/// Fill in stored track lengths, `BACKFILL_BATCH` tracks per turn, until none are left.
 /// Holds the engine only while a batch runs, so it never delays a drop.
 fn backfill_loop(weak: Weak<Inner>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
-        let batch = lock(&inner.aux).backfill_track_lengths(50);
+        let batch = lock(&inner.aux).backfill_track_lengths(BACKFILL_BATCH);
         drop(inner);
         match batch {
             Ok(0) => return,

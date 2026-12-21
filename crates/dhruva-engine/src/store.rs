@@ -173,6 +173,11 @@ fn enable_wal(conn: &Connection) -> Result<String> {
 /// How long to wait for another connection's lock.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Track points deleted per transaction, and the pause between chunks that
+/// lets waiting writers (the recorder, the anchor and MOB saves) in.
+pub(crate) const DELETE_CHUNK: usize = 5_000;
+pub(crate) const DELETE_YIELD: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// How long a man-overboard save waits for a lock. Short, because it runs
 /// with the engine's `core` lock held and the alarm must not wait on a
 /// busy file.
@@ -687,10 +692,54 @@ impl Store {
         Ok(keys.len())
     }
 
-    /// Deleting a track that does not exist is not an error.
+    /// Delete a track in chunks, so the write lock is never held for long
+    /// (a cascade delete of millions of points would make writers on the
+    /// other connection, such as the anchor save, time out). The track's
+    /// stored length and count are set to NULL first, so a delete cut short
+    /// by a crash leaves a track the backfill recomputes. Deleting a track
+    /// that does not exist is not an error.
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
+        self.delete_track_with(id, DELETE_CHUNK, DELETE_YIELD, None)
+    }
+
+    /// `delete_track` with its chunk size and pause. `stop_after`: stop
+    /// after that many chunks, as a crash would (tests).
+    pub(crate) fn delete_track_with(
+        &self,
+        id: Uuid,
+        chunk: usize,
+        pause: std::time::Duration,
+        stop_after: Option<usize>,
+    ) -> Result<()> {
+        let key = id.to_string();
+        {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE tracks SET points = NULL, length_nm = NULL WHERE id = ?1",
+                [&key],
+            )?;
+            tx.commit()?;
+        }
+        let mut done = 0;
+        loop {
+            if stop_after.is_some_and(|n| done >= n) {
+                return Ok(());
+            }
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let n = tx.execute(
+                "DELETE FROM track_points WHERE seq IN
+                 (SELECT seq FROM track_points WHERE track_id = ?1 LIMIT ?2)",
+                params![key, chunk as i64],
+            )?;
+            tx.commit()?;
+            done += 1;
+            if n < chunk {
+                break;
+            }
+            std::thread::sleep(pause);
+        }
         self.conn
-            .execute("DELETE FROM tracks WHERE id = ?1", [id.to_string()])?;
+            .execute("DELETE FROM tracks WHERE id = ?1", [&key])?;
         Ok(())
     }
 
@@ -730,6 +779,18 @@ impl Store {
     /// Save all `marks` (insert or update by id) and delete setting `key`
     /// in one IMMEDIATE transaction: either both happen or neither.
     pub fn clear_mob(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {
+        // Under the engine's `core` lock: wait for a busy file only as
+        // long as the MOB save does. A busy failure rolls back and leaves
+        // the setting where it was.
+        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        let result = self.clear_mob_tx(marks, key);
+        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
+            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+        }
+        result
+    }
+
+    fn clear_mob_tx(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1092,9 +1153,17 @@ mod tests {
         let marks = [wp("MOB", 1.0, 2.0), wp("Pos 2", 1.1, 2.1)];
 
         // Another connection holds the write lock: nothing is written.
+        s.conn.busy_timeout(BUSY_TIMEOUT).unwrap();
         let other = lock_from_another_connection(&path);
+        let t = std::time::Instant::now();
         assert!(s.clear_mob(&marks, "mob").is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
         other.execute_batch("ROLLBACK").unwrap();
+        let ms: i64 = s
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ms, 5000, "the normal timeout is back after a failure");
         assert!(s.list_waypoints().unwrap().is_empty());
         assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
 
@@ -1138,6 +1207,38 @@ mod tests {
         s.set_setting("mob", "{}").unwrap();
         s.set_setting_quick("mob", "{1}").unwrap();
         assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{1}"));
+    }
+
+    #[test]
+    fn interrupted_track_delete_leaves_null_stats_for_the_backfill() {
+        let (_d, s) = open();
+        let id = s.start_track("big").unwrap();
+        for p in track_pts(5) {
+            s.append_track_point(id, p).unwrap();
+        }
+        let none = std::time::Duration::ZERO;
+        // Chunks of 2, stopped after one: 3 points are left.
+        s.delete_track_with(id, 2, none, Some(1)).unwrap();
+        let (len, n): (Option<f64>, Option<i64>) = s
+            .conn
+            .query_row("SELECT length_nm, points FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((len, n), (None, None));
+        assert_eq!(s.backfill_track_lengths(10).unwrap(), 1);
+        let list = s.list_tracks().unwrap();
+        assert_eq!(list[0].points, 3);
+        // Finishing the delete removes the rest and the track.
+        s.delete_track_with(id, 2, none, None).unwrap();
+        assert!(s.list_tracks().unwrap().is_empty());
+        let left: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM track_points", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        // Deleting a track that is not there is fine.
+        s.delete_track(id).unwrap();
     }
 
     #[test]

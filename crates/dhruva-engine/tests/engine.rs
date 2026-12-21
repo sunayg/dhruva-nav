@@ -2469,3 +2469,61 @@ fn background_backfill_fills_old_tracks() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+#[test]
+fn big_track_delete_does_not_stall_arming_the_anchor() {
+    // A cascade delete of a huge track would hold the write lock for its
+    // whole run, and `arm_anchor` (which saves its setting under `core`)
+    // could time out. The delete is chunked, so writers get in between.
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Arc::new(open(config(dir.path(), &clock)));
+    let id = e.start_track("huge").unwrap();
+    {
+        let c = rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        {
+            let mut ins = c
+                .prepare(
+                    "INSERT INTO track_points (track_id, lat, lon, time)
+                     VALUES (?1, ?2, 73.8, '2026-12-20T02:00:00Z')",
+                )
+                .unwrap();
+            for i in 0..30_000 {
+                ins.execute(rusqlite::params![id.to_string(), 15.0 + i as f64 * 1e-6])
+                    .unwrap();
+            }
+        }
+        c.execute_batch("COMMIT").unwrap();
+    }
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    let deleter = {
+        let e = e.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            e.delete_track(id).unwrap();
+            t.elapsed()
+        })
+    };
+    let mut worst = std::time::Duration::ZERO;
+    let mut armed = false;
+    let mut calls = 0;
+    while !deleter.is_finished() {
+        let t = std::time::Instant::now();
+        e.push_fix(fix_at(start(), &clock));
+        if !armed {
+            e.arm_anchor(None, 30.0).unwrap();
+            armed = true;
+        }
+        worst = worst.max(t.elapsed());
+        calls += 1;
+    }
+    let took = deleter.join().unwrap();
+    // 30,000 points are 6 chunks of 5,000 with a pause of 50 ms between:
+    // a delete in one statement would be done much sooner.
+    assert!(took >= std::time::Duration::from_millis(250), "{took:?}");
+    assert!(armed && calls > 0);
+    assert!(worst < std::time::Duration::from_secs(1), "{worst:?}");
+    assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
+}
