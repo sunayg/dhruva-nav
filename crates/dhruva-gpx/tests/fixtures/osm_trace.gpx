@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Invented test data in the shape of an OpenStreetMap GPS trace (GPX 1.0, one track, no names). -->
+<gpx version="1.0" creator="Example logger" xmlns="http://www.topografix.com/GPX/1/0">
+<trk>
+<trkseg>
+<trkpt lat="-20.000000" lon="-100.000000"><ele>0</ele><time>2026-03-01T00:00:00Z</time><hdop>1.2</hdop></trkpt>
+<trkpt lat="-20.000100" lon="-100.000100"><ele>0</ele><time>2026-03-01T00:00:01Z</time><hdop>1.1</hdop></trkpt>
+<trkpt lat="-20.000200" lon="-100.000200"><time>2026-03-01T00:00:02Z</time></trkpt>
+<trkpt lat="-20.000300" lon="-100.000300"><time>2026-03-01T00:00:03Z</time></trkpt>
+</trkseg>
+</trk>
+</gpx>

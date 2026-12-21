@@ -435,6 +435,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-gpx"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dhruva-core",
+ "quick-xml",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "dhruva-s52"
 version = "0.1.0"
 dependencies = [
@@ -1413,6 +1424,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "shapefile"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1641,6 +1658,7 @@ dependencies = [
  "getrandom",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

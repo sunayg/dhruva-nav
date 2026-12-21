@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- Invented test data: GPX 1.0 with flat root fields and extension elements in place. -->
+<gpx version="1.0" creator="Example 1.0" xmlns="http://www.topografix.com/GPX/1/0" xmlns:opencpn="http://www.opencpn.org">
+<name>Old file</name>
+<desc>Root fields are ignored</desc>
+<time>2026-04-01T00:00:00Z</time>
+<wpt lat="0.500000" lon="-20.500000">
+<ele>0</ele>
+<name>Equator mark</name>
+<cmt>Comment text</cmt>
+<url>http://www.example.invalid/mark</url>
+<sym>circle</sym>
+<opencpn:guid>11111111-2222-4333-8444-555555555555</opencpn:guid>
+</wpt>
+<rte>
+<name>Old route</name>
+<number>1</number>
+<rtept lat="0.100000" lon="-20.100000"><name>A</name></rtept>
+<rtept lat="0.200000" lon="-20.200000"><name>B</name></rtept>
+</rte>
+<trk>
+<name>Old track</name>
+<number>1</number>
+<trkseg>
+<trkpt lat="0.100000" lon="-20.100000"><time>2026-04-01T01:00:00Z</time><course>90</course><speed>2.5</speed></trkpt>
+<trkpt lat="0.100100" lon="-20.100100"><time>2026-04-01T01:00:10Z</time></trkpt>
+</trkseg>
+</trk>
+</gpx>

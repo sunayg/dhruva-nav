@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Invented test data in the shape of an OpenCPN export. Positions are in open water. -->
+<gpx version="1.1" creator="OpenCPN" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.topografix.com/GPX/1/1" xmlns:opencpn="http://www.opencpn.org" xmlns:gpxx="http://www.garmin.com/xmlschemas/GpxExtensions/v3" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
+ <wpt lat="35.100000" lon="-40.200000">
+  <time>2026-01-02T03:04:05Z</time>
+  <name>Test Anchorage</name>
+  <cmt>Sand, 6 m</cmt>
+  <desc>Quiet in westerlies</desc>
+  <sym>anchorage</sym>
+  <type>WPT</type>
+  <extensions>
+   <opencpn:guid>3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b</opencpn:guid>
+   <opencpn:viz>1</opencpn:viz>
+   <opencpn:arrival_radius>0.050</opencpn:arrival_radius>
+  </extensions>
+ </wpt>
+ <wpt lat="35.300000" lon="-40.100000">
+  <name>R &amp; D buoy</name>
+  <sym>diamond</sym>
+  <extensions>
+   <opencpn:guid>buoy-one</opencpn:guid>
+  </extensions>
+ </wpt>
+ <wpt lat="34.900000" lon="-39.900000">
+  <name></name>
+ </wpt>
+ <rte>
+  <name>Bay run</name>
+  <extensions>
+   <opencpn:guid>aaaaaaaa-1111-4222-8333-444444444444</opencpn:guid>
+   <opencpn:planned_speed>5.0</opencpn:planned_speed>
+   <gpxx:RouteExtension>
+    <gpxx:DisplayColor>Red</gpxx:DisplayColor>
+   </gpxx:RouteExtension>
+  </extensions>
+  <rtept lat="35.000000" lon="-40.000000">
+   <name>001</name>
+   <sym>diamond</sym>
+  </rtept>
+  <rtept lat="35.050000" lon="-39.900000">
+   <name>002</name>
+  </rtept>
+  <rtept lat="35.100000" lon="-39.800000">
+   <name>003</name>
+  </rtept>
+ </rte>
+ <trk>
+  <name>Trial run</name>
+  <extensions>
+   <opencpn:guid>bbbbbbbb-1111-4222-8333-444444444444</opencpn:guid>
+   <opencpn:style width="2" style="100"/>
+  </extensions>
+  <trkseg>
+   <trkpt lat="35.000000" lon="-40.000000"><time>2026-01-02T03:00:00Z</time></trkpt>
+   <trkpt lat="35.001000" lon="-40.001000"><time>2026-01-02T03:00:10Z</time></trkpt>
+   <trkpt lat="35.002000" lon="-40.002000"><time>2026-01-02T03:00:20Z</time></trkpt>
+  </trkseg>
+  <trkseg>
+   <trkpt lat="35.100000" lon="-40.100000"><time>2026-01-02T04:00:00Z</time></trkpt>
+   <trkpt lat="35.101000" lon="-40.101000"><time>2026-01-02T04:00:10Z</time></trkpt>
+  </trkseg>
+ </trk>
+</gpx>

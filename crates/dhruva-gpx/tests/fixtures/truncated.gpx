@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- Invented test data: a download that stopped early. -->
+<gpx version="1.1" creator="Cut test" xmlns="http://www.topografix.com/GPX/1/1">
+<wpt lat="5.000000" lon="-50.000000"><name>First</name></wpt>
+<rte><name>Only route</name>
+<rtept lat="5.000000" lon="-50.000000"/>
+<rtept lat="5.100000" lon="-50.100000"/>
+</rte>
+<trk><name>One</name><trkseg>
+<trkpt lat="5.000000" lon="-50.000000"/>
+<trkpt lat="5.001000" lon="-50.001000"/>
+</trkseg></trk>
+<trk><name>Two</name><trkseg>
+<trkpt lat="5.200000" lon="-50.200000"/>
+<trkpt lat="5.201000" lon="-50.201000"/>
+</trkseg></trk>
+<wpt lat="5.300000" lon="-50.300000"><na

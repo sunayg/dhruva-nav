@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- Invented test data: no namespace at all, and an opencpn: prefix that is never declared. -->
+<gpx version="1.1" creator="Hand made">
+<wpt lat="-10.000000" lon="150.000000">
+<name>Plain mark</name>
+<extensions><opencpn:guid>plain-1</opencpn:guid></extensions>
+</wpt>
+<rte><name>Plain route</name>
+<rtept lat="-10.000000" lon="150.000000"/>
+<rtept lat="-10.500000" lon="150.500000"/>
+</rte>
+</gpx>
