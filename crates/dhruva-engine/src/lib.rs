@@ -6,6 +6,7 @@ pub mod error;
 pub mod follow;
 pub mod model;
 pub mod position;
+pub(crate) mod signal;
 pub mod store;
 pub mod variation;
 

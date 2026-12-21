@@ -51,6 +51,7 @@
 
 use crate::error::EngineError;
 use crate::position::PositionFix;
+use crate::signal::{Signal, SignalWatch};
 use chrono::{DateTime, Duration, Utc};
 use dhruva_core::{LatLon, M_PER_NM, bearing_deg, distance_nm};
 use serde::{Deserialize, Serialize};
@@ -59,8 +60,6 @@ use serde::{Deserialize, Serialize};
 const DRAG_FIXES: u32 = 3;
 /// The run of outside fixes must have lasted at least this long.
 const DRAG_MIN_SPAN: Duration = Duration::seconds(5);
-/// No fix (GPS lost) or no good fix (poor accuracy) for this long raises an alarm.
-const SIGNAL_TIMEOUT: Duration = Duration::seconds(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AnchorConfig {
@@ -92,15 +91,8 @@ impl AnchorState {
 pub struct AnchorWatch {
     cfg: Option<AnchorConfig>,
     state: AnchorState,
-    armed_at: DateTime<Utc>,
-    /// Receive time of the latest call (re-based if the system clock stepped back).
-    clock: DateTime<Utc>,
-    /// Receive time of the newest fix of any quality.
-    last_fix: Option<DateTime<Utc>>,
-    /// Receive time of the newest good fix.
-    last_good: Option<DateTime<Utc>>,
-    /// Accuracy of the latest poor fix since the last good one.
-    last_poor_accuracy_m: Option<f64>,
+    /// The GPS-loss and poor-accuracy timers, started when armed.
+    signal: SignalWatch,
     /// Current run of good fixes outside the radius: (receive time of the
     /// first, count).
     run: Option<(DateTime<Utc>, u32)>,
@@ -123,11 +115,7 @@ impl AnchorWatch {
         Self {
             cfg: None,
             state: AnchorState::Disarmed,
-            armed_at: DateTime::UNIX_EPOCH,
-            clock: DateTime::UNIX_EPOCH,
-            last_fix: None,
-            last_good: None,
-            last_poor_accuracy_m: None,
+            signal: SignalWatch::start(DateTime::UNIX_EPOCH),
             run: None,
             last_good_pos: None,
             latched: false,
@@ -154,8 +142,7 @@ impl AnchorWatch {
         }
         *self = Self::new();
         self.cfg = Some(cfg);
-        self.armed_at = now;
-        self.clock = now;
+        self.signal = SignalWatch::start(now);
         self.update_state();
         Ok(())
     }
@@ -180,13 +167,12 @@ impl AnchorWatch {
         };
         self.advance(now);
         let rx = now;
-        self.last_fix = Some(rx);
 
         let accuracy_ok = fix.accuracy_m.is_none_or(|a| a <= cfg.radius_m / 2.0);
         let pos_ok = fix.pos.lat.is_finite() && fix.pos.lon.is_finite();
-        if accuracy_ok && pos_ok {
-            self.last_good = Some(rx);
-            self.last_poor_accuracy_m = None;
+        let good = accuracy_ok && pos_ok;
+        self.signal.on_fix(good, fix.accuracy_m, rx);
+        if good {
             let dist_m = distance_nm(cfg.anchor, fix.pos) * M_PER_NM;
             self.last_good_pos = Some((dist_m, bearing_deg(cfg.anchor, fix.pos)));
             // The radius is finite (checked in `arm`) and so is `dist_m`.
@@ -203,12 +189,6 @@ impl AnchorWatch {
             {
                 self.latched = true;
             }
-        } else {
-            // f64::MAX stands for "not a number": keeps the state JSON-safe.
-            self.last_poor_accuracy_m = Some(match fix.accuracy_m {
-                Some(a) if a.is_finite() => a,
-                _ => f64::MAX,
-            });
         }
         self.update_state();
         self.state()
@@ -225,20 +205,16 @@ impl AnchorWatch {
         self.state()
     }
 
-    /// Move the clock to `now`. On a backward step, shift every stored
-    /// receive time back by the step so elapsed durations are unchanged.
+    /// Move the clock to `now`. On a backward step the signal timers shift
+    /// their own times; shift the drag run and the held alarm by the same
+    /// step so elapsed durations are unchanged.
     fn advance(&mut self, now: DateTime<Utc>) {
-        if now < self.clock {
-            let step = self.clock - now;
-            self.armed_at -= step;
-            self.last_fix = self.last_fix.map(|t| t - step);
-            self.last_good = self.last_good.map(|t| t - step);
+        if let Some(step) = self.signal.advance(now) {
             self.run = self.run.map(|(t, n)| (t - step, n));
             if let Some(AnchorState::GpsLost { since }) = &mut self.held {
                 *since -= step;
             }
         }
-        self.clock = now;
     }
 
     /// Re-evaluate, and hold a signal alarm that has just been raised.
@@ -262,15 +238,12 @@ impl AnchorWatch {
         if self.latched {
             return AnchorState::Dragging { distance_m };
         }
-        let heard = self.last_fix.unwrap_or(self.armed_at);
-        if self.clock - heard >= SIGNAL_TIMEOUT {
-            return AnchorState::GpsLost { since: heard };
-        }
-        let good = self.last_good.unwrap_or(self.armed_at);
-        if self.clock - good >= SIGNAL_TIMEOUT {
-            return AnchorState::PoorAccuracy {
-                accuracy_m: self.last_poor_accuracy_m.unwrap_or(f64::MAX),
-            };
+        match self.signal.evaluate() {
+            Signal::GpsLost { since } => return AnchorState::GpsLost { since },
+            Signal::PoorAccuracy { accuracy_m } => {
+                return AnchorState::PoorAccuracy { accuracy_m };
+            }
+            Signal::Ok => {}
         }
         if let Some(held) = &self.held {
             return held.clone();
