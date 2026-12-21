@@ -111,6 +111,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
   folder of S-57 cells laid out as NOAA zips unpack
   (`<CELL>/ENC_ROOT/<CELL>/<CELL>.000`). Run timing tests with `--release`:
   `cargo test --release -p dhruva-s52 --test perf -- --ignored`.
+- Real CM93 tests are `#[ignore]`d unless `DHRUVA_TEST_CM93` points at a
+  CM93 root (the folder holding the eight-digit block folders and the
+  dictionaries, or below them). Run the timing test with `--release`:
+  `cargo test --release -p dhruva-cm93 --test real_cm93 -- --ignored`.
 - Real tide-file tests are `#[ignore]`d unless `DHRUVA_TEST_TIDES` points
   at a folder of tide files, e.g. OpenCPN's `tcdata`
   (`harmonics-dwf-20210110-free.tcd`, `HARMONICS_NO_US`,
