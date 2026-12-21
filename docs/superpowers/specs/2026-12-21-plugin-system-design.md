@@ -205,7 +205,7 @@ binary for Rust-heavy work like routing nor a typed API.
                             │ drafts queue (shared with AI, stage 6)   │ epoch deadlines,
                             │ plugin layer store → draw lists          │ memory caps
                             │ panels, notices, plugin settings         │ no network, no files
-                            │ network broker, file access (stage 5)    │ of its own
+                            │ network broker, file access              │ of its own
                             │ anchor, MOB, route following: never wait │
                             │   on any of the above                    │
 ```
@@ -304,7 +304,7 @@ binary for Rust-heavy work like routing nor a typed API.
   - **Quick calls** (events, UI events, settings changes, commands that
     are not jobs): 2 s, counted from when the call starts running, not
     from when it was queued. Overrunning is a fault (§6.4).
-  - **Jobs** (in stage 5: a routing run, a GRIB decode): no deadline, but
+  - **Jobs** (for example, in stage 5, a routing run or a GRIB decode): no deadline, but
     they report progress, the user can cancel them, and cancel works: the
     host first sets a cancel flag the plugin can read, and after 5 s bumps
     the epoch so the plugin traps. A job's time and progress show in the
@@ -338,7 +338,7 @@ binary for Rust-heavy work like routing nor a typed API.
 | **The host process dies** (abort, panic, segfault) | Engine (socket closed or process exit) | If exactly one plugin had a call running, it gets a strike and is named. If several did, nobody gets a strike (the cause is unclear), and the engine names them all: "Plugins stopped while Weather routing and Range rings were running." The engine restarts the host after a back-off. |
 | The host stops answering | Engine heartbeat: a ping every 2 s, no answer in 10 s while the app is in the foreground | The engine kills the host; then as above. |
 | The host goes over its memory budget | Engine (reads the host's memory use) | Killed and restarted. The plugin using the most memory gets the strike. |
-| Android or Linux kills the host (low memory, background freeze) | Engine | Restarted when the app is in the foreground. Never a strike. |
+| Android or Linux kills the host (low memory, background freeze) | Engine | Restarted when the app is in the foreground. Never a strike, but a death of unknown cause, or one while the app is in front, counts toward the unclear-deaths rule below. |
 | The host sends a bad message | Engine (§6.7) | The host is killed and restarted; the plugin named in the message, if any, gets a strike. |
 
 - **Three strikes in 10 minutes and a plugin is turned off** until the user
@@ -390,7 +390,7 @@ only that folder (WASI preopen).
 | Event queue | 64 messages per plugin (§6.3) |
 | Drafts waiting | 20 per source, gone after 24 h |
 | Notices | 1 per minute per plugin shown, more are folded into a count |
-| Network (stage 5) | per plugin: 4 requests at once, 30 s to connect, downloads counted against the data folder |
+| Network | per plugin: 4 requests at once, 30 s to connect, downloads counted against the data folder |
 | Calls from the host to the engine | rate-limited per plugin (100 a second) and per host |
 
 ### 6.7 The engine does not trust the host
@@ -460,8 +460,8 @@ What the **plugin exports** (the host calls these):
   layers, panels, commands, settings schema, events it wants.
 - `on-event(event)`: position fix, active route changed, follow status,
   colour mode, settings changed, paused and resumed (app in the
-  background), draft approved or dismissed. Stage 5 adds chart time
-  changed, network response and field dropped. Room for boat data later
+  background), draft approved or dismissed, network response. Stage 5
+  adds chart time changed and field dropped. Room for boat data later
   (new event cases in a new `@since` interface, never by changing this
   variant).
 - `on-ui(panel, node-id, action, value)`: a button, toggle, field or slider
@@ -491,10 +491,10 @@ permission where marked. The engine enforces every permission (§6.7). The
 | `ui` | set panel trees, update one node | none | 4 |
 | `notices` | raise a notice (§9.6) | `notices` | 4 |
 | `drafts` | propose a change for a person to approve (§9.5) | `propose` | 4 (new route, marks, track); 6 (activate route, arm anchor) |
-| `files` | ask the user to pick a file (for example a GRIB file); the plugin gets a read handle to that file only | `files` | 5 |
-| `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 5 |
+| `files` | ask the user to pick a file (for example a GRIB file); the plugin gets a read handle to that file only | `files` | 4 |
+| `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 4 |
 | `fields` | publish gridded fields; read fields (§9.3) | `fields-read` to read other plugins' fields | 5 |
-| `jobs` | long jobs: progress, the cancel flag | none | 5 |
+| `jobs` | long jobs: progress, the cancel flag | none | 4 |
 | `chart-query` | land and depth checks along segments, in batches (§7.5) | `chart-query` | 5 |
 
 **Never available, whatever a plugin asks:** changing settings, alarms or
@@ -669,6 +669,9 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
   plugin cannot make the chart redraw. No plugin call per tile. The colour
   table for plugin roles is a separate table the painter also gets (my
   call; the exact way the draw list refers to it is left to the builder).
+- Each plugin layer's on/off and opacity are kept **by the engine**, in
+  `plugins.sqlite`, not in a Dart prefs file as the tide switch is today
+  (my call).
 - **Plugins cannot hide the chart** (my call, from the review): the engine
   caps the opacity of area fills at 50% (35% at Night), and the user can
   lower each layer's opacity further in the Overlays row. Lines and
@@ -830,7 +833,7 @@ widget in both sizes, on Linux and Android density, in Night.
   event when the active route or follow status changes.
 - Writes go only through drafts (§9.5).
 
-### 10.2 Network (designed here, built in stage 5)
+### 10.2 Network
 
 CLAUDE.md allows runtime network only where a design allows it. This design
 allows it for plugins, under these rules:
@@ -862,7 +865,7 @@ allows it for plugins, under these rules:
 ### 10.3 Files
 
 - A plugin's own folder: always.
-- Other files (stage 5): only those the user picks through the host's file
+- Other files: only those the user picks through the host's file
   picker for that plugin. The engine opens the file and passes a read-only
   handle to the host. On Android this is the Storage Access Framework.
 
@@ -1025,14 +1028,16 @@ So stage 4 does not build stage 5 or 6 early (CLAUDE.md), it builds:
 - the WIT package `dhruva:plugin@0.x` with the stage 4 interfaces (§7.3),
   and the stage 5 and 6 ones reserved as `@unstable`;
 - vector layers (§9.2), panels and settings pages (§9.7), notices (§9.6);
+- data in and out (main design §8): position and routes (§10.1), the
+  network broker (§10.2), user-picked files (§10.3), and jobs with
+  progress and cancel (§6.3);
 - the drafts queue with the kinds new route, new marks and new track
   (§9.5);
 - the Settings → Plugins screen, the Menu rows and the Overlays rows;
 - the sample plugins and the bad test plugins (§16).
 
-Designed here and built with stage 5: jobs, files, the network broker, the
-field store and its renderers, chart time and the time bar, chart queries,
-time-based layers. With stage 6: the activate-route and arm-anchor draft
+Designed here and built with stage 5: the field store and its renderers,
+chart time and the time bar, chart queries, time-based layers. With stage 6: the activate-route and arm-anchor draft
 kinds, MCP access to plugin commands, panels and fields.
 
 ## 13. Spikes and measurements before the plan
@@ -1045,7 +1050,22 @@ kinds, MCP access to plugin commands, panels and fields.
    and run a test component; epoch interrupt; memory cap; a trap; a
    deliberate abort in the host; kill and restart; bind flags that keep the
    host unimportant; the app's `Application` class not running GPL code in
-   that process (§11.6); 16 KB page builds (R2.1). Measure: APK growth,
+   that process (§11.6); 16 KB page builds (R2.1). Three things to check,
+   not assume:
+   - **Can the isolated host create and write files in a folder the engine
+     opened for it?** Reading passed file handles is expected to work;
+     writing through a passed folder may be refused by SELinux. If it is,
+     plugin storage goes over the socket as a filesystem the engine
+     serves.
+   - **Can the engine read the isolated host's memory use, fresh?** Since
+     Android 10 the system's figures may be minutes old, and another
+     user id's `/proc` may be unreadable. If so, the host caps its own
+     allocator before loading any plugin, and the system's low-memory
+     killer is the last line.
+   - **Can the engine tell a system kill from a crash?** Before Android 11
+     there is no exit reason. Deaths of unknown cause then count toward
+     the "unclear deaths" rule (§6.4), so a plugin that keeps causing
+     memory pressure still ends up turned off. Measure: APK growth,
    compile time for a 5–10 MB module, memory of an idle host. **Pass:** all
    of these work and the app's anchor watch keeps running and alarming
    while the host is killed, frozen or flooding. **Fail:** fall back to C on
@@ -1103,7 +1123,7 @@ code on 2026-12-21. What it found and what changed:
 | Plugin layers could hide soundings and hazards | Engine caps area opacity; user opacity per layer (§9.2) |
 | Drafts could change after being shown, and their text could pose as Dhruva | Drafts never change; the engine writes the summary; reserved ids and names (§8.2, §9.5) |
 | Install said the engine compiles; zip checks thin; compiled-code cache trusted; TOFU reset by reinstall; "starts off" contradicted itself | Host compiles; full zip checks; engine-checked cache; keys kept; one clear switch (§6.3, §6.5, §8.2) |
-| Stage 4 built stage 5 and 6 features early | §12 lists what stage 4 builds; fields, time bar, network, files, jobs, chart queries and two draft kinds moved to stages 5 and 6 |
+| Stage 4 built stage 5 and 6 features early | §12 lists what stage 4 builds; fields, time bar, chart time, chart queries and two draft kinds moved to stages 5 and 6. Network, files and jobs stay in stage 4: they are the "data in and out" main design §8 gives stage 4 |
 | Stage 5 gaps: "unknown" depth, field metadata, multi-instance memory, download size | Four-way `check-segments` answer, field metadata fixed, memory accounting, download counted against the folder (§6.6, §7.5) |
 | §11.6 did not hold: GPL built-in plugins beside closed ones, Android `Application` class in every process; wrong precedent wording | Second host for non-GPL plugins; `Application` class rule and spike check; inbound licence line; wording fixed (§6.1, §11.3, §11.6) |
 | Several devices and stage 6 not covered: command side effects, prompt injection, AI managing plugins | Effect classes, plugin text marked untrusted, AI cannot manage plugins, several-device note (§7.3, §9.7, §18) |
@@ -1144,9 +1164,10 @@ five of them turn plugins off instead).
 - **Widgets:** every plugin widget, the drafts strip and the notice banner
   in Compact and Comfortable, Linux and Android density, Day and Night;
   tap floors hold; safety strips stay visible.
-- **Stage 5 adds:** network broker address rules (loopback, private, LAN,
-  DNS change, redirects), `check-segments` never says clear where there is
-  no depth data, the time bar.
+- **Network broker:** address rules (loopback, private, LAN, DNS change,
+  redirects), host list, HTTPS only, the master switch.
+- **Stage 5 adds:** `check-segments` never says clear where there is no
+  depth data; the time bar; the field store's bounds.
 - **Android CI:** the host tests on an emulator.
 - **Sample plugins** in the repo, used by the tests and as examples: a
   small layer plugin (range rings around a mark, with settings) and the bad

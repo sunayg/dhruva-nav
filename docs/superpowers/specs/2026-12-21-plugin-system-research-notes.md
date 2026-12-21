@@ -6,6 +6,10 @@ cites it as R1 to R5. It extends `2026-12-20-opencpn-plugin-interface-notes.md`
 and does not repeat it. Gathered by research helpers that read the sources;
 spot checks by the designer are noted below. **Nothing here is legal advice.**
 
+Where a recommendation here differs from the design (for example R3's
+"closed plugins not allowed" or "unsigned only in developer mode"), the
+user's decisions recorded in the design win.
+
 Spot checks (2026-12-21):
 - Google Play Device and Network Abuse wording: confirmed at
   https://support.google.com/googleplay/android-developer/answer/16273414 .
