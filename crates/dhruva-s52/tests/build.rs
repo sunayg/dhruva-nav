@@ -3636,3 +3636,136 @@ fn same_named_symbol_not_used_for_vector_pattern() {
     );
     assert!(!all_lines(&list).is_empty());
 }
+
+// ---- Pattern grids across 180 degrees ----
+
+/// A ring from lon 100 east across 180 to lon -100 (160 degrees wide).
+fn wide_across_ring() -> Vec<LatLon> {
+    vec![
+        ll(-50.0, 100.0),
+        ll(50.0, 100.0),
+        ll(50.0, -100.0),
+        ll(-50.0, -100.0),
+        ll(-50.0, 100.0),
+    ]
+}
+
+fn wide_across_cell(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
+    let f = with_bounds(
+        feature(class, Geometry::Area(vec![wide_across_ring()]), attrs),
+        Bounds {
+            south: -50.0,
+            west: 100.0,
+            north: 50.0,
+            east: -100.0,
+        },
+    );
+    PreparedCell::new(S57Cell {
+        name: "DH5ACRO2".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: Bounds {
+            south: -50.0,
+            west: 100.0,
+            north: 50.0,
+            east: -100.0,
+        },
+        coverage: vec![wide_across_ring()],
+        features: vec![f],
+        covers_nothing: false,
+        update_issues: Vec::new(),
+    })
+}
+
+/// World units of a tile's point, taken east of 180 degrees (past one
+/// world width) when it is on the western half: one frame for both sides.
+fn unwrapped(p: [f64; 2], z: u8) -> [f64; 2] {
+    let w = TILE_UNITS * f64::from(1u32 << z);
+    [if p[0] < w / 2.0 { p[0] + w } else { p[0] }, p[1]]
+}
+
+fn build_px(cell: &PreparedCell, t: TileId, px: f32) -> DrawList {
+    build_draw_list(
+        &[cell],
+        &VectorRequest {
+            settings: other(),
+            px_per_mm: px,
+            ..request(t)
+        },
+        lib(),
+    )
+}
+
+#[test]
+fn pattern_grid_seamless_across_180() {
+    let px = 0.5;
+    let vector = wide_across_cell("AIRARE", &[]);
+    // The tiles either side of 180 at z3, and the one tile of z0 that
+    // holds both ends.
+    for (z, tiles) in [
+        (
+            3u8,
+            vec![
+                tile_at(ll(10.0, 170.0), 3),
+                tile_at(ll(10.0, -170.0), 3),
+                tile_at(ll(-10.0, 170.0), 3),
+                tile_at(ll(-10.0, -170.0), 3),
+            ],
+        ),
+        (0u8, vec![tile_at(ll(0.0, 0.0), 0)]),
+    ] {
+        let mut all: Vec<[f64; 2]> = Vec::new();
+        for t in &tiles {
+            let list = build_px(&vector, *t, px);
+            all.extend(
+                cell_origins(&list, *t, "AIRARE02", px)
+                    .into_iter()
+                    .map(|o| unwrapped(o, z)),
+            );
+        }
+        assert!(all.len() >= 10, "z{z}: {} cells", all.len());
+        // Both sides of 180 are there.
+        let w = TILE_UNITS * f64::from(1u32 << z);
+        assert!(
+            all.iter().any(|o| o[0] < w) && all.iter().any(|o| o[0] >= w),
+            "z{z}"
+        );
+        assert_lattice(&all, "AIRARE02", px, true);
+    }
+    // Bitmap marks: one lattice, and no mark doubled where copies meet.
+    let def = lib().pattern("FOULAR01").unwrap();
+    let id = def.raster_symbol.unwrap();
+    let foul = wide_across_cell("OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")]);
+    let t = tile_at(ll(0.0, 0.0), 0);
+    let list = build_px(&foul, t, px);
+    let marks = distinct(
+        symbols(&list)
+            .into_iter()
+            .filter(|s| s.0 == id)
+            .map(|s| unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0))
+            .collect(),
+    );
+    assert!(marks.len() >= 10, "{} marks", marks.len());
+    let sym = &lib().symbols()[usize::from(id)];
+    let upm = f64::from(px) * 16.0;
+    let pivot = [
+        f64::from(sym.pivot[0]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+        f64::from(sym.pivot[1]) * f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm,
+    ];
+    let grid: Vec<[f64; 2]> = marks
+        .iter()
+        .map(|m| [m[0] - pivot[0], m[1] - pivot[1]])
+        .collect();
+    assert_lattice(&grid, "FOULAR01", px, def.staggered);
+    let step = f64::from(def.cell_mm[0]) * upm;
+    for (i, a) in marks.iter().enumerate() {
+        for b in &marks[i + 1..] {
+            assert!(
+                (a[0] - b[0]).hypot(a[1] - b[1]) > step - 1.0,
+                "marks {a:?} and {b:?} are closer than one cell"
+            );
+        }
+    }
+}

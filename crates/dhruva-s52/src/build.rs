@@ -564,9 +564,11 @@ enum Shape {
     /// Line parts (once per world copy that reaches the tile) and where a
     /// label goes.
     Lines(Vec<Vec<P>>, Option<P>),
-    /// Rings (once per world copy that reaches the tile) and where a
-    /// label goes.
-    Area(Vec<Vec<P>>, Option<P>),
+    /// Rings (once per world copy that reaches the tile), where a label
+    /// goes, and for each ring the world shift of its copy: the multiple
+    /// of the world width that puts the copy's first point into 0..world
+    /// (the anchor of a pattern grid, which is the same on every copy).
+    Area(Vec<Vec<P>>, Option<P>, Vec<f64>),
 }
 
 impl Shape {
@@ -597,14 +599,17 @@ impl Shape {
                 let anchor = copies
                     .first()
                     .and_then(|c| tessellate::inside_point(c).map(|a| fr.fold(a)));
-                Shape::Area(
-                    copies
-                        .into_iter()
-                        .flatten()
-                        .filter(|r| r.len() >= 3)
-                        .collect(),
-                    anchor,
-                )
+                let mut rings: Vec<Vec<P>> = Vec::new();
+                let mut shifts: Vec<f64> = Vec::new();
+                for copy in copies {
+                    let first = copy.iter().flatten().find(|p| p[0].is_finite());
+                    let shift = first.map_or(0.0, |p| (p[0] / fr.world).floor() * fr.world);
+                    for r in copy.into_iter().filter(|r| r.len() >= 3) {
+                        rings.push(r);
+                        shifts.push(shift);
+                    }
+                }
+                Shape::Area(rings, anchor, shifts)
             }
         }
     }
@@ -615,14 +620,14 @@ impl Shape {
         match self {
             Shape::None => None,
             Shape::Point(p) => Some(*p),
-            Shape::Lines(_, a) | Shape::Area(_, a) => *a,
+            Shape::Lines(_, a) | Shape::Area(_, a, _) => *a,
         }
     }
 
     /// The paths a line instruction strokes: line parts or area rings.
     fn strokes(&self) -> &[Vec<P>] {
         match self {
-            Shape::Lines(v, _) | Shape::Area(v, _) => v,
+            Shape::Lines(v, _) | Shape::Area(v, _, _) => v,
             _ => &[],
         }
     }
@@ -1042,7 +1047,7 @@ impl Builder<'_> {
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
             clipped
                 .get_or_insert_with(|| match shape {
-                    Shape::Area(rings, _) => rings
+                    Shape::Area(rings, _, _) => rings
                         .iter()
                         .map(|r| {
                             let local: Vec<P> = r.iter().map(|p| fr.local(*p)).collect();
@@ -1095,8 +1100,36 @@ impl Builder<'_> {
                     if !matches!(shape, Shape::Area(..)) {
                         continue;
                     }
-                    let rings = clipped_rings(&self.fr, &shape);
-                    self.pattern(&name, &rings, anchor, priority, section, owner, covered);
+                    // One grid per world copy of the area, each anchored on
+                    // its own copy, so a copy across 180 degrees continues
+                    // the lattice of the other.
+                    let Shape::Area(world, _, shifts) = &shape else {
+                        continue;
+                    };
+                    let mut groups: Vec<(f64, Vec<Vec<P>>)> = Vec::new();
+                    for (r, shift) in world.iter().zip(shifts) {
+                        let local: Vec<P> = r.iter().map(|p| self.fr.local(*p)).collect();
+                        let ring = tessellate::clip_ring(&local, TILE_SQUARE);
+                        if ring.is_empty() {
+                            continue;
+                        }
+                        match groups.iter_mut().find(|g| g.0 == *shift) {
+                            Some(g) => g.1.push(ring),
+                            None => groups.push((*shift, vec![ring])),
+                        }
+                    }
+                    if groups.is_empty() {
+                        groups.push((0.0, Vec::new()));
+                    }
+                    let known = self.lib.pattern(&name).is_some();
+                    for (shift, rings) in &groups {
+                        self.pattern(
+                            &name, rings, anchor, priority, section, owner, covered, *shift,
+                        );
+                        if !known {
+                            break;
+                        }
+                    }
                 }
                 // Drawn above.
                 Instruction::Line { .. } | Instruction::ComplexLine { .. } => {}
@@ -1551,7 +1584,16 @@ impl Builder<'_> {
     /// drawn whole or not at all; the others have their strokes cut to the
     /// rings (OpenCPN clips its pattern texture to the polygon) and a fill
     /// that is not wholly inside dropped. At most [`MAX_GRID_ANCHORS`]
-    /// cells are drawn, and 4 times that many tried.
+    /// cells are drawn, and 4 times that many tried. (Rows run top to bottom,
+    /// so when a cap is hit the bottom rows stay blank, and a thin diagonal
+    /// area can run out of tries; that takes under 0.6 px/mm, where a
+    /// 3.5 mm cell is under 34 units and the tile holds over 14 000 cells.)
+    ///
+    /// The grid is fixed to one canonical world copy of the feature:
+    /// `world_shift_units` is the multiple of the world width that puts
+    /// its first point into 0..world, and the lattice is laid in that copy
+    /// and shifted back. Every tile and world copy then lays one lattice,
+    /// also across 180 degrees.
     #[allow(clippy::too_many_arguments)]
     fn pattern(
         &mut self,
@@ -1562,6 +1604,7 @@ impl Builder<'_> {
         section: usize,
         owner: u64,
         covered: &[Cover],
+        world_shift_units: f64,
     ) {
         let lib = self.lib;
         let Some(def) = lib.pattern(name) else {
@@ -1578,15 +1621,15 @@ impl Builder<'_> {
             return;
         }
         let upm = self.fr.units_per_mm;
-        let step = cell_mm.map(|s| s * upm);
+        let step_units = cell_mm.map(|s| s * upm);
         // What one cell draws, from its grid point: the offset of the
         // part that can be seen (a bitmap pattern: its pivot), and
         // the drawing and colours of a vector one.
-        let scale = upm / 100.0;
+        let units_per_hpgl = upm / 100.0;
         let raster = def
             .raster_symbol
             .and_then(|id| lib.symbols().get(usize::from(id)));
-        let (foot_lo, foot_hi) = if let Some(sym) = raster {
+        let (foot_lo_units, foot_hi_units) = if let Some(sym) = raster {
             let px = f64::from(RASTER_MM_PER_PX) * upm;
             let at = [f64::from(sym.pivot[0]) * px, f64::from(sym.pivot[1]) * px];
             (at, at)
@@ -1599,50 +1642,57 @@ impl Builder<'_> {
             // A dot runs a pixel to the right; widths are under it.
             (
                 [
-                    (f64::from(bb[0]) - m) * scale - UNITS_PER_PX,
-                    (f64::from(bb[1]) - n) * scale - UNITS_PER_PX,
+                    (f64::from(bb[0]) - m) * units_per_hpgl - UNITS_PER_PX,
+                    (f64::from(bb[1]) - n) * units_per_hpgl - UNITS_PER_PX,
                 ],
                 [
-                    (f64::from(bb[2]) - m) * scale + 2.0 * UNITS_PER_PX,
-                    (f64::from(bb[3]) - n) * scale + UNITS_PER_PX,
+                    (f64::from(bb[2]) - m) * units_per_hpgl + 2.0 * UNITS_PER_PX,
+                    (f64::from(bb[3]) - n) * units_per_hpgl + UNITS_PER_PX,
                 ],
             )
         };
-        if !(foot_lo.iter().chain(&foot_hi).all(|v| v.is_finite())) {
+        if !(foot_lo_units
+            .iter()
+            .chain(&foot_hi_units)
+            .all(|v| v.is_finite()))
+        {
             return;
         }
         let colours: Vec<u16> = def.colours.iter().map(|t| self.colours.get(t)).collect();
         let pivot = [def.box_min_units[0] as f32, def.box_min_units[1] as f32];
         let o = self.fr.origin;
         // The rings' box in world units.
-        let (lo, hi) = (
+        let (lo_units, hi_units) = (
             [index.lo()[0] + o[0], index.lo()[1] + o[1]],
             [index.hi()[0] + o[0], index.hi()[1] + o[1]],
         );
-        let rows = ((lo[1] - foot_hi[1]) / step[1]).ceil() as i64
-            ..=((hi[1] - foot_lo[1]) / step[1]).floor() as i64;
+        let rows = ((lo_units[1] - foot_hi_units[1]) / step_units[1]).ceil() as i64
+            ..=((hi_units[1] - foot_lo_units[1]) / step_units[1]).floor() as i64;
         let (mut drawn, mut tried) = (0usize, 0usize);
         for j in rows {
             let shift = if def.staggered && j.rem_euclid(2) == 1 {
-                step[0] / 2.0
+                step_units[0] / 2.0
             } else {
                 0.0
             };
-            let y = j as f64 * step[1];
-            let first = ((lo[0] - foot_hi[0] - shift) / step[0]).ceil() as i64;
-            let last = ((hi[0] - foot_lo[0] - shift) / step[0]).floor() as i64;
+            let y = j as f64 * step_units[1];
+            let first = ((lo_units[0] - world_shift_units - foot_hi_units[0] - shift)
+                / step_units[0])
+                .ceil() as i64;
+            let last = ((hi_units[0] - world_shift_units - foot_lo_units[0] - shift)
+                / step_units[0])
+                .floor() as i64;
             for i in first..=last {
                 tried += 1;
                 if tried > 4 * MAX_GRID_ANCHORS {
                     return;
                 }
-                let g = [i as f64 * step[0] + shift, y];
+                let g = [i as f64 * step_units[0] + shift + world_shift_units, y];
                 let local = self.fr.local(g);
                 let (box_lo, box_hi) = (
-                    [local[0] + foot_lo[0], local[1] + foot_lo[1]],
-                    [local[0] + foot_hi[0], local[1] + foot_hi[1]],
+                    [local[0] + foot_lo_units[0], local[1] + foot_lo_units[1]],
+                    [local[0] + foot_hi_units[0], local[1] + foot_hi_units[1]],
                 );
-                let near = index.edge_near(box_lo, box_hi);
                 if let Some(sym) = raster {
                     let at = box_lo;
                     if !self.fr.owns([at[0] + o[0], at[1] + o[1]]) || !index.inside(at) {
@@ -1660,6 +1710,7 @@ impl Builder<'_> {
                     self.push(section, priority, RANK_PATTERN, item);
                     continue;
                 }
+                let near = index.edge_near(box_lo, box_hi);
                 let centre = [(box_lo[0] + box_hi[0]) / 2.0, (box_lo[1] + box_hi[1]) / 2.0];
                 if !near && !index.inside(centre) {
                     continue;
@@ -2151,7 +2202,7 @@ mod tests {
 
     fn rings_of(shape: &Shape) -> usize {
         match shape {
-            Shape::Area(r, _) | Shape::Lines(r, _) => r.len(),
+            Shape::Area(r, _, _) | Shape::Lines(r, _) => r.len(),
             _ => 0,
         }
     }
@@ -2652,7 +2703,7 @@ mod tests {
         let def = b.lib.pattern("DIAMOND1").unwrap();
         assert!(!def.staggered && def.raster_symbol.is_none());
         let ring = vec![vec![[0.0, 0.0], [TILE, 0.0], [TILE, TILE], [0.0, TILE]]];
-        b.pattern("DIAMOND1", &ring, None, 4, 0, 0, &[]);
+        b.pattern("DIAMOND1", &ring, None, 4, 0, 0, &[], 0.0);
         let k = &def.drawing.strokes[0];
         let sc = b.fr.units_per_mm / 100.0;
         let d = [

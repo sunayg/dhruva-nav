@@ -479,7 +479,7 @@ impl RingIndex {
 /// is inside. Pieces that meet are joined. Nothing for a path or rings that
 /// are empty or not finite. To clip many paths to the same rings, build a
 /// [`RingIndex`] once (the builder does).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn clip_line_to_rings(path: &[P], rings: &[Vec<P>]) -> Vec<Vec<P>> {
     RingIndex::new(rings).clip_line(path)
 }
