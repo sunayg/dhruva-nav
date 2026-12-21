@@ -244,7 +244,7 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
   - `duplicate_higher_wins`: the TICON file loaded twice under two keys → second has 0 visible stations listed in `stations_in` for Europe, first has them; `SourceStatus.stations` counts stations loaded (1690 each).
   - `stations_in_bounds_and_max`: SF Bay box returns San Francisco; `max = 5` returns 5 with references first.
   - `stations_in_crosses_antimeridian`: bounds west 170, east −170 around Fiji/Samoa (lat −20..−10): includes Apia (TICON, lon −171.8) and Suva (lon 178.4).
-  - `shallowest_depth_first`: `stations_in` around Golden Gate Bridge 0.88 nmi NE (37.8164, −122.4698 ± 0.01°) lists `SFB1202_17` (21 ft) before `SFB1202_12` and `SFB1202_1` (ruling 15).
+  - `shallowest_depth_first`: `stations_in` around Golden Gate Bridge 0.88 nmi NE (37.8292, −122.4620 ± 0.01°, the position in the data) lists `SFB1202_17` (21 ft) before `SFB1202_12` and `SFB1202_1` (ruling 15).
   - `state_of_tide_and_current`: at 2027-01-01T03:13Z SF is near high (`level_fraction > 0.9`); Golden Gate at a NOAA flood time has `direction_deg == Some(52.0)`, value > 1 kn.
   - `predict_window_points_and_events`: SF one day → 145 points, 3–4 events, `utc_offset_s == -28800` in January.
   - `station_day_spans_dst_change`: SF on 2027-03-14 → end − start == 23 h; on 2027-11-07 → 25 h; normal day 24 h.
