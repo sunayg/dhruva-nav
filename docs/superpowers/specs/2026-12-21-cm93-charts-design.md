@@ -163,7 +163,7 @@ keyed by cell index, subcell and object number, in Mercator metres
 `ReadWKB`/`WriteWKB` 139-215), in a cache file under OpenCPN's data
 folder (`covr_set::Init`, 312-417). The offset is subtracted from every
 object of that area (3591, 3650, 3786, 3860), so a positive X moves the
-chart west. Which area an object belongs to: with one `M_COVR` in the
+chart west and a positive Y moves it south. Which area an object belongs to: with one `M_COVR` in the
 cell, all objects (3870-3877); else lines and areas by the centre of
 their raw box (3580-3593, 3780-3790), points by the point (3645-3652),
 soundings one by one (3716-3727); first area that holds it wins, none
