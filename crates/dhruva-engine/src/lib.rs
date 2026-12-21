@@ -4,6 +4,7 @@ pub mod anchor;
 pub mod engine;
 pub mod error;
 pub mod follow;
+pub mod mob;
 pub mod model;
 pub mod position;
 pub(crate) mod signal;

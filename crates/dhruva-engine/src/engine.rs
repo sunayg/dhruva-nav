@@ -188,7 +188,7 @@ const KEY_VARIATION: &str = "variation";
 const MODEL_FILE: &str = "WMM.COF";
 
 /// Fixes worse than this are not used for route following or tracks.
-const MAX_NAV_ACCURACY_M: f64 = 100.0;
+pub(crate) const MAX_NAV_ACCURACY_M: f64 = 100.0;
 /// A track point is added when the boat has moved this far ...
 const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
