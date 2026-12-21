@@ -568,3 +568,36 @@ fn a_chart_that_panics_while_drawing_is_skipped() {
     assert_eq!(img.get_pixel(px, py).0, [200, 0, 0, 255]);
     assert_eq!(r.chart_failures(), 1);
 }
+
+#[test]
+fn unreadable_lists_missing_and_unreadable_folders_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ok = tmp.path().join("ok");
+    let missing = tmp.path().join("missing");
+    fs::create_dir(&ok).unwrap();
+    // A shapefile base map name with junk contents: it fails to open.
+    fs::write(ok.join("basemap_low.shp"), b"junk").unwrap();
+    let r = Catalog::scan(&[ok.clone(), missing.clone()]);
+    assert_eq!(r.unreadable, vec![missing]);
+    assert!(r.errors.iter().any(|(p, _)| p == &ok)); // base map error still reported
+    assert!(!r.complete);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_lists_a_subfolder_without_read_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("top");
+    let locked = top.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root ignores permissions: nothing to test then.
+    let can_read = fs::read_dir(&locked).is_ok();
+    let r = Catalog::scan(std::slice::from_ref(&top));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if can_read {
+        return;
+    }
+    assert_eq!(r.unreadable, vec![locked]);
+}

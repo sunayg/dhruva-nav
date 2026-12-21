@@ -81,6 +81,10 @@ pub struct ScanReport {
     /// Every chart folder was read: none was missing or unreadable. Only a
     /// complete scan can tell which prepared cells are no longer needed.
     pub complete: bool,
+    /// Folders that were missing or could not be read, each listed once,
+    /// as the path the scan was given. A bad file in a folder that could
+    /// be read is not here.
+    pub unreadable: Vec<PathBuf>,
 }
 
 fn has_file(dir: &Path, name: &str) -> bool {
@@ -151,8 +155,16 @@ impl Catalog {
         let mut errors = Vec::new();
         let mut seen = HashSet::new();
         let mut complete = true;
+        let mut unreadable = Vec::new();
         for d in dirs {
-            walk(d, 0, open, &mut cat, &mut errors, &mut seen, &mut complete);
+            let mut w = Walk {
+                open,
+                errors: &mut errors,
+                seen: &mut seen,
+                complete: &mut complete,
+                unreadable: &mut unreadable,
+            };
+            walk(d, 0, &mut cat, &mut w);
         }
         // Stable order whatever the file system returned.
         cat.entries
@@ -161,6 +173,7 @@ impl Catalog {
             catalog: cat,
             errors,
             complete,
+            unreadable,
         }
     }
 
@@ -227,36 +240,46 @@ impl Catalog {
     }
 }
 
-fn walk(
-    dir: &Path,
-    depth: usize,
-    open: &FileOpener,
-    cat: &mut Catalog,
-    errors: &mut Vec<(PathBuf, ChartError)>,
-    seen: &mut HashSet<PathBuf>,
-    complete: &mut bool,
-) {
+/// State shared by the whole walk.
+struct Walk<'a> {
+    open: &'a FileOpener,
+    errors: &'a mut Vec<(PathBuf, ChartError)>,
+    seen: &'a mut HashSet<PathBuf>,
+    complete: &'a mut bool,
+    unreadable: &'a mut Vec<PathBuf>,
+}
+
+impl Walk<'_> {
+    /// Record that `dir` could not be read (once per folder).
+    fn fail(&mut self, dir: &Path, e: std::io::Error) {
+        self.errors.push((dir.to_path_buf(), e.into()));
+        *self.complete = false;
+        if !self.unreadable.iter().any(|p| p == dir) {
+            self.unreadable.push(dir.to_path_buf());
+        }
+    }
+}
+
+fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
     if depth > MAX_DEPTH {
         return;
     }
     // Visit each real directory once (overlapping folders, symlink loops).
     match fs::canonicalize(dir) {
         Ok(c) => {
-            if !seen.insert(c) {
+            if !w.seen.insert(c) {
                 return;
             }
         }
         Err(e) => {
-            errors.push((dir.to_path_buf(), e.into()));
-            *complete = false;
+            w.fail(dir, e);
             return;
         }
     }
     let rd = match fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) => {
-            errors.push((dir.to_path_buf(), e.into()));
-            *complete = false;
+            w.fail(dir, e);
             return;
         }
     };
@@ -264,10 +287,7 @@ fn walk(
     for ent in rd {
         match ent {
             Ok(e) => paths.push(e.path()),
-            Err(e) => {
-                errors.push((dir.to_path_buf(), e.into()));
-                *complete = false;
-            }
+            Err(e) => w.fail(dir, e),
         }
     }
     paths.sort();
@@ -285,7 +305,7 @@ fn walk(
                 shapefile_basemap: true,
                 builtin: false,
             }),
-            Err(e) => errors.push((dir.to_path_buf(), e)),
+            Err(e) => w.errors.push((dir.to_path_buf(), e)),
         }
     }
     if is_gshhs_dir {
@@ -295,7 +315,7 @@ fn walk(
                 shapefile_basemap: false,
                 builtin: false,
             }),
-            Err(e) => errors.push((dir.to_path_buf(), e)),
+            Err(e) => w.errors.push((dir.to_path_buf(), e)),
         }
     }
 
@@ -311,25 +331,25 @@ fn walk(
         // `metadata` follows symlinks; a dangling link is simply skipped.
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {
-            walk(&p, depth + 1, open, cat, errors, seen, complete);
+            walk(&p, depth + 1, cat, w);
             continue;
         }
         // A reader bug in one file must not stop the scan (or every launch).
-        let opened = match catch_panic(|| Ok(open(&p))) {
+        let opened = match catch_panic(|| Ok((w.open)(&p))) {
             Ok(None) => continue,
             Ok(Some(r)) => r,
             Err(e) => Err(e),
         };
         match opened {
             Ok(source) => {
-                update_issues(&p, source.as_ref(), errors);
+                update_issues(&p, source.as_ref(), w.errors);
                 cat.entries.push(Entry {
                     source,
                     shapefile_basemap: false,
                     builtin: false,
                 });
             }
-            Err(e) => errors.push((p, e)),
+            Err(e) => w.errors.push((p, e)),
         }
     }
 }
