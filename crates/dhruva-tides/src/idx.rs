@@ -539,6 +539,10 @@ impl IdxFile {
             let file = file.to_path_buf();
             move |source| TideError::Io { file, source }
         };
+        crate::file::check_file_size(idx)?;
+        if harmonic.exists() {
+            crate::file::check_file_size(&harmonic)?;
+        }
         let hbytes = match std::fs::read(&harmonic) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -870,6 +870,7 @@ pub struct TcdFile {
 impl TcdFile {
     /// Read the header, the tables and every station record.
     pub fn open(path: &Path) -> Result<TcdFile, TideError> {
+        crate::file::check_file_size(path)?;
         let bytes = std::fs::read(path).map_err(|source| TideError::Io {
             file: path.to_path_buf(),
             source,

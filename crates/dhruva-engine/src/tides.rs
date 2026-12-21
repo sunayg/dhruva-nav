@@ -292,6 +292,15 @@ fn companion(idx: &Path) -> Option<PathBuf> {
     is_idx(idx).then(|| idx.with_extension(""))
 }
 
+/// Read a picked file whole, after the size check (a huge file is refused
+/// by name, nothing is read).
+fn read_picked(p: &Path) -> Result<Vec<u8>> {
+    dhruva_tides::check_file_size(p).map_err(|e| EngineError::Tide(e.to_string()))?;
+    fs::read(p).map_err(|e| EngineError::Tide(format!("cannot read {}: {e}", p.display())))
+}
+
+/// True when `path` holds `bytes`. Only a file of the same length is read,
+/// and `bytes` is capped already, so this reads at most the cap.
 fn same_bytes(path: &Path, bytes: &[u8]) -> bool {
     fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64)
         && fs::read(path).is_ok_and(|have| have == bytes)
@@ -568,8 +577,8 @@ impl Tides {
         cfg: &Config,
         dir: &Path,
     ) -> Result<Option<bool>> {
-        let Ok(bytes) = fs::read(idx) else {
-            return Ok(None); // copy_in reports the read error
+        let Ok(bytes) = read_picked(idx) else {
+            return Ok(None); // copy_in reports the error
         };
         let Some(name) = cfg
             .user
@@ -689,8 +698,7 @@ impl Tides {
 /// Make `comp` hold the content of `picked`: written beside, then renamed.
 /// True when it was written, false when it held that content already.
 fn fill(comp: &Path, picked: &Path) -> Result<bool> {
-    let bytes = fs::read(picked)
-        .map_err(|e| EngineError::Tide(format!("cannot read {}: {e}", picked.display())))?;
+    let bytes = read_picked(picked)?;
     if same_bytes(comp, &bytes) {
         return Ok(false);
     }
@@ -709,9 +717,7 @@ fn copy_in(
     dir: &Path,
     listed: &[PathBuf],
 ) -> Result<Option<String>> {
-    let read = |p: &Path| {
-        fs::read(p).map_err(|e| EngineError::Tide(format!("cannot read {}: {e}", p.display())))
-    };
+    let read = read_picked;
     let bytes = read(src)?;
     if listed.iter().any(|l| same_bytes(l, &bytes)) {
         return Ok(None);

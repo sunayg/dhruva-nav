@@ -548,3 +548,61 @@ fn a_different_harmonic_file_replaces_the_copy() {
     assert_eq!(std::fs::read(&copy).unwrap(), other);
     assert_eq!(e.tide_sources().len(), 3);
 }
+
+fn user_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("data/user-tides")).map_or(0, |d| d.count())
+}
+
+fn big_file(path: &Path, head: &[u8]) {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path).unwrap();
+    f.write_all(head).unwrap();
+    f.set_len(dhruva_tides::MAX_TIDE_FILE_BYTES + 1).unwrap();
+}
+
+#[test]
+fn a_file_over_the_cap_is_refused_by_name_and_not_copied() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    // A TCD-looking file, an IDX and a HARMONIC file, each too big.
+    let tcd = dir.path().join("huge.tcd");
+    big_file(&tcd, b"[VERSION] = 1\n");
+    let err = e.add_tide_files(&[tcd]).unwrap_err().to_string();
+    assert!(
+        err.contains("huge.tcd") && err.contains("too large"),
+        "{err}"
+    );
+
+    let idx = dir.path().join("big.IDX");
+    big_file(&idx, b"# x\n");
+    let err = e.add_tide_files(&[idx]).unwrap_err().to_string();
+    assert!(
+        err.contains("big.IDX") && err.contains("too large"),
+        "{err}"
+    );
+
+    // A small IDX with a huge HARMONIC file picked with it.
+    let small = dir.path().join("small.IDX");
+    std::fs::write(&small, b"# x\n").unwrap();
+    let h = dir.path().join("small");
+    big_file(&h, b"x");
+    let err = e.add_tide_files(&[small, h]).unwrap_err().to_string();
+    assert!(err.contains("small") && err.contains("too large"), "{err}");
+
+    assert_eq!(user_files(dir.path()), 0, "nothing was copied");
+    assert_eq!(e.tide_sources().len(), 2);
+}
+
+#[test]
+fn a_huge_harmonic_cannot_replace_a_listed_one() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    e.add_tide_files(&[fixtures().join("small.IDX")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let before = user_files(dir.path());
+    let h = dir.path().join("small");
+    big_file(&h, b"x");
+    let err = e.add_tide_files(&[h]).unwrap_err().to_string();
+    assert!(err.contains("too large"), "{err}");
+    assert_eq!(user_files(dir.path()), before);
+}

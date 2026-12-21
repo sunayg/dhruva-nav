@@ -43,6 +43,34 @@ impl DataFile {
     }
 }
 
+/// The biggest tide file that is read: the built-in ones are about 3.5 MB.
+/// A bigger file is a mistake (a chart set, a video) and reading it whole
+/// could kill the app.
+pub const MAX_TIDE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Refuse a file over [`MAX_TIDE_FILE_BYTES`], naming it. Call before any
+/// whole-file read.
+pub fn check_file_size(path: &Path) -> Result<(), TideError> {
+    let len = std::fs::metadata(path)
+        .map_err(|source| TideError::Io {
+            file: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    if len > MAX_TIDE_FILE_BYTES {
+        return Err(TideError::format(
+            path,
+            Place::File,
+            format!(
+                "file is too large for a tide file ({} MB, the limit is {} MB)",
+                len / (1024 * 1024),
+                MAX_TIDE_FILE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Open a tide file. A TCD file is recognised by its content; an `.idx`
 /// extension (any case) is only a hint for the IDX format, which has no
 /// signature. Problems with single index lines come back in the list.
@@ -51,6 +79,7 @@ pub fn open_data_file(path: &Path) -> Result<(DataFile, Vec<TideError>), TideErr
         file: path.to_path_buf(),
         source,
     };
+    check_file_size(path)?;
     let mut head = Vec::new();
     std::fs::File::open(path)
         .map_err(io)?

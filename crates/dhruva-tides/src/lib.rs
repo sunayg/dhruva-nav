@@ -20,7 +20,7 @@ pub use bits::{BitReader, BitsError};
 pub use error::{Place, TideError};
 pub use events::{Event, EventKind, find_events};
 pub use export::write_idx_pair;
-pub use file::{DataFile, open_data_file};
+pub use file::{DataFile, MAX_TIDE_FILE_BYTES, check_file_size, open_data_file};
 pub use idx::IdxFile;
 pub use library::{
     Prediction, SourceSpec, SourceStatus, StationId, StationInfo, StationState, TideLibrary,
