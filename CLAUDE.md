@@ -23,6 +23,8 @@ any large change. Later designs and plans sit next to it in
   shapefile base maps), catalog, tile renderer.
 - `crates/dhruva-engine`: store, position, simulator, route following,
   anchor watch, the `Engine` facade.
+- `crates/dhruva-tides`: tide and current data readers (XTide TCD,
+  IDX/HARMONIC), prediction, and the station library.
 - `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;
   its API is `app/rust/src/api.rs`, generated Dart goes to
   `app/lib/src/rust/` (`flutter_rust_bridge_codegen generate` in `app/`).
@@ -106,6 +108,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
   folder of S-57 cells laid out as NOAA zips unpack
   (`<CELL>/ENC_ROOT/<CELL>/<CELL>.000`). Run timing tests with `--release`:
   `cargo test --release -p dhruva-s52 --test perf -- --ignored`.
+- Real tide-file tests are `#[ignore]`d unless `DHRUVA_TEST_TIDES` points
+  at a folder of tide files, e.g. OpenCPN's `tcdata`
+  (`harmonics-dwf-20210110-free.tcd`, `HARMONICS_NO_US`,
+  `HARMONICS_NO_US.IDX`).
 - No network access at runtime in engine or app code, unless a design
   allows it for that feature.
 

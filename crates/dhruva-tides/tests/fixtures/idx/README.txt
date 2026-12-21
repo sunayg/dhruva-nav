@@ -1,4 +1,4 @@
-These files are invented test data for dhruva-tides. The stations, places and numbers are made up and are not copied from any real data set.
+Most of these files are invented test data for dhruva-tides. The stations, places and numbers are made up and are not copied from any real data set.
 
 golden_gate_2021 and golden_gate_2021.IDX are NOT invented. They are real
 NOAA harmonic constants (public domain) for Golden Gate Bridge 0.88 nmi NE,

@@ -1,6 +1,6 @@
 # Tides and currents — design
 
-Date: 2026-12-21. Status: draft for approval. A stage 2 piece in
+Date: 2026-12-21. Status: Approved 2026-12-21; built (see plan). A stage 2 piece in
 `2026-12-19-dhruva-nav-design.md` (§8), which fixed the outline in §5.5.
 Research with sources: `2026-12-21-opencpn-tides-and-data-notes.md` (called
 "the notes" below).
