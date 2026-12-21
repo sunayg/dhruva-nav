@@ -1116,6 +1116,35 @@ fn lock_probe(
     })
 }
 
+/// A writer like the MOB save: every 100 ms it writes with a 250 ms busy
+/// wait. One refusal is allowed (the save retries); two in a row are not.
+/// Returns its writes and whether it was refused twice running.
+fn write_waiter(db: PathBuf, done: Arc<AtomicBool>) -> std::thread::JoinHandle<(usize, bool)> {
+    std::thread::spawn(move || {
+        let c = rusqlite::Connection::open(db).unwrap();
+        c.busy_timeout(std::time::Duration::from_millis(250))
+            .unwrap();
+        let (mut writes, mut in_row, mut twice) = (0usize, 0usize, false);
+        while !done.load(Ordering::Relaxed) {
+            let r = c.execute(
+                "INSERT INTO settings (key, value) VALUES ('waiter', 'x')
+                 ON CONFLICT(key) DO UPDATE SET value = 'y'",
+                [],
+            );
+            if r.is_ok() {
+                writes += 1;
+                in_row = 0;
+            } else {
+                in_row += 1;
+                twice |= in_row >= 2;
+            }
+            // The 100 ms beat of the test, not a wait for a job.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        (writes, twice)
+    })
+}
+
 /// Run `sel` on `file` while the watches work: ticks every 100 ms, an
 /// anchor arm, a MOB press and a fix, each under a second, and the write
 /// lock never refused for a stretch near the MOB save's 250 ms.
@@ -1144,11 +1173,18 @@ fn watched_import(e: &Arc<Engine>, db: &Path, file: &Path, sel: GpxSelection, wa
         std::thread::yield_now();
     }
     let probe = lock_probe(db.to_path_buf(), done.clone());
+    let waiter = write_waiter(db.to_path_buf(), done.clone());
     timed("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
     let st = timed("mark_mob", || e.mark_mob());
     assert!(matches!(st, MobState::Active(_)));
     timed("push_fix", || e.push_fix(live_fix(here)));
     imp.join().unwrap().unwrap();
+    let (writes, failed_twice) = waiter.join().unwrap();
+    assert!(writes >= 3, "the waiting writer made only {writes} writes");
+    assert!(
+        !failed_twice,
+        "a writer with a 250 ms wait failed twice in a row"
+    );
     let (got, longest) = probe.join().unwrap();
     assert!(got > 0, "the write lock was never free");
     assert!(
@@ -1341,6 +1377,7 @@ fn selected_marks_then_known_big_track_does_not_delay_ticks() {
 
 #[test]
 fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
+    let _one = one_timing_test_at_a_time();
     let (dir, _clock, e) = setup();
     let db = db_path(&dir);
     store_marks(&db, 100_000, |i| format!("M{i}"));
@@ -1386,4 +1423,64 @@ fn preview_and_import_judge_a_long_named_moved_mark_alike() {
     assert!(p.waypoints[0].skip_reason.is_some(), "{p:?}");
     assert_eq!(p.waypoints[0].name.chars().count(), 200);
     assert_eq!(e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap().waypoints, 0);
+}
+
+#[test]
+fn reimport_100k_moved_marks_does_not_delay_ticks() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let db = db_in(&dir);
+    // 100,000 stored marks, and a file with the same marks 0.5 degrees
+    // north: every one is a moved mark that needs the position search.
+    store_marks(&db, 100_000, |i| format!("M{i}"));
+    let file = dir.path().join("moved.gpx");
+    write_marks_at(&file, 100_000, 0, 0.5, None);
+    let sel = GpxSelection {
+        waypoints: (0..100_000).collect(),
+        ..Default::default()
+    };
+    watched_import(&e, &db, &file, sel, 2_000);
+    // Each came in as a copy with a -Dup- name.
+    assert_eq!(e.list_waypoints().unwrap().len(), 200_000);
+}
+
+#[test]
+fn preview_memory_is_bounded_for_long_names() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("long_names.gpx");
+    {
+        let f = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+        let mut w = GpxWriter::new(f, "test").unwrap();
+        for i in 0..100_000usize {
+            // A name of about 4 KiB, different for every mark.
+            let name = format!("{i:06}{}", "n".repeat(4_000));
+            w.waypoint(&GpxPoint {
+                pos: LatLon {
+                    lat: 10.0 + (i / 1000) as f64 * 1e-3,
+                    lon: 70.0 + (i % 1000) as f64 * 1e-4,
+                },
+                name: Some(name),
+                time: None,
+                sym: None,
+                desc: None,
+                cmt: None,
+                guid: None,
+            })
+            .unwrap();
+        }
+        w.finish().unwrap().flush().unwrap();
+    }
+    // What the preview holds while it parses (it must not keep the names).
+    let kept = dhruva_engine::gpx::preview_retained_name_bytes(&file).unwrap();
+    let cap = 100_000 * 200 * 4;
+    assert!(kept <= cap, "the preview kept {kept} bytes of names");
+    // And what it returns.
+    let dir2 = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir2.path(), &clock));
+    let p = e.gpx_preview(&file).unwrap();
+    assert_eq!(p.waypoints.len(), 100_000);
+    let total: usize = p.waypoints.iter().map(|w| w.name.len()).sum();
+    assert!(total <= cap, "{total}");
+    assert!(p.waypoints.iter().all(|w| w.name.chars().count() <= 200));
 }

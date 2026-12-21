@@ -164,6 +164,59 @@ fn cap_name(s: String) -> String {
 pub const MOVED_MARK_SCAN_SQL: &str = "SELECT name FROM waypoints WHERE +import_id IS NULL
          AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4";
 
+/// A mark's name for matching, in 16 bytes, so the preview need not keep
+/// the name (up to 4 KiB) of each of 100,000 marks. `base` is the hash of
+/// the name without a trailing `-Dup-YYYY-MM-DD`; `full` of the name as it is.
+#[derive(Clone, Copy, Debug)]
+struct NameKey {
+    base: u64,
+    full: u64,
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// `name` without a trailing `-Dup-YYYY-MM-DD`.
+fn strip_dup_suffix(name: &str) -> &str {
+    const LEN: usize = "-Dup-YYYY-MM-DD".len();
+    let b = name.as_bytes();
+    if b.len() >= LEN {
+        let tail = &b[b.len() - LEN..];
+        let digits = |r: std::ops::Range<usize>| tail[r].iter().all(u8::is_ascii_digit);
+        if tail.starts_with(b"-Dup-")
+            && digits(5..9)
+            && tail[9] == b'-'
+            && digits(10..12)
+            && tail[12] == b'-'
+            && digits(13..15)
+        {
+            return &name[..name.len() - LEN];
+        }
+    }
+    name
+}
+
+impl NameKey {
+    fn of(name: &str) -> NameKey {
+        NameKey {
+            base: hash_str(name),
+            full: hash_str(name),
+        }
+    }
+    /// The key of a stored name: `base` is that of the name with its
+    /// `-Dup-` date taken off.
+    fn of_stored(name: &str) -> NameKey {
+        NameKey {
+            base: hash_str(strip_dup_suffix(name)),
+            full: hash_str(name),
+        }
+    }
+}
+
 /// What to do with a mark whose id may be known (§2.5 "Duplicates").
 #[derive(Debug, PartialEq, Eq)]
 enum MarkMatch {
@@ -181,20 +234,20 @@ enum MarkMatch {
     NeedScan(String),
 }
 
-/// Decide for a mark, in two steps for the import: `mark_lookup` is one
-/// indexed read; when it answers `NeedScan` the caller commits any open
-/// write transaction before `mark_scan`, which searches by position. `own`
-/// is the id of the running import: its hidden rows count, other hidden rows
+/// Decide for a mark, in two steps: `mark_lookup` is one indexed read; when
+/// it answers `NeedScan`, `mark_scan` searches by position (indexed by
+/// `idx_waypoints_pos`, so it is quick and may run in the import's paced
+/// write transaction). `own` is the id of the running import: its hidden rows count, other hidden rows
 /// (a crash's leftovers, waiting for the cleanup) never match.
 fn mark_match(
     conn: &Connection,
     id: Uuid,
-    name: &str,
+    key: NameKey,
     pos: LatLon,
     own: Option<&str>,
 ) -> Result<MarkMatch> {
     match mark_lookup(conn, id, pos, own)? {
-        MarkMatch::NeedScan(ename) => mark_scan(conn, name, pos, &ename),
+        MarkMatch::NeedScan(ename) => mark_scan(conn, key, pos, &ename),
         m => Ok(m),
     }
 }
@@ -225,10 +278,9 @@ fn mark_lookup(conn: &Connection, id: Uuid, pos: LatLon, own: Option<&str>) -> R
     Ok(MarkMatch::NeedScan(ename))
 }
 
-fn mark_scan(conn: &Connection, name: &str, pos: LatLon, ename: &str) -> Result<MarkMatch> {
+fn mark_scan(conn: &Connection, key: NameKey, pos: LatLon, ename: &str) -> Result<MarkMatch> {
     // A copy an earlier import made of this very mark: visible, at the
     // file's position, with its name or its `-Dup-` name.
-    let dup_prefix = format!("{name}-Dup-");
     let mut stmt = conn.prepare_cached(MOVED_MARK_SCAN_SQL)?;
     let names = stmt.query_map(
         params![
@@ -241,11 +293,11 @@ fn mark_scan(conn: &Connection, name: &str, pos: LatLon, ename: &str) -> Result<
     )?;
     for n in names {
         let n = n?;
-        if n == name || n.starts_with(&dup_prefix) {
+        if NameKey::of_stored(&n).base == key.base {
             return Ok(MarkMatch::Skip);
         }
     }
-    Ok(if ename == name {
+    Ok(if NameKey::of_stored(ename).full == key.full {
         MarkMatch::NewIdDup
     } else {
         MarkMatch::NewId
@@ -405,7 +457,8 @@ struct TrackInfo {
 /// Keeps names and counts only, never the parsed items.
 #[derive(Default)]
 struct PreviewSink {
-    marks: Vec<(usize, String, Uuid, LatLon)>,
+    /// Index, display name (cut), id, position and the name's key.
+    marks: Vec<(usize, String, Uuid, LatLon, NameKey)>,
     routes: Vec<RouteInfo>,
     tracks: Vec<TrackInfo>,
     problems: Vec<String>,
@@ -414,12 +467,13 @@ struct PreviewSink {
 impl GpxSink for PreviewSink {
     fn waypoint(&mut self, index: usize, p: GpxPoint) -> std::result::Result<(), SinkStop> {
         let name = display_name(p.name.as_deref(), "Mark", index);
+        let key = NameKey::of(&name);
         self.marks
-            .push((index, name, id_for(p.guid.as_deref()), p.pos));
+            .push((index, cap_name(name), id_for(p.guid.as_deref()), p.pos, key));
         Ok(())
     }
     fn route(&mut self, index: usize, r: GpxRoute) -> std::result::Result<(), SinkStop> {
-        let name = display_name(r.name.as_deref(), "Route", index);
+        let name = cap_name(display_name(r.name.as_deref(), "Route", index));
         let ends = r
             .points
             .first()
@@ -437,7 +491,7 @@ impl GpxSink for PreviewSink {
     fn track_start(&mut self, index: usize, t: GpxTrackHead) -> std::result::Result<(), SinkStop> {
         self.tracks.push(TrackInfo {
             index,
-            name: display_name(t.name.as_deref(), "Track", index),
+            name: cap_name(display_name(t.name.as_deref(), "Track", index)),
             id: id_for(t.guid.as_deref()),
             count: 0,
             first: None,
@@ -469,6 +523,17 @@ impl GpxSink for PreviewSink {
 /// Marks looked up per lock of `aux`: small, so list calls never wait long.
 const PREVIEW_BATCH: usize = 500;
 
+/// Bytes of item names the preview keeps in memory while it checks for
+/// duplicates (test hook for the memory bound).
+#[doc(hidden)]
+pub fn preview_retained_name_bytes(path: &Path) -> Result<usize> {
+    let mut sink = PreviewSink::default();
+    read_file(path, &Limits::default(), &mut sink).map_err(|e| from_gpx(&file_name(path), e))?;
+    Ok(sink.marks.iter().map(|m| m.1.len()).sum::<usize>()
+        + sink.routes.iter().map(|r| r.name.len()).sum::<usize>()
+        + sink.tracks.iter().map(|t| t.name.len()).sum::<usize>())
+}
+
 pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
     let name = file_name(path);
     let mut sink = PreviewSink::default();
@@ -477,11 +542,11 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
     let mut waypoints = Vec::with_capacity(sink.marks.len());
     for batch in sink.marks.chunks(PREVIEW_BATCH) {
         let aux = lock(aux);
-        for (index, mark_name, id, pos) in batch {
-            let skip = mark_match(aux.conn(), *id, mark_name, *pos, None)? == MarkMatch::Skip;
+        for (index, mark_name, id, pos, key) in batch {
+            let skip = mark_match(aux.conn(), *id, *key, *pos, None)? == MarkMatch::Skip;
             waypoints.push(PreviewItem {
                 index: *index,
-                name: cap_name(mark_name.clone()),
+                name: mark_name.clone(),
                 points: 1,
                 skip_reason: skip.then(|| ALREADY.into()),
             });
@@ -506,7 +571,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
             };
             routes.push(PreviewItem {
                 index: *index,
-                name: cap_name(route_name.clone()),
+                name: route_name.clone(),
                 points: *points,
                 skip_reason,
             });
@@ -529,7 +594,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
             };
             tracks.push(PreviewItem {
                 index: t.index,
-                name: cap_name(t.name.clone()),
+                name: t.name.clone(),
                 points: t.count,
                 skip_reason: duplicate,
             });
@@ -725,13 +790,10 @@ impl ImportSink<'_> {
         }
         let name = display_name(p.name.as_deref(), "Mark", index);
         let wanted = id_for(p.guid.as_deref());
-        // The id lookup is one indexed read. The position search is not
-        // quick, so a transaction still open is committed before it.
-        let mut found = mark_lookup(self.store.conn(), wanted, p.pos, Some(&self.import_id))?;
-        if let MarkMatch::NeedScan(ename) = found {
-            self.commit()?;
-            found = mark_scan(self.store.conn(), &name, p.pos, &ename)?;
-        }
+        // Both reads are indexed, so they run in the paced transaction like
+        // any other row, and moved marks batch like new ones.
+        let key = NameKey::of(&name);
+        let found = mark_match(self.store.conn(), wanted, key, p.pos, Some(&self.import_id))?;
         let (mut id, name) = match found {
             MarkMatch::Skip => {
                 self.skip(format!("mark \"{name}\": {ALREADY}"));
@@ -740,7 +802,7 @@ impl ImportSink<'_> {
             MarkMatch::Insert => (wanted, name),
             MarkMatch::NewId => (Uuid::new_v4(), name),
             MarkMatch::NewIdDup => (Uuid::new_v4(), format!("{name}-Dup-{}", self.today)),
-            MarkMatch::NeedScan(_) => unreachable!("the scan has been done"),
+            MarkMatch::NeedScan(_) => unreachable!("mark_match scans"),
         };
         let note = non_empty(p.desc).or(non_empty(p.cmt));
         let sym = non_empty(p.sym);
