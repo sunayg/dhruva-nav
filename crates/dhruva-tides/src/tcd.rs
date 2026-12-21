@@ -4,10 +4,15 @@
 //! slicing touch file bytes.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dhruva_core::LatLon;
 
 use crate::bits::{BitReader, BitsError};
 use crate::error::{Place, TideError};
+use crate::station::{Constants, Offsets, StationDetail, StationKind, StationRecord, Units};
 use crate::tables::{Constituent, Tables};
 
 const END_MARK: &str = "[END OF ASCII HEADER DATA]";
@@ -15,7 +20,6 @@ const MAX_REV: i64 = 2;
 
 /// Every `[KEY] = value` of the ASCII header plus the string tables.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // fields are used by the record readers in later tasks
 pub(crate) struct TcdHeader {
     pub values: HashMap<String, String>,
     pub major_rev: i64,
@@ -29,7 +33,6 @@ pub(crate) struct TcdHeader {
     pub legaleses: Vec<String>,
 }
 
-#[allow(dead_code)]
 impl TcdHeader {
     pub fn int(&self, file: &Path, key: &str) -> Result<i64, TideError> {
         int_of(file, &self.values, key)
@@ -443,4 +446,526 @@ pub(crate) fn read_header(
         node_factor: rows(nf),
     };
     Ok((h, tables, pos))
+}
+
+// ---- station records --------------------------------------------------
+
+/// Bit widths and scales of the record fields, from the ASCII header.
+/// Defaults are libtcd's, for older files that lack a key.
+#[derive(Debug, Clone)]
+struct Layout {
+    record_size_bits: u32,
+    record_type_bits: u32,
+    latitude_bits: u32,
+    latitude_scale: f64,
+    longitude_bits: u32,
+    longitude_scale: f64,
+    tzfile_bits: u32,
+    station_bits: u32,
+    country_bits: u32,
+    pedigree_bits: u32,
+    restriction_bits: u32,
+    legalese_bits: u32,
+    date_bits: u32,
+    dir_unit_bits: u32,
+    direction_bits: u32,
+    level_unit_bits: u32,
+    datum_offset_bits: u32,
+    datum_offset_scale: f64,
+    datum_bits: u32,
+    time_bits: u32,
+    months_on_station_bits: u32,
+    confidence_bits: u32,
+    constituent_bits: u32,
+    amplitude_bits: u32,
+    amplitude_scale: f64,
+    epoch_bits: u32,
+    epoch_scale: f64,
+    level_add_bits: u32,
+    level_add_scale: f64,
+    level_multiply_bits: u32,
+    level_multiply_scale: f64,
+}
+
+/// libtcd `calculate_bits`: bits needed to hold values 0..=n.
+fn calculate_bits(n: usize) -> u32 {
+    usize::BITS - n.leading_zeros()
+}
+
+impl Layout {
+    fn new(file: &Path, h: &TcdHeader) -> Result<Layout, TideError> {
+        let bad = |k: &str| TideError::format(file, Place::Header, format!("[{k}] out of range"));
+        let bits = |k: &str, default: i64| -> Result<u32, TideError> {
+            let v = if h.values.contains_key(k) {
+                h.int(file, k)?
+            } else {
+                default
+            };
+            u32::try_from(v)
+                .ok()
+                .filter(|&b| b <= 32)
+                .ok_or_else(|| bad(k))
+        };
+        let scale = |k: &str, default: i64| -> Result<f64, TideError> {
+            let v = if h.values.contains_key(k) {
+                h.int(file, k)?
+            } else {
+                default
+            };
+            if v <= 0 {
+                return Err(bad(k));
+            }
+            Ok(v as f64)
+        };
+        Ok(Layout {
+            record_size_bits: bits("RECORD SIZE BITS", 16)?,
+            record_type_bits: bits("RECORD TYPE BITS", 4)?,
+            latitude_bits: bits("LATITUDE BITS", 25)?,
+            latitude_scale: scale("LATITUDE SCALE", 100_000)?,
+            longitude_bits: bits("LONGITUDE BITS", 26)?,
+            longitude_scale: scale("LONGITUDE SCALE", 100_000)?,
+            tzfile_bits: bits("TZFILE BITS", 10)?,
+            station_bits: bits("STATION BITS", 18)?,
+            country_bits: bits("COUNTRY BITS", 9)?,
+            pedigree_bits: bits("PEDIGREE BITS", 6)?,
+            restriction_bits: bits("RESTRICTION BITS", 4)?,
+            legalese_bits: bits("LEGALESE BITS", 4)?,
+            date_bits: bits("DATE BITS", 27)?,
+            dir_unit_bits: bits(
+                "DIRECTION UNIT BITS",
+                i64::from(calculate_bits(h.direction_units.len().saturating_sub(1))),
+            )?,
+            direction_bits: bits("DIRECTION BITS", 9)?,
+            level_unit_bits: bits(
+                "LEVEL UNIT BITS",
+                i64::from(calculate_bits(h.level_units.len().saturating_sub(1))),
+            )?,
+            datum_offset_bits: bits("DATUM OFFSET BITS", 28)?,
+            datum_offset_scale: scale("DATUM OFFSET SCALE", 10_000)?,
+            datum_bits: bits("DATUM BITS", 7)?,
+            time_bits: bits("TIME BITS", 13)?,
+            months_on_station_bits: bits("MONTHS ON STATION BITS", 10)?,
+            confidence_bits: bits("CONFIDENCE VALUE BITS", 4)?,
+            constituent_bits: bits(
+                "CONSTITUENT BITS",
+                i64::from(calculate_bits(
+                    usize::try_from(h.int(file, "CONSTITUENTS")?)
+                        .unwrap_or(0)
+                        .saturating_sub(1),
+                )),
+            )?,
+            amplitude_bits: bits("AMPLITUDE BITS", 19)?,
+            amplitude_scale: scale("AMPLITUDE SCALE", 10_000)?,
+            epoch_bits: bits("EPOCH BITS", 16)?,
+            epoch_scale: scale("EPOCH SCALE", 100)?,
+            level_add_bits: bits("LEVEL ADD BITS", 17)?,
+            level_add_scale: scale("LEVEL ADD SCALE", 1000)?,
+            level_multiply_bits: bits("LEVEL MULTIPLY BITS", 16)?,
+            level_multiply_scale: scale("LEVEL MULTIPLY SCALE", 1000)?,
+        })
+    }
+}
+
+/// Everything needed to decode one record again later.
+#[derive(Debug, Clone)]
+struct RecordCtx {
+    layout: Layout,
+    major_rev: i64,
+    level_units: Vec<String>,
+    tzfiles: Vec<String>,
+    n_constituents: usize,
+}
+
+const REFERENCE_STATION: u32 = 1;
+const SUBORDINATE_STATION: u32 = 2;
+const NO_DIRECTION: u32 = 361;
+/// libtcd MONOLOGUE_LENGTH: no string in a record is longer.
+const MAX_STRING: usize = 10_000;
+
+/// A bit reader that names the file and record in its errors.
+struct Rd<'a> {
+    r: BitReader<'a>,
+    file: &'a Path,
+    record: usize,
+}
+
+impl Rd<'_> {
+    fn err(&self, msg: impl Into<String>) -> TideError {
+        TideError::format(self.file, Place::Record(self.record), msg)
+    }
+    fn u(&mut self, bits: u32) -> Result<u32, TideError> {
+        self.r.unsigned(bits).map_err(|e| self.err(e.to_string()))
+    }
+    fn s(&mut self, bits: u32) -> Result<i32, TideError> {
+        self.r.signed(bits).map_err(|e| self.err(e.to_string()))
+    }
+    fn skip(&mut self, bits: u32) -> Result<(), TideError> {
+        self.r
+            .skip(u64::from(bits))
+            .map_err(|e| self.err(e.to_string()))
+    }
+    fn string(&mut self, what: &str) -> Result<String, TideError> {
+        self.r
+            .cstring(MAX_STRING)
+            .map_err(|e| self.err(format!("{what}: {e}")))
+    }
+    /// A signed HHMM field as minutes (ruling 2).
+    fn hhmm_min(&mut self, bits: u32) -> Result<i32, TideError> {
+        let v = i64::from(self.s(bits)?);
+        let a = v.abs();
+        let min = (a / 100) * 60 + a % 100;
+        let signed = if v < 0 { -min } else { min };
+        i32::try_from(signed).map_err(|_| self.err("time out of range"))
+    }
+    fn direction(&mut self, bits: u32) -> Result<Option<f64>, TideError> {
+        let d = self.u(bits)?;
+        Ok(if d < 360 && d != NO_DIRECTION {
+            Some(f64::from(d))
+        } else {
+            None
+        })
+    }
+}
+
+fn units_of(text: &str) -> Option<Units> {
+    let t = text.trim().to_ascii_lowercase();
+    if t.starts_with("knot") {
+        Some(if t.contains('2') || t.contains("squared") {
+            Units::KnotsSquared
+        } else {
+            Units::Knots
+        })
+    } else if t.starts_with("feet") || t.starts_with("foot") {
+        Some(Units::Feet)
+    } else if t.starts_with("meter") || t.starts_with("metre") {
+        Some(Units::Metres)
+    } else {
+        None
+    }
+}
+
+/// A level multiplier of 0 means "not set" (ruling 2).
+fn mul_or_one(v: f64) -> f64 {
+    if v == 0.0 { 1.0 } else { v }
+}
+
+/// Decode one record from `buf` (exactly the record's bytes). libtcd
+/// `unpack_tide_record`, revisions 0/1 and 2.
+fn parse_record(
+    file: &Path,
+    ctx: &RecordCtx,
+    record: usize,
+    buf: &[u8],
+) -> Result<(StationRecord, Constants), TideError> {
+    let l = &ctx.layout;
+    let mut rd = Rd {
+        r: BitReader::new(buf, 0),
+        file,
+        record,
+    };
+    rd.skip(l.record_size_bits)?;
+    let rec_type = rd.u(l.record_type_bits)?;
+    if rec_type != REFERENCE_STATION && rec_type != SUBORDINATE_STATION {
+        return Err(rd.err(format!("unsupported record type {rec_type}")));
+    }
+    let lat = f64::from(rd.s(l.latitude_bits)?) / l.latitude_scale;
+    let lon = f64::from(rd.s(l.longitude_bits)?) / l.longitude_scale;
+    if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 360.0 {
+        return Err(rd.err(format!("position {lat}, {lon} is not on Earth")));
+    }
+    // Some old files use 0..360 east.
+    let lon = if lon > 180.0 {
+        lon - 360.0
+    } else if lon < -180.0 {
+        lon + 360.0
+    } else {
+        lon
+    };
+    let tz_idx = rd.u(l.tzfile_bits)? as usize;
+    let name = rd.string("station name")?;
+    let ref_raw = rd.s(l.station_bits)?;
+    let zone = ctx
+        .tzfiles
+        .get(tz_idx)
+        .map(|z| z.strip_prefix(':').unwrap_or(z).to_string())
+        .ok_or_else(|| rd.err(format!("time zone number {tz_idx} is not in the table")))?;
+
+    let mut station_id = record.to_string();
+    let data_source;
+    let level_units_idx;
+    let mut flood = None;
+    let mut ebb = None;
+    let detail;
+    let mut constants = Constants {
+        amplitude: Vec::new(),
+        phase_deg: Vec::new(),
+    };
+
+    let reference_constants = |rd: &mut Rd| -> Result<(f64, i32, Constants), TideError> {
+        let datum_offset = f64::from(rd.s(l.datum_offset_bits)?) / l.datum_offset_scale;
+        rd.skip(l.datum_bits)?;
+        let zone_min = rd.hhmm_min(l.time_bits)?;
+        let meridian_s = zone_min
+            .checked_mul(60)
+            .ok_or_else(|| rd.err("zone offset out of range"))?;
+        rd.skip(l.date_bits)?; // expiration date
+        rd.skip(l.months_on_station_bits)?;
+        rd.skip(l.date_bits)?; // last date on station
+        rd.skip(l.confidence_bits)?;
+        let n = ctx.n_constituents;
+        let mut c = Constants {
+            amplitude: vec![0.0; n],
+            phase_deg: vec![0.0; n],
+        };
+        let count = rd.u(l.constituent_bits)?;
+        for _ in 0..count {
+            let j = rd.u(l.constituent_bits)? as usize;
+            let amp = f64::from(rd.u(l.amplitude_bits)?) / l.amplitude_scale;
+            let epoch = f64::from(rd.u(l.epoch_bits)?) / l.epoch_scale;
+            match (c.amplitude.get_mut(j), c.phase_deg.get_mut(j)) {
+                (Some(a), Some(p)) => {
+                    *a = amp;
+                    *p = epoch;
+                }
+                _ => return Err(rd.err(format!("constituent number {j} out of range"))),
+            }
+        }
+        Ok((datum_offset, meridian_s, c))
+    };
+
+    let offsets = |rd: &mut Rd, signed_mul: bool| -> Result<(i32, f64, f64), TideError> {
+        let t = rd.hhmm_min(l.time_bits)?;
+        let add = f64::from(rd.s(l.level_add_bits)?) / l.level_add_scale;
+        let mul = if signed_mul {
+            f64::from(rd.s(l.level_multiply_bits)?)
+        } else {
+            f64::from(rd.u(l.level_multiply_bits)?)
+        } / l.level_multiply_scale;
+        Ok((t, add, mul_or_one(mul)))
+    };
+    let reference = usize::try_from(ref_raw).unwrap_or(usize::MAX);
+
+    if ctx.major_rev >= 2 {
+        rd.skip(l.country_bits)?;
+        data_source = rd.string("source")?;
+        rd.skip(l.restriction_bits)?;
+        rd.string("comments")?;
+        rd.string("notes")?;
+        rd.skip(l.legalese_bits)?;
+        rd.string("station id context")?;
+        station_id = rd.string("station id")?;
+        rd.skip(l.date_bits)?; // date imported
+        rd.string("xfields")?;
+        rd.skip(l.dir_unit_bits)?;
+        ebb = rd.direction(l.direction_bits)?; // min direction
+        flood = rd.direction(l.direction_bits)?; // max direction
+        level_units_idx = rd.u(l.level_unit_bits)? as usize;
+        if rec_type == REFERENCE_STATION {
+            let (datum_offset, meridian_s, c) = reference_constants(&mut rd)?;
+            constants = c;
+            detail = StationDetail::Reference {
+                datum_offset,
+                meridian_s,
+            };
+        } else {
+            let (low_time_min, low_add, low_mul) = offsets(&mut rd, false)?;
+            let (high_time_min, high_add, high_mul) = offsets(&mut rd, false)?;
+            rd.skip(l.time_bits)?; // flood begins
+            rd.skip(l.time_bits)?; // ebb begins
+            detail = StationDetail::Subordinate(Offsets {
+                reference,
+                high_time_min,
+                high_add,
+                high_mul,
+                low_time_min,
+                low_add,
+                low_mul,
+            });
+        }
+    } else {
+        rd.skip(l.country_bits)?;
+        rd.skip(l.pedigree_bits)?;
+        data_source = rd.string("source")?;
+        rd.skip(l.restriction_bits)?;
+        rd.string("comments")?;
+        level_units_idx = rd.u(l.level_unit_bits)? as usize;
+        if rec_type == REFERENCE_STATION {
+            let (datum_offset, meridian_s, c) = reference_constants(&mut rd)?;
+            constants = c;
+            detail = StationDetail::Reference {
+                datum_offset,
+                meridian_s,
+            };
+        } else {
+            rd.skip(l.dir_unit_bits)?;
+            rd.skip(l.level_unit_bits)?; // avg level units
+            let (low_time_min, low_add, low_mul) = offsets(&mut rd, true)?;
+            rd.skip(l.level_add_bits)?; // min avg level
+            ebb = rd.direction(l.direction_bits)?;
+            let (high_time_min, high_add, high_mul) = offsets(&mut rd, true)?;
+            rd.skip(l.level_add_bits)?; // max avg level
+            flood = rd.direction(l.direction_bits)?;
+            rd.skip(l.time_bits)?; // flood begins
+            rd.skip(l.time_bits)?; // ebb begins
+            detail = StationDetail::Subordinate(Offsets {
+                reference,
+                high_time_min,
+                high_add,
+                high_mul,
+                low_time_min,
+                low_add,
+                low_mul,
+            });
+        }
+    }
+
+    let units_text = ctx.level_units.get(level_units_idx).ok_or_else(|| {
+        rd.err(format!(
+            "level unit number {level_units_idx} is not in the table"
+        ))
+    })?;
+    let units = units_of(units_text)
+        .ok_or_else(|| rd.err(format!("unknown level unit \"{units_text}\"")))?;
+    let kind = if units.is_current() {
+        StationKind::Current
+    } else {
+        StationKind::Tide
+    };
+    let station = StationRecord {
+        record,
+        name,
+        pos: LatLon { lat, lon },
+        zone,
+        kind,
+        units,
+        flood_dir_deg: flood,
+        ebb_dir_deg: ebb,
+        data_source,
+        station_id,
+        detail,
+    };
+    Ok((station, constants))
+}
+
+/// A TCD file's stations and tables. The file bytes are not kept; constants
+/// are read from the file again on demand.
+#[derive(Debug)]
+pub struct TcdFile {
+    path: PathBuf,
+    ctx: RecordCtx,
+    tables: Arc<Tables>,
+    stations: Vec<StationRecord>,
+    /// Byte offset and size of each record.
+    index: Vec<(u64, usize)>,
+    first_record: u64,
+}
+
+impl TcdFile {
+    /// Read the header, the tables and every station record.
+    pub fn open(path: &Path) -> Result<TcdFile, TideError> {
+        let bytes = std::fs::read(path).map_err(|source| TideError::Io {
+            file: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_bytes(path, &bytes)
+    }
+
+    /// Like `open`, for bytes already in memory. `path` names the file in
+    /// errors and is where `constants` reads from later.
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> Result<TcdFile, TideError> {
+        let (h, tables, record0) = read_header(path, bytes)?;
+        let layout = Layout::new(path, &h)?;
+        let n_records = usize::try_from(h.int(path, "NUMBER OF RECORDS")?).map_err(|_| {
+            TideError::format(path, Place::Header, "[NUMBER OF RECORDS] is negative")
+        })?;
+        let ctx = RecordCtx {
+            layout,
+            major_rev: h.major_rev,
+            level_units: h.level_units.clone(),
+            tzfiles: h.tzfiles.clone(),
+            n_constituents: tables.constituents.len(),
+        };
+        // The count is hostile: never reserve more than the file could hold.
+        let cap = n_records.min(bytes.len() / 8);
+        let mut stations = Vec::with_capacity(cap);
+        let mut index = Vec::with_capacity(cap);
+        let mut addr = record0;
+        for record in 0..n_records {
+            let place = Place::Record(record);
+            let tail = bytes
+                .get(addr..)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| TideError::format(path, place, "record starts past the end"))?;
+            let size = BitReader::new(tail, 0)
+                .unsigned(ctx.layout.record_size_bits)
+                .map_err(|e| TideError::format(path, place, e.to_string()))?
+                as usize;
+            if size == 0 {
+                return Err(TideError::format(path, place, "record size is 0"));
+            }
+            let end = addr
+                .checked_add(size)
+                .filter(|&e| e <= bytes.len())
+                .ok_or_else(|| TideError::format(path, place, "record runs past the end"))?;
+            let buf = bytes.get(addr..end).unwrap_or(&[]);
+            let (station, _) = parse_record(path, &ctx, record, buf)?;
+            stations.push(station);
+            index.push((addr as u64, size));
+            addr = end;
+        }
+        Ok(TcdFile {
+            path: path.to_path_buf(),
+            ctx,
+            tables: Arc::new(tables),
+            stations,
+            index,
+            first_record: record0 as u64,
+        })
+    }
+
+    pub fn stations(&self) -> &[StationRecord] {
+        &self.stations
+    }
+
+    pub fn tables(&self) -> &Arc<Tables> {
+        &self.tables
+    }
+
+    /// Byte offset of record 0 in the file.
+    pub fn first_record_offset(&self) -> u64 {
+        self.first_record
+    }
+
+    /// Harmonic constants of a reference station, read from the file again.
+    pub fn constants(&self, record: usize) -> Result<Constants, TideError> {
+        let station = self.stations.get(record).ok_or_else(|| {
+            TideError::NotFound(format!("record {record} in {}", self.path.display()))
+        })?;
+        if !matches!(station.detail, StationDetail::Reference { .. }) {
+            return Err(TideError::InvalidInput(format!(
+                "record {record} in {} is a subordinate station and has no constants",
+                self.path.display()
+            )));
+        }
+        let &(addr, size) = self
+            .index
+            .get(record)
+            .ok_or_else(|| TideError::NotFound(format!("record {record}")))?;
+        let io = |source| TideError::Io {
+            file: self.path.clone(),
+            source,
+        };
+        let mut f = std::fs::File::open(&self.path).map_err(io)?;
+        f.seek(SeekFrom::Start(addr)).map_err(io)?;
+        let mut buf = Vec::new();
+        f.take(size as u64).read_to_end(&mut buf).map_err(io)?;
+        if buf.len() != size {
+            return Err(TideError::format(
+                &self.path,
+                Place::Record(record),
+                "file changed since it was opened",
+            ));
+        }
+        parse_record(&self.path, &self.ctx, record, &buf).map(|(_, c)| c)
+    }
 }

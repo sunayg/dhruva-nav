@@ -391,6 +391,8 @@ dependencies = [
 name = "dhruva-tides"
 version = "0.1.0"
 dependencies = [
+ "dhruva-core",
+ "tempfile",
  "thiserror",
 ]
 

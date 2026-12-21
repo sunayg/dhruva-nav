@@ -71,6 +71,17 @@ impl<'a> BitReader<'a> {
         Ok(v as u32)
     }
 
+    /// Skip `bits` bits.
+    pub fn skip(&mut self, bits: u64) -> Result<(), BitsError> {
+        let end = self
+            .pos
+            .checked_add(bits)
+            .filter(|&e| e <= self.total_bits())
+            .ok_or(BitsError::RunsPastEnd)?;
+        self.pos = end;
+        Ok(())
+    }
+
     /// Two's-complement field of `bits` bits.
     pub fn signed(&mut self, bits: u32) -> Result<i32, BitsError> {
         let v = self.unsigned(bits)?;
@@ -152,6 +163,18 @@ mod tests {
         assert!(BitReader::new(&buf, u64::MAX).unsigned(8).is_err());
         assert!(BitReader::new(&buf, 0).unsigned(33).is_err());
         assert!(BitReader::new(&[], 0).signed(1).is_err());
+    }
+
+    #[test]
+    fn skip_moves_and_checks() {
+        let buf = [0b1010_1100, 0b0101_0000];
+        let mut r = BitReader::new(&buf, 0);
+        r.skip(6).unwrap();
+        assert_eq!(r.unsigned(4).unwrap(), 0b0001);
+        assert_eq!(r.skip(7), Err(BitsError::RunsPastEnd));
+        assert_eq!(r.pos(), 10);
+        assert!(r.skip(u64::MAX).is_err());
+        r.skip(6).unwrap();
     }
 
     #[test]

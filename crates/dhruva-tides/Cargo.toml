@@ -6,3 +6,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+dhruva-core = { path = "../dhruva-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
