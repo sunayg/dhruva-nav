@@ -1,0 +1,10 @@
+M_COVR|1|A|6|Coverage (made up)|CATCOV|INFORM|RECDAT
+_m_sor|2|A|6|Source of data (made up)|_wgsox|_wgsoy|
+DEPARE|3|A|6|Depth area (made up)|DRVAL1|OBJNAM|QUASOU|INFORM
+ITDARE|4|A|6|Intertidal area (made up)|OBJNAM|INFORM
+LIGHTS|5|P|8|Light (made up)|CATLIT|COLMAR|OBJNAM|INFORM
+BOYLAT|6|P|8|Lateral buoy (made up)|OBJNAM|INFORM
+_slgto|7|PL|8|Sloping ground (made up)|OBJNAM
+$AREAS|8|A|6|Area outline (made up)|$SCODE
+LNDARE|9|PA|6|Land area (made up)|OBJNAM|INFORM
+SOUNDG|10|P|8|Sounding (made up)|VALSOU|QUASOU
