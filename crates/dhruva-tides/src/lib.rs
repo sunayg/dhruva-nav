@@ -31,3 +31,22 @@ pub use subordinate::{SubordinatePredictor, build_curve};
 pub use tables::{Constituent, Tables};
 pub use tcd::{TcdFile, is_tcd, parse_bytes, read_tables};
 pub use zone::resolve_zone;
+
+/// The two data files that ship inside the app, in priority order:
+/// `(source key, name, file name, bytes)`.
+pub fn builtin_files() -> [(&'static str, &'static str, &'static str, &'static [u8]); 2] {
+    [
+        (
+            "builtin:xtide",
+            "XTide",
+            "harmonics-dwf-20251228-free.tcd",
+            include_bytes!("../data/xtide/harmonics-dwf-20251228-free.tcd"),
+        ),
+        (
+            "builtin:ticon",
+            "TICON",
+            "ticon-europe-global.tcd",
+            include_bytes!("../data/ticon/ticon-europe-global.tcd"),
+        ),
+    ]
+}

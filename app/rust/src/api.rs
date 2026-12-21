@@ -722,6 +722,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.follow = s.map(Into::into);
             }
             EngineEvent::ChartsChanged => {}
+            // Task 10 gives tides their own event kind.
+            EngineEvent::TidesChanged => {}
         }
         d
     }

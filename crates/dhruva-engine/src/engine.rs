@@ -221,6 +221,8 @@ pub enum EngineEvent {
     Anchor(AnchorState),
     Follow(Option<FollowStatus>),
     ChartsChanged,
+    /// The tide library finished a (re)load.
+    TidesChanged,
 }
 
 struct Recording {
@@ -382,6 +384,7 @@ struct Inner {
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
+    tides: Arc<crate::tides::Tides>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -778,6 +781,7 @@ impl Engine {
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
+            tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
         });
 
         let (stop, ticker) = if cfg.no_tick_thread {
@@ -816,6 +820,9 @@ impl Engine {
             c.errors.push((PathBuf::new(), msg));
             c.first_scan_done = true;
         }
+        inner
+            .tides
+            .start(&CoreSettings(&inner.core), tide_notify(&inner));
         Ok(Engine {
             inner,
             stop,
@@ -1692,5 +1699,125 @@ fn record_track_point(core: &mut Core, fix: &PositionFix) {
             }
         }
         Err(e) => eprintln!("dhruva: could not save track point: {e}"),
+    }
+}
+
+// Tides: the logic is in `tides.rs`.
+
+/// The settings store, for `tides.rs`.
+struct CoreSettings<'a>(&'a Mutex<Core>);
+
+impl crate::tides::Settings for CoreSettings<'_> {
+    fn get(&self, key: &str) -> Result<Option<String>> {
+        lock(self.0).store.get_setting(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<()> {
+        lock(self.0).store.set_setting(key, value)
+    }
+}
+
+/// Sends `TidesChanged` while the engine is alive.
+fn tide_notify(inner: &Arc<Inner>) -> crate::tides::Notify {
+    let weak = Arc::downgrade(inner);
+    Arc::new(move || {
+        if let Some(i) = weak.upgrade() {
+            i.emit(EngineEvent::TidesChanged);
+        }
+    })
+}
+
+impl Engine {
+    /// The tide data sources: the user's first (in order), then the
+    /// built-in XTide, then TICON.
+    pub fn tide_sources(&self) -> Vec<crate::tides::TideSourceInfo> {
+        self.inner.tides.sources()
+    }
+
+    /// Copy tide files (TCD, or IDX with its HARMONIC file) into the data
+    /// folder and load them. A file already listed is not added again.
+    pub fn add_tide_files(&self, paths: &[PathBuf]) -> Result<()> {
+        self.inner.tides.add_files(
+            paths,
+            &CoreSettings(&self.inner.core),
+            tide_notify(&self.inner),
+        )
+    }
+
+    /// Remove a user source and delete its copy.
+    pub fn remove_tide_source(&self, key: &str) -> Result<()> {
+        self.inner.tides.remove(
+            key,
+            &CoreSettings(&self.inner.core),
+            tide_notify(&self.inner),
+        )
+    }
+
+    /// Move a user source up or down the priority list.
+    pub fn move_tide_source(&self, key: &str, up: bool) -> Result<()> {
+        self.inner.tides.move_source(
+            key,
+            up,
+            &CoreSettings(&self.inner.core),
+            tide_notify(&self.inner),
+        )
+    }
+
+    pub fn set_builtin_tides_enabled(&self, key: &str, on: bool) -> Result<()> {
+        self.inner.tides.set_builtin_enabled(
+            key,
+            on,
+            &CoreSettings(&self.inner.core),
+            tide_notify(&self.inner),
+        )
+    }
+
+    /// Stations in `bounds` with their state at `at`: at most `max`,
+    /// reference stations first. Empty until the library has loaded.
+    pub fn tide_stations_in(
+        &self,
+        bounds: dhruva_core::Bounds,
+        at: DateTime<Utc>,
+        max: usize,
+    ) -> Vec<dhruva_tides::StationState> {
+        self.inner.tides.stations_in(bounds, at.timestamp(), max)
+    }
+
+    /// The curve and events of a station, and its distance (nm) and bearing
+    /// (deg true) from the last usable fix, if there is one.
+    pub fn tide_prediction(
+        &self,
+        id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<(dhruva_tides::Prediction, Option<(f64, f64)>)> {
+        let from_pos = self.last_fix().filter(usable_for_nav).map(|f| f.pos);
+        self.inner
+            .tides
+            .prediction(id, from.timestamp(), to.timestamp(), from_pos)
+    }
+
+    /// The UTC start and end of a calendar day in the station's own zone.
+    pub fn tide_station_day(
+        &self,
+        id: &str,
+        date: chrono::NaiveDate,
+    ) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+        use chrono::Datelike;
+        let (a, b) = self
+            .inner
+            .tides
+            .station_day(id, date.year(), date.month(), date.day())?;
+        let utc = |s: i64| {
+            DateTime::from_timestamp(s, 0)
+                .ok_or_else(|| EngineError::InvalidInput("day out of range".into()))
+        };
+        Ok((utc(a)?, utc(b)?))
+    }
+
+    /// Wait until the tide library has no load running or waiting. Test
+    /// hook. False on timeout.
+    #[doc(hidden)]
+    pub fn wait_for_tides(&self, timeout: std::time::Duration) -> bool {
+        self.inner.tides.wait(timeout)
     }
 }
