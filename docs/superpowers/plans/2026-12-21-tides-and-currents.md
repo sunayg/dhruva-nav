@@ -59,6 +59,8 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
 
 15. **Current stations at several depths** (names that differ only in "(depth N ft)", same position, e.g. Golden Gate `SFB1202_1`, `_12`, `_17`): all stay loaded and can be predicted, but `stations_in` puts the shallowest first among them, so thinning shows the surface current, as OpenCPN keeps the shallowest (`tcmgr.cpp:693–737`).
 
+16. **TICON check without XTide** (user decision, 2026-12-21): XTide is not built or run. The TICON file is checked against NOAA's official predictions for Balboa, Panama (a NOAA station inside the TICON file) instead of against XTide's `tide` output for a TICON-4 station. The PR says so.
+
 ## Review Focus
 
 1. **Chart view across 180° longitude** (`west > east`): stations on both sides must be returned. Test in Task 7 (`stations_in_crosses_antimeridian`).
@@ -263,7 +265,7 @@ Already done before Task 1 (commit `7c2eb0a`): `crates/dhruva-tides/data/` (both
 
 - [ ] **Step 1: Write failing tests:**
   - `balboa_high_low_near_noaa`: TICON file station `9812501` January 2027 vs `balboa_9812501_hilo.json`: within 10 min and 0.15 m, counts equal (an independent check of the TICON path; heights on the file's datum).
-  - `ticon_station_matches_xtide` — only if the user allows building XTide (coordinator question pending). Otherwise leave this test out and note in the PR.
+  - No comparison with XTide's `tide` program: the user declined building XTide (ruling 16). Balboa is the TICON check.
   - `parse_bytes_never_panics`: 2000 xorshift-random mutations (flip bytes after the header) of the TICON file: `parse_bytes` returns, never panics.
 - [ ] **Step 2: Run** → FAIL. **Step 3: Implement** `parse_bytes`; fuzz target calls it (`cargo fuzz run tcd` documented in the README; CI does not run it). **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `Tides: TICON file checked against NOAA; TCD fuzz target`.
