@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts part 3: CM93 charts — design
 
-Date: 2026-12-21. Status: draft for approval. Both questions answered by the user
-2026-12-21. Issue #27. Stage 2 of the main design
+Date: 2026-12-21. Status: draft for approval, one point open (tile packs, §5).
+Questions 1 and 2 answered by the user 2026-12-21. Issue #27. Stage 2 of the main design
 (`2026-12-19-dhruva-nav-design.md` §8: "CM93 via OpenCPN's GPL reader").
 
 OpenCPN references are to commit `bf400eb05242c8f67dd28d99ad17cd5a25032e47`
@@ -371,10 +371,15 @@ the attribute length never wraps round.
 - Loaded cells go into the existing `PreparedCache` (memory, by bytes),
   shared with ENC cells, keyed by the cell's path. The cache learns to load
   through a reader other than `open_prepared`.
-- **Offsets and caches.** Saving an offset changes the engine's chart
-  generation, as a group or hide change does today: the cell cache entries
-  of that set, the draw-list cache and the tile cache are all dropped, so
-  no stale picture or pick can show. *(my call: one existing mechanism)*
+- **Offsets and caches.** Offsets are baked into a decoded cell, so two
+  things happen when one is saved:
+  - the set's **offset version** goes up, and CM93 cells are keyed in
+    `PreparedCache` by (path, offset version), so the old cell is never
+    used again (it ages out of the LRU);
+  - the engine's chart generation goes up (`drawing_changed`,
+    `engine.rs:335`), which drops the draw-list and tile caches, as a
+    group or hide change does today.
+  No stale picture or pick can show. *(my call)*
 - "Does this cell file exist?" answers (OpenCPN's `m_noFindArray`,
   4332-4440) are kept in a bounded map per set, at most 4,096 entries,
   oldest dropped. *(my call)*
@@ -443,12 +448,21 @@ S-57-only and raster-only drawing must not change (tests below).
    rasters, use the same (tier, scale): a tap on an ENC or KAP over CM93
    never returns CM93 objects.
 
-**Tile packs (MBTiles).** They stay an underlay as for ENCs (ruling R22):
-a pack's bounds say little about where it has tiles, so it does not cut
-vector charts, and CM93 draws over a pack where CM93 has data. A user who
-wants a pack (a satellite layer, a converted chart) to show uses a chart
-group without the CM93 set. *(my call; flagged to the user as a
-follow-up: it means an active CM93 set hides tile packs)*
+**Tile packs (MBTiles): open, question 3.** Today a pack never cuts
+vector charts (ruling R22), because its bounds say little about where it
+has tiles. Applied to CM93, which covers 80° S to 80° N, an active CM93
+set would hide every pack wherever CM93 has data. Two ways:
+- **P-a. Packs cut CM93, and only CM93, the way KAPs do** (by the pack's
+  bounds). ENCs keep R22. Cost: inside a pack's bounds where it has no
+  tiles, the user sees the base map instead of CM93. **Recommended**: it
+  keeps the user's rule that CM93 only fills gaps and never hides a chart
+  the user has, and packs are often converted official rasters.
+- **P-b. CM93 draws over packs**, as ENCs do. A user who wants a pack to
+  show makes a chart group without the CM93 set. Cost: with CM93 active,
+  packs are hidden almost everywhere.
+The rest of this design holds either way; under P-a, step 3 above also
+puts selected packs in `clip_out` for CM93 cells, and step 4 tests them in
+pick.
 
 ### 6. Drawing: changes inside the S-52 pipeline
 
@@ -523,7 +537,8 @@ quilting, from the tap-for-details sheet.
 - A call returning an area's outline (lat/lon ring) for a *trial* offset,
   without saving or decoding cells again (the outline is kept from the
   loaded cell), for the live preview.
-- Save and reset calls; saving bumps the chart generation (§3).
+- Save and reset calls; saving bumps the set's offset version and the
+  chart generation (§3).
 
 **Screen.** In the tap-for-details sheet (`chart_objects_sheet.dart`),
 CM93 objects are grouped under their area's header, which has an
@@ -649,7 +664,8 @@ never cached (around 917). So CM93 gets its own path:
   error names the cell once, the tile is cached, and the cell is not read
   again.
 - **Offsets:** a 100 m east offset moves features, coverage and pick by
-  100 m ± 1 m; membership by OpenCPN's rule (two areas, a line whose box
+  100 m ± 1 m; after a save the very next draw list of a tile already
+  drawn shows the feature in its new place; membership by OpenCPN's rule (two areas, a line whose box
   centre is in the second); the generation bump drops cached tiles; the
   offset survives an engine restart; the sheet in Compact and
   Comfortable, Linux and Android densities, at 360 dp; no white at Night.
@@ -668,9 +684,8 @@ never cached (around 917). So CM93 gets its own path:
    fills gaps (§5).
 2. *Answered 2026-12-21:* build the offset screen in this part (§7).
 
-Follow-up for the user (my call stands until they say otherwise): an
-active CM93 set draws over tile packs (MBTiles) where it has data, as
-ENCs do today (§5).
+3. **Open:** where a tile pack (MBTiles) and CM93 both cover, which
+   shows? Recommended: the pack (P-a, §5).
 
 ## Left to the builder
 
