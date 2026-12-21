@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts part 3: CM93 charts — design
 
-Date: 2026-12-21. Status: draft for approval. All questions answered by the user
+Date: 2026-12-21. Status: approved by the user 2026-12-21. All questions answered
 2026-12-21. Issue #27. Stage 2 of the main design
 (`2026-12-19-dhruva-nav-design.md` §8: "CM93 via OpenCPN's GPL reader").
 
