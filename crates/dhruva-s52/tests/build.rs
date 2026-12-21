@@ -1538,8 +1538,8 @@ fn complex_line_draws_hpgl_repeats_not_a_symbol() {
 }
 
 #[test]
-fn complex_line_without_symbol_is_a_plain_line() {
-    // CBLSUB06 has no symbol of its own: a line only.
+fn complex_line_of_a_style_without_a_symbol_still_draws() {
+    // CBLSUB06 has no symbol of its own: lines only, no symbol.
     assert!(lib().symbol("CBLSUB06").is_none());
     let at = ll(40.07, -73.95);
     let t = tile_at(at, 16);
@@ -2351,7 +2351,7 @@ fn two_edge_line(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
 }
 
 /// SLCONS03 draws a low-accuracy shoreline construction `LC(LOWACC01)`
-/// (a thin DEPSC line with the LOWACC01 symbol along it) and a normal one
+/// (a thin DEPSC line with small boxes, LOWACC01's HPGL, along it) and a normal one
 /// `LS(SOLD,2,CSTLN)`: each part by its own edge's QUAPOS.
 #[test]
 fn low_accuracy_shoreline_part_uses_lowacc_line() {

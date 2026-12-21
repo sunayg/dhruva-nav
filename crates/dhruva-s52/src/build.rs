@@ -130,6 +130,8 @@ const MAX_SECTOR_DEG: f64 = 720.0;
 const MAX_GRID_ANCHORS: usize = 4096;
 /// Most complex-line symbols one line gives in one tile.
 const MAX_REPEATS: usize = 4096;
+/// Most repeats one line is tried for in one tile, drawn or not.
+const MAX_REPEAT_STEPS: usize = 4 * MAX_REPEATS;
 /// Pattern and line-style repeats shorter than this (mm) are not drawn.
 const MIN_REPEAT_MM: f64 = 1.0;
 /// The widest an HPGL stroke of a line style is drawn, in pixels. The
@@ -1666,6 +1668,7 @@ impl Builder<'_> {
             self.fr.origin[1] + TILE + margin,
         ];
         let start_len = self.sections[section].items.len();
+        let mut steps = 0usize;
         let used = |b: &Builder| b.sections[section].items.len() - start_len;
         for path in paths {
             let path = douglas_peucker(path, 2.0 * UNITS_PER_PX);
@@ -1703,7 +1706,9 @@ impl Builder<'_> {
                     let k_hi = (t1 * len / repeat + 1e-9).floor().min(n - 1.0);
                     let mut k = k_lo;
                     while k <= k_hi {
-                        if used(self) + items_per_repeat > MAX_REPEATS {
+                        // Bounded even if a repeat draws nothing.
+                        steps += 1;
+                        if steps > MAX_REPEAT_STEPS || used(self) + items_per_repeat > MAX_REPEATS {
                             return;
                         }
                         let at = [a[0] + k * repeat * d[0], a[1] + k * repeat * d[1]];
@@ -1801,9 +1806,8 @@ impl Builder<'_> {
             if let Some(rings) = clip_rings {
                 let mut closed = ring.clone();
                 closed.push(ring[0]);
-                if clip_to_rings(&closed, rings).len() != 1
-                    || clip_to_rings(&closed, rings)[0].len() != closed.len()
-                {
+                let parts = clip_to_rings(&closed, rings);
+                if parts.len() != 1 || parts[0].len() != closed.len() {
                     continue;
                 }
             }
@@ -1940,13 +1944,34 @@ fn text_px(body_pt: f32, px_per_mm: f64) -> f64 {
     pt * MM_PER_PT * px_per_mm
 }
 
+/// Distance evaluations Douglas-Peucker may spend per point of a path
+/// (plus [`DP_EVALS_BASE`]). A real line needs a few per point; a hostile
+/// sawtooth would need N squared.
+const DP_EVALS_PER_POINT: usize = 32;
+const DP_EVALS_BASE: usize = 1024;
+
 /// Douglas-Peucker: `path` without the points that lie within
 /// `tolerance` of the line through their kept neighbours; the first and
 /// last points stay. Points that are not finite are left out. Iterative
 /// (an explicit stack), so a long path cannot overflow the call stack.
 /// A path whose ends are the same point (a ring) is measured from that
 /// point.
+///
+/// Deviations from OpenCPN's `reduceLOD` (`s52plib.cpp` 5891-5906), which
+/// reduces only paths of more than 5 points and also keeps point n-2 (an
+/// artefact of its DP running over `0..n-2`): this thins every path and
+/// keeps just the first and last points, as the design says, so a
+/// densely digitised straight line draws as the two-point line does.
+///
+/// The work is bounded: past [`DP_EVALS_PER_POINT`] distance evaluations
+/// per point it gives up and returns the path unthinned. That depends on
+/// the path alone, so every tile decides the same.
 fn douglas_peucker(path: &[P], tolerance: f64) -> Vec<P> {
+    dp_counted(path, tolerance).0
+}
+
+/// [`douglas_peucker`], and the distance evaluations it made.
+fn dp_counted(path: &[P], tolerance: f64) -> (Vec<P>, usize) {
     let pts: Vec<P> = path
         .iter()
         .copied()
@@ -1954,18 +1979,24 @@ fn douglas_peucker(path: &[P], tolerance: f64) -> Vec<P> {
         .collect();
     let n = pts.len();
     if n < 3 {
-        return pts;
+        return (pts, 0);
     }
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[n - 1] = true;
     let mut stack = vec![(0usize, n - 1)];
+    let mut evals = 0usize;
+    let budget = DP_EVALS_PER_POINT * n + DP_EVALS_BASE;
     while let Some((i, j)) = stack.pop() {
+        if evals + (j - i - 1) > budget {
+            return (pts, evals);
+        }
         let (a, b) = (pts[i], pts[j]);
         let d = [b[0] - a[0], b[1] - a[1]];
         let len = d[0].hypot(d[1]);
         let mut far = (0.0, 0usize);
         for (m, p) in pts.iter().enumerate().take(j).skip(i + 1) {
+            evals += 1;
             let off = if len > 1e-9 {
                 ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / len
             } else {
@@ -1981,10 +2012,12 @@ fn douglas_peucker(path: &[P], tolerance: f64) -> Vec<P> {
             stack.push((far.1, j));
         }
     }
-    pts.into_iter()
+    let out = pts
+        .into_iter()
         .zip(keep)
         .filter_map(|(p, k)| k.then_some(p))
-        .collect()
+        .collect();
+    (out, evals)
 }
 
 /// The part `t0..=t1` of the segment `a` + `t` `d` (`t` in 0..=1) that is
@@ -2615,5 +2648,24 @@ mod tests {
         let _ = douglas_peucker(&[], 32.0);
         let _ = douglas_peucker(&[[1.0, 1.0]], 32.0);
         assert_eq!(douglas_peucker(&[[1.0, 1.0], [1.0, 1.0]], 32.0).len(), 2);
+    }
+
+    #[test]
+    fn douglas_peucker_work_is_bounded() {
+        // A sawtooth, the worst case: it must stop within its budget and
+        // give the path back unthinned.
+        let n = 30_000usize;
+        let zig: Vec<P> = (0..n)
+            .map(|i| [100.0 + (i % 2) as f64 * 40.0, i as f64 * 0.1])
+            .collect();
+        let (out, evals) = dp_counted(&zig, 32.0);
+        let budget = DP_EVALS_PER_POINT * n + DP_EVALS_BASE;
+        assert!(evals <= budget, "{evals} evaluations, budget {budget}");
+        assert_eq!(out, zig);
+        // A real line is thinned well inside the budget.
+        let line: Vec<P> = (0..n).map(|i| [i as f64 * 30.0, 100.0]).collect();
+        let (out, evals) = dp_counted(&line, 32.0);
+        assert_eq!(out.len(), 2);
+        assert!(evals <= budget, "{evals}");
     }
 }
