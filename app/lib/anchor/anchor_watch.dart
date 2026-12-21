@@ -572,7 +572,7 @@ class AnchorWatch extends ChangeNotifier {
   void _setOverLockScreen(bool on) {
     if (_overLockScreen == on) return;
     _overLockScreen = on;
-    unawaited(hub.showOverLockScreen(on));
+    unawaited(hub.showOverLockScreen(AlarmKind.anchor, on));
   }
 
   /// After Stop: arm again with the same radius, at the boat.

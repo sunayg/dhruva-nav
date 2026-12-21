@@ -18,6 +18,16 @@ class FakeAlarmService implements AlarmService {
   /// The kinds whose alarm notification is up now.
   final alarmUp = <AlarmKind>{};
 
+  /// What happened, in order: 'start', 'stop', 'watching:anchor,mob',
+  /// 'show:mob', 'clear:mob'.
+  final events = <String>[];
+
+  /// When set, [showAlarm] throws it (before recording anything).
+  Object? failShow;
+
+  /// Called as an alarm is shown (to see what happened before it).
+  void Function()? onShow;
+
   /// Every [setWatching] call, in order.
   final watching = <Set<AlarmKind>>[];
   bool running = false;
@@ -33,6 +43,7 @@ class FakeAlarmService implements AlarmService {
 
   @override
   Future<String?> start() async {
+    events.add('start');
     starts++;
     final hold = holdStart;
     if (hold != null) await hold.future;
@@ -61,6 +72,7 @@ class FakeAlarmService implements AlarmService {
 
   @override
   Future<void> stop() async {
+    events.add('stop');
     stops++;
     final hold = holdStop;
     if (hold != null) await hold.future;
@@ -68,11 +80,17 @@ class FakeAlarmService implements AlarmService {
   }
 
   @override
-  Future<void> setWatching(Set<AlarmKind> kinds) async =>
-      watching.add({...kinds});
+  Future<void> setWatching(Set<AlarmKind> kinds) async {
+    watching.add({...kinds});
+    events.add('watching:${kinds.map((k) => k.name).join(',')}');
+  }
 
   @override
   Future<void> showAlarm(AlarmKind kind, String reason) async {
+    final fail = failShow;
+    if (fail != null) throw fail;
+    events.add('show:${kind.name}');
+    onShow?.call();
     alarms.add(reason);
     shown.add((kind, reason));
     alarmUp.add(kind);
@@ -80,6 +98,7 @@ class FakeAlarmService implements AlarmService {
 
   @override
   Future<void> clearAlarm(AlarmKind kind) async {
+    events.add('clear:${kind.name}');
     clears++;
     alarmUp.remove(kind);
   }

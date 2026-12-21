@@ -70,7 +70,9 @@ class AlarmHub extends ChangeNotifier {
 
   bool _disposed = false;
 
-  bool get _anyActive => _active.isNotEmpty;
+  /// The service runs while any kind is active or holds the sound: an
+  /// alarm that sounds must keep the process alive.
+  bool get _anyActive => _active.isNotEmpty || _holds.isNotEmpty;
 
   /// The background service runs while any kind is active.
   void setActive(AlarmKind kind, bool active) {
@@ -128,6 +130,15 @@ class AlarmHub extends ChangeNotifier {
           warning = notificationWarning;
         }
         if (!_anyActive) continue; // stopped meanwhile: the stop clears these
+        if (err == null) {
+          // A restarted service keeps its old notification: say again what
+          // it is for now.
+          unawaited(
+            service.setWatching({..._active}).catchError((Object e) {
+              debugPrint('Alarm hub: telling the service what it watches: $e');
+            }),
+          );
+        }
         if (err != serviceError || warning != notificationWarning) {
           serviceError = err;
           notificationWarning = warning;
@@ -212,15 +223,30 @@ class AlarmHub extends ChangeNotifier {
   Future<void> sound(AlarmKind kind, String reason) async {
     final before = _holds[kind];
     _holds[kind] = reason;
-    if (before != reason) unawaited(service.showAlarm(kind, reason));
-    await player.play();
+    _syncService();
+    // The sound first: nothing the notification does may skip it.
+    final playing = Future<void>.sync(player.play);
+    if (before != reason) _show(kind, reason);
+    await playing;
   }
 
   /// Change the reason on [kind]'s notification while it holds the sound.
   void updateAlarm(AlarmKind kind, String reason) {
     if (_holds[kind] == null || _holds[kind] == reason) return;
     _holds[kind] = reason;
-    unawaited(service.showAlarm(kind, reason));
+    _show(kind, reason);
+  }
+
+  void _show(AlarmKind kind, String reason) {
+    try {
+      unawaited(
+        service.showAlarm(kind, reason).catchError((Object e) {
+          debugPrint('Alarm hub: showing the alarm failed: $e');
+        }),
+      );
+    } catch (e) {
+      debugPrint('Alarm hub: showing the alarm failed: $e');
+    }
   }
 
   /// Drop [kind]'s hold and clear its notification. The player stops only
@@ -247,12 +273,27 @@ class AlarmHub extends ChangeNotifier {
     } finally {
       // Not if the kind sounded again meanwhile: its notification is new.
       if (!holds(kind)) unawaited(service.clearAlarm(kind));
+      _syncService(); // nothing holds the sound now: the service may stop
     }
   }
 
   Future<void> moveToBackground() => service.moveToBackground();
 
-  Future<void> showOverLockScreen(bool on) => service.showOverLockScreen(on);
+  /// The kinds that want the app over the lock screen.
+  final _lockScreen = <AlarmKind>{};
+
+  /// The platform setting is one flag: on while any kind wants it, off only
+  /// when none does. One kind's Stop never takes the other off the screen.
+  Future<void> showOverLockScreen(AlarmKind kind, bool on) async {
+    final was = _lockScreen.isNotEmpty;
+    if (on) {
+      _lockScreen.add(kind);
+    } else {
+      _lockScreen.remove(kind);
+    }
+    final now = _lockScreen.isNotEmpty;
+    if (now != was) await service.showOverLockScreen(now);
+  }
 
   @override
   void dispose() {

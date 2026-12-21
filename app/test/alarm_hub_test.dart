@@ -4,10 +4,18 @@ import 'dart:async';
 
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/alarm_service.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/fake_alarm.dart';
+
+/// The calls without repeats of the same set in a row (the hub tells the
+/// service again after a start).
+List<Set<AlarmKind>> _collapse(List<Set<AlarmKind>> calls) => [
+  for (var i = 0; i < calls.length; i++)
+    if (i == 0 || !setEquals(calls[i], calls[i - 1])) calls[i],
+];
 
 void main() {
   late FakeAlarmService service;
@@ -134,6 +142,7 @@ void main() {
     hold.complete();
     await silencing;
     expect(hub.holds(AlarmKind.mob), isTrue);
+    expect(player.playing, isTrue);
     expect(player.plays, 2);
     expect(service.alarmUp, contains(AlarmKind.mob));
   });
@@ -152,6 +161,7 @@ void main() {
       hold.completeError(StateError('late failure'));
       await silencing;
       expect(hub.holds(AlarmKind.mob), isTrue);
+      expect(player.playing, isTrue);
       expect(service.alarmUp, {AlarmKind.mob});
     },
   );
@@ -201,7 +211,7 @@ void main() {
     hub.setActive(AlarmKind.anchor, true);
     hub.setActive(AlarmKind.mob, true);
     await pumpEventQueue();
-    expect(service.watching, [
+    expect(_collapse(service.watching), [
       {AlarmKind.anchor},
       {AlarmKind.anchor, AlarmKind.mob},
     ]);
@@ -209,7 +219,7 @@ void main() {
     hub.setActive(AlarmKind.anchor, false); // no change: not sent again
     await pumpEventQueue();
     expect(service.watching.last, {AlarmKind.mob});
-    expect(service.watching, hasLength(3));
+    expect(_collapse(service.watching), hasLength(3));
   });
 
   test('start_failure_is_told_and_not_retried_on_every_change', () async {
@@ -220,6 +230,88 @@ void main() {
     hub.setActive(AlarmKind.anchor, true);
     await pumpEventQueue();
     expect(service.starts, 1);
+  });
+
+  test('anchor_stop_keeps_mob_over_lock_screen', () async {
+    await hub.showOverLockScreen(AlarmKind.anchor, true);
+    await hub.showOverLockScreen(AlarmKind.mob, true);
+    await hub.showOverLockScreen(AlarmKind.anchor, false);
+    expect(service.lockScreen, [true], reason: 'MOB still wants it');
+    await hub.showOverLockScreen(AlarmKind.mob, false);
+    expect(service.lockScreen, [true, false]);
+  });
+
+  test('lock_screen_off_for_a_kind_that_never_asked_changes_nothing', () async {
+    await hub.showOverLockScreen(AlarmKind.anchor, false);
+    expect(service.lockScreen, isEmpty);
+  });
+
+  test(
+    'service_stays_up_while_a_kind_holds_the_sound_after_set_inactive',
+    () async {
+      hub.setActive(AlarmKind.mob, true);
+      await hub.sound(AlarmKind.mob, 'MAN OVERBOARD');
+      await pumpEventQueue();
+      hub.setActive(AlarmKind.mob, false);
+      await pumpEventQueue();
+      expect(service.running, isTrue);
+      expect(service.stops, 0);
+      await hub.silence(AlarmKind.mob);
+      await pumpEventQueue();
+      expect(service.running, isFalse);
+      expect(service.stops, 1);
+    },
+  );
+
+  test('a_sound_alone_starts_the_service', () async {
+    await hub.sound(AlarmKind.anchor, 'x');
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+  });
+
+  test('watching_is_sent_again_after_the_service_started', () async {
+    // A restarted service keeps its old title; the real service updates
+    // it when told what is watched, so it must be told after the start.
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    final start = service.events.indexOf('start');
+    expect(start, isNonNegative);
+    expect(service.events.sublist(start), contains('watching:mob'));
+    expect(service.events.last, 'watching:mob');
+  });
+
+  test('a_failing_notification_never_skips_the_sound', () async {
+    service.failShow = StateError('no notification');
+    await hub.sound(AlarmKind.mob, 'x');
+    expect(player.playing, isTrue);
+  });
+
+  test('play_is_asked_before_the_notification_is_shown', () async {
+    var playsWhenShown = -1;
+    service.onShow = () => playsWhenShown = player.plays;
+    await hub.sound(AlarmKind.mob, 'x');
+    expect(playsWhenShown, 1);
+  });
+
+  test('mob_watchdog_uses_its_own_channel', () {
+    expect(
+      watchdogDetailsFor({AlarmKind.mob}).channelId,
+      'mob_watch_stopped_v1',
+    );
+    expect(
+      watchdogDetailsFor({AlarmKind.mob, AlarmKind.anchor}).channelId,
+      'mob_watch_stopped_v1',
+    );
+    expect(
+      watchdogDetailsFor({AlarmKind.anchor}).channelId,
+      'anchor_watch_stopped',
+    );
+    expect(watchdogDetailsFor(const {}).channelId, 'anchor_watch_stopped');
+    final d = watchdogDetailsFor({AlarmKind.mob});
+    expect(d.channelName, 'MOB watch stopped');
+    expect(d.fullScreenIntent, isTrue);
+    expect(d.additionalFlags, [4]);
+    expect(d.audioAttributesUsage, AudioAttributesUsage.alarm);
   });
 
   test('watchdog_text_for_mob', () {
@@ -251,7 +343,7 @@ void main() {
   });
 
   test('heartbeat_carries_the_kinds_and_parses_back', () {
-    final msg = heartbeatMessage({AlarmKind.anchor, AlarmKind.mob});
+    final msg = heartbeatMessage({AlarmKind.mob, AlarmKind.anchor});
     expect(msg, {
       'beat': true,
       'kinds': ['anchor', 'mob'],
@@ -269,7 +361,7 @@ void main() {
 
   test('mob_alarm_notification_uses_its_own_channel_and_id', () {
     final a = alarmNotificationFor(AlarmKind.anchor, 'drag');
-    final m = alarmNotificationFor(AlarmKind.mob, '');
+    final m = alarmNotificationFor(AlarmKind.mob, 'boat 40 m away');
     expect(a.id, 4101);
     expect(a.title, 'ANCHOR ALARM');
     expect(a.body, 'drag');

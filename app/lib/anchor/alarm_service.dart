@@ -162,12 +162,12 @@ alarmNotificationFor(AlarmKind kind, String reason) => switch (kind) {
   AlarmKind.mob => (
     id: _mobAlarmNotificationId,
     title: 'MAN OVERBOARD',
-    body: reason.isEmpty ? mobAlarmBody : reason,
+    body: mobAlarmBody,
     details: _mobAlarmDetails,
   ),
 };
 
-/// The MOB alarm notification's text when no reason is given.
+/// The MOB alarm notification's text, whatever the reason.
 const mobAlarmBody = 'Man overboard — tap to open';
 
 /// The persistent notification's title while [kinds] are watched.
@@ -189,6 +189,10 @@ String _watchingBody(Set<AlarmKind> kinds) {
   if (mob) return 'Dhruva is watching for man overboard. Tap to open.';
   return 'Dhruva is watching the anchor. Tap to open.';
 }
+
+/// The channel the watchdog warns on: MOB's own when MOB is watched.
+AndroidNotificationDetails watchdogDetailsFor(Set<AlarmKind> kinds) =>
+    kinds.contains(AlarmKind.mob) ? _mobWatchdogDetails : _watchdogDetails;
 
 /// What the watchdog says when the heartbeats stop. [kinds] is what the
 /// last heartbeat said was being watched; MOB wins when it is among them.
@@ -236,6 +240,27 @@ Set<AlarmKind>? parseHeartbeat(Object? data) {
           if (kind.name == k) kind,
   };
 }
+
+/// The MOB watch's own warning channel, so muting "Anchor watch stopped"
+/// never mutes it. Same settings as [_watchdogDetails].
+final _mobWatchdogDetails = AndroidNotificationDetails(
+  'mob_watch_stopped_v1',
+  'MOB watch stopped',
+  channelDescription: 'Sounds if the man-overboard watch stops working.',
+  importance: Importance.max,
+  priority: Priority.max,
+  category: AndroidNotificationCategory.alarm,
+  fullScreenIntent: true,
+  ongoing: true,
+  autoCancel: false,
+  channelBypassDnd: true,
+  sound: const UriAndroidNotificationSound(
+    'content://settings/system/alarm_alert',
+  ),
+  audioAttributesUsage: AudioAttributesUsage.alarm,
+  additionalFlags: Int32List.fromList(const [4]),
+  visibility: NotificationVisibility.public,
+);
 
 /// Used only when the main isolate is gone, so the app's own tone cannot
 /// play: the system alarm sound, repeated until the notification goes
@@ -337,6 +362,9 @@ class AndroidAlarmService implements AlarmService {
         (_) => FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds)),
       );
       FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
+      // A restarted service keeps its old title; a change made while it
+      // started was not sent (see setWatching).
+      await _updateNotification();
       return null;
     } catch (e) {
       return 'The background anchor watch could not start ($e). '
@@ -361,9 +389,17 @@ class AndroidAlarmService implements AlarmService {
     // Set before any await: a start that follows reads it.
     _kinds = {...kinds};
     if (_beat == null || kinds.isEmpty) return;
+    // The next heartbeat tells the watchdog; the notification now.
     try {
-      // The next heartbeat tells the watchdog; the notification now.
       FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
+    } catch (e) {
+      debugPrint('Alarm service: telling the watchdog failed: $e');
+    }
+    await _updateNotification();
+  }
+
+  Future<void> _updateNotification() async {
+    try {
       await FlutterForegroundTask.updateService(
         notificationTitle: watchingTitle(_kinds),
         notificationText: _watchingBody(_kinds),
@@ -521,7 +557,7 @@ class _WatchdogHandler extends TaskHandler {
         id: _watchdogNotificationId,
         title: text.title,
         body: text.body,
-        notificationDetails: _watchdogDetails,
+        notificationDetails: watchdogDetailsFor(_kinds),
       );
       FlutterForegroundTask.wakeUpScreen();
       await FlutterForegroundTask.updateService(
