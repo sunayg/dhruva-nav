@@ -43,8 +43,10 @@ assume longitudes do not wrap:
    and, for HPGL polygon fills, `Triangles` items. The work is done in tile
    units at the tile's zoom and `px_per_mm`, with colours as S-52 tokens.
    - No draw-list format change, no Dart change, no bridge change. The two
-     painters already draw these items alike, so the app and headless
-     images cannot differ.
+     painters draw these items alike, except that the app draws bitmap
+     pattern marks (`Symbol` items) in its label pass, over lines, where the
+     engine painter keeps them in the pattern rank. The two differ in that
+     draw order until a follow-up fixes the app (ruling R37).
    - Lines stay sharp at any density, and Day, Dusk and Night come from the
      colour tables as for every other item. Night therefore follows S-52
      with no white.
