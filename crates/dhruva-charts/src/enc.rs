@@ -195,7 +195,9 @@ impl EncChart {
             .filter(|r| r.len() >= 3)
             .cloned()
             .collect();
-        if coverage.is_empty() {
+        // A cell too wide for a coverage ring covers nothing: no mask, and
+        // it never wins over a raster or a coarser cell by coverage.
+        if coverage.is_empty() && !meta.covers_nothing {
             coverage.push(bounds_ring(&meta.bounds));
         }
         Ok(EncChart {

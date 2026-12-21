@@ -66,6 +66,7 @@ fn meta_postcard_is_pinned() {
             ],
             vec![p(40.04, -73.96), p(40.06, -73.96), p(40.06, -73.94)],
         ],
+        covers_nothing: false,
         update_issues: vec![UpdateIssue {
             file: "DH5TEST1.002".into(),
             kind: UpdateIssueKind::Stale,

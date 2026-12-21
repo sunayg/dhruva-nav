@@ -806,3 +806,47 @@ fn unreadable_folder_marks_scan_incomplete() {
     assert!(!rep.complete);
     assert_eq!(rep.catalog.charts().len(), 1);
 }
+
+#[test]
+fn covers_nothing_cell_has_no_coverage_but_is_selected() {
+    let d = tempfile::tempdir().unwrap();
+    write_cell(
+        &d.path().join("WIDE.000"),
+        CellSpec {
+            name: "WIDE".into(),
+            compilation_scale: 20_000,
+            coverage_override: Some(vec![
+                (10.0, -170.0),
+                (10.0, -50.0),
+                (11.0, 70.0),
+                (10.0, -170.0),
+            ]),
+            ..CellSpec::default()
+        },
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let infos = rep.catalog.charts();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(
+        (infos[0].bounds.west, infos[0].bounds.east),
+        (-180.0, 180.0)
+    );
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (cells, _) = r.vector_cells_for(tile_at_lonlat(10.5, 20.0, 16));
+    assert_eq!(cells.len(), 1, "the wide cell is chosen in its band");
+    let (cells, _) = r.vector_cells_for(tile_at_lonlat(-40.0, 20.0, 16));
+    assert!(cells.is_empty(), "not outside its band");
+    // Its coverage is empty (no raster mask), not its bounds rectangle.
+    let chart = EncChart::open(&d.path().join("WIDE.000"), &d.path().join("cache")).unwrap();
+    assert!(chart.coverage().is_empty());
+}
+
+fn tile_at_lonlat(lat: f64, lon: f64, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(LatLon { lat, lon }, z);
+    TileId {
+        z,
+        x: (x / 256.0) as u32,
+        y: (y / 256.0) as u32,
+    }
+}

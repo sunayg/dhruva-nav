@@ -91,17 +91,21 @@ pub struct S57Cell {
     /// already uncovered and is left out: added, it would read as covered.
     /// Empty when the cell has no `CATCOV=1` area.
     pub coverage: Vec<Vec<LatLon>>,
+    /// The cell is too wide to have a coverage ring (it spans 180° of
+    /// longitude or more, or wraps the world): `coverage` is empty and
+    /// `bounds` is the full-width band. It covers nothing for quilting and
+    /// masking, but its objects are drawn and picked in the band.
+    pub covers_nothing: bool,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
     /// Update files that were not applied, and why.
     pub update_issues: Vec<UpdateIssue>,
 }
 
-/// A feature or coverage whose longitude span (followed point to point)
-/// reaches this many degrees is not drawn across the map.
+/// A feature whose longitude span (followed point to point) reaches this
+/// many degrees is not drawn across the map. A cell whose coverage does is
+/// opened as a cell that covers nothing (`S57Cell::covers_nothing`).
 const MAX_SPAN_DEG: f64 = 180.0;
-
-const WRAPPING_COVERAGE: &str = "coverage wraps or spans 180° or more of longitude";
 
 /// S-57 attribute code of QUAPOS (quality of position).
 const QUAPOS: u16 = 402;
@@ -325,6 +329,10 @@ impl S57Cell {
         b.build_edges();
 
         let mut features = Vec::with_capacity(raw.features.len());
+        // Coverage 180° wide or more, or wrapping the world: the cell opens
+        // but covers nothing, over the full width of its latitude band.
+        let mut too_wide = false;
+        let mut wide_lat: Option<(f64, f64)> = None;
         let mut coverage = Vec::new();
         let mut no_coverage = Vec::new();
         for f in raw.features.iter().flatten() {
@@ -335,7 +343,8 @@ impl S57Cell {
                 && feature.attrs.get("CATCOV").map(String::as_str) == Some("1");
             if feature.bounds.lon_span_deg() >= MAX_SPAN_DEG {
                 if is_coverage {
-                    return Err(corrupt(WRAPPING_COVERAGE));
+                    too_wide = true;
+                    wide_lat = Some(lat_range(wide_lat, &feature.bounds));
                 }
                 log::warn!(
                     "{name}: {} spans 180° or more of longitude; left out",
@@ -356,8 +365,6 @@ impl S57Cell {
             features.push(feature);
         }
 
-        // Coverage that wraps the world, or spans half of it, cannot be
-        // drawn or picked: the cell is reported and skipped.
         let mut coverage_bounds: Option<Bounds> = None;
         for ring in &coverage {
             let Some(first) = ring.first() else {
@@ -366,23 +373,43 @@ impl S57Cell {
             let unwrapped = unwrap_lons(ring, first.lon);
             let end_lon = unwrapped.last().map_or(first.lon, |p| p.lon);
             if (end_lon - first.lon).abs() > MAX_SPAN_DEG {
-                return Err(corrupt(WRAPPING_COVERAGE));
+                too_wide = true;
             }
             if let Some(rb) = geometry::bounds(ring.iter()) {
+                wide_lat = Some(lat_range(wide_lat, &rb));
                 coverage_bounds = Some(coverage_bounds.map_or(rb, |c| c.union(&rb)));
             }
         }
         if coverage_bounds.is_some_and(|c| c.lon_span_deg() >= MAX_SPAN_DEG) {
-            return Err(corrupt(WRAPPING_COVERAGE));
+            too_wide = true;
         }
-        let bounds = match coverage_bounds {
+        let mut covers_nothing = too_wide;
+        let mut bounds = match coverage_bounds {
             Some(b) => b,
-            None => features
-                .iter()
-                .map(|f| f.bounds)
-                .reduce(|a, b| a.union(&b))
-                .ok_or_else(|| corrupt("cell has no features"))?,
+            None => {
+                let b = features
+                    .iter()
+                    .map(|f| f.bounds)
+                    .reduce(|a, b| a.union(&b))
+                    .ok_or_else(|| corrupt("cell has no features"))?;
+                // No coverage and features all round the world: the cell
+                // covers nothing either.
+                covers_nothing |= b.lon_span_deg() >= MAX_SPAN_DEG;
+                b
+            }
         };
+        if covers_nothing {
+            let (south, north) = wide_lat.unwrap_or((bounds.south, bounds.north));
+            log::warn!("{name}: coverage is 180° wide or more; the cell covers nothing");
+            bounds = Bounds {
+                south,
+                west: -180.0,
+                north,
+                east: 180.0,
+            };
+            coverage.clear();
+            no_coverage.clear();
+        }
 
         // Only CATCOV=2 areas inside the CATCOV=1 coverage cut it.
         let inside: Vec<Vec<Vec<LatLon>>> = no_coverage
@@ -398,11 +425,19 @@ impl S57Cell {
             issue_date: raw.issue_date.clone(),
             compilation_scale: raw.cscl,
             coverage,
+            covers_nothing,
             bounds,
             features,
             update_issues,
         })
     }
+}
+
+/// `lat` widened to hold the latitudes of `b`.
+fn lat_range(lat: Option<(f64, f64)>, b: &Bounds) -> (f64, f64) {
+    lat.map_or((b.south, b.north), |(s, n)| {
+        (s.min(b.south), n.max(b.north))
+    })
 }
 
 fn read_raw(path: &Path) -> Result<Raw, S57Error> {

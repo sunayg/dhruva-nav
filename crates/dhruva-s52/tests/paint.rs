@@ -487,6 +487,7 @@ fn light_list() -> (DrawList, [f32; 2]) {
         bounds: b(h),
         coverage: vec![ring],
         features: vec![light],
+        covers_nothing: false,
         update_issues: Vec::new(),
     });
     let req = VectorRequest {

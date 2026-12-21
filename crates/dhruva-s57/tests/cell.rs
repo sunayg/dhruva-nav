@@ -551,26 +551,54 @@ fn no_coverage_area_across_180_cuts_coverage() {
     assert_eq!(c.coverage.len(), 2);
 }
 
+/// Opens a cell whose coverage is `ring`, which is too wide for a ring.
+fn wide_cell(ring: Vec<(f64, f64)>) -> S57Cell {
+    open(CellSpec {
+        coverage_override: Some(ring),
+        ..CellSpec::default()
+    })
+}
+
+fn assert_covers_nothing(c: &S57Cell) {
+    assert!(c.covers_nothing);
+    assert!(c.coverage.is_empty(), "{:?}", c.coverage);
+    assert_eq!((c.bounds.west, c.bounds.east), (-180.0, 180.0));
+    assert!(c.bounds.south <= c.bounds.north);
+    assert!(!c.features.is_empty());
+}
+
 #[test]
-fn cell_wrapping_world_is_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("DH5TEST1.000");
-    write_cell(
-        &path,
-        CellSpec {
-            coverage_override: Some(vec![
-                (10.0, -170.0),
-                (10.0, -50.0),
-                (11.0, 70.0),
-                (10.0, -170.0),
-            ]),
-            ..CellSpec::default()
-        },
+fn cell_wrapping_world_opens_and_covers_nothing() {
+    let c = wide_cell(vec![
+        (10.0, -170.0),
+        (10.0, -50.0),
+        (11.0, 70.0),
+        (10.0, -170.0),
+    ]);
+    assert_covers_nothing(&c);
+    assert!(
+        c.bounds.south <= 10.0 && c.bounds.north >= 11.0,
+        "{:?}",
+        c.bounds
     );
-    match S57Cell::open(&path) {
-        Err(S57Error::Corrupt(m)) => assert!(m.contains("180°"), "{m}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(!cell().covers_nothing);
+}
+
+#[test]
+fn cell_spanning_half_the_world_opens_and_covers_nothing() {
+    // Closed, but 240 degrees wide.
+    let c = wide_cell(vec![
+        (10.0, -120.0),
+        (11.0, -60.0),
+        (11.0, 0.0),
+        (11.0, 60.0),
+        (10.0, 120.0),
+        (10.0, 60.0),
+        (10.0, 0.0),
+        (10.0, -60.0),
+        (10.0, -120.0),
+    ]);
+    assert_covers_nothing(&c);
 }
 
 #[test]

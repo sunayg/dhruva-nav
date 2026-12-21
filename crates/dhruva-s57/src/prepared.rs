@@ -20,7 +20,7 @@ use std::time::UNIX_EPOCH;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Bump when the `.dpc` layout or the meaning of [`S57Cell`] changes.
-pub const PREPARED_VERSION: u32 = 6;
+pub const PREPARED_VERSION: u32 = 7;
 
 const MAGIC: [u8; 8] = *b"DHRUVAPC";
 /// Grid cells along each axis.
@@ -60,6 +60,8 @@ pub struct CellMeta {
     pub compilation_scale: u32,
     pub bounds: Bounds,
     pub coverage: Vec<Vec<LatLon>>,
+    /// As [`S57Cell::covers_nothing`].
+    pub covers_nothing: bool,
     pub update_issues: Vec<UpdateIssue>,
 }
 
@@ -74,6 +76,7 @@ impl CellMeta {
             compilation_scale: cell.compilation_scale,
             bounds: cell.bounds,
             coverage: cell.coverage.clone(),
+            covers_nothing: cell.covers_nothing,
             update_issues: cell.update_issues.clone(),
         }
     }
