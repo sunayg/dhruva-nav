@@ -317,6 +317,8 @@ struct Parser<'a, S: GpxSink> {
     cap: Option<Capture>,
     last_done: Option<String>,
     problems: usize,
+    /// Dropped points among the problems past `MAX_PROBLEMS`.
+    dropped_unlisted: usize,
 }
 
 /// A short, single-line copy of file text for a problem message.
@@ -392,6 +394,7 @@ impl<'a, S: GpxSink> Parser<'a, S> {
             cap: None,
             last_done: None,
             problems: 0,
+            dropped_unlisted: 0,
         }
     }
 
@@ -399,10 +402,22 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         self.stack.get(i).map(String::as_str).unwrap_or("")
     }
 
+    /// A note: something was cut or changed, and the item is kept.
     fn problem(&mut self, text: String) {
+        self.problem_with(text, 0);
+    }
+
+    /// An item or point was dropped.
+    fn dropped(&mut self, text: String) {
+        self.problem_with(text, 1);
+    }
+
+    fn problem_with(&mut self, text: String, skipped: usize) {
         self.problems += 1;
         if self.problems <= MAX_PROBLEMS {
-            self.sink.problem(Problem { text });
+            self.sink.problem(Problem { text, skipped });
+        } else {
+            self.dropped_unlisted += skipped;
         }
     }
 
@@ -412,6 +427,7 @@ impl<'a, S: GpxSink> Parser<'a, S> {
             let left_out = self.problems - MAX_PROBLEMS;
             self.sink.problem(Problem {
                 text: format!("{left_out} more problems not listed"),
+                skipped: self.dropped_unlisted,
             });
         }
     }
@@ -900,7 +916,7 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         let pos = match pt.pos {
             Ok(p) => p,
             Err(reason) => {
-                self.problem(format!("{label}: {reason}"));
+                self.dropped(format!("{label}: {reason}"));
                 return Ok(());
             }
         };

@@ -13,7 +13,7 @@ mod write;
 pub use ids::{DHRUVA_GPX_NAMESPACE, id_for};
 pub use model::{
     Collect, GpxFileError, GpxPoint, GpxRoute, GpxSink, GpxTrackHead, Limits, Problem, ReadSummary,
-    SinkStop,
+    SinkStop, TRACK_POINT_LIMIT,
 };
 pub use read::{read, read_file};
 pub use write::GpxWriter;

@@ -25,6 +25,7 @@ use crate::model::Waypoint;
 use crate::store::{DELETE_CHUNK, DELETE_YIELD, Store, format_time, parse_time};
 use chrono::{DateTime, Utc};
 use dhruva_core::{Bounds, LatLon, distance_nm};
+pub use dhruva_gpx::TRACK_POINT_LIMIT;
 use dhruva_gpx::{
     GpxFileError, GpxPoint, GpxRoute, GpxSink, GpxTrackHead, GpxWriter, Limits, Problem, SinkStop,
     id_for, read_file,
@@ -73,7 +74,12 @@ pub struct GpxImportReport {
     pub waypoints: usize,
     pub routes: usize,
     pub tracks: usize,
+    /// Lines saying what was skipped or changed (items, dropped points,
+    /// cut text). Capped; the last line may say how many are not listed.
     pub skipped: Vec<String>,
+    /// How many items or points were really left out (not the notes about
+    /// text that was cut or a time that was dropped from a kept point).
+    pub skipped_count: usize,
     pub bounds: Option<Bounds>,
     /// Set when the file ended early; the complete items were imported.
     pub truncated: Option<String>,
@@ -711,6 +717,7 @@ struct ImportSink<'a> {
     imported: [usize; 3],
     skipped: Vec<String>,
     skipped_more: usize,
+    skipped_count: usize,
     bounds: BoundsAcc,
     track: Option<OpenTrack>,
     /// The real error behind a `SinkStop`.
@@ -771,7 +778,14 @@ impl ImportSink<'_> {
         }
     }
 
+    /// An item or point left out: told, and counted.
     fn skip(&mut self, line: String) {
+        self.skipped_count += 1;
+        self.note(line);
+    }
+
+    /// A line for the report (capped); not counted.
+    fn note(&mut self, line: String) {
         if self.skipped.len() < MAX_SKIPPED_LINES {
             self.skipped.push(line);
         } else {
@@ -1171,7 +1185,8 @@ impl GpxSink for ImportSink<'_> {
         self.run(|s| s.do_track_end())
     }
     fn problem(&mut self, p: Problem) {
-        self.skip(p.text);
+        self.skipped_count += p.skipped;
+        self.note(p.text);
         // A failure to commit surfaces at the next callback or the end.
         if let Err(e) = self.pace() {
             self.error.get_or_insert(e);
@@ -1211,6 +1226,7 @@ pub(crate) fn import(
         imported: [0; 3],
         skipped: Vec::new(),
         skipped_more: 0,
+        skipped_count: 0,
         bounds: BoundsAcc(None),
         track: None,
         error: None,
@@ -1232,6 +1248,7 @@ pub(crate) fn import(
                 routes: sink.imported[1],
                 tracks: sink.imported[2],
                 skipped: sink.skipped,
+                skipped_count: sink.skipped_count,
                 bounds: sink.bounds.0,
                 truncated,
             })

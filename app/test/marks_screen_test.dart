@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/mark_symbols.dart';
+import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/mob/mob_symbol.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +38,52 @@ const _mob = WaypointDto(
   sym: 'mob',
 );
 
+/// An imported Garmin mark.
+const _garminMob = WaypointDto(
+  id: 'g1',
+  name: 'Imported MOB',
+  pos: LatLonDto(lat: 18.93, lon: 72.85),
+  sym: 'Man Overboard',
+);
+
+MobStateDto _liveMob() => const MobStateDto(
+  active: true,
+  marks: [
+    MobMarkDto(
+      id: 'live1',
+      number: 1,
+      pressedAtMs: 1766000000000,
+      pos: LatLonDto(lat: 18.92, lon: 72.83),
+      placedByHand: false,
+      movedByHand: false,
+      simulated: false,
+    ),
+  ],
+  targetId: 'live1',
+  causes: [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)],
+  sounding: false,
+  elapsedS: 5,
+  tickSeq: 1,
+  restored: false,
+  simulatorNote: false,
+);
+
+/// A grid of [n] marks over 10..30 N, 60..80 E.
+List<WaypointDto> _grid(int n) {
+  final side = math.sqrt(n).ceil();
+  return [
+    for (var i = 0; i < n; i++)
+      WaypointDto(
+        id: 'k$i',
+        name: 'K$i',
+        pos: LatLonDto(
+          lat: 10 + 20 * (i ~/ side) / side,
+          lon: 60 + 20 * (i % side) / side,
+        ),
+      ),
+  ];
+}
+
 void main() {
   test('sym_icon_table', () {
     // OpenCPN's name, and Garmin's, in any case.
@@ -58,8 +110,9 @@ void main() {
   Future<void> pumpApp(
     WidgetTester tester,
     _Run run,
-    ColourModeDto mode,
-  ) async {
+    ColourModeDto mode, {
+    MapController? map,
+  }) async {
     if (run == _Run.linux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -71,6 +124,7 @@ void main() {
       DhruvaApp(
         api: api,
         gpxFiles: files,
+        mapController: map,
         initialMode: mode,
         initialSize: switch (run) {
           _Run.comfortable => UiSize.comfortable,
@@ -161,6 +215,11 @@ void main() {
               find.descendant(of: find.byKey(Key('mark_$id')), matching: f);
           expect(inMark('m1', find.byIcon(Icons.anchor)), findsOneWidget);
           expect(inMark('m2', find.byIcon(Icons.place)), findsOneWidget);
+          // A past MOB is an ordinary mark, never the live MOB symbol.
+          expect(
+            inMark('m3', find.byIcon(Icons.place_outlined)),
+            findsOneWidget,
+          );
           expect(
             inMark(
               'm3',
@@ -168,7 +227,7 @@ void main() {
                 (w) => w is CustomPaint && w.painter is MobSymbolPainter,
               ),
             ),
-            findsOneWidget,
+            findsNothing,
           );
           // Still tappable.
           await tester.tap(find.byKey(const Key('mark_m1')));
@@ -177,7 +236,7 @@ void main() {
         });
 
         testWidgets('mark_symbols_use_the_theme_colours', (tester) async {
-          api.waypoints.addAll([_anchorage, _mob]);
+          api.waypoints.add(_anchorage);
           await pumpApp(tester, run, mode);
           final theme = Theme.of(
             tester.element(find.byKey(const Key('mark_m1'))),
@@ -189,21 +248,148 @@ void main() {
             ),
           );
           expect(icon.color, theme.colorScheme.primary);
-          final painter =
-              tester
-                      .widget<CustomPaint>(
-                        find.descendant(
-                          of: find.byKey(const Key('mark_m3')),
-                          matching: find.byWidgetPredicate(
-                            (w) =>
-                                w is CustomPaint &&
-                                w.painter is MobSymbolPainter,
-                          ),
-                        ),
-                      )
-                      .painter!
-                  as MobSymbolPainter;
-          expect(painter.color, theme.colorScheme.primary);
+        });
+
+        testWidgets('imported_man_overboard_never_looks_like_a_live_mob', (
+          tester,
+        ) async {
+          api.waypoints.addAll([_garminMob, _mob]);
+          await pumpApp(tester, run, mode);
+          final colors = Theme.of(
+            tester.element(find.byKey(const Key('mark_g1'))),
+          ).extension<DhruvaColors>()!;
+          // The live MOB, as the engine's state draws it.
+          api.emitMob(_liveMob());
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(find.byKey(const Key('mobChartButton')));
+          await tester.pump(const Duration(milliseconds: 100));
+          final live = tester.widget<CustomPaint>(
+            find.descendant(
+              of: find.byKey(const Key('mobMark_live1')),
+              matching: find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is MobSymbolPainter,
+              ),
+            ),
+          );
+          final liveColour = (live.painter! as MobSymbolPainter).color;
+          expect(liveColour, colors.mob);
+          // The imported and the old engine MOB marks: another glyph,
+          // another colour (in Night `primary` is the MOB red, so not it).
+          for (final id in ['g1', 'm3']) {
+            final mark = find.byKey(Key('mark_$id'));
+            expect(
+              find.descendant(
+                of: mark,
+                matching: find.byWidgetPredicate(
+                  (w) => w is CustomPaint && w.painter is MobSymbolPainter,
+                ),
+              ),
+              findsNothing,
+              reason: '$id has no live MOB glyph',
+            );
+            final icon = tester.widget<Icon>(
+              find.descendant(of: mark, matching: find.byType(Icon)),
+            );
+            expect(icon.color, isNot(liveColour), reason: id);
+            expect(icon.color, isNot(colors.mob), reason: id);
+          }
+        });
+
+        testWidgets('many_marks_draw_a_bounded_number_and_say_so', (
+          tester,
+        ) async {
+          api.waypoints.addAll(_grid(100000));
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          map.move(const LatLng(20, 70), 4);
+          await tester.pump(const Duration(milliseconds: 100));
+          final layer = find.descendant(
+            of: find.byType(MarksLayer),
+            matching: find.byType(MarkerLayer),
+          );
+          final drawn = tester.widget<MarkerLayer>(layer).markers.length;
+          expect(drawn, greaterThan(0));
+          expect(drawn, lessThanOrEqualTo(maxMarksDrawn));
+          expect(
+            find.text(
+              'Showing $maxMarksDrawn of 100,000 marks here. Zoom in to see more.',
+            ),
+            findsOneWidget,
+          );
+          // Far out: no labels.
+          expect(
+            find.descendant(
+              of: find.byType(MarkerLayer),
+              matching: find.byType(Text),
+            ),
+            findsNothing,
+          );
+        });
+
+        testWidgets('marks_off_screen_are_not_drawn_and_labels_show_close', (
+          tester,
+        ) async {
+          api.waypoints.addAll([
+            _anchorage,
+            const WaypointDto(
+              id: 'far',
+              name: 'Far away',
+              pos: LatLonDto(lat: -33.9, lon: 151.2),
+            ),
+          ]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          map.move(const LatLng(18.92, 72.83), 14);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mark_m1')), findsOneWidget);
+          expect(find.byKey(const Key('mark_far')), findsNothing);
+          expect(find.text('Anchorage'), findsOneWidget, reason: 'label');
+          expect(find.byKey(const Key('marksHiddenNote')), findsNothing);
+          // Panning to it shows it, and hides the first.
+          map.move(const LatLng(-33.9, 151.2), 14);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mark_far')), findsOneWidget);
+          expect(find.byKey(const Key('mark_m1')), findsNothing);
+        });
+
+        testWidgets('a_fix_does_not_rebuild_the_marker_list', (tester) async {
+          api.waypoints.addAll(_grid(100000));
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          map.move(const LatLng(20, 70), 4);
+          await tester.pump(const Duration(milliseconds: 100));
+          // A fix at the view's centre: the map stays where it is.
+          api.emitFix(
+            const PositionFixDto(
+              pos: LatLonDto(lat: 20, lon: 70),
+              sogKn: 5,
+              accuracyM: 5,
+              timeMs: 1766000000000,
+              source: FixSourceDto.device,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          final before = MarksLayer.debugListBuilds;
+          for (var i = 0; i < 3; i++) {
+            api.emitFix(
+              PositionFixDto(
+                pos: const LatLonDto(lat: 20, lon: 70),
+                sogKn: 5.0 + i,
+                accuracyM: 5,
+                timeMs: 1766000000000 + i,
+                source: FixSourceDto.device,
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(MarksLayer.debugListBuilds, before);
+          // A move of the view does rebuild it.
+          map.move(const LatLng(21, 71), 4);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(MarksLayer.debugListBuilds, greaterThan(before));
         });
       });
     }

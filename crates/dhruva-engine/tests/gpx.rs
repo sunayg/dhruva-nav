@@ -282,6 +282,33 @@ fn import_names_notes_and_bad_items() {
     );
     // Skipped items leave no rows behind.
     assert_eq!(all_rows(&dir), 2 + 1 + 2);
+    assert_eq!(r.skipped_count, 2, "an empty route and a one-point track");
+}
+
+#[test]
+fn skipped_count_counts_dropped_points_not_notes() {
+    let (dir, _clock, e) = setup();
+    // A point whose time is bad is kept (only the time goes: a note); a
+    // point off the globe is dropped (counted).
+    let body = "<trk><name>T</name><trkseg>\
+                <trkpt lat=\"10\" lon=\"20\"><time>not a time</time></trkpt>\
+                <trkpt lat=\"10.1\" lon=\"20\"/>\
+                <trkpt lat=\"99\" lon=\"20\"/></trkseg></trk>";
+    let f = write_gpx(dir.path(), "t.gpx", body);
+    let r = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!(r.tracks, 1);
+    assert_eq!(r.skipped_count, 1, "{:?}", r.skipped);
+    assert!(r.skipped.len() >= 2, "both are told: {:?}", r.skipped);
+    // Only a dropped time: nothing was skipped.
+    let g = write_gpx(
+        dir.path(),
+        "u.gpx",
+        "<wpt lat=\"1\" lon=\"2\"><name>Z</name><time>never</time></wpt>",
+    );
+    let r = e.gpx_import(&g, &sel_all(&e, &g)).unwrap();
+    assert_eq!(r.waypoints, 1);
+    assert_eq!(r.skipped_count, 0, "{:?}", r.skipped);
+    assert!(!r.skipped.is_empty(), "the note is still there");
 }
 
 #[test]

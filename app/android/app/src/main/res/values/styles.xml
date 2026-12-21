@@ -15,4 +15,6 @@
     <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+    <!-- OpenFileActivity: no window at all; it forwards and finishes. -->
+    <style name="TrampolineTheme" parent="@android:style/Theme.NoDisplay"/>
 </resources>

@@ -34,7 +34,11 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyLockScreen()
-        openedUri = viewedUri(intent)
+        // A recreated activity (savedInstanceState) or one restored from
+        // the recents list has an old VIEW intent: that file was handled.
+        val stale = savedInstanceState != null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!stale) openedUri = viewedUri(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -48,23 +52,76 @@ class MainActivity : FlutterActivity() {
     private fun viewedUri(intent: Intent?): Uri? =
         if (intent?.action == Intent.ACTION_VIEW) intent.data else null
 
+    /** A copy is refused above this (1 GiB), in Dart too. */
+    private val copyLimit = 1L shl 30
+
+    /** A reported or real size over [copyLimit]. */
+    private class TooBig(name: String) : Exception("$name is larger than 1 GiB")
+
+    /** [name] as a plain file name; "import.gpx" if nothing usable. */
+    private fun safeName(name: String?): String {
+        val base = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.code >= 0x20 && it.code != 0x7f }.trim()
+        val bad = base.isEmpty() || base == "." || base == ".." ||
+            (name ?: "").contains('\u0000') ||
+            base.toByteArray(Charsets.UTF_8).size > 255
+        return if (bad) "import.gpx" else base
+    }
+
     /**
-     * Copy the opened file into cache/gpx-import (the engine reads paths,
-     * not content URIs). Dart's cache folder is the same one.
+     * Copy the opened file into cache/gpx-import/<id>/<name> (the engine
+     * reads paths, not content URIs; Dart's cache folder is the same one,
+     * and a folder of its own means two files never share a path). Stops
+     * at 1 GiB and deletes the partial copy on any failure. Throws a
+     * [CopyFailed] that carries the file name.
      */
     private fun copyToCache(uri: Uri): String {
         var name: String? = null
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) name = it.getString(0)
+        var size = -1L
+        contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null, null, null,
+        )?.use {
+            if (it.moveToFirst()) {
+                name = it.getString(0)
+                if (!it.isNull(1)) size = it.getLong(1)
+            }
         }
-        val safe = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
-            .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "opened.gpx"
-        val dir = File(cacheDir, "gpx-import").apply { mkdirs() }
-        val out = File(dir, safe)
-        val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("no stream")
-        input.use { i -> out.outputStream().use { i.copyTo(it) } }
-        return out.path
+        val safe = safeName(name)
+        try {
+            if (size > copyLimit) throw TooBig(safe)
+            val dir = File(File(cacheDir, "gpx-import"), java.util.UUID.randomUUID().toString())
+            dir.mkdirs()
+            val out = File(dir, safe)
+            try {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("no stream")
+                input.use { i ->
+                    out.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = i.read(buf)
+                            if (n < 0) break
+                            total += n
+                            // Whatever size was reported: stop at 1 GiB + 1.
+                            if (total > copyLimit) throw TooBig(safe)
+                            o.write(buf, 0, n)
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                dir.deleteRecursively()
+                throw e
+            }
+            return out.path
+        } catch (e: Exception) {
+            throw CopyFailed(safe, e.message ?: e.javaClass.simpleName)
+        }
     }
+
+    private class CopyFailed(val fileName: String, message: String) : Exception(message)
 
     /**
      * Show over the lock screen and turn the screen on, only while the
@@ -104,10 +161,13 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             Thread {
-                val path = try { copyToCache(uri) } catch (e: Exception) { null }
+                var path: String? = null
+                var failure: CopyFailed? = null
+                try { path = copyToCache(uri) } catch (e: CopyFailed) { failure = e } catch (e: Exception) { failure = CopyFailed("the file", e.message ?: "unreadable") }
                 runOnUiThread {
                     if (path != null) result.success(path)
-                    else result.error("open_file", "Could not read the file", null)
+                    // Dart words it: "Could not open <name>: <message>".
+                    else result.error("open_file", failure?.message, failure?.fileName)
                 }
             }.start()
         }

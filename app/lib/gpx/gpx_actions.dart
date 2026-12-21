@@ -5,34 +5,71 @@
 library;
 
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart'
-    show MethodChannel, MissingPluginException;
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../engine/engine_api.dart';
+import '../engine/ids.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/dhruva_sheet.dart';
 import 'gpx_import_sheet.dart';
-
-/// Dhruva itself reads at most this many track points from one file.
-const gpxMaxPoints = 2000000;
 
 const _importDir = 'gpx-import';
 const _exportDir = 'gpx-export';
 
 /// The files GPX needs, behind one interface so tests need no disk or
 /// picker.
+/// A file chosen for import. [isCopy] is true for a copy in the cache (the
+/// only kind the app deletes); false for the user's own file, used in
+/// place.
+class GpxPick {
+  const GpxPick(this.path, {required this.isCopy});
+  final String path;
+  final bool isCopy;
+}
+
+/// A file the system picker gave.
+class PickedGpx {
+  const PickedGpx({
+    required this.name,
+    this.path,
+    this.size,
+    required this.open,
+  });
+  final String name;
+  final String? path;
+  final int? size;
+  final Stream<List<int>> Function() open;
+}
+
+/// The save dialog, in the two forms the platforms have.
+abstract class GpxSaveDialog {
+  bool get streams;
+  Future<Uri?> saveBare(String fileName);
+  Future<Uri?> saveStream(String fileName, Stream<Uint8List> data);
+}
+
+/// A copy would be more than [gpxCopyLimitBytes].
+class GpxTooBig implements Exception {
+  const GpxTooBig(this.name);
+  final String name;
+  @override
+  String toString() => '$name is larger than 1 GiB';
+}
+
+const gpxCopyLimitBytes = 1 << 30;
+
 abstract class GpxFiles {
-  /// Ask the user for a GPX file and copy it into `{cache}/gpx-import/`.
-  /// The copy's path, or null if cancelled. Throws if no picker can be
-  /// shown.
-  Future<String?> pickForImport();
+  /// Ask the user for a GPX file.
+  Future<GpxPick?> pickForImport();
 
   /// Where the engine writes an export before it is saved:
   /// `{cache}/gpx-export/{fileName}`.
@@ -46,67 +83,140 @@ abstract class GpxFiles {
   Future<void> delete(String path);
 }
 
-/// The real files: the system picker and the app's cache folder.
+/// The real files: the system picker and the app's cache folder. The
+/// parts that touch the system can be replaced, for tests.
 class DefaultGpxFiles implements GpxFiles {
-  const DefaultGpxFiles();
+  const DefaultGpxFiles({
+    this.cacheDir,
+    this.isAndroid,
+    this.picker,
+    this.saveDialog,
+  });
 
-  @override
-  Future<String?> pickForImport() async {
-    final picked = await FilePicker.pickFile(
+  final Future<Directory> Function()? cacheDir;
+  final bool? isAndroid;
+  final Future<PickedGpx?> Function()? picker;
+  final GpxSaveDialog? saveDialog;
+
+  Future<Directory> _cache() => (cacheDir ?? getTemporaryDirectory)();
+
+  static Future<PickedGpx?> _systemPick() async {
+    final f = await FilePicker.pickFile(
       dialogTitle: 'Import GPX',
       type: FileType.any,
     );
-    if (picked == null) return null;
-    return copyToImportCache(
-      await getTemporaryDirectory(),
-      picked.name,
-      picked.readAsByteStream(),
+    if (f == null) return null;
+    return PickedGpx(
+      name: f.name,
+      path: f.path,
+      size: f.lengthSync(),
+      open: f.readAsByteStream,
     );
+  }
+
+  /// On Linux the chosen path goes to the engine as it is (design 2.5): no
+  /// copy, and nothing of the user's is ever deleted. On Android the file
+  /// has no usable path, so it is copied to the cache.
+  @override
+  Future<GpxPick?> pickForImport() async {
+    final picked = await (picker ?? _systemPick)();
+    if (picked == null) return null;
+    final own = picked.path;
+    if (!(isAndroid ?? Platform.isAndroid) && own != null) {
+      return GpxPick(own, isCopy: false);
+    }
+    final size = picked.size;
+    if (size != null && size > gpxCopyLimitBytes) {
+      throw GpxTooBig(picked.name);
+    }
+    final path = await copyToImportCache(
+      await _cache(),
+      picked.name,
+      picked.open(),
+    );
+    return GpxPick(path, isCopy: true);
   }
 
   @override
   Future<String> exportPath(String fileName) async {
-    final dir = Directory(
-      '${(await getTemporaryDirectory()).path}/$_exportDir',
-    );
+    final dir = Directory('${(await _cache()).path}/$_exportDir/${newId()}');
     await dir.create(recursive: true);
     return '${dir.path}/${safeGpxName(fileName)}';
   }
 
+  /// Streams where the platform can (Android); otherwise the dialog only
+  /// gives a path and the file is copied there, so the export never sits
+  /// in memory whole.
   @override
   Future<bool> saveExport(String tempPath, String fileName) async {
+    final dialog = saveDialog ?? const _SystemSaveDialog();
     final file = File(tempPath);
-    const mime = 'application/gpx+xml';
-    final Uri? saved;
-    if (FilePicker.supportsSaveFileFromStream) {
-      saved = await FilePicker.saveFileFromStream(
-        fileName: fileName,
-        mimeType: mime,
-        dialogTitle: 'Save GPX',
-        data: file.openRead().map(
-          (c) => c is Uint8List ? c : Uint8List.fromList(c),
-        ),
+    if (dialog.streams) {
+      final saved = await dialog.saveStream(
+        fileName,
+        file.openRead().map((c) => c is Uint8List ? c : Uint8List.fromList(c)),
       );
-    } else {
-      saved = await FilePicker.saveFile(
-        fileName: fileName,
-        mimeType: mime,
-        dialogTitle: 'Save GPX',
-        bytes: await file.readAsBytes(),
-      );
+      return saved != null;
     }
-    return saved != null;
+    final uri = await dialog.saveBare(fileName);
+    if (uri == null) return false;
+    if (uri.scheme != 'file') {
+      throw UnsupportedError('cannot save to ${uri.scheme}: here');
+    }
+    await file.copy(uri.toFilePath());
+    return true;
   }
 
+  /// Deletes a cache copy (its folder too). Anything outside the GPX cache
+  /// folders is left alone.
   @override
   Future<void> delete(String path) async {
     try {
-      final f = File(path);
-      if (await f.exists()) await f.delete();
+      final cache = await _cache();
+      for (final d in [_importDir, _exportDir]) {
+        final root = '${cache.path}/$d/';
+        if (!path.startsWith(root) || path.contains('..')) continue;
+        final parts = path.substring(root.length).split('/');
+        final target = parts.length >= 2 ? '$root${parts.first}' : path;
+        final type = FileSystemEntity.typeSync(target);
+        if (type == FileSystemEntityType.directory) {
+          await Directory(target).delete(recursive: true);
+        } else if (type == FileSystemEntityType.file) {
+          await File(target).delete();
+        }
+        return;
+      }
+      debugPrint('Dhruva: not a cache copy, kept: $path');
     } catch (e) {
       debugPrint('Dhruva: could not delete $path: $e');
     }
   }
+}
+
+class _SystemSaveDialog implements GpxSaveDialog {
+  const _SystemSaveDialog();
+  static const _mime = 'application/gpx+xml';
+
+  @override
+  bool get streams => FilePicker.supportsSaveFileFromStream;
+
+  /// Without bytes: the dialog only gives where to write.
+  @override
+  Future<Uri?> saveBare(String fileName) => FilePicker.saveFile(
+    fileName: fileName,
+    mimeType: _mime,
+    dialogTitle: 'Save GPX',
+    bytes: Uint8List(0),
+  );
+
+  @override
+  Future<Uri?> saveStream(String fileName, Stream<Uint8List> data) =>
+      FilePicker.saveFileFromStream(
+        fileName: fileName,
+        mimeType: _mime,
+        dialogTitle: 'Save GPX',
+        data: data,
+      );
 }
 
 /// Empty the GPX cache folders (copies left by a crash or a kill). Never
@@ -129,38 +239,58 @@ Future<void> clearGpxCache(Directory cache) async {
   }
 }
 
-/// Copy [bytes] into `{cache}/gpx-import/` under a safe form of [name].
+/// Copy [bytes] into `{cache}/gpx-import/<id>/<name>`: its own folder, so
+/// two files of one name never meet and the engine's messages still show
+/// the real file name. Stops once more than [maxBytes] have come, and
+/// deletes the partial copy on any failure.
 Future<String> copyToImportCache(
   Directory cache,
   String name,
-  Stream<List<int>> bytes,
-) async {
-  final dir = Directory('${cache.path}/$_importDir');
+  Stream<List<int>> bytes, {
+  int maxBytes = gpxCopyLimitBytes,
+}) async {
+  final dir = Directory('${cache.path}/$_importDir/${newId()}');
   await dir.create(recursive: true);
   final file = File('${dir.path}/${safeGpxName(name)}');
   final sink = file.openWrite();
+  var total = 0;
   try {
-    await sink.addStream(bytes);
+    await for (final chunk in bytes) {
+      total += chunk.length;
+      if (total > maxBytes) throw GpxTooBig(safeGpxName(name));
+      sink.add(chunk);
+      await sink.flush();
+    }
     await sink.close();
   } catch (_) {
     try {
       await sink.close();
-      await file.delete();
+    } catch (_) {}
+    try {
+      await dir.delete(recursive: true);
     } catch (_) {}
     rethrow;
   }
   return file.path;
 }
 
-/// [name] cut down to a plain file name: no folders, no control
-/// characters; a default if nothing is left.
+/// [name] as a plain file name: no folders, no control characters. A name
+/// with nothing usable, with a NUL, or over 255 bytes (what a file system
+/// takes) becomes `import.gpx`.
 String safeGpxName(String name) {
+  if (name.contains('\u0000')) return 'import.gpx';
   final base = name
       .split(RegExp(r'[/\\]'))
       .last
-      .replaceAll(RegExp(r'[\x00-\x1f]'), '')
+      .replaceAll(RegExp(r'[\x01-\x1f]'), '')
       .trim();
-  return base.isEmpty || base == '.' || base == '..' ? 'file.gpx' : base;
+  if (base.isEmpty ||
+      base == '.' ||
+      base == '..' ||
+      utf8.encode(base).length > 255) {
+    return 'import.gpx';
+  }
+  return base;
 }
 
 /// `dhruva-<what>.gpx` with [what] as plain lower-case words.
@@ -178,19 +308,8 @@ String groupThousands(int n) =>
 
 String _count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
 
-/// How many items the report's skipped lines stand for ("12 more not
-/// listed" counts as 12).
-int gpxSkippedCount(List<String> lines) {
-  final more = RegExp(r'^(\d+) more not listed$');
-  var n = 0;
-  for (final l in lines) {
-    final m = more.firstMatch(l);
-    n += m == null ? 1 : int.parse(m[1]!);
-  }
-  return n;
-}
-
-/// "12 marks, 2 routes, 1 track imported; 3 skipped — show".
+/// "12 marks, 2 routes, 1 track imported; 3 skipped — show". The count
+/// is the engine's.
 String gpxSummaryText(GpxImportReportDto r, {required bool expanded}) {
   final parts = [
     if (r.waypoints > 0) _count(r.waypoints, 'mark', 'marks'),
@@ -200,10 +319,12 @@ String gpxSummaryText(GpxImportReportDto r, {required bool expanded}) {
   final done = parts.isEmpty
       ? 'Nothing imported'
       : '${parts.join(', ')} imported';
-  final skipped = gpxSkippedCount(r.skipped);
-  if (skipped == 0) return done;
-  return '$done; $skipped skipped — ${expanded ? 'hide' : 'show'}';
+  if (r.skippedCount == 0) return done;
+  return '$done; ${r.skippedCount} skipped — ${expanded ? 'hide' : 'show'}';
 }
+
+/// True while an export runs (the Export buttons are off then).
+final gpxExportBusy = ValueNotifier<bool>(false);
 
 /// Tracks the import running under a sheet, so the cache copy is not
 /// deleted while the engine still reads it.
@@ -217,10 +338,11 @@ void _say(BuildContext context, String message) {
     ..showSnackBar(SnackBar(content: Text(message)));
 }
 
-/// Pick a file (unless [path] is given: opened from outside), show the
-/// preview sheet and import what the user checks. The cache copy is
-/// deleted at the end, whatever happens. [onShow] gets the imported box
-/// when the user taps "Show on chart".
+/// Pick a file (unless [path] is given: a cache copy of a file opened from
+/// outside), show the preview sheet and import what the user checks. Only
+/// cache copies are deleted, at the end, whatever happens; the user's own
+/// file never is. [onShow] gets the imported box when the user taps "Show
+/// on chart".
 Future<void> importGpx(
   BuildContext context, {
   required EngineApi api,
@@ -228,21 +350,25 @@ Future<void> importGpx(
   String? path,
   ValueChanged<BoundsDto>? onShow,
 }) async {
-  var picked = path;
-  if (picked == null) {
+  var pick = path == null ? null : GpxPick(path, isCopy: true);
+  if (pick == null) {
     try {
-      picked = await files.pickForImport();
+      pick = await files.pickForImport();
     } catch (e) {
       if (context.mounted) {
         _say(context, 'Could not open the file: ${errorText(e)}');
       }
       return;
     }
-    if (picked == null) return;
+    if (pick == null) return;
   }
-  final file = picked;
+  final chosen = pick;
+  Future<void> cleanUp() async {
+    if (chosen.isCopy) await files.delete(chosen.path);
+  }
+
   if (!context.mounted) {
-    await files.delete(file);
+    await cleanUp();
     return;
   }
   final job = GpxImportJob();
@@ -252,17 +378,18 @@ Future<void> importGpx(
       context: context,
       isScrollControlled: true,
       bodyScrolls: true,
+      // The sheet cannot be dragged away: it holds the import open.
+      enableDrag: false,
       constraints: BoxConstraints(
         maxHeight:
             MediaQuery.sizeOf(context).height *
             DhruvaSizes.of(context).sheetMaxScreenFraction,
       ),
-      builder: (sheet) => GpxImportSheet(api: api, path: file, job: job),
+      builder: (sheet) => GpxImportSheet(api: api, path: chosen.path, job: job),
     );
   } finally {
-    // The sheet may be closed under a running import.
     await job.done;
-    await files.delete(file);
+    await cleanUp();
   }
   if (show != null) onShow?.call(show);
 }
@@ -276,12 +403,15 @@ Future<void> exportGpx(
   required ExportSelectionDto sel,
   required String fileName,
 }) async {
+  // One export at a time: a double tap must not start a second.
+  if (gpxExportBusy.value) return;
+  gpxExportBusy.value = true;
   try {
     if (sel.tracks == null || sel.tracks!.isNotEmpty) {
-      final points = await api.gpxExportPointCount(sel);
-      if (points > gpxMaxPoints) {
+      final check = await api.gpxExportCheck(sel);
+      if (check.tooMany) {
         if (!context.mounted) return;
-        if (!await _confirmBigExport(context, points)) return;
+        if (!await _confirmBigExport(context, check)) return;
       }
     }
     final temp = await files.exportPath(fileName);
@@ -303,17 +433,22 @@ Future<void> exportGpx(
     }
   } catch (e) {
     if (context.mounted) _say(context, 'Could not export: ${errorText(e)}');
+  } finally {
+    gpxExportBusy.value = false;
   }
 }
 
-Future<bool> _confirmBigExport(BuildContext context, int points) async {
+Future<bool> _confirmBigExport(
+  BuildContext context,
+  GpxExportCheckDto check,
+) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
       title: const Text('Very large export'),
       content: Text(
-        'This export holds ${groupThousands(points)} track points. Dhruva '
-        'reads at most ${groupThousands(gpxMaxPoints)} points from one '
+        'This export holds ${groupThousands(check.points)} track points. Dhruva '
+        'reads at most ${groupThousands(check.limit)} points from one '
         'file, so it could not read this file back. Export track by track '
         'instead: use Export on each track.',
       ),
@@ -374,52 +509,83 @@ class GpxButtons extends StatelessWidget {
           icon: const Icon(Icons.file_download),
           label: const Text('Import GPX'),
         ),
-        OutlinedButton.icon(
-          key: const Key('exportGpxButton'),
-          style: style,
-          onPressed: () => exportGpx(
-            context,
-            api: api,
-            files: files,
-            sel: export,
-            fileName: gpxExportName(exportName),
+        ValueListenableBuilder<bool>(
+          valueListenable: gpxExportBusy,
+          builder: (context, busy, _) => OutlinedButton.icon(
+            key: const Key('exportGpxButton'),
+            style: style,
+            onPressed: busy
+                ? null
+                : () => exportGpx(
+                    context,
+                    api: api,
+                    files: files,
+                    sel: export,
+                    fileName: gpxExportName(exportName),
+                  ),
+            icon: const Icon(Icons.file_upload),
+            label: const Text('Export'),
           ),
-          icon: const Icon(Icons.file_upload),
-          label: const Text('Export'),
         ),
       ],
     );
   }
 }
 
+/// A GPX file opened from outside: its cache path, or why it failed.
+class OpenedFile {
+  const OpenedFile.path(String this.path) : error = null;
+  const OpenedFile.error(String this.error) : path = null;
+  final String? path;
+  final String? error;
+}
+
 /// GPX files opened from outside ("Open with Dhruva" on Android). The
-/// native side copies the file into `{cache}/gpx-import/` when asked and
-/// says where. The cache is emptied first, so a stale copy never meets a
-/// new one.
+/// native side copies the file into `{cache}/gpx-import/<id>/` when asked
+/// and says where. The cache is emptied first (at start), so a stale copy
+/// never meets a new one.
 class OpenedGpx {
-  static const _channel = MethodChannel('org.dhruvanav.dhruva/open_file');
-  final _paths = StreamController<String>();
+  OpenedGpx({MethodChannel? channel, Future<String?> Function()? take})
+    : _channel =
+          channel ?? const MethodChannel('org.dhruvanav.dhruva/open_file') {
+    _takeCall = take ?? () => _channel.invokeMethod<String>('take');
+  }
 
-  /// Paths of copies waiting to be imported. Buffered until listened to.
-  Stream<String> get paths => _paths.stream;
+  final MethodChannel _channel;
+  late final Future<String?> Function() _takeCall;
+  final _files = StreamController<OpenedFile>();
+  Future<void> _cleaned = Future.value();
 
-  /// Start listening. The first look for an opened file waits for
-  /// [cleaned] (the cache clean-up).
+  /// Files waiting to be imported, or why one failed. Buffered until
+  /// listened to.
+  Stream<OpenedFile> get files => _files.stream;
+
+  /// Start listening. Nothing is taken before [cleaned] (the cache
+  /// clean-up) is done, whichever side asks first.
   void start(Future<void> cleaned) {
+    _cleaned = cleaned.catchError((Object _) {});
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'opened') await _take();
+      if (call.method == 'opened') {
+        await _cleaned;
+        await _take();
+      }
     });
-    unawaited(cleaned.then((_) => _take()));
+    unawaited(_cleaned.then((_) => _take()));
   }
 
   Future<void> _take() async {
     try {
-      final path = await _channel.invokeMethod<String>('take');
-      if (path != null) _paths.add(path);
+      final path = await _takeCall();
+      if (path != null) _files.add(OpenedFile.path(path));
     } on MissingPluginException {
       // Not Android: nothing opens files here.
+    } on PlatformException catch (e) {
+      final name = e.details is String ? e.details as String : 'the file';
+      _files.add(
+        OpenedFile.error('Could not open $name: ${e.message ?? e.code}'),
+      );
     } catch (e) {
-      debugPrint('Dhruva: could not take the opened file: $e');
+      _files.add(OpenedFile.error('Could not open the file: $e'));
     }
   }
 }

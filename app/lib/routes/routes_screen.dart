@@ -215,7 +215,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(
+              horizontal: DhruvaSizes.of(context).pagePad,
+            ),
             child: Align(
               alignment: Alignment.centerLeft,
               child: GpxButtons(

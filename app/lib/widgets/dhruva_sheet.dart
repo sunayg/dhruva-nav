@@ -17,9 +17,13 @@ Future<T?> showDhruvaSheet<T>({
   /// The body scrolls by itself (a list). When false, the body is put in a
   /// scroll view, so the header can never push it off a short screen.
   bool bodyScrolls = false,
+
+  /// False holds the sheet open against a drag (no drag handle then).
+  bool enableDrag = true,
 }) => showModalBottomSheet<T>(
   context: context,
-  showDragHandle: true,
+  showDragHandle: enableDrag,
+  enableDrag: enableDrag,
   isScrollControlled: isScrollControlled,
   constraints: constraints,
   builder: (sheet) => Column(

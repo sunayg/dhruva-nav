@@ -14,6 +14,7 @@ import 'mark_symbols.dart';
 import '../mob/mob_symbol.dart';
 import '../mob/mob_text.dart' show mobTarget;
 import '../mob/mob_watch.dart';
+import '../gpx/gpx_actions.dart' show groupThousands;
 import '../theme.dart';
 
 LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
@@ -136,31 +137,116 @@ class NumberedDot extends StatelessWidget {
   }
 }
 
-/// Stand-alone waypoints (marks). Each is a 48 dp target.
-class MarksLayer extends StatelessWidget {
+/// The most marks drawn at once. Past it the rest are left out (and the
+/// layer says so); zooming in brings them back.
+const maxMarksDrawn = 300;
+
+/// Marks show their names from this zoom level.
+const marksLabelZoom = 11.0;
+
+/// Stand-alone waypoints (marks). Each is a 48 dp target. Only the marks
+/// in view are built, at most [maxMarksDrawn], and the list is kept until
+/// the marks or the view change (a position fix does not rebuild it).
+class MarksLayer extends StatefulWidget {
   const MarksLayer({super.key, required this.marks, required this.onTap});
+
+  /// How many times the marker list was built (for tests).
+  static int debugListBuilds = 0;
 
   final List<WaypointDto> marks;
   final void Function(WaypointDto mark) onTap;
 
   @override
+  State<MarksLayer> createState() => _MarksLayerState();
+}
+
+class _MarksLayerState extends State<MarksLayer> {
+  List<WaypointDto>? _forMarks;
+  LatLngBounds? _forBounds;
+  double? _forZoom;
+  ColorScheme? _forScheme;
+  List<Marker> _markers = const [];
+  int _inView = 0;
+
+  @override
   Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
     final scheme = Theme.of(context).colorScheme;
-    return MarkerLayer(
-      markers: [
-        for (final m in marks)
-          Marker(
-            point: toLatLng(m.pos),
-            width: 120,
-            height: 72,
+    final bounds = camera.visibleBounds;
+    final same =
+        identical(_forMarks, widget.marks) &&
+        _forBounds == bounds &&
+        _forZoom == camera.zoom &&
+        _forScheme == scheme;
+    if (!same) {
+      _forMarks = widget.marks;
+      _forBounds = bounds;
+      _forZoom = camera.zoom;
+      _forScheme = scheme;
+      _build(bounds, camera.zoom >= marksLabelZoom, scheme);
+    }
+    final sizes = DhruvaSizes.of(context);
+    return Stack(
+      children: [
+        MarkerLayer(markers: _markers),
+        if (_inView > _markers.length)
+          Align(
             alignment: Alignment.topCenter,
-            child: GestureDetector(
-              key: Key('mark_${m.id}'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () => onTap(m),
-              child: Column(
-                children: [
-                  MarkSymbolIcon(sym: m.sym, size: 44, color: scheme.primary),
+            child: Padding(
+              padding: EdgeInsets.all(sizes.pagePad),
+              child: Material(
+                key: const Key('marksHiddenNote'),
+                color: scheme.surface,
+                child: Padding(
+                  padding: EdgeInsets.all(sizes.pagePad / 2),
+                  child: Text(
+                    'Showing ${_markers.length} of ${groupThousands(_inView)} '
+                    'marks here. Zoom in to see more.',
+                    style: TextStyle(color: scheme.onSurface),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  void _build(LatLngBounds bounds, bool labels, ColorScheme scheme) {
+    MarksLayer.debugListBuilds++;
+    // A margin so marks at the edge are not cut off.
+    final padLat = (bounds.north - bounds.south) * 0.1;
+    final padLon = (bounds.east - bounds.west) * 0.1;
+    final south = bounds.south - padLat;
+    final north = bounds.north + padLat;
+    final west = bounds.west - padLon;
+    final east = bounds.east + padLon;
+    final out = <Marker>[];
+    var inView = 0;
+    for (final m in widget.marks) {
+      final p = toLatLng(m.pos);
+      if (p.latitude < south ||
+          p.latitude > north ||
+          p.longitude < west ||
+          p.longitude > east) {
+        continue;
+      }
+      inView++;
+      if (out.length >= maxMarksDrawn) continue;
+      out.add(
+        Marker(
+          point: p,
+          width: 120,
+          height: labels ? 72 : 48,
+          alignment: Alignment.topCenter,
+          child: GestureDetector(
+            key: Key('mark_${m.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => widget.onTap(m),
+            child: Column(
+              children: [
+                MarkSymbolIcon(sym: m.sym, size: 44, color: scheme.primary),
+                if (labels)
                   Text(
                     m.name,
                     maxLines: 1,
@@ -171,12 +257,14 @@ class MarksLayer extends StatelessWidget {
                       backgroundColor: scheme.surface.withAlpha(0xB0),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ),
-      ],
-    );
+        ),
+      );
+    }
+    _markers = out;
+    _inView = inView;
   }
 }
 

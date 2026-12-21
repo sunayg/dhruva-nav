@@ -15,11 +15,15 @@ pub struct Limits {
     pub depth: usize,
 }
 
+/// Most track points one file may hold. Dhruva reads no more, so an export
+/// above it could not be read back.
+pub const TRACK_POINT_LIMIT: usize = 2_000_000;
+
 impl Default for Limits {
     fn default() -> Self {
         Limits {
             file_bytes: 1 << 30,
-            track_points: 2_000_000,
+            track_points: TRACK_POINT_LIMIT,
             marks: 100_000,
             routes: 10_000,
             route_points: 10_000,
@@ -57,6 +61,11 @@ pub struct GpxTrackHead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub text: String,
+    /// How many items or points were dropped for this problem: 1 for a
+    /// point that is left out, 0 for a note about text that was cut or a
+    /// time that was dropped from a point that is kept. A closing line
+    /// about unlisted problems carries the dropped ones among them.
+    pub skipped: usize,
 }
 
 /// The sink asks the reader to stop (for example a write failed).

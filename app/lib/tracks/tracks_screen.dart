@@ -107,7 +107,12 @@ class _TracksScreenState extends State<TracksScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            padding: EdgeInsets.fromLTRB(
+              DhruvaSizes.of(context).pagePad,
+              DhruvaSizes.of(context).pagePad,
+              DhruvaSizes.of(context).pagePad,
+              0,
+            ),
             child: Align(
               alignment: Alignment.centerLeft,
               child: GpxButtons(

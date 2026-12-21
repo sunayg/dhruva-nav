@@ -196,9 +196,10 @@ abstract class EngineApi {
   /// sends `dataChanged` when something was imported.
   Future<GpxImportReportDto> gpxImport(String path, GpxSelectionDto sel);
 
-  /// How many track points an export of [sel] holds (the app warns above
-  /// 2,000,000, which Dhruva itself reads).
-  Future<int> gpxExportPointCount(ExportSelectionDto sel);
+  /// How many track points an export of [sel] holds, and whether that is
+  /// more than Dhruva itself reads from one file (the engine owns the
+  /// limit).
+  Future<GpxExportCheckDto> gpxExportCheck(ExportSelectionDto sel);
 
   /// Write [sel] as GPX 1.1 to [path]. Returns how many marks or points
   /// were left out because their position could not be written.
@@ -500,8 +501,8 @@ class BridgeEngineApi extends EngineApi {
   Future<GpxImportReportDto> gpxImport(String path, GpxSelectionDto sel) =>
       _engine.gpxImport(path: path, sel: sel);
   @override
-  Future<int> gpxExportPointCount(ExportSelectionDto sel) =>
-      _engine.gpxExportPointCount(sel: sel);
+  Future<GpxExportCheckDto> gpxExportCheck(ExportSelectionDto sel) =>
+      _engine.gpxExportCheck(sel: sel);
   @override
   Future<int> gpxExport(ExportSelectionDto sel, String path) =>
       _engine.gpxExport(sel: sel, path: path);

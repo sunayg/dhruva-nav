@@ -50,7 +50,7 @@ class DhruvaApp extends StatefulWidget {
 
   /// Paths of GPX files opened from outside ("Open with"), already copied
   /// to the cache. Each opens the import preview.
-  final Stream<String>? openedGpx;
+  final Stream<OpenedFile>? openedGpx;
 
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;

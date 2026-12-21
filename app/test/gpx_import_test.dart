@@ -11,6 +11,7 @@ import 'package:dhruva/marks/marks_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -186,7 +187,7 @@ void main() {
           await app(tester);
           await openPreview(tester);
           expect(files.calls.first, 'pick');
-          expect(api.gpxPreviewPaths, ['/cache/gpx-import/trip.gpx']);
+          expect(api.gpxPreviewPaths, ['/cache/gpx-import/u1/trip.gpx']);
         });
 
         testWidgets('cancelled_picker_does_nothing', (tester) async {
@@ -279,7 +280,7 @@ void main() {
           await tester.tap(find.byKey(const Key('importButton')));
           await tester.pumpAndSettle();
           final (path, sel) = api.gpxImports.single;
-          expect(path, '/cache/gpx-import/trip.gpx');
+          expect(path, '/cache/gpx-import/u1/trip.gpx');
           expect(sel.waypoints, [0]);
           expect(sel.routes, [0]);
           expect(sel.tracks, isEmpty);
@@ -303,10 +304,12 @@ void main() {
             waypoints: 12,
             routes: 2,
             tracks: 1,
+            skippedCount: 3,
             skipped: [
               'mark "A": already in Dhruva',
               'mark "B": already in Dhruva',
-              '1 more not listed',
+              // The count comes from the engine, not from this text.
+              '9 more not listed',
             ],
             bounds: _bounds,
           );
@@ -323,7 +326,7 @@ void main() {
           await tester.tap(find.byKey(const Key('importSummary')));
           await tester.pumpAndSettle();
           expect(find.text('mark "A": already in Dhruva'), findsOneWidget);
-          expect(find.text('1 more not listed'), findsOneWidget);
+          expect(find.text('9 more not listed'), findsOneWidget);
           expect(
             tester.getSize(find.byKey(const Key('importSummary'))).height,
             greaterThanOrEqualTo(minTarget),
@@ -332,7 +335,7 @@ void main() {
           expect(files.deleted, isEmpty);
           await tester.tap(find.byKey(const Key('importDoneButton')));
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/trip.gpx']);
+          expect(files.deleted, ['/cache/gpx-import/u1/trip.gpx']);
         });
 
         testWidgets('summary_without_skips_and_truncated_file', (tester) async {
@@ -340,6 +343,7 @@ void main() {
             waypoints: 1,
             routes: 0,
             tracks: 0,
+            skippedCount: 0,
             skipped: [],
             truncated: 'trip.gpx ends early: 4 items were read',
           );
@@ -367,18 +371,24 @@ void main() {
           await openPreview(tester);
           await tester.tap(find.byKey(const Key('importButton')));
           await tester.pumpAndSettle();
-          expect(find.textContaining('disk full'), findsOneWidget);
+          expect(
+            find.text('trip.gpx: import failed: disk full'),
+            findsOneWidget,
+          );
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/trip.gpx']);
+          expect(files.deleted, ['/cache/gpx-import/u1/trip.gpx']);
         });
 
-        testWidgets('copy_is_kept_while_the_import_runs', (tester) async {
+        testWidgets('sheet_cannot_be_dismissed_while_importing', (
+          tester,
+        ) async {
           api.gpxImportGate = Completer<void>();
           api.gpxImportResult = const GpxImportReportDto(
             waypoints: 1,
             routes: 0,
             tracks: 0,
+            skippedCount: 0,
             skipped: [],
           );
           await app(tester);
@@ -386,14 +396,70 @@ void main() {
           await tester.tap(find.byKey(const Key('importButton')));
           await tester.pump(const Duration(milliseconds: 100));
           expect(find.byKey(const Key('importProgress')), findsOneWidget);
-          // The sheet is closed under the import (barrier tap): the engine
-          // still reads the file, so it must not be deleted yet.
+          final sheet = find.byKey(const Key('gpxImportSheet'));
+          // Barrier tap, drag down and the back button all do nothing.
           await tester.tapAt(const Offset(10, 10));
           await tester.pump(const Duration(milliseconds: 400));
+          expect(sheet, findsOneWidget, reason: 'barrier');
+          await tester.drag(sheet, const Offset(0, 600));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(sheet, findsOneWidget, reason: 'drag');
+          await tester.binding.handlePopRoute();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(sheet, findsOneWidget, reason: 'back');
+          // The engine still reads the copy: it must not be deleted.
           expect(files.deleted, isEmpty);
           api.gpxImportGate!.complete();
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/trip.gpx']);
+          expect(sheet, findsOneWidget, reason: 'the summary is up');
+          await tester.tap(find.byKey(const Key('importDoneButton')));
+          await tester.pumpAndSettle();
+          expect(sheet, findsNothing);
+          expect(files.deleted, ['/cache/gpx-import/u1/trip.gpx']);
+        });
+
+        testWidgets('the_users_own_file_is_used_in_place_and_never_deleted', (
+          tester,
+        ) async {
+          // Linux: the picker's path goes to the engine as it is.
+          files.picked = '/home/me/Documents/trip.gpx';
+          files.pickedIsCopy = false;
+          await app(tester);
+          await openPreview(tester);
+          expect(api.gpxPreviewPaths, ['/home/me/Documents/trip.gpx']);
+          await tester.tap(find.byKey(const Key('importButton')));
+          await tester.pumpAndSettle();
+          expect(api.gpxImports.single.$1, '/home/me/Documents/trip.gpx');
+          await tester.tap(find.byKey(const Key('importDoneButton')));
+          await tester.pumpAndSettle();
+          expect(files.deleted, isEmpty);
+          // Nor on cancel, nor after a bad file.
+          await tester.tap(importButton);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('cancelImportButton')));
+          await tester.pumpAndSettle();
+          expect(files.deleted, isEmpty);
+          api.gpxPreviewError = const BridgeError(
+            kind: BridgeErrorKind.badFile,
+            message: 'trip.gpx: not a GPX file',
+          );
+          await tester.tap(importButton);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('cancelImportButton')));
+          await tester.pumpAndSettle();
+          expect(files.deleted, isEmpty);
+        });
+
+        testWidgets('preview_error_names_the_file_unless_the_engine_did', (
+          tester,
+        ) async {
+          api.gpxPreviewError = const BridgeError(
+            kind: BridgeErrorKind.store,
+            message: 'database is locked',
+          );
+          await app(tester);
+          await openPreview(tester);
+          expect(find.text('trip.gpx: database is locked'), findsOneWidget);
         });
 
         testWidgets('show_on_chart_fits_bounds', (tester) async {
@@ -401,6 +467,7 @@ void main() {
             waypoints: 2,
             routes: 0,
             tracks: 0,
+            skippedCount: 0,
             skipped: [],
             bounds: _bounds,
           );
@@ -427,6 +494,7 @@ void main() {
             waypoints: 1,
             routes: 0,
             tracks: 0,
+            skippedCount: 0,
             skipped: [],
             bounds: BoundsDto(south: 36, west: -6, north: 36, east: -6),
           );
@@ -447,6 +515,7 @@ void main() {
             waypoints: 2,
             routes: 0,
             tracks: 0,
+            skippedCount: 0,
             skipped: [],
             bounds: BoundsDto(
               south: -17,
@@ -480,7 +549,7 @@ void main() {
           expect(find.byKey(const Key('importButton')), findsNothing);
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/trip.gpx']);
+          expect(files.deleted, ['/cache/gpx-import/u1/trip.gpx']);
           expect(api.gpxImports, isEmpty);
         });
 
@@ -490,7 +559,7 @@ void main() {
           expect(files.deleted, isEmpty);
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/trip.gpx']);
+          expect(files.deleted, ['/cache/gpx-import/u1/trip.gpx']);
           expect(api.gpxImports, isEmpty);
           expect(find.byKey(const Key('gpxImportSheet')), findsNothing);
         });
@@ -526,15 +595,15 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.byType(AlertDialog), findsNothing);
           final (sel, path) = api.gpxExports.single;
-          expect(path, '/cache/gpx-export/dhruva-tracks.gpx');
+          expect(path, '/cache/gpx-export/e1/dhruva-tracks.gpx');
           expect(sel.tracks, isNull); // all tracks
           expect(sel.waypoints, isEmpty);
           expect(sel.routes, isEmpty);
           expect(files.saved, [
-            ('/cache/gpx-export/dhruva-tracks.gpx', 'dhruva-tracks.gpx'),
+            ('/cache/gpx-export/e1/dhruva-tracks.gpx', 'dhruva-tracks.gpx'),
           ]);
           // The temp file goes either way.
-          expect(files.deleted, ['/cache/gpx-export/dhruva-tracks.gpx']);
+          expect(files.deleted, ['/cache/gpx-export/e1/dhruva-tracks.gpx']);
         });
 
         testWidgets('export_one_track_by_its_own_button', (tester) async {
@@ -551,7 +620,34 @@ void main() {
           expect(sel.tracks, ['t1']);
           expect(sel.routes, isEmpty);
           expect(sel.waypoints, isEmpty);
-          expect(path, '/cache/gpx-export/dhruva-day-one.gpx');
+          expect(path, '/cache/gpx-export/e1/dhruva-day-one.gpx');
+        });
+
+        testWidgets('a_second_export_tap_while_one_runs_does_nothing', (
+          tester,
+        ) async {
+          api.gpxExportGate = Completer<void>();
+          await app(tester);
+          await openMenuItem(tester, 'Marks');
+          await tester.tap(exportButton);
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(exportButton, warnIfMissed: false);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(api.gpxExports, hasLength(1));
+          expect(files.calls.where((c) => c == 'exportPath'), hasLength(1));
+          expect(
+            tester.widget<OutlinedButton>(exportButton).onPressed,
+            isNull,
+            reason: 'the button is off while an export runs',
+          );
+          api.gpxExportGate!.complete();
+          await tester.pumpAndSettle();
+          expect(files.saved, hasLength(1));
+          // Done: Export works again, with a new temp path.
+          await tester.tap(exportButton);
+          await tester.pumpAndSettle();
+          expect(api.gpxExports, hasLength(2));
+          expect(api.gpxExports[0].$2, isNot(api.gpxExports[1].$2));
         });
 
         testWidgets('export_says_what_was_left_out', (tester) async {
@@ -579,7 +675,7 @@ void main() {
           await tester.tap(exportButton);
           await tester.pumpAndSettle();
           expect(find.byType(SnackBar), findsNothing);
-          expect(files.deleted, ['/cache/gpx-export/dhruva-marks.gpx']);
+          expect(files.deleted, ['/cache/gpx-export/e1/dhruva-marks.gpx']);
         });
 
         testWidgets('export_error_is_told', (tester) async {
@@ -593,7 +689,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.textContaining('disk full'), findsOneWidget);
           expect(files.saved, isEmpty);
-          expect(files.deleted, ['/cache/gpx-export/dhruva-marks.gpx']);
+          expect(files.deleted, ['/cache/gpx-export/e1/dhruva-marks.gpx']);
         });
 
         testWidgets('night_preview_no_white_and_warning_colour', (
@@ -648,8 +744,39 @@ void main() {
           expect(generation(), g + 1);
         });
 
+        testWidgets('open_with_error_shows_a_snackbar_naming_the_file', (
+          tester,
+        ) async {
+          final opened = StreamController<OpenedFile>();
+          addTearDown(opened.close);
+          tester.view.physicalSize = const Size(800, 2400);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              gpxFiles: files,
+              openedGpx: opened.stream,
+              initialMode: mode,
+              initialSize: run == _Run.comfortable
+                  ? UiSize.comfortable
+                  : UiSize.compact,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          opened.add(
+            const OpenedFile.error('Could not open trip.gpx: no space'),
+          );
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(
+            find.text('Could not open trip.gpx: no space'),
+            findsOneWidget,
+          );
+          expect(api.gpxPreviewPaths, isEmpty);
+        });
+
         testWidgets('open_with_a_file_opens_the_preview', (tester) async {
-          final opened = StreamController<String>();
+          final opened = StreamController<OpenedFile>();
           addTearDown(opened.close);
           if (run == _Run.linux) {
             debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -670,15 +797,15 @@ void main() {
             ),
           );
           await tester.pump(const Duration(milliseconds: 100));
-          opened.add('/cache/gpx-import/shared.gpx');
+          opened.add(const OpenedFile.path('/cache/gpx-import/u2/shared.gpx'));
           await tester.pumpAndSettle();
-          expect(api.gpxPreviewPaths, ['/cache/gpx-import/shared.gpx']);
+          expect(api.gpxPreviewPaths, ['/cache/gpx-import/u2/shared.gpx']);
           // No picker: the file came from outside.
           expect(files.calls, isNot(contains('pick')));
           expect(find.byKey(const Key('gpxImportSheet')), findsOneWidget);
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
-          expect(files.deleted, ['/cache/gpx-import/shared.gpx']);
+          expect(files.deleted, ['/cache/gpx-import/u2/shared.gpx']);
         });
       });
     }
@@ -707,21 +834,282 @@ void main() {
       await clearGpxCache(Directory('${cache.path}/nowhere'));
     });
 
-    test('copy_goes_into_the_import_folder_under_a_safe_name', () async {
+    test('copy_goes_into_its_own_folder_under_a_safe_name', () async {
       final path = await copyToImportCache(
         cache,
         '../../etc/trip.gpx',
         Stream.value([60, 103, 112, 120, 62]),
       );
-      expect(path, '${cache.path}/gpx-import/trip.gpx');
+      final rel = path.substring(cache.path.length + 1).split('/');
+      expect(rel.first, 'gpx-import');
+      expect(rel.length, 3, reason: 'gpx-import/<id>/<name>');
+      expect(rel.last, 'trip.gpx');
       expect(File(path).readAsStringSync(), '<gpx>');
     });
 
+    test('two_copies_of_the_same_name_do_not_share_a_path', () async {
+      final a = await copyToImportCache(cache, 'trip.gpx', Stream.value([1]));
+      final b = await copyToImportCache(cache, 'trip.gpx', Stream.value([2]));
+      expect(a, isNot(b));
+      expect(a.split('/').last, b.split('/').last);
+      expect(File(a).readAsBytesSync(), [1]);
+      expect(File(b).readAsBytesSync(), [2]);
+    });
+
+    test('a_copy_stops_one_byte_past_the_limit_and_leaves_nothing', () async {
+      var read = 0;
+      Stream<List<int>> endless() async* {
+        while (true) {
+          read += 4;
+          yield [1, 2, 3, 4];
+        }
+      }
+
+      await expectLater(
+        copyToImportCache(cache, 'big.gpx', endless(), maxBytes: 10),
+        throwsA(isA<GpxTooBig>()),
+      );
+      // It did not read on without end: the limit plus one chunk.
+      expect(read, lessThanOrEqualTo(10 + 4));
+      final dir = Directory('${cache.path}/gpx-import');
+      final left = dir.existsSync()
+          ? dir.listSync(recursive: true).whereType<File>()
+          : <File>[];
+      expect(left, isEmpty, reason: 'the partial file is deleted');
+    });
+
+    test('a_copy_of_exactly_the_limit_is_kept', () async {
+      final path = await copyToImportCache(
+        cache,
+        'ok.gpx',
+        Stream.value(List.filled(10, 7)),
+        maxBytes: 10,
+      );
+      expect(File(path).lengthSync(), 10);
+    });
+
+    test('a_failing_stream_deletes_the_partial_copy', () async {
+      Stream<List<int>> broken() async* {
+        yield [1, 2];
+        throw const FileSystemException('read failed');
+      }
+
+      await expectLater(
+        copyToImportCache(cache, 'b.gpx', broken()),
+        throwsA(isA<FileSystemException>()),
+      );
+      final files = Directory('${cache.path}/gpx-import')
+          .listSync(recursive: true)
+          .whereType<File>();
+      expect(files, isEmpty);
+    });
+
     test('a_name_with_nothing_usable_gets_a_default', () {
-      expect(safeGpxName(''), 'file.gpx');
-      expect(safeGpxName('..'), 'file.gpx');
+      expect(safeGpxName(''), 'import.gpx');
+      expect(safeGpxName('..'), 'import.gpx');
       expect(safeGpxName('a/b\\c.gpx'), 'c.gpx');
       expect(safeGpxName('Day 1 é.gpx'), 'Day 1 é.gpx');
+      expect(safeGpxName('a\u0000b.gpx'), 'import.gpx');
+      // 255 bytes is the longest name a file system takes.
+      expect(safeGpxName('${'x' * 251}.gpx'), '${'x' * 251}.gpx');
+      expect(safeGpxName('${'x' * 252}.gpx'), 'import.gpx');
+      expect(safeGpxName('${'é' * 128}.gpx'), 'import.gpx');
+    });
+
+    group('default files', () {
+      late _FakeSaveDialog dialog;
+      late PickedGpx? picked;
+      var opened = 0;
+
+      DefaultGpxFiles make({required bool android}) => DefaultGpxFiles(
+        cacheDir: () async => cache,
+        isAndroid: android,
+        picker: () async => picked,
+        saveDialog: dialog,
+      );
+
+      setUp(() {
+        dialog = _FakeSaveDialog();
+        opened = 0;
+        picked = PickedGpx(
+          name: 'trip.gpx',
+          path: '/home/me/Documents/trip.gpx',
+          size: 5,
+          open: () {
+            opened++;
+            return Stream.value([60, 103, 112, 120, 62]);
+          },
+        );
+      });
+
+      test('linux_uses_the_chosen_path_and_copies_nothing', () async {
+        final pick = await make(android: false).pickForImport();
+        expect(pick!.path, '/home/me/Documents/trip.gpx');
+        expect(pick.isCopy, isFalse);
+        expect(opened, 0, reason: 'the file is not read');
+        expect(Directory('${cache.path}/gpx-import').existsSync(), isFalse);
+      });
+
+      test('android_copies_to_the_cache', () async {
+        final pick = await make(android: true).pickForImport();
+        expect(pick!.isCopy, isTrue);
+        expect(pick.path, startsWith('${cache.path}/gpx-import/'));
+        expect(pick.path, endsWith('/trip.gpx'));
+        expect(File(pick.path).readAsStringSync(), '<gpx>');
+      });
+
+      test('a_cancelled_picker_gives_null', () async {
+        picked = null;
+        expect(await make(android: true).pickForImport(), isNull);
+      });
+
+      test('a_file_reported_over_1_gib_is_refused_unread', () async {
+        picked = PickedGpx(
+          name: 'huge.gpx',
+          size: gpxCopyLimitBytes + 1,
+          open: () {
+            opened++;
+            return const Stream.empty();
+          },
+        );
+        await expectLater(
+          make(android: true).pickForImport(),
+          throwsA(
+            isA<GpxTooBig>().having(
+              (e) => e.toString(),
+              'message',
+              'huge.gpx is larger than 1 GiB',
+            ),
+          ),
+        );
+        expect(opened, 0);
+      });
+
+      test('delete_only_removes_cache_copies_and_their_folder', () async {
+        final own = File('${cache.path}/own.gpx')..writeAsStringSync('x');
+        final pick = await make(android: true).pickForImport();
+        final folder = File(pick!.path).parent;
+        final f = make(android: true);
+        await f.delete(own.path);
+        expect(own.existsSync(), isTrue, reason: 'not a cache copy');
+        await f.delete(pick.path);
+        expect(File(pick.path).existsSync(), isFalse);
+        expect(folder.existsSync(), isFalse);
+        expect(Directory('${cache.path}/gpx-import').existsSync(), isTrue);
+      });
+
+      test('export_paths_are_unique_per_export', () async {
+        final f = make(android: false);
+        final a = await f.exportPath('dhruva-marks.gpx');
+        final b = await f.exportPath('dhruva-marks.gpx');
+        expect(a, isNot(b));
+        expect(a, startsWith('${cache.path}/gpx-export/'));
+        expect(a, endsWith('/dhruva-marks.gpx'));
+      });
+
+      test('linux_save_asks_for_a_path_only_and_copies_the_file', () async {
+        final f = make(android: false);
+        final temp = await f.exportPath('dhruva-marks.gpx');
+        File(temp)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('<gpx/>');
+        final target = File('${cache.path}/chosen.gpx');
+        dialog
+          ..streams = false
+          ..bareTarget = target.path;
+        expect(await f.saveExport(temp, 'dhruva-marks.gpx'), isTrue);
+        expect(dialog.bareCalls, 1);
+        expect(dialog.streamCalls, 0, reason: 'nothing is read into memory');
+        expect(target.readAsStringSync(), '<gpx/>');
+      });
+
+      test('linux_save_cancelled_copies_nothing', () async {
+        final f = make(android: false);
+        final temp = await f.exportPath('dhruva-marks.gpx');
+        File(temp)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('<gpx/>');
+        dialog.bareTarget = null;
+        expect(await f.saveExport(temp, 'dhruva-marks.gpx'), isFalse);
+      });
+
+      test('android_save_streams_the_file', () async {
+        final f = make(android: true);
+        final temp = await f.exportPath('dhruva-marks.gpx');
+        File(temp)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('<gpx/>');
+        dialog.streams = true;
+        expect(await f.saveExport(temp, 'dhruva-marks.gpx'), isTrue);
+        expect(dialog.streamCalls, 1);
+        expect(dialog.bareCalls, 0);
+        expect(dialog.streamed, [60, 103, 112, 120, 47, 62]);
+      });
+    });
+
+    group('opened files', () {
+      const channel = MethodChannel('test/open_file');
+
+      setUp(TestWidgetsFlutterBinding.ensureInitialized);
+
+      Future<void> ring() async {
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(
+                const MethodCall('opened'),
+              ),
+              (_) {},
+            );
+      }
+
+      test('a_file_opened_early_waits_for_the_cache_clean_up', () async {
+        var taken = 0;
+        final cleaned = Completer<void>();
+        final opened = OpenedGpx(
+          channel: channel,
+          take: () async {
+            taken++;
+            return '/cache/gpx-import/u/a.gpx';
+          },
+        )..start(cleaned.future);
+        final got = <OpenedFile>[];
+        opened.files.listen(got.add);
+        // Not awaited: the handler waits for the clean-up.
+        unawaited(ring());
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(taken, 0, reason: 'the clean-up is not done');
+        cleaned.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(taken, greaterThan(0));
+        expect(got.first.path, '/cache/gpx-import/u/a.gpx');
+      });
+
+      test('a_failed_open_is_told_with_the_file_name', () async {
+        final opened = OpenedGpx(
+          channel: channel,
+          take: () async => throw PlatformException(
+            code: 'open_file',
+            message: 'no space left',
+            details: 'trip.gpx',
+          ),
+        )..start(Future.value());
+        final got = await opened.files.first;
+        expect(got.path, isNull);
+        expect(got.error, 'Could not open trip.gpx: no space left');
+      });
+
+      test('a_failed_open_without_a_name_says_the_file', () async {
+        final opened = OpenedGpx(
+          channel: channel,
+          take: () async =>
+              throw PlatformException(code: 'open_file', message: 'bad'),
+        )..start(Future.value());
+        expect(
+          (await opened.files.first).error,
+          'Could not open the file: bad',
+        );
+      });
     });
 
     test('export_file_names_are_plain', () {
@@ -736,4 +1124,32 @@ void main() {
       expect(groupThousands(1200), '1,200');
     });
   });
+}
+
+/// A scripted save dialog: records which kind of save was asked for.
+class _FakeSaveDialog implements GpxSaveDialog {
+  @override
+  bool streams = false;
+  String? bareTarget;
+  int bareCalls = 0;
+  int streamCalls = 0;
+  final streamed = <int>[];
+
+  @override
+  Future<Uri?> saveBare(String fileName) async {
+    bareCalls++;
+    final t = bareTarget;
+    if (t == null) return null;
+    File(t).writeAsBytesSync(const []); // as the picker does with no bytes
+    return Uri.file(t);
+  }
+
+  @override
+  Future<Uri?> saveStream(String fileName, Stream<Uint8List> data) async {
+    streamCalls++;
+    await for (final c in data) {
+      streamed.addAll(c);
+    }
+    return Uri.parse('content://saved/$fileName');
+  }
 }

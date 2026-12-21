@@ -6,7 +6,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../mob/mob_symbol.dart';
+import '../theme.dart';
 
 enum MarkSymbol { pin, circle, anchor, mob, danger, fuel, marina, flag, fish }
 
@@ -31,6 +31,9 @@ const _icons = <MarkSymbol, IconData>{
   MarkSymbol.pin: Icons.place,
   MarkSymbol.circle: Icons.circle,
   MarkSymbol.anchor: Icons.anchor,
+  // A past MOB (imported, or one of the engine's own, saved with `mob`) is
+  // an ordinary outlined pin, never the live MOB symbol.
+  MarkSymbol.mob: Icons.place_outlined,
   MarkSymbol.danger: Icons.warning,
   MarkSymbol.fuel: Icons.local_gas_station,
   MarkSymbol.marina: Icons.directions_boat,
@@ -51,7 +54,9 @@ MarkSymbol markSymbolFor(String? sym) {
   return _names[key] ?? MarkSymbol.circle;
 }
 
-/// A mark's symbol in one colour from the theme (no white at night).
+/// A mark's symbol in one colour from the theme (no white at night). A
+/// past MOB is drawn in the caution colour, never in the live MOB colour
+/// (in Night [color] itself is that red).
 class MarkSymbolIcon extends StatelessWidget {
   const MarkSymbolIcon({
     super.key,
@@ -65,11 +70,11 @@ class MarkSymbolIcon extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => switch (markSymbolFor(sym)) {
-    MarkSymbol.mob => SizedBox.square(
-      dimension: size,
-      child: CustomPaint(painter: MobSymbolPainter(color)),
-    ),
-    final s => Icon(_icons[s], size: size, color: color),
-  };
+  Widget build(BuildContext context) {
+    final s = markSymbolFor(sym);
+    final colour = s == MarkSymbol.mob
+        ? Theme.of(context).extension<DhruvaColors>()?.warning ?? color
+        : color;
+    return Icon(_icons[s], size: size, color: colour);
+  }
 }

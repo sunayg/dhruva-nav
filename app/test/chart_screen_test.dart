@@ -251,6 +251,7 @@ void main() {
       Future<void> pumpMag(
         WidgetTester tester, {
         BearingMode bearings = BearingMode.trueOnly,
+        MapController? map,
       }) async {
         if (linux) {
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -260,7 +261,12 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         await tester.pumpWidget(
-          DhruvaApp(api: api, initialSize: size, initialBearings: bearings),
+          DhruvaApp(
+            api: api,
+            initialSize: size,
+            initialBearings: bearings,
+            mapController: map,
+          ),
         );
         await tester.pump(const Duration(milliseconds: 100));
       }
@@ -296,7 +302,12 @@ void main() {
           ),
         );
         api.magVar = 2.5;
-        await pumpMag(tester);
+        // Marks are drawn only where the chart is looking.
+        final map = MapController();
+        addTearDown(map.dispose);
+        await pumpMag(tester, map: map);
+        map.move(const LatLng(18.92, 72.83), 14);
+        await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(find.byKey(const Key('mark_m1')));
         await tester.pumpAndSettle();
         expect(find.text('Var 2°30′ E'), findsOneWidget);

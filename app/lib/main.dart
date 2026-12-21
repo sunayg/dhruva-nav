@@ -78,7 +78,7 @@ typedef _Started = ({
   ({UiSize size, bool instrumentsFolded, BearingMode bearings}) ui,
   UiPrefsStore uiStore,
   TidePrefsController tidePrefs,
-  Stream<String> openedGpx,
+  Stream<OpenedFile> openedGpx,
 });
 
 Future<_Started> _openEngine() async {
@@ -127,7 +127,7 @@ Future<_Started> _openEngine() async {
     ui: ui,
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
-    openedGpx: opened.paths,
+    openedGpx: opened.files,
   );
 }
 

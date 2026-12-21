@@ -979,6 +979,7 @@ class FakeEngineApi extends EngineApi {
     waypoints: 0,
     routes: 0,
     tracks: 0,
+    skippedCount: 0,
     skipped: [],
   );
   Object? gpxImportError;
@@ -991,6 +992,9 @@ class FakeEngineApi extends EngineApi {
   int gpxPointCount = 0;
   int gpxExportSkipped = 0;
   Object? gpxExportError;
+
+  /// Holds an export open until it completes.
+  Completer<void>? gpxExportGate;
   final gpxExports = <(ExportSelectionDto, String)>[];
   final gpxCountQueries = <ExportSelectionDto>[];
 
@@ -1016,14 +1020,20 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  Future<int> gpxExportPointCount(ExportSelectionDto sel) async {
+  Future<GpxExportCheckDto> gpxExportCheck(ExportSelectionDto sel) async {
     gpxCountQueries.add(sel);
-    return gpxPointCount;
+    // The engine owns the limit (dhruva_gpx::TRACK_POINT_LIMIT).
+    return GpxExportCheckDto(
+      points: gpxPointCount,
+      limit: 2000000,
+      tooMany: gpxPointCount > 2000000,
+    );
   }
 
   @override
   Future<int> gpxExport(ExportSelectionDto sel, String path) async {
     gpxExports.add((sel, path));
+    await gpxExportGate?.future;
     if (gpxExportError != null) throw gpxExportError!;
     return gpxExportSkipped;
   }

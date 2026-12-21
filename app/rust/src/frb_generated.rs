@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -386117721;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1622271945;
 
 // Section: executor
 
@@ -1286,7 +1286,7 @@ fn wire__crate__api__DhruvaEngine_gpx_export_impl(
         },
     )
 }
-fn wire__crate__api__DhruvaEngine_gpx_export_point_count_impl(
+fn wire__crate__api__DhruvaEngine_gpx_export_check_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1294,7 +1294,7 @@ fn wire__crate__api__DhruvaEngine_gpx_export_point_count_impl(
 ) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "DhruvaEngine_gpx_export_point_count",
+            debug_name: "DhruvaEngine_gpx_export_check",
             port: Some(port_),
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
@@ -1329,10 +1329,8 @@ fn wire__crate__api__DhruvaEngine_gpx_export_point_count_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::DhruvaEngine::gpx_export_point_count(
-                        &*api_that_guard,
-                        api_sel,
-                    )?;
+                    let output_ok =
+                        crate::api::DhruvaEngine::gpx_export_check(&*api_that_guard, api_sel)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -4563,6 +4561,20 @@ impl SseDecode for crate::api::FollowStatusDto {
     }
 }
 
+impl SseDecode for crate::api::GpxExportCheckDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_points = <u32>::sse_decode(deserializer);
+        let mut var_limit = <u32>::sse_decode(deserializer);
+        let mut var_tooMany = <bool>::sse_decode(deserializer);
+        return crate::api::GpxExportCheckDto {
+            points: var_points,
+            limit: var_limit,
+            too_many: var_tooMany,
+        };
+    }
+}
+
 impl SseDecode for crate::api::GpxImportReportDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4570,6 +4582,7 @@ impl SseDecode for crate::api::GpxImportReportDto {
         let mut var_routes = <u32>::sse_decode(deserializer);
         let mut var_tracks = <u32>::sse_decode(deserializer);
         let mut var_skipped = <Vec<String>>::sse_decode(deserializer);
+        let mut var_skippedCount = <u32>::sse_decode(deserializer);
         let mut var_bounds = <Option<crate::api::BoundsDto>>::sse_decode(deserializer);
         let mut var_truncated = <Option<String>>::sse_decode(deserializer);
         return crate::api::GpxImportReportDto {
@@ -4577,6 +4590,7 @@ impl SseDecode for crate::api::GpxImportReportDto {
             routes: var_routes,
             tracks: var_tracks,
             skipped: var_skipped,
+            skipped_count: var_skippedCount,
             bounds: var_bounds,
             truncated: var_truncated,
         };
@@ -5747,12 +5761,9 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         4 => wire__crate__api__DhruvaEngine_add_tide_files_impl(port, ptr, rust_vec_len, data_len),
         26 => wire__crate__api__DhruvaEngine_gpx_export_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__DhruvaEngine_gpx_export_point_count_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
+        27 => {
+            wire__crate__api__DhruvaEngine_gpx_export_check_impl(port, ptr, rust_vec_len, data_len)
+        }
         28 => wire__crate__api__DhruvaEngine_gpx_import_impl(port, ptr, rust_vec_len, data_len),
         29 => wire__crate__api__DhruvaEngine_gpx_preview_impl(port, ptr, rust_vec_len, data_len),
         37 => wire__crate__api__DhruvaEngine_load_magnetic_model_impl(
@@ -6273,6 +6284,25 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FollowStatusDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::GpxExportCheckDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.points.into_into_dart().into_dart(),
+            self.limit.into_into_dart().into_dart(),
+            self.too_many.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::GpxExportCheckDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::GpxExportCheckDto>
+    for crate::api::GpxExportCheckDto
+{
+    fn into_into_dart(self) -> crate::api::GpxExportCheckDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::GpxImportReportDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6280,6 +6310,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::GpxImportReportDto {
             self.routes.into_into_dart().into_dart(),
             self.tracks.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
+            self.skipped_count.into_into_dart().into_dart(),
             self.bounds.into_into_dart().into_dart(),
             self.truncated.into_into_dart().into_dart(),
         ]
@@ -7323,6 +7354,15 @@ impl SseEncode for crate::api::FollowStatusDto {
     }
 }
 
+impl SseEncode for crate::api::GpxExportCheckDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.points, serializer);
+        <u32>::sse_encode(self.limit, serializer);
+        <bool>::sse_encode(self.too_many, serializer);
+    }
+}
+
 impl SseEncode for crate::api::GpxImportReportDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7330,6 +7370,7 @@ impl SseEncode for crate::api::GpxImportReportDto {
         <u32>::sse_encode(self.routes, serializer);
         <u32>::sse_encode(self.tracks, serializer);
         <Vec<String>>::sse_encode(self.skipped, serializer);
+        <u32>::sse_encode(self.skipped_count, serializer);
         <Option<crate::api::BoundsDto>>::sse_encode(self.bounds, serializer);
         <Option<String>>::sse_encode(self.truncated, serializer);
     }

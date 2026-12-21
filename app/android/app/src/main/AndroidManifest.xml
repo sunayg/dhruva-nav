@@ -55,23 +55,36 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- "Open with Dhruva" for GPX files from email, chat or a file
-                 manager (design 2.6). Most apps give application/gpx+xml.
-                 Some give application/octet-stream, so those are matched
-                 by a name ending in .gpx (pathPattern has no "optional
-                 part", hence the variants for names with more dots). -->
+        </activity>
+        <!-- "Open with Dhruva" for GPX files from email, chat or a file
+             manager (design 2.6). The filters sit on a trampoline with no
+             screen, not on MainActivity, so the app's own task is never
+             started or reset by another app's intent. It forwards the
+             intent to MainActivity (singleTop) and finishes at once. -->
+        <activity
+            android:name=".OpenFileActivity"
+            android:exported="true"
+            android:theme="@style/TrampolineTheme"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <!-- Most apps give application/gpx+xml. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="content"/>
                 <data android:scheme="file"/>
                 <data android:mimeType="application/gpx+xml"/>
             </intent-filter>
+            <!-- Best effort only: some apps give application/octet-stream,
+                 and those are matched by a name ending in .gpx. Android's
+                 pathPattern has no "optional part" (hence the variants for
+                 names with more dots), and a content URI often has no file
+                 name in its path, so this filter misses some files. Such
+                 files can still be opened with Import in the app. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="content"/>
                 <data android:scheme="file"/>
                 <data android:host="*"/>

@@ -76,7 +76,7 @@ class ChartScreen extends StatefulWidget {
   final GpxFiles? gpxFiles;
 
   /// GPX files opened from outside, already copied to the cache.
-  final Stream<String>? openedGpx;
+  final Stream<OpenedFile>? openedGpx;
 
   final EngineApi api;
 
@@ -130,7 +130,7 @@ class _ChartScreenState extends State<ChartScreen> {
     () => _chartsGeneration,
   );
   StreamSubscription<EngineEventDto>? _sub;
-  StreamSubscription<String>? _openedSub;
+  StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
   bool _mapReady = false;
   late final TidePrefsController _tidePrefs =
@@ -946,8 +946,14 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// A GPX file another app opened with Dhruva: the same preview.
-  void _importOpened(String path) {
+  void _importOpened(OpenedFile file) {
     if (!mounted) return;
+    final path = file.path;
+    if (path == null) {
+      // The copy failed: say so, never silence.
+      _say(file.error ?? 'Could not open the file');
+      return;
+    }
     importGpx(
       context,
       api: widget.api,

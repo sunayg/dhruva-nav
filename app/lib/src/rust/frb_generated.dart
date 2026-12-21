@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -386117721;
+  int get rustContentHash => -1622271945;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -173,7 +173,7 @@ abstract class RustLibApi extends BaseApi {
     required String path,
   });
 
-  Future<int> crateApiDhruvaEngineGpxExportPointCount({
+  Future<GpxExportCheckDto> crateApiDhruvaEngineGpxExportCheck({
     required DhruvaEngine that,
     required ExportSelectionDto sel,
   });
@@ -1284,7 +1284,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<int> crateApiDhruvaEngineGpxExportPointCount({
+  Future<GpxExportCheckDto> crateApiDhruvaEngineGpxExportCheck({
     required DhruvaEngine that,
     required ExportSelectionDto sel,
   }) {
@@ -1305,19 +1305,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_u_32,
+          decodeSuccessData: sse_decode_gpx_export_check_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
-        constMeta: kCrateApiDhruvaEngineGpxExportPointCountConstMeta,
+        constMeta: kCrateApiDhruvaEngineGpxExportCheckConstMeta,
         argValues: [that, sel],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiDhruvaEngineGpxExportPointCountConstMeta =>
+  TaskConstMeta get kCrateApiDhruvaEngineGpxExportCheckConstMeta =>
       const TaskConstMeta(
-        debugName: "DhruvaEngine_gpx_export_point_count",
+        debugName: "DhruvaEngine_gpx_export_check",
         argNames: ["that", "sel"],
       );
 
@@ -3699,18 +3699,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GpxExportCheckDto dco_decode_gpx_export_check_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return GpxExportCheckDto(
+      points: dco_decode_u_32(arr[0]),
+      limit: dco_decode_u_32(arr[1]),
+      tooMany: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
   GpxImportReportDto dco_decode_gpx_import_report_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return GpxImportReportDto(
       waypoints: dco_decode_u_32(arr[0]),
       routes: dco_decode_u_32(arr[1]),
       tracks: dco_decode_u_32(arr[2]),
       skipped: dco_decode_list_String(arr[3]),
-      bounds: dco_decode_opt_box_autoadd_bounds_dto(arr[4]),
-      truncated: dco_decode_opt_String(arr[5]),
+      skippedCount: dco_decode_u_32(arr[4]),
+      bounds: dco_decode_opt_box_autoadd_bounds_dto(arr[5]),
+      truncated: dco_decode_opt_String(arr[6]),
     );
   }
 
@@ -4981,6 +4995,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GpxExportCheckDto sse_decode_gpx_export_check_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_points = sse_decode_u_32(deserializer);
+    var var_limit = sse_decode_u_32(deserializer);
+    var var_tooMany = sse_decode_bool(deserializer);
+    return GpxExportCheckDto(
+      points: var_points,
+      limit: var_limit,
+      tooMany: var_tooMany,
+    );
+  }
+
+  @protected
   GpxImportReportDto sse_decode_gpx_import_report_dto(
     SseDeserializer deserializer,
   ) {
@@ -4989,6 +5018,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_routes = sse_decode_u_32(deserializer);
     var var_tracks = sse_decode_u_32(deserializer);
     var var_skipped = sse_decode_list_String(deserializer);
+    var var_skippedCount = sse_decode_u_32(deserializer);
     var var_bounds = sse_decode_opt_box_autoadd_bounds_dto(deserializer);
     var var_truncated = sse_decode_opt_String(deserializer);
     return GpxImportReportDto(
@@ -4996,6 +5026,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       routes: var_routes,
       tracks: var_tracks,
       skipped: var_skipped,
+      skippedCount: var_skippedCount,
       bounds: var_bounds,
       truncated: var_truncated,
     );
@@ -6582,6 +6613,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_gpx_export_check_dto(
+    GpxExportCheckDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.points, serializer);
+    sse_encode_u_32(self.limit, serializer);
+    sse_encode_bool(self.tooMany, serializer);
+  }
+
+  @protected
   void sse_encode_gpx_import_report_dto(
     GpxImportReportDto self,
     SseSerializer serializer,
@@ -6591,6 +6633,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.routes, serializer);
     sse_encode_u_32(self.tracks, serializer);
     sse_encode_list_String(self.skipped, serializer);
+    sse_encode_u_32(self.skippedCount, serializer);
     sse_encode_opt_box_autoadd_bounds_dto(self.bounds, serializer);
     sse_encode_opt_String(self.truncated, serializer);
   }
@@ -7640,11 +7683,13 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     path: path,
   );
 
-  /// How many track points an export of `sel` would hold.
-  Future<int> gpxExportPointCount({required ExportSelectionDto sel}) => RustLib
-      .instance
-      .api
-      .crateApiDhruvaEngineGpxExportPointCount(that: this, sel: sel);
+  /// How many track points an export of `sel` would hold, and whether
+  /// that is more than Dhruva reads from one file.
+  Future<GpxExportCheckDto> gpxExportCheck({required ExportSelectionDto sel}) =>
+      RustLib.instance.api.crateApiDhruvaEngineGpxExportCheck(
+        that: this,
+        sel: sel,
+      );
 
   /// Import the selected items (see `GpxSelectionDto`). Sends `DataChanged`.
   Future<GpxImportReportDto> gpxImport({

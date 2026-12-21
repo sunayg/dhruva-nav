@@ -886,6 +886,8 @@ pub struct GpxImportReportDto {
     pub routes: u32,
     pub tracks: u32,
     pub skipped: Vec<String>,
+    /// How many items or points were really left out.
+    pub skipped_count: u32,
     pub bounds: Option<BoundsDto>,
     pub truncated: Option<String>,
 }
@@ -898,9 +900,28 @@ impl From<dhruva_engine::GpxImportReport> for GpxImportReportDto {
             routes: n(r.routes),
             tracks: n(r.tracks),
             skipped: r.skipped,
+            skipped_count: n(r.skipped_count),
             bounds: r.bounds.map(Into::into),
             truncated: r.truncated,
         }
+    }
+}
+
+/// How big an export would be, and whether Dhruva could read it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpxExportCheckDto {
+    pub points: u32,
+    /// The most track points one file may hold.
+    pub limit: u32,
+    pub too_many: bool,
+}
+
+fn export_check(points: usize) -> GpxExportCheckDto {
+    let limit = dhruva_engine::gpx::TRACK_POINT_LIMIT;
+    GpxExportCheckDto {
+        points: u32::try_from(points).unwrap_or(u32::MAX),
+        limit: u32::try_from(limit).unwrap_or(u32::MAX),
+        too_many: points > limit,
     }
 }
 
@@ -1735,10 +1756,14 @@ impl DhruvaEngine {
             .into())
     }
 
-    /// How many track points an export of `sel` would hold.
-    pub fn gpx_export_point_count(&self, sel: ExportSelectionDto) -> Result<u32, BridgeError> {
+    /// How many track points an export of `sel` would hold, and whether
+    /// that is more than Dhruva reads from one file.
+    pub fn gpx_export_check(
+        &self,
+        sel: ExportSelectionDto,
+    ) -> Result<GpxExportCheckDto, BridgeError> {
         let n = self.engine.gpx_export_point_count(&sel.try_into()?)?;
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+        Ok(export_check(n))
     }
 
     /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
@@ -2755,6 +2780,20 @@ mod tests {
         let d = PreviewItemDto::from(item);
         assert_eq!(d.index, 3);
         assert_eq!(d.skip_reason.as_deref(), Some("already in Dhruva"));
+    }
+
+    #[test]
+    fn export_check_uses_the_engines_limit() {
+        let limit = dhruva_engine::gpx::TRACK_POINT_LIMIT;
+        let ok = export_check(limit);
+        assert!(!ok.too_many);
+        assert_eq!(ok.limit as usize, limit);
+        assert_eq!(ok.points as usize, limit);
+        let over = export_check(limit + 1);
+        assert!(over.too_many);
+        assert_eq!(over.points as usize, limit + 1);
+        // A count that does not fit u32 stays "too many".
+        assert!(export_check(usize::MAX).too_many);
     }
 
     #[test]

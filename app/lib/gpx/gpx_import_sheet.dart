@@ -64,8 +64,20 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
         _rows = _buildRows(p);
       });
     } catch (e) {
-      if (mounted) setState(() => _error = errorText(e));
+      if (mounted) setState(() => _error = _told(e));
     }
+  }
+
+  /// The file's name, as the engine saw it (the cache copy keeps it).
+  String get _name => widget.path.split('/').last;
+
+  /// An error in words. A bad file's message names the file already;
+  /// anything else gets the name in front.
+  String _told(Object e, {String? what}) {
+    if (e is BridgeError && e.kind == BridgeErrorKind.badFile) {
+      return errorText(e);
+    }
+    return '$_name: ${what == null ? '' : '$what: '}${errorText(e)}';
   }
 
   List<_Row> _buildRows(GpxPreviewDto p) {
@@ -125,7 +137,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
         if (mounted) {
           setState(() {
             _importing = false;
-            _error = 'Import failed: ${errorText(e)}';
+            _error = _told(e, what: 'import failed');
           });
         }
       },
@@ -245,8 +257,12 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
         ],
       );
     }
-    return SafeArea(
-      child: KeyedSubtree(key: const Key('gpxImportSheet'), child: body),
+    // While the engine imports, the sheet stays: the file is in use.
+    return PopScope(
+      canPop: !_importing,
+      child: SafeArea(
+        child: KeyedSubtree(key: const Key('gpxImportSheet'), child: body),
+      ),
     );
   }
 

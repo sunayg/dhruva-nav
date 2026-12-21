@@ -184,6 +184,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
 
   @protected
+  GpxExportCheckDto dco_decode_gpx_export_check_dto(dynamic raw);
+
+  @protected
   GpxImportReportDto dco_decode_gpx_import_report_dto(dynamic raw);
 
   @protected
@@ -625,6 +628,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
+
+  @protected
+  GpxExportCheckDto sse_decode_gpx_export_check_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   GpxImportReportDto sse_decode_gpx_import_report_dto(
@@ -1194,6 +1202,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_follow_status_dto(
     FollowStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gpx_export_check_dto(
+    GpxExportCheckDto self,
     SseSerializer serializer,
   );
 
