@@ -2639,6 +2639,8 @@ fn unfinished_import_cleaned_after_restart_not_in_open() {
     let t = std::time::Instant::now();
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
     let open_time = t.elapsed();
+    // The cleanup did not run inside `open`.
+    assert!(count("SELECT COUNT(*) FROM track_points2") > 0);
     eprintln!("open with 200,000 hidden points took {open_time:?}");
     // Cleanup is paced (5,000 rows per 50 ms pause), so `open` cannot have
     // waited for it.
@@ -2656,4 +2658,98 @@ fn unfinished_import_cleaned_after_restart_not_in_open() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(count("SELECT COUNT(*) FROM track_points2"), 0);
+}
+
+/// A file with one hidden track of `points` points under import id `imp1`.
+fn hidden_import_file(
+    dir: &std::path::Path,
+    clock: &FakeClock,
+    points: usize,
+) -> std::path::PathBuf {
+    drop(open(config(dir, clock)));
+    let db = dir.join("data").join("dhruva.sqlite");
+    let c = rusqlite::Connection::open(&db).unwrap();
+    insert_hidden_track(&c, "half", "imp1", points);
+    db
+}
+
+fn insert_hidden_track(c: &rusqlite::Connection, id: &str, import: &str, points: usize) {
+    c.execute_batch("BEGIN").unwrap();
+    c.execute(
+        "INSERT INTO tracks (id, name, started, length_nm, points, import_id)
+         VALUES (?1, ?1, '2026-12-20T02:00:00Z', 0.0, 0, ?2)",
+        rusqlite::params![id, import],
+    )
+    .unwrap();
+    {
+        let mut ins = c
+            .prepare(
+                "INSERT INTO track_points2 (track_id, lat, lon, time, segment, import_id)
+                 VALUES (?1, ?2, 73.8, NULL, 0, ?3)",
+            )
+            .unwrap();
+        for i in 0..points {
+            ins.execute(rusqlite::params![id, 15.0 + i as f64 * 1e-7, import])
+                .unwrap();
+        }
+    }
+    c.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn import_started_after_open_survives_cleanup() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let db = hidden_import_file(dir.path(), &clock, 60_000);
+    let _e = Engine::open(config(dir.path(), &clock)).unwrap();
+    // A new import starts while the cleanup of the old one runs.
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+    insert_hidden_track(&c, "fresh", "imp2", 100);
+    let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while count("SELECT COUNT(*) FROM tracks WHERE id = 'half'") > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cleanup did not finish"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(count("SELECT COUNT(*) FROM tracks WHERE id = 'fresh'"), 1);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM track_points2 WHERE track_id = 'fresh'"),
+        100
+    );
+}
+
+#[test]
+fn cleanup_resumes_after_drop() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let db = hidden_import_file(dir.path(), &clock, 30_000);
+    // The engine goes away right after `open`, at whatever point the cleanup
+    // has reached (it holds only a Weak, so it stops with the engine).
+    drop(Engine::open(config(dir.path(), &clock)).unwrap());
+    let _e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM tracks WHERE id = 'half'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        if left == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cleanup did not resume"
+        );
+        std::thread::yield_now();
+    }
+    let n: i64 = c
+        .query_row("SELECT COUNT(*) FROM track_points2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
 }

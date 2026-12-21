@@ -761,7 +761,8 @@ impl Store {
     pub fn backfill_track_lengths(&self, max_tracks: usize) -> Result<usize> {
         let keys: Vec<String> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id FROM tracks WHERE length_nm IS NULL OR points IS NULL LIMIT ?1",
+                "SELECT id FROM tracks WHERE (length_nm IS NULL OR points IS NULL)
+                 AND import_id IS NULL LIMIT ?1",
             )?;
             stmt.query_map([max_tracks as i64], |r| r.get(0))?
                 .collect::<std::result::Result<_, _>>()?
@@ -827,53 +828,91 @@ impl Store {
         Ok(())
     }
 
+    /// The import ids of rows still hidden (parent tables only, so it is quick).
+    pub fn unfinished_import_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT import_id FROM tracks WHERE import_id IS NOT NULL
+             UNION SELECT import_id FROM routes WHERE import_id IS NOT NULL
+             UNION SELECT import_id FROM waypoints WHERE import_id IS NOT NULL",
+        )?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
     /// Delete rows of imports that never finished (`import_id` still set),
     /// at most `chunk` rows in one transaction, so the write lock is never
     /// held long. Order: the points (`track_points2`, then `track_points`),
     /// the points of hidden routes, then the parent rows. Returns the rows
     /// deleted; 0 means nothing is left. Call it until it returns 0.
-    pub fn delete_unfinished_imports(&self, chunk: usize) -> Result<usize> {
+    /// Only rows of the given `ids` are touched (see `unfinished_import_ids`),
+    /// so an import that started after the ids were read is safe.
+    pub fn delete_unfinished_imports(&self, chunk: usize, ids: &[String]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let mut budget = chunk;
-        // (table, WHERE clause taking the budget as ?1)
-        let steps: [(&str, &str); 6] = [
+        // ?1 is the budget; ?2.. are the import ids. Only these ids are
+        // touched, so an import that started after they were read is safe.
+        let marks = (0..ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let hidden = |table: &str| format!("SELECT id FROM {table} WHERE import_id IN ({marks})");
+        let steps: [(&str, String); 6] = [
             (
                 "track_points2",
-                "seq IN (SELECT seq FROM track_points2 WHERE track_id IN
-                   (SELECT id FROM tracks WHERE import_id IS NOT NULL) LIMIT ?1)",
+                format!(
+                    "seq IN (SELECT seq FROM track_points2 WHERE track_id IN ({}) LIMIT ?1)",
+                    hidden("tracks")
+                ),
             ),
             (
                 "track_points",
-                "seq IN (SELECT seq FROM track_points WHERE track_id IN
-                   (SELECT id FROM tracks WHERE import_id IS NOT NULL) LIMIT ?1)",
+                format!(
+                    "seq IN (SELECT seq FROM track_points WHERE track_id IN ({}) LIMIT ?1)",
+                    hidden("tracks")
+                ),
             ),
             (
                 "route_points",
-                "rowid IN (SELECT rowid FROM route_points WHERE route_id IN
-                   (SELECT id FROM routes WHERE import_id IS NOT NULL) LIMIT ?1)",
+                format!(
+                    "rowid IN (SELECT rowid FROM route_points WHERE route_id IN ({}) LIMIT ?1)",
+                    hidden("routes")
+                ),
             ),
             (
                 "tracks",
-                "rowid IN (SELECT rowid FROM tracks WHERE import_id IS NOT NULL LIMIT ?1)",
+                format!(
+                    "rowid IN (SELECT rowid FROM tracks WHERE import_id IN ({marks}) LIMIT ?1)"
+                ),
             ),
             (
                 "routes",
-                "rowid IN (SELECT rowid FROM routes WHERE import_id IS NOT NULL LIMIT ?1)",
+                format!(
+                    "rowid IN (SELECT rowid FROM routes WHERE import_id IN ({marks}) LIMIT ?1)"
+                ),
             ),
             (
                 "waypoints",
-                "rowid IN (SELECT rowid FROM waypoints WHERE import_id IS NOT NULL LIMIT ?1)",
+                format!(
+                    "rowid IN (SELECT rowid FROM waypoints WHERE import_id IN ({marks}) LIMIT ?1)"
+                ),
             ),
         ];
         // A step that used up the whole budget leaves none for the next, so
         // parents go only after all their points are gone.
-        for (table, filter) in steps {
+        for (table, filter) in &steps {
             if budget == 0 {
                 break;
             }
+            let mut args: Vec<rusqlite::types::Value> = vec![(budget as i64).into()];
+            args.extend(ids.iter().map(|i| i.clone().into()));
             let n = tx.execute(
                 &format!("DELETE FROM {table} WHERE {filter}"),
-                [budget as i64],
+                rusqlite::params_from_iter(args),
             )?;
             budget -= n;
         }
@@ -1714,15 +1753,23 @@ mod tests {
         assert_eq!(got, vec![0, 0, 1, 1, 2]);
     }
 
+    fn imp1() -> Vec<String> {
+        vec!["imp1".to_string()]
+    }
+
     fn hidden_track(s: &Store, new_points: usize, old_points: usize) -> Uuid {
+        hidden_track_as(s, "imp1", new_points, old_points)
+    }
+
+    fn hidden_track_as(s: &Store, import: &str, new_points: usize, old_points: usize) -> Uuid {
         let id = Uuid::new_v4();
         let key = id.to_string();
         s.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         s.conn
             .execute(
                 "INSERT INTO tracks (id, name, started, length_nm, points, import_id)
-                 VALUES (?1, 'half', ?2, 0.0, 0, 'imp1')",
-                params![key, format_time(&Utc::now())],
+                 VALUES (?1, 'half', ?2, 0.0, 0, ?3)",
+                params![key, format_time(&Utc::now()), import],
             )
             .unwrap();
         {
@@ -1730,11 +1777,11 @@ mod tests {
                 .conn
                 .prepare(
                     "INSERT INTO track_points2 (track_id, lat, lon, time, segment, import_id)
-                     VALUES (?1, ?2, 0.0, NULL, 0, 'imp1')",
+                     VALUES (?1, ?2, 0.0, NULL, 0, ?3)",
                 )
                 .unwrap();
             for i in 0..new_points {
-                ins.execute(params![key, i as f64 * 1e-6]).unwrap();
+                ins.execute(params![key, i as f64 * 1e-6, import]).unwrap();
             }
             let mut old = s
                 .conn
@@ -1792,17 +1839,17 @@ mod tests {
         s.append_track_point(kept, new_pt(1.0, 0)).unwrap();
         let count = |sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         // One transaction of at most `chunk` rows: points first, then the track.
-        assert_eq!(s.delete_unfinished_imports(5_000).unwrap(), 5_000);
+        assert_eq!(s.delete_unfinished_imports(5_000, &imp1()).unwrap(), 5_000);
         assert_eq!(count("SELECT COUNT(*) FROM track_points2"), 7_001);
-        assert_eq!(s.delete_unfinished_imports(5_000).unwrap(), 5_000);
+        assert_eq!(s.delete_unfinished_imports(5_000, &imp1()).unwrap(), 5_000);
         assert_eq!(
             count("SELECT COUNT(*) FROM tracks"),
             2,
             "track stays while points remain"
         );
-        assert_eq!(s.delete_unfinished_imports(5_000).unwrap(), 2_001);
+        assert_eq!(s.delete_unfinished_imports(5_000, &imp1()).unwrap(), 2_001);
         assert_eq!(count("SELECT COUNT(*) FROM tracks"), 1);
-        assert_eq!(s.delete_unfinished_imports(5_000).unwrap(), 0);
+        assert_eq!(s.delete_unfinished_imports(5_000, &imp1()).unwrap(), 0);
         assert_eq!(count("SELECT COUNT(*) FROM track_points2"), 1);
         assert_eq!(s.get_track(kept).unwrap().points.len(), 1);
         assert!(matches!(s.get_track(track), Err(EngineError::NotFound)));
@@ -1833,7 +1880,7 @@ mod tests {
             .unwrap();
         let mut total = 0;
         loop {
-            let n = s.delete_unfinished_imports(4).unwrap();
+            let n = s.delete_unfinished_imports(4, &imp1()).unwrap();
             assert!(n <= 4);
             if n == 0 {
                 break;
@@ -1855,6 +1902,109 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 0, "{t}");
         }
+    }
+
+    #[test]
+    fn cleanup_spares_import_ids_not_listed() {
+        let (_d, s) = open();
+        let stale = hidden_track_as(&s, "old", 30, 5);
+        let live = hidden_track_as(&s, "live", 30, 5);
+        s.conn
+            .execute(
+                "INSERT INTO waypoints (id, name, lat, lon, import_id) VALUES ('wl', 'H', 0, 0, 'live')",
+                [],
+            )
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO routes (id, name, import_id) VALUES ('rl', 'H', 'live')",
+                [],
+            )
+            .unwrap();
+        let ids = vec!["old".to_string()];
+        while s.delete_unfinished_imports(7, &ids).unwrap() > 0 {}
+        let count = |sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM track_points2 WHERE import_id = 'live'"),
+            30
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM track_points"), 5);
+        assert_eq!(count("SELECT COUNT(*) FROM tracks"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM routes"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM waypoints"), 1);
+        let _ = (stale, live);
+        // An empty list deletes nothing.
+        assert_eq!(s.delete_unfinished_imports(100, &[]).unwrap(), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM tracks"), 1);
+    }
+
+    #[test]
+    fn unfinished_import_ids_lists_each_id_once() {
+        let (_d, s) = open();
+        assert!(s.unfinished_import_ids().unwrap().is_empty());
+        hidden_track_as(&s, "a", 2, 0);
+        hidden_track_as(&s, "a", 2, 0);
+        hidden_track_as(&s, "b", 2, 0);
+        s.conn
+            .execute(
+                "INSERT INTO waypoints (id, name, lat, lon, import_id) VALUES ('w', 'H', 0, 0, 'c')",
+                [],
+            )
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO routes (id, name, import_id) VALUES ('r', 'H', 'd')",
+                [],
+            )
+            .unwrap();
+        s.start_track("shown").unwrap();
+        let mut ids = s.unfinished_import_ids().unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn backfill_skips_hidden_tracks() {
+        let (_d, s) = open();
+        let hidden = hidden_track(&s, 3, 0);
+        s.conn
+            .execute("UPDATE tracks SET length_nm = NULL, points = NULL", [])
+            .unwrap();
+        assert_eq!(s.backfill_track_lengths(10).unwrap(), 0);
+        let n: Option<i64> = s
+            .conn
+            .query_row(
+                "SELECT points FROM tracks WHERE id = ?1",
+                [hidden.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, None);
+    }
+
+    #[test]
+    fn cleanup_resumes_in_a_new_store_after_a_stop_mid_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dhruva.db");
+        {
+            let s = Store::open(&path).unwrap();
+            hidden_track(&s, 25, 5);
+            // Two chunks of 10, then the store goes away (a crash or exit).
+            assert_eq!(s.delete_unfinished_imports(10, &imp1()).unwrap(), 10);
+            assert_eq!(s.delete_unfinished_imports(10, &imp1()).unwrap(), 10);
+        }
+        let s = Store::open(&path).unwrap();
+        let ids = s.unfinished_import_ids().unwrap();
+        assert_eq!(ids, vec!["imp1"], "the half-deleted track is still listed");
+        while s.delete_unfinished_imports(10, &ids).unwrap() > 0 {}
+        for t in ["tracks", "track_points", "track_points2"] {
+            let n: i64 = s
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
+        assert!(s.unfinished_import_ids().unwrap().is_empty());
     }
 
     #[test]

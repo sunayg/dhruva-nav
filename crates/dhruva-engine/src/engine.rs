@@ -1063,10 +1063,20 @@ impl Engine {
         // Delete what an import cut short by a crash left behind, a chunk
         // at a time on the second connection. Never inside `open`: 2 million
         // hidden points must not hold up the watches.
-        let weak = Arc::downgrade(&inner);
-        let _ = std::thread::Builder::new()
-            .name("dhruva-import-cleanup".into())
-            .spawn(move || import_cleanup_loop(weak));
+        // The ids are read now, from the parent tables only (quick), so an
+        // import that starts later is never touched. No ids: no thread.
+        let ids = lock(&inner.aux)
+            .unfinished_import_ids()
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: could not look for unfinished imports: {e}");
+                Vec::new()
+            });
+        if !ids.is_empty() {
+            let weak = Arc::downgrade(&inner);
+            let _ = std::thread::Builder::new()
+                .name("dhruva-import-cleanup".into())
+                .spawn(move || import_cleanup_loop(weak, ids));
+        }
 
         // Parse the S-52 library off the caller's thread: the app's first
         // sync bridge call that needs it (the colour table) would otherwise
@@ -2247,10 +2257,10 @@ const IMPORT_CLEANUP_CHUNK: usize = 5_000;
 /// between turns (as `delete_track` does) so `core` writes such as MOB saves
 /// and track points are never starved. Holds the engine only while a chunk
 /// runs, so it never delays a drop and ends soon after one.
-fn import_cleanup_loop(weak: Weak<Inner>) {
+fn import_cleanup_loop(weak: Weak<Inner>, ids: Vec<String>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
-        let n = lock(&inner.aux).delete_unfinished_imports(IMPORT_CLEANUP_CHUNK);
+        let n = lock(&inner.aux).delete_unfinished_imports(IMPORT_CLEANUP_CHUNK, &ids);
         drop(inner);
         match n {
             Ok(0) => return,
