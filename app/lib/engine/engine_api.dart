@@ -154,16 +154,19 @@ abstract class EngineApi {
   // Waypoints and routes.
   void saveWaypoint(WaypointDto w);
 
-  /// The marks in a box, nearest its centre first, at most [limit], and how
-  /// many the box holds in all. `west > east` means the box crosses 180°.
-  /// There is no call for the whole list: the chart loads what is in view
-  /// and the Marks page pages and searches in the engine.
-  Future<MarkListDto> marksInBox(
+  /// What the chart draws for the marks in a box: every mark up to 300,
+  /// clusters above that, grouped on cells [cellPx] wide at [zoom]. MOB
+  /// marks and the followed route's marks are never clustered. `west > east`
+  /// means the box crosses 180°. There is no call for the whole list: the
+  /// chart loads what is in view and the Marks page pages and searches in
+  /// the engine.
+  Future<MarksInViewDto> marksInView(
     double south,
     double west,
     double north,
     double east,
-    int limit,
+    double zoom,
+    double cellPx,
   );
 
   /// One page of marks by name (case-insensitive), with how many marks
@@ -462,18 +465,20 @@ class BridgeEngineApi extends EngineApi {
   @override
   void saveWaypoint(WaypointDto w) => _engine.saveWaypoint(w: w);
   @override
-  Future<MarkListDto> marksInBox(
+  Future<MarksInViewDto> marksInView(
     double south,
     double west,
     double north,
     double east,
-    int limit,
-  ) => _engine.marksInBox(
+    double zoom,
+    double cellPx,
+  ) => _engine.marksInView(
     south: south,
     west: west,
     north: north,
     east: east,
-    limit: limit,
+    zoom: zoom,
+    cellPx: cellPx,
   );
   @override
   Future<MarkListDto> listMarksPage(int offset, int limit, {String? query}) =>

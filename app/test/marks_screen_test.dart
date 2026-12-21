@@ -136,6 +136,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// The view rests: past the debounce, and the reply is in.
+  Future<void> settle(WidgetTester tester) async {
+    // One frame, which starts the debounce, then the debounce, then the reply.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
   Future<void> openMarks(WidgetTester tester) async {
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
@@ -295,7 +303,7 @@ void main() {
           }
         });
 
-        testWidgets('many_marks_draw_a_bounded_number_and_say_so', (
+        testWidgets('many_marks_in_view_become_clusters_with_no_note', (
           tester,
         ) async {
           api.waypoints.addAll(_grid(100000));
@@ -303,28 +311,19 @@ void main() {
           addTearDown(map.dispose);
           await pumpApp(tester, run, mode, map: map);
           map.move(const LatLng(20, 70), 4);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
+          expect(find.byType(ClusterBadge), findsWidgets);
           final layer = find.descendant(
             of: find.byType(MarksLayer),
             matching: find.byType(MarkerLayer),
           );
-          final drawn = tester.widget<MarkerLayer>(layer).markers.length;
-          expect(drawn, greaterThan(0));
-          expect(drawn, lessThanOrEqualTo(maxMarksDrawn));
+          // Far fewer markers than marks: the engine clustered them.
           expect(
-            find.text(
-              'Showing $maxMarksDrawn of 100,000 marks here. Zoom in to see more.',
-            ),
-            findsOneWidget,
+            tester.widget<MarkerLayer>(layer).markers.length,
+            lessThan(2000),
           );
-          // Far out: no labels.
-          expect(
-            find.descendant(
-              of: find.byType(MarkerLayer),
-              matching: find.byType(Text),
-            ),
-            findsNothing,
-          );
+          expect(find.byKey(const Key('marksHiddenNote')), findsNothing);
+          expect(find.textContaining('Showing'), findsNothing);
         });
 
         testWidgets('marks_off_screen_are_not_drawn_and_labels_show_close', (
@@ -342,14 +341,14 @@ void main() {
           addTearDown(map.dispose);
           await pumpApp(tester, run, mode, map: map);
           map.move(const LatLng(18.92, 72.83), 14);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           expect(find.byKey(const Key('mark_m1')), findsOneWidget);
           expect(find.byKey(const Key('mark_far')), findsNothing);
           expect(find.text('Anchorage'), findsOneWidget, reason: 'label');
           expect(find.byKey(const Key('marksHiddenNote')), findsNothing);
           // Panning to it shows it, and hides the first.
           map.move(const LatLng(-33.9, 151.2), 14);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           expect(find.byKey(const Key('mark_far')), findsOneWidget);
           expect(find.byKey(const Key('mark_m1')), findsNothing);
         });
@@ -373,43 +372,14 @@ void main() {
           addTearDown(map.dispose);
           await pumpApp(tester, run, mode, map: map);
           map.move(const LatLng(10, 179.9), 9);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           expect(find.byKey(const Key('mark_east')), findsOneWidget);
           expect(find.byKey(const Key('mark_west')), findsOneWidget);
           // Mirrored: the view just west of the line.
           map.move(const LatLng(10, -179.9), 9);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           expect(find.byKey(const Key('mark_east')), findsOneWidget);
           expect(find.byKey(const Key('mark_west')), findsOneWidget);
-        });
-
-        testWidgets('past_the_cap_the_marks_nearest_the_centre_are_drawn', (
-          tester,
-        ) async {
-          // 100k others, with the new mark last in the list and dead centre.
-          api.waypoints.addAll(_grid(100000));
-          api.waypoints.add(
-            const WaypointDto(
-              id: 'centre',
-              name: 'Centre',
-              pos: LatLonDto(lat: 20.0001, lon: 70.0001),
-            ),
-          );
-          final map = MapController();
-          addTearDown(map.dispose);
-          await pumpApp(tester, run, mode, map: map);
-          map.move(const LatLng(20, 70), 4);
-          await tester.pump(const Duration(milliseconds: 100));
-          expect(find.byKey(const Key('mark_centre')), findsOneWidget);
-          final drawn = tester
-              .widget<MarkerLayer>(
-                find.descendant(
-                  of: find.byType(MarksLayer),
-                  matching: find.byType(MarkerLayer),
-                ),
-              )
-              .markers;
-          expect(drawn.length, lessThanOrEqualTo(maxMarksDrawn));
         });
 
         testWidgets('a_fix_does_not_rebuild_the_marker_list', (tester) async {
@@ -418,7 +388,7 @@ void main() {
           addTearDown(map.dispose);
           await pumpApp(tester, run, mode, map: map);
           map.move(const LatLng(20, 70), 4);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           // A fix at the view's centre: the map stays where it is.
           api.emitFix(
             const PositionFixDto(
@@ -446,7 +416,7 @@ void main() {
           expect(MarksLayer.debugListBuilds, before);
           // A move of the view does rebuild it.
           map.move(const LatLng(21, 71), 4);
-          await tester.pump(const Duration(milliseconds: 100));
+          await settle(tester);
           expect(MarksLayer.debugListBuilds, greaterThan(before));
         });
       });

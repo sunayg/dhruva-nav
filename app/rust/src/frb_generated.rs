@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1186762668;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 329681308;
 
 // Section: executor
 
@@ -2049,7 +2049,7 @@ fn wire__crate__api__DhruvaEngine_mark_mob_impl(
         },
     )
 }
-fn wire__crate__api__DhruvaEngine_marks_in_box_impl(
+fn wire__crate__api__DhruvaEngine_marks_in_view_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2057,7 +2057,7 @@ fn wire__crate__api__DhruvaEngine_marks_in_box_impl(
 ) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "DhruvaEngine_marks_in_box",
+            debug_name: "DhruvaEngine_marks_in_view",
             port: Some(port_),
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
@@ -2078,7 +2078,8 @@ fn wire__crate__api__DhruvaEngine_marks_in_box_impl(
             let api_west = <f64>::sse_decode(&mut deserializer);
             let api_north = <f64>::sse_decode(&mut deserializer);
             let api_east = <f64>::sse_decode(&mut deserializer);
-            let api_limit = <u32>::sse_decode(&mut deserializer);
+            let api_zoom = <f64>::sse_decode(&mut deserializer);
+            let api_cell_px = <f64>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -2096,13 +2097,14 @@ fn wire__crate__api__DhruvaEngine_marks_in_box_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::DhruvaEngine::marks_in_box(
+                    let output_ok = crate::api::DhruvaEngine::marks_in_view(
                         &*api_that_guard,
                         api_south,
                         api_west,
                         api_north,
                         api_east,
-                        api_limit,
+                        api_zoom,
+                        api_cell_px,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -4849,6 +4851,18 @@ impl SseDecode for Vec<crate::api::GroupElementDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::MarkItemDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::MarkItemDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::MobCauseDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5054,6 +5068,38 @@ impl SseDecode for crate::api::MagZoneDto {
     }
 }
 
+impl SseDecode for crate::api::MarkClusterDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_center = <crate::api::LatLonDto>::sse_decode(deserializer);
+        let mut var_count = <u32>::sse_decode(deserializer);
+        let mut var_south = <f64>::sse_decode(deserializer);
+        let mut var_west = <f64>::sse_decode(deserializer);
+        let mut var_north = <f64>::sse_decode(deserializer);
+        let mut var_east = <f64>::sse_decode(deserializer);
+        return crate::api::MarkClusterDto {
+            center: var_center,
+            count: var_count,
+            south: var_south,
+            west: var_west,
+            north: var_north,
+            east: var_east,
+        };
+    }
+}
+
+impl SseDecode for crate::api::MarkItemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_mark = <Option<crate::api::WaypointDto>>::sse_decode(deserializer);
+        let mut var_cluster = <Option<crate::api::MarkClusterDto>>::sse_decode(deserializer);
+        return crate::api::MarkItemDto {
+            mark: var_mark,
+            cluster: var_cluster,
+        };
+    }
+}
+
 impl SseDecode for crate::api::MarkListDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5061,6 +5107,18 @@ impl SseDecode for crate::api::MarkListDto {
         let mut var_total = <u32>::sse_decode(deserializer);
         return crate::api::MarkListDto {
             marks: var_marks,
+            total: var_total,
+        };
+    }
+}
+
+impl SseDecode for crate::api::MarksInViewDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_items = <Vec<crate::api::MarkItemDto>>::sse_decode(deserializer);
+        let mut var_total = <u32>::sse_decode(deserializer);
+        return crate::api::MarksInViewDto {
+            items: var_items,
             total: var_total,
         };
     }
@@ -5350,6 +5408,17 @@ impl SseDecode for Option<crate::api::LatLonDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::MarkClusterDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::MarkClusterDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::MobGuidanceDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5410,6 +5479,17 @@ impl SseDecode for Option<crate::api::VariationDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::VariationDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::WaypointDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::WaypointDto>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -5900,7 +5980,7 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__DhruvaEngine_marks_in_box_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__DhruvaEngine_marks_in_view_impl(port, ptr, rust_vec_len, data_len),
         47 => wire__crate__api__DhruvaEngine_objects_at_impl(port, ptr, rust_vec_len, data_len),
         48 => wire__crate__api__DhruvaEngine_open_impl(port, ptr, rust_vec_len, data_len),
         52 => wire__crate__api__DhruvaEngine_remove_magnetic_model_impl(
@@ -6542,6 +6622,42 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::MagZoneDto> for crate::api::M
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::MarkClusterDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.center.into_into_dart().into_dart(),
+            self.count.into_into_dart().into_dart(),
+            self.south.into_into_dart().into_dart(),
+            self.west.into_into_dart().into_dart(),
+            self.north.into_into_dart().into_dart(),
+            self.east.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MarkClusterDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::MarkClusterDto> for crate::api::MarkClusterDto {
+    fn into_into_dart(self) -> crate::api::MarkClusterDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::MarkItemDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.mark.into_into_dart().into_dart(),
+            self.cluster.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MarkItemDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::MarkItemDto> for crate::api::MarkItemDto {
+    fn into_into_dart(self) -> crate::api::MarkItemDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::MarkListDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6554,6 +6670,22 @@ impl flutter_rust_bridge::IntoDart for crate::api::MarkListDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MarkListDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::MarkListDto> for crate::api::MarkListDto {
     fn into_into_dart(self) -> crate::api::MarkListDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::MarksInViewDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.items.into_into_dart().into_dart(),
+            self.total.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MarksInViewDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::MarksInViewDto> for crate::api::MarksInViewDto {
+    fn into_into_dart(self) -> crate::api::MarksInViewDto {
         self
     }
 }
@@ -7656,6 +7788,16 @@ impl SseEncode for Vec<crate::api::GroupElementDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::MarkItemDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::MarkItemDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::MobCauseDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7833,10 +7975,38 @@ impl SseEncode for crate::api::MagZoneDto {
     }
 }
 
+impl SseEncode for crate::api::MarkClusterDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::LatLonDto>::sse_encode(self.center, serializer);
+        <u32>::sse_encode(self.count, serializer);
+        <f64>::sse_encode(self.south, serializer);
+        <f64>::sse_encode(self.west, serializer);
+        <f64>::sse_encode(self.north, serializer);
+        <f64>::sse_encode(self.east, serializer);
+    }
+}
+
+impl SseEncode for crate::api::MarkItemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<crate::api::WaypointDto>>::sse_encode(self.mark, serializer);
+        <Option<crate::api::MarkClusterDto>>::sse_encode(self.cluster, serializer);
+    }
+}
+
 impl SseEncode for crate::api::MarkListDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<crate::api::WaypointDto>>::sse_encode(self.marks, serializer);
+        <u32>::sse_encode(self.total, serializer);
+    }
+}
+
+impl SseEncode for crate::api::MarksInViewDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::api::MarkItemDto>>::sse_encode(self.items, serializer);
         <u32>::sse_encode(self.total, serializer);
     }
 }
@@ -8055,6 +8225,16 @@ impl SseEncode for Option<crate::api::LatLonDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::MarkClusterDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::MarkClusterDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::MobGuidanceDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -8111,6 +8291,16 @@ impl SseEncode for Option<crate::api::VariationDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::VariationDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::WaypointDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::WaypointDto>::sse_encode(value, serializer);
         }
     }
 }

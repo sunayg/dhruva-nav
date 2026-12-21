@@ -582,10 +582,134 @@ class FakeEngineApi extends EngineApi {
     waypoints.add(w);
   }
 
+  /// Every `marksInView` request, as (south, west, north, east, zoom, cellPx).
+  final marksInViewCalls = <(double, double, double, double, double, double)>[];
+
+  /// Every `listMarksPage` request, as (offset, limit, query).
+  final listMarksPageCalls = <(int, int, String?)>[];
+
+  /// When set, `marksInView` waits for it (to test a slow, stale reply).
+  /// One gate per call: the list is taken from the front.
+  final marksInViewGates = <Completer<void>>[];
+
   @override
-  List<WaypointDto> listWaypoints() {
+  Future<MarksInViewDto> marksInView(
+    double south,
+    double west,
+    double north,
+    double east,
+    double zoom,
+    double cellPx,
+  ) async {
+    marksInViewCalls.add((south, west, north, east, zoom, cellPx));
+    if (marksInViewGates.isNotEmpty) await marksInViewGates.removeAt(0).future;
     if (failListWaypoints != null) throw failListWaypoints!;
-    return List.of(waypoints);
+    final inBox = _inBox(south, west, north, east);
+    MarkItemDto one(WaypointDto w) => MarkItemDto(mark: w);
+    if (inBox.length <= 300) {
+      final clat = (south + north) / 2;
+      final clon = _wrap(west + _width(west, east) / 2);
+      inBox.sort(
+        (a, b) => _d2(a.pos, clat, clon).compareTo(_d2(b.pos, clat, clon)),
+      );
+      return MarksInViewDto(
+        items: inBox.map(one).toList(),
+        total: inBox.length,
+      );
+    }
+    final pinned = {...?routes[activeId]?.points.map((p) => p.id)};
+    final cellLon = cellPx * 360 / (256 * math.pow(2, zoom));
+    final cellLat =
+        cellLon * math.max(0.05, math.cos((south + north) / 2 * math.pi / 180));
+    final cells = <(int, int), List<WaypointDto>>{};
+    final items = <MarkItemDto>[];
+    for (final w in inBox) {
+      final sym = (w.sym ?? '').toLowerCase();
+      if (sym == 'mob' || sym == 'man overboard' || pinned.contains(w.id)) {
+        items.add(one(w));
+        continue;
+      }
+      final d = (w.pos.lon - west + 360) % 360;
+      cells
+          .putIfAbsent((
+            (d / cellLon).floor(),
+            ((w.pos.lat - south) / cellLat).floor(),
+          ), () => [])
+          .add(w);
+    }
+    for (final g in cells.values) {
+      if (g.length == 1) {
+        items.add(one(g.single));
+        continue;
+      }
+      final lats = g.map((w) => w.pos.lat);
+      final ds = g.map((w) => (w.pos.lon - west + 360) % 360);
+      final minD = ds.reduce(math.min);
+      items.add(
+        MarkItemDto(
+          cluster: MarkClusterDto(
+            center: LatLonDto(
+              lat: lats.reduce((a, b) => a + b) / g.length,
+              lon: _wrap(west + ds.reduce((a, b) => a + b) / g.length),
+            ),
+            count: g.length,
+            south: lats.reduce(math.min),
+            west: _wrap(west + minD),
+            north: lats.reduce(math.max),
+            east: _wrap(west + minD) + (ds.reduce(math.max) - minD),
+          ),
+        ),
+      );
+    }
+    return MarksInViewDto(items: items, total: inBox.length);
+  }
+
+  static double _wrap(double x) => ((x + 180) % 360 + 360) % 360 - 180;
+  static double _width(double west, double east) {
+    var w = east - west;
+    if (w < 0) w += 360;
+    return w;
+  }
+
+  static double _d2(LatLonDto p, double clat, double clon) {
+    final dl = ((p.lon - clon).abs() % 360);
+    final dlon = math.min(dl, 360 - dl);
+    return (p.lat - clat) * (p.lat - clat) + dlon * dlon;
+  }
+
+  List<WaypointDto> _inBox(
+    double south,
+    double west,
+    double north,
+    double east,
+  ) {
+    final width = _width(west, east);
+    return [
+      for (final w in waypoints)
+        if (w.pos.lat >= south &&
+            w.pos.lat <= north &&
+            ((w.pos.lon - west + 360) % 360 <= width || width >= 360))
+          w,
+    ];
+  }
+
+  @override
+  Future<MarkListDto> listMarksPage(
+    int offset,
+    int limit, {
+    String? query,
+  }) async {
+    listMarksPageCalls.add((offset, limit, query));
+    if (failListWaypoints != null) throw failListWaypoints!;
+    final q = (query ?? '').toLowerCase();
+    final all = [
+      for (final w in waypoints)
+        if (q.isEmpty || w.name.toLowerCase().contains(q)) w,
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return MarkListDto(
+      marks: all.skip(offset).take(limit).toList(),
+      total: all.length,
+    );
   }
 
   @override
@@ -607,25 +731,36 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  RouteDto getRoute(String id) =>
+  Future<RouteDto> getRoute(String id) async =>
       routes[id] ??
       (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
 
-  /// When set, [listRoutes] and [listTracks] throw it.
+  /// When set, [listRoutesPage] and [listTracks] throw it.
   Object? failListRoutes;
   Object? failListTracks;
 
+  /// Every `listRoutesPage` request, as (offset, limit).
+  final listRoutesPageCalls = <(int, int)>[];
+
   @override
-  List<RouteSummaryDto> listRoutes() => [
-    if (failListRoutes != null) throw failListRoutes!,
-    for (final r in routes.values)
-      RouteSummaryDto(
-        id: r.id,
-        name: r.name,
-        lengthNm: r.points.length * 1.5,
-        points: r.points.length,
-      ),
-  ];
+  Future<RouteListDto> listRoutesPage(int offset, int limit) async {
+    listRoutesPageCalls.add((offset, limit));
+    if (failListRoutes != null) throw failListRoutes!;
+    final all = [
+      for (final r in routes.values)
+        RouteSummaryDto(
+          id: r.id,
+          name: r.name,
+          lengthNm: r.points.length * 1.5,
+          points: r.points.length,
+        ),
+    ];
+    return RouteListDto(
+      routes: all.skip(offset).take(limit).toList(),
+      total: all.length,
+    );
+  }
+
   @override
   void deleteRoute(String id) {
     deletedRoutes.add(id);
@@ -943,12 +1078,21 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? recordingTrack() => recording;
+
+  /// When set, [getTrack] and [deleteTrack] wait for it: a call still in
+  /// flight, as a delete of a 2M-point track is.
+  Completer<void>? getTrackGate;
+  Completer<void>? deleteTrackGate;
+
   @override
-  TrackDto getTrack(String id) =>
-      tracks[id] ??
-      (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  Future<TrackDto> getTrack(String id) async {
+    if (getTrackGate != null) await getTrackGate!.future;
+    return tracks[id] ??
+        (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  }
+
   @override
-  List<TrackSummaryDto> listTracks() => [
+  Future<List<TrackSummaryDto>> listTracks() async => [
     if (failListTracks != null) throw failListTracks!,
     for (final t in tracks.values)
       TrackSummaryDto(
@@ -960,8 +1104,9 @@ class FakeEngineApi extends EngineApi {
       ),
   ];
   @override
-  void deleteTrack(String id) {
+  Future<void> deleteTrack(String id) async {
     deletedTracks.add(id);
+    if (deleteTrackGate != null) await deleteTrackGate!.future;
     tracks.remove(id);
   }
 

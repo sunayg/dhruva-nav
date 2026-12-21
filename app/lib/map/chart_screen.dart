@@ -163,7 +163,8 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Marks (stand-alone waypoints), read once and kept in step by hand: the
   /// engine sends no event for them.
-  List<WaypointDto> _marks = const [];
+  /// Raised when marks may have changed; the marks layer asks again.
+  int _marksVersion = 0;
 
   /// The engine could not read the saved depth settings on start and uses
   /// the defaults: told on the chart until the user saves new ones.
@@ -208,16 +209,20 @@ class _ChartScreenState extends State<ChartScreen> {
     _follow = widget.api.followStatus();
     _readMagnetic();
     // Not through [_try]: no snackbar is possible before the first build.
-    try {
-      _marks = widget.api.listWaypoints();
-    } on BridgeError {
-      _marks = const [];
-    }
+    unawaited(_readActiveRoute());
+  }
+
+  /// The route the engine follows, read in the background (a route can be
+  /// big). A change that came meanwhile wins.
+  Future<void> _readActiveRoute() async {
     try {
       final id = widget.api.activeRouteId();
-      _activeRoute = id == null ? null : widget.api.getRoute(id);
+      if (id == null) return;
+      final route = await widget.api.getRoute(id);
+      if (!mounted || (_activeRoute != null && _activeRoute?.id != id)) return;
+      setState(() => _activeRoute = route);
     } on BridgeError {
-      _activeRoute = null;
+      if (mounted) setState(() => _activeRoute = null);
     }
   }
 
@@ -343,15 +348,8 @@ class _ChartScreenState extends State<ChartScreen> {
     return true;
   }
 
-  /// The marks as the engine has them now; the old list if that fails.
-  void _reloadMarks() {
-    try {
-      final marks = widget.api.listWaypoints();
-      setState(() => _marks = marks);
-    } on BridgeError catch (e) {
-      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
-    }
-  }
+  /// The marks may have changed: the marks layer asks the engine again.
+  void _reloadMarks() => setState(() => _marksVersion++);
 
   void _say(String message, {Duration? duration}) {
     ScaffoldMessenger.of(context)
@@ -492,9 +490,16 @@ class _ChartScreenState extends State<ChartScreen> {
 
   Future<void> _dropMark(LatLng at) async {
     if (_edit != null) return;
+    int marks;
+    try {
+      marks = (await widget.api.listMarksPage(0, 1)).total;
+    } on BridgeError {
+      marks = 0;
+    }
+    if (!mounted) return;
     final mark = WaypointDto(
       id: newId(),
-      name: 'Mark ${_marks.length + 1}',
+      name: 'Mark ${marks + 1}',
       pos: LatLonDto(lat: at.latitude, lon: at.longitude),
     );
     if (!_try(() => widget.api.saveWaypoint(mark))) return;
@@ -1205,7 +1210,14 @@ class _ChartScreenState extends State<ChartScreen> {
                                   setState(() => _tidePanelId = id),
                             ),
                           ),
-                          MarksLayer(marks: _marks, onTap: _openMark),
+                          MarksLayer(
+                            api: widget.api,
+                            version: _marksVersion,
+                            onTap: _openMark,
+                            onError: (e) => _say(
+                              'Could not read the marks: ${errorText(e)}',
+                            ),
+                          ),
                           MobLayer(mob: widget.mob, onTapMark: _openMobMark),
                           if (widget.watch.config case final cfg?)
                             ...anchorLayers(

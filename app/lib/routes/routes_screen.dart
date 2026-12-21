@@ -53,8 +53,17 @@ class RoutesScreen extends StatefulWidget {
   State<RoutesScreen> createState() => _RoutesScreenState();
 }
 
+/// Route summaries loaded per page.
+const routesPageSize = 100;
+
 class _RoutesScreenState extends State<RoutesScreen> {
-  List<RouteSummaryDto> _routes = const [];
+  /// The summaries loaded so far (a page at a time), and how many routes
+  /// there are. Points are read only when a route is opened.
+  List<RouteSummaryDto> _routes = [];
+  int _total = 0;
+  bool _loading = false;
+  int _generation = 0;
+  final _scroll = ScrollController();
   String? _error;
 
   final _trueOnly = ValueNotifier(BearingMode.trueOnly);
@@ -63,13 +72,14 @@ class _RoutesScreenState extends State<RoutesScreen> {
   String? _open;
   RouteDto? _openRoute;
 
-  void _toggle(String id) {
+  Future<void> _toggle(String id) async {
     if (_open == id) {
       setState(() => _open = null);
       return;
     }
     try {
-      final route = widget.api.getRoute(id);
+      final route = await widget.api.getRoute(id);
+      if (!mounted) return;
       setState(() {
         _open = id;
         _openRoute = route;
@@ -128,35 +138,62 @@ class _RoutesScreenState extends State<RoutesScreen> {
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds routes while this page is open.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) {
-        setState(_read);
-      }
+      if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
     });
-    _read();
+    _scroll.addListener(() {
+      if (_scroll.position.extentAfter < 400) _loadMore();
+    });
+    _reload();
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
+  /// Start again from the first page.
+  Future<void> _reload() async {
+    final generation = ++_generation;
+    _loading = false;
+    await _load(generation, 0, replace: true);
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _routes.length >= _total) return;
+    await _load(_generation, _routes.length, replace: false);
+  }
+
   /// An unreadable list is told on the page, never a red screen.
-  void _read() {
+  Future<void> _load(
+    int generation,
+    int offset, {
+    required bool replace,
+  }) async {
+    _loading = true;
     try {
-      _routes = widget.api.listRoutes();
-      _error = null;
+      final r = await widget.api.listRoutesPage(offset, routesPageSize);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _routes = replace ? [...r.routes] : [..._routes, ...r.routes];
+        _total = r.total;
+        _error = null;
+      });
     } catch (e) {
-      _error = 'Could not read the routes: ${errorText(e)}';
+      if (!mounted || generation != _generation) return;
+      setState(() => _error = 'Could not read the routes: ${errorText(e)}');
+    } finally {
+      if (generation == _generation) _loading = false;
     }
   }
 
-  void _run(void Function() action) {
+  Future<void> _run(FutureOr<void> Function() action) async {
     try {
-      action();
-      setState(() => _error = null);
+      await action();
+      if (mounted) setState(() => _error = null);
     } on BridgeError catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     }
   }
 
@@ -167,10 +204,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
       body: '"${r.name}" will be deleted. This cannot be undone.',
     );
     if (!ok || !mounted) return;
-    _run(() {
+    await _run(() async {
       widget.api.deleteRoute(r.id);
       widget.onRouteDeleted(r.id);
-      _routes = widget.api.listRoutes();
+      await _reload();
     });
   }
 
@@ -242,6 +279,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
             child: _routes.isEmpty
                 ? Center(child: Text('No routes yet', style: text.titleLarge))
                 : ListView.separated(
+                    controller: _scroll,
                     padding: const EdgeInsets.all(12),
                     itemCount: _routes.length,
                     separatorBuilder: (_, _) => const Divider(height: 24),
@@ -298,8 +336,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                                   minimumSize: DhruvaSizes.of(context)
                                       .rowButton,
                                 ),
-                                onPressed: () => _run(() {
-                                  final route = widget.api.getRoute(r.id);
+                                onPressed: () => _run(() async {
+                                  final route = await widget.api.getRoute(r.id);
                                   widget.api.activateRoute(r.id);
                                   widget.onActivate(route);
                                 }),
@@ -312,8 +350,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
                                       .rowButton,
                                 ),
                                 onPressed: () => _run(
-                                  () =>
-                                      widget.onEdit(widget.api.getRoute(r.id)),
+                                  () async => widget.onEdit(
+                                    await widget.api.getRoute(r.id),
+                                  ),
                                 ),
                                 child: const Text('Edit'),
                               ),

@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1186762668;
+  int get rustContentHash => 329681308;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -239,13 +239,14 @@ abstract class RustLibApi extends BaseApi {
 
   MobStateDto crateApiDhruvaEngineMarkMob({required DhruvaEngine that});
 
-  Future<MarkListDto> crateApiDhruvaEngineMarksInBox({
+  Future<MarksInViewDto> crateApiDhruvaEngineMarksInView({
     required DhruvaEngine that,
     required double south,
     required double west,
     required double north,
     required double east,
-    required int limit,
+    required double zoom,
+    required double cellPx,
   });
 
   String? crateApiDhruvaEngineMobRestoreError({required DhruvaEngine that});
@@ -1835,13 +1836,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<MarkListDto> crateApiDhruvaEngineMarksInBox({
+  Future<MarksInViewDto> crateApiDhruvaEngineMarksInView({
     required DhruvaEngine that,
     required double south,
     required double west,
     required double north,
     required double east,
-    required int limit,
+    required double zoom,
+    required double cellPx,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1855,7 +1857,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_f_64(west, serializer);
           sse_encode_f_64(north, serializer);
           sse_encode_f_64(east, serializer);
-          sse_encode_u_32(limit, serializer);
+          sse_encode_f_64(zoom, serializer);
+          sse_encode_f_64(cellPx, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1864,20 +1867,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_mark_list_dto,
+          decodeSuccessData: sse_decode_marks_in_view_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
-        constMeta: kCrateApiDhruvaEngineMarksInBoxConstMeta,
-        argValues: [that, south, west, north, east, limit],
+        constMeta: kCrateApiDhruvaEngineMarksInViewConstMeta,
+        argValues: [that, south, west, north, east, zoom, cellPx],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiDhruvaEngineMarksInBoxConstMeta =>
+  TaskConstMeta get kCrateApiDhruvaEngineMarksInViewConstMeta =>
       const TaskConstMeta(
-        debugName: "DhruvaEngine_marks_in_box",
-        argNames: ["that", "south", "west", "north", "east", "limit"],
+        debugName: "DhruvaEngine_marks_in_view",
+        argNames: ["that", "south", "west", "north", "east", "zoom", "cellPx"],
       );
 
   @override
@@ -3561,6 +3564,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto dco_decode_box_autoadd_mark_cluster_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_mark_cluster_dto(raw);
+  }
+
+  @protected
   MobGuidanceDto dco_decode_box_autoadd_mob_guidance_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_mob_guidance_dto(raw);
@@ -3942,6 +3951,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MarkItemDto> dco_decode_list_mark_item_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_mark_item_dto).toList();
+  }
+
+  @protected
   List<MobCauseDto> dco_decode_list_mob_cause_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_mob_cause_dto).toList();
@@ -4048,6 +4063,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto dco_decode_mark_cluster_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return MarkClusterDto(
+      center: dco_decode_lat_lon_dto(arr[0]),
+      count: dco_decode_u_32(arr[1]),
+      south: dco_decode_f_64(arr[2]),
+      west: dco_decode_f_64(arr[3]),
+      north: dco_decode_f_64(arr[4]),
+      east: dco_decode_f_64(arr[5]),
+    );
+  }
+
+  @protected
+  MarkItemDto dco_decode_mark_item_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return MarkItemDto(
+      mark: dco_decode_opt_box_autoadd_waypoint_dto(arr[0]),
+      cluster: dco_decode_opt_box_autoadd_mark_cluster_dto(arr[1]),
+    );
+  }
+
+  @protected
   MarkListDto dco_decode_mark_list_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4055,6 +4098,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return MarkListDto(
       marks: dco_decode_list_waypoint_dto(arr[0]),
+      total: dco_decode_u_32(arr[1]),
+    );
+  }
+
+  @protected
+  MarksInViewDto dco_decode_marks_in_view_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return MarksInViewDto(
+      items: dco_decode_list_mark_item_dto(arr[0]),
       total: dco_decode_u_32(arr[1]),
     );
   }
@@ -4254,6 +4309,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto? dco_decode_opt_box_autoadd_mark_cluster_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_mark_cluster_dto(raw);
+  }
+
+  @protected
   MobGuidanceDto? dco_decode_opt_box_autoadd_mob_guidance_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_mob_guidance_dto(raw);
@@ -4287,6 +4348,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   VariationDto? dco_decode_opt_box_autoadd_variation_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_variation_dto(raw);
+  }
+
+  @protected
+  WaypointDto? dco_decode_opt_box_autoadd_waypoint_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_waypoint_dto(raw);
   }
 
   @protected
@@ -4848,6 +4915,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto sse_decode_box_autoadd_mark_cluster_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_mark_cluster_dto(deserializer));
+  }
+
+  @protected
   MobGuidanceDto sse_decode_box_autoadd_mob_guidance_dto(
     SseDeserializer deserializer,
   ) {
@@ -5311,6 +5386,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MarkItemDto> sse_decode_list_mark_item_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MarkItemDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_mark_item_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<MobCauseDto> sse_decode_list_mob_cause_dto(
     SseDeserializer deserializer,
   ) {
@@ -5510,11 +5599,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto sse_decode_mark_cluster_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_center = sse_decode_lat_lon_dto(deserializer);
+    var var_count = sse_decode_u_32(deserializer);
+    var var_south = sse_decode_f_64(deserializer);
+    var var_west = sse_decode_f_64(deserializer);
+    var var_north = sse_decode_f_64(deserializer);
+    var var_east = sse_decode_f_64(deserializer);
+    return MarkClusterDto(
+      center: var_center,
+      count: var_count,
+      south: var_south,
+      west: var_west,
+      north: var_north,
+      east: var_east,
+    );
+  }
+
+  @protected
+  MarkItemDto sse_decode_mark_item_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_mark = sse_decode_opt_box_autoadd_waypoint_dto(deserializer);
+    var var_cluster = sse_decode_opt_box_autoadd_mark_cluster_dto(deserializer);
+    return MarkItemDto(mark: var_mark, cluster: var_cluster);
+  }
+
+  @protected
   MarkListDto sse_decode_mark_list_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_marks = sse_decode_list_waypoint_dto(deserializer);
     var var_total = sse_decode_u_32(deserializer);
     return MarkListDto(marks: var_marks, total: var_total);
+  }
+
+  @protected
+  MarksInViewDto sse_decode_marks_in_view_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_items = sse_decode_list_mark_item_dto(deserializer);
+    var var_total = sse_decode_u_32(deserializer);
+    return MarksInViewDto(items: var_items, total: var_total);
   }
 
   @protected
@@ -5802,6 +5926,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MarkClusterDto? sse_decode_opt_box_autoadd_mark_cluster_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_mark_cluster_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   MobGuidanceDto? sse_decode_opt_box_autoadd_mob_guidance_dto(
     SseDeserializer deserializer,
   ) {
@@ -5872,6 +6009,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_variation_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  WaypointDto? sse_decode_opt_box_autoadd_waypoint_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_waypoint_dto(deserializer));
     } else {
       return null;
     }
@@ -6503,6 +6653,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_mark_cluster_dto(
+    MarkClusterDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_mark_cluster_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_mob_guidance_dto(
     MobGuidanceDto self,
     SseSerializer serializer,
@@ -6914,6 +7073,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_mark_item_dto(
+    List<MarkItemDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_mark_item_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_mob_cause_dto(
     List<MobCauseDto> self,
     SseSerializer serializer,
@@ -7104,9 +7275,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_mark_cluster_dto(
+    MarkClusterDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_lat_lon_dto(self.center, serializer);
+    sse_encode_u_32(self.count, serializer);
+    sse_encode_f_64(self.south, serializer);
+    sse_encode_f_64(self.west, serializer);
+    sse_encode_f_64(self.north, serializer);
+    sse_encode_f_64(self.east, serializer);
+  }
+
+  @protected
+  void sse_encode_mark_item_dto(MarkItemDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_waypoint_dto(self.mark, serializer);
+    sse_encode_opt_box_autoadd_mark_cluster_dto(self.cluster, serializer);
+  }
+
+  @protected
   void sse_encode_mark_list_dto(MarkListDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_waypoint_dto(self.marks, serializer);
+    sse_encode_u_32(self.total, serializer);
+  }
+
+  @protected
+  void sse_encode_marks_in_view_dto(
+    MarksInViewDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_mark_item_dto(self.items, serializer);
     sse_encode_u_32(self.total, serializer);
   }
 
@@ -7335,6 +7537,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_mark_cluster_dto(
+    MarkClusterDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_mark_cluster_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_mob_guidance_dto(
     MobGuidanceDto? self,
     SseSerializer serializer,
@@ -7406,6 +7621,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_variation_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_waypoint_dto(
+    WaypointDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_waypoint_dto(self, serializer);
     }
   }
 
@@ -7939,22 +8167,26 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   MobStateDto markMob() =>
       RustLib.instance.api.crateApiDhruvaEngineMarkMob(that: this);
 
-  /// The marks in a box (south, west, north, east in degrees), nearest the
-  /// centre first, at most `limit`, and how many the box holds in all.
-  /// `west > east` means the box crosses 180°. Async: it reads the file.
-  Future<MarkListDto> marksInBox({
+  /// What the chart draws for the marks in a box (south, west, north, east
+  /// in degrees; `west > east` crosses 180°): every mark up to 300, and
+  /// above that clusters on a grid of cells `cell_px` wide at `zoom`.
+  /// MOB marks and the marks of the followed route are never clustered.
+  /// Async: it reads the file.
+  Future<MarksInViewDto> marksInView({
     required double south,
     required double west,
     required double north,
     required double east,
-    required int limit,
-  }) => RustLib.instance.api.crateApiDhruvaEngineMarksInBox(
+    required double zoom,
+    required double cellPx,
+  }) => RustLib.instance.api.crateApiDhruvaEngineMarksInView(
     that: this,
     south: south,
     west: west,
     north: north,
     east: east,
-    limit: limit,
+    zoom: zoom,
+    cellPx: cellPx,
   );
 
   /// Why a saved MOB could not be read back at start-up, if so.

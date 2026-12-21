@@ -33,38 +33,100 @@ class MarksScreen extends StatefulWidget {
   State<MarksScreen> createState() => _MarksScreenState();
 }
 
+/// Marks loaded per page.
+const marksPageSize = 100;
+
 class _MarksScreenState extends State<MarksScreen> {
-  List<WaypointDto> _marks = const [];
+  /// The marks loaded so far (a page at a time), and how many match.
+  List<WaypointDto> _marks = [];
+  int _total = 0;
   String? _error;
+  String _query = '';
+  bool _loading = false;
+
+  /// Bumped on every new search or reload; an older reply is dropped.
+  int _generation = 0;
+  Timer? _typing;
   StreamSubscription<EngineEventDto>? _sub;
+  final _scroll = ScrollController();
   late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     // Subscribe first, then read: a change in between arrives as an event.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) {
-        setState(_read);
-      }
+      if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
     });
-    _read();
+    _reload();
   }
 
   @override
   void dispose() {
+    _typing?.cancel();
     _sub?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
+  void _onScroll() {
+    if (_scroll.position.extentAfter < 400) _loadMore();
+  }
+
+  /// Start again from the first page (a new search, or the marks changed).
+  Future<void> _reload() async {
+    final generation = ++_generation;
+    _loading = false;
+    await _load(generation, 0, replace: true);
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _marks.length >= _total) return;
+    await _load(_generation, _marks.length, replace: false);
+  }
+
   /// An unreadable list is told on the page, never a red screen.
-  void _read() {
+  Future<void> _load(
+    int generation,
+    int offset, {
+    required bool replace,
+  }) async {
+    _loading = true;
     try {
-      _marks = widget.api.listWaypoints();
-      _error = null;
+      final r = await widget.api.listMarksPage(
+        offset,
+        marksPageSize,
+        query: _query.isEmpty ? null : _query,
+      );
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _marks = replace ? [...r.marks] : [..._marks, ...r.marks];
+        _total = r.total;
+        _error = null;
+      });
     } catch (e) {
-      _error = 'Could not read the marks: ${errorText(e)}';
+      if (!mounted || generation != _generation) return;
+      setState(() => _error = 'Could not read the marks: ${errorText(e)}');
+    } finally {
+      if (generation == _generation) _loading = false;
     }
+    // A short first page may leave room for more.
+    if (mounted &&
+        generation == _generation &&
+        _scroll.hasClients &&
+        _scroll.position.extentAfter < 400) {
+      unawaited(_loadMore());
+    }
+  }
+
+  void _onSearch(String text) {
+    _typing?.cancel();
+    _typing = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted || text.trim() == _query) return;
+      _query = text.trim();
+      _reload();
+    });
   }
 
   Future<void> _delete(WaypointDto m) async {
@@ -76,7 +138,7 @@ class _MarksScreenState extends State<MarksScreen> {
     if (!ok || !mounted) return;
     try {
       widget.api.deleteWaypoint(m.id);
-      setState(_read);
+      await _reload();
     } on BridgeError catch (e) {
       setState(() => _error = e.message);
     }
@@ -111,10 +173,41 @@ class _MarksScreenState extends State<MarksScreen> {
               padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
               child: Text(_error!, style: text.titleMedium),
             ),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('marksSearch'),
+                    onChanged: _onSearch,
+                    decoration: const InputDecoration(
+                      hintText: 'Search by name',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                  ),
+                ),
+                SizedBox(width: sizes.gap),
+                Text(
+                  _query.isEmpty
+                      ? '${groupThousands(_total)} marks'
+                      : '${groupThousands(_total)} found',
+                  key: const Key('marksTotal'),
+                  style: text.titleMedium,
+                ),
+              ],
+            ),
+          ),
           Expanded(
             child: _marks.isEmpty
-                ? Center(child: Text('No marks yet', style: text.titleLarge))
+                ? Center(
+                    child: Text(
+                      _query.isEmpty ? 'No marks yet' : 'No marks found',
+                      style: text.titleLarge,
+                    ),
+                  )
                 : ListView.separated(
+                    controller: _scroll,
                     padding: EdgeInsets.all(sizes.pagePad),
                     itemCount: _marks.length,
                     separatorBuilder: (_, _) => const Divider(),

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -141,15 +141,18 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Press MOB. Never an error: a failed save is shown in `save_error`.
   MobStateDto markMob();
 
-  /// The marks in a box (south, west, north, east in degrees), nearest the
-  /// centre first, at most `limit`, and how many the box holds in all.
-  /// `west > east` means the box crosses 180°. Async: it reads the file.
-  Future<MarkListDto> marksInBox({
+  /// What the chart draws for the marks in a box (south, west, north, east
+  /// in degrees; `west > east` crosses 180°): every mark up to 300, and
+  /// above that clusters on a grid of cells `cell_px` wide at `zoom`.
+  /// MOB marks and the marks of the followed route are never clustered.
+  /// Async: it reads the file.
+  Future<MarksInViewDto> marksInView({
     required double south,
     required double west,
     required double north,
     required double east,
-    required int limit,
+    required double zoom,
+    required double cellPx,
   });
 
   /// Why a saved MOB could not be read back at start-up, if so.
@@ -963,6 +966,67 @@ class LatLonDto {
 
 enum MagZoneDto { normal, caution, blackout }
 
+/// A group of marks that share a cell on the screen. `east` may be above
+/// 180 when the group passes the date line.
+class MarkClusterDto {
+  final LatLonDto center;
+  final int count;
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+
+  const MarkClusterDto({
+    required this.center,
+    required this.count,
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+  });
+
+  @override
+  int get hashCode =>
+      center.hashCode ^
+      count.hashCode ^
+      south.hashCode ^
+      west.hashCode ^
+      north.hashCode ^
+      east.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkClusterDto &&
+          runtimeType == other.runtimeType &&
+          center == other.center &&
+          count == other.count &&
+          south == other.south &&
+          west == other.west &&
+          north == other.north &&
+          east == other.east;
+}
+
+/// A mark, or a cluster: exactly one of the two is set. (A struct, not an
+/// enum with fields: that needs the `freezed` package.)
+class MarkItemDto {
+  final WaypointDto? mark;
+  final MarkClusterDto? cluster;
+
+  const MarkItemDto({this.mark, this.cluster});
+
+  @override
+  int get hashCode => mark.hashCode ^ cluster.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkItemDto &&
+          runtimeType == other.runtimeType &&
+          mark == other.mark &&
+          cluster == other.cluster;
+}
+
 /// Some marks and how many there are in all (more than are listed when the
 /// list was capped or paged).
 class MarkListDto {
@@ -980,6 +1044,25 @@ class MarkListDto {
       other is MarkListDto &&
           runtimeType == other.runtimeType &&
           marks == other.marks &&
+          total == other.total;
+}
+
+/// What the chart draws, and how many marks the view holds in all.
+class MarksInViewDto {
+  final List<MarkItemDto> items;
+  final int total;
+
+  const MarksInViewDto({required this.items, required this.total});
+
+  @override
+  int get hashCode => items.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarksInViewDto &&
+          runtimeType == other.runtimeType &&
+          items == other.items &&
           total == other.total;
 }
 

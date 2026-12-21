@@ -55,9 +55,7 @@ class _TracksScreenState extends State<TracksScreen> {
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds tracks while this page is open.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) {
-        setState(_read);
-      }
+      if (e.kind == EngineEventKind.dataChanged && mounted) _read();
     });
     _read();
   }
@@ -69,12 +67,17 @@ class _TracksScreenState extends State<TracksScreen> {
   }
 
   /// An unreadable list is told on the page, never a red screen.
-  void _read() {
+  Future<void> _read() async {
     try {
-      _tracks = widget.api.listTracks();
-      _error = null;
+      final tracks = await widget.api.listTracks();
+      if (!mounted) return;
+      setState(() {
+        _tracks = tracks;
+        _error = null;
+      });
     } catch (e) {
-      _error = 'Could not read the tracks: ${errorText(e)}';
+      if (!mounted) return;
+      setState(() => _error = 'Could not read the tracks: ${errorText(e)}');
     }
   }
 
@@ -86,14 +89,13 @@ class _TracksScreenState extends State<TracksScreen> {
     );
     if (!ok || !mounted) return;
     try {
-      widget.api.deleteTrack(t.id);
+      // A big track takes a while: the call is async, so the page and the
+      // MOB hold stay alive meanwhile.
+      await widget.api.deleteTrack(t.id);
       widget.onDeleted(t.id);
-      setState(() {
-        _tracks = widget.api.listTracks();
-        _error = null;
-      });
+      await _read();
     } on BridgeError catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     }
   }
 
@@ -165,14 +167,19 @@ class _TracksScreenState extends State<TracksScreen> {
                                     DhruvaSizes.of(context).smallButton,
                                   ),
                                 ),
-                                onPressed: () {
+                                onPressed: () async {
                                   if (shown) {
                                     widget.onHide();
                                   } else {
                                     try {
-                                      widget.onShow(widget.api.getTrack(t.id));
+                                      final track = await widget.api.getTrack(
+                                        t.id,
+                                      );
+                                      if (mounted) widget.onShow(track);
                                     } on BridgeError catch (e) {
-                                      setState(() => _error = e.message);
+                                      if (mounted) {
+                                        setState(() => _error = e.message);
+                                      }
                                     }
                                   }
                                 },

@@ -307,7 +307,9 @@ void main() {
         addTearDown(map.dispose);
         await pumpMag(tester, map: map);
         map.move(const LatLng(18.92, 72.83), 14);
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 50));
         await tester.tap(find.byKey(const Key('mark_m1')));
         await tester.pumpAndSettle();
         expect(find.text('Var 2°30′ E'), findsOneWidget);

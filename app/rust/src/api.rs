@@ -12,9 +12,9 @@ use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
-    ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
-    Track, TrackPoint, TrackSummary, Variation, VariationSource, Waypoint,
+    EngineEvent, FixSource, FollowStatus, MarkItem, MarkView, MobCause, MobClearReport, MobMark,
+    MobState, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -693,6 +693,33 @@ impl MarkListDto {
             total: u32::try_from(total).unwrap_or(u32::MAX),
         }
     }
+}
+
+/// A group of marks that share a cell on the screen. `east` may be above
+/// 180 when the group passes the date line.
+#[derive(Debug, Clone)]
+pub struct MarkClusterDto {
+    pub center: LatLonDto,
+    pub count: u32,
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
+/// A mark, or a cluster: exactly one of the two is set. (A struct, not an
+/// enum with fields: that needs the `freezed` package.)
+#[derive(Debug, Clone)]
+pub struct MarkItemDto {
+    pub mark: Option<WaypointDto>,
+    pub cluster: Option<MarkClusterDto>,
+}
+
+/// What the chart draws, and how many marks the view holds in all.
+#[derive(Debug, Clone)]
+pub struct MarksInViewDto {
+    pub items: Vec<MarkItemDto>,
+    pub total: u32,
 }
 
 /// One page of route summaries and the number of routes in all.
@@ -1713,21 +1740,59 @@ impl DhruvaEngine {
         Ok(self.engine.save_waypoint(&w.try_into()?)?)
     }
 
-    /// The marks in a box (south, west, north, east in degrees), nearest the
-    /// centre first, at most `limit`, and how many the box holds in all.
-    /// `west > east` means the box crosses 180°. Async: it reads the file.
-    pub fn marks_in_box(
+    /// What the chart draws for the marks in a box (south, west, north, east
+    /// in degrees; `west > east` crosses 180°): every mark up to 300, and
+    /// above that clusters on a grid of cells `cell_px` wide at `zoom`.
+    /// MOB marks and the marks of the followed route are never clustered.
+    /// Async: it reads the file.
+    pub fn marks_in_view(
         &self,
         south: f64,
         west: f64,
         north: f64,
         east: f64,
-        limit: u32,
-    ) -> Result<MarkListDto, BridgeError> {
-        let (marks, total) = self
-            .engine
-            .marks_in_box(south, west, north, east, limit as usize)?;
-        Ok(MarkListDto::new(marks, total))
+        zoom: f64,
+        cell_px: f64,
+    ) -> Result<MarksInViewDto, BridgeError> {
+        let got = self.engine.marks_in_view(&MarkView {
+            south,
+            west,
+            north,
+            east,
+            zoom,
+            cell_px,
+        })?;
+        Ok(MarksInViewDto {
+            items: got
+                .items
+                .into_iter()
+                .map(|i| match i {
+                    MarkItem::Mark(w) => MarkItemDto {
+                        mark: Some(w.into()),
+                        cluster: None,
+                    },
+                    MarkItem::Cluster {
+                        center,
+                        count,
+                        south,
+                        west,
+                        north,
+                        east,
+                    } => MarkItemDto {
+                        mark: None,
+                        cluster: Some(MarkClusterDto {
+                            center: center.into(),
+                            count: u32::try_from(count).unwrap_or(u32::MAX),
+                            south,
+                            west,
+                            north,
+                            east,
+                        }),
+                    },
+                })
+                .collect(),
+            total: u32::try_from(got.total).unwrap_or(u32::MAX),
+        })
     }
 
     /// One page of marks sorted by name, and how many marks match `query`
