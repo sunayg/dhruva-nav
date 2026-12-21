@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! The plugin host, driven over a socket pair the way the engine drives it.
+//! Needs the test plugins: `scripts/build-plugins.sh`.
+
+mod common;
+
+use common::*;
+use dhruva_plugin_host::HostExit;
+use dhruva_plugin_protocol::*;
+use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
+
+const S: fn(u64) -> Duration = Duration::from_secs;
+
+fn event_paused() -> Call {
+    Call::Event(Event::Paused)
+}
+
+fn go() -> Call {
+    Call::Command {
+        name: "go".into(),
+        args: vec![],
+    }
+}
+
+// ---------------------------------------------------------------- basics
+
+#[test]
+fn hello_reports_protocol_version() {
+    let mut h = Harness::start();
+    h.send(&ToHost::Hello { version: 1 });
+    let r = h.wait_for(S(2), |m| match m {
+        FromHost::Hello { version } => Some(*version),
+        _ => None,
+    });
+    assert_eq!(r.expect("Hello back").0, PROTOCOL_VERSION);
+}
+
+#[test]
+fn range_rings_loads_and_offers() {
+    let mut h = Harness::start();
+    let (offers, compiled) = h.load("org.test.rings", "range-rings").expect("loads");
+    assert_eq!(offers.layers.len(), 1);
+    assert_eq!(offers.layers[0].id, "rings");
+    assert_eq!(offers.panels.len(), 1);
+    assert_eq!(offers.panels[0].id, "main");
+    let schema: serde_json::Value =
+        serde_json::from_str(offers.settings_schema.as_deref().expect("schema")).unwrap();
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 3);
+    assert!(
+        compiled.is_some_and(|c| !c.is_empty()),
+        "compiled bytes come back"
+    );
+    // What init asked the engine for, in order: the fix, then the layer and
+    // the panel it drew.
+    let reqs = h.requests();
+    assert!(matches!(reqs.first(), Some(Request::ReadFix)), "{reqs:?}");
+    assert!(
+        reqs.iter()
+            .any(|r| matches!(r, Request::SetLayer(l) if l.layer == "rings"))
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| matches!(r, Request::SetPanel { panel, .. } if panel == "main"))
+    );
+}
+
+#[test]
+fn compiled_bytes_reload_without_compiling() {
+    let mut h = Harness::start();
+    let (first, took_first) = h.load_spec(
+        LoadSpec::new("org.test.rings", plugin_wasm("range-rings")),
+        None,
+    );
+    let compiled = first.expect("first load").1.expect("compiled bytes");
+    // No wasm is sent: only the compiled bytes can make it load, so a host
+    // that compiled would fail here (and the transfer of the source is not
+    // part of what is timed).
+    // Best of three: a loaded machine may delay one reload, but compiling
+    // takes far longer than 50 ms, so a host that compiles never passes.
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        h.unload("org.test.rings");
+        let mut spec = LoadSpec::new("org.test.rings", Vec::new());
+        spec.compiled = Some(compiled.clone());
+        let (r, took) = h.load_spec(spec, None);
+        let (_, again) = r.expect("reload");
+        assert!(
+            again.is_none(),
+            "nothing new to keep when the bytes were used"
+        );
+        best = best.min(took);
+    }
+    eprintln!(
+        "first load {took_first:?}; best reload {best:?} ({} compiled bytes)",
+        compiled.len()
+    );
+    if cfg!(debug_assertions) {
+        // An unoptimised build spends most of the time in the test's own and
+        // the protocol crate's byte-by-byte codec for the compiled bytes
+        // (the host's share is a few ms), so compare with compiling instead.
+        assert!(
+            best * 5 < took_first,
+            "reload {best:?}, first load {took_first:?}"
+        );
+    } else {
+        assert!(best < Duration::from_millis(50), "reload took {best:?}");
+    }
+}
+
+#[test]
+fn bad_compiled_bytes_fall_back_to_compiling() {
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
+    spec.compiled = Some(vec![1, 2, 3, 4, 5]);
+    let (r, _) = h.load_spec(spec, None);
+    let (_, compiled) = r.expect("loads anyway");
+    assert!(
+        compiled.is_some(),
+        "fresh compiled bytes replace the bad ones"
+    );
+}
+
+#[test]
+fn garbage_wasm_is_load_failed_and_host_lives() {
+    let mut h = Harness::start();
+    let spec = LoadSpec::new("org.test.junk", b"not a component".to_vec());
+    let (r, _) = h.load_spec(spec, None);
+    assert!(r.is_err());
+    h.ping_pong(1, S(2)).expect("host still answers");
+}
+
+#[test]
+fn data_dir_handle_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = std::fs::File::open(dir.path()).unwrap();
+    let mut h = Harness::start();
+    let spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
+    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
+    r.expect("loads with a data folder");
+}
+
+// ---------------------------------------------------------------- calls and data
+
+#[test]
+fn settings_changed_event_reaches_the_plugin() {
+    let mut h = Harness::start();
+    h.load("org.test.rings", "range-rings").expect("loads");
+    h.call(
+        1,
+        "org.test.rings",
+        Call::Event(Event::SettingsChanged {
+            settings_json: r#"{"mark_name":"abc"}"#.into(),
+        }),
+    );
+    let done = h.wait_done(1, S(5)).expect("call finished");
+    assert_eq!(done, Ok(CallOutput::Done));
+    // The plugin read the mark it was told to draw around.
+    assert!(
+        h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::ReadMark(id) if id == "abc")),
+        "{:?}",
+        h.requests()
+    );
+}
+
+#[test]
+fn command_returns_its_value() {
+    let mut h = Harness::start();
+    h.load("org.test.rings", "range-rings").expect("loads");
+    h.call(
+        1,
+        "org.test.rings",
+        Call::Command {
+            name: "redraw".into(),
+            args: vec![],
+        },
+    );
+    assert_eq!(
+        h.wait_done(1, S(5)).expect("done"),
+        Ok(CallOutput::Value(Value::Text("redrawn".into())))
+    );
+    h.call(
+        2,
+        "org.test.rings",
+        Call::Command {
+            name: "nope".into(),
+            args: vec![],
+        },
+    );
+    let r = h.wait_done(2, S(5)).expect("done");
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn engine_replies_reach_the_plugin_and_layers_come_back() {
+    let fix = FixData {
+        at: LatLon {
+            lat_deg: 50.0,
+            lon_deg: -4.0,
+        },
+        cog_deg: Some(90.0),
+        sog_kn: Some(5.0),
+        accuracy_m: Some(4.0),
+        utc_ms: 1_000,
+        simulated: false,
+    };
+    let responder: Responder = Box::new(move |req| {
+        Some(Ok(match req {
+            Request::ReadFix => Reply::Fix(Some(fix)),
+            _ => Reply::Done,
+        }))
+    });
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        responder,
+    );
+    h.load("org.test.rings", "range-rings").expect("loads");
+    let reqs = h.requests();
+    let layer = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::SetLayer(l) => Some(l),
+            _ => None,
+        })
+        .expect("a layer");
+    assert_eq!(layer.layer, "rings");
+    assert_eq!(layer.features.len(), 3);
+    match &layer.features[0].geometry {
+        Geometry::Polyline { points, label, .. } => {
+            assert_eq!(points.len(), 65);
+            assert_eq!(label.as_deref(), Some("1 nm"));
+            // The first point is due north of the boat, 1 nm away.
+            assert!((points[0].lat_deg - (50.0 + 1.0 / 60.0)).abs() < 1e-3);
+        }
+        other => panic!("{other:?}"),
+    }
+    let panel = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::SetPanel { tree, .. } => Some(tree),
+            _ => None,
+        })
+        .expect("a panel");
+    assert_eq!(panel.id, "root");
+    assert_eq!(panel.children.len(), 2);
+    assert!(matches!(panel.children[0].kind, UiKind::Facts { .. }));
+}
+
+#[test]
+fn notice_flood_all_arrive_and_are_answered() {
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new("org.test.flood", plugin_wasm("notice-flood"));
+    spec.permissions = vec![Permission::Notices];
+    let (r, _) = h.load_spec(spec, None);
+    r.expect("loads");
+    let n = h
+        .requests()
+        .iter()
+        .filter(|r| matches!(r, Request::Notice(_)))
+        .count();
+    assert_eq!(
+        n, 1000,
+        "the host forwards every one; the engine limits them"
+    );
+}
+
+#[test]
+fn reply_wait_is_bounded_by_the_deadline() {
+    // The engine never answers: init must end by its own deadline.
+    let responder: Responder = Box::new(|_| None);
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        responder,
+    );
+    let mut spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
+    spec.limits.init_ms = 1500;
+    let start = Instant::now();
+    let (r, _) = h.load_spec(spec, None);
+    assert!(r.is_err(), "init cannot finish without answers");
+    assert!(start.elapsed() < S(4), "took {:?}", start.elapsed());
+    assert!(h.seen.iter().any(|(_, m)| matches!(
+        m,
+        FromHost::Fault {
+            kind: FaultKind::Deadline,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn over_cap_layer_is_refused_in_the_host() {
+    let mut h = Harness::start();
+    h.load("org.test.huge", "huge-layer").expect("loads");
+    h.call(1, "org.test.huge", go());
+    let r = h.wait_done(1, S(20)).expect("call finished");
+    let text = r.expect_err("the plugin got an error");
+    assert!(text.contains("TooLarge"), "{text}");
+    assert!(
+        !h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::SetLayer(l) if l.layer == "huge")),
+        "nothing went on the wire"
+    );
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+#[test]
+fn over_cap_panel_is_refused_in_the_host() {
+    let mut h = Harness::start();
+    h.load("org.test.deep", "deep-panel").expect("loads");
+    h.call(1, "org.test.deep", go());
+    let r = h.wait_done(1, S(20)).expect("call finished");
+    let text = r.expect_err("the plugin got an error");
+    assert!(text.contains("TooLarge"), "{text}");
+    assert!(
+        !h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::SetPanel { .. })),
+        "nothing went on the wire"
+    );
+}
+
+// ---------------------------------------------------------------- faults
+
+#[test]
+fn quick_call_overrun_is_deadline_fault() {
+    let mut h = Harness::start();
+    h.load("org.test.spin", "spin-quick").expect("loads");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    let start = Instant::now();
+    h.call(1, "org.test.spin", event_paused());
+    h.call(2, "org.test.rings", event_paused());
+    // The other plugin is not held up by the spinner.
+    let done = h.wait_done(2, S(1)).expect("the other call finished");
+    assert_eq!(done, Ok(CallOutput::Done));
+    let (kind, text, at) = h.wait_fault("org.test.spin", S(4)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline, "{text}");
+    let took = at.duration_since(start);
+    assert!(took < Duration::from_millis(2500), "took {took:?}");
+    assert!(took > Duration::from_millis(1900), "too early: {took:?}");
+    // The call is settled, and the plugin is stopped for good.
+    assert!(h.wait_done(1, S(2)).expect("done").is_err());
+    h.call(3, "org.test.spin", event_paused());
+    assert!(h.wait_done(3, S(2)).expect("done").is_err());
+}
+
+#[test]
+fn job_ignoring_cancel_is_trapped_5s_after_cancel() {
+    let mut h = Harness::start();
+    h.load("org.test.job", "spin-job").expect("loads");
+    h.call(
+        1,
+        "org.test.job",
+        Call::Job {
+            job: 7,
+            name: "spin".into(),
+            args: vec![],
+        },
+    );
+    // A job has no deadline: 2.6 s is past the quick one and nothing happens.
+    assert!(
+        h.wait_fault("org.test.job", Duration::from_millis(2600))
+            .is_err(),
+        "a job must not get the quick deadline"
+    );
+    let cancelled = Instant::now();
+    h.send(&ToHost::Cancel {
+        plugin: pid("org.test.job"),
+        job: 7,
+    });
+    let (kind, text, at) = h.wait_fault("org.test.job", S(8)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline, "{text}");
+    let took = at.duration_since(cancelled);
+    assert!(took >= Duration::from_millis(5000), "too early: {took:?}");
+    assert!(took <= Duration::from_millis(5500), "too late: {took:?}");
+}
+
+#[test]
+fn paused_time_does_not_count_against_a_deadline() {
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new("org.test.spin", plugin_wasm("spin-quick"));
+    spec.limits.quick_ms = 1000;
+    h.load_spec(spec, None).0.expect("loads");
+    let start = Instant::now();
+    h.call(1, "org.test.spin", event_paused());
+    std::thread::sleep(Duration::from_millis(300));
+    h.send(&ToHost::Pause);
+    // 1.5 s paused is well past the 1 s limit, and nothing happens.
+    assert!(
+        h.wait_fault("org.test.spin", Duration::from_millis(1500))
+            .is_err(),
+        "a pause must not count"
+    );
+    h.send(&ToHost::Resume);
+    let (kind, _, at) = h
+        .wait_fault("org.test.spin", S(3))
+        .expect("a fault after resume");
+    assert_eq!(kind, FaultKind::Deadline);
+    // 0.3 s before the pause + 0.7 s after: about 2.5 s on the wall clock.
+    assert!(at.duration_since(start) > Duration::from_millis(2300));
+}
+
+#[test]
+fn memory_cap_traps_the_plugin_only() {
+    let mut h = Harness::start();
+    // memory-hog uses its init, so the failure is a failed load.
+    let (r, _) = h.load_spec(
+        LoadSpec::new("org.test.hog", plugin_wasm("memory-hog")),
+        None,
+    );
+    let text = r.expect_err("memory-hog cannot load under 128 MiB");
+    assert!(!text.is_empty());
+    let faults: Vec<_> = h
+        .seen
+        .iter()
+        .filter_map(|(_, m)| match m {
+            FromHost::Fault { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(faults, vec![FaultKind::OutOfMemory], "seen {:?}", h.seen);
+    h.ping_pong(1, S(2)).expect("host still answers");
+    h.load("org.test.rings", "range-rings")
+        .expect("another plugin still loads");
+}
+
+#[test]
+fn stack_overflow_is_a_fault() {
+    let mut h = Harness::start();
+    h.load("org.test.stack", "stack-overflow").expect("loads");
+    h.call(1, "org.test.stack", go());
+    let (kind, text, _) = h.wait_fault("org.test.stack", S(10)).expect("a fault");
+    assert_eq!(kind, FaultKind::StackOverflow, "{text}");
+    h.ping_pong(1, S(2)).expect("host still answers");
+}
+
+#[test]
+fn trap_in_init_is_load_failed() {
+    let mut h = Harness::start();
+    let (r, _) = h.load_spec(
+        LoadSpec::new("org.test.trap", plugin_wasm("trap-init")),
+        None,
+    );
+    let text = r.expect_err("init traps");
+    assert!(!text.is_empty());
+    h.ping_pong(1, S(2)).expect("host still answers");
+}
+
+// ---------------------------------------------------------------- workers and heartbeat
+
+#[test]
+fn ping_answered_while_all_workers_busy() {
+    let mut h = Harness::with_workers(2);
+    h.load("org.test.job", "spin-job").expect("loads");
+    h.load("org.test.spin", "spin-quick").expect("loads");
+    h.call(
+        1,
+        "org.test.job",
+        Call::Job {
+            job: 1,
+            name: "spin".into(),
+            args: vec![],
+        },
+    );
+    h.call(2, "org.test.spin", event_paused());
+    // Both workers are now inside plugin code.
+    std::thread::sleep(Duration::from_millis(400));
+    let took = h.ping_pong(9, S(2)).expect("pong");
+    assert!(took < Duration::from_millis(100), "pong took {took:?}");
+}
+
+#[test]
+fn quick_worker_kept_free_from_jobs() {
+    let mut h = Harness::with_workers(2);
+    h.load("org.test.job1", "spin-job").expect("loads");
+    h.load("org.test.job2", "spin-job").expect("loads");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    for (n, id) in [(1, "org.test.job1"), (2, "org.test.job2")] {
+        h.call(
+            n,
+            id,
+            Call::Job {
+                job: n,
+                name: "spin".into(),
+                args: vec![],
+            },
+        );
+    }
+    // One job runs; the other waits, because one worker is kept for quick calls.
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    h.call(3, "org.test.rings", event_paused());
+    let done = h.wait_done(3, S(2)).expect("a quick call still runs");
+    assert_eq!(done, Ok(CallOutput::Done));
+    assert!(start.elapsed() < S(2));
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "no fault: {:?}",
+        h.seen
+    );
+}
+
+// ---------------------------------------------------------------- the end
+
+#[test]
+fn undecodable_frame_ends_host_cleanly() {
+    let mut h = Harness::start();
+    // Length 8, then bytes that are no message.
+    let mut bytes = 8u32.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&[0xFF; 8]);
+    h.send_raw(&bytes);
+    let r = h.finish(S(3)).expect("run returned");
+    assert!(matches!(r, Err(HostExit::Protocol)), "{r:?}");
+}
+
+#[test]
+fn shutdown_ends_run_even_with_a_spinning_job() {
+    let mut h = Harness::start();
+    h.load("org.test.job", "spin-job").expect("loads");
+    h.call(
+        1,
+        "org.test.job",
+        Call::Job {
+            job: 1,
+            name: "spin".into(),
+            args: vec![],
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    h.send(&ToHost::Shutdown);
+    let r = h.finish(S(3)).expect("run returned");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn closed_socket_ends_run() {
+    let mut h = Harness::start();
+    h.load("org.test.spin", "spin-quick").expect("loads");
+    h.call(1, "org.test.spin", event_paused());
+    std::thread::sleep(Duration::from_millis(200));
+    h.close();
+    let r = h.finish(S(3)).expect("run returned");
+    assert!(r.is_ok(), "{r:?}");
+}
