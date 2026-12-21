@@ -21,17 +21,34 @@ interface settings {
 /// Position. Permission `position`.
 @since(version = 0.1.0)
 interface nav {
-    use types.{fix-data, host-error};
+    use types.{fix-data, lat-lon, host-error};
     /// The latest fix, or none when there is no position.
     latest-fix: func() -> result<option<fix-data>, host-error>;
+    /// Magnetic variation at a point, in degrees, positive east.
+    magnetic-variation: func(at: lat-lon) -> result<f64, host-error>;
 }
 
-/// Saved routes. Permission `routes-read`.
+/// Saved routes, marks and tracks, the active route and follow status.
+/// Permission `routes-read`. Every read is bounded: the engine never hands
+/// over "all marks" or "all tracks".
 @since(version = 0.1.0)
 interface routes {
-    use types.{route-summary, route-data, host-error};
+    use types.{route-summary, route-data, mark-data, geo-box, track-page, track-data, active-state, host-error};
     list-routes: func() -> result<list<route-summary>, host-error>;
     read-route: func(id: string) -> result<option<route-data>, host-error>;
+
+    /// Marks inside a box, nearest the box centre first. At most 300; a
+    /// larger `max` is clamped by the engine.
+    read-marks-in-box: func(area: geo-box, max: u16) -> result<list<mark-data>, host-error>;
+    /// One mark by id.
+    read-mark: func(id: string) -> result<option<mark-data>, host-error>;
+    /// One page of the track list. `page-size` is at most 100.
+    list-tracks: func(page: u32, page-size: u16) -> result<track-page, host-error>;
+    /// Part of a track, between the times (UTC, either may be none),
+    /// thinned to `max-points` (at most 10,000).
+    read-track: func(id: string, from-utc-ms: option<s64>, to-utc-ms: option<s64>, max-points: u32) -> result<track-data, host-error>;
+    /// The active route (if any), its points and the follow status.
+    read-active: func(max-points: u32) -> result<active-state, host-error>;
 }
 
 /// Vector layers (spec §9.2). No permission.

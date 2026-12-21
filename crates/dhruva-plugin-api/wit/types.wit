@@ -172,6 +172,8 @@ interface types {
     }
 
     record mark-data {
+        /// The engine's id. Empty in a mark a plugin proposes.
+        id: string,
         name: string,
         at: lat-lon,
     }
@@ -186,6 +188,55 @@ interface types {
         id: string,
         name: string,
         length-nm: f64,
+    }
+
+    /// A box in degrees, for `read-marks-in-box`.
+    record geo-box {
+        south-deg: f64,
+        west-deg: f64,
+        north-deg: f64,
+        east-deg: f64,
+    }
+
+    /// One row of the track list.
+    record track-info {
+        id: string,
+        name: string,
+        points: u32,
+        length-nm: f64,
+    }
+
+    /// One page of the track list.
+    record track-page {
+        items: list<track-info>,
+        /// All tracks, not only this page.
+        total: u32,
+    }
+
+    /// The active route (it has the number of legs, unlike `route-summary`).
+    record active-route {
+        id: string,
+        name: string,
+        legs: u32,
+        length-nm: f64,
+    }
+
+    /// Where the boat is on the active route.
+    record follow-status {
+        leg: u32,
+        to-wp: string,
+        dist-nm: f64,
+        brg-deg: f64,
+        xte-nm: f64,
+    }
+
+    /// The answer to `read-active`.
+    record active-state {
+        route: option<active-route>,
+        /// The route's points, thinned to the `max-points` asked for (never
+        /// more than 10,000).
+        points: list<lat-lon>,
+        follow: option<follow-status>,
     }
 
     // ---- drafts and notices

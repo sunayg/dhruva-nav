@@ -175,6 +175,68 @@ fn round_trips_every_message_kind() {
             req: ReqId(11),
             result: Err(HostError::NotAllowed),
         },
+        ToHost::Reply {
+            req: ReqId(12),
+            result: Ok(Reply::Marks(vec![MarkData {
+                id: "m1".into(),
+                name: "Home".into(),
+                at: pt(50.0, -4.0),
+            }])),
+        },
+        ToHost::Reply {
+            req: ReqId(13),
+            result: Ok(Reply::Mark(None)),
+        },
+        ToHost::Reply {
+            req: ReqId(14),
+            result: Ok(Reply::Tracks {
+                items: vec![TrackInfo {
+                    id: "t1".into(),
+                    name: "Sunday".into(),
+                    points: 120,
+                    length_nm: 12.5,
+                }],
+                total: 41,
+            }),
+        },
+        ToHost::Reply {
+            req: ReqId(15),
+            result: Ok(Reply::Track(TrackData {
+                name: "Sunday".into(),
+                points: vec![(1, pt(1.0, 1.0)), (2, pt(1.1, 1.1))],
+            })),
+        },
+        ToHost::Reply {
+            req: ReqId(16),
+            result: Ok(Reply::Active {
+                route: Some(ActiveRoute {
+                    id: "r1".into(),
+                    name: "Passage".into(),
+                    legs: 2,
+                    length_nm: 20.5,
+                }),
+                points: vec![pt(1.0, 1.0), pt(2.0, 2.0), pt(3.0, 3.0)],
+                follow: Some(FollowStatus {
+                    leg: 1,
+                    to_wp: "WP3".into(),
+                    dist_nm: 1.5,
+                    brg_deg: 270.0,
+                    xte_nm: -0.1,
+                }),
+            }),
+        },
+        ToHost::Reply {
+            req: ReqId(17),
+            result: Ok(Reply::Active {
+                route: None,
+                points: vec![],
+                follow: None,
+            }),
+        },
+        ToHost::Reply {
+            req: ReqId(18),
+            result: Ok(Reply::Variation { deg_east: -2.5 }),
+        },
         ToHost::Cancel {
             plugin: p.clone(),
             job: 9,
@@ -253,6 +315,26 @@ fn round_trips_every_message_kind() {
         Request::ReadFix,
         Request::ReadRoutes,
         Request::ReadRoute("r".into()),
+        Request::ReadMarksInBox {
+            south_deg: 49.0,
+            west_deg: -5.0,
+            north_deg: 51.0,
+            east_deg: -3.0,
+            max: 300,
+        },
+        Request::ReadMark("m1".into()),
+        Request::ReadTracks {
+            page: 2,
+            page_size: 100,
+        },
+        Request::ReadTrack {
+            id: "t1".into(),
+            from_utc_ms: Some(1),
+            to_utc_ms: None,
+            max_points: 500,
+        },
+        Request::ReadActive { max_points: 1000 },
+        Request::ReadVariation(pt(50.0, -4.0)),
         Request::Fetch(FetchRequest {
             method: HttpMethod::Get,
             url: "https://tiles.example.org/a".into(),
