@@ -18,10 +18,17 @@ const mobSimulatorText = 'SIMULATOR ON — MOB uses the device GPS';
 const mobRestoredText = 'Restored after restart';
 const mobSimulatedText = 'SIMULATED';
 const mobPendingText = 'Position pending';
+const mobWaitingForGpsText = 'Waiting for GPS';
+const mobPlacedByHandText = 'Placed by hand';
+const mobGpsLostText = 'GPS LOST — numbers are from the last fix';
+const mobPoorAccuracyText = 'POOR GPS ACCURACY — numbers may be wrong';
 const mobNoPositionText = 'No position — place the mark by hand';
 
 /// A pending position is given up on this long after the press.
 const mobGiveUpAfterS = 600;
+
+/// Opacity of the numbers and the arrow while GPS is lost.
+const mobDimOpacity = 0.45;
 
 /// At or above this speed the arrow turns with the boat's course.
 const mobMovingKn = 0.5;
@@ -34,20 +41,15 @@ MobMarkDto? mobTarget(MobStateDto s) {
   return s.marks.where((m) => m.id == s.targetId).firstOrNull ?? s.marks.last;
 }
 
-/// Whole seconds from the first press to [mark]'s press, never negative.
-/// Only a difference of two receive times: the clock's own value is not
-/// used.
-int _sinceFirstPressS(MobStateDto s, MobMarkDto mark) {
-  final first = s.marks
-      .map((m) => m.pressedAtMs)
-      .reduce((a, b) => a < b ? a : b);
-  final d = (mark.pressedAtMs - first) ~/ 1000;
-  return d < 0 ? 0 : d;
-}
-
-/// Seconds since [mark] was pressed, from the engine's elapsed time.
+/// Seconds since [mark] was pressed. The engine's `elapsedS` runs from the
+/// target's press, so another mark's age is shifted by the difference of
+/// the two press times (only a difference of receive times is used).
 int mobMarkAgeS(MobStateDto s, MobMarkDto mark) {
-  final age = s.elapsedS - _sinceFirstPressS(s, mark);
+  final target = mobTarget(s);
+  final shift = target == null
+      ? 0
+      : (target.pressedAtMs - mark.pressedAtMs) ~/ 1000;
+  final age = s.elapsedS + shift;
   return age < 0 ? 0 : age;
 }
 
@@ -97,11 +99,21 @@ LatLonDto? mobShownPosition(MobMarkDto? m) => m?.pos ?? m?.lastKnown;
 
 int _minutes(int seconds) => (seconds / 60).round();
 
+/// GPS is lost: the numbers are from the last fix. Raised even after the
+/// alarm was silenced.
+bool mobGpsLost(MobStateDto s) =>
+    s.causes.any((c) => c.kind == MobCauseKind.gpsLost);
+
+/// The target has no position yet: it can be placed by hand.
+bool mobNeedsPlacing(MobStateDto s) =>
+    mobTarget(s)?.pos == null && mobTarget(s) != null;
+
 /// Every note about the MOB that must be read, most urgent first. The
 /// screen and the strip show the same lines.
 List<String> mobNotices(MobWatch mob) {
   final s = mob.state;
   final target = mobTarget(s);
+  final placed = target != null && mob.movedMarks.contains(target.id);
   return [
     if (s.saveError != null) mobSavedErrorText,
     if (s.causes.any((c) => c.kind == MobCauseKind.stateLost) ||
@@ -109,6 +121,9 @@ List<String> mobNotices(MobWatch mob) {
       mobStateLostText,
     if (mob.monitorLost) mobMonitorLostText,
     if (mob.soundError != null) mob.soundError!,
+    if (mobGpsLost(s)) mobGpsLostText,
+    if (s.causes.any((c) => c.kind == MobCauseKind.poorAccuracy))
+      mobPoorAccuracyText,
     if (s.simulatorNote) mobSimulatorText,
     if (s.restored) mobRestoredText,
     if (target != null && target.simulated) mobSimulatedText,
@@ -118,10 +133,14 @@ List<String> mobNotices(MobWatch mob) {
       else
         mobPendingText,
       if (target.lastKnown != null)
-        'Last known position, ${_minutes(target.lastKnownAgeS ?? 0)} min old',
+        'Last known position, '
+            '${_minutes((target.lastKnownAgeS ?? 0) + mobMarkAgeS(s, target))}'
+            ' min old',
     ] else if (s.guidance == null && target != null)
-      mobPendingText,
-    if (target != null && (target.filledLateS ?? 0) > 0)
+      mobWaitingForGpsText,
+    if (placed)
+      mobPlacedByHandText
+    else if (target != null && (target.filledLateS ?? 0) > 0)
       'Marked ${_lateMinutes(target.filledLateS!)} min after the press',
   ];
 }

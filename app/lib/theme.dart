@@ -126,6 +126,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.alarmButton,
     required this.mobNumeral,
     required this.mobArrow,
+    required this.mobStripMaxHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -160,6 +161,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     alarmButton: 56,
     mobNumeral: 64,
     mobArrow: 200,
+    mobStripMaxHeight: 128,
   );
 
   static const compact = DhruvaSizes._(
@@ -194,6 +196,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
+    mobStripMaxHeight: 112,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -278,6 +281,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The MOB screen's arrow to the target: its width and height.
   final double mobArrow;
+
+  /// The tallest the MOB strip grows; more lines scroll inside it, so the
+  /// strip never pushes the chart or the MOB button off a short screen.
+  final double mobStripMaxHeight;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

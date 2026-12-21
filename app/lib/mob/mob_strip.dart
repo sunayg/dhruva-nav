@@ -17,9 +17,23 @@ import 'mob_text.dart';
 import 'mob_watch.dart';
 
 class MobStrip extends StatelessWidget {
-  const MobStrip({super.key, required this.mob, this.bearings});
+  const MobStrip({
+    super.key,
+    required this.mob,
+    this.bearings,
+    this.onPlaceByHand,
+    this.error,
+  });
 
   final MobWatch mob;
+
+  /// A failed press, silence or clear: told inside the strip, right under
+  /// the numbers, so one capped area holds every MOB line.
+  final String? error;
+
+  /// Start placing mark [id] by hand (a pending target). Takes the crew to
+  /// the chart.
+  final void Function(String id)? onPlaceByHand;
   final ValueListenable<BearingMode>? bearings;
 
   @override
@@ -60,58 +74,125 @@ class MobStrip extends StatelessWidget {
     return Material(
       key: const Key('mobStrip'),
       color: colors.alarmBackground,
-      child: InkWell(
-        onTap: mob.showScreen,
-        child: Container(
-          constraints: BoxConstraints(minHeight: sizes.stripMin),
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.gap,
-            vertical: sizes.gapSmall,
-          ),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(color: fg, width: sizes.noteBorder),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: sizes.instrumentSpacing,
-                runSpacing: sizes.gapSmall,
-                crossAxisAlignment: WrapCrossAlignment.center,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: sizes.mobStripMaxHeight),
+        child: SingleChildScrollView(
+          child: InkWell(
+            onTap: mob.showScreen,
+            child: Container(
+              constraints: BoxConstraints(minHeight: sizes.stripMin),
+              padding: EdgeInsets.symmetric(
+                horizontal: sizes.gap,
+                vertical: sizes.gapSmall,
+              ),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: fg, width: sizes.noteBorder),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: sizes.instrumentSpacing,
+                    runSpacing: sizes.gapSmall,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      MobMark(color: fg, size: sizes.icon * 1.5),
-                      SizedBox(width: sizes.gapSmall),
-                      Text(
-                        target == null ? 'MOB' : 'MOB ${target.number}',
-                        style: theme.textTheme.titleMedium!.copyWith(
-                          color: fg,
-                          fontWeight: FontWeight.w900,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MobMark(color: fg, size: sizes.icon * 1.5),
+                          SizedBox(width: sizes.gapSmall),
+                          Text(
+                            target == null ? 'MOB' : 'MOB ${target.number}',
+                            style: theme.textTheme.titleMedium!.copyWith(
+                              color: fg,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                      // Dimmed while GPS is lost: the last fix, not now.
+                      Opacity(
+                        key: const Key('mobStripFigures'),
+                        opacity: mobGpsLost(s) ? mobDimOpacity : 1,
+                        child: Wrap(
+                          spacing: sizes.instrumentSpacing,
+                          runSpacing: sizes.gapSmall,
+                          children: [
+                            Text(bearing, style: number),
+                            Text(
+                              g == null ? '—' : mobDistanceText(g.distanceNm),
+                              style: number,
+                            ),
+                            Text(mobElapsedText(s.elapsedS), style: number),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  Text(bearing, style: number),
-                  Text(
-                    g == null ? '—' : mobDistanceText(g.distanceNm),
-                    style: number,
-                  ),
-                  Text(mobElapsedText(s.elapsedS), style: number),
+                  if (target != null &&
+                      mobNeedsPlacing(s) &&
+                      onPlaceByHand != null)
+                    Padding(
+                      padding: EdgeInsets.only(top: sizes.gapSmall),
+                      child: OutlinedButton(
+                        key: const Key('mobStripPlaceButton'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: fg,
+                          side: BorderSide(color: fg, width: sizes.noteBorder),
+                          minimumSize: sizes.rowButton,
+                        ),
+                        onPressed: () => onPlaceByHand!(target.id),
+                        child: const Text('Place mark by hand'),
+                      ),
+                    ),
+                  if (error != null) MobErrorStrip(why: error!),
+                  if (lines.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(top: sizes.gapSmall),
+                      child: Wrap(
+                        spacing: sizes.instrumentSpacing,
+                        children: [
+                          for (final l in lines) Text(l, style: notice),
+                        ],
+                      ),
+                    ),
                 ],
               ),
-              if (lines.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.only(top: sizes.gapSmall),
-                  child: Wrap(
-                    spacing: sizes.instrumentSpacing,
-                    children: [for (final l in lines) Text(l, style: notice)],
-                  ),
-                ),
-            ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A MOB press (or silence, clear) that failed, told across the top of the
+/// chart until the next one works. Never folds and never hides.
+class MobErrorStrip extends StatelessWidget {
+  const MobErrorStrip({super.key, required this.why});
+
+  final String why;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('mobError'),
+      color: scheme.primary,
+      child: Container(
+        constraints: BoxConstraints(
+          minHeight: DhruvaSizes.of(context).bannerMin,
+        ),
+        padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
+        alignment: Alignment.centerLeft,
+        child: Text(
+          why,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: scheme.onPrimary,
+            fontWeight: FontWeight.w900,
           ),
         ),
       ),

@@ -13,6 +13,7 @@ import 'package:dhruva/mob/mob_watch.dart';
 import 'package:dhruva/widgets/position_text.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -100,6 +101,49 @@ Matcher containsRect(Rect r) => predicate<Rect>(
   (outer) => outer.contains(r.topLeft) && outer.contains(r.bottomRight),
   'contains $r',
 );
+
+bool _isWhite(Color c) => c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5;
+
+/// Every colour drawn by the widgets under [root] (not the scrim).
+List<Color> _coloursUnder(Element root) {
+  final found = <Color>[];
+  void walk(Element e) {
+    final w = e.widget;
+    if (w is Material) found.add(w.color ?? const Color(0x00000000));
+    if (w is DecoratedBox && w.decoration is BoxDecoration) {
+      final d = w.decoration as BoxDecoration;
+      if (d.color != null) found.add(d.color!);
+      final b = d.border;
+      if (b is Border) found.addAll([b.top.color, b.bottom.color]);
+    }
+    if (w is RichText) {
+      final c = w.text.style?.color;
+      if (c != null) found.add(c);
+    }
+    if (w is Icon) found.add(w.color ?? IconTheme.of(e).color!);
+    if (w is CustomPaint) {
+      final p = w.painter;
+      if (p is MobSymbolPainter) found.add(p.color);
+      if (p is MobRingPainter) found.addAll([p.color, p.trackColor]);
+      if (p is MobArrowPainter) found.addAll([p.color, p.outline]);
+    }
+    if (w is PolylineLayer) {
+      for (final l in w.polylines) {
+        found.add(l.color);
+      }
+    }
+    if (w is ButtonStyleButton) {
+      final bg = w.style?.backgroundColor?.resolve({});
+      final fg = w.style?.foregroundColor?.resolve({});
+      if (bg != null) found.add(bg);
+      if (fg != null) found.add(fg);
+    }
+    e.visitChildren(walk);
+  }
+
+  walk(root);
+  return found;
+}
 
 void main() {
   test('position_text_has_three_decimals_for_a_mark', () {
@@ -453,7 +497,7 @@ void main() {
             tester,
             _state(
               marks: [
-                _mark(1, pos: null, lastKnown: _markPos, lastKnownAgeS: 360),
+                _mark(1, pos: null, lastKnown: _markPos, lastKnownAgeS: 330),
               ],
               noGuidance: true,
               elapsedS: 30,
@@ -495,7 +539,9 @@ void main() {
         testWidgets('boat_position_pending_shows_no_arrow', (tester) async {
           await app(tester);
           await raise(tester, _state(noGuidance: true));
-          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          // The mark has a position; it is the boat that has none.
+          expect(inScreen(find.text('Waiting for GPS')), findsOneWidget);
+          expect(find.text('Position pending'), findsNothing);
           expect(find.byType(MobArrow), findsNothing);
         });
 
@@ -685,11 +731,8 @@ void main() {
           final err = find.byKey(const Key('mobError'));
           expect(err, findsOneWidget);
           expect(strip, findsOneWidget);
-          expect(
-            (tester.getRect(strip).top - tester.getRect(err).bottom).abs(),
-            lessThan(1),
-            reason: 'the press error is right next to the strip',
-          );
+          // One capped area holds every MOB line, the error among them.
+          expect(find.descendant(of: strip, matching: err), findsOneWidget);
         });
 
         testWidgets('mob_screen_above_anchor_alarm', (tester) async {
@@ -726,13 +769,13 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           expect(screen, findsNothing);
           expect(stop.hitTestable(), findsOneWidget);
-          // The MOB strip is still seen over the anchor alarm screen.
+          // The MOB strip is still seen above the anchor alarm screen.
+          expect(strip.hitTestable(), findsOneWidget);
           expect(
-            find.descendant(
-              of: find.byKey(const Key('alarmScreen')),
-              matching: strip,
+            tester.getRect(strip).bottom,
+            lessThanOrEqualTo(
+              tester.getRect(find.byKey(const Key('alarmScreen'))).top + 0.5,
             ),
-            findsOneWidget,
           );
           // Stop acts on the anchor only.
           await tester.tap(stop);
@@ -764,11 +807,8 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final alarm = find.byKey(const Key('alarmScreen'));
           expect(alarm, findsOneWidget);
-          final button = find.descendant(
-            of: alarm,
-            matching: find.byKey(const Key('mobButton')),
-          );
-          expect(button, findsOneWidget);
+          final button = find.byKey(const Key('mobButton'));
+          expect(button, findsOneWidget, reason: 'the one MOB button');
           expect(button.hitTestable(), findsOneWidget);
           final stop = tester.getRect(find.byKey(const Key('stopAlarmButton')));
           expect(
@@ -793,11 +833,164 @@ void main() {
           expect(api.disarms, 1, reason: 'only the earlier hold on Stop');
         });
 
-        testWidgets('move_mark_here_confirms_and_moves_to_the_boat', (
+        // ---- Fix round 1 ----
+
+        Future<void> openSettings(WidgetTester tester) async {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Settings'));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> holdMob(WidgetTester tester) async {
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(const Key('mobButton'))),
+          );
+          await tester.pump(mobHoldDuration);
+          await g.up();
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        testWidgets('strip_shows_on_pushed_settings_page', (tester) async {
+          await app(tester);
+          await raise(tester, _state());
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          await openSettings(tester);
+          expect(find.byKey(const Key('backButton')), findsOneWidget);
+          expect(strip, findsOneWidget);
+          expect(strip.hitTestable(), findsOneWidget);
+          expect(inStrip(find.text('247°T')), findsOneWidget);
+          expect(tester.getRect(strip).top, lessThan(80));
+        });
+
+        testWidgets('hold_mob_from_settings_marks', (tester) async {
+          await app(tester);
+          await openSettings(tester);
+          expect(find.byKey(const Key('backButton')), findsOneWidget);
+          expect(
+            find.byKey(const Key('mobButton')).hitTestable(),
+            findsOneWidget,
+          );
+          await holdMob(tester);
+          expect(api.mobCalls, ['markMob']);
+        });
+
+        testWidgets('hold_mob_over_a_modal_sheet_marks', (tester) async {
+          await app(tester);
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          expect(find.text('Routes'), findsOneWidget, reason: 'the sheet');
+          expect(
+            find.byKey(const Key('mobButton')).hitTestable(),
+            findsOneWidget,
+          );
+          await holdMob(tester);
+          expect(api.mobCalls, ['markMob']);
+        });
+
+        testWidgets('only_one_mob_button_visible', (tester) async {
+          final button = find.byKey(const Key('mobButton'));
+          await app(tester);
+          expect(button, findsOneWidget);
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          expect(button, findsOneWidget);
+          await tester.tap(find.text('Settings'));
+          await tester.pumpAndSettle();
+          expect(button, findsOneWidget);
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+          await raise(tester, _state());
+          expect(button, findsOneWidget, reason: 'over the MOB screen');
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(button, findsOneWidget);
+        });
+
+        // B: a chart point the user picks.
+
+        final pickBar = find.byKey(const Key('pickBar'));
+        final pickCross = find.byKey(const Key('pickCrosshair'));
+        LatLonDto centre(WidgetTester tester) {
+          final c = MapCamera.of(tester.element(find.byType(TileLayer))).center;
+          return LatLonDto(lat: c.latitude, lon: c.longitude);
+        }
+
+        void expectMovedTo(WidgetTester tester, LatLonDto at) {
+          expect(api.movedMobTo, isNotNull);
+          expect(api.movedMobTo!.lat, closeTo(at.lat, 1e-6));
+          expect(api.movedMobTo!.lon, closeTo(at.lon, 1e-6));
+        }
+
+        testWidgets('place_pending_mark_by_hand', (tester) async {
+          await app(tester);
+          await raise(
+            tester,
+            _state(
+              marks: [_mark(1, pos: null)],
+              noGuidance: true,
+              elapsedS: 700,
+            ),
+          );
+          await tester.tap(find.byKey(const Key('mobPlaceButton')));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(screen, findsNothing, reason: 'the chart is shown to pick');
+          expect(pickCross, findsOneWidget);
+          expect(pickBar, findsOneWidget);
+          final at = centre(tester);
+          await tester.tap(find.byKey(const Key('pickPlaceButton')));
+          await tester.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsOneWidget);
+          expect(api.mobCalls, isNot(contains('moveMobMark')));
+          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+          await tester.pumpAndSettle();
+          expect(api.mobCalls, contains('moveMobMark'));
+          expectMovedTo(tester, at);
+          expect(pickCross, findsNothing);
+          // A hand-placed mark never says it was marked late.
+          expect(inStrip(find.text('Placed by hand')), findsOneWidget);
+          expect(find.textContaining('after the press'), findsNothing);
+        });
+
+        testWidgets('place_by_hand_from_the_strip', (tester) async {
+          await app(tester);
+          await raise(
+            tester,
+            _state(marks: [_mark(1, pos: null)], noGuidance: true),
+          );
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          final place = find.byKey(const Key('mobStripPlaceButton'));
+          expect(place, findsOneWidget);
+          expect(
+            tester.getSize(place).height,
+            greaterThanOrEqualTo(run == _Run.comfortable ? 48 : 40),
+          );
+          await tester.tap(place);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(pickCross, findsOneWidget);
+        });
+
+        testWidgets('place_by_hand_from_settings_returns_to_the_chart', (
           tester,
         ) async {
           await app(tester);
-          // The mark and the boat are in view.
+          await raise(
+            tester,
+            _state(marks: [_mark(1, pos: null)], noGuidance: true),
+          );
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          await openSettings(tester);
+          await tester.tap(find.byKey(const Key('mobStripPlaceButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('backButton')), findsNothing);
+          expect(pickCross, findsOneWidget);
+        });
+
+        testWidgets('move_drawn_mark_to_picked_point', (tester) async {
+          await app(tester);
           api.emitFix(
             const PositionFixDto(
               pos: _boat,
@@ -810,23 +1003,50 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobMark_m1')));
           await tester.pumpAndSettle();
-          expect(find.text('MOB 1'), findsWidgets);
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
-          // Asks first.
-          expect(find.byType(AlertDialog), findsOneWidget);
-          expect(api.mobCalls, isNot(contains('moveMobMark')));
-          await tester.tap(find.text('Cancel'));
-          await tester.pumpAndSettle();
-          expect(api.mobCalls, isNot(contains('moveMobMark')));
-          await tester.tap(find.byKey(const Key('mobMark_m1')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
+          expect(pickCross, findsOneWidget);
+          final at = centre(tester);
+          await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('confirmDeleteButton')));
           await tester.pumpAndSettle();
           expect(api.mobCalls, contains('moveMobMark'));
-          expect(api.movedMobTo, _boat);
+          expectMovedTo(tester, at);
+          expect(api.mob.marks.single.pos!.lat, closeTo(at.lat, 1e-6));
+        });
+
+        testWidgets('cancel_pick_changes_nothing', (tester) async {
+          await app(tester);
+          api.emitFix(
+            const PositionFixDto(
+              pos: _boat,
+              timeMs: 1,
+              source: FixSourceDto.device,
+            ),
+          );
+          await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(find.byKey(const Key('mobMark_m1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('pickCancelButton')));
+          await tester.pumpAndSettle();
+          expect(pickCross, findsNothing);
+          expect(api.mobCalls, isEmpty);
+          // Place, then say no to the question.
+          await tester.tap(find.byKey(const Key('mobMark_m1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('pickPlaceButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('cancelButton')));
+          await tester.pumpAndSettle();
+          expect(api.mobCalls, isEmpty);
+          expect(api.mob.marks.single.pos, _farMark);
         });
 
         testWidgets('move_mark_failure_shows_the_error', (tester) async {
@@ -849,6 +1069,8 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('pickPlaceButton')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('confirmDeleteButton')));
           await tester.pumpAndSettle();
           expect(
@@ -857,6 +1079,159 @@ void main() {
           );
         });
 
+        // C.
+        testWidgets('clear_label_is_exactly_clear_mob', (tester) async {
+          await app(tester);
+          await raise(tester, _state());
+          expect(inScreen(find.text('Clear MOB')), findsOneWidget);
+          expect(inScreen(find.textContaining('Hold 1 s')), findsOneWidget);
+        });
+
+        // D, E.
+        testWidgets('pending_texts_for_second_mark', (tester) async {
+          await app(tester);
+          final first = _mark(1);
+          final second = _mark(
+            2,
+            pos: null,
+            pressedAtMs: first.pressedAtMs + 700 * 1000,
+          );
+          await raise(
+            tester,
+            _state(
+              marks: [first, second],
+              targetId: 'm2',
+              noGuidance: true,
+              elapsedS: 599,
+            ),
+          );
+          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          expect(inScreen(find.text(mobNoPositionText)), findsNothing);
+          await raise(
+            tester,
+            _state(
+              marks: [first, second],
+              targetId: 'm2',
+              noGuidance: true,
+              elapsedS: 600,
+              tickSeq: 2,
+            ),
+          );
+          expect(inScreen(find.text(mobNoPositionText)), findsOneWidget);
+          expect(inScreen(find.text('Position pending')), findsNothing);
+        });
+
+        testWidgets('last_known_age_is_the_age_now', (tester) async {
+          await app(tester);
+          await raise(
+            tester,
+            _state(
+              marks: [
+                _mark(1, pos: null, lastKnown: _markPos, lastKnownAgeS: 360),
+              ],
+              noGuidance: true,
+              elapsedS: 120,
+            ),
+          );
+          expect(
+            inScreen(find.text('Last known position, 8 min old')),
+            findsOneWidget,
+          );
+        });
+
+        // F.
+        testWidgets('gps_lost_after_silence_shows_notice_and_dims', (
+          tester,
+        ) async {
+          await app(tester);
+          await raise(
+            tester,
+            _state(
+              causes: const [
+                MobCauseDto(
+                  kind: MobCauseKind.gpsLost,
+                  acknowledged: false,
+                  sinceMs: 1,
+                ),
+              ],
+            ),
+          );
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(api.mob.sounding, isFalse);
+          const lost = 'GPS LOST — numbers are from the last fix';
+          expect(inScreen(find.text(lost)), findsOneWidget);
+          expect(
+            tester.widget<Opacity>(find.byKey(const Key('mobFigures'))).opacity,
+            lessThan(1),
+          );
+          expect(
+            tester
+                .widget<Opacity>(find.byKey(const Key('mobArrowDim')))
+                .opacity,
+            lessThan(1),
+          );
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(inStrip(find.text(lost)), findsOneWidget);
+          expect(
+            tester
+                .widget<Opacity>(find.byKey(const Key('mobStripFigures')))
+                .opacity,
+            lessThan(1),
+          );
+        });
+
+        testWidgets('poor_accuracy_shows_notice_without_dimming', (
+          tester,
+        ) async {
+          await app(tester);
+          await raise(
+            tester,
+            _state(
+              causes: const [
+                MobCauseDto(
+                  kind: MobCauseKind.poorAccuracy,
+                  acknowledged: true,
+                  accuracyM: 150,
+                ),
+              ],
+              sounding: false,
+            ),
+          );
+          expect(
+            inScreen(find.text('POOR GPS ACCURACY — numbers may be wrong')),
+            findsOneWidget,
+          );
+          expect(
+            tester.widget<Opacity>(find.byKey(const Key('mobFigures'))).opacity,
+            1,
+          );
+        });
+
+        // J.
+        testWidgets('pan_from_the_mob_button_does_not_mark', (tester) async {
+          await app(tester);
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(const Key('mobButton'))),
+          );
+          await g.moveBy(const Offset(60, 0));
+          await tester.pump(mobHoldDuration * 2);
+          await g.up();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(api.mobCalls, isEmpty);
+        });
+
+        testWidgets('scroll_from_clear_does_not_ask', (tester) async {
+          await app(tester);
+          await raise(tester, _state());
+          final g = await tester.startGesture(tester.getCenter(clearHold));
+          await g.moveBy(const Offset(0, -60));
+          await tester.pump(mobHoldDuration * 2);
+          await g.up();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.byType(AlertDialog), findsNothing);
+        });
         testWidgets('chart_draws_ring_mark_and_line_from_the_boat', (
           tester,
         ) async {
@@ -913,59 +1288,12 @@ void main() {
                 marks: [_mark(1, simulated: true), _mark(2)],
               ),
             );
-            bool white(Color c) =>
-                c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5;
             final found = <Color>[];
-            void collect(Element root) {
-              void walk(Element e) {
-                final w = e.widget;
-                if (w is Material) {
-                  found.add(w.color ?? const Color(0x00000000));
-                }
-                if (w is DecoratedBox && w.decoration is BoxDecoration) {
-                  final d = w.decoration as BoxDecoration;
-                  if (d.color != null) found.add(d.color!);
-                  final b = d.border;
-                  if (b is Border) {
-                    found.addAll([b.top.color, b.bottom.color]);
-                  }
-                }
-                if (w is Text) {
-                  final c = w.style?.color;
-                  if (c != null) found.add(c);
-                }
-                if (w is Icon) found.add(w.color ?? IconTheme.of(e).color!);
-                if (w is CustomPaint) {
-                  final p = w.painter;
-                  if (p is MobSymbolPainter) found.add(p.color);
-                  if (p is MobRingPainter) {
-                    found.addAll([p.color, p.trackColor]);
-                  }
-                  if (p is MobArrowPainter) found.addAll([p.color, p.outline]);
-                }
-                if (w is Polyline || w is PolylineLayer) {
-                  if (w is PolylineLayer) {
-                    for (final l in w.polylines) {
-                      found.add(l.color);
-                    }
-                  }
-                }
-                if (w is FilledButton || w is OutlinedButton) {
-                  final style = (w as ButtonStyleButton).style;
-                  final bg = style?.backgroundColor?.resolve({});
-                  final fg = style?.foregroundColor?.resolve({});
-                  if (bg != null) found.add(bg);
-                  if (fg != null) found.add(fg);
-                }
-                e.visitChildren(walk);
-              }
-
-              walk(root);
-            }
+            void collect(Element root) => found.addAll(_coloursUnder(root));
 
             collect(tester.element(screen));
             expect(found, isNotEmpty);
-            expect(found.where(white), isEmpty, reason: 'screen: $found');
+            expect(found.where(_isWhite), isEmpty, reason: 'screen: $found');
             // Silence is the screen's red-on-black button.
             await tester.tap(chart);
             await tester.pump(const Duration(milliseconds: 100));
@@ -973,13 +1301,262 @@ void main() {
             collect(tester.element(strip));
             for (final k in ['mobMark_m1', 'mobRing_m1', 'mobLine']) {
               final f = find.byKey(Key(k));
-              if (f.evaluate().isNotEmpty) collect(f.evaluate().first);
+              expect(f, findsOneWidget, reason: k);
+              collect(f.evaluate().first);
             }
             expect(found, isNotEmpty);
-            expect(found.where(white), isEmpty, reason: 'strip: $found');
+            expect(found.where(_isWhite), isEmpty, reason: 'strip: $found');
+          });
+
+          testWidgets('night_dialog_sheet_and_pick_have_no_white', (
+            tester,
+          ) async {
+            await app(tester);
+            api.emitFix(
+              const PositionFixDto(
+                pos: _boat,
+                timeMs: 1,
+                source: FixSourceDto.device,
+              ),
+            );
+            await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
+            // The Clear confirm dialog.
+            await holdClear(tester);
+            expect(find.byType(AlertDialog), findsOneWidget);
+            var found = _coloursUnder(tester.element(find.byType(AlertDialog)));
+            expect(found, isNotEmpty);
+            expect(found.where(_isWhite), isEmpty, reason: 'dialog: $found');
+            await tester.tap(find.text('Cancel'));
+            await tester.pumpAndSettle();
+            // The mark's sheet.
+            await tester.tap(chart);
+            await tester.pump(const Duration(milliseconds: 100));
+            await tester.tap(find.byKey(const Key('mobMark_m1')));
+            await tester.pumpAndSettle();
+            found = _coloursUnder(tester.element(find.byType(BottomSheet)));
+            expect(found, isNotEmpty);
+            expect(found.where(_isWhite), isEmpty, reason: 'sheet: $found');
+            // The pick mode.
+            await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
+            await tester.pumpAndSettle();
+            expect(find.byKey(const Key('pickBar')), findsOneWidget);
+            found = [
+              ..._coloursUnder(
+                tester.element(find.byKey(const Key('pickBar'))),
+              ),
+              ..._coloursUnder(
+                tester.element(find.byKey(const Key('pickCrosshair'))),
+              ),
+            ];
+            expect(found, isNotEmpty);
+            expect(found.where(_isWhite), isEmpty, reason: 'pick: $found');
+            // The question after the pick.
+            await tester.tap(find.byKey(const Key('pickPlaceButton')));
+            await tester.pumpAndSettle();
+            found = _coloursUnder(tester.element(find.byType(AlertDialog)));
+            expect(found.where(_isWhite), isEmpty, reason: 'move: $found');
+          });
+
+          testWidgets('night_cleared_panel_has_no_white', (tester) async {
+            await app(tester);
+            await raise(
+              tester,
+              _state(
+                suspendedRoute: 'Harbour run',
+                marks: [_mark(1), _mark(2, pos: null)],
+                targetId: 'm1',
+              ),
+            );
+            await holdClear(tester);
+            await tester.tap(find.text('Clear'));
+            await tester.pumpAndSettle();
+            final panel = find.byKey(const Key('mobClearedPanel'));
+            expect(panel, findsOneWidget);
+            expect(find.text('Resume route Harbour run?'), findsOneWidget);
+            final found = _coloursUnder(tester.element(panel));
+            expect(found, isNotEmpty);
+            expect(found.where(_isWhite), isEmpty, reason: '$found');
+          });
+
+          testWidgets('night_anchor_screen_row_and_strip_have_no_white', (
+            tester,
+          ) async {
+            api.boat = true;
+            api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+            api.anchor = const AnchorStateDto(
+              kind: AnchorStateKind.watching,
+              isAlarm: false,
+              distanceM: 5,
+              bearingDeg: 0,
+            );
+            await app(tester, bearings: BearingMode.both);
+            api.emitAnchor(
+              const AnchorStateDto(
+                kind: AnchorStateKind.dragging,
+                isAlarm: true,
+                distanceM: 87,
+              ),
+            );
+            await raise(tester, _state(saveError: 'disk full'));
+            await tester.tap(silence);
+            await tester.tap(chart);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+            expect(strip, findsOneWidget);
+            var found = _coloursUnder(
+              tester.element(find.byKey(const Key('alarmScreen'))),
+            );
+            expect(found, isNotEmpty);
+            expect(found.where(_isWhite), isEmpty, reason: 'alarm: $found');
+            found = [
+              ..._coloursUnder(tester.element(strip)),
+              ..._coloursUnder(
+                tester.element(find.byKey(const Key('mobButton'))),
+              ),
+            ];
+            expect(found.where(_isWhite), isEmpty, reason: 'strip: $found');
           });
         }
       });
     }
+  }
+
+  // G and H: real sizes, nothing hides.
+  for (final (label, view, run) in [
+    ('phone_comfortable_360x640', const Size(360, 640), _Run.comfortable),
+    ('laptop_compact_1280x720', const Size(1280, 720), _Run.compact),
+  ]) {
+    group('never hides ($label)', () {
+      Rect screenRect() => Offset.zero & view;
+
+      void expectOnScreen(WidgetTester tester, Finder f, String what) {
+        expect(f, findsOneWidget, reason: what);
+        final r = tester.getRect(f);
+        expect(screenRect().contains(r.topLeft), isTrue, reason: '$what $r');
+        expect(
+          r.bottomRight.dx <= view.width + 0.01 &&
+              r.bottomRight.dy <= view.height + 0.01,
+          isTrue,
+          reason: '$what $r',
+        );
+      }
+
+      testWidgets('never_hides_at_phone_and_laptop_sizes', (tester) async {
+        api.boat = true;
+        api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+        api.anchor = const AnchorStateDto(
+          kind: AnchorStateKind.watching,
+          isAlarm: false,
+          distanceM: 12,
+          bearingDeg: 90,
+        );
+        player.failPlay = StateError('no audio device');
+        await pumpApp(tester, run, bearings: BearingMode.both, view: view);
+        api.setSimulator(
+          const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
+        );
+        api.mobRestoreErrorText = 'the saved MOB is unreadable';
+        await raise(
+          tester,
+          _state(
+            saveError: 'disk full',
+            restored: true,
+            simulatorNote: true,
+            marks: [
+              _mark(1, simulated: true, filledLateS: 120),
+              _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 360),
+            ],
+            targetId: 'm2',
+            noGuidance: true,
+            causes: const [
+              MobCauseDto(kind: MobCauseKind.stateLost, acknowledged: false),
+              MobCauseDto(
+                kind: MobCauseKind.gpsLost,
+                acknowledged: false,
+                sinceMs: 1,
+              ),
+            ],
+          ),
+        );
+        // No tick for a while: the monitor is lost.
+        await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
+        // A failed press.
+        api.markMobError = StateError('engine gone');
+        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        // The screen: Silence is 56 and on screen, so is the MOB button.
+        expectOnScreen(tester, silence, 'silence');
+        expect(tester.getSize(silence).height, 56);
+        expectOnScreen(tester, chart, 'chart button');
+        expectOnScreen(
+          tester,
+          find.byKey(const Key('mobButton')),
+          'mob button',
+        );
+        expect(
+          tester
+              .getRect(find.byKey(const Key('mobButton')))
+              .overlaps(tester.getRect(silence)),
+          isFalse,
+        );
+        // The strip.
+        await tester.tap(chart);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        expectOnScreen(tester, strip, 'strip');
+        expectOnScreen(
+          tester,
+          find.byKey(const Key('mobButton')),
+          'mob button',
+        );
+        expect(find.byKey(const Key('mobError')), findsOneWidget);
+        expect(strip.hitTestable(), findsOneWidget);
+        // The anchor alarm screen: Stop and the MOB button.
+        api.emitAnchor(
+          const AnchorStateDto(
+            kind: AnchorStateKind.dragging,
+            isAlarm: true,
+            distanceM: 87,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        final stop = find.byKey(const Key('stopAlarmButton'));
+        expectOnScreen(tester, stop, 'stop');
+        expectOnScreen(
+          tester,
+          find.byKey(const Key('mobButton')),
+          'mob button',
+        );
+        expect(
+          tester
+              .getRect(find.byKey(const Key('mobButton')))
+              .overlaps(tester.getRect(stop)),
+          isFalse,
+        );
+        expectOnScreen(tester, strip, 'strip over the alarm screen');
+      });
+
+      testWidgets('clear_is_far_from_silence_when_scrolled_to_the_end', (
+        tester,
+      ) async {
+        await pumpApp(tester, run, view: view, bearings: BearingMode.both);
+        await raise(tester, _state(marks: [_mark(1), _mark(2)]));
+        final position = tester
+            .state<ScrollableState>(
+              find.descendant(of: screen, matching: find.byType(Scrollable)),
+            )
+            .position;
+        // The list builds lazily: its end moves as more of it is laid out.
+        for (var i = 0; i < 5; i++) {
+          position.jumpTo(position.maxScrollExtent);
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        final c = tester.getRect(clearHold);
+        final s = tester.getRect(silence);
+        expect(s.top - c.bottom, greaterThanOrEqualTo(48), reason: '$c $s');
+      });
+    });
   }
 }

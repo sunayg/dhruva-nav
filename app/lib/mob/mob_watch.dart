@@ -100,6 +100,27 @@ class MobWatch extends ChangeNotifier {
   /// Stopping the sound failed: it may still be on.
   bool soundMayBeOn = false;
 
+  /// Marks the crew has moved or placed by hand this session. The engine's
+  /// state does not say so, and a hand-placed mark must not claim it was
+  /// "marked N min after the press". Lost on restart.
+  final Set<String> movedMarks = {};
+
+  /// The mark whose position the crew is picking on the chart, or null.
+  /// The chart shows a crosshair and "Place here" while it is set.
+  String? placingId;
+
+  /// Ask the chart to pick a point for mark [id].
+  void startPlacing(String id) {
+    placingId = id;
+    _notify();
+  }
+
+  void cancelPlacing() {
+    if (placingId == null) return;
+    placingId = null;
+    _notify();
+  }
+
   bool get active => state.active;
   bool get sounding => state.sounding;
 
@@ -232,6 +253,8 @@ class MobWatch extends ChangeNotifier {
       _watchdog = Timer(mobSilenceLimit, _onWatchdog);
     }
     if (!s.active) {
+      placingId = null;
+      movedMarks.clear();
       _watchdog?.cancel();
       _watchdog = null;
       _silent = false;
@@ -461,6 +484,7 @@ class MobWatch extends ChangeNotifier {
     } catch (e) {
       return 'Could not move the mark: ${_errorText(e)}.';
     }
+    movedMarks.add(id);
     _readBack();
     return null;
   }

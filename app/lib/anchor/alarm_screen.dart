@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../mob/mob_button.dart';
-import '../mob/mob_strip.dart';
-import '../mob/mob_watch.dart';
-import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/simulator_banner.dart';
 import 'anchor_watch.dart';
@@ -21,18 +16,16 @@ class AlarmOverlay extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
-    this.mob,
-    this.bearings,
+    this.mobButtonBelow = false,
   });
 
   final AnchorWatch watch;
   final EngineApi api;
   final ColourModeDto mode;
 
-  /// When given, the alarm screen carries a MOB hold button and the MOB
-  /// strip, so a MOB can be marked and seen with this screen up.
-  final MobWatch? mob;
-  final ValueListenable<BearingMode>? bearings;
+  /// The app hosts the one MOB button above this screen, at the bottom
+  /// left. Keep that corner free, away from Stop.
+  final bool mobButtonBelow;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -43,8 +36,7 @@ class AlarmOverlay extends StatelessWidget {
         watch: watch,
         api: api,
         mode: mode,
-        mob: mob,
-        bearings: bearings,
+        mobButtonBelow: mobButtonBelow,
       );
     },
   );
@@ -55,15 +47,13 @@ class _AlarmScreen extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
-    this.mob,
-    this.bearings,
+    this.mobButtonBelow = false,
   });
 
   final AnchorWatch watch;
   final EngineApi api;
   final ColourModeDto mode;
-  final MobWatch? mob;
-  final ValueListenable<BearingMode>? bearings;
+  final bool mobButtonBelow;
 
   @override
   Widget build(BuildContext context) {
@@ -151,15 +141,6 @@ class _AlarmScreen extends StatelessWidget {
             child: Text(err, style: body.copyWith(fontWeight: FontWeight.w900)),
           ),
       const SizedBox(height: 16),
-      // Also after a stop that failed: the sound may still be on. Not
-      // while a stop is in flight (it is bounded and answers either way).
-      if (watch.sounding || (watch.stopFailed && !watch.stopping))
-        button(
-          const Key('stopAlarmButton'),
-          'Stop alarm',
-          watch.stopAlarm,
-          height: 96,
-        ),
       if (!watch.sounding && !watch.stopping) ...[
         if (watch.offerRearm && watch.stoppedConfig != null)
           button(
@@ -195,13 +176,6 @@ class _AlarmScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (simulating) const SimulatorBanner(),
-            // A MOB shrunk to its strip stays in view over this screen.
-            if (mob case final m?)
-              SafeArea(
-                top: !simulating,
-                bottom: false,
-                child: MobStrip(mob: m, bearings: bearings),
-              ),
             Expanded(
               child: SafeArea(
                 top: !simulating,
@@ -210,16 +184,38 @@ class _AlarmScreen extends StatelessWidget {
                   decoration: BoxDecoration(
                     border: Border.all(color: fg, width: 6),
                   ),
-                  child: ListView(
-                    padding: const EdgeInsets.all(24),
-                    children: children,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: ListView(
+                          padding: const EdgeInsets.all(24),
+                          children: children,
+                        ),
+                      ),
+                      // Stop is pinned: on a short screen it never scrolls
+                      // out of reach. Also after a stop that failed: the
+                      // sound may still be on. Not while a stop is in
+                      // flight (it is bounded and answers either way).
+                      if (watch.sounding ||
+                          (watch.stopFailed && !watch.stopping))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                          child: button(
+                            const Key('stopAlarmButton'),
+                            'Stop alarm',
+                            watch.stopAlarm,
+                            height: 96,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
             ),
-            // Away from Stop, so a hold on Stop can never mark a MOB. The
-            // MOB screen then comes up above this one.
-            if (mob case final m?)
+            // The MOB button (hosted by the app) sits at the bottom right,
+            // away from Stop, so a hold on Stop can never mark a MOB.
+            if (mobButtonBelow)
               SafeArea(
                 top: false,
                 child: Padding(
@@ -228,22 +224,18 @@ class _AlarmScreen extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          'Man overboard? Hold the button for 1 s.',
+                          'Man overboard? Hold the red button for 1 s.',
                           style: TextStyle(
                             color: fg,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: fg,
-                            width: DhruvaSizes.of(context).noteBorder,
-                          ),
-                        ),
-                        child: MobButton(onPressed: m.press, tooltip: false),
+                      SizedBox(
+                        width:
+                            DhruvaSizes.of(context).mobButton +
+                            DhruvaSizes.of(context).gapLarge,
+                        height: DhruvaSizes.of(context).mobButton,
                       ),
                     ],
                   ),

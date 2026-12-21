@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:material_ui/material_ui.dart';
 
 import 'mob_watch.dart' show mobHoldDuration;
@@ -44,6 +45,7 @@ class _HoldDetectorState extends State<HoldDetector>
 
   /// The pointer that started the hold. Others are ignored.
   int? _pointer;
+  Offset _start = Offset.zero;
 
   @override
   void dispose() {
@@ -52,9 +54,10 @@ class _HoldDetectorState extends State<HoldDetector>
     super.dispose();
   }
 
-  void _down(int pointer) {
+  void _down(int pointer, Offset at) {
     if (_pointer != null) return;
     _pointer = pointer;
+    _start = at;
     _hold?.cancel();
     _ring.forward(from: 0);
     _hold = Timer(widget.duration, _fire);
@@ -65,6 +68,12 @@ class _HoldDetectorState extends State<HoldDetector>
     _pointer = null;
     _ring.value = 0;
     widget.onHold();
+  }
+
+  /// A pan or a scroll that starts here is not a hold.
+  void _move(int pointer, Offset at) {
+    if (pointer != _pointer) return;
+    if ((at - _start).distance > kTouchSlop) _release(pointer);
   }
 
   void _release(int pointer) {
@@ -78,7 +87,8 @@ class _HoldDetectorState extends State<HoldDetector>
   @override
   Widget build(BuildContext context) => Listener(
     behavior: HitTestBehavior.opaque,
-    onPointerDown: (e) => _down(e.pointer),
+    onPointerDown: (e) => _down(e.pointer, e.position),
+    onPointerMove: (e) => _move(e.pointer, e.position),
     onPointerUp: (e) => _release(e.pointer),
     onPointerCancel: (e) => _release(e.pointer),
     child: widget.builder(context, _ring),

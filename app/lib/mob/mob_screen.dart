@@ -25,10 +25,18 @@ import 'mob_watch.dart';
 /// Place it in the app's `builder`, after the anchor alarm overlay, so MOB
 /// comes first.
 class MobOverlay extends StatefulWidget {
-  const MobOverlay({super.key, required this.mob, this.bearings});
+  const MobOverlay({
+    super.key,
+    required this.mob,
+    this.bearings,
+    this.onPlaceByHand,
+  });
 
   final MobWatch mob;
   final ValueListenable<BearingMode>? bearings;
+
+  /// Start placing mark [id] by hand: shrink the screen and pick on the chart.
+  final void Function(String id)? onPlaceByHand;
 
   @override
   State<MobOverlay> createState() => _MobOverlayState();
@@ -53,6 +61,7 @@ class _MobOverlayState extends State<MobOverlay> {
               pageBuilder: (_, _, _) => MobScreen(
                 mob: widget.mob,
                 bearings: widget.bearings,
+                onPlaceByHand: widget.onPlaceByHand,
                 onCleared: (r) => setState(() => _report = r),
               ),
             ),
@@ -182,11 +191,13 @@ class MobScreen extends StatefulWidget {
     super.key,
     required this.mob,
     this.bearings,
+    this.onPlaceByHand,
     required this.onCleared,
   });
 
   final MobWatch mob;
   final ValueListenable<BearingMode>? bearings;
+  final void Function(String id)? onPlaceByHand;
 
   /// Told the result of a clear that worked.
   final void Function(MobClearReportDto report) onCleared;
@@ -222,6 +233,7 @@ class _MobScreenState extends State<MobScreen> {
     final g = s.guidance;
     final mode = widget.bearings?.value ?? BearingMode.trueOnly;
     final arrow = mobArrow(g);
+    final dim = mobGpsLost(s);
     final shown = mobShownPosition(target);
     final gap = SizedBox(height: look.sizes.gapLarge);
 
@@ -291,22 +303,51 @@ class _MobScreenState extends State<MobScreen> {
             ),
           ),
         if (arrow != null) ...[
-          Center(child: MobArrow(angleDeg: arrow.angleDeg)),
+          Center(
+            child: Opacity(
+              key: const Key('mobArrowDim'),
+              opacity: dim ? mobDimOpacity : 1,
+              child: MobArrow(angleDeg: arrow.angleDeg),
+            ),
+          ),
           if (arrow.northUp) Center(child: Text('North up', style: look.label)),
           gap,
         ],
-        Wrap(
-          children: [
-            figure('Bearing', g == null ? ['—'] : mobBearingLines(g, mode)),
-            figure('Distance', [
-              g == null ? '—' : mobDistanceText(g.distanceNm),
-            ]),
-            figure('Elapsed', [mobElapsedText(s.elapsedS)]),
-          ],
+        Opacity(
+          key: const Key('mobFigures'),
+          opacity: dim ? mobDimOpacity : 1,
+          child: Wrap(
+            children: [
+              figure('Bearing', g == null ? ['—'] : mobBearingLines(g, mode)),
+              figure('Distance', [
+                g == null ? '—' : mobDistanceText(g.distanceNm),
+              ]),
+              figure('Elapsed', [mobElapsedText(s.elapsedS)]),
+            ],
+          ),
         ),
         if (shown != null) ...[
           gap,
           Text(mobPositionText(shown), style: look.body),
+        ],
+        if (target != null &&
+            mobNeedsPlacing(s) &&
+            widget.onPlaceByHand != null) ...[
+          gap,
+          OutlinedButton(
+            key: const Key('mobPlaceButton'),
+            style: look
+                .button(look.sizes.smallButton)
+                .copyWith(
+                  backgroundColor: WidgetStatePropertyAll(look.bg),
+                  foregroundColor: WidgetStatePropertyAll(look.fg),
+                  side: WidgetStatePropertyAll(
+                    BorderSide(color: look.fg, width: look.sizes.noteBorder),
+                  ),
+                ),
+            onPressed: () => widget.onPlaceByHand!(target.id),
+            child: const Text('Place mark by hand'),
+          ),
         ],
         if (s.marks.length > 1 && target != null) ...[
           gap,
@@ -341,12 +382,24 @@ class _MobScreenState extends State<MobScreen> {
             ],
           ),
         ],
-        // Far from Silence: a stray tap or a long hold cannot reach it.
-        SizedBox(height: look.sizes.gapLarge * 4),
+        gap,
         Align(
           alignment: Alignment.centerLeft,
-          child: _ClearButton(look: look, onHold: _askClear),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ClearButton(look: look, onHold: _askClear),
+              Padding(
+                padding: EdgeInsets.only(top: look.sizes.gapSmall),
+                child: Text('Hold 1 s, then confirm', style: look.label),
+              ),
+            ],
+          ),
         ),
+        // Space after it: scrolled to the end, Clear is still far from
+        // Silence, so a stray tap or a long hold cannot reach it.
+        SizedBox(height: look.sizes.gapLarge * 4),
       ],
     );
   }
@@ -385,7 +438,7 @@ class _ClearButton extends StatelessWidget {
             ),
           ),
           child: Text(
-            'Clear MOB — hold 1 s',
+            'Clear MOB',
             style: look.text.titleMedium!.copyWith(color: look.fg),
           ),
         ),

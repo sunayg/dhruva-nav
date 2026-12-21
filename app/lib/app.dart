@@ -14,7 +14,9 @@ import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
+import 'mob/mob_button_layer.dart';
 import 'mob/mob_screen.dart';
+import 'mob/mob_strip.dart';
 import 'mob/mob_watch.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
@@ -72,6 +74,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
   late final _bearingsNotifier = ValueNotifier(widget.initialBearings);
   late final _foldedNotifier = ValueNotifier(widget.initialInstrumentsFolded);
 
+  /// Reaches the pages (pop back to the chart to pick a point).
+  final _navKey = GlobalKey<NavigatorState>();
+
+  /// How far above the screen's bottom the chart's map area ends; the MOB
+  /// button keeps above the instrument strip.
+  final _chartBottom = ValueNotifier<double>(0);
+
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
   /// watch must restart the background service and sound any alarm.
@@ -107,6 +116,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _sizeNotifier.dispose();
     _bearingsNotifier.dispose();
     _foldedNotifier.dispose();
+    _chartBottom.dispose();
     super.dispose();
   }
 
@@ -150,6 +160,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
     );
   }
 
+  /// Place mark [id] by hand: back to the chart, then pick a point there.
+  void _placeByHand(String id) {
+    _navKey.currentState?.popUntil((r) => r.isFirst);
+    _mob.startPlacing(id);
+    _mob.showChart();
+  }
+
   void _cycleMode() => _setMode(switch (_mode) {
     ColourModeDto.day => ColourModeDto.dusk,
     ColourModeDto.dusk => ColourModeDto.night,
@@ -164,29 +181,84 @@ class _DhruvaAppState extends State<DhruvaApp> {
       _mode,
       density: resolveUiSize(_sizeNotifier.value, defaultTargetPlatform),
     ),
-    // The alarm screen sits above every page and dialog.
-    builder: (context, child) => Stack(
-      children: [
-        ?child,
-        Positioned.fill(
-          child: AlarmOverlay(
-            watch: _watch,
-            api: widget.api,
-            mode: _mode,
-            mob: _mob,
-            bearings: _bearingsNotifier,
-          ),
-        ),
-        // Above the anchor alarm screen: MOB comes first.
-        Positioned.fill(
-          child: MobOverlay(mob: _mob, bearings: _bearingsNotifier),
-        ),
-      ],
+    navigatorKey: _navKey,
+    // The alarm screens, the MOB strip and the MOB button sit above every
+    // page, sheet and dialog. The strip is a row above the pages (they move
+    // down); MOB comes before the anchor alarm.
+    builder: (context, child) => ListenableBuilder(
+      listenable: _mob,
+      builder: (context, _) {
+        final mobFull = _mob.active && _mob.showFullScreen;
+        final error = _mob.error != null && !mobFull;
+        final strip = _mob.stripShown;
+        return Column(
+          children: [
+            // Always the first child, so the pages below keep their state.
+            if (error || strip)
+              SafeArea(
+                bottom: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // A failed press with no MOB up yet; once a MOB is up the
+                    // error is the strip's own line.
+                    if (error && !strip) MobErrorStrip(why: _mob.error!),
+                    if (strip)
+                      MobStrip(
+                        error: _mob.error,
+                        mob: _mob,
+                        bearings: _bearingsNotifier,
+                        onPlaceByHand: _placeByHand,
+                      ),
+                  ],
+                ),
+              )
+            else
+              const SizedBox.shrink(),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: error || strip,
+                child: Stack(
+                  children: [
+                    ?child,
+                    Positioned.fill(
+                      child: AlarmOverlay(
+                        watch: _watch,
+                        api: widget.api,
+                        mode: _mode,
+                        mobButtonBelow: true,
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: MobOverlay(
+                        mob: _mob,
+                        bearings: _bearingsNotifier,
+                        onPlaceByHand: _placeByHand,
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: MobButtonLayer(
+                        onPressed: _mob.press,
+                        chartBottom: _chartBottom,
+                        changes: Listenable.merge([_mob, _watch]),
+                        coveredByScreen: () =>
+                            _watch.showAlarmScreen || mobFull,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     ),
     home: ChartScreen(
       api: widget.api,
       watch: _watch,
       mob: _mob,
+      mobBottom: _chartBottom,
       mode: _mode,
       onCycleMode: _cycleMode,
       modeListenable: _modeNotifier,

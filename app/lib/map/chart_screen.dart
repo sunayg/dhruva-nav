@@ -20,8 +20,6 @@ import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
-import '../mob/mob_button.dart';
-import '../mob/mob_strip.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
 import '../widgets/bearing_text.dart';
@@ -48,6 +46,7 @@ class ChartScreen extends StatefulWidget {
     required this.api,
     required this.watch,
     required this.mob,
+    this.mobBottom,
     required this.mode,
     required this.onCycleMode,
     required this.modeListenable,
@@ -72,6 +71,10 @@ class ChartScreen extends StatefulWidget {
 
   /// The app-wide MOB watch (owned by DhruvaApp).
   final MobWatch mob;
+
+  /// Told how far above the screen's bottom the map area ends, so the
+  /// app's MOB button can sit above the instrument strip.
+  final ValueNotifier<double>? mobBottom;
   final ColourModeDto mode;
   final VoidCallback onCycleMode;
 
@@ -463,11 +466,10 @@ class _ChartScreenState extends State<ChartScreen> {
     _say('${mark.name} dropped');
   }
 
-  /// A MOB mark's sheet: where it is, and "Move mark here" (to the boat's
-  /// position now, from the same fix as the numbers), which asks first.
+  /// A MOB mark's sheet: where it is, and "Move mark here", which opens the
+  /// chart pick mode (a cross at the map centre, "Place here" and "Cancel").
   void _openMobMark(MobMarkDto mark) {
     if (_edit != null) return;
-    final boat = widget.mob.state.guidance?.boat;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -498,18 +500,11 @@ class _ChartScreenState extends State<ChartScreen> {
               key: Key('mobMoveHere_${mark.id}'),
               leading: const Icon(Icons.pin_drop),
               title: const Text('Move mark here'),
-              subtitle: Text(
-                boat == null
-                    ? 'No boat position yet'
-                    : "Moves it to the boat's position",
-              ),
-              enabled: boat != null,
-              onTap: boat == null
-                  ? null
-                  : () {
-                      Navigator.of(sheet).pop();
-                      _moveMobMark(mark, boat);
-                    },
+              subtitle: const Text('Pick the new spot on the chart'),
+              onTap: () {
+                Navigator.of(sheet).pop();
+                widget.mob.startPlacing(mark.id);
+              },
             ),
           ],
         ),
@@ -517,17 +512,32 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  Future<void> _moveMobMark(MobMarkDto mark, LatLonDto to) async {
+  /// "Place here": the map centre is the new position, after a confirm.
+  Future<void> _placePicked() async {
+    final id = widget.mob.placingId;
+    if (id == null) return;
+    final mark = widget.mob.state.marks.where((m) => m.id == id).firstOrNull;
+    if (mark == null) {
+      widget.mob.cancelPlacing();
+      return;
+    }
+    final c = _map.camera.center;
+    final to = LatLonDto(lat: c.latitude, lon: c.longitude);
     final ok = await confirmDelete(
       context,
-      title: 'Move MOB ${mark.number} here?',
+      title: mark.pos == null
+          ? 'Place MOB ${mark.number} here?'
+          : 'Move MOB ${mark.number} here?',
       body:
-          "The mark moves to the boat's position. Its old position is kept "
-          'in its history.',
-      confirmLabel: 'Move',
+          'The mark goes to the cross on the chart '
+          '(${mobPositionText(to)}). Its old position is kept in its '
+          'history.',
+      confirmLabel: mark.pos == null ? 'Place' : 'Move',
     );
     if (!ok || !mounted) return;
-    if (widget.mob.moveMark(mark.id, to) case final why?) _say(why);
+    final why = widget.mob.moveMark(id, to);
+    widget.mob.cancelPlacing();
+    if (why != null) _say(why);
   }
 
   void _openMark(WaypointDto mark) {
@@ -1002,13 +1012,6 @@ class _ChartScreenState extends State<ChartScreen> {
                       ),
                     if (_s52RestoreError != null)
                       S52RestoreStrip(onOpen: _openSettings),
-                    if (widget.mob.error case final why?)
-                      MobErrorStrip(why: why),
-                    if (widget.mob.stripShown)
-                      MobStrip(
-                        mob: widget.mob,
-                        bearings: widget.bearingsListenable,
-                      ),
                     if (widget.watch.monitorLost)
                       Material(
                         color: Theme.of(context).colorScheme.primary,
@@ -1033,134 +1036,129 @@ class _ChartScreenState extends State<ChartScreen> {
                 ),
               ),
               Expanded(
-                child: Stack(
-                  children: [
-                    MouseRegion(
-                      onHover: (e) {
-                        if (_mapReady) {
-                          _hover.value = _map.camera.screenOffsetToLatLng(
-                            e.localPosition,
-                          );
-                        }
-                      },
-                      onExit: (_) => _hover.value = null,
-                      child: FlutterMap(
-                        mapController: _map,
-                        options: MapOptions(
-                          initialCenter: initial,
-                          initialZoom: ChartScreen.homeZoom,
-                          minZoom: 2,
-                          maxZoom: 20,
-                          backgroundColor: theme.scaffoldBackgroundColor,
-                          interactionOptions: const InteractionOptions(
-                            flags:
-                                InteractiveFlag.all & ~InteractiveFlag.rotate,
-                          ),
-                          onMapReady: () => _mapReady = true,
-                          onPositionChanged: _onMapMoved,
-                          onTap: (_, at) => _onMapTap(at),
-                          onLongPress: (_, at) => _dropMark(at),
-                        ),
-                        children: [
-                          TileLayer(
-                            // A new layer per mode and chart set: no tile of the
-                            // old mode or old charts stays on screen.
-                            key: ValueKey((widget.mode, _chartsGeneration)),
-                            tileProvider: _tiles,
-                            maxNativeZoom: 20,
-                            tileDisplay: const TileDisplay.instantaneous(),
-                          ),
-                          // Vector charts (S-57), above the raster tiles and
-                          // below every overlay. Not keyed: it keeps its tile
-                          // cache across mode changes and drops it itself when
-                          // the generation changes.
-                          VectorChartLayer(
-                            api: widget.api,
-                            mode: widget.mode,
-                            generation: _chartsGeneration,
-                          ),
-                          if (_shownTrack != null)
-                            TrackLayer(track: _shownTrack!),
-                          if (_activeRoute != null)
-                            ActiveRouteLayer(
-                              route: _activeRoute!,
-                              nextIndex: _follow?.nextIndex,
+                child: _BottomReporter(
+                  onBottom: (d) => widget.mobBottom?.value = d,
+                  child: Stack(
+                    children: [
+                      MouseRegion(
+                        onHover: (e) {
+                          if (_mapReady) {
+                            _hover.value = _map.camera.screenOffsetToLatLng(
+                              e.localPosition,
+                            );
+                          }
+                        },
+                        onExit: (_) => _hover.value = null,
+                        child: FlutterMap(
+                          mapController: _map,
+                          options: MapOptions(
+                            initialCenter: initial,
+                            initialZoom: ChartScreen.homeZoom,
+                            minZoom: 2,
+                            maxZoom: 20,
+                            backgroundColor: theme.scaffoldBackgroundColor,
+                            interactionOptions: const InteractionOptions(
+                              flags:
+                                  InteractiveFlag.all & ~InteractiveFlag.rotate,
                             ),
-                          MarksLayer(marks: _marks, onTap: _openMark),
-                          MobLayer(mob: widget.mob, onTapMark: _openMobMark),
-                          if (widget.watch.config case final cfg?)
-                            ...anchorLayers(
-                              context,
-                              cfg,
-                              alarm: widget.watch.state.isAlarm,
+                            onMapReady: () => _mapReady = true,
+                            onPositionChanged: _onMapMoved,
+                            onTap: (_, at) => _onMapTap(at),
+                            onLongPress: (_, at) => _dropMark(at),
+                          ),
+                          children: [
+                            TileLayer(
+                              // A new layer per mode and chart set: no tile of the
+                              // old mode or old charts stays on screen.
+                              key: ValueKey((widget.mode, _chartsGeneration)),
+                              tileProvider: _tiles,
+                              maxNativeZoom: 20,
+                              tileDisplay: const TileDisplay.instantaneous(),
                             ),
-                          if (_edit != null)
-                            ListenableBuilder(
-                              listenable: _edit!,
-                              builder: (context, _) => RouteEditLayer(
-                                edit: _edit!,
-                                onTapPoint: _tapEditPoint,
+                            // Vector charts (S-57), above the raster tiles and
+                            // below every overlay. Not keyed: it keeps its tile
+                            // cache across mode changes and drops it itself when
+                            // the generation changes.
+                            VectorChartLayer(
+                              api: widget.api,
+                              mode: widget.mode,
+                              generation: _chartsGeneration,
+                            ),
+                            if (_shownTrack != null)
+                              TrackLayer(track: _shownTrack!),
+                            if (_activeRoute != null)
+                              ActiveRouteLayer(
+                                route: _activeRoute!,
+                                nextIndex: _follow?.nextIndex,
                               ),
-                            ),
-                          BoatLayer(fix: _fix),
-                        ],
+                            MarksLayer(marks: _marks, onTap: _openMark),
+                            MobLayer(mob: widget.mob, onTapMark: _openMobMark),
+                            if (widget.watch.config case final cfg?)
+                              ...anchorLayers(
+                                context,
+                                cfg,
+                                alarm: widget.watch.state.isAlarm,
+                              ),
+                            if (_edit != null)
+                              ListenableBuilder(
+                                listenable: _edit!,
+                                builder: (context, _) => RouteEditLayer(
+                                  edit: _edit!,
+                                  onTapPoint: _tapEditPoint,
+                                ),
+                              ),
+                            BoatLayer(fix: _fix),
+                          ],
+                        ),
                       ),
-                    ),
-                    if (_fix != null)
-                      Positioned(
-                        left: DhruvaSizes.of(context).gap,
-                        top: DhruvaSizes.of(context).gap,
-                        child: IgnorePointer(
-                          child: ValueListenableBuilder<LatLng?>(
-                            valueListenable: _hover,
-                            builder: (context, at, _) => at == null
-                                ? const SizedBox.shrink()
-                                : _PointerReadout(
-                                    api: widget.api,
-                                    boat: _fix!.pos,
-                                    at: LatLonDto(
-                                      lat: at.latitude,
-                                      lon: at.longitude,
+                      if (_fix != null)
+                        Positioned(
+                          left: DhruvaSizes.of(context).gap,
+                          top: DhruvaSizes.of(context).gap,
+                          child: IgnorePointer(
+                            child: ValueListenableBuilder<LatLng?>(
+                              valueListenable: _hover,
+                              builder: (context, at, _) => at == null
+                                  ? const SizedBox.shrink()
+                                  : _PointerReadout(
+                                      api: widget.api,
+                                      boat: _fix!.pos,
+                                      at: LatLonDto(
+                                        lat: at.latitude,
+                                        lon: at.longitude,
+                                      ),
+                                      bearings: widget.bearingsListenable,
                                     ),
-                                    bearings: widget.bearingsListenable,
-                                  ),
+                            ),
                           ),
                         ),
-                      ),
-                    if (_edit == null)
-                      Positioned(
-                        // Keyed: a fix appearing (the readout above) must not
-                        // shift this and dispose the MOB button mid-hold.
-                        key: const ValueKey('mapButtons'),
-                        right: MapButtons.inset(context),
-                        bottom: MapButtons.inset(context),
-                        // Bounded height, so the buttons wrap into another
-                        // column on a short screen instead of going off it.
-                        top: 0,
-                        child: SafeArea(
-                          child: MapButtons(
-                            mode: widget.mode,
-                            following: _following,
-                            groupName: _groupName,
-                            onGroup: _openGroups,
-                            onMenu: _openMenu,
-                            onCycleMode: widget.onCycleMode,
-                            onCentre: _onCentrePressed,
-                            onMob: widget.mob.press,
+                      if (_edit == null)
+                        Positioned(
+                          key: const ValueKey('mapButtons'),
+                          right: MapButtons.inset(context),
+                          bottom: MapButtons.inset(context),
+                          // Bounded height, so the buttons wrap into another
+                          // column on a short screen instead of going off it.
+                          top: 0,
+                          child: SafeArea(
+                            child: MapButtons(
+                              mode: widget.mode,
+                              following: _following,
+                              groupName: _groupName,
+                              onGroup: _openGroups,
+                              onMenu: _openMenu,
+                              onCycleMode: widget.onCycleMode,
+                              onCentre: _onCentrePressed,
+                            ),
                           ),
                         ),
-                      )
-                    else
-                      // Route editing has no map buttons, but MOB stays.
-                      Positioned(
-                        key: const ValueKey('mobEdit'),
-                        right: MapButtons.inset(context),
-                        bottom: MapButtons.inset(context),
-                        child: SafeArea(
-                          child: MobButton(onPressed: widget.mob.press),
-                        ),
+                      _PickMode(
+                        mob: widget.mob,
+                        onPlace: _placePicked,
+                        onCancel: widget.mob.cancelPlacing,
                       ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               if (_edit != null)
@@ -1259,38 +1257,6 @@ class S52RestoreStrip extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// A MOB press (or silence, clear) that failed, told across the top of the
-/// chart until the next one works. Never folds and never hides.
-class MobErrorStrip extends StatelessWidget {
-  const MobErrorStrip({super.key, required this.why});
-
-  final String why;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Material(
-      key: const Key('mobError'),
-      color: scheme.primary,
-      child: Container(
-        constraints: BoxConstraints(
-          minHeight: DhruvaSizes.of(context).bannerMin,
-        ),
-        padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
-        alignment: Alignment.centerLeft,
-        child: Text(
-          why,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: scheme.onPrimary,
-            fontWeight: FontWeight.w900,
           ),
         ),
       ),
@@ -1444,4 +1410,171 @@ class _PointerReadout extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Tells how far above the screen's bottom edge its child ends, after each
+/// build, so the app's MOB button can sit above the instrument strip.
+class _BottomReporter extends StatelessWidget {
+  const _BottomReporter({required this.onBottom, required this.child});
+
+  final void Function(double distance) onBottom;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+      final d = MediaQuery.sizeOf(context).height - bottom;
+      // Too short for the button column: the MOB button covers the strip.
+      final room =
+          box.size.height - MapButtons.inset(context) >=
+          MapButtons.oneColumnHeight(DhruvaSizes.of(context));
+      onBottom(!room || d < 0 ? 0 : d);
+    });
+    return child;
+  }
+}
+
+/// Picking a point for a MOB mark: a cross at the map centre and a bar with
+/// "Place here" and "Cancel". Move the chart under the cross, then place.
+class _PickMode extends StatelessWidget {
+  const _PickMode({
+    required this.mob,
+    required this.onPlace,
+    required this.onCancel,
+  });
+
+  final MobWatch mob;
+  final VoidCallback onPlace;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: mob,
+    builder: (context, _) {
+      final id = mob.placingId;
+      if (id == null) return const SizedBox.shrink();
+      final theme = Theme.of(context);
+      final colors = theme.extension<DhruvaColors>()!;
+      final sizes = DhruvaSizes.of(context);
+      final number = mob.state.marks
+          .where((m) => m.id == id)
+          .map((m) => m.number)
+          .firstOrNull;
+      return Positioned.fill(
+        child: Stack(
+          children: [
+            Center(
+              child: IgnorePointer(
+                child: SizedBox(
+                  key: const Key('pickCrosshair'),
+                  width: sizes.mobButton,
+                  height: sizes.mobButton,
+                  child: CustomPaint(
+                    painter: _CrossPainter(
+                      color: colors.mob,
+                      width: sizes.noteBorder * 1.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: sizes.gap,
+              left: sizes.gap,
+              right: sizes.gap,
+              child: SafeArea(
+                child: Material(
+                  key: const Key('pickBar'),
+                  color: colors.panel,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    side: BorderSide(
+                      color: theme.colorScheme.onSurface,
+                      width: sizes.noteBorder,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.all(sizes.gap),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Move the chart so the cross is on the spot'
+                          '${number == null ? '' : ' for MOB $number'}.',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        SizedBox(height: sizes.gap),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton(
+                                key: const Key('pickPlaceButton'),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: Size(
+                                    sizes.buttonMinWidth,
+                                    sizes.bigButton,
+                                  ),
+                                ),
+                                onPressed: onPlace,
+                                child: const Text('Place here'),
+                              ),
+                            ),
+                            SizedBox(width: sizes.gap),
+                            Expanded(
+                              child: OutlinedButton(
+                                key: const Key('pickCancelButton'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: Size(
+                                    sizes.buttonMinWidth,
+                                    sizes.bigButton,
+                                  ),
+                                ),
+                                onPressed: onCancel,
+                                child: const Text('Cancel'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _CrossPainter extends CustomPainter {
+  const _CrossPainter({required this.color, required this.width});
+
+  final Color color;
+  final double width;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round;
+    final c = size.center(Offset.zero);
+    canvas.drawLine(Offset(0, c.dy), Offset(size.width, c.dy), paint);
+    canvas.drawLine(Offset(c.dx, 0), Offset(c.dx, size.height), paint);
+    canvas.drawCircle(
+      c,
+      size.shortestSide * 0.12,
+      paint..style = PaintingStyle.stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CrossPainter o) => o.color != color || o.width != width;
 }
