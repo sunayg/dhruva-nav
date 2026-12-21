@@ -59,9 +59,13 @@
 //!   `last_fix`. The simulator is never saved, so it is off after a restart.
 //! * Man overboard: every device fix reaches the MOB watch (not gated on
 //!   Boat GPS), also while the simulator runs. Simulator fixes reach it only
-//!   until the first device fix since the press (or since the simulator was
-//!   started, if that is later), and the MOB watch has its own latch for it:
-//!   `arm_anchor` and `set_simulator` never reset it. The press prefers a
+//!   on land. The MOB watch has its own latch that shuts them out for good
+//!   while the MOB lasts. It is set by a device fix, by a press with a device
+//!   fix since the simulator started, by a press whose mark came from a
+//!   device fix, or by a press with the simulator off. Nothing resets it
+//!   while the MOB is active: not `arm_anchor`, not a simulator restart, not
+//!   a later press. A press also never uses a simulator position (as mark or
+//!   as last known) once simulator fixes are excluded. The press prefers a
 //!   device fix received in the last 30 s. While a MOB is active the track
 //!   recorder takes MOB-path fixes only and the route follower gets none.
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
@@ -71,6 +75,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -302,6 +307,9 @@ struct Core {
     /// The variation at the boat's latest MOB-path position, so a MOB state
     /// can be built under `core` without the model lock.
     mob_var: Option<(LatLon, Variation)>,
+    /// The MOB track could not be started; retried on the next MOB-path fix
+    /// or tick while the MOB lasts.
+    mob_track_pending: bool,
 }
 
 impl Core {
@@ -475,6 +483,8 @@ struct Inner {
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
     /// Test hook: the next run of this tick stage panics.
     tick_panic: Mutex<Option<TickStage>>,
+    /// Test hook: the next MOB track start fails.
+    fail_mob_track: AtomicBool,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -927,6 +937,7 @@ impl Engine {
                 device_since_sim_start: false,
                 suspended: None,
                 mob_var: None,
+                mob_track_pending: false,
             }),
             aux: Mutex::new(aux),
             model: RwLock::new(model),
@@ -952,6 +963,7 @@ impl Engine {
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
+            fail_mob_track: AtomicBool::new(false),
         });
 
         let (stop, ticker) = if cfg.no_tick_thread {
@@ -1770,27 +1782,48 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         let was_active = core.mob.is_active();
-        let ctx = PressContext {
-            device: core.last_device_fix.clone(),
-            sim: if core.device_since_sim_start {
-                None
-            } else {
-                core.sim.as_ref().map(|s| s.fix_at(now))
-            },
-            last_known: match (&core.last_fix, core.last_fix_at) {
+        // Simulator fixes are out for this press once a device fix came since
+        // the simulator started, or the MOB's own latch is already set.
+        let sim_excluded = core.device_since_sim_start || (was_active && core.mob_sim_latched_out);
+        let last_known = if sim_excluded {
+            // Never a simulated position.
+            core.last_device_fix
+                .as_ref()
+                .filter(|(f, _)| finite_pos(f.pos))
+                .map(|(f, received_at)| LastKnown {
+                    pos: f.pos,
+                    received_at: *received_at,
+                })
+        } else {
+            match (&core.last_fix, core.last_fix_at) {
                 (Some(f), Some(received_at)) if finite_pos(f.pos) => Some(LastKnown {
                     pos: f.pos,
                     received_at,
                 }),
                 _ => None,
-            },
+            }
         };
-        // Simulator fixes reach MOB only on land. A later press never lets
-        // them back in.
-        core.mob_sim_latched_out = (was_active && core.mob_sim_latched_out)
-            || core.device_since_sim_start
-            || core.sim.is_none();
-        core.mob.press(now, ctx);
+        let ctx = PressContext {
+            device: core.last_device_fix.clone(),
+            sim: if sim_excluded {
+                None
+            } else {
+                core.sim.as_ref().map(|s| s.fix_at(now))
+            },
+            last_known,
+        };
+        let id = core.mob.press(now, ctx);
+        // Simulator fixes reach MOB only on land. Once the latch is set, or
+        // a device fix made the mark, a later press (or a simulator restart)
+        // never lets them back in.
+        let device_mark = match core.mob.state() {
+            MobState::Active(a) => a
+                .marks
+                .iter()
+                .any(|m| m.id == id && m.source == Some(FixSource::Device)),
+            MobState::Inactive => false,
+        };
+        core.mob_sim_latched_out = sim_excluded || core.sim.is_none() || device_mark;
         // The first press suspends the route (the state shows its name).
         let suspended_now = !was_active && core.follower.is_some();
         if suspended_now {
@@ -1802,14 +1835,9 @@ impl Engine {
         if suspended_now {
             self.inner.emit(EngineEvent::Follow(None));
         }
-        // Store writes come last, with a short wait for a busy file.
-        if core.recording.is_none() {
-            let name = format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"));
-            match core.store.start_recording_quick(&name, KEY_RECORDING) {
-                Ok(id) => core.recording = Some(Recording { id, last: None }),
-                Err(e) => eprintln!("dhruva: could not start the MOB track: {e}"),
-            }
-        }
+        // Store writes come last, with a short wait for a busy file. A
+        // failure is retried by the next MOB-path fix or tick.
+        self.inner.try_start_mob_track(&mut core, now);
         // The event above is the state the press made; the track is not part
         // of it, so it is returned as sent.
         state
@@ -1850,6 +1878,12 @@ impl Engine {
         self.inner.refresh_mob_var(now);
         let core = lock(&self.inner.core);
         self.inner.mob_view(&core, now)
+    }
+
+    /// Test hook: the next start of the MOB track fails (as a busy file would).
+    #[doc(hidden)]
+    pub fn inject_mob_track_failure(&self) {
+        self.inner.fail_mob_track.store(true, Ordering::SeqCst);
     }
 
     /// Test hook: the next run of tick stage `stage` panics once, with the
@@ -2104,6 +2138,9 @@ impl Inner {
         self.maybe_inject_panic(TickStage::Mob);
         core.rebase(now);
         core.mob.on_tick(now);
+        if core.mob_track_pending {
+            self.try_start_mob_track(&mut core, now);
+        }
         // Every tick while active, for the elapsed time.
         let force = core.mob.is_active();
         self.send_mob(&mut core, now, force);
@@ -2144,6 +2181,9 @@ impl Inner {
                     if let Some(v) = var.clone() {
                         core.mob_var = Some((fix.pos, v));
                     }
+                    if core.mob_track_pending {
+                        self.try_start_mob_track(core, now);
+                    }
                     record_track_point(core, &fix);
                 }
                 self.send_mob(core, now, false);
@@ -2173,6 +2213,33 @@ impl Inner {
             self.emit(EngineEvent::Follow(Some(st)));
         }
         record_track_point(core, &fix);
+    }
+
+    /// Start the MOB track if none records and the MOB is active (or the
+    /// start is being retried). A failure is logged once and retried.
+    fn try_start_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
+        if core.recording.is_some() || !core.mob.is_active() {
+            core.mob_track_pending = false;
+            return;
+        }
+        let name = format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"));
+        let result = if self.fail_mob_track.swap(false, Ordering::SeqCst) {
+            Err(EngineError::Store("injected busy file".into()))
+        } else {
+            core.store.start_recording_quick(&name, KEY_RECORDING)
+        };
+        match result {
+            Ok(id) => {
+                core.recording = Some(Recording { id, last: None });
+                core.mob_track_pending = false;
+            }
+            Err(e) => {
+                if !core.mob_track_pending {
+                    eprintln!("dhruva: could not start the MOB track (will retry): {e}");
+                }
+                core.mob_track_pending = true;
+            }
+        }
     }
 
     /// Work out the variation at the boat's MOB position (without holding

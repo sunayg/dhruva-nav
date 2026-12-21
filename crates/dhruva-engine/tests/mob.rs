@@ -469,3 +469,65 @@ fn first_press_time_is_the_clock() {
         Utc.with_ymd_and_hms(2026, 12, 20, 2, 0, 0).unwrap()
     );
 }
+
+#[test]
+fn second_press_after_sim_restart_never_marks_from_sim() {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    active(e.mark_mob());
+    e.set_simulator(None);
+    e.set_simulator(Some(sim_cfg()));
+    // No device fix for over 30 s; the simulator runs.
+    tick_for(&e, &clock, 31);
+    let a = active(e.mark_mob());
+    assert_eq!(a.marks.len(), 2);
+    let m2 = &a.marks[1];
+    assert_ne!(m2.source, Some(FixSource::Simulator));
+    assert_eq!(m2.pos, None, "mark 2 is pending");
+}
+
+#[test]
+fn press_with_device_mark_latches_sim_out() {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.set_simulator(Some(sim_cfg()));
+    let a = active(e.mark_mob());
+    assert_eq!(a.marks[0].source, Some(FixSource::Device));
+    for i in 1..=31 {
+        clock.advance(1);
+        e.tick();
+        let a = active(e.mob_state());
+        assert_eq!(a.guidance, None, "a simulator fix fed the MOB at {i} s");
+    }
+    assert!(has_gps_lost(&active(e.mob_state())));
+}
+
+#[test]
+fn last_known_is_device_not_sim() {
+    let (_d, clock, e) = setup();
+    e.set_simulator(Some(sim_cfg()));
+    clock.advance(1);
+    e.tick();
+    e.push_fix(fix_at(dev(), &clock));
+    tick_for(&e, &clock, 60);
+    let a = active(e.mark_mob());
+    assert_eq!(a.marks[0].pos, None);
+    let lk = a.marks[0].last_known.as_ref().expect("last known");
+    assert_eq!(lk.pos, dev());
+}
+
+#[test]
+fn mob_track_retried_after_busy_start() {
+    let (_d, clock, e) = setup();
+    e.inject_mob_track_failure();
+    e.mark_mob();
+    assert_eq!(e.recording_track(), None, "the first start failed");
+    clock.advance(1);
+    e.tick();
+    let id = e.recording_track().expect("the tick retried");
+    assert!(e.get_track(id).unwrap().name.starts_with("MOB "));
+    assert_eq!(e.list_tracks().unwrap().len(), 1, "no orphan row");
+    // Done: no further tracks are started.
+    tick_for(&e, &clock, 3);
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
+}

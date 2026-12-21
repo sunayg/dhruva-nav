@@ -778,16 +778,35 @@ impl Store {
 
     /// Start a track and save its id under `key`, waiting for a busy file
     /// only `MOB_BUSY_TIMEOUT`, because a press starts the track with the
-    /// engine's `core` lock held. The normal timeout is put back afterwards.
-    pub fn start_recording_quick(&self, name: &str, key: &str) -> Result<Uuid> {
+    /// engine's `core` lock held. The normal timeout is put back on every path.
+    pub fn start_recording_quick(&mut self, name: &str, key: &str) -> Result<Uuid> {
         self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
-        let result = self
-            .start_track(name)
-            .and_then(|id| self.set_setting(key, &id.to_string()).map(|()| id));
+        let result = self.start_recording_tx(name, key);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
         }
         result
+    }
+
+    /// The track row and the recording setting in one IMMEDIATE transaction:
+    /// both or neither, so a failure leaves no orphan track.
+    fn start_recording_tx(&mut self, name: &str, key: &str) -> Result<Uuid> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO tracks (id, name, started, length_nm, points)
+             VALUES (?1, ?2, ?3, 0.0, 0)",
+            params![id.to_string(), name, format_time(&Utc::now())],
+        )?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Save all `marks` (insert or update by id) and delete setting `key`
@@ -1153,6 +1172,35 @@ mod tests {
         let c = rusqlite::Connection::open(path).unwrap();
         c.execute_batch("BEGIN IMMEDIATE").unwrap();
         c
+    }
+
+    #[test]
+    fn start_recording_quick_is_atomic_and_restores_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("dhruva.db")).unwrap();
+        s.conn
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON settings
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(s.start_recording_quick("MOB", "recording_track").is_err());
+        let rows: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "an orphan track row was left");
+        let ms: i64 = s
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ms, 5000);
+        s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+        let id = s.start_recording_quick("MOB", "recording_track").unwrap();
+        assert_eq!(
+            s.get_setting("recording_track").unwrap(),
+            Some(id.to_string())
+        );
     }
 
     #[test]
