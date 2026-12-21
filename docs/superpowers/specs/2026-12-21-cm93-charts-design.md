@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts part 3: CM93 charts — design
 
-Date: 2026-12-21. Status: draft for approval, one point open (tile packs, §5).
-Questions 1 and 2 answered by the user 2026-12-21. Issue #27. Stage 2 of the main design
+Date: 2026-12-21. Status: draft for approval. All questions answered by the user
+2026-12-21. Issue #27. Stage 2 of the main design
 (`2026-12-19-dhruva-nav-design.md` §8: "CM93 via OpenCPN's GPL reader").
 
 OpenCPN references are to commit `bf400eb05242c8f67dd28d99ad17cd5a25032e47`
@@ -220,8 +220,8 @@ format:
 
 ## Anti-goals (failure even if it works)
 
-- CM93 hides a better chart: an official ENC or raster chart the user has
-  is covered by CM93 where both have data.
+- CM93 hides another chart: an ENC, raster chart or tile pack the user
+  has is covered by CM93 where both have data.
 - CM93 data looks official. A user tapping a CM93 object must be able to
   see it came from CM93.
 - One bad cell stops the set, or the app, from opening.
@@ -423,7 +423,7 @@ would choose differently and show seams. *(my call)*
 fills the gaps (Q-a).*
 
 The rule: **CM93 is the lowest chart above the base map.** Every other
-chart (KAP, ENC) hides it where that chart has data, whatever the scales.
+chart (KAP, ENC, tile pack) hides it where that chart has data, whatever the scales.
 Today several places order charts by scale alone; each gets the CM93 rule
 through one ordering key, (tier, scale), with CM93 in the lowest tier.
 S-57-only and raster-only drawing must not change (tests below).
@@ -448,21 +448,22 @@ S-57-only and raster-only drawing must not change (tests below).
    rasters, use the same (tier, scale): a tap on an ENC or KAP over CM93
    never returns CM93 objects.
 
-**Tile packs (MBTiles): open, question 3.** Today a pack never cuts
-vector charts (ruling R22), because its bounds say little about where it
-has tiles. Applied to CM93, which covers 80° S to 80° N, an active CM93
-set would hide every pack wherever CM93 has data. Two ways:
-- **P-a. Packs cut CM93, and only CM93, the way KAPs do** (by the pack's
-  bounds). ENCs keep R22. Cost: inside a pack's bounds where it has no
-  tiles, the user sees the base map instead of CM93. **Recommended**: it
-  keeps the user's rule that CM93 only fills gaps and never hides a chart
-  the user has, and packs are often converted official rasters.
-- **P-b. CM93 draws over packs**, as ENCs do. A user who wants a pack to
-  show makes a chart group without the CM93 set. Cost: with CM93 active,
-  packs are hidden almost everywhere.
-The rest of this design holds either way; under P-a, step 3 above also
-puts selected packs in `clip_out` for CM93 cells, and step 4 tests them in
-pick.
+**Tile packs (MBTiles): decided by the user 2026-12-21.** The layer
+order, top to bottom; where two layers both have data, the higher one
+shows:
+1. official charts: ENCs and KAPs (more detailed wins; at equal scale
+   the vector chart wins, as today);
+2. tile packs (satellite, converted charts);
+3. CM93, filling what is left;
+4. the base map.
+
+So a selected tile pack cuts CM93 cells, and only CM93 cells, the way a
+KAP does: by the pack's coverage (its bounds), in `clip_out` in step 3
+and in the raster test of step 4 (pick). ENCs keep ruling R22: a pack
+never cuts an ENC. Where a pack's bounds hold no tiles, the base map
+shows there instead of CM93. Users switch layers with the existing
+"hide this chart" and chart groups (a CM93 set is one chart), so this
+order is only the default.
 
 ### 6. Drawing: changes inside the S-52 pipeline
 
@@ -651,7 +652,8 @@ never cached (around 917). So CM93 gets its own path:
   twice; a root-like folder with no dictionary and KAPs inside: the KAPs
   load; with cell-named files: one error names the folder.
 - **Quilt:** quilt ranges and `select` for KAPs and ENCs are identical
-  with and without a CM93 set; a KAP and an ENC over a CM93 area each
+  with and without a CM93 set; a tile pack hides CM93 inside its bounds
+  and never cuts an ENC; a KAP and an ENC over a CM93 area each
   hide CM93 (area and labels) where they cover and only there; a raster
   tile is identical with and without CM93; an S-57-only tile's draw list
   is byte-identical before and after this change; a tap on an ENC over
@@ -684,8 +686,8 @@ never cached (around 917). So CM93 gets its own path:
    fills gaps (§5).
 2. *Answered 2026-12-21:* build the offset screen in this part (§7).
 
-3. **Open:** where a tile pack (MBTiles) and CM93 both cover, which
-   shows? Recommended: the pack (P-a, §5).
+3. *Answered 2026-12-21:* the layer order is official charts, tile
+   packs, CM93, base map (§5).
 
 ## Left to the builder
 
