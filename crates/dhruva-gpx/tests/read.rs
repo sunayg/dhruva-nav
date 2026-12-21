@@ -534,6 +534,28 @@ fn endless_text_node_stops_with_bounded_memory() {
     assert!(served.get() < 4 << 20, "read {} bytes", served.get());
 }
 
+fn endless_stops(head: &[u8], chunk: Vec<u8>) -> (Result<ReadSummary, GpxFileError>, u64) {
+    let served = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut r = Endless {
+        head: head.to_vec(),
+        pos: 0,
+        chunk,
+        served: served.clone(),
+    };
+    let res = read(&mut r, &Limits::default(), &mut Collect::default());
+    (res, served.get())
+}
+
+/// 8 KiB of `a`, with `sep` after every 64 bytes.
+fn filler(sep: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    while v.len() < 8192 {
+        v.extend_from_slice(&[b'a'; 64]);
+        v.extend_from_slice(sep);
+    }
+    v
+}
+
 #[test]
 fn endless_attribute_and_comment_stop_too() {
     for head in [
@@ -541,16 +563,47 @@ fn endless_attribute_and_comment_stop_too() {
         &br#"<gpx version="1.1"><!-- "#[..],
         &br#"<gpx version="1.1"><![CDATA["#[..],
     ] {
-        let served = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut r = Endless {
-            head: head.to_vec(),
-            pos: 0,
-            chunk: vec![b'a'; 8192],
-            served: served.clone(),
-        };
-        let res = read(&mut r, &Limits::default(), &mut Collect::default());
+        let (res, served) = endless_stops(head, vec![b'a'; 8192]);
         assert!(res.is_err(), "{res:?}");
-        assert!(served.get() < 4 << 20);
+        assert!(served < 4 << 20);
+    }
+}
+
+/// The bound is per event, not per run without markup: `<` and `>` are
+/// legal inside text, attribute values, comments, PIs, CDATA and a DTD.
+#[test]
+fn endless_events_with_angle_brackets_stop_too() {
+    let cases: [(&str, &[u8], &[u8]); 7] = [
+        (
+            "text",
+            br#"<gpx version="1.1"><wpt lat="1" lon="1"><name>"#,
+            b">",
+        ),
+        (
+            "attribute",
+            br#"<gpx version="1.1"><wpt lat="1" lon="1" x=""#,
+            b">",
+        ),
+        ("comment", br#"<gpx version="1.1"><!-- "#, b">"),
+        ("pi", br#"<gpx version="1.1"><?pi "#, b">"),
+        ("cdata gt", br#"<gpx version="1.1"><name><![CDATA["#, b">"),
+        (
+            "cdata lt gt",
+            br#"<gpx version="1.1"><name><![CDATA["#,
+            b"<>",
+        ),
+        ("doctype", br#"<?xml version="1.0"?><!DOCTYPE gpx [ "#, b">"),
+    ];
+    for (what, head, sep) in cases {
+        let (res, served) = endless_stops(head, filler(sep));
+        assert!(
+            matches!(
+                res,
+                Err(GpxFileError::TooLarge(_)) | Err(GpxFileError::Doctype)
+            ),
+            "{what}: {res:?}"
+        );
+        assert!(served < 4 << 20, "{what}: read {served} bytes");
     }
 }
 
@@ -720,4 +773,51 @@ fn fuzz_random_bytes_never_panics() {
         b[i] = rng.next() as u8;
         let _ = read(Cursor::new(b), &limits, &mut Collect::default());
     }
+}
+
+#[test]
+fn malformed_attribute_after_items_is_a_cut_file() {
+    let s = r#"<gpx version="1.1"><wpt lat="1" lon="1"/><wpt lat=1 lon=2/></gpx>"#;
+    let (r, c) = read_str(s);
+    assert_eq!(
+        r.unwrap().truncated.as_deref(),
+        Some("file ends early after mark 1")
+    );
+    assert_eq!(c.waypoints.len(), 1);
+    // The same bad attribute before any item fails the file.
+    let (r, _) = read_str(r#"<gpx version="1.1"><wpt lat=1 lon=2/></gpx>"#);
+    assert!(matches!(r, Err(GpxFileError::Malformed(_))), "{r:?}");
+}
+
+#[test]
+fn long_element_name_after_items_is_a_cut_file() {
+    let long = "n".repeat(300);
+    let s = format!(r#"<gpx version="1.1"><wpt lat="1" lon="1"/><{long}/></gpx>"#);
+    let (r, c) = read_str(&s);
+    assert!(r.unwrap().truncated.is_some());
+    assert_eq!(c.waypoints.len(), 1);
+    let s = format!(r#"<gpx version="1.1"><{long}/></gpx>"#);
+    let (r, _) = read_str(&s);
+    assert!(matches!(r, Err(GpxFileError::Malformed(_))), "{r:?}");
+}
+
+#[test]
+fn problem_cap_says_how_many_were_left_out() {
+    let marks: String = (0..1005).map(|_| "<wpt lon=\"1\"/>").collect();
+    let (r, c) = read_str(&gpx(&marks));
+    r.unwrap();
+    assert_eq!(c.problems.len(), 1001);
+    assert_eq!(c.problems[1000].text, "5 more problems not listed");
+}
+
+#[test]
+fn late_track_name_is_reported_not_dropped_silently() {
+    let s = gpx(r#"<trk><trkseg><trkpt lat="1" lon="1"/></trkseg><name>Late</name></trk>"#);
+    let (r, c) = read_str(&s);
+    r.unwrap();
+    assert_eq!(c.tracks[0].0.name, None);
+    assert_eq!(
+        problems(&c),
+        vec!["track 1: name comes after the first point and is ignored"]
+    );
 }

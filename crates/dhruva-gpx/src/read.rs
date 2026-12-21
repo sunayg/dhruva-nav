@@ -3,10 +3,12 @@
 //!
 //! How memory stays bounded on a hostile file:
 //! - `quick-xml` buffers one whole event (a text node, a tag, a comment, a
-//!   CDATA block) before it returns it. [`Guard`] sits between the file and
-//!   `quick-xml` and refuses any run of bytes with no `<` or `>` in it that is
-//!   longer than [`MAX_RUN`]. So one event is at most about 1 MiB, even in a
-//!   1 GB text node, and the read stops at once.
+//!   processing instruction, a CDATA block, a DOCTYPE) before it returns it,
+//!   and `<` and `>` are legal inside most of those. [`Guard`] sits between
+//!   the file and `quick-xml` and counts the bytes of each event: `read` resets
+//!   the count after every event, and the count may not pass [`MAX_EVENT`].
+//!   So one event is at most about 1 MiB plus one input chunk, even in a 1 GB
+//!   text node, and the read stops at once (`TooLarge`).
 //! - Text kept for a field is cut at `Limits::text_bytes` as it arrives.
 //! - `Limits::file_bytes` caps the total bytes read, whatever the source.
 //! - Depth is capped (`Limits::depth`) and element names at [`MAX_NAME`], so
@@ -28,8 +30,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 const OPENCPN_NS: &str = "http://www.opencpn.org";
-/// Longest run of bytes without `<` or `>` that is accepted.
-const MAX_RUN: usize = 1 << 20;
+/// Most bytes one XML event (text, tag, comment, CDATA, ...) may use.
+const MAX_EVENT: usize = 1 << 20;
 /// Longest element name.
 const MAX_NAME: usize = 256;
 /// Problems listed before the rest are summed up in one line.
@@ -39,17 +41,18 @@ const MAX_PROBLEMS: usize = 1000;
 enum Trip {
     None,
     FileBytes,
-    LongRun,
+    LongEvent,
     Utf16,
 }
 
-/// Sits between the input and `quick-xml`: counts bytes, bounds runs without
-/// markup, skips a UTF-8 BOM and spots UTF-16.
+/// Sits between the input and `quick-xml`: counts bytes, bounds the bytes of
+/// one event, skips a UTF-8 BOM and spots UTF-16.
 struct Guard<R: BufRead> {
     inner: R,
     total: u64,
     max_total: u64,
-    run: usize,
+    /// Bytes consumed since `read` last reset it (after each event).
+    event_bytes: Rc<Cell<usize>>,
     first: bool,
     trip: Rc<Cell<Trip>>,
 }
@@ -101,19 +104,16 @@ impl<R: BufRead> BufRead for Guard<R> {
         if n == 0 {
             return;
         }
-        if let Ok(buf) = self.inner.fill_buf() {
-            let seen = &buf[..n.min(buf.len())];
-            match seen.iter().rposition(|&b| b == b'<' || b == b'>') {
-                Some(p) => self.run = seen.len() - 1 - p,
-                None => self.run = self.run.saturating_add(seen.len()),
-            }
-        }
         self.inner.consume(n);
         self.total = self.total.saturating_add(n as u64);
         if self.total > self.max_total {
             self.trip.set(Trip::FileBytes);
-        } else if self.run > MAX_RUN {
-            self.trip.set(Trip::LongRun);
+        } else {
+            let used = self.event_bytes.get().saturating_add(n);
+            self.event_bytes.set(used);
+            if used > MAX_EVENT {
+                self.trip.set(Trip::LongEvent);
+            }
         }
     }
 }
@@ -125,43 +125,56 @@ pub fn read<R: BufRead>(
     sink: &mut impl GpxSink,
 ) -> Result<ReadSummary, GpxFileError> {
     let trip = Rc::new(Cell::new(Trip::None));
+    let event_bytes = Rc::new(Cell::new(0usize));
     let guard = Guard {
         inner: r,
         total: 0,
         max_total: limits.file_bytes,
-        run: 0,
+        event_bytes: event_bytes.clone(),
         first: true,
         trip: trip.clone(),
     };
     let mut reader = Reader::from_reader(guard);
     let mut p = Parser::new(limits, sink);
+    let result = drive(&mut reader, &mut p, &trip, &event_bytes, limits);
+    p.flush_problem_overflow();
+    result
+}
+
+fn trip_error(trip: Trip, limits: &Limits) -> Option<GpxFileError> {
+    match trip {
+        Trip::None => None,
+        Trip::FileBytes => Some(too_big_file(limits)),
+        Trip::LongEvent => Some(GpxFileError::TooLarge(
+            "a text, tag or comment is longer than 1 MiB".into(),
+        )),
+        Trip::Utf16 => Some(GpxFileError::Utf16),
+    }
+}
+
+fn drive<R: BufRead, S: GpxSink>(
+    reader: &mut Reader<Guard<R>>,
+    p: &mut Parser<'_, S>,
+    trip: &Cell<Trip>,
+    event_bytes: &Cell<usize>,
+    limits: &Limits,
+) -> Result<ReadSummary, GpxFileError> {
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let ev = match reader.read_event_into(&mut buf) {
-            Ok(ev) => ev,
-            Err(e) => {
-                return match trip.get() {
-                    Trip::FileBytes => Err(too_big_file(limits)),
-                    Trip::LongRun => Err(GpxFileError::Malformed(
-                        "a text, tag or comment is longer than 1 MiB".into(),
-                    )),
-                    Trip::Utf16 => Err(GpxFileError::Utf16),
-                    Trip::None => match e {
-                        quick_xml::Error::Io(io) => Err(GpxFileError::Io(io.to_string())),
-                        other => p.damaged(other.to_string()),
-                    },
-                };
-            }
-        };
-        if trip.get() == Trip::FileBytes {
-            return Err(too_big_file(limits));
+        event_bytes.set(0);
+        let read = reader.read_event_into(&mut buf);
+        if let Some(e) = trip_error(trip.get(), limits) {
+            return Err(e);
         }
+        let ev = match read {
+            Ok(ev) => ev,
+            Err(quick_xml::Error::Io(io)) => return Err(GpxFileError::Io(io.to_string())),
+            Err(other) => return p.damaged(other.to_string()),
+        };
         match p.event(ev) {
             Ok(Flow::Continue) => {}
-            Ok(Flow::Done) => {
-                return Ok(ReadSummary { truncated: None });
-            }
+            Ok(Flow::Done) => return Ok(ReadSummary { truncated: None }),
             Ok(Flow::Eof) => return p.at_eof(),
             Err(Stop::Fatal(e)) => return Err(e),
             Err(Stop::Damaged(msg)) => return p.damaged(msg),
@@ -390,9 +403,15 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         self.problems += 1;
         if self.problems <= MAX_PROBLEMS {
             self.sink.problem(Problem { text });
-        } else if self.problems == MAX_PROBLEMS + 1 {
+        }
+    }
+
+    /// One closing line saying how many problems were not listed.
+    fn flush_problem_overflow(&mut self) {
+        if self.problems > MAX_PROBLEMS {
+            let left_out = self.problems - MAX_PROBLEMS;
             self.sink.problem(Problem {
-                text: "more problems follow and are not listed".into(),
+                text: format!("{left_out} more problems not listed"),
             });
         }
     }
@@ -562,7 +581,7 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         let qn = e.name();
         let (local, prefix) = qn.decompose();
         if local.as_ref().len() > MAX_NAME {
-            return Err(GpxFileError::Malformed("an element name is too long".into()).into());
+            return Err(Stop::Damaged("an element name is too long".into()));
         }
         let local = std::str::from_utf8(local.as_ref())
             .map_err(|_| Stop::Damaged("an element name is not UTF-8".into()))?
@@ -578,7 +597,7 @@ impl<'a, S: GpxSink> Parser<'a, S> {
         let mut lon: Option<String> = None;
         let mut decls: Vec<Decl> = Vec::new();
         for a in e.attributes() {
-            let a = a.map_err(|e| GpxFileError::Malformed(format!("bad attribute: {e}")))?;
+            let a = a.map_err(|e| Stop::Damaged(format!("bad attribute: {e}")))?;
             let key = a.key.as_ref();
             let is_lat = key == b"lat";
             let is_lon = key == b"lon";
@@ -853,10 +872,22 @@ impl<'a, S: GpxSink> Parser<'a, S> {
                 _ => {}
             }
         } else if let Some(t) = self.track.as_mut() {
-            match cap.field {
-                Field::Name => t.name = value,
-                Field::Guid => t.guid = value,
-                _ => {}
+            if t.started {
+                // The head was already given to the sink with the first point.
+                if value.is_some() && matches!(cap.field, Field::Name | Field::Guid) {
+                    let msg = format!(
+                        "{}: {} comes after the first point and is ignored",
+                        self.label(),
+                        cap.field.word()
+                    );
+                    self.problem(msg);
+                }
+            } else {
+                match cap.field {
+                    Field::Name => t.name = value,
+                    Field::Guid => t.guid = value,
+                    _ => {}
+                }
             }
         }
     }
