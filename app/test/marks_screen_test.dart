@@ -354,6 +354,64 @@ void main() {
           expect(find.byKey(const Key('mark_m1')), findsNothing);
         });
 
+        testWidgets('marks_across_the_date_line_are_drawn_and_counted', (
+          tester,
+        ) async {
+          api.waypoints.addAll([
+            const WaypointDto(
+              id: 'east',
+              name: 'East side',
+              pos: LatLonDto(lat: 10, lon: 179.95),
+            ),
+            const WaypointDto(
+              id: 'west',
+              name: 'West side',
+              pos: LatLonDto(lat: 10, lon: -179.95),
+            ),
+          ]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          map.move(const LatLng(10, 179.9), 9);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mark_east')), findsOneWidget);
+          expect(find.byKey(const Key('mark_west')), findsOneWidget);
+          // Mirrored: the view just west of the line.
+          map.move(const LatLng(10, -179.9), 9);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mark_east')), findsOneWidget);
+          expect(find.byKey(const Key('mark_west')), findsOneWidget);
+        });
+
+        testWidgets('past_the_cap_the_marks_nearest_the_centre_are_drawn', (
+          tester,
+        ) async {
+          // 100k others, with the new mark last in the list and dead centre.
+          api.waypoints.addAll(_grid(100000));
+          api.waypoints.add(
+            const WaypointDto(
+              id: 'centre',
+              name: 'Centre',
+              pos: LatLonDto(lat: 20.0001, lon: 70.0001),
+            ),
+          );
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          map.move(const LatLng(20, 70), 4);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mark_centre')), findsOneWidget);
+          final drawn = tester
+              .widget<MarkerLayer>(
+                find.descendant(
+                  of: find.byType(MarksLayer),
+                  matching: find.byType(MarkerLayer),
+                ),
+              )
+              .markers;
+          expect(drawn.length, lessThanOrEqualTo(maxMarksDrawn));
+        });
+
         testWidgets('a_fix_does_not_rebuild_the_marker_list', (tester) async {
           api.waypoints.addAll(_grid(100000));
           final map = MapController();

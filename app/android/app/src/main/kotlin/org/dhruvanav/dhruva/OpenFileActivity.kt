@@ -24,14 +24,17 @@ class OpenFileActivity : Activity() {
             view.data != null &&
             (view.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         if (fresh) {
-            val forward = Intent(view).apply {
-                setClass(this@OpenFileActivity, MainActivity::class.java)
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+            // A fresh intent: only what names the file is copied. The
+            // sender's own flags (MULTIPLE_TASK, NEW_DOCUMENT, CLEAR_TASK)
+            // must not decide how the app's task is started.
+            val forward = Intent(this, MainActivity::class.java).apply {
+                action = view.action
+                setDataAndType(view.data, view.type)
+                clipData = view.clipData
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
             }
             startActivity(forward)
         }

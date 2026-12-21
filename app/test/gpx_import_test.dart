@@ -102,7 +102,11 @@ void main() {
     files = FakeGpxFiles();
     api.gpxPreviewResult = _preview;
   });
-  tearDown(() => api.close());
+  tearDown(() {
+    api.close();
+    // The busy flag is global: a test that ended mid-export must not leak it.
+    gpxExportBusy.value = false;
+  });
 
   Future<void> pumpApp(
     WidgetTester tester,
@@ -205,6 +209,16 @@ void main() {
           expect(find.byKey(const Key('gpxImportSheet')), findsNothing);
           expect(
             find.textContaining('Could not open the file'),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('a_too_big_file_names_itself_once', (tester) async {
+          files.pickError = const GpxTooBig('huge.gpx');
+          await app(tester);
+          await openPreview(tester);
+          expect(
+            find.text('Could not open huge.gpx: larger than 1 GiB'),
             findsOneWidget,
           );
         });
@@ -978,7 +992,7 @@ void main() {
             isA<GpxTooBig>().having(
               (e) => e.toString(),
               'message',
-              'huge.gpx is larger than 1 GiB',
+              'larger than 1 GiB',
             ),
           ),
         );
@@ -1075,12 +1089,13 @@ void main() {
         )..start(cleaned.future);
         final got = <OpenedFile>[];
         opened.files.listen(got.add);
-        // Not awaited: the handler waits for the clean-up.
-        unawaited(ring());
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // The handler waits for the clean-up, so this call is still open.
+        final ringing = ring();
+        await pumpEventQueue();
         expect(taken, 0, reason: 'the clean-up is not done');
         cleaned.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await ringing;
+        await pumpEventQueue();
         expect(taken, greaterThan(0));
         expect(got.first.path, '/cache/gpx-import/u/a.gpx');
       });

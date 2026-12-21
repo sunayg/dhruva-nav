@@ -162,7 +162,8 @@ class MarksLayer extends StatefulWidget {
 
 class _MarksLayerState extends State<MarksLayer> {
   List<WaypointDto>? _forMarks;
-  LatLngBounds? _forBounds;
+  LatLng? _forCenter;
+  Size? _forSize;
   double? _forZoom;
   ColorScheme? _forScheme;
   List<Marker> _markers = const [];
@@ -172,18 +173,20 @@ class _MarksLayerState extends State<MarksLayer> {
   Widget build(BuildContext context) {
     final camera = MapCamera.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final bounds = camera.visibleBounds;
+    final size = Size(camera.size.width, camera.size.height);
     final same =
         identical(_forMarks, widget.marks) &&
-        _forBounds == bounds &&
+        _forCenter == camera.center &&
+        _forSize == size &&
         _forZoom == camera.zoom &&
         _forScheme == scheme;
     if (!same) {
       _forMarks = widget.marks;
-      _forBounds = bounds;
+      _forCenter = camera.center;
+      _forSize = size;
       _forZoom = camera.zoom;
       _forScheme = scheme;
-      _build(bounds, camera.zoom >= marksLabelZoom, scheme);
+      _build(camera, camera.zoom >= marksLabelZoom, scheme);
     }
     final sizes = DhruvaSizes.of(context);
     return Stack(
@@ -212,27 +215,37 @@ class _MarksLayerState extends State<MarksLayer> {
     );
   }
 
-  void _build(LatLngBounds bounds, bool labels, ColorScheme scheme) {
+  void _build(MapCamera camera, bool labels, ColorScheme scheme) {
     MarksLayer.debugListBuilds++;
-    // A margin so marks at the edge are not cut off.
-    final padLat = (bounds.north - bounds.south) * 0.1;
-    final padLon = (bounds.east - bounds.west) * 0.1;
-    final south = bounds.south - padLat;
-    final north = bounds.north + padLat;
-    final west = bounds.west - padLon;
-    final east = bounds.east + padLon;
-    final out = <Marker>[];
-    var inView = 0;
+    // The view's box, with a margin so marks at the edge are not cut off.
+    // flutter_map's visibleBounds stops at +-180, so a view over the date
+    // line is measured here instead: by the longitude difference from the
+    // centre, wrapped to -180..180.
+    final bounds = camera.visibleBounds;
+    final centre = camera.center;
+    final latMargin = (bounds.north - bounds.south) * 0.1;
+    final south = bounds.south - latMargin;
+    final north = bounds.north + latMargin;
+    final halfLon = camera.size.width / camera.crs.scale(camera.zoom) * 180;
+    final reachLon = halfLon * 1.2;
+    final found = <(double, WaypointDto, double)>[];
     for (final m in widget.marks) {
       final p = toLatLng(m.pos);
-      if (p.latitude < south ||
-          p.latitude > north ||
-          p.longitude < west ||
-          p.longitude > east) {
-        continue;
-      }
-      inView++;
-      if (out.length >= maxMarksDrawn) continue;
+      if (p.latitude < south || p.latitude > north) continue;
+      final dLon = ((p.longitude - centre.longitude + 540) % 360) - 180;
+      if (dLon.abs() > reachLon) continue;
+      final dLat = p.latitude - centre.latitude;
+      found.add((dLat * dLat + dLon * dLon, m, dLon));
+    }
+    final inView = found.length;
+    // Past the cap, the marks nearest the centre are the ones drawn.
+    if (found.length > maxMarksDrawn) {
+      found.sort((a, b) => a.$1.compareTo(b.$1));
+    }
+    final out = <Marker>[];
+    for (final (_, m, dLon) in found.take(maxMarksDrawn)) {
+      // Drawn on the side of the date line the view is on.
+      final p = LatLng(m.pos.lat, centre.longitude + dLon);
       out.add(
         Marker(
           point: p,

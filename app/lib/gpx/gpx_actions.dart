@@ -62,7 +62,7 @@ class GpxTooBig implements Exception {
   const GpxTooBig(this.name);
   final String name;
   @override
-  String toString() => '$name is larger than 1 GiB';
+  String toString() => 'larger than 1 GiB';
 }
 
 const gpxCopyLimitBytes = 1 << 30;
@@ -356,7 +356,9 @@ Future<void> importGpx(
       pick = await files.pickForImport();
     } catch (e) {
       if (context.mounted) {
-        _say(context, 'Could not open the file: ${errorText(e)}');
+        // A too-big file says its name once, here.
+        final what = e is GpxTooBig ? e.name : 'the file';
+        _say(context, 'Could not open $what: ${errorText(e)}');
       }
       return;
     }
@@ -395,7 +397,7 @@ Future<void> importGpx(
 }
 
 /// Export [sel] as GPX: write a temp file, let the user save it, delete
-/// the temp file. Warns first about more than [gpxMaxPoints] track points.
+/// the temp file. Warns first when the engine says there are too many track points.
 Future<void> exportGpx(
   BuildContext context, {
   required EngineApi api,

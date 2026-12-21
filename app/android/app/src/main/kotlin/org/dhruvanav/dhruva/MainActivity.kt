@@ -8,12 +8,14 @@ import android.media.AudioManager
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -27,8 +29,30 @@ class MainActivity : FlutterActivity() {
         private var overLockScreen = false
     }
 
-    /** A GPX file another app opened with Dhruva, until Dart takes it. */
-    private var openedUri: Uri? = null
+    /**
+     * A GPX file another app opened with Dhruva, until Dart takes it. The
+     * content is opened (and its name and size read) the moment the intent
+     * arrives: the sender's read grant belongs to the intent and can lapse
+     * before Dart asks. An open descriptor outlives a revoked grant.
+     */
+    private class Pending(val uri: Uri) {
+        @Volatile var pfd: ParcelFileDescriptor? = null
+        @Volatile var name: String? = null
+        @Volatile var size: Long = -1L
+        @Volatile var error: Exception? = null
+        @Volatile var closed = false
+        val opened = CountDownLatch(1)
+
+        /** Close the descriptor (also if it is still being opened). */
+        @Synchronized fun close() {
+            closed = true
+            try { pfd?.close() } catch (_: Exception) {}
+            pfd = null
+        }
+    }
+
+    private val pendingLock = Any()
+    private var pending: Pending? = null
     private var openFileChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,15 +62,57 @@ class MainActivity : FlutterActivity() {
         // the recents list has an old VIEW intent: that file was handled.
         val stale = savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
-        if (!stale) openedUri = viewedUri(intent)
+        if (!stale) viewedUri(intent)?.let { accept(it) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         viewedUri(intent)?.let {
-            openedUri = it
+            accept(it)
             openFileChannel?.invokeMethod("opened", null)
         }
+    }
+
+    /**
+     * Start opening [uri] now, on a background thread (a content provider
+     * can block). A newer file replaces an older one, which is closed.
+     */
+    private fun accept(uri: Uri) {
+        val p = Pending(uri)
+        synchronized(pendingLock) {
+            pending?.close()
+            pending = p
+        }
+        Thread {
+            try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null, null, null,
+                )?.use {
+                    if (it.moveToFirst()) {
+                        p.name = it.getString(0)
+                        if (!it.isNull(1)) p.size = it.getLong(1)
+                    }
+                }
+                val fd = contentResolver.openFileDescriptor(uri, "r")
+                    ?: throw IllegalStateException("no stream")
+                synchronized(p) {
+                    if (p.closed) fd.close() else p.pfd = fd
+                }
+            } catch (e: Exception) {
+                p.error = e
+            } finally {
+                p.opened.countDown()
+            }
+        }.start()
+    }
+
+    /** Hand the waiting file to a copy; nothing is waiting afterwards. */
+    private fun takePending(): Pending? = synchronized(pendingLock) {
+        val p = pending
+        pending = null
+        p
     }
 
     private fun viewedUri(intent: Intent?): Uri? =
@@ -56,7 +122,7 @@ class MainActivity : FlutterActivity() {
     private val copyLimit = 1L shl 30
 
     /** A reported or real size over [copyLimit]. */
-    private class TooBig(name: String) : Exception("$name is larger than 1 GiB")
+    private class TooBig(name: String) : Exception("larger than 1 GiB")
 
     /** [name] as a plain file name; "import.gpx" if nothing usable. */
     private fun safeName(name: String?): String {
@@ -71,33 +137,23 @@ class MainActivity : FlutterActivity() {
     /**
      * Copy the opened file into cache/gpx-import/<id>/<name> (the engine
      * reads paths, not content URIs; Dart's cache folder is the same one,
-     * and a folder of its own means two files never share a path). Stops
-     * at 1 GiB and deletes the partial copy on any failure. Throws a
-     * [CopyFailed] that carries the file name.
+     * and a folder of its own means two files never share a path). Reads
+     * from the descriptor opened when the intent arrived, and closes it
+     * when done. Stops at 1 GiB and deletes the partial copy on any
+     * failure. Throws a [CopyFailed] that carries the file name.
      */
-    private fun copyToCache(uri: Uri): String {
-        var name: String? = null
-        var size = -1L
-        contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null, null, null,
-        )?.use {
-            if (it.moveToFirst()) {
-                name = it.getString(0)
-                if (!it.isNull(1)) size = it.getLong(1)
-            }
-        }
-        val safe = safeName(name)
+    private fun copyToCache(p: Pending): String {
+        p.opened.await()
+        val safe = safeName(p.name)
         try {
-            if (size > copyLimit) throw TooBig(safe)
+            p.error?.let { throw it }
+            if (p.size > copyLimit) throw TooBig(safe)
+            val fd = p.pfd ?: throw IllegalStateException("the file was replaced")
             val dir = File(File(cacheDir, "gpx-import"), java.util.UUID.randomUUID().toString())
             dir.mkdirs()
             val out = File(dir, safe)
             try {
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("no stream")
-                input.use { i ->
+                ParcelFileDescriptor.AutoCloseInputStream(fd).use { i ->
                     out.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024)
                         var total = 0L
@@ -118,6 +174,8 @@ class MainActivity : FlutterActivity() {
             return out.path
         } catch (e: Exception) {
             throw CopyFailed(safe, e.message ?: e.javaClass.simpleName)
+        } finally {
+            p.close()
         }
     }
 
@@ -154,16 +212,15 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
-            val uri = openedUri
-            openedUri = null
-            if (uri == null) {
+            val file = takePending()
+            if (file == null) {
                 result.success(null)
                 return@setMethodCallHandler
             }
             Thread {
                 var path: String? = null
                 var failure: CopyFailed? = null
-                try { path = copyToCache(uri) } catch (e: CopyFailed) { failure = e } catch (e: Exception) { failure = CopyFailed("the file", e.message ?: "unreadable") }
+                try { path = copyToCache(file) } catch (e: CopyFailed) { failure = e } catch (e: Exception) { failure = CopyFailed("the file", e.message ?: "unreadable") }
                 runOnUiThread {
                     if (path != null) result.success(path)
                     // Dart words it: "Could not open <name>: <message>".
