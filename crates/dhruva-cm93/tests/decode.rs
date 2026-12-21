@@ -33,9 +33,10 @@ fn read_cell_decodes() {
 }
 
 fn xz_of(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut std::io::Cursor::new(bytes), &mut out).unwrap();
-    out
+    let mut w =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    w.write_all(bytes).unwrap();
+    w.finish().unwrap()
 }
 
 #[test]
@@ -47,7 +48,7 @@ fn read_cell_refuses_oversize() {
     assert!(matches!(read_cell_file(&p), Err(Cm93Error::TooBig(_))));
 
     // An .xz that inflates past the cap: 17 MiB of zeros, packed by the `xz`
-    // tool to under 3 KiB (lzma-rs only stores, so it cannot make this file).
+    // tool to under 3 KiB (a stored-only xz writer cannot make this file).
     let xz = dir.path().join("big.XZ");
     std::fs::write(&xz, include_bytes!("data/zeros_17mib.xz")).unwrap();
     assert!(std::fs::metadata(&xz).unwrap().len() < 4096);
