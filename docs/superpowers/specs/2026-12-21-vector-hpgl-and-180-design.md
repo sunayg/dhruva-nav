@@ -107,8 +107,11 @@ assume longitudes do not wrap:
      (`s52plib.cpp:10311-10316`).
    - Rows alternate half a cell only for fill type `S`, as OpenCPN's
      non-GL fill does (`s52plib.cpp:8669`). OpenCPN's GL shader staggers
-     every pattern (`s52shaders.cpp:322-324`). Following S-52 here is a
-     ruling.
+     every pattern: the compiled AP fragment shader
+     (`s52shaders.cpp:310-329`; the variant at 287-307 is `#if 0`) shifts
+     alternate rows by half a cell at 324-325 and never reads its
+     `staggerFactor` uniform, which `s52plib.cpp:10002-10005` sets only for
+     staggered patterns. Following S-52 here is a ruling.
    - The grid is fixed to the world, not the screen, so tiles line up and
      the fill does not slide while panning.
    - Pattern lines are clipped to the area (OpenCPN clips its texture to
