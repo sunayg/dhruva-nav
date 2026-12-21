@@ -1529,3 +1529,65 @@ fn clear_after_failed_numbered_copy_never_overwrites_older_copy() {
         Some("{ junk")
     );
 }
+
+// ---- A busy file drops a track point instead of stalling `core` ----
+
+#[test]
+fn track_point_on_locked_db_does_not_stall_ticks() {
+    let (dir, clock, e) = setup();
+    e.set_boat_gps(true).unwrap();
+    let id = e.start_track("Passage").unwrap();
+    e.push_fix(fix_at(dev(), &clock));
+    e.arm_anchor(None, 50.0).unwrap();
+    clock.advance(20);
+    let lock = lock_db(&dir);
+    let t = Instant::now();
+    e.push_fix(fix_at(dev2(), &clock));
+    assert!(
+        t.elapsed().as_millis() < 600,
+        "push_fix waited for the file"
+    );
+    clock.advance(1);
+    let t = Instant::now();
+    e.tick();
+    assert!(t.elapsed().as_millis() < 600, "tick waited");
+    unlock(lock);
+    clock.advance(20);
+    e.push_fix(fix_at(dev(), &clock));
+    let pts = e.get_track(id).unwrap().points;
+    assert_eq!(pts.len(), 2, "the dropped point is not stored later");
+    assert_eq!(pts[1].pos, dev());
+}
+
+#[test]
+fn mob_track_point_on_locked_db_does_not_stall_ticks() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let id = e.recording_track().expect("MOB track");
+    clock.advance(20);
+    let lock = lock_db(&dir);
+    let t = Instant::now();
+    e.push_fix(fix_at(dev2(), &clock));
+    assert!(
+        t.elapsed().as_millis() < 600,
+        "push_fix waited for the file"
+    );
+    let t = Instant::now();
+    let a = active(e.mark_mob());
+    assert!(t.elapsed().as_millis() < 600, "press waited");
+    assert!(a.sounding);
+    clock.advance(1);
+    let t = Instant::now();
+    e.tick();
+    assert!(t.elapsed().as_millis() < 600, "tick waited");
+    unlock(lock);
+    clock.advance(20);
+    e.push_fix(fix_at(dev(), &clock));
+    let pts = e.get_track(id).unwrap().points;
+    assert_eq!(pts.last().map(|p| p.pos), Some(dev()));
+    assert!(
+        !pts.iter().any(|p| p.pos == dev2()),
+        "a dropped point came back"
+    );
+}

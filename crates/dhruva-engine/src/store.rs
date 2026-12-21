@@ -541,6 +541,18 @@ impl Store {
         Ok(())
     }
 
+    /// Like `append_track_point`, but gives up after `MOB_BUSY_TIMEOUT`,
+    /// because the engine calls it with its `core` lock held. The normal
+    /// timeout is put back on every path.
+    pub fn append_track_point_quick(&self, id: Uuid, p: TrackPoint) -> Result<()> {
+        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        let result = self.append_track_point(id, p);
+        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
+            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+        }
+        result
+    }
+
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
         let key = id.to_string();
         let name: String = self
@@ -1289,6 +1301,39 @@ mod tests {
         assert_eq!(s.get_setting("copy").unwrap().as_deref(), Some("junk"));
         assert_eq!(s.get_setting("mob").unwrap(), None);
         assert_eq!(s.list_waypoints().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn append_track_point_quick_gives_up_fast_and_restores_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dhruva.db");
+        let s = Store::open(&path).unwrap();
+        let id = s.start_track("t").unwrap();
+        let p = TrackPoint {
+            pos: LatLon { lat: 1.0, lon: 2.0 },
+            time: Utc::now(),
+        };
+        let other = lock_from_another_connection(&path);
+        let t = std::time::Instant::now();
+        assert!(s.append_track_point_quick(id, p.clone()).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        other.execute_batch("ROLLBACK").unwrap();
+        let ms: i64 = s
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ms, 5000, "the normal timeout is back after a drop");
+        s.append_track_point_quick(id, p).unwrap();
+        assert_eq!(s.get_track(id).unwrap().points.len(), 1);
+        // A missing track is still NotFound.
+        let p = TrackPoint {
+            pos: LatLon { lat: 1.0, lon: 2.0 },
+            time: Utc::now(),
+        };
+        assert!(matches!(
+            s.append_track_point_quick(Uuid::new_v4(), p),
+            Err(EngineError::NotFound)
+        ));
     }
 
     #[test]

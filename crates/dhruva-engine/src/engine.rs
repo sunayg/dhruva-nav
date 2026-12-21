@@ -332,6 +332,8 @@ struct Core {
     mob_next_track_retry: Option<DateTime<Utc>>,
     /// Why the last MOB save failed (shown by the app); `None` when saved.
     mob_save_error: Option<String>,
+    /// When a dropped track point (busy file) was last logged.
+    track_drop_logged_at: Option<DateTime<Utc>>,
     /// The tick does not try the failed save again before this time.
     mob_next_save_retry: Option<DateTime<Utc>>,
     /// The MOB was restored from a readable saved setting.
@@ -985,6 +987,7 @@ impl Engine {
                 suspended: None,
                 mob_var: None,
                 mob_next_track_retry: None,
+                track_drop_logged_at: None,
                 mob_save_error: None,
                 mob_next_save_retry: None,
                 mob_restored: restored.restored,
@@ -2386,7 +2389,7 @@ impl Inner {
                     if core.mob_track_pending {
                         self.try_start_mob_track(core, now);
                     }
-                    record_track_point(core, &fix);
+                    record_track_point(core, &fix, now);
                 }
             }
         }
@@ -2413,7 +2416,7 @@ impl Inner {
             core.follow_status = Some(st.clone());
             self.emit(EngineEvent::Follow(Some(st)));
         }
-        record_track_point(core, &fix);
+        record_track_point(core, &fix, now);
     }
 
     /// Start the MOB track if none records and the MOB is active (or the
@@ -2732,7 +2735,10 @@ fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
     })
 }
 
-fn record_track_point(core: &mut Core, fix: &PositionFix) {
+/// Add a point to the recording track. Called with `core` held, so a busy
+/// file is waited for only briefly: the point is dropped (logged at most
+/// once in 10 s) and never retried.
+fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
     let Some(rec) = core.recording.as_mut() else {
         return;
     };
@@ -2750,7 +2756,7 @@ fn record_track_point(core: &mut Core, fix: &PositionFix) {
         pos: fix.pos,
         time: fix.time,
     };
-    match core.store.append_track_point(rec.id, p.clone()) {
+    match core.store.append_track_point_quick(rec.id, p.clone()) {
         Ok(()) => rec.last = Some(p),
         Err(EngineError::NotFound) => {
             // The track was deleted under us: stop recording.
@@ -2760,6 +2766,19 @@ fn record_track_point(core: &mut Core, fix: &PositionFix) {
                 eprintln!("dhruva: could not clear recording track: {e}");
             }
         }
-        Err(e) => eprintln!("dhruva: could not save track point: {e}"),
+        Err(e) => {
+            let busy =
+                matches!(&e, EngineError::Store(m) if m.contains("locked") || m.contains("busy"));
+            let quiet = busy
+                && core
+                    .track_drop_logged_at
+                    .is_some_and(|t| now - t < Duration::seconds(10));
+            if !quiet {
+                eprintln!("dhruva: could not save track point: {e}");
+                if busy {
+                    core.track_drop_logged_at = Some(now);
+                }
+            }
+        }
     }
 }
