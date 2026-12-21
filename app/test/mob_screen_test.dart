@@ -15,9 +15,13 @@ import 'package:dhruva/mob/mob_watch.dart';
 import 'package:dhruva/widgets/position_text.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/tides/tide_layer.dart';
+import 'package:dhruva/tides/tide_panel.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    as frb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -959,6 +963,66 @@ void main() {
             find.byKey(const Key('mobButton')).hitTestable(),
             findsOneWidget,
           );
+          await holdMob(tester);
+          expect(api.mobCalls, ['markMob']);
+        });
+
+        testWidgets('hold_mob_from_tide_panel_marks', (tester) async {
+          // Comfortable: the panel is a bottom sheet. Compact (and Linux
+          // auto): a side panel beside the chart, with the chart's own
+          // button. Either way one button, and it is reachable.
+          api.tidePredictionResult = TidePredictionDto(
+            info: const TideStationInfoDto(
+              id: 'builtin:xtide#7',
+              name: 'Test Harbour',
+              kind: TideStationKindDto.tide,
+              isReference: true,
+              lat: 18.9,
+              lon: 72.8,
+              zone: 'Asia/Kolkata',
+              zoneKnown: true,
+              sourceName: 'harmonics-test.tcd',
+              dataSource: 'XTide harmonics',
+            ),
+            pointsMs: frb.Int64List.fromList([0, 3600000]),
+            values: Float64List.fromList([1, 2]),
+            events: const [],
+            stationOffsetS: 19800,
+            distanceNm: 12.3,
+            bearingDeg: 45,
+          );
+          await app(tester, view: const Size(1200, 900));
+          tester
+              .widget<TideStationsLayer>(find.byType(TideStationsLayer))
+              .onTap('builtin:xtide#7');
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.text('Test Harbour'), findsOneWidget, reason: 'panel');
+          final button = find.byKey(const Key('mobButton')).hitTestable();
+          expect(button, findsOneWidget);
+          // No other tap target in the panel touches the button.
+          final mobRect = tester.getRect(button);
+          for (final type in [
+            IconButton,
+            FilledButton,
+            OutlinedButton,
+            TextButton,
+          ]) {
+            for (final w
+                in find
+                    .descendant(
+                      of: find.byType(TidePanel),
+                      matching: find.byType(type),
+                    )
+                    .evaluate()) {
+              final r = tester.getRect(find.byElementPredicate((e) => e == w));
+              expect(
+                r.overlaps(mobRect),
+                isFalse,
+                reason: '$type at $r overlaps the MOB button at $mobRect',
+              );
+            }
+          }
           await holdMob(tester);
           expect(api.mobCalls, ['markMob']);
         });

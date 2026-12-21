@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'tide_layer.dart' show formatHeight;
 import 'tide_prefs.dart';
@@ -59,7 +60,9 @@ String _dateText(DateTime d) =>
 /// Opens the panel for [id]: in Compact [openSide] puts it beside the
 /// chart; in Comfortable it is a bottom sheet. The sheet is never taller
 /// than `sheetMaxScreenFraction` of the screen, like the other sheets, so
-/// the strips and the SIMULATOR banner at the top stay in view.
+/// the strips and the SIMULATOR banner at the top stay in view. It is
+/// draggable, so it cannot use `showDhruvaSheet`; its header carries the
+/// same MOB hold button instead.
 Future<void> showTidePanel(
   BuildContext context, {
   required EngineApi api,
@@ -89,6 +92,7 @@ Future<void> showTidePanel(
         stationId: id,
         prefs: prefs,
         scrollController: scroll,
+        mobInHeader: true,
         onClose: () => Navigator.of(sheet).pop(),
       ),
     ),
@@ -188,6 +192,7 @@ class TidePanel extends StatefulWidget {
     required this.prefs,
     this.onClose,
     this.scrollController,
+    this.mobInHeader = false,
     this.now,
     this.deviceOffset,
   });
@@ -197,6 +202,11 @@ class TidePanel extends StatefulWidget {
   final TidePrefsController prefs;
   final VoidCallback? onClose;
   final ScrollController? scrollController;
+
+  /// Put the MOB hold button in the header, as `showDhruvaSheet` does for
+  /// every other sheet. Only for the bottom sheet: the side panel sits
+  /// beside the chart, whose own button stays in view.
+  final bool mobInHeader;
 
   /// The clock; tests set it. UTC.
   final DateTime Function()? now;
@@ -524,6 +534,11 @@ class _TidePanelState extends State<TidePanel> {
                 style: theme.textTheme.titleLarge,
               ),
             ),
+            if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
+              SizedBox(width: sizes.gapSmall),
+              const MobHeaderButton(),
+              SizedBox(width: sizes.gapSmall),
+            ],
             if (widget.onClose != null)
               iconBtn(
                 const Key('tidePanelClose'),
