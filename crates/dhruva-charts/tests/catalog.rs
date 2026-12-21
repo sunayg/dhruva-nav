@@ -755,3 +755,55 @@ fn cm93_set_that_fails_to_open_is_one_named_error() {
     assert_eq!(rep.errors[0].0, root);
     assert!(rep.catalog.charts().is_empty());
 }
+
+#[test]
+fn kaps_in_a_lookalike_folder_survive_a_dictionary_above() {
+    let d = tempfile::tempdir().unwrap();
+    copy_dict(d.path());
+    write_cm93_root(&d.path().join("x"));
+    let y = d.path().join("y/20261221/A");
+    fs::create_dir_all(&y).unwrap();
+    solid_kap(
+        &y.join("chart.kap"),
+        tile_bounds(TileId {
+            z: 8,
+            x: 140,
+            y: 100,
+        }),
+        [1, 2, 3],
+        500_000,
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 2);
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+    assert!(
+        rep.catalog
+            .charts()
+            .iter()
+            .any(|c| c.kind == ChartKind::Bsb)
+    );
+}
+
+#[test]
+fn set_opens_when_the_chart_folder_has_dotdot() {
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join("sub")).unwrap();
+    copy_dict(d.path());
+    write_cm93_root(&d.path().join("cm93"));
+    let rep = scan(&d.path().join("sub").join(".."));
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}
+
+#[test]
+fn cell_search_reaches_block_level_cell() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    let cells = [("00300420/A/A0300420.A", cm93_cell('A', 4_200_300))];
+    let cells: Vec<(&str, Vec<u8>)> = cells.iter().map(|(p, b)| (*p, b.clone())).collect();
+    cm93_writer::write_set(&root, false, &cells);
+    copy_dict(&root);
+    let rep = scan(d.path());
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}

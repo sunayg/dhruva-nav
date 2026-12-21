@@ -142,7 +142,9 @@ impl Catalog {
         if p.is_dir() {
             // The walk has already found a dictionary at or below its top
             // folder; this finds the same one (nearest first).
-            let dict_dir = Dictionary::find(p, Path::new("/"))?;
+            // Absolute and without `..`, or `find` finds nothing.
+            let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let dict_dir = Dictionary::find(&abs, Path::new("/"))?;
             return Some(
                 Cm93Set::open(p, &dict_dir, cells).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
             );
@@ -313,8 +315,11 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
             return;
         }
     }
-    if looks_like_cm93_root(dir) {
-        if Dictionary::find(dir, w.top).is_some() {
+    if looks_like_cm93_root(dir) && has_cm93_cell_files(dir) {
+        // Same form for both, or `find` refuses (`..`) or finds nothing.
+        let abs_top = fs::canonicalize(w.top).unwrap_or_else(|_| w.top.to_path_buf());
+        let abs_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if Dictionary::find(&abs_dir, &abs_top).is_some() {
             match catch_panic(|| Ok((w.open)(dir))) {
                 Ok(Some(Ok(source))) => {
                     cat.entries.push(Entry {
@@ -331,7 +336,7 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
                 // Not really a set: walk on.
                 Ok(None) => {}
             }
-        } else if has_cm93_cell_files(dir) {
+        } else {
             w.errors.push((
                 dir.to_path_buf(),
                 ChartError::Unsupported("CM93 set without its dictionary files".into()),
