@@ -111,8 +111,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
   it), `plugins/`, `docs/plugins/`, and
   `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt`.
   The four crates depend on no GPL, LGPL or AGPL crate
-  (`scripts/check-plugin-licences.sh`). OpenCPN code (GPLv2+) may be
-  ported elsewhere; keep its notice and any Apache-2.0 notices.
+  (`scripts/check-plugin-licences.sh`, which runs `cargo deny` with
+  `deny.toml`). OpenCPN code (GPLv2+) may be ported elsewhere; keep its
+  notice and any Apache-2.0 notices.
 - Write the failing test first, then the code.
 - Rust: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` and
   `cargo test --workspace` must pass.
