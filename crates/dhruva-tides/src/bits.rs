@@ -124,6 +124,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_bits_read_nothing() {
+        let buf = [0xff];
+        let mut r = BitReader::new(&buf, 5);
+        assert_eq!(r.unsigned(0).unwrap(), 0);
+        assert_eq!(r.pos(), 5);
+    }
+
+    #[test]
+    fn thirty_two_bits_at_offset_three() {
+        // bits 3..35 of 0xA5 5A 3C C3 F0
+        // 10100101 01011010 00111100 11000011 11110000
+        //    00101 01011010 00111100 11000011 111      -> 32 bits
+        let buf = [0xA5, 0x5A, 0x3C, 0xC3, 0xF0];
+        let mut r = BitReader::new(&buf, 3);
+        assert_eq!(
+            r.unsigned(32).unwrap(),
+            0b0010_1010_1101_0001_1110_0110_0001_1111
+        );
+        assert_eq!(r.pos(), 35);
+    }
+
+    #[test]
     fn unsigned_across_byte_boundary() {
         // 1010 1100 | 0101 0000
         let buf = [0b1010_1100, 0b0101_0000];

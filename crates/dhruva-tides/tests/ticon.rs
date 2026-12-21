@@ -104,36 +104,111 @@ fn xorshift(state: &mut u64) -> u64 {
     *state
 }
 
-/// Mutations of the bytes after the ASCII header never panic `parse_bytes`.
-/// Only the tables and the first records are used: that keeps an iteration
-/// cheap and still reaches every part of the parser.
-#[test]
-fn parse_bytes_never_panics() {
-    let bytes = std::fs::read(ticon_path()).expect("read");
-    let file = TcdFile::from_bytes(Path::new("ticon.tcd"), &bytes).expect("parses");
+fn ascii_end(bytes: &[u8]) -> usize {
     let marker = b"[END OF ASCII HEADER DATA]";
-    let ascii_end = bytes
+    bytes
         .windows(marker.len())
         .position(|w| w == marker)
         .expect("end marker")
-        + marker.len();
-    let end = (file.first_record_offset() as usize + 20_000).min(bytes.len());
-    let base = &bytes[..end];
-    let mut s = 0x9e37_79b9_7f4a_7c15u64;
-    let mut ok = 0;
-    for _ in 0..2000 {
-        let mut v = base.to_vec();
-        let flips = 1 + xorshift(&mut s) % 8;
-        for _ in 0..flips {
-            let at = ascii_end + (xorshift(&mut s) as usize) % (v.len() - ascii_end);
-            match xorshift(&mut s) % 3 {
-                0 => v[at] = xorshift(&mut s) as u8,
-                1 => v[at] ^= 1 << (xorshift(&mut s) % 8),
-                _ => v[at] = 0xff,
-            }
+        + marker.len()
+}
+
+/// Flip a few bytes of `v` after `from`.
+fn mutate(v: &mut [u8], from: usize, s: &mut u64) {
+    let flips = 1 + xorshift(s) % 8;
+    for _ in 0..flips {
+        let at = from + (xorshift(s) as usize) % (v.len() - from);
+        match xorshift(s) % 3 {
+            0 => v[at] = xorshift(s) as u8,
+            1 => v[at] ^= 1 << (xorshift(s) % 8),
+            _ => v[at] = 0xff,
         }
+    }
+}
+
+/// The file cut a few KB past record 0: the tables and the first records.
+fn short_ticon() -> (Vec<u8>, usize) {
+    let bytes = std::fs::read(ticon_path()).expect("read");
+    let file = TcdFile::from_bytes(Path::new("ticon.tcd"), &bytes).expect("parses");
+    let end = (file.first_record_offset() as usize + 3_000).min(bytes.len());
+    let a = ascii_end(&bytes);
+    (bytes[..end].to_vec(), a)
+}
+
+fn mutations_of_short_file(seed: u64) {
+    let (base, a) = short_ticon();
+    let mut s = seed;
+    for _ in 0..1000 {
+        let mut v = base.clone();
+        mutate(&mut v, a, &mut s);
         // Any result is fine; a panic is not.
+        let _ = dhruva_tides::parse_bytes("mutated.tcd", &v);
+    }
+}
+
+// 2000 mutations after the ASCII header, in two halves so they run in
+// parallel. Each parses the tables again, which is the cost.
+#[test]
+fn parse_bytes_never_panics() {
+    mutations_of_short_file(0x9e37_79b9_7f4a_7c15);
+}
+
+#[test]
+fn parse_bytes_never_panics_second_half() {
+    mutations_of_short_file(0x1234_5678_9abc_def1);
+}
+
+/// The whole file, so that every record is decoded.
+#[test]
+fn parse_bytes_never_panics_whole_file() {
+    let bytes = std::fs::read(ticon_path()).expect("read");
+    let a = ascii_end(&bytes);
+    let mut s = 0xdead_beef_cafe_f00du64;
+    let mut ok = 0;
+    for _ in 0..50 {
+        let mut v = bytes.clone();
+        mutate(&mut v, a, &mut s);
         ok += i32::from(dhruva_tides::parse_bytes("mutated.tcd", &v).is_ok());
     }
-    println!("{ok} of 2000 mutations still parse");
+    println!("{ok} of 50 whole-file mutations still parse");
+}
+
+/// Every number in the ASCII header, replaced by 0, 1, huge, negative and
+/// random values: counts and sizes drive the allocations.
+#[test]
+fn header_numbers_never_panic() {
+    let (base, a) = short_ticon();
+    let head = String::from_utf8_lossy(&base[..a]).into_owned();
+    let mut s = 0x0bad_5eed_0bad_5eedu64;
+    let mut tried = 0;
+    for line in head.lines() {
+        let Some((key, val)) = line.split_once("] = ") else {
+            continue;
+        };
+        if val.trim().parse::<i64>().is_err() {
+            continue;
+        }
+        let random = (xorshift(&mut s) % 100_000_000).to_string();
+        let random_big = xorshift(&mut s).to_string();
+        for new in [
+            "0",
+            "1",
+            "4294967295",
+            "99999999999",
+            "9223372036854775807",
+            "-1",
+            "-99999999999",
+            &random,
+            &random_big,
+        ] {
+            let text = head.replace(line, &format!("{key}] = {new}"));
+            let mut v = text.into_bytes();
+            v.extend_from_slice(&base[a..]);
+            // Any result is fine; a panic or a huge allocation is not.
+            let _ = dhruva_tides::parse_bytes("header.tcd", &v);
+            tried += 1;
+        }
+    }
+    println!("{tried} header variants");
+    assert!(tried > 100, "found too few numeric keys: {tried}");
 }
