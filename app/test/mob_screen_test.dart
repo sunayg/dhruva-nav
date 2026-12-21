@@ -832,12 +832,9 @@ void main() {
           expect(screen, findsOneWidget);
           expect(stop.hitTestable(), findsNothing);
           expect(silence.hitTestable(), findsOneWidget);
-          // Silence keeps the MOB screen; Chart shrinks it.
+          // Silence, with the anchor still in alarm, leaves the anchor alarm
+          // screen: its Stop shows, and the MOB strip stays.
           await tester.tap(silence);
-          await tester.pump(const Duration(milliseconds: 100));
-          expect(screen, findsOneWidget);
-          expect(stop.hitTestable(), findsNothing);
-          await tester.tap(chart);
           await tester.pump(const Duration(milliseconds: 100));
           expect(screen, findsNothing);
           expect(stop.hitTestable(), findsOneWidget);

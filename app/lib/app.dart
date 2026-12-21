@@ -116,7 +116,11 @@ class _DhruvaAppState extends State<DhruvaApp> {
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
     );
     _watch = AnchorWatch(api: widget.api, hub: _hub)..start();
-    _mob = MobWatch(api: widget.api, hub: _hub)..start();
+    _mob = MobWatch(
+      api: widget.api,
+      hub: _hub,
+      anchorAlarmUp: () => _watch.showAlarmScreen,
+    )..start();
     HardwareKeyboard.instance.addHandler(_mob.handleKey);
   }
 

@@ -67,7 +67,11 @@ String mobReason(MobStateDto s) {
 }
 
 class MobWatch extends ChangeNotifier {
-  MobWatch({required this.api, required this.hub});
+  MobWatch({required this.api, required this.hub, this.anchorAlarmUp});
+
+  /// Whether the anchor alarm screen is up. Silencing MOB then leaves the
+  /// MOB full screen for it, so the anchor's Stop is not hidden.
+  final bool Function()? anchorAlarmUp;
 
   final EngineApi api;
 
@@ -441,6 +445,12 @@ class MobWatch extends ChangeNotifier {
       });
     }
     _syncSound(); // also tries again to stop a sound that failed to stop
+    // The anchor is still in alarm: its screen comes first. The MOB strip
+    // stays, and a new cause brings the MOB screen back.
+    if (state.active && showFullScreen && (anchorAlarmUp?.call() ?? false)) {
+      showChart();
+      return;
+    }
     _notify();
   }
 
