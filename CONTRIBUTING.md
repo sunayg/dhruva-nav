@@ -159,6 +159,16 @@ Use the comment style of the file (`#` for YAML and shell,
 `<!-- … -->` for Markdown). Code ported from OpenCPN (GPLv2+) is welcome;
 keep its notice, and keep any Apache-2.0 notices.
 
+The plugin system's four crates (`crates/dhruva-plugin-api`, `-sdk`,
+`-protocol` and `-host`), the sample plugins in `plugins/`, the author guide
+in `docs/plugins/` and `PluginHostService.kt` are different: they are
+licensed `Apache-2.0 OR MIT`, so that anyone can write plugins under a
+licence they choose. Their files use
+`SPDX-License-Identifier: Apache-2.0 OR MIT`. If you send a change to one of
+those paths, you agree that it is accepted under "Apache-2.0 OR MIT".
+Changes to everything else are accepted under GPL-3.0-or-later. Do not copy
+GPL or OpenCPN code into the permissive paths.
+
 ## Pull requests
 
 1. Work on a branch, not on `main`.

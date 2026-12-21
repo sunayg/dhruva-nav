@@ -25,6 +25,12 @@ any large change. Later designs and plans sit next to it in
   anchor watch, the `Engine` facade.
 - `crates/dhruva-tides`: tide and current data readers (XTide TCD,
   IDX/HARMONIC), prediction, and the station library.
+- `crates/dhruva-plugin-*`: the plugin system's permissive crates
+  (`Apache-2.0 OR MIT`): `-api` (WIT), `-sdk` (guest SDK, not a workspace
+  member), `-protocol` (engine to host messages) and `-host`, the
+  plugin-host process that runs Wasmtime. The engine never links Wasmtime.
+- `plugins/`: sample and test plugins (from stage 4 Task 4), own Cargo
+  workspace, `Apache-2.0 OR MIT`.
 - `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;
   its API is `app/rust/src/api.rs`, generated Dart goes to
   `app/lib/src/rust/` (`flutter_rust_bridge_codegen generate` in `app/`).
@@ -97,8 +103,16 @@ Every screen, tool and control must work in both Compact and Comfortable.
 
 ## Code and tests
 - Licence GPL-3.0-or-later. Every source file starts with an SPDX header
-  (`SPDX-License-Identifier: GPL-3.0-or-later`). OpenCPN code (GPLv2+) may
-  be ported; keep its notice and any Apache-2.0 notices.
+  (`SPDX-License-Identifier: GPL-3.0-or-later`). Exception, decided
+  2026-12-21 (plugin design §11): these are `Apache-2.0 OR MIT` and hold
+  no GPL or OpenCPN code: `crates/dhruva-plugin-api`,
+  `crates/dhruva-plugin-sdk`, `crates/dhruva-plugin-protocol`,
+  `crates/dhruva-plugin-host` (and the Android host library built from
+  it), `plugins/`, `docs/plugins/`, and
+  `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt`.
+  The four crates depend on no GPL, LGPL or AGPL crate
+  (`scripts/check-plugin-licences.sh`). OpenCPN code (GPLv2+) may be
+  ported elsewhere; keep its notice and any Apache-2.0 notices.
 - Write the failing test first, then the code.
 - Rust: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` and
   `cargo test --workspace` must pass.

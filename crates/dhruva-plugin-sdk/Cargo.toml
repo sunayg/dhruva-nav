@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "dhruva-plugin-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Guest SDK for writing Dhruva plugins (builds for wasm32-wasip2)"
+publish = false
+
+[dependencies]
+

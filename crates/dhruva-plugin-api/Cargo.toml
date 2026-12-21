@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "dhruva-plugin-api"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "WIT interface definitions for Dhruva plugins"
+publish = false
+
+[dependencies]
+

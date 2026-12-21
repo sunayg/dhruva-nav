@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "dhruva-plugin-host"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Plugin host: runs WebAssembly plugins for Dhruva in a separate process"
+publish = false
+
+[lib]
+
+[[bin]]
+name = "dhruva-plugin-host"
+path = "src/main.rs"
+
+[dependencies]
+dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
+wasmtime = { version = "48", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation"] }
+
