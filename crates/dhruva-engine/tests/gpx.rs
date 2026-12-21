@@ -1539,3 +1539,132 @@ fn reimport_dup_named_mark_three_times_adds_one() {
     }
     assert_eq!(e.list_waypoints().unwrap().len(), 2);
 }
+
+// ---- Reads and deletes stay off the watch lock ----
+
+/// Insert `points` points into a new track straight on the file.
+fn insert_big_track(db: &Path, id: Uuid, points: usize) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute(
+        "INSERT INTO tracks (id, name, started, length_nm, points) VALUES (?1, 'huge', '2026-12-20T02:00:00Z', 0.0, ?2)",
+        rusqlite::params![id.to_string(), points as i64],
+    )
+    .unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    {
+        let mut ins = c
+            .prepare(
+                "INSERT INTO track_points (track_id, lat, lon, time)
+                 VALUES (?1, ?2, 73.8, '2026-12-20T02:00:00Z')",
+            )
+            .unwrap();
+        for i in 0..points {
+            ins.execute(rusqlite::params![id.to_string(), 15.0 + i as f64 * 1e-7])
+                .unwrap();
+        }
+    }
+    c.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn list_tracks_is_quick_while_a_big_track_is_deleted() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let id = Uuid::new_v4();
+    insert_big_track(&db_in(&dir), id, 150_000);
+    let deleter = {
+        let e = e.clone();
+        std::thread::spawn(move || e.delete_track(id).unwrap())
+    };
+    let mut calls = 0;
+    let mut worst = std::time::Duration::ZERO;
+    while !deleter.is_finished() {
+        let t = Instant::now();
+        let _ = e.list_tracks().unwrap();
+        worst = worst.max(t.elapsed());
+        calls += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    deleter.join().unwrap();
+    assert!(
+        worst < std::time::Duration::from_secs(1),
+        "list_tracks waited {worst:?} behind the delete ({calls} calls)"
+    );
+    assert!(calls >= 5, "the delete ended after only {calls} calls");
+}
+
+#[test]
+fn big_mark_list_does_not_delay_the_tick_or_mob() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    {
+        let c = rusqlite::Connection::open(db_in(&dir)).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        {
+            let mut ins = c
+                .prepare(
+                    "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
+                     VALUES (?1, ?2, ?3, 73.8, 'x', ?4, '2026-12-20T02:00:00Z')",
+                )
+                .unwrap();
+            let note = "n".repeat(2_000);
+            for i in 0..100_000 {
+                ins.execute(rusqlite::params![
+                    Uuid::new_v4().to_string(),
+                    format!("mark {i}"),
+                    15.0 + i as f64 * 1e-6,
+                    note
+                ])
+                .unwrap();
+            }
+        }
+        c.execute_batch("COMMIT").unwrap();
+    }
+    let here = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here));
+    let ticker = Ticker::start(&e);
+    let done = Arc::new(AtomicBool::new(false));
+    let lister = {
+        let (e, done) = (e.clone(), done.clone());
+        std::thread::spawn(move || {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..10 {
+                let t = Instant::now();
+                assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+                total += t.elapsed();
+            }
+            done.store(true, Ordering::Relaxed);
+            total
+        })
+    };
+    let mut mob_worst = std::time::Duration::ZERO;
+    let mut presses = 0;
+    while !done.load(Ordering::Relaxed) {
+        let t = Instant::now();
+        let _ = e.anchor_config();
+        if presses == 0 {
+            let st = e.mark_mob();
+            assert!(matches!(st, MobState::Active(_)));
+        }
+        mob_worst = mob_worst.max(t.elapsed());
+        presses += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    lister.join().unwrap();
+    let (worst, ticks) = ticker.finish();
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
+    assert!(mob_worst.as_secs_f64() < 1.0, "mark_mob took {mob_worst:?}");
+    // A list of 100k marks takes about half a second; a call that needs
+    // `core` must not wait for it.
+    assert!(
+        mob_worst < std::time::Duration::from_millis(250),
+        "a call on `core` waited {mob_worst:?} behind the list"
+    );
+}

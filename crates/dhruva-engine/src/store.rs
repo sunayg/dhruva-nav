@@ -802,39 +802,61 @@ impl Store {
         pause: std::time::Duration,
         stop_after: Option<usize>,
     ) -> Result<()> {
+        self.delete_track_begin(id)?;
+        let mut done = 0;
+        loop {
+            if stop_after.is_some_and(|n| done >= n) {
+                return Ok(());
+            }
+            let n = self.delete_track_chunk(id, chunk)?;
+            done += 1;
+            if n == 0 {
+                break;
+            }
+            std::thread::sleep(pause);
+        }
+        self.delete_track_finish(id)
+    }
+
+    /// Step 1 of a chunked track delete: the track's stored length and count
+    /// are set to NULL, so a delete cut short by a crash leaves a track the
+    /// backfill recomputes.
+    pub(crate) fn delete_track_begin(&self, id: Uuid) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE tracks SET points = NULL, length_nm = NULL WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Step 2: delete up to `chunk` points of the track in one transaction
+    /// (newest table first). Returns how many were deleted; 0 means none are
+    /// left.
+    pub(crate) fn delete_track_chunk(&self, id: Uuid, chunk: usize) -> Result<usize> {
         let key = id.to_string();
-        {
+        for table in TRACK_TABLES_NEWEST_FIRST {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            tx.execute(
-                "UPDATE tracks SET points = NULL, length_nm = NULL WHERE id = ?1",
-                [&key],
+            let n = tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE seq IN
+                     (SELECT seq FROM {table} WHERE track_id = ?1 LIMIT ?2)"
+                ),
+                params![key, chunk as i64],
             )?;
             tx.commit()?;
-        }
-        let mut done = 0;
-        for table in TRACK_TABLES_NEWEST_FIRST {
-            loop {
-                if stop_after.is_some_and(|n| done >= n) {
-                    return Ok(());
-                }
-                let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-                let n = tx.execute(
-                    &format!(
-                        "DELETE FROM {table} WHERE seq IN
-                         (SELECT seq FROM {table} WHERE track_id = ?1 LIMIT ?2)"
-                    ),
-                    params![key, chunk as i64],
-                )?;
-                tx.commit()?;
-                done += 1;
-                if n < chunk {
-                    break;
-                }
-                std::thread::sleep(pause);
+            if n > 0 {
+                return Ok(n);
             }
         }
+        Ok(0)
+    }
+
+    /// Step 3: remove the (now empty) track row.
+    pub(crate) fn delete_track_finish(&self, id: Uuid) -> Result<()> {
         self.conn
-            .execute("DELETE FROM tracks WHERE id = ?1", [&key])?;
+            .execute("DELETE FROM tracks WHERE id = ?1", [id.to_string()])?;
         Ok(())
     }
 

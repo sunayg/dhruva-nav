@@ -1834,8 +1834,10 @@ impl Engine {
         lock(&self.inner.core).store.save_waypoint(w)
     }
 
+    /// Reads on the second connection: `core` is not held, so a list of
+    /// 100k marks never delays the tick or a MOB press.
     pub fn list_waypoints(&self) -> Result<Vec<Waypoint>> {
-        lock(&self.inner.core).store.list_waypoints()
+        lock(&self.inner.aux).list_waypoints()
     }
 
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
@@ -1846,12 +1848,14 @@ impl Engine {
         lock(&self.inner.core).store.save_route(r)
     }
 
+    /// Reads on the second connection: `core` is not held.
     pub fn get_route(&self, id: Uuid) -> Result<Route> {
-        lock(&self.inner.core).store.get_route(id)
+        lock(&self.inner.aux).get_route(id)
     }
 
+    /// Reads on the second connection: `core` is not held.
     pub fn list_routes(&self) -> Result<Vec<RouteSummary>> {
-        lock(&self.inner.core).store.list_routes()
+        lock(&self.inner.aux).list_routes()
     }
 
     /// Delete a route; deleting the one being followed stops following it
@@ -1874,11 +1878,13 @@ impl Engine {
     /// Follow route `id` from its first point. The status is available from
     /// the next usable fix on.
     pub fn activate_route(&self, id: Uuid) -> Result<()> {
+        // Read the route on `aux` first and let go of it: `core` is never
+        // taken while `aux` is held.
+        let route = self.get_route(id)?;
         let mut core = lock(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
-        let route = core.store.get_route(id)?;
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
         core.follow_status = None;
         self.inner.emit(EngineEvent::Follow(None));
@@ -2182,7 +2188,8 @@ impl Engine {
 
     /// Delete a track; deleting the one being recorded stops recording.
     /// `core` is held only to stop the recording; the delete (which can be
-    /// long for a big track) runs on the second connection.
+    /// long for a big track) runs on the second connection, and `aux` is
+    /// taken per chunk so reads on it (the track list) get in between.
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
         {
             let mut core = lock(&self.inner.core);
@@ -2191,7 +2198,15 @@ impl Engine {
                 core.recording = None;
             }
         }
-        lock(&self.inner.aux).delete_track(id)
+        lock(&self.inner.aux).delete_track_begin(id)?;
+        loop {
+            let n = lock(&self.inner.aux).delete_track_chunk(id, crate::store::DELETE_CHUNK)?;
+            if n == 0 {
+                break;
+            }
+            std::thread::sleep(crate::store::DELETE_YIELD);
+        }
+        lock(&self.inner.aux).delete_track_finish(id)
     }
 }
 
