@@ -3544,6 +3544,7 @@ mod vectors {
         let empty = ObjectsAt {
             cell: None,
             objects: Vec::new(),
+            areas: Vec::new(),
         };
         assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);
         // Away from the cell, also with one.

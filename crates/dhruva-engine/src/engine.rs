@@ -71,7 +71,7 @@
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -84,7 +84,8 @@ use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, Quilt,
+    Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement, PREPARED_CACHE_BYTES,
+    Quilt,
     QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
@@ -97,7 +98,7 @@ use dhruva_s52::{
 };
 use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
 use dhruva_s57::{
-    CellMeta, Feature, PreparedCell, Prim, UpdateIssue, UpdateIssueKind, prune_prepared,
+    CellMeta, CellSource, Feature, PreparedCell, Prim, UpdateIssue, UpdateIssueKind, prune_prepared,
 };
 use uuid::Uuid;
 
@@ -148,6 +149,9 @@ pub struct ChartObject {
     /// folder: its first 16 KiB. `None` when there is none or it cannot be
     /// read.
     pub text: Option<String>,
+    /// For a CM93 object: the index in [`ObjectsAt::areas`] of the data
+    /// area it lies in; `None` for any other object.
+    pub area: Option<usize>,
 }
 
 /// The cell the objects come from.
@@ -164,6 +168,29 @@ pub struct CellSummary {
     /// update files could not be applied; not for ignored files of
     /// another edition.
     pub warning: Option<String>,
+    /// For a CM93 cell: `CM93 (not official), {level} {cell}, {year}`
+    /// (no `, {year}` when the cell gives none); `None` for any other.
+    pub source_label: Option<String>,
+}
+
+/// A CM93 data area under a tap: the unit an offset is saved for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cm93AreaInfo {
+    /// Stable key, to pass to [`Engine::set_cm93_offset`]; starts with the
+    /// set's id and `|`.
+    pub key: String,
+    /// `{level} {cell}{subcell}`.
+    pub label: String,
+    /// Scale denominator of the area's level.
+    pub scale: u32,
+    /// Year of the area's chart data (0 when the cell gives none).
+    pub year: u32,
+    /// The offset in force, ground metres.
+    pub east_m: f64,
+    pub north_m: f64,
+    /// The chart's own WGS 84 shift (east, north) in metres, if any. Not
+    /// applied.
+    pub wgs_shift_m: Option<(f64, f64)>,
 }
 
 /// What a tap on a vector chart finds.
@@ -172,6 +199,8 @@ pub struct ObjectsAt {
     /// `None` when nothing was found.
     pub cell: Option<CellSummary>,
     pub objects: Vec<ChartObject>,
+    /// The CM93 areas the objects refer to (by [`ChartObject::area`]).
+    pub areas: Vec<Cm93AreaInfo>,
 }
 
 /// Shown with a cell some of whose updates could not be applied.
@@ -496,7 +525,36 @@ struct Charts {
     /// `Quilt::new` is built then.
     listing_chart_quilt: Arc<Quilt>,
     listing_overlay_quilt: Arc<Quilt>,
+    /// CM93 cells reported as bad, per set root: what is listed and what
+    /// was seen (see [`Charts::cm93_cells_bad`]). Bounded; cleared by the
+    /// next scan.
+    cm93_bad: HashMap<PathBuf, Cm93Bad>,
 }
+
+/// What has been reported of one CM93 set's bad cells.
+#[derive(Default)]
+struct Cm93Bad {
+    /// Cells already reported (at most [`CM93_BAD_SEEN_MAX`]).
+    seen: HashSet<PathBuf>,
+    /// Cell lines in `errors`.
+    listed: usize,
+    /// Cells beyond the listed ones.
+    more: usize,
+}
+
+/// Bad CM93 cells listed in the chart errors, per set; the rest are one
+/// line, `and {n} more CM93 cells`.
+const CM93_BAD_LISTED_MAX: usize = 200;
+/// Bad cell paths remembered per set to list none twice. A set keeps 1,024
+/// itself, and may report again past that.
+const CM93_BAD_SEEN_MAX: usize = 4096;
+/// Largest offset, ground metres, on each axis.
+const CM93_OFFSET_MAX_M: f64 = 10_000.0;
+/// Settings key prefix of a set's offsets; the set's id follows.
+const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
+
+/// Bad cells of CM93 sets met in one piece of work: (set root, cell, why).
+type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
 
 impl Charts {
     /// Charts the drawing leaves out: hidden in Settings, failed to load,
@@ -604,6 +662,56 @@ impl Charts {
             .fold(false, |new, (path, why)| self.cell_failed(&path, why) | new)
     }
 
+    /// Record CM93 cells that failed to load, for work done with sets of
+    /// the current catalog (a report from a set a rescan has replaced is
+    /// dropped). Each cell is listed once, as `(cell path, "CM93 cell
+    /// skipped: {why}")`; after [`CM93_BAD_LISTED_MAX`] lines for one set
+    /// there is one line `(set root, "and {n} more CM93 cells")`, updated
+    /// in place. These cells never join `failed_cells`: the set stays in
+    /// the quilt. True when anything is new (the caller then sends
+    /// `ChartsChanged`).
+    ///
+    /// Not gated by the chart generation: a set reports a cell once, and
+    /// an offset save in between must not lose that report.
+    fn cm93_cells_bad(&mut self, list: Cm93BadCells) -> bool {
+        let live: HashSet<PathBuf> = self
+            .catalog
+            .cm93_sets()
+            .iter()
+            .map(|s| s.info().path.clone())
+            .collect();
+        let mut new = false;
+        for (set, cell, why) in list {
+            if !live.contains(&set) {
+                continue;
+            }
+            let bad = self.cm93_bad.entry(set.clone()).or_default();
+            // Past the memory of seen cells a repeat cannot be told from a
+            // new cell: it is dropped (the count is then short).
+            if bad.seen.contains(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
+                continue;
+            }
+            bad.seen.insert(cell.clone());
+            new = true;
+            if bad.listed < CM93_BAD_LISTED_MAX {
+                bad.listed += 1;
+                self.errors
+                    .push((cell, format!("CM93 cell skipped: {why}")));
+            } else {
+                bad.more += 1;
+                let line = format!("and {} more CM93 cells", bad.more);
+                let existing = self.errors.iter_mut().find(|(p, m)| {
+                    *p == set && m.starts_with("and ") && m.ends_with(" more CM93 cells")
+                });
+                match existing {
+                    Some(e) => e.1 = line,
+                    None => self.errors.push((set, line)),
+                }
+            }
+        }
+        new
+    }
+
     /// What is drawn has changed: cached draw lists are stale.
     fn drawing_changed(&mut self) {
         self.generation += 1;
@@ -634,6 +742,7 @@ impl Charts {
             .collect();
         self.session_off.retain(|p| known.contains(p));
         self.overlay_on.retain(|p| known.contains(p));
+        self.cm93_bad.clear();
         self.scanned = true;
         self.rebuild_auto();
         if let Some(g) = self
@@ -1052,31 +1161,53 @@ fn tile_holding(at: LatLon, z: u8) -> TileId {
 /// Cells loaded for a tile, each with its chart's path.
 type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
 
-/// The ENC cells the quilt draws in `tile` (coarse to fine), loaded, and
-/// where raster charts win. A cell that cannot be loaded is left out and
-/// returned in the last list, with why.
-fn load_vector_cells(
-    renderer: &TileRenderer,
-    tile: TileId,
-) -> (LoadedCells, Vec<RasterClip>, Vec<(PathBuf, String)>) {
+/// What [`load_vector_cells`] found for a tile.
+struct Loaded {
+    cells: LoadedCells,
+    clip_out: Vec<RasterClip>,
+    /// ENC cells that could not be loaded, with why (the list is not
+    /// cached, and the chart is left out of the quilt).
+    failed: Vec<(PathBuf, String)>,
+    /// CM93 cells that could not be read: (set root, cell, why). They do
+    /// not block caching.
+    cm93_bad: Cm93BadCells,
+}
+
+/// The cells the quilt draws in `tile` (coarse to fine): each ENC loaded,
+/// and each CM93 set replaced, in its place, by its cells for the tile
+/// (coarse to fine too), and where raster charts win. A cell that cannot
+/// be loaded is left out and listed, with why.
+fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
     let (sources, clip_out) = renderer.vector_cells_for(tile);
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
-    let cells = sources
-        .iter()
-        .filter_map(|s| {
-            let enc = s.as_vector()?;
-            let path = s.info().path.clone();
-            match enc.prepared() {
-                Ok(cell) => Some((path, cell)),
-                Err(e) => {
-                    eprintln!("dhruva: vector chart skipped: {e}");
-                    failed.push((path, e.to_string()));
-                    None
-                }
+    let mut cm93_bad: Cm93BadCells = Vec::new();
+    let mut cells: LoadedCells = Vec::new();
+    for s in &sources {
+        if let Some(set) = s.as_cm93() {
+            let got = set.cells_for(tile, renderer.detail());
+            cells.extend(got.cells);
+            for (cell, why) in got.newly_bad {
+                eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
+                cm93_bad.push((set.root().to_path_buf(), cell, why));
             }
-        })
-        .collect();
-    (cells, clip_out, failed)
+            continue;
+        }
+        let Some(enc) = s.as_vector() else { continue };
+        let path = s.info().path.clone();
+        match enc.prepared() {
+            Ok(cell) => cells.push((path, cell)),
+            Err(e) => {
+                eprintln!("dhruva: vector chart skipped: {e}");
+                failed.push((path, e.to_string()));
+            }
+        }
+    }
+    Loaded {
+        cells,
+        clip_out,
+        failed,
+        cm93_bad,
+    }
 }
 
 fn cell_summary(meta: &CellMeta) -> CellSummary {
@@ -1087,6 +1218,34 @@ fn cell_summary(meta: &CellMeta) -> CellSummary {
         issue_date: meta.issue_date.clone(),
         scale: (meta.compilation_scale != 0).then_some(meta.compilation_scale),
         warning: cell_warning(&meta.update_issues).map(str::to_string),
+        source_label: (meta.source == CellSource::Cm93).then(|| cm93_source_label(meta)),
+    }
+}
+
+/// The scale denominator of a CM93 level, by its letter.
+fn cm93_level_scale(letter: char) -> u32 {
+    match letter {
+        'Z' => 20_000_000,
+        'A' => 3_000_000,
+        'B' => 1_000_000,
+        'C' => 200_000,
+        'D' => 100_000,
+        'E' => 50_000,
+        'F' => 20_000,
+        _ => 7_500,
+    }
+}
+
+/// `CM93 (not official), {level} {cell}, {year}` for a CM93 cell named
+/// `{level}{index}{subcell}`; the year is left out when the cell has none.
+fn cm93_source_label(meta: &CellMeta) -> String {
+    let mut chars = meta.name.chars();
+    let level = chars.next().unwrap_or('?');
+    let cell: String = chars.collect();
+    if meta.edition == 0 {
+        format!("CM93 (not official), {level} {cell}")
+    } else {
+        format!("CM93 (not official), {level} {cell}, {}", meta.edition)
     }
 }
 
@@ -1134,6 +1293,7 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             })
             .collect(),
         text,
+        area: None,
     }
 }
 
@@ -1424,6 +1584,7 @@ impl Engine {
                 overlay_on: HashSet::new(),
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
+                cm93_bad: HashMap::new(),
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
@@ -1596,17 +1757,37 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
     ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, None)
+    }
+
+    /// [`Engine::vector_tile`] for a draw that began at chart generation
+    /// `started_at` (`None`: now). The list is kept only if the generation
+    /// has not moved since, which is what stops a draw that began before
+    /// an offset save from entering the cache.
+    fn vector_tile_gen(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        started_at: Option<u64>,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
         let tile = checked_tile(z, x, y)?;
         let (renderer, settings, key) = {
             let mut c = lock(&self.inner.charts);
-            let key = CacheKey::new(tile, &c.s52, px_per_mm, c.generation);
+            let key = CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
             if let Some(hit) = c.vectors.get(&key) {
                 return Ok((!hit.is_empty()).then_some(hit));
             }
             (c.renderer.clone(), c.s52.clone(), key)
         };
         // Built with no lock held.
-        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
+        let Loaded {
+            cells,
+            clip_out,
+            failed,
+            cm93_bad,
+        } = load_vector_cells(&renderer, tile);
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -1633,7 +1814,8 @@ impl Engine {
             if c.generation == generation && failed.is_empty() {
                 c.vectors.insert(key, bytes.clone());
             }
-            c.cells_failed(generation, failed)
+            let enc = c.cells_failed(generation, failed);
+            c.cm93_cells_bad(cm93_bad) | enc
         };
         if newly_failed {
             self.inner.emit(EngineEvent::ChartsChanged);
@@ -1661,6 +1843,7 @@ impl Engine {
         let nothing = ObjectsAt {
             cell: None,
             objects: Vec::new(),
+            areas: Vec::new(),
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
@@ -1676,7 +1859,12 @@ impl Engine {
             (c.renderer.clone(), c.s52.clone(), c.generation)
         };
         // Loaded and searched with no lock held.
-        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
+        let Loaded {
+            cells,
+            clip_out,
+            failed,
+            cm93_bad,
+        } = load_vector_cells(&renderer, tile);
         let found = if cells.is_empty() {
             nothing
         } else {
@@ -1700,25 +1888,88 @@ impl Engine {
             match picked.first().and_then(|p| cells.get(p.cell)) {
                 None => nothing,
                 Some((path, cell)) => {
-                    let folder = path.parent();
+                    // A CM93 cell has no text files beside it.
+                    let folder = (cell.cell.source != CellSource::Cm93)
+                        .then(|| path.parent())
+                        .flatten();
+                    let mut areas: Vec<Cm93AreaInfo> = Vec::new();
+                    // Cell area index to index in `areas`.
+                    let mut seen: HashMap<u16, usize> = HashMap::new();
+                    let mut objects = Vec::new();
+                    for p in &picked {
+                        let Some(f) = cells
+                            .get(p.cell)
+                            .and_then(|c| c.1.cell.features.get(p.feature))
+                        else {
+                            continue;
+                        };
+                        let mut o = chart_object(f, p.depth_m, folder);
+                        if let Some(a) = f.area
+                            && let Some(ca) = cell.cell.areas.get(usize::from(a))
+                        {
+                            o.area = Some(*seen.entry(a).or_insert_with(|| {
+                                areas.push(Cm93AreaInfo {
+                                    key: ca.key.clone(),
+                                    label: ca.label.clone(),
+                                    scale: cm93_level_scale(ca.label.chars().next().unwrap_or('?')),
+                                    year: cell.meta.edition,
+                                    east_m: ca.offset_m.0,
+                                    north_m: ca.offset_m.1,
+                                    wgs_shift_m: ca.wgs_shift_m,
+                                });
+                                areas.len() - 1
+                            }));
+                        }
+                        objects.push(o);
+                    }
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
-                        objects: picked
-                            .iter()
-                            .filter_map(|p| {
-                                let f = cells.get(p.cell)?.1.cell.features.get(p.feature)?;
-                                Some(chart_object(f, p.depth_m, folder))
-                            })
-                            .collect(),
+                        objects,
+                        areas,
                     }
                 }
             }
         };
-        let newly_failed = lock(&self.inner.charts).cells_failed(generation, failed);
+        let newly_failed = {
+            let mut c = lock(&self.inner.charts);
+            let enc = c.cells_failed(generation, failed);
+            c.cm93_cells_bad(cm93_bad) | enc
+        };
         if newly_failed {
             self.inner.emit(EngineEvent::ChartsChanged);
         }
         Ok(found)
+    }
+
+    /// Test hook: the chart generation (see [`Charts::generation`]).
+    #[doc(hidden)]
+    pub fn chart_generation(&self) -> u64 {
+        lock(&self.inner.charts).generation
+    }
+
+    /// Test hook: [`Engine::vector_tile`] as a draw that started at chart
+    /// generation `generation`.
+    #[doc(hidden)]
+    pub fn vector_tile_at_generation(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        generation: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation))
+    }
+
+    /// Test hook: CM93 cell files read from disk so far, all sets.
+    #[doc(hidden)]
+    pub fn cm93_loads(&self) -> u64 {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        catalog
+            .cm93_sets()
+            .iter()
+            .filter_map(|s| s.as_cm93().map(|c| c.loads()))
+            .sum()
     }
 
     /// Test hook: draw lists held in the vector tile cache.
@@ -1888,6 +2139,7 @@ impl Engine {
         }
         let scanned = scan(&dirs, &self.inner.scan_options, &self.inner.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
+        self.inner.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.inner.install_pause).clone();
         // The install holds `charts` only: it is slow, and `core` serves
         // the anchor tick and `push_fix`.
@@ -2263,6 +2515,85 @@ impl Engine {
         Ok(())
     }
 
+    // CM93 offsets.
+
+    /// The outline (lat/lon ring) of CM93 area `area_key` moved by a trial
+    /// offset in ground metres, for the live preview. Nothing is saved or
+    /// decoded: the outline is kept from the loaded cell. Each value is
+    /// clamped to ±10,000 m. `None` for an unknown key, a non-finite value,
+    /// or an area whose cell has not been loaded.
+    pub fn cm93_area_outline(
+        &self,
+        area_key: &str,
+        east_m: f64,
+        north_m: f64,
+    ) -> Option<Vec<LatLon>> {
+        if !(east_m.is_finite() && north_m.is_finite()) {
+            return None;
+        }
+        let set = self.inner.cm93_set_of_key(area_key)?;
+        set.as_cm93()?.area_outline(
+            area_key,
+            east_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+            north_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+        )
+    }
+
+    /// Save the position offset of CM93 area `area_key`: ground metres east
+    /// and north, each clamped to ±10,000. (0, 0) removes it. Not finite,
+    /// or a key of no set, is `InvalidInput`. The next draw uses it, and
+    /// `ChartsChanged` is sent.
+    ///
+    /// An offset is a setting. An AI assistant may only propose this call,
+    /// as a draft a person approves (design §7); nothing in the engine
+    /// calls it on its own.
+    pub fn set_cm93_offset(&self, area_key: &str, east_m: f64, north_m: f64) -> Result<()> {
+        if !(east_m.is_finite() && north_m.is_finite()) {
+            return Err(EngineError::InvalidInput(format!(
+                "CM93 offset is not a number: {east_m}, {north_m}"
+            )));
+        }
+        let Some(source) = self.inner.cm93_set_of_key(area_key) else {
+            return Err(EngineError::InvalidInput(format!(
+                "no CM93 set has the area {area_key}"
+            )));
+        };
+        let set = source
+            .as_cm93()
+            .ok_or_else(|| EngineError::InvalidInput("not a CM93 set".into()))?;
+        let offset = (
+            east_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+            north_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+        );
+        {
+            // Saved and applied under one store lock, so two saves do not
+            // lose each other's change.
+            let core = lock(&self.inner.core);
+            let mut offsets = Inner::read_cm93_offsets(&core, set.set_id());
+            if offset == (0.0, 0.0) {
+                offsets.remove(area_key);
+            } else {
+                offsets.insert(area_key.to_string(), offset);
+            }
+            let key = format!("{KEY_CM93_OFFSETS}{}", set.set_id());
+            if offsets.is_empty() {
+                core.store.delete_setting(&key)?;
+            } else {
+                let json: HashMap<&String, [f64; 2]> =
+                    offsets.iter().map(|(k, v)| (k, [v.0, v.1])).collect();
+                let json =
+                    serde_json::to_string(&json).map_err(|e| EngineError::Store(e.to_string()))?;
+                core.store.set_setting(&key, &json)?;
+            }
+            // The set first, then the generation: a draw that read the old
+            // offsets is then older than the new generation.
+            set.set_offsets(offsets);
+        }
+        lock(&self.inner.charts).drawing_changed();
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
     /// Switch every chart and pack that was switched off for the session
     /// back on. Overlay packs stay as they are.
     pub fn switch_all_back_on(&self) {
@@ -2378,6 +2709,28 @@ impl Engine {
             .collect();
         out.sort_by(|a, b| (a.info.scale, &a.info.path).cmp(&(b.info.scale, &b.info.path)));
         out
+    }
+
+    /// How many areas of the CM93 set at `set_root` have an offset. 0 for
+    /// a folder that is not a set.
+    pub fn cm93_adjusted_areas(&self, set_root: &Path) -> u32 {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let canon = std::fs::canonicalize(set_root).ok();
+        let Some(source) = catalog.cm93_sets().into_iter().find(|s| {
+            s.as_cm93().is_some_and(|c| {
+                c.root() == set_root
+                    || canon
+                        .as_deref()
+                        .is_some_and(|p| p.to_str() == Some(c.set_id()))
+            })
+        }) else {
+            return 0;
+        };
+        let Some(set) = source.as_cm93() else {
+            return 0;
+        };
+        let core = lock(&self.inner.core);
+        u32::try_from(Inner::read_cm93_offsets(&core, set.set_id()).len()).unwrap_or(u32::MAX)
     }
 
     // Position.
@@ -3114,6 +3467,7 @@ impl Drop for Engine {
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
     let scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
+    inner.apply_cm93_offsets(&scanned.catalog);
     let pause = lock(&inner.install_pause).clone();
     let fresh = {
         // The install holds `charts` only (see `set_chart_dirs`).
@@ -3626,6 +3980,65 @@ impl Inner {
 
     fn emit(&self, ev: EngineEvent) {
         lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
+    }
+
+    /// The offsets saved for the CM93 set `set_id`, read with the store
+    /// lock held by the caller. An unreadable value counts as none (and is
+    /// logged); non-finite numbers are dropped and the rest clamped.
+    fn read_cm93_offsets(core: &Core, set_id: &str) -> HashMap<String, (f64, f64)> {
+        let key = format!("{KEY_CM93_OFFSETS}{set_id}");
+        let json = match core.store.get_setting(&key) {
+            Ok(Some(j)) => j,
+            Ok(None) => return HashMap::new(),
+            Err(e) => {
+                eprintln!("dhruva: CM93 offsets of {set_id} not read: {e}");
+                return HashMap::new();
+            }
+        };
+        match serde_json::from_str::<HashMap<String, [f64; 2]>>(&json) {
+            Ok(m) => m
+                .into_iter()
+                .filter(|(_, v)| v[0].is_finite() && v[1].is_finite())
+                .map(|(k, v)| {
+                    (
+                        k,
+                        (
+                            v[0].clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+                            v[1].clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+                        ),
+                    )
+                })
+                .collect(),
+            Err(e) => {
+                eprintln!("dhruva: CM93 offsets of {set_id} are unreadable ({e}); using none");
+                HashMap::new()
+            }
+        }
+    }
+
+    /// Give every CM93 set of `catalog` its saved offsets. Done before a
+    /// catalog is installed, so no tile is drawn from it (and cached) with
+    /// zero offsets. Takes the store lock only.
+    fn apply_cm93_offsets(&self, catalog: &Catalog) {
+        for s in catalog.cm93_sets() {
+            if let Some(set) = s.as_cm93() {
+                let offsets = Self::read_cm93_offsets(&lock(&self.core), set.set_id());
+                set.set_offsets(offsets);
+            }
+        }
+    }
+
+    /// The CM93 set (of the installed catalog) an area key belongs to: the
+    /// one whose id the key starts with, before `|`.
+    fn cm93_set_of_key(&self, area_key: &str) -> Option<Arc<dyn ChartSource>> {
+        let catalog = lock(&self.charts).catalog.clone();
+        catalog.cm93_sets().into_iter().find(|s| {
+            s.as_cm93().is_some_and(|c| {
+                area_key
+                    .strip_prefix(c.set_id())
+                    .is_some_and(|rest| rest.starts_with('|'))
+            })
+        })
     }
 }
 

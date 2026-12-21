@@ -159,6 +159,12 @@ impl Cm93Set {
         &self.info.path
     }
 
+    /// The set's id: its root as the file system names it (links
+    /// resolved). Area keys start with it and `|`.
+    pub fn set_id(&self) -> &str {
+        &self.set_id
+    }
+
     /// Cells that could not be read so far (at most 1,024 are kept).
     pub fn bad_cells(&self) -> usize {
         lock(&self.bad).len()

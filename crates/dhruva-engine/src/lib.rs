@@ -18,8 +18,8 @@ pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
 pub use engine::{
-    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Engine, EngineConfig, EngineEvent,
-    GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
+    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
+    EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, TickStage};
