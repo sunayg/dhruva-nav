@@ -199,6 +199,7 @@ Each stage ends in something usable on land.
    sandbox also keeps a faulty plugin from crashing the app. Same extensibility goals as
    OpenCPN's plugins: chart layers, settings pages, data in and out. Plugins cannot change
    alarms, the active route or settings without a person saying yes.
+   Designed 2026-12-21: see `2026-12-21-plugin-system-design.md`.
 5. **Weather and routing, as plugins** (decided 2026-12-20). GRIB download and display
    (Dhruva's own GRIB reader). Weather routing **rewritten in Rust** (decided 2026-12-19) and
    built as a WebAssembly plugin, using `weather_routing_pi` 1.x as the reference: same
