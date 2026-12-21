@@ -749,6 +749,7 @@ void main() {
           expect(find.byKey(const Key('mark_new1')), findsNothing);
           api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
           await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(); // the reply
           expect(find.byKey(const Key('mark_new1')), findsOneWidget);
           expect(generation(), g, reason: 'the charts are not redrawn');
           expect(api.tileRequests.length, tiles);
@@ -1035,6 +1036,42 @@ void main() {
         expect(dialog.bareCalls, 1);
         expect(dialog.streamCalls, 0, reason: 'nothing is read into memory');
         expect(target.readAsStringSync(), '<gpx/>');
+      });
+
+      test('linux_save_goes_through_a_part_file_and_a_rename', () async {
+        final temp = await make(android: false).exportPath('dhruva-marks.gpx');
+        File(temp)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('<gpx/>');
+        final target = File('${cache.path}/chosen.gpx');
+        dialog
+          ..streams = false
+          ..bareTarget = target.path;
+        final seen = <String>[];
+        final f = DefaultGpxFiles(
+          cacheDir: () async => cache,
+          isAndroid: false,
+          saveDialog: dialog,
+          copier: (from, to) async {
+            seen.add(to);
+            // Half the file is written, then the copy fails.
+            File(to).writeAsStringSync('<gp');
+            throw const FileSystemException('disk full');
+          },
+        );
+        await expectLater(
+          f.saveExport(temp, 'dhruva-marks.gpx'),
+          throwsA(isA<FileSystemException>()),
+        );
+        // The write went to <path>.part, the chosen file holds none of the
+        // half copy (the dialog made it empty), and the part file is gone.
+        expect(seen, ['${target.path}.part']);
+        expect(target.readAsStringSync(), '');
+        expect(File('${target.path}.part').existsSync(), isFalse);
+        // A copy that works is renamed over the chosen path.
+        expect(await make(android: false).saveExport(temp, 'x.gpx'), isTrue);
+        expect(target.readAsStringSync(), '<gpx/>');
+        expect(File('${target.path}.part').existsSync(), isFalse);
       });
 
       test('linux_save_cancelled_copies_nothing', () async {

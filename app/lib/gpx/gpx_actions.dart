@@ -91,12 +91,16 @@ class DefaultGpxFiles implements GpxFiles {
     this.isAndroid,
     this.picker,
     this.saveDialog,
+    this.copier,
   });
 
   final Future<Directory> Function()? cacheDir;
   final bool? isAndroid;
   final Future<PickedGpx?> Function()? picker;
   final GpxSaveDialog? saveDialog;
+
+  /// Copies [from] to the path; the real copy when null (tests replace it).
+  final Future<void> Function(File from, String to)? copier;
 
   Future<Directory> _cache() => (cacheDir ?? getTemporaryDirectory)();
 
@@ -163,7 +167,21 @@ class DefaultGpxFiles implements GpxFiles {
     if (uri.scheme != 'file') {
       throw UnsupportedError('cannot save to ${uri.scheme}: here');
     }
-    await file.copy(uri.toFilePath());
+    // Copy beside the chosen file, then rename over it: a copy that fails
+    // half way never leaves a half-written file where the user chose.
+    final target = uri.toFilePath();
+    final part = File('$target.part');
+    try {
+      await (copier ?? (from, to) => from.copy(to))(file, part.path);
+      await part.rename(target);
+    } catch (_) {
+      try {
+        if (part.existsSync()) await part.delete();
+      } catch (e) {
+        debugPrint('Dhruva: could not delete ${part.path}: $e');
+      }
+      rethrow;
+    }
     return true;
   }
 
