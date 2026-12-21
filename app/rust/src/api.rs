@@ -226,6 +226,12 @@ pub struct AnchorStateDto {
     pub accuracy_m: Option<f64>,
 }
 
+/// The engine uses `f64::MAX` for "no accuracy reported" (and a bad value
+/// may be NaN or infinite): that is `None` for Dart.
+fn known_accuracy(accuracy_m: f64) -> Option<f64> {
+    Some(accuracy_m).filter(|a| a.is_finite() && *a < f64::MAX)
+}
+
 impl From<AnchorState> for AnchorStateDto {
     fn from(s: AnchorState) -> Self {
         let mut d = AnchorStateDto {
@@ -256,8 +262,7 @@ impl From<AnchorState> for AnchorStateDto {
             }
             AnchorState::PoorAccuracy { accuracy_m } => {
                 d.kind = AnchorStateKind::PoorAccuracy;
-                // The engine uses f64::MAX for "no accuracy reported".
-                d.accuracy_m = Some(accuracy_m).filter(|a| a.is_finite() && *a < f64::MAX);
+                d.accuracy_m = known_accuracy(accuracy_m);
             }
         }
         d
@@ -867,7 +872,7 @@ impl From<MobCause> for MobCauseDto {
                 (MobCauseKind::GpsLost, Some(since.timestamp_millis()), None)
             }
             MobCause::PoorAccuracy { accuracy_m } => {
-                (MobCauseKind::PoorAccuracy, None, Some(accuracy_m))
+                (MobCauseKind::PoorAccuracy, None, known_accuracy(accuracy_m))
             }
             MobCause::StateLost => (MobCauseKind::StateLost, None, None),
         };
@@ -1901,6 +1906,17 @@ mod tests {
         assert_eq!(d.causes[1].accuracy_m, None);
         assert!(d.sounding);
         assert_eq!(d.elapsed_s, 7);
+    }
+
+    #[test]
+    fn mob_unknown_poor_accuracy_is_none() {
+        for a in [f64::MAX, f64::INFINITY, f64::NAN] {
+            let d = MobCauseDto::from(MobCause::PoorAccuracy { accuracy_m: a });
+            assert_eq!(d.kind, MobCauseKind::PoorAccuracy);
+            assert_eq!(d.accuracy_m, None, "{a}");
+        }
+        let d = MobCauseDto::from(MobCause::PoorAccuracy { accuracy_m: 150.0 });
+        assert_eq!(d.accuracy_m, Some(150.0));
     }
 
     #[test]
