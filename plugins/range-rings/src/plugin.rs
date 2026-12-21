@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::cell::RefCell;
 
 const LAYER: &str = "rings";
+const BOAT_TEXT: &str = "Boat position";
 const PANEL: &str = "main";
 
 /// The settings page, as the JSON Schema subset of spec §9.7.
@@ -72,6 +73,8 @@ impl Settings {
 #[derive(Default)]
 struct State {
     settings: Settings,
+    /// The rings are around the boat, so they follow its fixes.
+    centred_on_boat: bool,
 }
 
 thread_local! {
@@ -134,7 +137,7 @@ fn find_centre(s: &Settings) -> Option<(Pos, String)> {
                 lat_deg: fix.at.lat_deg,
                 lon_deg: fix.at.lon_deg,
             },
-            "Boat position".to_string(),
+            BOAT_TEXT.to_string(),
         )
     })
 }
@@ -209,6 +212,9 @@ fn panel_tree(s: &Settings, centre_text: &str) -> UiTree {
 fn redraw() {
     let settings = STATE.with(|st| st.borrow().settings.clone());
     let found = find_centre(&settings);
+    STATE.with(|st| {
+        st.borrow_mut().centred_on_boat = found.as_ref().is_some_and(|(_, t)| t == BOAT_TEXT);
+    });
     let (features, centre_text) = match &found {
         Some((centre, text)) => (
             (1..=settings.rings)
@@ -216,7 +222,7 @@ fn redraw() {
                 .collect(),
             text.clone(),
         ),
-        None => (Vec::new(), "No mark, route or position".to_string()),
+        None => (Vec::new(), "No mark or position".to_string()),
     };
     if let Err(e) = layers::set_layer(&LayerData {
         layer: LAYER.to_string(),
@@ -251,7 +257,9 @@ impl Guest for RangeRings {
                 takes_position: false,
             }],
             settings_schema: Some(SETTINGS_SCHEMA.to_string()),
-            wants: vec![EventKind::SettingsChanged],
+            // Fixes only matter when the rings follow the boat; the engine
+            // coalesces them to one a second.
+            wants: vec![EventKind::SettingsChanged, EventKind::Fix],
         };
         // Best effort: a refusal is only logged.
         redraw();
@@ -259,9 +267,13 @@ impl Guest for RangeRings {
     }
 
     fn on_event(e: Event) {
-        if let Event::SettingsChanged(json) = e {
-            STATE.with(|st| st.borrow_mut().settings = Settings::parse(&json));
-            redraw();
+        match e {
+            Event::SettingsChanged(json) => {
+                STATE.with(|st| st.borrow_mut().settings = Settings::parse(&json));
+                redraw();
+            }
+            Event::Fix(_) if STATE.with(|st| st.borrow().centred_on_boat) => redraw(),
+            _ => {}
         }
     }
 

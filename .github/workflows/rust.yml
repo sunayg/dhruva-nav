@@ -20,6 +20,13 @@ jobs:
           tool: wasm-tools@1.264.0
       - run: scripts/build-plugins.sh
       - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.1.0'
+      # The WIT with every @unstable feature on, so reserved.wit is parsed too.
+      - run: wasm-tools component wit crates/dhruva-plugin-api/wit --features fields,chart-query,chart-time,stage6-drafts > /dev/null
+      # Plugin code outside the root workspace.
+      - run: cargo fmt --check --manifest-path plugins/Cargo.toml --all
+      - run: cargo fmt --check --manifest-path crates/dhruva-plugin-sdk/Cargo.toml
+      - run: cargo clippy --manifest-path plugins/Cargo.toml --target wasm32-wasip2 -- -D warnings
+      - run: cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
       - run: cargo test --workspace
       - uses: taiki-e/install-action@v2.91.6
         with:

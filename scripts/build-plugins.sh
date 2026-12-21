@@ -3,11 +3,18 @@
 #
 # Builds the sample and test plugins (plugins/) as WebAssembly components and
 # copies each to target/plugins/<name>.wasm.
+# Takes the build lock /tmp/dhruva-build.lock itself. If the caller already
+# holds it (flock is not re-entrant, so the inner one would wait forever), set
+# DHRUVA_BUILD_LOCK_HELD=1 and the script skips its own flock.
 # Needs: the rust target wasm32-wasip2 (`rustup target add wasm32-wasip2`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-flock /tmp/dhruva-build.lock nice -n 10 env CARGO_BUILD_JOBS=4 \
+lock=(flock /tmp/dhruva-build.lock)
+if [ "${DHRUVA_BUILD_LOCK_HELD:-}" = 1 ]; then
+  lock=()
+fi
+"${lock[@]}" nice -n 10 env CARGO_BUILD_JOBS=4 \
   cargo build --release --target wasm32-wasip2 --manifest-path plugins/Cargo.toml
 
 out=target/plugins
