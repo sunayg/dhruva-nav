@@ -332,11 +332,15 @@ class _TidePanelState extends State<TidePanel> {
     } catch (e) {
       if (!mounted || request != _request) return;
       setState(() {
-        _error = e is BridgeError ? e.message : 'No prediction: $e';
+        _error = _noPrediction(e is BridgeError ? e.message : '$e');
         _loading = false;
       });
     }
   }
+
+  /// Every prediction error reads "No prediction: <reason>".
+  static String _noPrediction(String reason) =>
+      reason.startsWith('No prediction') ? reason : 'No prediction: $reason';
 
   /// Offset in ms of the time shown at UTC time [ms].
   int _offsetMs(int ms, TidePredictionDto p, [int? eventOffsetS]) =>

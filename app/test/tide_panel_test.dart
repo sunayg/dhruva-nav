@@ -380,6 +380,18 @@ void main() {
       expect(find.byKey(const Key('tidePrevDay')), findsOneWidget);
     });
 
+    testWidgets('engine_error_gets_the_no_prediction_prefix', (tester) async {
+      api.tidePredictionError = const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'No reference station for Lost Sub',
+      );
+      await pumpPanel(tester);
+      expect(
+        find.text('No prediction: No reference station for Lost Sub'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('other_error_is_shown', (tester) async {
       api.tidePredictionError = const BridgeError(
         kind: BridgeErrorKind.chart,
