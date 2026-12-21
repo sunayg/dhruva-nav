@@ -21,15 +21,21 @@
 //! soundings and coverage (`BuildGeom`, 2543-2911; `Transform`, 2913-2927;
 //! `CreateS57Obj`, 3180-3866).
 //!
-//! Two passes: the coverage areas first (offsets, in a later task, hang on
-//! them), then the features.
+//! Two passes: the coverage areas first (each is a data area with its own
+//! user offset), then the features.
+//!
+//! An offset is ground metres east and north. It becomes Mercator metres
+//! (`/ cos(mid_lat)`, `OnOffSetSet`, 6565-6572) and is *added* to the CM93
+//! Mercator position before the inverse to lat/lon, in the same space as
+//! `Transform` (OpenCPN subtracts its X, which points west). The chart's own
+//! WGS 84 shift is reported, never applied.
 
 use crate::level::{Level, cell_origin};
 use crate::mapping::{attributes, coverage_date, map_feature};
 use crate::parse::{RawCell, RawObject, parse};
 use crate::{Cm93Error, Dictionary};
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
-use dhruva_s57::{CellSource, Feature, Geometry, Prim, S57Cell};
+use dhruva_s57::{CellArea, CellSource, Feature, Geometry, Prim, S57Cell};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use std::collections::BTreeMap;
 
@@ -99,15 +105,108 @@ impl Transform {
         }
     }
 
-    fn apply(&self, (x, y): (u16, u16)) -> LatLon {
-        let vx = f64::from(x) * self.x_rate + self.x0;
-        let vy = f64::from(y) * self.y_rate + self.y0;
-        let lat = (2.0 * (vy / RADIUS_M).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
-        LatLon {
-            lat,
-            lon: wrap_lon((vx / RADIUS_M).to_degrees()),
-        }
+    fn apply(&self, p: (u16, u16)) -> LatLon {
+        self.apply_shift(p, (0.0, 0.0))
     }
+
+    /// With a Mercator shift (metres, added), as for a user offset.
+    fn apply_shift(&self, (x, y): (u16, u16), (mx, my): (f64, f64)) -> LatLon {
+        let vx = f64::from(x) * self.x_rate + self.x0 + mx;
+        let vy = f64::from(y) * self.y_rate + self.y0 + my;
+        merc_to_latlon(vx, vy)
+    }
+}
+
+fn merc_to_latlon(vx: f64, vy: f64) -> LatLon {
+    let lat = (2.0 * (vy / RADIUS_M).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+    LatLon {
+        lat,
+        lon: wrap_lon((vx / RADIUS_M).to_degrees()),
+    }
+}
+
+/// Ground metres east and north to CM93 Mercator metres at `mid_lat`
+/// (`OnOffSetSet`, 6565-6572): both are divided by `cos(mid_lat)`.
+pub fn east_north_to_merc(east_m: f64, north_m: f64, mid_lat: f64) -> (f64, f64) {
+    let c = mid_lat.to_radians().cos();
+    (east_m / c, north_m / c)
+}
+
+/// The Mercator shift of an offset, or none when it is not a finite number.
+fn safe_shift(east_m: f64, north_m: f64, mid_lat: f64) -> (f64, f64) {
+    let (x, y) = east_north_to_merc(east_m, north_m, mid_lat);
+    if x.is_finite() && y.is_finite() {
+        (x, y)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// An area's outer ring moved by an offset (east, north in ground metres),
+/// the same way `read_cell` moves it. Used for the trial outline.
+pub fn shifted_ring(area: &CellArea, east_m: f64, north_m: f64) -> Vec<LatLon> {
+    let (mx, my) = safe_shift(east_m, north_m, area.mid_lat);
+    if mx == 0.0 && my == 0.0 {
+        return area.ring_raw.clone();
+    }
+    area.ring_raw
+        .iter()
+        .map(|p| {
+            let vx = RADIUS_M * p.lon.to_radians();
+            let vy = RADIUS_M
+                * (std::f64::consts::FRAC_PI_4 + p.lat.to_radians() / 2.0)
+                    .tan()
+                    .ln();
+            let q = merc_to_latlon(vx + mx, vy + my);
+            if q.lat.is_finite() && q.lon.is_finite() {
+                q
+            } else {
+                *p
+            }
+        })
+        .collect()
+}
+
+/// The data areas of a cell, in cell units, with their Mercator shifts.
+struct AreaSet {
+    rings: Vec<Vec<(u16, u16)>>,
+    shifts: Vec<(f64, f64)>,
+}
+
+impl AreaSet {
+    /// The area an object belongs to (`FindM_COVR_InWorkingSet`, 3870-3890):
+    /// with one area, every object; otherwise the first area holding `at`.
+    fn find(&self, at: Option<(f64, f64)>) -> Option<usize> {
+        if self.rings.len() == 1 {
+            return Some(0);
+        }
+        let (x, y) = at?;
+        self.rings.iter().position(|r| inside(r, x, y))
+    }
+
+    fn shift(&self, area: Option<usize>) -> (f64, f64) {
+        area.and_then(|i| self.shifts.get(i))
+            .copied()
+            .unwrap_or((0.0, 0.0))
+    }
+}
+
+/// Even-odd point in polygon, in cell units.
+fn inside(ring: &[(u16, u16)], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    let Some(&last) = ring.last() else {
+        return false;
+    };
+    let mut j = last;
+    for &i in ring {
+        let (xi, yi) = (f64::from(i.0), f64::from(i.1));
+        let (xj, yj) = (f64::from(j.0), f64::from(j.1));
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
 /// Longitude into -180..180 (180 stays 180).
@@ -242,28 +341,42 @@ fn wind(mut ring: Vec<LatLon>, clockwise: bool) -> Vec<LatLon> {
     ring
 }
 
-/// The outer ring of an area, in lat/lon, clockwise; `None` if it has none.
-fn outer_ring(cell: &RawCell, tf: &Transform, obj: &RawObject) -> Option<Vec<LatLon>> {
-    let ring = area_rings(cell, obj).into_iter().next()?;
-    Some(wind(ring.into_iter().map(|p| tf.apply(p)).collect(), true))
+/// The outer ring of an area in file units, if it has one.
+fn outer_raw(cell: &RawCell, obj: &RawObject) -> Option<Vec<(u16, u16)>> {
+    area_rings(cell, obj).into_iter().next()
+}
+
+/// The centre of an object's raw box, in cell units.
+fn box_centre(obj: &RawObject) -> Option<(f64, f64)> {
+    let (x0, y0, x1, y1) = obj.raw_box?;
+    Some((
+        (f64::from(x0) + f64::from(x1)) / 2.0,
+        (f64::from(y0) + f64::from(y1)) / 2.0,
+    ))
 }
 
 fn build_feature(
     cell: &RawCell,
     tf: &Transform,
+    areas: &AreaSet,
     obj: &RawObject,
     class: String,
     attrs: BTreeMap<String, String>,
 ) -> Option<Feature> {
+    let member: Option<usize>;
     let (prim, geometry, all): (Prim, Geometry, Vec<LatLon>) = match obj.kind() {
         1 => {
-            let p = tf.apply(*cell.points2d.get(usize::from(obj.point?))?);
+            let q = *cell.points2d.get(usize::from(obj.point?))?;
+            member = areas.find(Some((f64::from(q.0), f64::from(q.1))));
+            let p = tf.apply_shift(q, areas.shift(member));
             (Prim::Point, Geometry::Point(p), vec![p])
         }
         2 => {
+            member = areas.find(box_centre(obj));
+            let sh = areas.shift(member);
             let parts: Vec<Vec<LatLon>> = line_parts(cell, obj)
                 .into_iter()
-                .map(|p| p.into_iter().map(|q| tf.apply(q)).collect())
+                .map(|p| p.into_iter().map(|q| tf.apply_shift(q, sh)).collect())
                 .collect();
             if parts.is_empty() {
                 return None;
@@ -272,10 +385,17 @@ fn build_feature(
             (Prim::Line, Geometry::Line(parts), all)
         }
         4 => {
+            member = areas.find(box_centre(obj));
+            let sh = areas.shift(member);
             let rings: Vec<Vec<LatLon>> = area_rings(cell, obj)
                 .into_iter()
                 .enumerate()
-                .map(|(i, r)| wind(r.into_iter().map(|q| tf.apply(q)).collect(), i == 0))
+                .map(|(i, r)| {
+                    wind(
+                        r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
+                        i == 0,
+                    )
+                })
                 .collect();
             if rings.is_empty() {
                 return None;
@@ -285,6 +405,11 @@ fn build_feature(
         }
         8 => {
             let rec = cell.points3d.get(usize::from(obj.record3d?))?;
+            // The feature keeps the first sounding's area; each sounding
+            // moves by its own (3716-3727).
+            member = rec
+                .first()
+                .and_then(|&(x, y, _)| areas.find(Some((f64::from(x), f64::from(y)))));
             let s: Vec<(LatLon, f64)> = rec
                 .iter()
                 .map(|&(x, y, z)| {
@@ -293,7 +418,8 @@ fn build_feature(
                     } else {
                         f64::from(z) / 10.0
                     };
-                    (tf.apply((x, y)), depth)
+                    let own = areas.find(Some((f64::from(x), f64::from(y))));
+                    (tf.apply_shift((x, y), areas.shift(own)), depth)
                 })
                 .collect();
             if s.is_empty() {
@@ -312,7 +438,7 @@ fn build_feature(
         bounds: bounds_of(&all)?,
         scamin: None,
         strokes: None,
-        area: None,
+        area: member.and_then(|i| u16::try_from(i).ok()),
     })
 }
 
@@ -428,9 +554,14 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
     }
 
     // Pass 1: coverage areas (and the cell's edition, from their date).
-    let mut outers: Vec<Vec<LatLon>> = Vec::new();
+    // `object_no` counts every object in the file, dropped ones too.
+    let mut areas: Vec<CellArea> = Vec::new();
+    let mut set = AreaSet {
+        rings: Vec::new(),
+        shifts: Vec::new(),
+    };
     let mut date: Option<(u32, String)> = None;
-    for (o, m) in raw.objects.iter().zip(&mapped) {
+    for (object_no, (o, m)) in raw.objects.iter().zip(&mapped).enumerate() {
         let Some((class, attrs)) = m else { continue };
         if class != "M_COVR" {
             continue;
@@ -441,17 +572,58 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
             date = Some(d);
         }
         if o.kind() == 4
-            && let Some(r) = outer_ring(&raw, &tf, o)
+            && areas.len() < usize::from(u16::MAX)
+            && let Some(cell_ring) = outer_raw(&raw, o)
         {
-            outers.push(r);
+            let ring_raw = wind(cell_ring.iter().map(|&p| tf.apply(p)).collect(), true);
+            let (lo, hi) = ring_raw.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                (lo.min(p.lat), hi.max(p.lat))
+            });
+            let mid_lat = (lo + hi) / 2.0;
+            let tag = format!("{}{:08}{}", ctx.level.letter(), ctx.cell_index, ctx.subcell);
+            let key = format!("{}|{tag}#{object_no}", ctx.set_id);
+            let (e, n) = (ctx.offsets)(&key);
+            let offset_m = if e.is_finite() && n.is_finite() {
+                (e, n)
+            } else {
+                (0.0, 0.0)
+            };
+            let num = |k: &str| attrs.get(k).and_then(|v| v.parse::<f64>().ok());
+            let wgs = match (num("_wgsox"), num("_wgsoy")) {
+                (None, None) => None,
+                (x, y) => Some((
+                    x.filter(|v| v.is_finite()).unwrap_or(0.0),
+                    y.filter(|v| v.is_finite()).unwrap_or(0.0),
+                )),
+            };
+            set.rings.push(cell_ring);
+            set.shifts.push(safe_shift(offset_m.0, offset_m.1, mid_lat));
+            areas.push(CellArea {
+                key,
+                label: format!(
+                    "{} {:08}{}",
+                    ctx.level.letter(),
+                    ctx.cell_index,
+                    ctx.subcell
+                ),
+                ring_raw,
+                mid_lat,
+                offset_m,
+                wgs_shift_m: wgs,
+            });
         }
     }
+    // Each area's ring is moved by its own offset before the union.
+    let outers: Vec<Vec<LatLon>> = areas
+        .iter()
+        .map(|a| shifted_ring(a, a.offset_m.0, a.offset_m.1))
+        .collect();
 
     // Pass 2: features.
     let mut features = Vec::with_capacity(raw.objects.len());
     for (o, m) in raw.objects.iter().zip(mapped) {
         let Some((class, attrs)) = m else { continue };
-        if let Some(f) = build_feature(&raw, &tf, o, class, attrs) {
+        if let Some(f) = build_feature(&raw, &tf, &set, o, class, attrs) {
             features.push(f);
         }
     }
@@ -475,7 +647,7 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
             features,
             update_issues: Vec::new(),
             source: CellSource::Cm93,
-            areas: Vec::new(),
+            areas,
         },
     })
 }

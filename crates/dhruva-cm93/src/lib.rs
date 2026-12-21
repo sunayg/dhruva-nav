@@ -11,7 +11,7 @@ mod level;
 mod mapping;
 mod parse;
 
-pub use build::{Cm93Cell, ReadContext, read_cell};
+pub use build::{Cm93Cell, ReadContext, east_north_to_merc, read_cell, shifted_ring};
 pub use decode::decode_in_place;
 #[doc(hidden)]
 pub use decode::{DECODE, ENCODE, encode_in_place};
