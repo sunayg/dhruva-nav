@@ -1668,3 +1668,221 @@ fn big_mark_list_does_not_delay_the_tick_or_mob() {
         "a call on `core` waited {mob_worst:?} behind the list"
     );
 }
+
+// ---- Marks in a box, pages of marks and routes ----
+
+fn plain_mark(name: &str, lat: f64, lon: f64) -> Waypoint {
+    Waypoint {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        pos: LatLon { lat, lon },
+        sym: None,
+        note: None,
+        created: None,
+    }
+}
+
+fn names(v: &[Waypoint]) -> Vec<&str> {
+    v.iter().map(|m| m.name.as_str()).collect()
+}
+
+#[test]
+fn marks_in_box_gives_the_nearest_first_and_the_total() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    for (n, lat, lon) in [
+        ("far", 18.99, 72.99),
+        ("near", 18.5, 72.5),
+        ("mid", 18.7, 72.7),
+        ("outside", 25.0, 72.5),
+        ("also outside", 18.5, 10.0),
+    ] {
+        e.save_waypoint(&plain_mark(n, lat, lon)).unwrap();
+    }
+    let (got, total) = e.marks_in_box(18.0, 72.0, 19.0, 73.0, 2).unwrap();
+    assert_eq!(names(&got), ["near", "mid"]);
+    assert_eq!(total, 3);
+    let (all, total) = e.marks_in_box(18.0, 72.0, 19.0, 73.0, 10).unwrap();
+    assert_eq!(names(&all), ["near", "mid", "far"]);
+    assert_eq!(total, 3);
+}
+
+#[test]
+fn marks_in_box_crossing_the_date_line() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    for (n, lat, lon) in [
+        ("east side", -17.0, 179.5),
+        ("centre east", -17.0, 179.95),
+        ("centre west", -17.0, -179.95),
+        ("west side", -17.0, -179.0),
+        ("not in box", -17.0, 170.0),
+        ("not in box 2", -17.0, -170.0),
+    ] {
+        e.save_waypoint(&plain_mark(n, lat, lon)).unwrap();
+    }
+    // Centre of the box is 180°.
+    let (got, total) = e.marks_in_box(-18.0, 179.0, -16.0, -179.0, 3).unwrap();
+    assert_eq!(total, 4);
+    assert_eq!(got.len(), 3);
+    let mut first_two = names(&got)[..2].to_vec();
+    first_two.sort_unstable();
+    assert_eq!(first_two, ["centre east", "centre west"]);
+}
+
+#[test]
+fn marks_in_box_leaves_out_hidden_import_rows() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    e.save_waypoint(&plain_mark("shown", 18.5, 72.5)).unwrap();
+    {
+        let c = rusqlite::Connection::open(db_in(&dir)).unwrap();
+        c.execute(
+            "INSERT INTO waypoints (id, name, lat, lon, import_id) VALUES (?1, 'hidden', 18.5, 72.5, 'imp1')",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    }
+    let (got, total) = e.marks_in_box(18.0, 72.0, 19.0, 73.0, 10).unwrap();
+    assert_eq!(names(&got), ["shown"]);
+    assert_eq!(total, 1);
+    let (page, total) = e.list_marks_page(0, 10, None).unwrap();
+    assert_eq!(names(&page), ["shown"]);
+    assert_eq!(total, 1);
+}
+
+#[test]
+fn marks_page_sorts_by_name_and_searches_in_sql() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    for n in [
+        "banana", "Apple", "cherry", "50% off", "a_b", "axb", "Apricot",
+    ] {
+        e.save_waypoint(&plain_mark(n, 10.0, 10.0)).unwrap();
+    }
+    let (p, total) = e.list_marks_page(0, 3, None).unwrap();
+    assert_eq!(total, 7);
+    assert_eq!(names(&p), ["50% off", "a_b", "Apple"]);
+    let (p, _) = e.list_marks_page(3, 3, None).unwrap();
+    assert_eq!(names(&p), ["Apricot", "axb", "banana"]);
+    let (p, total) = e.list_marks_page(0, 10, Some("AP")).unwrap();
+    assert_eq!(names(&p), ["Apple", "Apricot"]);
+    assert_eq!(total, 2);
+    // LIKE wildcards in the query are plain characters.
+    let (p, total) = e.list_marks_page(0, 10, Some("a_b")).unwrap();
+    assert_eq!(names(&p), ["a_b"]);
+    assert_eq!(total, 1);
+    let (p, total) = e.list_marks_page(0, 10, Some("%")).unwrap();
+    assert_eq!(names(&p), ["50% off"]);
+    assert_eq!(total, 1);
+    let (p, total) = e.list_marks_page(0, 10, Some("zzz")).unwrap();
+    assert!(p.is_empty());
+    assert_eq!(total, 0);
+}
+
+#[test]
+fn routes_page_has_summaries_and_the_total() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    for i in 0..5 {
+        e.save_route(&Route {
+            id: Uuid::new_v4(),
+            name: format!("r{i}"),
+            points: vec![plain_mark("A", 0.0, 0.0), plain_mark("B", 0.0, 1.0)],
+        })
+        .unwrap();
+    }
+    let (p, total) = e.list_routes_page(0, 2).unwrap();
+    assert_eq!(total, 5);
+    assert_eq!(p.len(), 2);
+    assert_eq!(p[0].points, 2);
+    assert!((p[0].length_nm - 60.04).abs() < 0.01);
+    let (p, _) = e.list_routes_page(4, 2).unwrap();
+    assert_eq!(p.len(), 1);
+}
+
+fn insert_many_marks(db: &Path, n: usize) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    {
+        let mut ins = c
+            .prepare(
+                "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
+                 VALUES (?1, ?2, ?3, ?4, 'x', ?5, '2026-12-20T02:00:00Z')",
+            )
+            .unwrap();
+        let note = "n".repeat(500);
+        for i in 0..n {
+            // A 1000 × 100 grid over 10° × 10°; one mark every 0.01°.
+            let lat = 10.0 + (i / 1000 % 100) as f64 * 0.1;
+            let lon = 70.0 + (i % 1000) as f64 * 0.01;
+            ins.execute(rusqlite::params![
+                Uuid::new_v4().to_string(),
+                format!("mark {i}"),
+                lat,
+                lon,
+                note
+            ])
+            .unwrap();
+        }
+    }
+    c.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn marks_in_a_city_box_of_100k_marks_is_quick_and_the_watches_stay_free() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    e.set_boat_gps(true).unwrap();
+    let here = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    e.push_fix(live_fix(here));
+    let ticker = Ticker::start(&e);
+    let mut worst = std::time::Duration::ZERO;
+    let mut pressed = false;
+    let mut mob_took = std::time::Duration::ZERO;
+    for round in 0..20 {
+        let t = Instant::now();
+        // About 0.3° × 0.3°: 30 × 3 marks of the grid, plus its neighbours.
+        let (got, total) = e.marks_in_box(15.0, 73.0, 15.3, 73.3, 300).unwrap();
+        worst = worst.max(t.elapsed());
+        assert!(!got.is_empty() && got.len() <= 300);
+        assert_eq!(got.len(), total.min(300));
+        if round == 5 && !pressed {
+            let t = Instant::now();
+            let st = e.mark_mob();
+            mob_took = t.elapsed();
+            assert!(matches!(st, MobState::Active(_)));
+            pressed = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (tick_worst, ticks) = ticker.finish();
+    eprintln!("marks_in_box worst {worst:?}, tick {tick_worst:?}, mob {mob_took:?}");
+    assert!(
+        worst < std::time::Duration::from_millis(200),
+        "a box of 100k marks took {worst:?}"
+    );
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
+    assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
+}
+
+#[test]
+fn a_page_of_100k_marks_and_a_search_are_quick() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    let t = Instant::now();
+    let (p, total) = e.list_marks_page(50_000, 100, None).unwrap();
+    let took = t.elapsed();
+    assert_eq!((p.len(), total), (100, 100_000));
+    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+    let (p, total) = e.list_marks_page(0, 100, Some("mark 99999")).unwrap();
+    assert_eq!((names(&p), total), (vec!["mark 99999"], 1));
+}

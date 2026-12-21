@@ -151,6 +151,45 @@ fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     total
 }
 
+/// A waypoint row as read from SQL, before its text is parsed.
+struct WaypointRow(
+    String,
+    String,
+    f64,
+    f64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn waypoint_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WaypointRow> {
+    Ok(WaypointRow(
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
+}
+
+impl WaypointRow {
+    fn into_waypoint(self) -> Result<Waypoint> {
+        Ok(Waypoint {
+            id: parse_uuid(&self.0)?,
+            name: self.1,
+            pos: LatLon {
+                lat: self.2,
+                lon: self.3,
+            },
+            sym: self.4,
+            note: self.5,
+            created: self.6.as_deref().map(parse_time).transpose()?,
+        })
+    }
+}
+
 fn upsert_waypoint(conn: &Connection, w: &Waypoint) -> Result<()> {
     conn.execute(
         "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
@@ -419,6 +458,109 @@ impl Store {
         Ok(out)
     }
 
+    /// Marks inside the box, nearest the box centre first, at most `limit`,
+    /// and how many marks the box holds in all. A box with `west > east`
+    /// crosses 180° and is split into two ranges. Hidden import rows are
+    /// left out. Uses `idx_waypoints_pos`.
+    pub fn marks_in_box(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        limit: usize,
+    ) -> Result<(Vec<Waypoint>, usize)> {
+        if !(south.is_finite() && west.is_finite() && north.is_finite() && east.is_finite()) {
+            return Err(EngineError::InvalidInput("the box is not a number".into()));
+        }
+        let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
+        let mut width = east - west;
+        if width < 0.0 {
+            width += 360.0;
+        }
+        // Longitude ranges to read, and the box centre (lon wrapped).
+        let (ranges, clon): (Vec<(f64, f64)>, f64) = if width >= 360.0 {
+            (vec![(-180.0, 180.0)], wrap(west + 180.0))
+        } else {
+            let w = wrap(west);
+            let e = w + width;
+            let clon = wrap(w + width / 2.0);
+            if e > 180.0 {
+                (vec![(w, 180.0), (-180.0, e - 360.0)], clon)
+            } else {
+                (vec![(w, e)], clon)
+            }
+        };
+        let clat = (south + north) / 2.0;
+        let cos2 = clat.to_radians().cos().powi(2);
+        let mut total = 0usize;
+        let mut found: Vec<(f64, Waypoint)> = Vec::new();
+        for (lo, hi) in ranges {
+            let n: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM waypoints
+                 WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4",
+                params![south, north, lo, hi],
+                |r| r.get(0),
+            )?;
+            total += usize::try_from(n).unwrap_or(0);
+            let mut stmt = self.conn.prepare(
+                "SELECT id, name, lat, lon, sym, note, created,
+                        (lat - ?5) * (lat - ?5)
+                          + MIN(ABS(lon - ?6), 360.0 - ABS(lon - ?6))
+                            * MIN(ABS(lon - ?6), 360.0 - ABS(lon - ?6)) * ?7 AS d
+                 FROM waypoints
+                 WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
+                 ORDER BY d, rowid LIMIT ?8",
+            )?;
+            let rows = stmt.query_map(
+                params![south, north, lo, hi, clat, clon, cos2, limit as i64],
+                |r| Ok((waypoint_row(r)?, r.get::<_, f64>(7)?)),
+            )?;
+            for row in rows {
+                let (raw, d) = row?;
+                found.push((d, raw.into_waypoint()?));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.truncate(limit);
+        Ok((found.into_iter().map(|(_, w)| w).collect(), total))
+    }
+
+    pub fn list_marks_page(
+        &self,
+        offset: usize,
+        limit: usize,
+        query: Option<&str>,
+    ) -> Result<(Vec<Waypoint>, usize)> {
+        let pattern = query.filter(|q| !q.is_empty()).map(|q| {
+            format!(
+                "%{}%",
+                q.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        });
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM waypoints
+             WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')",
+            params![pattern],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, lat, lon, sym, note, created FROM waypoints
+             WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')
+             ORDER BY name COLLATE NOCASE, rowid LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |r| {
+            waypoint_row(r)
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?.into_waypoint()?);
+        }
+        Ok((out, usize::try_from(n).unwrap_or(0)))
+    }
+
     /// Deleting a waypoint that does not exist is not an error.
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
         self.conn
@@ -525,6 +667,55 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// One page of route summaries (oldest first) and the number of routes.
+    /// The points are read one at a time to measure the length, never kept.
+    pub fn list_routes_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<RouteSummary>, usize)> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM routes WHERE import_id IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name FROM routes WHERE import_id IS NULL
+             ORDER BY rowid LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, name) = row?;
+            let mut pts = self
+                .conn
+                .prepare("SELECT lat, lon FROM route_points WHERE route_id = ?1 ORDER BY idx")?;
+            let mut prev: Option<LatLon> = None;
+            let (mut length_nm, mut count) = (0.0, 0usize);
+            let mut it = pts.query([&key])?;
+            while let Some(r) = it.next()? {
+                let p = LatLon {
+                    lat: r.get(0)?,
+                    lon: r.get(1)?,
+                };
+                if let Some(q) = prev {
+                    length_nm += distance_nm(q, p);
+                }
+                prev = Some(p);
+                count += 1;
+            }
+            out.push(RouteSummary {
+                id: parse_uuid(&key)?,
+                name,
+                length_nm,
+                points: count,
+            });
+        }
+        Ok((out, usize::try_from(total).unwrap_or(0)))
     }
 
     /// Deleting a route that does not exist is not an error.

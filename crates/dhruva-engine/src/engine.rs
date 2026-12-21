@@ -1840,6 +1840,39 @@ impl Engine {
         lock(&self.inner.aux).list_waypoints()
     }
 
+    /// Marks in a box, nearest its centre first, and how many it holds.
+    /// Reads on the second connection.
+    pub fn marks_in_box(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        limit: usize,
+    ) -> Result<(Vec<Waypoint>, usize)> {
+        lock(&self.inner.aux).marks_in_box(south, west, north, east, limit)
+    }
+
+    /// One page of marks by name, with a name search. Reads on the second
+    /// connection.
+    pub fn list_marks_page(
+        &self,
+        offset: usize,
+        limit: usize,
+        query: Option<&str>,
+    ) -> Result<(Vec<Waypoint>, usize)> {
+        lock(&self.inner.aux).list_marks_page(offset, limit, query)
+    }
+
+    /// One page of route summaries. Reads on the second connection.
+    pub fn list_routes_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<RouteSummary>, usize)> {
+        lock(&self.inner.aux).list_routes_page(offset, limit)
+    }
+
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
         lock(&self.inner.core).store.delete_waypoint(id)
     }
