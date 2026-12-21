@@ -11,11 +11,9 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-21-tides-and-currents-design.md`. Research: `docs/superpowers/specs/2026-12-21-opencpn-tides-and-data-notes.md` (§2.2 holds the 2025 file check). Project rules: `CLAUDE.md`.
 
-**Reference code to port (read, do not copy blindly; reading is fine, do not build or run it):**
+**Reference code to port (read, do not copy blindly):**
 - OpenCPN master `6994b847`, `gui/src/tcmgr.cpp`, `gui/include/gui/tcmgr.h`, `gui/src/tcds_binary_harmonic.cpp`, `gui/src/tcds_ascii_harmonic.cpp`, `gui/src/tc_win.cpp`. libtcd (public domain) starts at `tcmgr.cpp:1122`: `read_tide_db_header` 4799, `unpack_partial_tide_record` 4686, `unpack_tide_record` 6401, `bit_unpack` 7335, `signed_bit_unpack` 7427. Prediction: `time2tide`/`blend_tide` 387–525, `BOGUS_amplitude` 67–82, `time2asecondary` 185–339.
-- libtcd 2.2.7 (`tide_db.c`, `bit_pack.c`): the authoritative TCD layout.
-- XTide 2.16 `libxtide/`: `HarmonicsFile.cc` (how a TCD record becomes a constituent set; the meridian: "To compensate for a negative meridian requires a positive offset", line ~324), `ConstituentSet.cc` (prediction, year blending), `SubordinateStation.cc` and `Offsets.cc` (subordinate stations).
-- Local copies for the build sessions: the `tides-ref/` folder in the session notes folder (path given in each task brief). Keep the GPL v2+ notice of OpenCPN/XTide code you port (David S. Register; David Flater; Jean-Pierre Lapointe algorithm) in a comment at the top of the ported file.
+- Local copies for the build sessions: the `tides-ref/` folder in the session notes folder (path given in each task brief). XTide and libtcd sources are not used (user's decision); OpenCPN's copy of libtcd and its port of XTide's code are the reference. Keep the GPL v2+ notice of OpenCPN/XTide code you port (David S. Register; David Flater; Jean-Pierre Lapointe algorithm) in a comment at the top of the ported file.
 
 **Tolerances are fixed by the plan.** If a comparison with NOAA fails, find the cause first (systematic debugging). Do not widen a limit; if one truly must move, report it to the controller with the measured errors, and never past 15 min for the meridian or subordinate tests.
 
