@@ -233,47 +233,134 @@ fn most_cells_and_bytes_per_zoom() {
     }
 }
 
+/// Paint the `n` x `n` tiles around the tile `centre` into one Day image.
+fn grid_image(e: &Engine, centre: TileId, n: u32, out: &Path) -> usize {
+    let mut canvas = tiny_skia::Pixmap::new(256 * n, 256 * n).unwrap();
+    canvas.fill(tiny_skia::Color::WHITE);
+    let mut items = 0;
+    for dy in 0..n {
+        for dx in 0..n {
+            let (x, y) = (
+                (centre.x + dx).saturating_sub(n / 2),
+                (centre.y + dy).saturating_sub(n / 2),
+            );
+            let Some(bytes) = e.vector_tile(centre.z, x, y, LOGICAL_PX_PER_MM).unwrap() else {
+                continue;
+            };
+            let list = DrawList::decode(&bytes).unwrap();
+            items += list.items.len();
+            let mut t = tiny_skia::Pixmap::new(256, 256).unwrap();
+            t.fill(tiny_skia::Color::WHITE);
+            paint(
+                &list,
+                Library::builtin(),
+                ColourMode::Day,
+                LOGICAL_PX_PER_MM,
+                &mut t,
+            );
+            canvas.draw_pixmap(
+                (dx * 256) as i32,
+                (dy * 256) as i32,
+                t.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    image::RgbaImage::from_raw(256 * n, 256 * n, canvas.data().to_vec())
+        .unwrap()
+        .save(out)
+        .unwrap();
+    items
+}
+
+/// Land, depth areas and coast lines around `at`, by tapping it.
+fn coast_score(e: &Engine, at: LatLon, z: u8) -> usize {
+    let Ok(o) = e.objects_at(at, f64::from(z), 200.0, LOGICAL_PX_PER_MM) else {
+        return 0;
+    };
+    ["LNDARE", "DEPARE", "COALNE", "SOUNDG"]
+        .iter()
+        .filter(|c| o.objects.iter().any(|ob| ob.class == **c))
+        .count()
+}
+
 #[test]
 #[ignore = "needs DHRUVA_TEST_CM93"]
 fn corner_image() {
+    use dhruva_core::Bounds;
     let Some(root) = root() else { return };
     let (_dir, e) = open(&root);
-    let z = zoom_of(Level::E).expect("a zoom draws E");
+    let z_e = zoom_of(Level::E).expect("a zoom draws E");
+    let z_d = zoom_of(Level::D).expect("a zoom draws D");
     let mut pool = Vec::new();
     for b in blocks(&root) {
         pool.extend(cell_indices(&b, Level::E));
     }
-    // A tile at a cell's south-west corner has cell borders in it. Take the
-    // first corner that draws.
-    for idx in pool.iter().take(40) {
-        let (lat, lon) = cell_origin(*idx, Level::E);
-        let t = tile_at(LatLon { lat, lon }, z);
-        let Some(bytes) = e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM).unwrap() else {
-            continue;
-        };
-        let list = DrawList::decode(&bytes).unwrap();
-        let mut canvas = tiny_skia::Pixmap::new(256, 256).unwrap();
-        canvas.fill(tiny_skia::Color::WHITE);
-        paint(
-            &list,
-            Library::builtin(),
-            ColourMode::Day,
-            LOGICAL_PX_PER_MM,
-            &mut canvas,
-        );
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cm93_corner.png");
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-        let img = image::RgbaImage::from_raw(256, 256, canvas.data().to_vec()).unwrap();
-        img.save(&out).unwrap();
+    let have: std::collections::HashSet<u32> = pool.iter().copied().collect();
+    // Corners where four E cells meet, away from the poles' ice.
+    let mut corners: Vec<(u32, LatLon)> = pool
+        .iter()
+        .filter_map(|&idx| {
+            let (lat, lon) = cell_origin(idx, Level::E);
+            let eps = 0.0005;
+            let around = dhruva_cm93::cells_meeting(
+                &Bounds {
+                    south: lat - eps,
+                    west: lon - eps,
+                    north: lat + eps,
+                    east: lon + eps,
+                },
+                Level::E,
+            );
+            (lat.abs() < 60.0 && around.len() == 4 && around.iter().all(|i| have.contains(i)))
+                .then_some((idx, LatLon { lat, lon }))
+        })
+        .collect();
+    assert!(!corners.is_empty(), "no corner with four E cells");
+    // Fixed-seed sample, so the pick repeats.
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut best: Option<(usize, LatLon)> = None;
+    for _ in 0..150 {
+        let i = (rng.next() as usize) % corners.len();
+        let (_, p) = corners.swap_remove(i);
+        let t = tile_at(p, z_e);
+        let score = coast_score(&e, p, z_e);
         eprintln!(
-            "corner at {lat:.4}, {lon:.4}: tile {}/{}/{}, {} items -> {}",
-            t.z,
-            t.x,
-            t.y,
-            list.items.len(),
-            out.canonicalize().unwrap().display()
+            "candidate {:.4}, {:.4} tile {}/{}/{} score {score}",
+            p.lat, p.lon, t.z, t.x, t.y
         );
-        return;
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, p));
+        }
+        if score == 4 || corners.is_empty() {
+            break;
+        }
     }
-    panic!("none of the first E-cell corners drew a tile");
+    let (score, p) = best.unwrap();
+    let t = tile_at(p, z_e);
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let e_png = out_dir.join("cm93_corner_e.png");
+    let items = grid_image(&e, t, 3, &e_png);
+    eprintln!(
+        "E corner at {:.4}, {:.4} (score {score}/4): tiles around {}/{}/{}, {items} items -> {}",
+        p.lat,
+        p.lon,
+        t.z,
+        t.x,
+        t.y,
+        e_png.canonicalize().unwrap().display()
+    );
+    let td = tile_at(p, z_d);
+    let d_png = out_dir.join("cm93_coast_d.png");
+    let items = grid_image(&e, td, 3, &d_png);
+    eprintln!(
+        "D view: tiles around {}/{}/{}, {items} items -> {}",
+        td.z,
+        td.x,
+        td.y,
+        d_png.canonicalize().unwrap().display()
+    );
 }
