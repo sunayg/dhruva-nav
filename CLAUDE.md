@@ -54,6 +54,9 @@ any large change. Later designs and plans sit next to it in
 - Distances in nautical miles (`_nm`), speeds in knots (`_kn`), bearings in
   degrees true 0–360 (`_deg`), anchor radius and accuracy in metres (`_m`).
   Put the unit in the name.
+- Magnetic bearings end in `_mag_deg`; variation is `var_deg`, east
+  positive. Plain `_deg` is always true. Nothing magnetic is stored, and no
+  alarm or route logic uses magnetic values.
 - 1 nm = 1852 m (`M_PER_NM`). Earth radius 3440.065 nm.
 - Chart tiles: 256 px Web Mercator, XYZ (y down). MBTiles rows are TMS:
   `tile_row = 2^z - 1 - y`.
@@ -73,9 +76,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
 ## Floors that hold in every size
 - Tap targets at least 40 × 40 px (48 px or more in Comfortable).
 - Instrument numbers never under 40 px.
-- Safety strips (anchor watch, GPS off, restore error, monitor lost,
-  sound may be on), the alarm screen and the SIMULATOR banner never fold
-  or hide.
+- Safety strips (anchor watch, man overboard, GPS off, restore error,
+  monitor lost, sound may be on), the alarm and MOB screens and the
+  SIMULATOR banner never fold or hide.
 - The alarm's Stop button stays full size (56 px).
 - Night mode: no white anywhere. Screens are red on black; vector charts
   use the S-52 night colours. Day, Dusk and Night apply to every screen
