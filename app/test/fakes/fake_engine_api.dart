@@ -691,6 +691,9 @@ class FakeEngineApi extends EngineApi {
   );
   final mobCalls = <String>[];
   Object? clearMobError;
+
+  /// When set, [markMob] throws it (the engine cannot really fail here).
+  Object? markMobError;
   String? mobRestoreErrorText;
 
   /// Set the MOB state and send it as an event.
@@ -712,9 +715,21 @@ class FakeEngineApi extends EngineApi {
   @override
   MobStateDto markMob() {
     mobCalls.add('markMob');
+    final fail = markMobError;
+    if (fail != null) throw fail;
     final marks = [...mob.marks, _mobMark(mob.marks.length + 1)];
+    // A press while active brings the Press cause back, unacknowledged, and
+    // sounds again; other causes stay as they are.
     final causes = mob.active
-        ? mob.causes
+        ? [
+            for (final c in mob.causes)
+              if (c.kind == MobCauseKind.press)
+                const MobCauseDto(kind: MobCauseKind.press, acknowledged: false)
+              else
+                c,
+            if (!mob.causes.any((c) => c.kind == MobCauseKind.press))
+              const MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
+          ]
         : const [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)];
     emitMob(
       MobStateDto(
@@ -807,8 +822,11 @@ class FakeEngineApi extends EngineApi {
                 number: m.number,
                 pressedAtMs: m.pressedAtMs,
                 pos: to,
+                filledLateS: m.filledLateS,
                 simulated: m.simulated,
                 accuracyM: m.accuracyM,
+                lastKnown: m.lastKnown,
+                lastKnownAgeS: m.lastKnownAgeS,
               )
             else
               m,

@@ -380,4 +380,14 @@ void main() {
     );
     expect(m.details.audioAttributesUsage, AudioAttributesUsage.alarm);
   });
+
+  test('service_start_texts_do_not_say_anchor', () async {
+    // The service also runs for a MOB: its texts name neither watch.
+    expect(serviceStartTimeoutText.toLowerCase(), isNot(contains('anchor')));
+    service.failStart = StateError('boom');
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, contains('boom'));
+    expect(hub.serviceError!.toLowerCase(), isNot(contains('anchor')));
+  });
 }

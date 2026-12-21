@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The app-wide man-overboard (MOB) watch: follows the engine's MOB state
+/// and drives the shared [AlarmHub] (service, sound, lock screen). The
+/// engine decides every alarm; this only shows and sounds what it decided.
+///
+/// Pressing MOB is never refused and never throws. Nothing here may let a
+/// failure (the engine, the sound, the service) stop the next press.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../alarm/alarm_hub.dart';
+import '../engine/engine_api.dart';
+
+/// How long the MOB button is held before it marks.
+const mobHoldDuration = Duration(seconds: 1);
+
+/// The engine sends a MOB event every tick (1 s) while a MOB is active.
+/// This long without one, the engine's MOB stage is stuck.
+const mobSilenceLimit = Duration(seconds: 5);
+
+/// After the crew silenced the "not monitored" alarm, it sounds again after
+/// this long if the MOB is still not monitored.
+const resoundMobAfter = Duration(minutes: 2);
+
+const mobMonitorLostText =
+    "MOB NOT MONITORED — Dhruva's engine stopped sending updates. "
+    'Restart Dhruva.';
+
+/// Told when stopping the sound failed.
+const mobSoundMayBeOnText = 'Sound may still be on — tap Silence again.';
+
+const _inactive = MobStateDto(
+  active: false,
+  marks: [],
+  causes: [],
+  sounding: false,
+  elapsedS: 0,
+  restored: false,
+  simulatorNote: false,
+);
+
+String _errorText(Object e) => switch (e) {
+  BridgeError(message: '') => 'engine error: ${e.kind.name}',
+  BridgeError() => e.message,
+  _ => '$e',
+};
+
+/// Why the alarm sounds, in capitals so it reads from across a cabin.
+String mobReason(MobStateDto s) {
+  final c =
+      s.causes.where((c) => !c.acknowledged).firstOrNull ??
+      s.causes.firstOrNull;
+  return switch (c?.kind) {
+    MobCauseKind.gpsLost => 'MAN OVERBOARD — GPS LOST',
+    MobCauseKind.poorAccuracy => 'MAN OVERBOARD — POOR GPS ACCURACY',
+    MobCauseKind.stateLost => 'MAN OVERBOARD — SAVED POSITION LOST',
+    _ => 'MAN OVERBOARD',
+  };
+}
+
+class MobWatch extends ChangeNotifier {
+  MobWatch({required this.api, required this.hub});
+
+  final EngineApi api;
+
+  /// Owns the background service and the sound, shared with the anchor
+  /// watch. Not disposed here.
+  final AlarmHub hub;
+
+  StreamSubscription<EngineEventDto>? _sub;
+  StreamSubscription<void>? _playerSub;
+  StreamSubscription<void>? _recoveredSub;
+
+  /// The engine's latest MOB state.
+  MobStateDto state = _inactive;
+
+  /// Why the saved MOB could not be restored at start-up.
+  String? restoreError;
+
+  /// The last failed call (press, silence, clear, move, target), until the
+  /// next one works.
+  String? error;
+
+  /// A problem with the alarm sound, until the sound works: it failed to
+  /// start (stay on watch) or to stop (it may still be on).
+  String? soundError;
+
+  /// The MOB screen is up. True on a new press, a restored MOB, or a new
+  /// unacknowledged cause; [showChart] shrinks it to the strip.
+  bool showFullScreen = false;
+
+  /// Stopping the sound failed: it may still be on.
+  bool soundMayBeOn = false;
+
+  bool get active => state.active;
+  bool get sounding => state.sounding;
+
+  /// Why the background service could not start.
+  String? get serviceError => hub.serviceError;
+  String? get notificationWarning => hub.notificationWarning;
+
+  /// The engine's event stream ended.
+  bool _eventsDone = false;
+
+  /// No MOB event for [mobSilenceLimit] while a MOB is active.
+  bool _silent = false;
+  Timer? _watchdog;
+
+  /// The crew silenced the "not monitored" alarm.
+  bool _lostAcked = false;
+  Timer? _resound;
+
+  /// The engine's events no longer reach the watch while a MOB is active.
+  bool get monitorLost => state.active && (_eventsDone || _silent);
+
+  /// The sound is wanted on (set when asked, so a failed play is retried).
+  bool _soundOn = false;
+  String _soundReason = '';
+  bool _overLock = false;
+  bool _disposed = false;
+
+  /// Subscribe to engine events FIRST, then read the state, as the anchor
+  /// watch does. Never throws.
+  void start() {
+    try {
+      _sub = api.events().listen(
+        _onEvent,
+        onError: _onStreamError,
+        onDone: _onEventsDone,
+      );
+    } catch (e) {
+      debugPrint('MOB watch: no engine events: $e');
+      scheduleMicrotask(_onEventsDone);
+    }
+    hub.addListener(_notify);
+    _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    _recoveredSub = hub.recovered.listen((_) {
+      if (soundError == null || !_soundOn) return;
+      soundError = null;
+      _notify();
+    });
+    try {
+      restoreError = api.mobRestoreError();
+    } catch (e) {
+      restoreError = _errorText(e);
+    }
+    try {
+      _apply(api.mobState(), heard: true);
+    } catch (e) {
+      // The MOB may be active but unseen: say so where the crew will see it.
+      debugPrint('MOB watch: could not read the state: $e');
+      restoreError ??= 'Could not read the MOB state: ${_errorText(e)}';
+      _notify();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    hub.removeListener(_notify);
+    _sub?.cancel();
+    _playerSub?.cancel();
+    _recoveredSub?.cancel();
+    _watchdog?.cancel();
+    _resound?.cancel();
+    super.dispose();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  // Engine events.
+
+  void _onEvent(EngineEventDto e) {
+    if (e.kind != EngineEventKind.mob) return;
+    final s = e.mob;
+    if (s == null) return;
+    try {
+      _apply(s, heard: true);
+    } catch (err, st) {
+      debugPrint('MOB watch: applying a state failed: $err\n$st');
+    }
+  }
+
+  void _onStreamError(Object e) =>
+      debugPrint('MOB watch: engine event error: $e');
+
+  void _onEventsDone() {
+    debugPrint('MOB watch: engine events ended; a MOB is unmonitored');
+    _eventsDone = true;
+    _syncSound();
+    _notify();
+  }
+
+  void _onWatchdog() {
+    _watchdog = null;
+    if (!state.active || _silent) return;
+    debugPrint('MOB watch: no MOB event for $mobSilenceLimit; unmonitored');
+    _silent = true;
+    _syncSound();
+    _notify();
+  }
+
+  /// Take a new engine state. Never throws.
+  void _apply(MobStateDto s, {bool heard = false}) {
+    final before = state;
+    state = s;
+    if (heard) {
+      _silent = false;
+      _watchdog?.cancel();
+      _watchdog = s.active ? Timer(mobSilenceLimit, _onWatchdog) : null;
+    }
+    if (!s.active) {
+      _watchdog?.cancel();
+      _watchdog = null;
+      _silent = false;
+      showFullScreen = false;
+    } else if (!before.active) {
+      showFullScreen = true;
+    } else if (_newUnacknowledged(before, s)) {
+      showFullScreen = true;
+    }
+    try {
+      hub.setActive(AlarmKind.mob, s.active);
+    } catch (e) {
+      debugPrint('MOB watch: telling the hub failed: $e');
+    }
+    _syncSound();
+    _notify();
+  }
+
+  /// [after] has an unacknowledged cause [before] did not.
+  bool _newUnacknowledged(MobStateDto before, MobStateDto after) {
+    final had = {
+      for (final c in before.causes)
+        if (!c.acknowledged) c.kind,
+    };
+    return after.causes.any((c) => !c.acknowledged && !had.contains(c.kind));
+  }
+
+  // The sound and the lock screen.
+
+  /// Bring the hub in line with the state: sounding by the engine, or the
+  /// monitor lost and not silenced. Never throws.
+  void _syncSound() {
+    final lost = monitorLost;
+    if (!lost) {
+      _lostAcked = false;
+      _resound?.cancel();
+      _resound = null;
+    }
+    final want = state.active && (state.sounding || (lost && !_lostAcked));
+    final text = state.sounding ? mobReason(state) : mobMonitorLostText;
+    if (want) {
+      if (!_soundOn) {
+        _soundOn = true;
+        _soundReason = text;
+        unawaited(_play());
+      } else if (soundError != null) {
+        // The sound failed: ask the player again on every update.
+        _soundReason = text;
+        unawaited(_play());
+      } else if (_soundReason != text) {
+        _soundReason = text;
+        try {
+          hub.updateAlarm(AlarmKind.mob, text);
+        } catch (e) {
+          debugPrint('MOB watch: updating the alarm failed: $e');
+        }
+      }
+    } else if (_soundOn || soundMayBeOn) {
+      _soundOn = false;
+      unawaited(_stopSound());
+    }
+    _syncLockScreen();
+  }
+
+  void _syncLockScreen() {
+    final on = state.active && (_soundOn || showFullScreen);
+    if (_overLock == on) return;
+    _overLock = on;
+    try {
+      unawaited(
+        hub.showOverLockScreen(AlarmKind.mob, on).catchError((Object e) {
+          debugPrint('MOB watch: lock screen setting failed: $e');
+        }),
+      );
+    } catch (e) {
+      debugPrint('MOB watch: lock screen setting failed: $e');
+    }
+  }
+
+  Future<void> _play() async {
+    try {
+      await hub.sound(AlarmKind.mob, _soundReason);
+      if (_soundOn && soundError != null) {
+        soundError = null;
+        _notify();
+      }
+    } catch (e) {
+      if (!_soundOn) return;
+      soundError = 'THE MOB ALARM SOUND FAILED ($e). Stay on watch.';
+      _notify();
+    }
+  }
+
+  Future<void> _stopSound() async {
+    try {
+      await hub.silence(AlarmKind.mob);
+      soundMayBeOn = false;
+      if (!_soundOn) soundError = null;
+    } catch (e) {
+      if (_soundOn) return; // sounding again: the next stop retries
+      soundMayBeOn = true;
+      soundError =
+          'The alarm sound could not be stopped ($e). '
+          '$mobSoundMayBeOnText';
+    }
+    _notify();
+  }
+
+  /// The sound stopped by itself (audio focus, a player error): sound
+  /// again while the alarm is on.
+  void _onPlayerInterrupted() {
+    if (!_soundOn) return;
+    unawaited(_play());
+  }
+
+  // What the crew does.
+
+  /// Press MOB. Never throws and is never refused; pressing during an
+  /// active MOB is a second mark.
+  void press() {
+    try {
+      final s = api.markMob();
+      error = null;
+      showFullScreen = true;
+      _apply(s, heard: true);
+    } catch (e, st) {
+      debugPrint('MOB watch: markMob failed: $e\n$st');
+      error = 'MOB could not be marked: ${_errorText(e)}. Press again.';
+      _notify();
+    }
+  }
+
+  /// Silence the alarm. The MOB stays active.
+  void silence() {
+    try {
+      api.silenceMob();
+      error = null;
+    } catch (e) {
+      error = 'Could not silence MOB: ${_errorText(e)}.';
+    }
+    if (monitorLost && !state.sounding) {
+      // Acknowledge the "not monitored" alarm, and sound it again later.
+      _lostAcked = true;
+      _resound?.cancel();
+      _resound = Timer(resoundMobAfter, () {
+        _resound = null;
+        _lostAcked = false;
+        _syncSound();
+      });
+    }
+    _readBack();
+    _syncSound(); // also tries again to stop a sound that failed to stop
+    _notify();
+  }
+
+  /// Read the state back rather than wait for an event, which may never
+  /// come if the stream has ended.
+  void _readBack() {
+    try {
+      _apply(api.mobState());
+    } catch (e) {
+      debugPrint('MOB watch: reading the state failed: $e');
+    }
+  }
+
+  /// The MOB screen shrinks to the strip.
+  void showChart() {
+    showFullScreen = false;
+    _syncLockScreen();
+    _notify();
+  }
+
+  /// Clear the MOB (saves its marks). Null, with [error] set, on failure:
+  /// the MOB stays active.
+  Future<MobClearReportDto?> clear() async {
+    try {
+      final report = api.clearMob();
+      error = null;
+      _readBack();
+      _notify();
+      return report;
+    } catch (e) {
+      error = 'Could not clear MOB: ${_errorText(e)}. It is still on.';
+      _notify();
+      return null;
+    }
+  }
+
+  void setTarget(String id) {
+    try {
+      api.setMobTarget(id);
+      error = null;
+    } catch (e) {
+      error = 'Could not change the MOB target: ${_errorText(e)}.';
+    }
+    _readBack();
+    _notify();
+  }
+
+  /// Null on success, else the message to show.
+  String? moveMark(String id, LatLonDto to) {
+    try {
+      api.moveMobMark(id, to);
+    } catch (e) {
+      return 'Could not move the mark: ${_errorText(e)}.';
+    }
+    _readBack();
+    return null;
+  }
+
+  /// Ctrl+Space or Pause marks (key down only, not repeat). True when used.
+  bool handleKey(KeyEvent e) {
+    if (e is! KeyDownEvent) return false;
+    final key = e.logicalKey;
+    final mark =
+        key == LogicalKeyboardKey.pause ||
+        (key == LogicalKeyboardKey.space &&
+            HardwareKeyboard.instance.isControlPressed);
+    if (!mark) return false;
+    press();
+    return true;
+  }
+}

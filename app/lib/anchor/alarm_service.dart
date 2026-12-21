@@ -353,7 +353,7 @@ class AndroidAlarmService implements AlarmService {
         );
       }
       if (result is ServiceRequestFailure) {
-        return 'The background anchor watch could not start '
+        return 'The alarm service could not start '
             '(${result.error}). Keep Dhruva open with the screen on.';
       }
       _beat?.cancel();
@@ -367,7 +367,7 @@ class AndroidAlarmService implements AlarmService {
       await _updateNotification();
       return null;
     } catch (e) {
-      return 'The background anchor watch could not start ($e). '
+      return 'The alarm service could not start ($e). '
           'Keep Dhruva open with the screen on.';
     }
   }

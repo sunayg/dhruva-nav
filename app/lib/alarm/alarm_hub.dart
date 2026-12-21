@@ -29,7 +29,7 @@ const serviceCallTimeout = Duration(seconds: 10);
 /// Told on the anchor page and chart when the service did not start in
 /// time.
 const serviceStartTimeoutText =
-    'The background anchor watch did not start in time. '
+    'The alarm service did not start in time. '
     'Keep Dhruva open with the screen on.';
 
 class AlarmHub extends ChangeNotifier {
@@ -117,7 +117,7 @@ class AlarmHub extends ChangeNotifier {
           unawaited(start.then(_afterLateStart, onError: (_) {}));
         } catch (e) {
           err =
-              'The background anchor watch could not start ($e). '
+              'The alarm service could not start ($e). '
               'Keep Dhruva open with the screen on.';
         }
         String? warning;

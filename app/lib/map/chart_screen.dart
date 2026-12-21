@@ -20,6 +20,7 @@ import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
+import '../mob/mob_watch.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
@@ -43,6 +44,7 @@ class ChartScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.watch,
+    required this.mob,
     required this.mode,
     required this.onCycleMode,
     required this.modeListenable,
@@ -64,6 +66,9 @@ class ChartScreen extends StatefulWidget {
 
   /// The app-wide anchor watch (owned by DhruvaApp).
   final AnchorWatch watch;
+
+  /// The app-wide MOB watch (owned by DhruvaApp).
+  final MobWatch mob;
   final ColourModeDto mode;
   final VoidCallback onCycleMode;
 
@@ -1059,6 +1064,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             onMenu: _openMenu,
                             onCycleMode: widget.onCycleMode,
                             onCentre: _onCentrePressed,
+                            onMob: widget.mob.press,
                           ),
                         ),
                       ),

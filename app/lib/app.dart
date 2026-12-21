@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
+import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +14,7 @@ import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
+import 'mob/mob_watch.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
@@ -78,6 +80,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// by the anchor watch and the MOB watch.
   late final AlarmHub _hub;
 
+  /// The app-wide man-overboard watch; Ctrl+Space and Pause mark it from
+  /// anywhere, even with a text field focused.
+  late final MobWatch _mob;
+
   @override
   void initState() {
     super.initState();
@@ -86,10 +92,14 @@ class _DhruvaAppState extends State<DhruvaApp> {
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
     );
     _watch = AnchorWatch(api: widget.api, hub: _hub)..start();
+    _mob = MobWatch(api: widget.api, hub: _hub)..start();
+    HardwareKeyboard.instance.addHandler(_mob.handleKey);
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_mob.handleKey);
+    _mob.dispose();
     _watch.dispose();
     _hub.dispose();
     _modeNotifier.dispose();
@@ -165,6 +175,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     home: ChartScreen(
       api: widget.api,
       watch: _watch,
+      mob: _mob,
       mode: _mode,
       onCycleMode: _cycleMode,
       modeListenable: _modeNotifier,

@@ -3,10 +3,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_button.dart';
 import '../theme.dart';
 import 'group_button.dart';
 
-/// The chart group button, then Menu, Colour and Centre over the chart: big
+/// The MOB button first, the chart group button, then Menu, Colour and Centre over the chart: big
 /// round buttons in Comfortable, a slim toolbar in Compact. Same keys and
 /// tooltips in both.
 ///
@@ -23,6 +24,7 @@ class MapButtons extends StatelessWidget {
     required this.onMenu,
     required this.onCycleMode,
     required this.onCentre,
+    required this.onMob,
   });
 
   final ColourModeDto mode;
@@ -36,6 +38,10 @@ class MapButtons extends StatelessWidget {
   final VoidCallback onMenu;
   final VoidCallback onCycleMode;
   final VoidCallback onCentre;
+
+  /// The MOB button was held long enough. The button is first, outside
+  /// anything that folds, and never hidden.
+  final VoidCallback onMob;
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
@@ -76,9 +82,11 @@ class MapButtons extends StatelessWidget {
     final gap = sizes.mapButtonGap;
     // Comfortable: four round buttons with gaps. Compact: the group button,
     // a gap, then the toolbar of three.
-    final oneColumn = sizes.isCompact
-        ? 4 * sizes.fab + gap
-        : 4 * sizes.fab + 3 * gap;
+    final oneColumn =
+        sizes.mobButton +
+        gap +
+        (sizes.isCompact ? 4 * sizes.fab + gap : 4 * sizes.fab + 3 * gap);
+    final mob = MobButton(onPressed: onMob);
     final group = GroupButton(
       key: const Key('groupButton'),
       name: groupName,
@@ -97,6 +105,7 @@ class MapButtons extends StatelessWidget {
     );
     if (!sizes.isCompact) {
       return column(gap, [
+        mob,
         group,
         for (final (key, tip, icon, onTap) in buttons)
           FloatingActionButton(
@@ -110,6 +119,7 @@ class MapButtons extends StatelessWidget {
     }
     final theme = Theme.of(context);
     return column(gap, [
+      mob,
       group,
       Material(
         color: theme.extension<DhruvaColors>()!.panel,

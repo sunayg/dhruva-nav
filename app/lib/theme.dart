@@ -24,6 +24,8 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.bannerBackground,
     required this.bannerText,
     required this.warning,
+    required this.mob,
+    required this.onMob,
   });
 
   /// Boat icon fill and outline.
@@ -40,6 +42,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   /// Cautions that are not alarms (for example a compass that may be
   /// unreliable). Night uses a brighter red, never another hue.
   final Color warning;
+
+  /// The man-overboard button: its disc, and the symbol and ring on it.
+  final Color mob;
+  final Color onMob;
 
   @override
   DhruvaColors copyWith() => this;
@@ -58,6 +64,8 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       )!,
       bannerText: Color.lerp(bannerText, other.bannerText, t)!,
       warning: Color.lerp(warning, other.warning, t)!,
+      mob: Color.lerp(mob, other.mob, t)!,
+      onMob: Color.lerp(onMob, other.onMob, t)!,
     );
   }
 }
@@ -95,6 +103,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gap,
     required this.gapLarge,
     required this.noteBorder,
+    required this.mobButton,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -125,6 +134,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gap: 12,
     gapLarge: 16,
     noteBorder: 3,
+    mobButton: 64,
   );
 
   static const compact = DhruvaSizes._(
@@ -155,6 +165,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gap: 8,
     gapLarge: 12,
     noteBorder: 2,
+    mobButton: 48,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -228,6 +239,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The width of the border round a note or caution box.
   final double noteBorder;
 
+  /// The man-overboard button: round, and its whole area is the hold target.
+  final double mobButton;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 
@@ -274,6 +288,8 @@ abstract final class DhruvaTheme {
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFF8A5300),
+        mob: Color(0xFFC62828),
+        onMob: Color(0xFFFFFFFF),
       ),
     ),
     ColourModeDto.dusk => _build(
@@ -291,6 +307,8 @@ abstract final class DhruvaTheme {
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFFFFB300),
+        mob: Color(0xFFB71C1C),
+        onMob: Color(0xFFE0C48A),
       ),
     ),
     ColourModeDto.night => _build(
@@ -308,6 +326,8 @@ abstract final class DhruvaTheme {
         bannerBackground: _black,
         bannerText: nightRed,
         warning: Color(0xFFFF0000),
+        mob: nightRed,
+        onMob: _black,
       ),
     ),
   };

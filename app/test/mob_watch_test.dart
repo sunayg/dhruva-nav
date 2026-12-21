@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/mob/mob_watch.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'fakes/fake_alarm.dart';
+import 'fakes/fake_engine_api.dart';
+
+MobStateDto _mob({
+  bool active = true,
+  bool sounding = true,
+  List<MobCauseDto> causes = const [
+    MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
+  ],
+  bool restored = false,
+}) => MobStateDto(
+  active: active,
+  marks: active
+      ? const [
+          MobMarkDto(
+            id: 'mob-mark-1',
+            number: 1,
+            pressedAtMs: 0,
+            pos: LatLonDto(lat: 10, lon: 70),
+            simulated: false,
+          ),
+        ]
+      : const [],
+  targetId: active ? 'mob-mark-1' : null,
+  causes: active ? causes : const [],
+  sounding: active && sounding,
+  elapsedS: 0,
+  restored: restored,
+  simulatorNote: false,
+);
+
+void main() {
+  late FakeEngineApi api;
+  late FakeAlarmService service;
+  late FakeAlarmPlayer player;
+  late AlarmHub hub;
+  late MobWatch watch;
+
+  setUp(() {
+    api = FakeEngineApi();
+    service = FakeAlarmService();
+    player = FakeAlarmPlayer();
+    hub = AlarmHub(service: service, player: player);
+    watch = MobWatch(api: api, hub: hub);
+  });
+  tearDown(() {
+    hub.dispose();
+    return api.close();
+  });
+
+  /// A widget test that disposes the watch before the pending-timer check,
+  /// which runs before tearDown.
+  void mobTest(String name, Future<void> Function(WidgetTester) body) =>
+      testWidgets(name, (tester) async {
+        // Made here, not in setUp: setUp runs outside the test's fake
+        // clock, so its streams and timers would not follow tester.pump.
+        api = FakeEngineApi();
+        service = FakeAlarmService();
+        player = FakeAlarmPlayer();
+        hub = AlarmHub(service: service, player: player);
+        watch = MobWatch(api: api, hub: hub);
+        try {
+          await body(tester);
+        } finally {
+          watch.dispose();
+        }
+      });
+
+  Future<void> settle(WidgetTester tester, [int ms = 1]) =>
+      tester.pump(Duration(milliseconds: ms));
+
+  group('state', () {
+    mobTest('start_reads_state_and_restore_error', (tester) async {
+      api.mob = _mob(restored: true);
+      api.mobRestoreErrorText = 'bad row';
+      watch.start();
+      await settle(tester);
+      expect(watch.active, isTrue);
+      expect(watch.restoreError, 'bad row');
+      expect(watch.showFullScreen, isTrue, reason: 'a restored MOB shows');
+      expect(player.playing, isTrue);
+    });
+
+    mobTest('start_never_throws_when_the_engine_does', (tester) async {
+      final bad = _ThrowingApi();
+      final w = MobWatch(api: bad, hub: hub);
+      addTearDown(w.dispose);
+      addTearDown(bad.close);
+      w.start();
+      await settle(tester);
+      expect(w.restoreError, isNotNull);
+    });
+  });
+
+  group('hub', () {
+    mobTest('sounding_state_drives_hub', (tester) async {
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      expect(player.playing, isTrue);
+      expect(hub.holds(AlarmKind.mob), isTrue);
+      expect(service.alarmUp, {AlarmKind.mob});
+      expect(service.running, isTrue);
+      expect(service.lockScreen.last, isTrue);
+
+      api.emitMob(
+        _mob(
+          sounding: false,
+          causes: const [
+            MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+          ],
+        ),
+      );
+      await settle(tester);
+      expect(player.playing, isFalse);
+      expect(hub.holds(AlarmKind.mob), isFalse);
+      expect(service.alarmUp, isEmpty);
+      expect(service.running, isTrue, reason: 'still a MOB: service stays');
+    });
+
+    mobTest('mob_ending_stops_sound_service_and_lock_screen', (tester) async {
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      api.emitMob(_mob(active: false));
+      await settle(tester);
+      expect(player.playing, isFalse);
+      expect(service.running, isFalse);
+      expect(service.lockScreen.last, isFalse);
+      expect(watch.active, isFalse);
+    });
+
+    mobTest('player_interrupt_sounds_again_while_sounding', (tester) async {
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      final plays = player.plays;
+      player.interrupt();
+      await settle(tester);
+      expect(player.plays, greaterThan(plays));
+      expect(player.playing, isTrue);
+    });
+
+    mobTest('interrupt_while_silenced_stays_quiet', (tester) async {
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      final plays = player.plays;
+      player.interrupt();
+      await settle(tester);
+      expect(player.plays, plays);
+    });
+
+    mobTest('failed_stop_says_sound_may_be_on_and_retries', (tester) async {
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      player.failStop = StateError('no stop');
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      expect(watch.soundMayBeOn, isTrue);
+      expect(watch.soundError, contains('Sound may still be on'));
+      player.failStop = null;
+      watch.silence();
+      await settle(tester);
+      expect(watch.soundMayBeOn, isFalse);
+      expect(player.playing, isFalse);
+    });
+
+    mobTest('hub_failures_never_throw_out_of_the_watch', (tester) async {
+      player.failPlay = StateError('no audio');
+      service.failShow = StateError('no notification');
+      service.failStart = StateError('no service');
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      watch.press();
+      await settle(tester);
+      expect(watch.active, isTrue);
+      expect(watch.soundError, isNotNull, reason: 'the failed sound is told');
+    });
+
+    mobTest('anchor_holding_the_sound_is_not_stopped_by_mob_end', (
+      tester,
+    ) async {
+      await hub.sound(AlarmKind.anchor, 'ANCHOR DRAGGING');
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      api.emitMob(_mob(active: false));
+      await settle(tester);
+      expect(player.playing, isTrue);
+      expect(hub.holds(AlarmKind.anchor), isTrue);
+    });
+  });
+
+  group('full screen', () {
+    mobTest('press_opens_full_screen_and_chart_shrinks_it', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      expect(watch.showFullScreen, isTrue);
+      watch.showChart();
+      expect(watch.showFullScreen, isFalse);
+    });
+
+    mobTest('new_cause_after_silence_reopens_full_screen', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      watch.silence();
+      await settle(tester);
+      watch.showChart();
+      expect(watch.showFullScreen, isFalse);
+      expect(watch.sounding, isFalse);
+
+      api.emitMob(
+        _mob(
+          causes: const [
+            MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+            MobCauseDto(kind: MobCauseKind.gpsLost, acknowledged: false),
+          ],
+        ),
+      );
+      await settle(tester);
+      expect(watch.showFullScreen, isTrue);
+      expect(player.playing, isTrue);
+    });
+
+    mobTest('same_unacknowledged_cause_does_not_reopen', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      watch.showChart();
+      api.emitMob(_mob()); // the same state again, a tick later
+      await settle(tester);
+      expect(watch.showFullScreen, isFalse);
+    });
+
+    mobTest('lock_screen_follows_full_screen_or_sound', (tester) async {
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      expect(watch.showFullScreen, isTrue);
+      expect(service.lockScreen.last, isTrue);
+      watch.showChart();
+      await settle(tester);
+      expect(service.lockScreen.last, isFalse);
+    });
+  });
+
+  group('press', () {
+    mobTest('press_marks_and_a_second_press_is_a_second_mark', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      expect(api.mobCalls, ['markMob']);
+      expect(watch.state.marks, hasLength(1));
+      watch.press();
+      await settle(tester);
+      expect(api.mobCalls, ['markMob', 'markMob']);
+      expect(watch.state.marks, hasLength(2));
+    });
+
+    mobTest('press_failure_still_shows_error_not_crash', (tester) async {
+      api.markMobError = StateError('engine gone');
+      watch.start();
+      watch.press();
+      await settle(tester);
+      expect(watch.error, contains('engine gone'));
+      api.markMobError = null;
+      watch.press(); // the next press still works
+      await settle(tester);
+      expect(watch.active, isTrue);
+      expect(watch.error, isNull);
+    });
+
+    mobTest('press_after_silence_sounds_again', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      watch.silence();
+      await settle(tester);
+      expect(player.playing, isFalse);
+      watch.press();
+      await settle(tester);
+      expect(player.playing, isTrue);
+      expect(watch.showFullScreen, isTrue);
+    });
+  });
+
+  group('monitor lost', () {
+    mobTest('events_done_during_mob_sounds_monitor_lost', (tester) async {
+      watch.start();
+      api.emitMob(
+        _mob(
+          sounding: false,
+          causes: const [
+            MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+          ],
+        ),
+      );
+      await settle(tester);
+      expect(player.playing, isFalse);
+      await api.close();
+      await settle(tester);
+      expect(watch.monitorLost, isTrue);
+      expect(player.playing, isTrue);
+      expect(service.shown.last.$2, mobMonitorLostText);
+    });
+
+    mobTest('events_done_without_mob_is_not_monitor_lost', (tester) async {
+      watch.start();
+      await api.close();
+      await settle(tester);
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse);
+    });
+
+    mobTest('no_mob_event_for_5s_sounds_monitor_lost', (tester) async {
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 4));
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse);
+      await tester.pump(const Duration(seconds: 2));
+      expect(watch.monitorLost, isTrue);
+      expect(player.playing, isTrue);
+      expect(service.shown.last.$2, mobMonitorLostText);
+    });
+
+    mobTest('a_mob_event_every_second_is_never_lost', (tester) async {
+      watch.start();
+      for (var i = 0; i < 12; i++) {
+        api.emitMob(_mob(sounding: false));
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse);
+    });
+
+    mobTest('monitor_lost_clears_when_events_resume', (tester) async {
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await tester.pump(const Duration(seconds: 6));
+      expect(watch.monitorLost, isTrue);
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse, reason: 'the lost-monitor sound ends');
+    });
+
+    mobTest('silence_stops_monitor_lost_sound_then_it_sounds_again', (
+      tester,
+    ) async {
+      watch.start();
+      api.emitMob(_mob(sounding: false));
+      await settle(tester);
+      await api.close(); // the engine is gone: nothing more will arrive
+      await settle(tester);
+      expect(player.playing, isTrue);
+      watch.silence();
+      await settle(tester);
+      expect(player.playing, isFalse);
+      expect(watch.monitorLost, isTrue, reason: 'still not monitored');
+      await tester.pump(resoundMobAfter + const Duration(seconds: 1));
+      expect(player.playing, isTrue);
+    });
+
+    mobTest('mob_ending_clears_the_watchdog', (tester) async {
+      watch.start();
+      api.emitMob(_mob());
+      await settle(tester);
+      api.emitMob(_mob(active: false));
+      await tester.pump(const Duration(seconds: 30));
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse);
+    });
+  });
+
+  group('actions', () {
+    mobTest('clear_returns_the_report_and_failure_is_null_with_text', (
+      tester,
+    ) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      api.clearMobError = BridgeError(
+        kind: BridgeErrorKind.store,
+        message: 'disk full',
+      );
+      expect(await watch.clear(), isNull);
+      expect(watch.error, contains('disk full'));
+      expect(watch.active, isTrue);
+      api.clearMobError = null;
+      final report = await watch.clear();
+      expect(report, isNotNull);
+      await settle(tester);
+      expect(watch.active, isFalse);
+      expect(watch.error, isNull);
+    });
+
+    mobTest('set_target_and_move_mark_tell_failures', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      watch.setTarget('mob-mark-1');
+      expect(api.mobCalls, contains('setMobTarget'));
+      expect(
+        watch.moveMark('mob-mark-1', const LatLonDto(lat: 1, lon: 2)),
+        isNull,
+      );
+      expect(
+        watch.moveMark('nope', const LatLonDto(lat: 1, lon: 2)),
+        isNotNull,
+      );
+      watch.setTarget('nope');
+      expect(watch.error, isNotNull);
+    });
+  });
+
+  group('key', () {
+    mobTest('ctrl_space_and_pause_press_plain_space_does_not', (tester) async {
+      watch.start();
+      expect(watch.handleKey(_down(LogicalKeyboardKey.space)), isFalse);
+      expect(api.mobCalls, isEmpty);
+      expect(watch.handleKey(_down(LogicalKeyboardKey.pause)), isTrue);
+      expect(api.mobCalls, ['markMob']);
+      expect(watch.handleKey(_up(LogicalKeyboardKey.pause)), isFalse);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(watch.handleKey(_down(LogicalKeyboardKey.space)), isTrue);
+      expect(api.mobCalls, ['markMob', 'markMob']);
+      expect(watch.handleKey(_repeat(LogicalKeyboardKey.space)), isFalse);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(api.mobCalls, hasLength(2));
+    });
+  });
+
+  group('fake engine', () {
+    test('move_mob_mark_keeps_the_late_fill_and_last_known', () {
+      api.mob = const MobStateDto(
+        active: true,
+        marks: [
+          MobMarkDto(
+            id: 'm',
+            number: 1,
+            pressedAtMs: 5,
+            pos: LatLonDto(lat: 1, lon: 1),
+            filledLateS: 7,
+            simulated: true,
+            accuracyM: 3,
+            lastKnown: LatLonDto(lat: 2, lon: 2),
+            lastKnownAgeS: 9,
+          ),
+        ],
+        causes: [],
+        sounding: false,
+        elapsedS: 0,
+        restored: false,
+        simulatorNote: false,
+      );
+      api.moveMobMark('m', const LatLonDto(lat: 3, lon: 3));
+      final m = api.mob.marks.single;
+      expect(m.pos, const LatLonDto(lat: 3, lon: 3));
+      expect(m.filledLateS, 7);
+      expect(m.lastKnown, const LatLonDto(lat: 2, lon: 2));
+      expect(m.lastKnownAgeS, 9);
+      expect(m.accuracyM, 3);
+      expect(m.simulated, isTrue);
+    });
+
+    test('mark_mob_while_active_unacknowledges_press_and_sounds', () {
+      api.mob = _mob(
+        sounding: false,
+        causes: const [
+          MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+          MobCauseDto(kind: MobCauseKind.gpsLost, acknowledged: true),
+        ],
+      );
+      api.markMob();
+      expect(api.mob.sounding, isTrue);
+      final press = api.mob.causes.firstWhere(
+        (c) => c.kind == MobCauseKind.press,
+      );
+      expect(press.acknowledged, isFalse);
+      final gps = api.mob.causes.firstWhere(
+        (c) => c.kind == MobCauseKind.gpsLost,
+      );
+      expect(gps.acknowledged, isTrue, reason: 'other causes stay as they are');
+    });
+  });
+}
+
+KeyEvent _down(LogicalKeyboardKey k) => KeyDownEvent(
+  physicalKey: PhysicalKeyboardKey.space,
+  logicalKey: k,
+  timeStamp: Duration.zero,
+);
+KeyEvent _up(LogicalKeyboardKey k) => KeyUpEvent(
+  physicalKey: PhysicalKeyboardKey.space,
+  logicalKey: k,
+  timeStamp: Duration.zero,
+);
+KeyEvent _repeat(LogicalKeyboardKey k) => KeyRepeatEvent(
+  physicalKey: PhysicalKeyboardKey.space,
+  logicalKey: k,
+  timeStamp: Duration.zero,
+);
+
+/// An engine that throws on every MOB read.
+class _ThrowingApi extends FakeEngineApi {
+  @override
+  MobStateDto mobState() => throw StateError('no mob state');
+  @override
+  String? mobRestoreError() => throw StateError('no restore error');
+}
