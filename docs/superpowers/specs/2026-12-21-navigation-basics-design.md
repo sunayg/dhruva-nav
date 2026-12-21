@@ -568,10 +568,10 @@ UUIDv4.
   (`<path>.<random>.part`), so a user's own `.part` file is never touched. A failed copy
   removes the part file; an overwritten chosen file is then already empty, because the
   save dialog creates it empty.)
-- (Built, 2026-12-22) The engine reads the marks for an export in pages of 1,000 by id,
+- (Built, 2026-12-22) The engine reads the marks for an export in pages of 1,000 by rowid,
   taking the second connection for one page at a time, so memory stays small however
   many marks there are (a test holds the peak under 12 MB for 100,000 marks). The pages
-  run in id order (not rowid order), so the order of marks in an exported file is by id.
+  run in rowid order (the order the marks were saved in), as before.
 - An export of more than 2,000,000 track points warns that Dhruva itself would refuse
   the file, and offers to export track by track.
 - The app saves it with the system file dialog (Linux) or the share/save sheet (Android).

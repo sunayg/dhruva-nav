@@ -1394,17 +1394,21 @@ fn write_export(
         GpxWriter::new(std::io::BufWriter::with_capacity(64 * 1024, file), &creator).map_err(io)?;
     let mut skipped = 0usize;
 
-    // The marks in pages of 1,000 by id, taking `aux` for one page at a
+    // The marks in pages of 1,000 by rowid (the order they were saved in), taking `aux` for one page at a
     // time: the memory held stays small and the engine is never kept
     // waiting for the whole table.
     let want = wanted(&sel.waypoints);
-    let mut last: Option<String> = None;
+    let mut last = 0i64;
     loop {
-        let page = lock(aux).waypoints_after(last.as_deref(), EXPORT_MARK_PAGE)?;
+        let page = lock(aux).waypoints_after(last, EXPORT_MARK_PAGE)?;
         let Some(end) = page.last() else { break };
-        last = Some(end.id.to_string());
+        last = end.0;
         let full = page.len() == EXPORT_MARK_PAGE;
-        for m in page.into_iter().filter(|m| wants(&want, m.id)) {
+        for m in page
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| wants(&want, m.id))
+        {
             let Some(pos) = clean_pos(m.pos) else {
                 skipped += 1;
                 continue;

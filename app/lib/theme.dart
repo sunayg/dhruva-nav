@@ -164,6 +164,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.rowPadV,
     required this.squeezedButton,
     required this.tapFloor,
+    required this.shortGap,
+    required this.shortPad,
+    required this.shortErrorPad,
+    required this.shortNotesMax,
     required this.squeezedGap,
     required this.clusterBadge,
     required this.clusterCellPx,
@@ -214,6 +218,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 4,
     squeezedButton: 48,
     tapFloor: 48,
+    shortGap: 2,
+    shortPad: 6,
+    shortErrorPad: 4,
+    shortNotesMax: 24,
     squeezedGap: 8,
     clusterBadge: 56,
     clusterCellPx: 64,
@@ -264,6 +272,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 2,
     squeezedButton: 40,
     tapFloor: 40,
+    shortGap: 2,
+    shortPad: 6,
+    shortErrorPad: 4,
+    shortNotesMax: 24,
     squeezedGap: 6,
     clusterBadge: 44,
     clusterCellPx: 52,
@@ -379,6 +391,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The smallest height of anything tappable, whatever the type size.
   final double tapFloor;
+
+  /// Short screens (see [isShortScreen]): the gap between lines, the side
+  /// padding of the MOB strip, the padding of its error line and the height
+  /// of its scrolling notes.
+  final double shortGap;
+  final double shortPad;
+  final double shortErrorPad;
+  final double shortNotesMax;
   final double squeezedGap;
 
   /// A cluster of marks on the chart: the badge's diameter (also its tap

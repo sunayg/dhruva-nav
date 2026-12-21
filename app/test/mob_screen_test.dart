@@ -2163,11 +2163,7 @@ void main() {
           // The strips stacked on the chart page, top to bottom.
           final stack = <(String, Rect)>[
             ('mob strip', tester.getRect(strip)),
-            for (final f in find.byType(SimulatorBanner).evaluate().take(1))
-              (
-                'simulator',
-                tester.getRect(find.byElementPredicate((e) => e == f)),
-              ),
+            ('simulator', tester.getRect(find.byType(SimulatorBanner).first)),
             (
               'monitor lost',
               tester.getRect(
@@ -2209,9 +2205,13 @@ void main() {
           expect(stop.hitTestable(), findsOneWidget);
           expect(find.byKey(const Key('monitorLost')), findsOneWidget);
           expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
-          for (final e in find.text('SIMULATOR — not real GPS').evaluate()) {
+          // The page's banner and the alarm screen's own: both are there,
+          // with their text, whole and on the screen.
+          expect(find.byType(SimulatorBanner), findsNWidgets(2));
+          expect(find.text('SIMULATOR — not real GPS'), findsNWidgets(2));
+          for (final b in find.byType(SimulatorBanner).evaluate()) {
             expect(
-              inside(tester.getRect(find.byElementPredicate((x) => x == e))),
+              inside(tester.getRect(find.byElementPredicate((x) => x == b))),
               isTrue,
             );
           }

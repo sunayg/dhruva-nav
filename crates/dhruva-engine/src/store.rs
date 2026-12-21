@@ -468,23 +468,35 @@ impl Store {
         upsert_waypoint(&self.conn, w)
     }
 
-    /// Up to `limit` marks with an id above `after`, in id order (the key of
-    /// a page-by-page read, such as the export's).
-    pub fn waypoints_after(&self, after: Option<&str>, limit: usize) -> Result<Vec<Waypoint>> {
+    /// Up to `limit` marks with a rowid above `after`, in rowid (saving)
+    /// order, each with its rowid: the key of a page-by-page read, such as
+    /// the export's.
+    pub fn waypoints_after(&self, after: i64, limit: usize) -> Result<Vec<(i64, Waypoint)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, name, lat, lon, sym, note, created FROM waypoints
-             WHERE import_id IS NULL AND id > ?1 ORDER BY id LIMIT ?2",
+            "SELECT rowid, id, name, lat, lon, sym, note, created FROM waypoints
+             WHERE import_id IS NULL AND rowid > ?1 ORDER BY rowid LIMIT ?2",
         )?;
         let rows = stmt.query_map(
-            params![
-                after.unwrap_or(""),
-                i64::try_from(limit).unwrap_or(i64::MAX)
-            ],
-            waypoint_row,
+            params![after, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    WaypointRow(
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ),
+                ))
+            },
         )?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?.into_waypoint()?);
+            let (rowid, w) = row?;
+            out.push((rowid, w.into_waypoint()?));
         }
         Ok(out)
     }

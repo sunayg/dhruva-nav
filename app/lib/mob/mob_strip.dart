@@ -87,8 +87,8 @@ class MobStrip extends StatelessWidget {
         child: Container(
           constraints: BoxConstraints(minHeight: sizes.stripMin),
           padding: EdgeInsets.symmetric(
-            horizontal: squeezed ? 6 : sizes.gap,
-            vertical: squeezed ? 2 : sizes.gapSmall,
+            horizontal: squeezed ? sizes.shortPad : sizes.gap,
+            vertical: squeezed ? sizes.shortGap : sizes.gapSmall,
           ),
           decoration: BoxDecoration(
             border: Border(
@@ -106,7 +106,7 @@ class MobStrip extends StatelessWidget {
               for (final l in urgent)
                 Padding(
                   padding: EdgeInsets.only(
-                    bottom: squeezed ? 2 : sizes.gapSmall,
+                    bottom: squeezed ? sizes.shortGap : sizes.gapSmall,
                   ),
                   child: Text(l, style: notice),
                 ),
@@ -152,7 +152,9 @@ class MobStrip extends StatelessWidget {
               // under the numbers, whole, and never smaller than the tap floor.
               if (target != null && mobNeedsPlacing(s) && onPlaceByHand != null)
                 Padding(
-                  padding: EdgeInsets.only(top: squeezed ? 2 : sizes.gapSmall),
+                  padding: EdgeInsets.only(
+                    top: squeezed ? sizes.shortGap : sizes.gapSmall,
+                  ),
                   child: OutlinedButton(
                     key: const Key('mobStripPlaceButton'),
                     style: OutlinedButton.styleFrom(
@@ -175,7 +177,7 @@ class MobStrip extends StatelessWidget {
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: squeezed
-                      ? 24
+                      ? sizes.shortNotesMax
                       : math.min(
                               sizes.mobStripMaxHeight,
                               MediaQuery.sizeOf(context).height * 0.5,
@@ -189,7 +191,7 @@ class MobStrip extends StatelessWidget {
                       if (lines.isNotEmpty)
                         Padding(
                           padding: EdgeInsets.only(
-                            top: squeezed ? 2 : sizes.gapSmall,
+                            top: squeezed ? sizes.shortGap : sizes.gapSmall,
                           ),
                           child: Wrap(
                             spacing: sizes.instrumentSpacing,
@@ -231,7 +233,11 @@ class MobErrorStrip extends StatelessWidget {
         constraints: BoxConstraints(
           minHeight: compact ? 0 : DhruvaSizes.of(context).bannerMin,
         ),
-        padding: EdgeInsets.all(compact ? 4 : DhruvaSizes.of(context).gap),
+        padding: EdgeInsets.all(
+          compact
+              ? DhruvaSizes.of(context).shortErrorPad
+              : DhruvaSizes.of(context).gap,
+        ),
         alignment: Alignment.centerLeft,
         child: Text(
           why,
