@@ -8,6 +8,7 @@
 mod ids;
 mod model;
 mod read;
+mod write;
 
 pub use ids::{DHRUVA_GPX_NAMESPACE, id_for};
 pub use model::{
@@ -15,3 +16,4 @@ pub use model::{
     SinkStop,
 };
 pub use read::{read, read_file};
+pub use write::GpxWriter;
