@@ -98,7 +98,8 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
         return Vec::new();
     };
     // A raster more detailed than the cell wins there (each ring alone).
-    let scale = cell.cell.scale();
+    // A CM93 cell ranks under every other chart (`CM93_RANK`).
+    let scale = cell.cell.rank_scale();
     let raster_wins = req
         .clip_out
         .iter()
