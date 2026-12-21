@@ -11,9 +11,9 @@ use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, Engine, EngineConfig, EngineError, EngineEvent, FixSource,
-    FollowStatus, PositionFix, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
-    Waypoint,
+    AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
+    EngineEvent, FixSource, FollowStatus, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -444,6 +444,97 @@ impl From<(u16, [u16; 4], [i16; 2], [f32; 2])> for S52SymbolDto {
     }
 }
 
+/// One attribute of a chart object: acronym, readable name, decoded value.
+#[derive(Debug, Clone)]
+pub struct ObjectAttributeDto {
+    pub acronym: String,
+    pub name: String,
+    pub value: String,
+}
+
+impl From<ObjectAttribute> for ObjectAttributeDto {
+    fn from(a: ObjectAttribute) -> Self {
+        ObjectAttributeDto {
+            acronym: a.acronym,
+            name: a.name,
+            value: a.value,
+        }
+    }
+}
+
+/// One chart object under a point. `class_acronym` is the object class
+/// (`BOYLAT`; `class` is a Dart keyword); `prim` is "point", "line" or
+/// "area"; `name` is OBJNAM; `text` the TXTDSC/NTXTDS file's text.
+#[derive(Debug, Clone)]
+pub struct ChartObjectDto {
+    pub class_acronym: String,
+    pub class_name: String,
+    pub name: Option<String>,
+    pub prim: String,
+    pub attributes: Vec<ObjectAttributeDto>,
+    pub text: Option<String>,
+}
+
+impl From<ChartObject> for ChartObjectDto {
+    fn from(o: ChartObject) -> Self {
+        ChartObjectDto {
+            class_acronym: o.class,
+            class_name: o.class_name,
+            name: o.name,
+            prim: match o.prim {
+                Prim::Point => "point",
+                Prim::Line => "line",
+                Prim::Area => "area",
+            }
+            .to_string(),
+            attributes: o.attributes.into_iter().map(Into::into).collect(),
+            text: o.text,
+        }
+    }
+}
+
+/// The cell the objects come from. `scale` is null when the cell gives
+/// none. `warning` is set when the cell is cancelled or some of its
+/// updates could not be applied.
+#[derive(Debug, Clone)]
+pub struct CellSummaryDto {
+    pub name: String,
+    pub edition: u32,
+    pub update: u32,
+    pub issue_date: String,
+    pub scale: Option<u32>,
+    pub warning: Option<String>,
+}
+
+impl From<CellSummary> for CellSummaryDto {
+    fn from(c: CellSummary) -> Self {
+        CellSummaryDto {
+            name: c.name,
+            edition: c.edition,
+            update: c.update,
+            issue_date: c.issue_date,
+            scale: c.scale,
+            warning: c.warning,
+        }
+    }
+}
+
+/// What a tap on a vector chart finds; `cell` is null when nothing was.
+#[derive(Debug, Clone)]
+pub struct ObjectsAtDto {
+    pub cell: Option<CellSummaryDto>,
+    pub objects: Vec<ChartObjectDto>,
+}
+
+impl From<ObjectsAt> for ObjectsAtDto {
+    fn from(o: ObjectsAt) -> Self {
+        ObjectsAtDto {
+            cell: o.cell.map(Into::into),
+            objects: o.objects.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// A chart file or folder that could not be read.
 #[derive(Debug, Clone)]
 pub struct ChartErrorDto {
@@ -778,6 +869,24 @@ impl DhruvaEngine {
             .engine
             .vector_tile(z, x, y, px_per_mm)?
             .map(|b| b.as_ref().clone()))
+    }
+
+    /// The vector chart objects drawn at (`lat`, `lon`): points and lines
+    /// within `radius_px` (pixels at map zoom `zoom`), areas holding it,
+    /// with decoded attributes. Async, like `vector_tile`: it may load a
+    /// cell from disk.
+    pub fn objects_at(
+        &self,
+        lat: f64,
+        lon: f64,
+        zoom: f64,
+        radius_px: f32,
+        px_per_mm: f32,
+    ) -> Result<ObjectsAtDto, BridgeError> {
+        Ok(self
+            .engine
+            .objects_at(LatLon { lat, lon }, zoom, radius_px, px_per_mm)?
+            .into())
     }
 
     /// The S-52 colour table of `mode`, 4 bytes (R, G, B, A) per colour id.

@@ -50,6 +50,7 @@ fn with_geometry(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Fea
         bounds: bounds_of(&points),
         geometry,
         scamin: None,
+        strokes: None,
     }
 }
 

@@ -16,7 +16,9 @@ use dhruva_charts::{
     TileRenderer,
 };
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
-use s57_writer::{CellSpec, cell_bytes, write_cell};
+use s57_writer::{
+    BOYLAT_RCID, CellSpec, UpdateRecord, UpdateSpec, cell_bytes, write_cell, write_update,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -116,9 +118,9 @@ fn scan_finds_enc() {
     let sub = charts.join("ENC_ROOT").join("DH5TEST1");
     fs::create_dir_all(&sub).unwrap();
     enc(&sub.join("DH5TEST1.000"), "DH5TEST1", 22_000);
-    // Update files are part 2: ignored, and not errors.
-    fs::write(sub.join("DH5TEST1.001"), b"not read yet").unwrap();
-    fs::write(sub.join("DH5TEST1.002"), b"not read yet").unwrap();
+    // Update files are applied to the cell, not opened as charts.
+    update(&sub.join("DH5TEST1.001"), 7, 1, Vec::new());
+    update(&sub.join("DH5TEST1.002"), 7, 2, Vec::new());
     fs::write(charts.join("ENC_ROOT").join("CATALOG.031"), b"x").unwrap();
     let prepared = d.path().join("prepared");
 
@@ -291,6 +293,40 @@ fn coarser_kap_is_clipped_by_finer_enc_and_base_map_too() {
     solid_kap(&d.path().join("coarse.kap"), kap_b, [0, 0, 255], 80_000);
     enc(&d.path().join("cell.000"), "CELL", 20_000);
     let rep = scan(d.path());
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
+    assert_eq!(img.get_pixel(col - 4, 128).0, sea(ColourMode::Day));
+    assert_eq!(img.get_pixel(col + 4, 128).0, [0, 0, 255, 255]);
+}
+
+#[test]
+fn raster_shows_through_coverage_hole() {
+    // The hole's west side (-73.93) crosses this tile: west of it the ENC
+    // covers, east of it (in the hole) the coarser KAP shows.
+    let (tile, col) = edge_tile_at(LatLon {
+        lat: 40.02,
+        lon: -73.93,
+    });
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    let d = tempfile::tempdir().unwrap();
+    solid_kap(&d.path().join("coarse.kap"), kap_b, [0, 0, 255], 50_000);
+    write_cell(
+        &d.path().join("cell.000"),
+        CellSpec {
+            name: "CELL".into(),
+            compilation_scale: 20_000,
+            coverage_hole: true,
+            ..CellSpec::default()
+        },
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
     let img = decode(&r.render_png(tile, ColourMode::Day).unwrap());
     assert_eq!(img.get_pixel(col - 4, 128).0, sea(ColourMode::Day));
@@ -614,4 +650,159 @@ fn sparse_tile_pack_does_not_cut_enc() {
     let kinds: Vec<ChartKind> = cells.iter().map(|c| c.info().kind).collect();
     assert_eq!(kinds, [ChartKind::Enc]);
     assert!(clip_out.is_empty(), "{clip_out:?}");
+}
+
+// Scanning from metadata, update files.
+
+/// The `.dpc` files in `dir`.
+fn dpc_files(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "dpc"))
+        .collect()
+}
+
+/// Keep the `.dpc`'s prefix (magic, version, meta length, meta) and put
+/// garbage where the cell was.
+fn garble_cell_part(dpc: &Path) {
+    let bytes = fs::read(dpc).unwrap();
+    let meta_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let mut out = bytes[..16 + meta_len].to_vec();
+    assert!(out.len() < bytes.len());
+    out.extend_from_slice(b"not a cell at all");
+    fs::write(dpc, out).unwrap();
+}
+
+/// Replace `path` with zeros of the same size and mtime: it no longer
+/// parses, but looks unchanged to a size + mtime check.
+fn blank_keeping_stat(path: &Path) {
+    let meta = fs::metadata(path).unwrap();
+    fs::write(path, vec![0u8; meta.len() as usize]).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
+}
+
+fn update(path: &Path, edition: u32, update: u32, records: Vec<UpdateRecord>) {
+    write_update(
+        path,
+        &UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition,
+            update,
+            records,
+        },
+    );
+}
+
+#[test]
+fn scan_does_not_decode_features() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    let base = charts.join("DH5TEST1.000");
+    enc(&base, "DH5TEST1", 22_000);
+    let opts = ScanOptions::new(d.path().join("prepared"));
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    // Neither the cell part of the `.dpc` nor the source can be decoded
+    // now; only the metadata at the head of the `.dpc` is still good.
+    for dpc in dpc_files(&opts.prepared_dir) {
+        garble_cell_part(&dpc);
+    }
+    blank_keeping_stat(&base);
+
+    let rep = Catalog::scan_with_options(std::slice::from_ref(&charts), &opts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let infos = rep.catalog.charts();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].kind, ChartKind::Enc);
+    assert_eq!(infos[0].name, "DH5TEST1");
+    assert_eq!(infos[0].scale, 22_000);
+}
+
+#[test]
+fn update_issue_reported_and_cell_loaded() {
+    let d = tempfile::tempdir().unwrap();
+    enc(&d.path().join("DH5TEST1.000"), "DH5TEST1", 22_000);
+    fs::write(d.path().join("DH5TEST1.001"), b"not an update file").unwrap();
+
+    let rep = scan(d.path());
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert_eq!(rep.errors.len(), 1, "{:?}", rep.errors);
+    let (path, err) = &rep.errors[0];
+    assert_eq!(path, &d.path().join("DH5TEST1.001"));
+    assert!(matches!(err, ChartError::Corrupt(_)), "{err:?}");
+    let msg = err.to_string();
+    assert!(msg.contains("DH5TEST1.001"), "{msg}");
+    assert!(msg.contains("may be out of date"), "{msg}");
+    let v = rep.catalog.charts()[0].clone();
+    assert_eq!(v.kind, ChartKind::Enc);
+}
+
+#[test]
+fn new_edition_ignores_old_updates() {
+    let d = tempfile::tempdir().unwrap();
+    write_cell(
+        &d.path().join("DH5TEST1.000"),
+        CellSpec {
+            edition: 8,
+            ..CellSpec::default()
+        },
+    );
+    update(&d.path().join("DH5TEST1.001"), 7, 1, Vec::new());
+
+    let opts = ScanOptions::new(d.path().join("prepared"));
+    let rep = Catalog::scan_with_options(&[d.path().to_path_buf()], &opts);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert_eq!(rep.errors.len(), 1, "{:?}", rep.errors);
+    assert_eq!(rep.errors[0].0, d.path().join("DH5TEST1.001"));
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (cells, _) = r.vector_cells_for(edge_tile().0);
+    let v = cells[0].as_vector().unwrap();
+    assert_eq!(v.meta().edition, 8);
+    assert_eq!(v.prepared().unwrap().cell.edition, 8);
+}
+
+#[test]
+fn scan_applies_updates() {
+    let d = tempfile::tempdir().unwrap();
+    enc(&d.path().join("DH5TEST1.000"), "DH5TEST1", 22_000);
+    update(
+        &d.path().join("DH5TEST1.001"),
+        7,
+        1,
+        vec![UpdateRecord::DeleteFeature {
+            rcid: BOYLAT_RCID,
+            rver: 2,
+        }],
+    );
+
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let (cells, _) = r.vector_cells_for(edge_tile().0);
+    let v = cells[0].as_vector().unwrap();
+    assert_eq!(v.meta().update, 1);
+    let p = v.prepared().unwrap();
+    assert_eq!(p.cell.update, 1);
+    assert!(p.cell.features.iter().all(|f| f.class != "BOYLAT"));
+    assert!(p.cell.features.iter().any(|f| f.class == "DEPARE"));
+}
+
+/// A chart folder that cannot be read leaves the scan incomplete; a scan
+/// that reads every folder is complete.
+#[test]
+fn unreadable_folder_marks_scan_incomplete() {
+    let d = tempfile::tempdir().unwrap();
+    enc(&d.path().join("DH5TEST1.000"), "DH5TEST1", 22_000);
+    assert!(scan(d.path()).complete);
+    let missing = d.path().join("not-there");
+    let rep = Catalog::scan(&[d.path().to_path_buf(), missing]);
+    assert!(!rep.complete);
+    assert_eq!(rep.catalog.charts().len(), 1);
 }

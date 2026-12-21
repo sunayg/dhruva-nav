@@ -150,7 +150,8 @@
 //! # Item order the builder makes
 //!
 //! All cells' Triangles and Lines, finest cell first. Before the coarser
-//! cells come the finer cell's coverage `ClipOut`s and the `ClipOut`s of
+//! cells come the finer cell's coverage `ClipOut` (one per cell, all its
+//! rings, so a hole in its coverage is not cut) and the `ClipOut`s of
 //! raster charts more detailed than the next cell: a raster's `ClipOut`
 //! comes just before the first cell coarser than it, so it never cuts a
 //! cell as detailed as it or more. Then (if any `ClipOut` came before) a

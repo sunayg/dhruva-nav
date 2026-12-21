@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Test-support S-57 base cell writer. Writes one small cell with the same
-//! DDR layout as NOAA cells: DSID/DSSI, DSPM, connected and isolated nodes,
-//! edges and the features listed on [`write_cell`].
+//! Test-support S-57 writer. Writes one small base cell with the same DDR
+//! layout as NOAA cells: DSID/DSSI, DSPM, connected and isolated nodes,
+//! edges and the features listed on [`cell_bytes`]; and update files
+//! (`.001`, …) for it with the DDR of a NOAA update file.
 #![allow(dead_code)]
 
 #[path = "iso8211_writer.rs"]
@@ -27,6 +28,35 @@ pub struct CellSpec {
     pub shift_deg: (f64, f64),
     /// The DEPARE's DRVAL1 and DRVAL2, in metres.
     pub depare_m: (f64, f64),
+    /// Write non-default pointer values: edge 1's VRPT pointers get
+    /// ORNT 1, USAG 1, MASK 1, and DEPARE's first FSPT pointer gets MASK 1.
+    pub marked_pointers: bool,
+    /// The square side (edge 1-4) whose DEPARE pointer gets USAG 3: a
+    /// cell-limit edge.
+    pub cell_limit_edge: Option<u32>,
+    /// Write the DEPARE without DRVAL1 and DRVAL2, so its lookup outlines
+    /// it with `LS(SOLD,2,CHGRD)`.
+    pub depare_no_depths: bool,
+    /// Add feature 9, a `COALNE` along edges 2 and 3 (the square's north
+    /// and east sides, NW to NE to SE).
+    pub coastline: bool,
+    /// (edge RCID, QUAPOS) written to those edges' ATTV.
+    pub edge_quapos: Vec<(u32, u8)>,
+    /// Give the `M_COVR` (CATCOV 1) a hole, [`COVER_HOLE`] (node 8,
+    /// edge 7).
+    pub coverage_hole: bool,
+    /// Add feature 10, an `M_COVR` with CATCOV 2 over [`NO_COVERAGE`]
+    /// (node 9, edge 8).
+    pub no_coverage_area: bool,
+    /// Add feature 11, an `M_COVR` with CATCOV 2 over [`BESIDE`], east of
+    /// the square (node 10, edge 9).
+    pub no_coverage_beside: bool,
+    /// Add feature 12, an `M_COVR` with CATCOV 2 filling [`COVER_HOLE`]
+    /// exactly (edge 7, shared with the hole). Needs `coverage_hole`.
+    pub no_coverage_in_hole: bool,
+    /// Add feature 13, an `M_COVR` with CATCOV 2 over [`AROUND`] with the
+    /// square as its hole (node 11, edge 10; edges 1-4 shared).
+    pub no_coverage_around: bool,
 }
 
 impl Default for CellSpec {
@@ -41,6 +71,16 @@ impl Default for CellSpec {
             nall: 1,
             shift_deg: (0.0, 0.0),
             depare_m: (0.0, 5.0),
+            marked_pointers: false,
+            cell_limit_edge: None,
+            depare_no_depths: false,
+            coastline: false,
+            edge_quapos: Vec::new(),
+            coverage_hole: false,
+            no_coverage_area: false,
+            no_coverage_beside: false,
+            no_coverage_in_hole: false,
+            no_coverage_around: false,
         }
     }
 }
@@ -63,6 +103,42 @@ pub const HOLE: [(f64, f64); 5] = [
     (40.06, -73.96),
     (40.04, -73.96),
 ];
+/// The hole of the `M_COVR` with `spec.coverage_hole`: one closed edge,
+/// counter-clockwise.
+pub const COVER_HOLE: [(f64, f64); 5] = [
+    (40.01, -73.93),
+    (40.01, -73.91),
+    (40.03, -73.91),
+    (40.03, -73.93),
+    (40.01, -73.93),
+];
+/// The CATCOV 2 area of `spec.no_coverage_area`: one closed edge,
+/// clockwise.
+pub const NO_COVERAGE: [(f64, f64); 5] = [
+    (40.07, -73.935),
+    (40.09, -73.935),
+    (40.09, -73.915),
+    (40.07, -73.915),
+    (40.07, -73.935),
+];
+/// The CATCOV 2 area of `spec.no_coverage_beside`, east of [`SQUARE`]:
+/// one closed edge, clockwise.
+pub const BESIDE: [(f64, f64); 5] = [
+    (40.0, -73.9),
+    (40.1, -73.9),
+    (40.1, -73.8),
+    (40.0, -73.8),
+    (40.0, -73.9),
+];
+/// The outer ring of the CATCOV 2 area of `spec.no_coverage_around`,
+/// round [`SQUARE`]: one closed edge, clockwise.
+pub const AROUND: [(f64, f64); 5] = [
+    (39.9, -74.1),
+    (40.2, -74.1),
+    (40.2, -73.8),
+    (39.9, -73.8),
+    (39.9, -74.1),
+];
 /// The DEPCNT edge as written, begin node to end node. The feature uses it
 /// reversed (ORNT 2).
 pub const CONTOUR: [(f64, f64); 4] = [
@@ -82,13 +158,36 @@ pub const BUOY: (f64, f64) = (40.07, -73.95);
 pub const UNKNOWN_CLASS: u16 = 9999;
 /// Attribute code not in the catalogue.
 pub const UNKNOWN_ATTR: u16 = 9998;
+/// Attribute code of QUAPOS (quality of position).
+pub const QUAPOS: u16 = 402;
 
-const RCNM_DS: u8 = 10;
-const RCNM_DP: u8 = 20;
-const RCNM_FE: u8 = 100;
-const RCNM_VI: u8 = 110;
-const RCNM_VC: u8 = 120;
-const RCNM_VE: u8 = 130;
+// RCIDs of the base cell's records.
+
+pub const M_COVR_RCID: u32 = 1;
+pub const DEPARE_RCID: u32 = 2;
+pub const DEPCNT_RCID: u32 = 3;
+pub const SOUNDG_RCID: u32 = 4;
+pub const LNDARE_RCID: u32 = 5;
+pub const BOYLAT_RCID: u32 = 6;
+pub const C_AGGR_RCID: u32 = 7;
+pub const UNKNOWN_RCID: u32 = 8;
+pub const COALNE_RCID: u32 = 9;
+pub const NO_COVERAGE_RCID: u32 = 10;
+pub const BESIDE_RCID: u32 = 11;
+pub const IN_HOLE_RCID: u32 = 12;
+pub const AROUND_RCID: u32 = 13;
+/// The isolated node of the soundings.
+pub const SOUNDINGS_NODE_RCID: u32 = 1;
+/// The isolated node of the buoy (BOYLAT and the unknown-class feature).
+pub const BUOY_NODE_RCID: u32 = 2;
+
+pub const RCNM_DS: u8 = 10;
+pub const RCNM_DP: u8 = 20;
+pub const RCNM_FE: u8 = 100;
+pub const RCNM_VI: u8 = 110;
+pub const RCNM_VC: u8 = 120;
+pub const RCNM_VE: u8 = 130;
+pub const RCNM_VF: u8 = 140;
 
 const PRIM_POINT: u8 = 1;
 const PRIM_LINE: u8 = 2;
@@ -270,9 +369,20 @@ impl Writer<'_> {
         let mut vrpt = Vec::new();
         for (node, topi) in [(end, 2u8), (begin, 1u8)] {
             vrpt.extend(name(RCNM_VC, node));
-            vrpt.extend([255, 255, topi, 255]); // ORNT, USAG, TOPI, MASK
+            let (ornt, usag, mask) = if self.spec.marked_pointers && rcid == 1 {
+                (1, 1, 1)
+            } else {
+                (255, 255, 255)
+            };
+            vrpt.extend([ornt, usag, topi, mask]); // ORNT, USAG, TOPI, MASK
         }
-        let mut fields = vec![Self::vrid(RCNM_VE, rcid), field("VRPT", vrpt)];
+        let mut fields = vec![Self::vrid(RCNM_VE, rcid)];
+        for &(_, quapos) in self.spec.edge_quapos.iter().filter(|(e, _)| *e == rcid) {
+            let mut attv = b12(QUAPOS);
+            attv.extend(ascii_ut(&quapos.to_string()));
+            fields.push(field("ATTV", attv));
+        }
+        fields.push(field("VRPT", vrpt));
         if !interior.is_empty() {
             fields.push(field("SG2D", self.sg2d(interior)));
         }
@@ -323,9 +433,14 @@ impl Writer<'_> {
         }
         if !fspt.is_empty() {
             let mut v = Vec::new();
-            for &(rcnm, id, ornt, usag) in fspt {
+            for (i, &(rcnm, id, ornt, usag)) in fspt.iter().enumerate() {
+                let mask = if self.spec.marked_pointers && rcid == 2 && i == 0 {
+                    1
+                } else {
+                    255
+                };
                 v.extend(name(rcnm, id));
-                v.extend([ornt, usag, 255]);
+                v.extend([ornt, usag, mask]);
             }
             fields.push(field("FSPT", v));
         }
@@ -341,7 +456,15 @@ impl Writer<'_> {
 /// 5 `LNDARE`: the hole edge reversed, as an exterior;
 /// 6 `BOYLAT` (CATLAM 1, COLOUR 3, SCAMIN 22000, NATF NOBJNM "Bouée");
 /// 7 `C_AGGR` with no geometry;
-/// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy.
+/// 8 class [`UNKNOWN_CLASS`] with attribute [`UNKNOWN_ATTR`] = "x", at the buoy;
+/// 9 `COALNE` along edges 2 and 3, only with `spec.coastline`;
+/// 10 `M_COVR` (CATCOV 2) over [`NO_COVERAGE`], only with
+/// `spec.no_coverage_area`; 11 `M_COVR` (CATCOV 2) over [`BESIDE`], only
+/// with `spec.no_coverage_beside`; 12 `M_COVR` (CATCOV 2) over
+/// [`COVER_HOLE`], only with `spec.no_coverage_in_hole`; 13 `M_COVR`
+/// (CATCOV 2) over [`AROUND`] with the square as its hole, only with
+/// `spec.no_coverage_around`. With `spec.coverage_hole` feature 1 has the
+/// hole [`COVER_HOLE`].
 pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     let mut w = Writer {
         spec,
@@ -398,6 +521,18 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     w.node(RCNM_VC, 5, HOLE[0]);
     w.node(RCNM_VC, 6, CONTOUR[0]);
     w.node(RCNM_VC, 7, CONTOUR[3]);
+    if spec.coverage_hole {
+        w.node(RCNM_VC, 8, COVER_HOLE[0]);
+    }
+    if spec.no_coverage_area {
+        w.node(RCNM_VC, 9, NO_COVERAGE[0]);
+    }
+    if spec.no_coverage_beside {
+        w.node(RCNM_VC, 10, BESIDE[0]);
+    }
+    if spec.no_coverage_around {
+        w.node(RCNM_VC, 11, AROUND[0]);
+    }
 
     // Edges: 1-4 the square's sides, 5 the hole, 6 the contour.
     for i in 0..4u32 {
@@ -405,20 +540,38 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
     }
     w.edge(5, 5, 5, &HOLE[1..4]);
     w.edge(6, 6, 7, &CONTOUR[1..3]);
+    if spec.coverage_hole {
+        w.edge(7, 8, 8, &COVER_HOLE[1..4]);
+    }
+    if spec.no_coverage_area {
+        w.edge(8, 9, 9, &NO_COVERAGE[1..4]);
+    }
+    if spec.no_coverage_beside {
+        w.edge(9, 10, 10, &BESIDE[1..4]);
+    }
+    if spec.no_coverage_around {
+        w.edge(10, 11, 11, &AROUND[1..4]);
+    }
 
     let square: Vec<(u8, u32, u8, u8)> = (1..=4).map(|e| (RCNM_VE, e, 1, 1)).collect();
-    w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &square);
+    let mut cover = square.clone();
+    if spec.coverage_hole {
+        cover.push((RCNM_VE, 7, 1, 2));
+    }
+    w.feature(1, PRIM_AREA, 302, &[(18, "1")], &[], &cover);
     let mut depare = vec![(RCNM_VE, 5, 1, 2)];
-    depare.extend(&square);
+    depare.extend(square.iter().map(|&(rcnm, e, ornt, usag)| {
+        let usag = if spec.cell_limit_edge == Some(e) {
+            3
+        } else {
+            usag
+        };
+        (rcnm, e, ornt, usag)
+    }));
     let (drval1, drval2) = (spec.depare_m.0.to_string(), spec.depare_m.1.to_string());
-    w.feature(
-        2,
-        PRIM_AREA,
-        42,
-        &[(87, drval1.as_str()), (88, drval2.as_str())],
-        &[],
-        &depare,
-    );
+    let depths = [(87, drval1.as_str()), (88, drval2.as_str())];
+    let depths: &[(u16, &str)] = if spec.depare_no_depths { &[] } else { &depths };
+    w.feature(2, PRIM_AREA, 42, depths, &[], &depare);
     w.feature(
         3,
         PRIM_LINE,
@@ -446,6 +599,51 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
         &[],
         &[(RCNM_VI, 2, 255, 255)],
     );
+    if spec.coastline {
+        w.feature(
+            COALNE_RCID,
+            PRIM_LINE,
+            30,
+            &[],
+            &[],
+            &[(RCNM_VE, 2, 1, 255), (RCNM_VE, 3, 1, 255)],
+        );
+    }
+    if spec.no_coverage_area {
+        w.feature(
+            NO_COVERAGE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 8, 1, 1)],
+        );
+    }
+    if spec.no_coverage_beside {
+        w.feature(
+            BESIDE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 9, 1, 1)],
+        );
+    }
+    if spec.no_coverage_in_hole {
+        w.feature(
+            IN_HOLE_RCID,
+            PRIM_AREA,
+            302,
+            &[(18, "2")],
+            &[],
+            &[(RCNM_VE, 7, 1, 1)],
+        );
+    }
+    if spec.no_coverage_around {
+        let mut around = vec![(RCNM_VE, 10, 1, 1)];
+        around.extend(square.iter().map(|&(rcnm, e, ornt, _)| (rcnm, e, ornt, 2)));
+        w.feature(AROUND_RCID, PRIM_AREA, 302, &[(18, "2")], &[], &around);
+    }
 
     write_iso8211(&ddr(), &w.records)
 }
@@ -453,4 +651,250 @@ pub fn cell_bytes(spec: &CellSpec) -> Vec<u8> {
 /// Write the cell to `path`.
 pub fn write_cell(path: &Path, spec: CellSpec) {
     std::fs::write(path, cell_bytes(&spec)).unwrap();
+}
+
+// Update files.
+
+/// The DDR of an update file: the base's without DSPM, plus the update
+/// control fields VRPC, SGCC, FFPC and FSPC.
+fn update_ddr() -> Vec<DdrSpec> {
+    let control = |tag: &str, name: &str, labels: &[&str]| {
+        DdrSpec::new(tag, name, false, labels, "(b11,2b12)")
+    };
+    let mut out: Vec<DdrSpec> = ddr().into_iter().filter(|d| d.tag != "DSPM").collect();
+    out.extend([
+        control(
+            "VRPC",
+            "Vector record pointer control field",
+            &["VPUI", "VPIX", "NVPT"],
+        ),
+        control(
+            "SGCC",
+            "Coordinate control field",
+            &["CCUI", "CCIX", "CCNC"],
+        ),
+        control(
+            "FFPC",
+            "Feature record to feature object pointer control field",
+            &["FFUI", "FFIX", "NFPT"],
+        ),
+        control(
+            "FSPC",
+            "Feature record to spatial record pointer control field",
+            &["FSUI", "FSIX", "NSPT"],
+        ),
+    ]);
+    out
+}
+
+/// An update file for the cell named `name`.
+#[derive(Clone, Debug)]
+pub struct UpdateSpec {
+    /// Written to DSNM as `<name>.<update as 3 digits>`.
+    pub name: String,
+    pub edition: u32,
+    pub update: u32,
+    pub records: Vec<UpdateRecord>,
+}
+
+/// One record of an update file. RVER is the record's new version: the
+/// base's records have version 1.
+#[derive(Clone, Debug)]
+pub enum UpdateRecord {
+    /// Insert an isolated node with RCID `rcid` at `at` (lat, lon) and a
+    /// point feature with RCID `rcid` on it.
+    InsertPoint {
+        rcid: u32,
+        objl: u16,
+        attrs: Vec<(u16, String)>,
+        at: (f64, f64),
+    },
+    DeleteFeature {
+        rcid: u32,
+        rver: u16,
+    },
+    /// Modify a feature's attributes (ATTF rows). A value of `"\x7f"`
+    /// deletes the attribute.
+    ModifyAttrs {
+        rcid: u32,
+        rver: u16,
+        set: Vec<(u16, String)>,
+    },
+    /// Move a node: replace its first coordinate (SGCC modify, index 1).
+    MoveNode {
+        rcnm: u8,
+        rcid: u32,
+        rver: u16,
+        to: (f64, f64),
+    },
+    /// A record's fields as given (the `0001` field is added).
+    Raw(Vec<(String, Vec<u8>)>),
+}
+
+/// ISDT written to an update file's DSID: `2027MMDD` with MMDD = 0100 +
+/// the update number (update 1: `20270101`).
+pub fn update_issue_date(update: u32) -> String {
+    format!("2027{:04}", 100 + update)
+}
+
+/// A VRID or FRID-style key: `NAME` then RVER and RUIN.
+pub fn vrid(rcnm: u8, rcid: u32, rver: u16, ruin: u8) -> (String, Vec<u8>) {
+    let mut v = name(rcnm, rcid);
+    v.extend(b12(rver));
+    v.extend(b11(ruin));
+    field("VRID", v)
+}
+
+/// FRID for an update. PRIM, GRUP and OBJL are only meaningful on insert.
+pub fn frid(rcid: u32, prim: u8, objl: u16, rver: u16, ruin: u8) -> (String, Vec<u8>) {
+    let mut v = name(RCNM_FE, rcid);
+    v.extend(b11(prim));
+    v.extend(b11(2)); // GRUP
+    v.extend(b12(objl));
+    v.extend(b12(rver));
+    v.extend(b11(ruin));
+    field("FRID", v)
+}
+
+/// A control field (VRPC, SGCC, FFPC, FSPC): instruction, 1-based index,
+/// count.
+pub fn control(tag: &str, ui: u8, ix: u16, n: u16) -> (String, Vec<u8>) {
+    let mut v = b11(ui);
+    v.extend(b12(ix));
+    v.extend(b12(n));
+    field(tag, v)
+}
+
+/// ATTF (or NATF, or ATTV) rows.
+pub fn attf(tag: &str, rows: &[(u16, &str)]) -> (String, Vec<u8>) {
+    let mut v = Vec::new();
+    for &(code, val) in rows {
+        v.extend(b12(code));
+        v.extend(ascii_ut(val));
+    }
+    field(tag, v)
+}
+
+/// FSPT rows: (RCNM, RCID, ORNT, USAG, MASK).
+pub fn fspt(rows: &[(u8, u32, u8, u8, u8)]) -> (String, Vec<u8>) {
+    let mut v = Vec::new();
+    for &(rcnm, id, ornt, usag, mask) in rows {
+        v.extend(name(rcnm, id));
+        v.extend([ornt, usag, mask]);
+    }
+    field("FSPT", v)
+}
+
+/// SG2D rows in degrees (lat, lon), at the base cell's default COMF.
+pub fn sg2d(pts: &[(f64, f64)]) -> (String, Vec<u8>) {
+    let comf = f64::from(CellSpec::default().comf);
+    let mut v = Vec::new();
+    for &(lat, lon) in pts {
+        v.extend(b24((lat * comf).round() as i32));
+        v.extend(b24((lon * comf).round() as i32));
+    }
+    field("SG2D", v)
+}
+
+pub fn update_bytes(spec: &UpdateSpec) -> Vec<u8> {
+    let mut records: Vec<Rec> = Vec::new();
+    let mut push = |fields: Vec<(String, Vec<u8>)>| {
+        let id = records.len() as u16 + 1;
+        let mut rec = vec![field("0001", b12(id))];
+        rec.extend(fields);
+        records.push(rec);
+    };
+
+    let mut dsid = name(RCNM_DS, 1);
+    dsid.extend(b11(2)); // EXPP: revision
+    dsid.extend(b11(5)); // INTU
+    dsid.extend(ascii_ut(&format!("{}.{:03}", spec.name, spec.update)));
+    dsid.extend(ascii_ut(&spec.edition.to_string()));
+    dsid.extend(ascii_ut(&spec.update.to_string()));
+    dsid.extend(b"20261220"); // UADT
+    dsid.extend(update_issue_date(spec.update).bytes()); // ISDT
+    dsid.extend(b"03.1"); // STED
+    dsid.extend(b11(1)); // PRSP: ENC
+    dsid.extend(ascii_ut("")); // PSDN
+    dsid.extend(ascii_ut("2.0")); // PRED
+    dsid.extend(b11(1)); // PROF
+    dsid.extend(b12(550)); // AGEN
+    dsid.extend(ascii_ut("Dhruva test update"));
+    // DSSI is filled in below, once the records are counted.
+    push(vec![field("DSID", dsid)]);
+
+    for r in &spec.records {
+        match r {
+            UpdateRecord::InsertPoint {
+                rcid,
+                objl,
+                attrs,
+                at,
+            } => {
+                push(vec![vrid(RCNM_VI, *rcid, 1, 1), sg2d(&[*at])]);
+                let rows: Vec<(u16, &str)> = attrs.iter().map(|(c, v)| (*c, v.as_str())).collect();
+                let mut fields = vec![frid(*rcid, PRIM_POINT, *objl, 1, 1)];
+                if !rows.is_empty() {
+                    fields.push(attf("ATTF", &rows));
+                }
+                fields.push(fspt(&[(RCNM_VI, *rcid, 255, 255, 255)]));
+                push(fields);
+            }
+            UpdateRecord::DeleteFeature { rcid, rver } => {
+                push(vec![frid(*rcid, 0, 0, *rver, 2)]);
+            }
+            UpdateRecord::ModifyAttrs { rcid, rver, set } => {
+                let rows: Vec<(u16, &str)> = set.iter().map(|(c, v)| (*c, v.as_str())).collect();
+                push(vec![frid(*rcid, 0, 0, *rver, 3), attf("ATTF", &rows)]);
+            }
+            UpdateRecord::MoveNode {
+                rcnm,
+                rcid,
+                rver,
+                to,
+            } => {
+                push(vec![
+                    vrid(*rcnm, *rcid, *rver, 3),
+                    control("SGCC", 3, 1, 1),
+                    sg2d(&[*to]),
+                ]);
+            }
+            UpdateRecord::Raw(fields) => push(fields.clone()),
+        }
+    }
+    let dssi = update_dssi(&records[1..]);
+    records[0].push(field("DSSI", dssi));
+    write_iso8211(&update_ddr(), &records)
+}
+
+/// The DSSI of an update file with `records`, its record counts true: all
+/// feature records under NOGR, vector records by RCNM.
+fn update_dssi(records: &[Rec]) -> Vec<u8> {
+    let has = |rec: &Rec, tag: &str| rec.iter().find(|(t, _)| t == tag).map(|(_, d)| d.clone());
+    let features = records.iter().filter(|r| has(r, "FRID").is_some()).count();
+    let vectors = |rcnm: u8| {
+        records
+            .iter()
+            .filter_map(|r| has(r, "VRID"))
+            .filter(|d| d.first() == Some(&rcnm))
+            .count()
+    };
+    let mut dssi = b11(2); // DSTR
+    dssi.extend(b11(1)); // AALL
+    dssi.extend(b11(1)); // NALL
+    let n = |c: usize| b14(c as u32);
+    dssi.extend(n(0)); // NOMR
+    dssi.extend(n(0)); // NOCR
+    dssi.extend(n(features)); // NOGR
+    dssi.extend(n(0)); // NOLR
+    dssi.extend(n(vectors(RCNM_VI))); // NOIN
+    dssi.extend(n(vectors(RCNM_VC))); // NOCN
+    dssi.extend(n(vectors(RCNM_VE))); // NOED
+    dssi.extend(n(vectors(RCNM_VF))); // NOFA
+    dssi
+}
+
+/// Write the update file to `path`.
+pub fn write_update(path: &Path, spec: &UpdateSpec) {
+    std::fs::write(path, update_bytes(spec)).unwrap();
 }

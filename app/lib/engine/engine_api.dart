@@ -38,6 +38,18 @@ abstract class EngineApi {
   /// cache miss is built off the UI thread.
   Future<Uint8List?> vectorTile(int z, int x, int y, double pxPerMm);
 
+  /// The vector chart objects drawn at ([lat], [lon]), for "what is
+  /// this?" on a tap: points and lines within [radiusPx] (pixels at map
+  /// zoom [zoom]) and the areas holding it, with decoded attributes. The
+  /// cell is null when nothing was found. Async: it may load a cell.
+  Future<ObjectsAtDto> objectsAt(
+    double lat,
+    double lon,
+    double zoom,
+    double radiusPx,
+    double pxPerMm,
+  );
+
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
 
@@ -192,6 +204,21 @@ class BridgeEngineApi extends EngineApi {
     _checkTile(z, x, y);
     return _engine.vectorTile(z: z, x: x, y: y, pxPerMm: pxPerMm);
   }
+
+  @override
+  Future<ObjectsAtDto> objectsAt(
+    double lat,
+    double lon,
+    double zoom,
+    double radiusPx,
+    double pxPerMm,
+  ) async => _engine.objectsAt(
+    lat: lat,
+    lon: lon,
+    zoom: zoom,
+    radiusPx: radiusPx,
+    pxPerMm: pxPerMm,
+  );
 
   @override
   Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);

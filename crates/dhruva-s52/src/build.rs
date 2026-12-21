@@ -10,19 +10,22 @@
 //!    `req.clip_out` that is more detailed than this cell (smaller scale)
 //!    and was not cut before a finer cell; then the cell's geometry, in
 //!    S-52 display-priority order (within a priority: area fills, pattern
-//!    symbols, lines, complex-line symbols); then one `ClipOut` per ring of
-//!    its coverage if a coarser cell follows. A `ClipOut` cuts every later
-//!    item, so a raster only cuts the cells coarser than it, a coarser
-//!    cell never shows where a finer one has data, and a cell is never cut
-//!    by its own coverage. A cell is skipped outright when the tile lies
-//!    inside the finer coverage and finer rasters already drawn.
+//!    symbols, lines, complex-line symbols); then one `ClipOut` with all
+//!    the rings of its coverage (read even-odd, so a hole in it is not
+//!    cut) if a coarser cell follows. A `ClipOut` cuts every later item,
+//!    so a raster only cuts the cells coarser than it, a coarser cell
+//!    never shows where a finer one has data, and a cell is never cut by
+//!    its own coverage. A cell is skipped outright when the tile lies
+//!    wholly inside one finer cell's coverage (no ring of its holes in the
+//!    tile) or one ring of a finer raster already drawn.
 //! 2. If any `ClipOut` came before: a `ClipReset`. No raster `ClipOut`
 //!    comes again.
 //! 3. Every label (point symbols and text) of every cell, in priority
 //!    order, after all geometry, so no coarse area paints over a finer
 //!    cell's label that sticks out past its coverage. A cell's label whose
-//!    anchor lies under a finer cell's coverage, or under a raster more
-//!    detailed than the cell, is left out.
+//!    anchor lies under a finer cell's coverage (each finer cell tested on
+//!    its own, even-odd), or under a raster more detailed than the cell,
+//!    is left out.
 //!
 //! # Geometry
 //!
@@ -83,8 +86,8 @@ use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
 use crate::{
-    CellContext, Library, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray, portray_lookup,
-    scamin_exempt, select_lookup,
+    CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
+    portray_lookup, scamin_exempt, select_lookup,
 };
 use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s57::{Feature, Geometry, PreparedCell};
@@ -102,7 +105,7 @@ pub const LOGICAL_PX_PER_MM: f32 = 96.0 / 25.4;
 /// Tile units across a tile.
 const TILE: f64 = 4096.0;
 /// Tile units per pixel (4096 / 256).
-const UNITS_PER_PX: f64 = 16.0;
+pub(crate) const UNITS_PER_PX: f64 = 16.0;
 /// Margin, in tile units, for symbols and labels that straddle the edge.
 const BUFFER: f64 = 64.0;
 /// Points closer than this (tile units, a quarter pixel) to the previous
@@ -187,8 +190,77 @@ pub(crate) fn sane_px_per_mm(v: f32) -> f64 {
     f64::from(v.clamp(PX_PER_MM_RANGE.0, PX_PER_MM_RANGE.1))
 }
 
+/// How the builder draws a feature, when it does.
+pub(crate) enum Shown<'l> {
+    /// A SOUNDG feature: each sounding is drawn, at this display priority.
+    Soundings { priority: u8 },
+    /// Any other feature: its lookup and what it draws.
+    Drawn {
+        lookup: &'l Lookup,
+        instructions: Vec<(Instruction, u8)>,
+    },
+}
+
+impl Shown<'_> {
+    /// The S-52 display priority it is drawn at.
+    pub(crate) fn priority(&self) -> u8 {
+        match self {
+            Shown::Soundings { priority } => *priority,
+            Shown::Drawn { lookup, .. } => lookup.priority,
+        }
+    }
+}
+
+/// Whether `f` is drawn at view scale `scale` ([`view_scale`]), and how:
+/// it has a lookup, its display category is shown (or a conditional
+/// procedure promotes it), SCAMIN does not hide it, and it gives at least
+/// one instruction. The one rule for the draw lists and for pick.
+pub(crate) fn shown<'l>(
+    f: &Feature,
+    lib: &'l Library,
+    s: &S52Settings,
+    ctx: &CellContext,
+    scale: f64,
+) -> Option<Shown<'l>> {
+    // Beyond SCAMIN: the view is less detailed than `f` allows.
+    let beyond_scamin = f.scamin.is_some_and(|m| scale > f64::from(m));
+    if let Geometry::Soundings(_) = f.geometry {
+        // Soundings are never Display Base: SCAMIN applies. The lookup's
+        // CS(SOUNDG02) cannot place digits per sounding (ruling R7b), so
+        // its output only tells whether the feature shows and at what
+        // priority.
+        if beyond_scamin {
+            return None;
+        }
+        let &(_, priority) = portray(f, lib, s, ctx).first()?;
+        return Some(Shown::Soundings { priority });
+    }
+    let lookup = select_lookup(f, lib)?;
+    // SCAMIN is decided after the lookup: it never hides Display Base,
+    // group 1, meta objects, or a feature promoted to Display Base.
+    if beyond_scamin && !scamin_exempt(f, lookup, s, ctx) {
+        return None;
+    }
+    let instructions = portray_lookup(f, lookup, s, ctx);
+    if instructions.is_empty() {
+        return None;
+    }
+    Some(Shown::Drawn {
+        lookup,
+        instructions,
+    })
+}
+
+/// The index in `cell.cell.features` of `f`, one of its features (as
+/// [`PreparedCell::features_in`] gives them).
+pub(crate) fn feature_index(cell: &PreparedCell, f: &Feature) -> usize {
+    let base = cell.cell.features.as_ptr() as usize;
+    let size = std::mem::size_of::<Feature>().max(1);
+    (f as *const Feature as usize).wrapping_sub(base) / size
+}
+
 /// The tile in world units.
-struct Frame {
+pub(crate) struct Frame {
     tile: TileId,
     /// World units of the tile's top-left corner.
     origin: P,
@@ -199,7 +271,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(tile: TileId, px_per_mm: f64) -> Frame {
+    pub(crate) fn new(tile: TileId, px_per_mm: f64) -> Frame {
         Frame {
             tile,
             origin: [f64::from(tile.x) * TILE, f64::from(tile.y) * TILE],
@@ -211,7 +283,7 @@ impl Frame {
 
     /// World units of `p`, its longitude taken within half a world of the
     /// tile (so features across 180 degrees stay whole). None if not finite.
-    fn world_of(&self, p: LatLon) -> Option<P> {
+    pub(crate) fn world_of(&self, p: LatLon) -> Option<P> {
         if !p.lat.is_finite() || !p.lon.is_finite() {
             return None;
         }
@@ -468,8 +540,13 @@ struct Section {
     /// those of rasters finer than this cell and no finer cell.
     rasters_before: Vec<usize>,
     items: Vec<(u8, u8, u64, DrawItem)>,
-    coverage: Vec<Vec<P>>,
+    /// The cell's coverage rings (tile-relative), read even-odd.
+    coverage: Cover,
 }
+
+/// Rings (tile-relative) read even-odd: one cell's coverage, or one ring
+/// of a raster. A list of them is their union.
+type Cover = Vec<Vec<P>>;
 
 struct Builder<'a> {
     lib: &'a Library,
@@ -541,8 +618,8 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         .filter(|(_, r)| !r.is_empty())
         .collect();
     let mut emitted = vec![false; raster.len()];
-    // Coverage of the finer cells drawn so far.
-    let mut finer: Vec<Vec<P>> = Vec::new();
+    // Coverage of the finer cells drawn so far, one entry per cell.
+    let mut finer: Vec<Cover> = Vec::new();
     for cell in cells.iter().rev() {
         // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
         let scale = cell.cell.scale();
@@ -553,7 +630,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             raster
                 .iter()
                 .filter(|(s, _)| wins(*s))
-                .map(|(_, r)| r.clone()),
+                .map(|(_, r)| vec![r.clone()]),
         );
         if tile_covered(&covered) {
             continue;
@@ -567,14 +644,16 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             }
         }
         b.cell(cell, section, &covered);
-        let coverage: Vec<Vec<P>> = cell
+        let coverage: Cover = cell
             .cell
             .coverage
             .iter()
             .map(|r| tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE))
             .filter(|r| !r.is_empty())
             .collect();
-        finer.extend(coverage.iter().cloned());
+        if !coverage.is_empty() {
+            finer.push(coverage.clone());
+        }
         b.sections[section].coverage = coverage;
     }
     let mut labels = b.place_labels();
@@ -582,11 +661,15 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     let mut items: Vec<DrawItem> = Vec::new();
     let n = b.sections.len();
     for (i, mut sec) in b.sections.into_iter().enumerate() {
-        items.extend(sec.rasters_before.iter().map(|&k| clip_out(&raster[k].1)));
+        items.extend(
+            sec.rasters_before
+                .iter()
+                .map(|&k| clip_out(std::slice::from_ref(&raster[k].1))),
+        );
         sec.items.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
         items.extend(sec.items.into_iter().map(|(_, _, _, item)| item));
-        if i + 1 < n {
-            items.extend(sec.coverage.iter().map(|r| clip_out(r)));
+        if i + 1 < n && !sec.coverage.is_empty() {
+            items.push(clip_out(&sec.coverage));
         }
     }
     if items.iter().any(|i| matches!(i, DrawItem::ClipOut { .. })) {
@@ -599,17 +682,30 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     }
 }
 
-fn clip_out(ring: &[P]) -> DrawItem {
+/// A `ClipOut` of `rings`, read even-odd.
+fn clip_out(rings: &[Vec<P>]) -> DrawItem {
     DrawItem::ClipOut {
-        rings: vec![ring.iter().map(|p| f32s(*p)).collect()],
+        rings: rings
+            .iter()
+            .map(|r| r.iter().map(|p| f32s(*p)).collect())
+            .collect(),
     }
 }
 
-/// Whether one ring of `covered` (tile-relative) covers the whole tile.
-fn tile_covered(covered: &[Vec<P>]) -> bool {
-    covered.iter().any(|r| {
-        let c = tessellate::clip_ring(r, TILE_SQUARE);
-        !c.is_empty() && tessellate::area(&c) >= TILE * TILE * (1.0 - 1e-9)
+/// Whether one entry of `covered` covers the whole tile: one of its rings
+/// covers the tile and no other ring of it (a hole) reaches into the
+/// tile. Rings that only together cover the tile do not count: the cell
+/// is then drawn and cut, which costs time only.
+fn tile_covered(covered: &[Cover]) -> bool {
+    covered.iter().any(|rings| {
+        let mut parts = rings
+            .iter()
+            .map(|r| tessellate::clip_ring(r, TILE_SQUARE))
+            .filter(|c| !c.is_empty() && tessellate::area(c) > TILE * TILE * 1e-9);
+        match (parts.next(), parts.next()) {
+            (Some(c), None) => tessellate::area(&c) >= TILE * TILE * (1.0 - 1e-9),
+            _ => false,
+        }
     })
 }
 
@@ -671,26 +767,18 @@ impl Builder<'_> {
         }
     }
 
-    /// Beyond `f`'s SCAMIN: the view is less detailed than it allows.
-    /// Whether that hides `f` is [`scamin_exempt`]'s to say.
-    fn beyond_scamin(&self, f: &Feature) -> bool {
-        f.scamin.is_some_and(|m| self.scale > f64::from(m))
-    }
-
-    fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Vec<P>]) {
+    fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
         let near = self.fr.bounds(BUFFER);
         let reach = (LIGHT_REACH_MM * self.fr.units_per_mm).max(BUFFER);
         let wide = self.fr.bounds(reach);
-        let base = cell.cell.features.as_ptr() as usize;
-        let size = std::mem::size_of::<Feature>().max(1);
         let cell_key = (section as u64) << 32;
         for f in cell.features_in(&wide) {
             // Arcs reach far from their light; everything else must be near.
             if f.class != "LIGHTS" && !f.bounds.intersects(&near) {
                 continue;
             }
-            let index = ((f as *const Feature as usize).wrapping_sub(base) / size) as u64;
+            let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
             self.feature(f, &ctx, section, owner, covered);
         }
@@ -702,30 +790,41 @@ impl Builder<'_> {
         ctx: &CellContext,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
-        let beyond_scamin = self.beyond_scamin(f);
-        if let Geometry::Soundings(soundings) = &f.geometry {
-            // Soundings are never Display Base: SCAMIN applies.
-            if !beyond_scamin {
-                self.soundings(f, soundings, ctx, section, covered);
+        let (lookup, instructions) = match shown(f, self.lib, self.s, ctx, self.scale) {
+            None => return,
+            Some(Shown::Soundings { priority }) => {
+                if let Geometry::Soundings(soundings) = &f.geometry {
+                    self.soundings(f, soundings, priority, section, covered);
+                }
+                return;
             }
-            return;
-        }
-        let Some(lookup) = select_lookup(f, self.lib) else {
-            return;
+            Some(Shown::Drawn {
+                lookup,
+                instructions,
+            }) => (lookup, instructions),
         };
-        // SCAMIN is decided after the lookup: it never hides Display Base,
-        // group 1, meta objects, or a feature promoted to Display Base.
-        if beyond_scamin && !scamin_exempt(f, lookup, self.s, ctx) {
-            return;
-        }
-        let instructions = portray_lookup(f, lookup, self.s, ctx);
-        if instructions.is_empty() {
-            return;
-        }
         let shape = Shape::new(f, &self.fr);
         let anchor = shape.anchor();
+        // The reader's strokes (edges without cell-limit and masked ones,
+        // split by QUAPOS), else the geometry.
+        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) = f
+            .strokes
+            .iter()
+            .flatten()
+            .map(|part| (part.quapos, self.fr.path(&part.points)))
+            .filter(|(_, path)| path.len() >= 2)
+            .unzip();
+        // Edges with QUAPOS: the line instructions are portrayed once per
+        // QUAPOS value, after the rest.
+        let by_quapos = stroke_quapos.iter().any(Option::is_some);
+        let line_paths: &[Vec<P>] = if f.strokes.is_some() {
+            &stroke_paths
+        } else {
+            shape.strokes()
+        };
+        let mut lines: Vec<(Instruction, u8)> = Vec::new();
         // Area rings clipped to the tile, made once.
         let mut clipped: Option<Vec<Vec<P>>> = None;
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
@@ -746,6 +845,17 @@ impl Builder<'_> {
         let mut group: Vec<(u16, f32)> = Vec::new();
         let mut group_priority = 0;
         for (ins, priority) in instructions {
+            if matches!(
+                ins,
+                Instruction::Line { .. } | Instruction::ComplexLine { .. }
+            ) {
+                if by_quapos {
+                    lines.push((ins, priority));
+                } else {
+                    self.line(ins, line_paths, anchor, priority, section, owner, covered);
+                }
+                continue;
+            }
             match ins {
                 Instruction::AreaFill {
                     colour,
@@ -776,31 +886,8 @@ impl Builder<'_> {
                     let rings = clipped_rings(&self.fr, &shape);
                     self.pattern(&name, &rings, anchor, priority, section, owner, covered);
                 }
-                Instruction::Line {
-                    style,
-                    width_units,
-                    colour,
-                } => {
-                    let dash = match style {
-                        LineKind::Solid => drawlist::LineKind::Solid,
-                        LineKind::Dashed => drawlist::LineKind::Dash,
-                        LineKind::Dotted => drawlist::LineKind::Dot,
-                    };
-                    let colour = self.colours.get(&colour);
-                    let width = self.width_px(width_units);
-                    self.stroke(shape.strokes(), colour, width, dash, priority, section);
-                }
-                Instruction::ComplexLine { style } => {
-                    self.complex_line(
-                        &style,
-                        shape.strokes(),
-                        anchor,
-                        priority,
-                        section,
-                        owner,
-                        covered,
-                    );
-                }
+                // Drawn above.
+                Instruction::Line { .. } | Instruction::ComplexLine { .. } => {}
                 Instruction::Symbol { name, rotation } => {
                     if let Some(id) = self.symbol_id(&name) {
                         let r = self
@@ -865,6 +952,119 @@ impl Builder<'_> {
         {
             self.symbol_label(a, &group, group_priority, section, owner, covered);
         }
+        if by_quapos {
+            self.lines_by_quapos(
+                f,
+                lookup,
+                ctx,
+                lines,
+                (&stroke_quapos, &stroke_paths),
+                anchor,
+                section,
+                owner,
+                covered,
+            );
+        }
+    }
+
+    /// The line instructions of a feature whose edges carry QUAPOS (ruling
+    /// R10): for each QUAPOS value, the feature is portrayed again with
+    /// that value set, and its line instructions stroke only the parts
+    /// with that value. Parts without QUAPOS take `plain`, the feature's
+    /// own line instructions.
+    #[allow(clippy::too_many_arguments)]
+    fn lines_by_quapos(
+        &mut self,
+        f: &Feature,
+        lookup: &Lookup,
+        ctx: &CellContext,
+        mut plain: Vec<(Instruction, u8)>,
+        (quapos, paths): (&[Option<u8>], &[Vec<P>]),
+        anchor: Option<P>,
+        section: usize,
+        owner: u64,
+        covered: &[Cover],
+    ) {
+        let mut values: Vec<Option<u8>> = Vec::new();
+        for q in quapos {
+            if !values.contains(q) {
+                values.push(*q);
+            }
+        }
+        for value in values {
+            let mine: Vec<Vec<P>> = quapos
+                .iter()
+                .zip(paths)
+                .filter(|(q, _)| **q == value)
+                .map(|(_, p)| p.clone())
+                .collect();
+            let instructions = match value {
+                // Each value comes once.
+                None => std::mem::take(&mut plain),
+                Some(q) => {
+                    // Only the attributes are read: no geometry is copied.
+                    let mut attrs = f.attrs.clone();
+                    attrs.insert("QUAPOS".to_string(), q.to_string());
+                    let geometry = match f.geometry {
+                        Geometry::Line(_) => Geometry::Line(Vec::new()),
+                        _ => Geometry::Area(Vec::new()),
+                    };
+                    let part = Feature {
+                        class: f.class.clone(),
+                        prim: f.prim,
+                        attrs,
+                        geometry,
+                        bounds: f.bounds,
+                        scamin: f.scamin,
+                        strokes: None,
+                    };
+                    portray_lookup(&part, lookup, self.s, ctx)
+                }
+            };
+            for (ins, priority) in instructions {
+                if matches!(
+                    ins,
+                    Instruction::Line { .. } | Instruction::ComplexLine { .. }
+                ) {
+                    self.line(ins, &mine, anchor, priority, section, owner, covered);
+                }
+            }
+        }
+    }
+
+    /// An LS or LC instruction along `paths`. Any other instruction is
+    /// ignored.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        ins: Instruction,
+        paths: &[Vec<P>],
+        anchor: Option<P>,
+        priority: u8,
+        section: usize,
+        owner: u64,
+        covered: &[Cover],
+    ) {
+        match ins {
+            Instruction::Line {
+                style,
+                width_units,
+                colour,
+            } => {
+                let dash = match style {
+                    LineKind::Solid => drawlist::LineKind::Solid,
+                    LineKind::Dashed => drawlist::LineKind::Dash,
+                    LineKind::Dotted => drawlist::LineKind::Dot,
+                };
+                let colour = self.colours.get(&colour);
+                let width = self.width_px(width_units);
+                self.stroke(paths, colour, width, dash, priority, section);
+            }
+            Instruction::ComplexLine { style } => {
+                self.complex_line(&style, paths, anchor, priority, section, owner, covered);
+            }
+            _ => {}
+        }
     }
 
     /// Whether a text of a feature that is `aton` is drawn (ruling R32),
@@ -895,20 +1095,16 @@ impl Builder<'_> {
         }
     }
 
-    /// Each sounding drawn with its own depth (ruling R7b): the lookup's
-    /// CS(SOUNDG02) cannot place digits per sounding, so its output only
-    /// tells whether the feature shows and at what priority.
+    /// Each sounding drawn with its own depth (ruling R7b), at
+    /// `priority` (see [`shown`]).
     fn soundings(
         &mut self,
         f: &Feature,
         soundings: &[(LatLon, f64)],
-        ctx: &CellContext,
+        priority: u8,
         section: usize,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
-        let Some(&(_, priority)) = portray(f, self.lib, self.s, ctx).first() else {
-            return;
-        };
         for (p, depth_m) in soundings {
             let Some(w) = self.fr.world_of(*p) else {
                 continue;
@@ -942,14 +1138,12 @@ impl Builder<'_> {
 
     /// Whether a label at world point `w` may take part here: near the
     /// tile and not under finer coverage.
-    fn label_anchor_ok(&self, w: P, covered: &[Vec<P>]) -> bool {
+    fn label_anchor_ok(&self, w: P, covered: &[Cover]) -> bool {
         if !self.near_tile(w) {
             return false;
         }
         let l = self.fr.local(w);
-        !covered
-            .iter()
-            .any(|r| tessellate::inside(std::slice::from_ref(r), l))
+        !covered.iter().any(|c| tessellate::inside(c, l))
     }
 
     /// The box of a symbol drawn with its pivot at `at` (tile units).
@@ -979,7 +1173,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if !self.label_anchor_ok(w, covered) {
             return;
@@ -1027,7 +1221,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if !self.label_anchor_ok(w, covered) {
             return;
@@ -1091,7 +1285,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         if let (Some(a), Some(q)) = (anchor, self.question_mark) {
             self.symbol_label(a, &[(q, 0.0)], priority, section, owner, covered);
@@ -1139,7 +1333,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let Some(def) = self.lib.pattern(name) else {
             log::debug!("no pattern {name:?}; drawn as QUESMRK1");
@@ -1210,7 +1404,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         owner: u64,
-        covered: &[Vec<P>],
+        covered: &[Cover],
     ) {
         let Some(def) = self.lib.line_style(name) else {
             log::debug!("no line style {name:?}; drawn as QUESMRK1");

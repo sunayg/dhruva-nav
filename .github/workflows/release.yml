@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Release: when a person pushes a version tag such as v1.0.0, build the
+# Linux tarball and the Android APK and attach them to a DRAFT GitHub
+# Release. Nothing reaches users until a person reviews the draft and
+# publishes it by hand. Dhruva is a navigation app: no automatic releases.
+#
+# The builds are the Deliver jobs (deliver.yml), called through
+# workflow_call, so a release is built exactly like every merge to main.
+# See docs/releasing.md.
+
+name: Release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    # Fast checks first, so a wrong tag fails before two long builds start.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag matches the version in app/pubspec.yaml
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' app/pubspec.yaml)
+          if [ "${tag#v}" != "$version" ]; then
+            echo "::error::Tag $tag does not match version $version in app/pubspec.yaml. Set version: to ${tag#v} in app/pubspec.yaml, merge that, and tag again (or tag v$version)."
+            exit 1
+          fi
+          echo "Tag $tag matches version $version."
+      - name: Tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main. Release only from main."
+            exit 1
+          fi
+
+  build:
+    needs: check
+    uses: ./.github/workflows/deliver.yml
+    permissions:
+      contents: read
+    # RELEASE SIGNING (later): a called workflow gets no secrets unless the
+    # caller passes them. When a real release key exists as a GitHub
+    # secret, uncomment the next line and see the matching note in the
+    # android job of deliver.yml. Until then the APK is signed with the
+    # Android debug key.
+    # secrets: inherit
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Only this job may write, and only to create the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The release notes need the earlier tags.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dhruva-*
+          path: dist
+          merge-multiple: true
+      - name: Name the files for the release
+        run: |
+          # Deliver names builds <version>-<short commit>; a release file
+          # needs only the version.
+          sha="${GITHUB_SHA::7}"
+          cd dist
+          ls -l
+          test "$(ls ./*.tar.gz | wc -l)" -eq 1
+          test "$(ls ./*.apk | wc -l)" -eq 1
+          for f in *; do
+            mv "$f" "${f/-$sha-/-}"
+          done
+          ls -l
+      - name: Write the release notes
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if prev=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null); then
+            range="$prev..$tag"
+            heading="Changes since $prev:"
+          else
+            range="$tag"
+            heading="First release. All changes:"
+          fi
+          {
+            echo "**Not for primary navigation.**"
+            echo
+            echo "$heading"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "$range"
+            echo
+            echo "Files:"
+            echo "- Linux (x86_64): unpack the .tar.gz and run dhruva/dhruva."
+            echo "- Android (arm64, Android 8 or later): install the .apk."
+            echo
+            echo "The APK is signed with the Android debug key, not a release key."
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          prerelease=()
+          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$tag" dist/* \
+            --draft --verify-tag "${prerelease[@]}" \
+            --title "Dhruva ${tag#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md"

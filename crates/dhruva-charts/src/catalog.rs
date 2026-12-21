@@ -15,6 +15,7 @@ use crate::mbtiles::MbTilesChart;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{TileId, tile_bounds};
+use dhruva_s57::UpdateIssueKind;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,10 +68,19 @@ impl ScanOptions {
     }
 }
 
-/// Result of [`Catalog::scan`]: the catalog plus every file that failed to open.
+/// Result of [`Catalog::scan`]: the catalog plus every file that failed to
+/// open.
+///
+/// An ENC cell whose update files could not all be applied is in the
+/// catalog (with the updates that did apply) and has one entry in `errors`
+/// per problem: the path is the update file beside the base, the error
+/// `ChartError::Corrupt("<file>: <message>")`.
 pub struct ScanReport {
     pub catalog: Catalog,
     pub errors: Vec<(PathBuf, ChartError)>,
+    /// Every chart folder was read: none was missing or unreadable. Only a
+    /// complete scan can tell which prepared cells are no longer needed.
+    pub complete: bool,
 }
 
 fn has_file(dir: &Path, name: &str) -> bool {
@@ -140,8 +150,9 @@ impl Catalog {
         let mut cat = Catalog::default();
         let mut errors = Vec::new();
         let mut seen = HashSet::new();
+        let mut complete = true;
         for d in dirs {
-            walk(d, 0, open, &mut cat, &mut errors, &mut seen);
+            walk(d, 0, open, &mut cat, &mut errors, &mut seen, &mut complete);
         }
         // Stable order whatever the file system returned.
         cat.entries
@@ -149,6 +160,7 @@ impl Catalog {
         ScanReport {
             catalog: cat,
             errors,
+            complete,
         }
     }
 
@@ -222,6 +234,7 @@ fn walk(
     cat: &mut Catalog,
     errors: &mut Vec<(PathBuf, ChartError)>,
     seen: &mut HashSet<PathBuf>,
+    complete: &mut bool,
 ) {
     if depth > MAX_DEPTH {
         return;
@@ -235,6 +248,7 @@ fn walk(
         }
         Err(e) => {
             errors.push((dir.to_path_buf(), e.into()));
+            *complete = false;
             return;
         }
     }
@@ -242,6 +256,7 @@ fn walk(
         Ok(r) => r,
         Err(e) => {
             errors.push((dir.to_path_buf(), e.into()));
+            *complete = false;
             return;
         }
     };
@@ -249,7 +264,10 @@ fn walk(
     for ent in rd {
         match ent {
             Ok(e) => paths.push(e.path()),
-            Err(e) => errors.push((dir.to_path_buf(), e.into())),
+            Err(e) => {
+                errors.push((dir.to_path_buf(), e.into()));
+                *complete = false;
+            }
         }
     }
     paths.sort();
@@ -293,7 +311,7 @@ fn walk(
         // `metadata` follows symlinks; a dangling link is simply skipped.
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {
-            walk(&p, depth + 1, open, cat, errors, seen);
+            walk(&p, depth + 1, open, cat, errors, seen, complete);
             continue;
         }
         // A reader bug in one file must not stop the scan (or every launch).
@@ -303,12 +321,33 @@ fn walk(
             Err(e) => Err(e),
         };
         match opened {
-            Ok(source) => cat.entries.push(Entry {
-                source,
-                shapefile_basemap: false,
-                builtin: false,
-            }),
+            Ok(source) => {
+                update_issues(&p, source.as_ref(), errors);
+                cat.entries.push(Entry {
+                    source,
+                    shapefile_basemap: false,
+                    builtin: false,
+                });
+            }
             Err(e) => errors.push((p, e)),
         }
+    }
+}
+
+/// One entry in `errors` per update file of `source` (an ENC cell at
+/// `path`) that could not be applied, was ignored or cancels the cell,
+/// named by the update file.
+fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBuf, ChartError)>) {
+    let Some(enc) = source.as_vector() else {
+        return;
+    };
+    for issue in &enc.meta().update_issues {
+        let text = format!("{}: {}", issue.file, issue.message);
+        let error = match issue.kind {
+            UpdateIssueKind::Stale => ChartError::Corrupt(text),
+            UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
+            UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
+        };
+        errors.push((path.with_file_name(&issue.file), error));
     }
 }

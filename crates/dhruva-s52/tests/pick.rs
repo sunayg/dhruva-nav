@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pick: the objects drawn under a point.
+
+// The S-57 test cell writer of dhruva-s57, shared rather than copied.
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
+use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_s52::{
+    DisplayCategory, LOGICAL_PX_PER_MM, Library, PickRequest, Picked, RasterClip, S52Settings,
+    pick, select_lookup, view_scale,
+};
+use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
+use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, write_cell};
+use std::collections::BTreeMap;
+
+fn lib() -> &'static Library {
+    Library::builtin()
+}
+
+fn ll(lat: f64, lon: f64) -> LatLon {
+    LatLon { lat, lon }
+}
+
+/// `p` moved `dx_px` world pixels east at integer zoom `z`.
+fn east_px(p: LatLon, dx_px: f64, z: u8) -> LatLon {
+    let (x, y) = lonlat_to_world_px(p, z);
+    world_px_to_lonlat(x + dx_px, y, z)
+}
+
+fn request(at: LatLon, zoom: f64) -> PickRequest {
+    PickRequest {
+        at,
+        zoom,
+        radius_px: 20.0,
+        px_per_mm: LOGICAL_PX_PER_MM,
+        settings: S52Settings::default(),
+        clip_out: Vec::new(),
+    }
+}
+
+struct Written {
+    _dir: tempfile::TempDir,
+    cell: PreparedCell,
+}
+
+/// The writer's cell, opened through the prepared-cell path.
+fn written(spec: CellSpec) -> Written {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{}.000", spec.name));
+    write_cell(&path, spec);
+    let cell = open_prepared(&path, &dir.path().join("cache")).unwrap();
+    Written { _dir: dir, cell }
+}
+
+fn bounds_of(points: &[LatLon]) -> Bounds {
+    let mut b = Bounds {
+        south: f64::MAX,
+        west: f64::MAX,
+        north: f64::MIN,
+        east: f64::MIN,
+    };
+    for p in points {
+        b.south = b.south.min(p.lat);
+        b.north = b.north.max(p.lat);
+        b.west = b.west.min(p.lon);
+        b.east = b.east.max(p.lon);
+    }
+    b
+}
+
+fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
+    let (prim, points): (Prim, Vec<LatLon>) = match &geometry {
+        Geometry::Point(p) => (Prim::Point, vec![*p]),
+        Geometry::Soundings(s) => (Prim::Point, s.iter().map(|(p, _)| *p).collect()),
+        Geometry::Line(l) => (Prim::Line, l.concat()),
+        Geometry::Area(a) => (Prim::Area, a.concat()),
+    };
+    Feature {
+        class: class.to_string(),
+        prim,
+        attrs: attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+        bounds: bounds_of(&points),
+        geometry,
+        scamin: None,
+        strokes: None,
+    }
+}
+
+/// A cell built by hand, covering `coverage` (one closed ring).
+fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5HAND1".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: scale,
+        bounds: bounds_of(&coverage),
+        coverage: vec![coverage],
+        features,
+        update_issues: Vec::new(),
+    })
+}
+
+/// A clockwise square ring around `c`, `half` degrees each way.
+fn square(c: LatLon, half: f64) -> Vec<LatLon> {
+    vec![
+        ll(c.lat - half, c.lon - half),
+        ll(c.lat + half, c.lon - half),
+        ll(c.lat + half, c.lon + half),
+        ll(c.lat - half, c.lon + half),
+        ll(c.lat - half, c.lon - half),
+    ]
+}
+
+fn buoy(at: LatLon) -> Feature {
+    feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3")],
+    )
+}
+
+/// The classes picked, in order.
+fn classes(cells: &[&PreparedCell], picked: &[Picked]) -> Vec<String> {
+    picked
+        .iter()
+        .map(|p| cells[p.cell].cell.features[p.feature].class.clone())
+        .collect()
+}
+
+#[test]
+fn pick_point_within_radius() {
+    let at = ll(40.05, -73.95);
+    let cell = hand_cell(10_000, square(at, 0.05), vec![buoy(at)]);
+    let cells = [&cell];
+    let got = |p: LatLon, zoom: f64| classes(&cells, &pick(&cells, &request(p, zoom), lib()));
+    assert_eq!(got(east_px(at, 10.0, 16), 16.0), ["BOYLAT"]);
+    assert!(got(east_px(at, 30.0, 16), 16.0).is_empty());
+    // Distances are pixels at the fractional zoom: 16 px at zoom 16 is
+    // 16 × √2 ≈ 22.6 px at zoom 16.5.
+    assert_eq!(got(east_px(at, 16.0, 16), 16.0), ["BOYLAT"]);
+    assert!(got(east_px(at, 16.0, 16), 16.5).is_empty());
+    let p = pick(&cells, &request(at, 16.0), lib());
+    assert_eq!(
+        p,
+        [Picked {
+            cell: 0,
+            feature: 0,
+            depth_m: None
+        }]
+    );
+}
+
+#[test]
+fn pick_area_containing_point() {
+    // The writer's DEPARE has a hole (HOLE), with an LNDARE in it.
+    let w = written(CellSpec::default());
+    let cells = [&w.cell];
+    let got = |p: LatLon| classes(&cells, &pick(&cells, &request(p, 14.0), lib()));
+    let open_water = got(ll(40.09, -73.99));
+    assert!(open_water.contains(&"DEPARE".to_string()), "{open_water:?}");
+    let hole = ll((HOLE[0].0 + HOLE[2].0) / 2.0, (HOLE[0].1 + HOLE[2].1) / 2.0);
+    let in_hole = got(hole);
+    assert!(!in_hole.contains(&"DEPARE".to_string()), "{in_hole:?}");
+    assert!(in_hole.contains(&"LNDARE".to_string()), "{in_hole:?}");
+    // Outside the cell: nothing.
+    assert!(got(ll(40.2, -73.95)).is_empty());
+}
+
+#[test]
+fn pick_orders_points_lines_areas() {
+    let at = ll(40.05, -73.95);
+    let pile = feature("PILPNT", Geometry::Point(at), &[]);
+    let lateral = buoy(at);
+    let (lp, bp) = (
+        select_lookup(&pile, lib()).unwrap().priority,
+        select_lookup(&lateral, lib()).unwrap().priority,
+    );
+    assert!(bp > lp, "BOYLAT {bp}, PILPNT {lp}");
+    // File order: area, line, low point, high point.
+    let features = vec![
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![square(at, 0.01)]),
+            &[("DRVAL1", "5"), ("DRVAL2", "10")],
+        ),
+        feature(
+            "DEPCNT",
+            Geometry::Line(vec![vec![ll(40.04, -73.95), ll(40.06, -73.95)]]),
+            &[("VALDCO", "5")],
+        ),
+        pile,
+        lateral,
+    ];
+    let cell = hand_cell(10_000, square(at, 0.05), features);
+    let cells = [&cell];
+    let p = pick(&cells, &request(at, 16.0), lib());
+    assert_eq!(
+        classes(&cells, &p),
+        ["BOYLAT", "PILPNT", "DEPCNT", "DEPARE"]
+    );
+    assert_eq!(
+        p.iter().map(|p| p.feature).collect::<Vec<_>>(),
+        [3, 2, 1, 0]
+    );
+    // A line counts within the radius of its segments.
+    let near_line = east_px(at, 10.0, 16);
+    let p = pick(&cells, &request(near_line, 16.0), lib());
+    assert_eq!(
+        classes(&cells, &p),
+        ["BOYLAT", "PILPNT", "DEPCNT", "DEPARE"]
+    );
+    let off_line = east_px(at, 30.0, 16);
+    let p = pick(&cells, &request(off_line, 16.0), lib());
+    assert_eq!(classes(&cells, &p), ["DEPARE"]);
+}
+
+#[test]
+fn pick_uses_finest_cell_at_point() {
+    let c = ll(40.05, -73.95);
+    let inside = c;
+    let outside = ll(40.12, -73.95);
+    let coarse = hand_cell(50_000, square(c, 0.1), vec![buoy(inside), buoy(outside)]);
+    let fine = hand_cell(10_000, square(c, 0.02), vec![buoy(inside)]);
+    let cells = [&coarse, &fine];
+    let at = |p: LatLon| pick(&cells, &request(p, 16.0), lib());
+    assert_eq!(
+        at(inside),
+        [Picked {
+            cell: 1,
+            feature: 0,
+            depth_m: None
+        }]
+    );
+    assert_eq!(
+        at(outside),
+        [Picked {
+            cell: 0,
+            feature: 1,
+            depth_m: None
+        }]
+    );
+    // Nowhere covered: nothing.
+    assert!(at(ll(41.0, -73.95)).is_empty());
+}
+
+#[test]
+fn pick_under_finer_raster_is_empty() {
+    let at = ll(40.05, -73.95);
+    let cell = hand_cell(50_000, square(at, 0.05), vec![buoy(at)]);
+    let cells = [&cell];
+    let with_raster = |scale: u32| {
+        let req = PickRequest {
+            clip_out: vec![RasterClip {
+                scale,
+                rings: vec![square(at, 0.01)],
+            }],
+            ..request(at, 16.0)
+        };
+        pick(&cells, &req, lib())
+    };
+    // A finer raster wins there: the cell is not drawn.
+    assert!(with_raster(10_000).is_empty());
+    // A coarser raster does not.
+    assert_eq!(with_raster(100_000).len(), 1);
+    // Outside the finer raster the cell shows.
+    let req = PickRequest {
+        clip_out: vec![RasterClip {
+            scale: 10_000,
+            rings: vec![square(ll(40.08, -73.95), 0.01)],
+        }],
+        ..request(at, 16.0)
+    };
+    assert_eq!(pick(&cells, &req, lib()).len(), 1);
+}
+
+#[test]
+fn pick_respects_scamin_and_category() {
+    // The writer's buoy has SCAMIN 22 000: hidden at zoom 13, shown at 17.
+    let w = written(CellSpec::default());
+    let cells = [&w.cell];
+    let buoy_at = ll(BUOY.0, BUOY.1);
+    let has_buoy = |zoom: f64| {
+        classes(&cells, &pick(&cells, &request(buoy_at, zoom), lib()))
+            .contains(&"BOYLAT".to_string())
+    };
+    assert!(!has_buoy(13.0));
+    assert!(has_buoy(17.0));
+
+    // A seabed area point is in the Other category: not drawn, not
+    // listed, under the default Standard.
+    let at = ll(40.05, -73.95);
+    let seabed = feature("SBDARE", Geometry::Point(at), &[("NATSUR", "4")]);
+    assert_eq!(
+        select_lookup(&seabed, lib()).unwrap().category,
+        DisplayCategory::Other
+    );
+    let cell = hand_cell(10_000, square(at, 0.05), vec![seabed]);
+    let cells = [&cell];
+    assert!(pick(&cells, &request(at, 16.0), lib()).is_empty());
+    let other = PickRequest {
+        settings: S52Settings {
+            category: DisplayCategory::Other,
+            ..S52Settings::default()
+        },
+        ..request(at, 16.0)
+    };
+    assert_eq!(classes(&cells, &pick(&cells, &other, lib())), ["SBDARE"]);
+}
+
+#[test]
+fn pick_sounding_reports_depth() {
+    let w = written(CellSpec::default());
+    let cells = [&w.cell];
+    let (lat, lon, depth_m) = SOUNDINGS[1];
+    let at = east_px(ll(lat, lon), 5.0, 17);
+    // Soundings are in the Other category: not drawn, not listed, under
+    // the default Standard.
+    let standard = pick(&cells, &request(at, 17.0), lib());
+    assert!(!classes(&cells, &standard).contains(&"SOUNDG".to_string()));
+    let req = PickRequest {
+        settings: S52Settings {
+            category: DisplayCategory::Other,
+            ..S52Settings::default()
+        },
+        ..request(at, 17.0)
+    };
+    let p = pick(&cells, &req, lib());
+    let sounding = p
+        .iter()
+        .find(|p| cells[p.cell].cell.features[p.feature].class == "SOUNDG")
+        .expect("sounding picked");
+    assert_eq!(sounding.depth_m, Some(depth_m));
+    // Soundings are points: before the depth area.
+    assert_eq!(
+        classes(&cells, &p).first().map(String::as_str),
+        Some("SOUNDG")
+    );
+    // Other features have no depth.
+    assert!(
+        p.iter()
+            .filter(|p| cells[p.cell].cell.features[p.feature].class != "SOUNDG")
+            .all(|p| p.depth_m.is_none())
+    );
+}
+
+#[test]
+fn pick_lists_at_most_50() {
+    let at = ll(40.05, -73.95);
+    let cell = hand_cell(
+        10_000,
+        square(at, 0.05),
+        (0..80).map(|_| buoy(at)).collect(),
+    );
+    let cells = [&cell];
+    let p = pick(&cells, &request(at, 16.0), lib());
+    assert_eq!(p.len(), 50);
+    // Same priority: file order.
+    assert_eq!(p[0].feature, 0);
+    assert_eq!(p[49].feature, 49);
+}
+
+/// The real cells of `DHRUVA_TEST_ENC`: a pick at the middle of each
+/// cell's bounds at zoom 14 lists at least one object.
+#[test]
+#[ignore = "needs DHRUVA_TEST_ENC"]
+fn real_pick_lists_objects() {
+    let dir = std::path::PathBuf::from(std::env::var("DHRUVA_TEST_ENC").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let mut files: Vec<std::path::PathBuf> = walk(&dir)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "000"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no .000 files in {}", dir.display());
+    for path in files {
+        let cell = open_prepared(&path, cache.path()).unwrap();
+        let b = cell.cell.bounds;
+        let at = ll((b.south + b.north) / 2.0, (b.west + b.east) / 2.0);
+        let cells = [&cell];
+        let p = pick(&cells, &request(at, 14.0), lib());
+        assert!(!p.is_empty(), "{}: nothing at {at:?}", path.display());
+    }
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn pick_cell_without_coverage_uses_bounds() {
+    // Ruling R7a: a cell with no coverage covers its bounds rectangle, as
+    // the chart catalogue and the builder treat it.
+    let c = ll(40.05, -73.95);
+    let outside = ll(40.12, -73.95);
+    let coarse = hand_cell(50_000, square(c, 0.1), vec![buoy(c), buoy(outside)]);
+    let mut fine = hand_cell(10_000, square(c, 0.02), vec![buoy(c)]);
+    fine.cell.coverage.clear();
+    let cells = [&coarse, &fine];
+    let at = |p: LatLon| pick(&cells, &request(p, 16.0), lib());
+    // Inside the fine cell's bounds: the fine cell.
+    assert_eq!(
+        at(c),
+        [Picked {
+            cell: 1,
+            feature: 0,
+            depth_m: None
+        }]
+    );
+    // Outside them: the coarse cell.
+    assert_eq!(
+        at(outside),
+        [Picked {
+            cell: 0,
+            feature: 1,
+            depth_m: None
+        }]
+    );
+    // Alone, outside its bounds: nothing.
+    let alone = [&fine];
+    assert!(pick(&alone, &request(outside, 16.0), lib()).is_empty());
+}
+
+/// The tile at zoom `z` that holds `p`.
+fn tile_at(p: LatLon, z: u8) -> TileId {
+    let (x, y) = lonlat_to_world_px(p, z);
+    TileId {
+        z,
+        x: (x / 256.0).floor() as u32,
+        y: (y / 256.0).floor() as u32,
+    }
+}
+
+#[test]
+fn pick_uses_layer_tile_zoom() {
+    // Ruling R7b: the vector layer draws tiles at round(zoom), so pick
+    // decides SCAMIN at that zoom. The writer's buoy (SCAMIN 22 000) is
+    // hidden at tile zoom n and shown at n + 1.
+    let w = written(CellSpec::default());
+    let cells = [&w.cell];
+    let buoy_at = ll(BUOY.0, BUOY.1);
+    let n = (0..22u8)
+        .find(|&z| {
+            view_scale(tile_at(buoy_at, z), LOGICAL_PX_PER_MM) > 22_000.0
+                && view_scale(tile_at(buoy_at, z + 1), LOGICAL_PX_PER_MM) < 22_000.0
+        })
+        .expect("a zoom where SCAMIN switches");
+    let has_buoy = |zoom: f64| {
+        classes(&cells, &pick(&cells, &request(buoy_at, zoom), lib()))
+            .contains(&"BOYLAT".to_string())
+    };
+    let n = f64::from(n);
+    assert!(!has_buoy(n));
+    assert!(!has_buoy(n + 0.4));
+    assert!(has_buoy(n + 0.6), "drawn at tile zoom {}", n + 1.0);
+    assert!(has_buoy(n + 1.0));
+}

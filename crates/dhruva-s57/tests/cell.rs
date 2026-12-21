@@ -4,10 +4,10 @@
 mod s57_writer;
 
 use dhruva_core::LatLon;
-use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error};
+use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
 use s57_writer::{
-    BUOY, CONTOUR, CellSpec, HOLE, SOUNDINGS, SQUARE, UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes,
-    write_cell,
+    AROUND, BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
+    UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes, write_cell,
 };
 use std::path::{Path, PathBuf};
 
@@ -137,6 +137,111 @@ fn coverage_from_m_covr() {
     assert!(same_ring(&c.coverage[0], &SQUARE), "{:?}", c.coverage[0]);
 }
 
+/// Even-odd point-in-rings test (lon as x, lat as y).
+fn in_rings(rings: &[Vec<LatLon>], lat: f64, lon: f64) -> bool {
+    let mut odd = false;
+    for r in rings {
+        for w in r.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a.lat > lat) != (b.lat > lat) {
+                let x = a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
+                if lon < x {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
+
+#[test]
+fn coverage_has_holes_and_catcov2() {
+    let c = open(CellSpec {
+        coverage_hole: true,
+        no_coverage_area: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(c.coverage.len(), 3, "{:?}", c.coverage);
+    for want in [&SQUARE, &COVER_HOLE, &NO_COVERAGE] {
+        assert!(
+            c.coverage.iter().any(|r| same_ring(r, want)
+                || same_ring(&r.iter().rev().copied().collect::<Vec<_>>(), want)),
+            "{want:?} not in {:?}",
+            c.coverage
+        );
+    }
+    // In the hole and in the CATCOV=2 square: not covered.
+    assert!(!in_rings(&c.coverage, 40.02, -73.92));
+    assert!(!in_rings(&c.coverage, 40.08, -73.925));
+    // Elsewhere inside the square: covered.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
+    assert!(in_rings(&c.coverage, 40.095, -73.905));
+    // The bounds are still the CATCOV=1 square's.
+    assert!((c.bounds.south - 40.0).abs() < EPS && (c.bounds.north - 40.1).abs() < EPS);
+    assert!((c.bounds.west + 74.0).abs() < EPS && (c.bounds.east + 73.9).abs() < EPS);
+}
+
+#[test]
+fn catcov2_outside_or_filling_hole_stays_uncovered() {
+    // CATCOV=2 beside the CATCOV=1 square, and one filling its hole
+    // exactly: neither lies inside the CATCOV=1 coverage, so both are
+    // left out (read even-odd they would count as covered).
+    let c = open(CellSpec {
+        coverage_hole: true,
+        no_coverage_beside: true,
+        no_coverage_in_hole: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(
+        c.features
+            .iter()
+            .filter(
+                |f| f.class == "M_COVR" && f.attrs.get("CATCOV").map(String::as_str) == Some("2")
+            )
+            .count(),
+        2
+    );
+    assert_eq!(c.coverage.len(), 2, "{:?}", c.coverage);
+    for want in [&SQUARE, &COVER_HOLE] {
+        assert!(
+            c.coverage.iter().any(|r| same_ring(r, want)
+                || same_ring(&r.iter().rev().copied().collect::<Vec<_>>(), want)),
+            "{want:?} not in {:?}",
+            c.coverage
+        );
+    }
+    // In the hole and beside the square: not covered.
+    assert!(!in_rings(&c.coverage, 40.02, -73.92));
+    let beside = (
+        (BESIDE[0].0 + BESIDE[2].0) / 2.0,
+        (BESIDE[0].1 + BESIDE[2].1) / 2.0,
+    );
+    assert!(!in_rings(&c.coverage, beside.0, beside.1));
+    // Elsewhere inside the square: covered.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
+}
+
+#[test]
+fn catcov2_around_catcov1_keeps_its_hole() {
+    // The usual layout: CATCOV=2 is the cell rectangle with the CATCOV=1
+    // data area as its hole. It lies outside the data area, so it is left
+    // out and the coverage is the square alone, not turned inside out.
+    let c = open(CellSpec {
+        no_coverage_around: true,
+        ..CellSpec::default()
+    });
+    assert_eq!(c.coverage.len(), 1, "{:?}", c.coverage);
+    assert!(same_ring(&c.coverage[0], &SQUARE), "{:?}", c.coverage[0]);
+    // Inside the square: covered; in the CATCOV=2 area round it: not.
+    assert!(in_rings(&c.coverage, 40.05, -73.95));
+    assert!(!in_rings(&c.coverage, 39.95, -74.05));
+    let (lat, lon) = (
+        (AROUND[0].0 + 40.0) / 2.0,
+        (AROUND[0].1 + AROUND[2].1) / 2.0,
+    );
+    assert!(!in_rings(&c.coverage, lat, lon));
+}
+
 #[test]
 fn attributes_by_acronym() {
     let c = cell();
@@ -176,6 +281,112 @@ fn unknown_codes_keep_their_number_and_no_geometry_is_skipped() {
     assert_eq!(f.attrs[&UNKNOWN_ATTR.to_string()], "x");
     assert!(c.features.iter().all(|f| f.class != "C_AGGR"));
     assert_eq!(c.features.len(), 7);
+}
+
+/// A part as written: its points (lat, lon) and QUAPOS.
+type WantPart<'a> = (&'a [(f64, f64)], Option<u8>);
+
+/// Whether the parts are `want`, in order.
+fn same_points(parts: &[StrokePart], want: &[WantPart]) -> bool {
+    parts.len() == want.len()
+        && parts.iter().zip(want).all(|(p, (pts, q))| {
+            p.quapos == *q
+                && p.points.len() == pts.len()
+                && p.points.iter().zip(pts.iter()).all(|(a, b)| close(*a, *b))
+        })
+}
+
+/// Whether any part steps straight between `a` and `b` (either way).
+fn has_segment(parts: &[StrokePart], a: (f64, f64), b: (f64, f64)) -> bool {
+    parts.iter().any(|p| {
+        p.points
+            .windows(2)
+            .any(|w| (close(w[0], a) && close(w[1], b)) || (close(w[0], b) && close(w[1], a)))
+    })
+}
+
+#[test]
+fn plain_features_have_no_strokes() {
+    let c = cell();
+    assert!(c.features.iter().all(|f| f.strokes.is_none()));
+}
+
+#[test]
+fn area_skips_cell_limit_edges() {
+    // Edge 1 is the square's west side, SW to NW.
+    let c = open(CellSpec {
+        cell_limit_edge: Some(1),
+        ..CellSpec::default()
+    });
+    let f = feature(&c, "DEPARE");
+    let strokes = f.strokes.as_ref().expect("DEPARE has strokes");
+    assert!(!has_segment(strokes, SQUARE[0], SQUARE[1]), "{strokes:?}");
+    // The other three sides, joined, and the hole.
+    assert!(strokes.iter().all(|p| p.quapos.is_none()));
+    let sides = [SQUARE[1], SQUARE[2], SQUARE[3], SQUARE[0]];
+    assert!(
+        strokes
+            .iter()
+            .any(|p| same_points(std::slice::from_ref(p), &[(&sides, None)])),
+        "{strokes:?}"
+    );
+    assert!(has_segment(strokes, HOLE[0], HOLE[1]));
+    assert_eq!(strokes.len(), 2);
+    // The fill rings are unchanged.
+    let Geometry::Area(rings) = &f.geometry else {
+        panic!("DEPARE is not an area");
+    };
+    assert!(same_ring(&rings[0], &SQUARE));
+    assert!(same_ring(&rings[1], &HOLE));
+    // M_COVR uses the same edge without USAG 3.
+    assert!(feature(&c, "M_COVR").strokes.is_none());
+}
+
+#[test]
+fn masked_edge_not_stroked() {
+    // DEPARE's first pointer, the hole's edge, has MASK 1; edge 1's VRPT
+    // pointers have MASK 1 too, which masks nothing.
+    let c = open(CellSpec {
+        marked_pointers: true,
+        ..CellSpec::default()
+    });
+    let f = feature(&c, "DEPARE");
+    let strokes = f.strokes.as_ref().expect("DEPARE has strokes");
+    assert_eq!(strokes.len(), 1, "{strokes:?}");
+    assert!(same_ring(&strokes[0].points, &SQUARE), "{strokes:?}");
+    let Geometry::Area(rings) = &f.geometry else {
+        panic!("DEPARE is not an area");
+    };
+    assert_eq!(rings.len(), 2);
+    // LNDARE uses the hole's edge without MASK.
+    assert!(feature(&c, "LNDARE").strokes.is_none());
+}
+
+#[test]
+fn edge_quapos_reaches_parts() {
+    let c = open(CellSpec {
+        coastline: true,
+        edge_quapos: vec![(2, 4)],
+        ..CellSpec::default()
+    });
+    let f = feature(&c, "COALNE");
+    let Geometry::Line(parts) = &f.geometry else {
+        panic!("COALNE is not a line");
+    };
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].len(), 3);
+    assert!(!f.attrs.contains_key("QUAPOS"));
+    let strokes = f.strokes.as_ref().expect("COALNE has strokes");
+    assert!(
+        same_points(
+            strokes,
+            &[
+                (&[SQUARE[1], SQUARE[2]], Some(4)),
+                (&[SQUARE[2], SQUARE[3]], None)
+            ]
+        ),
+        "{strokes:?}"
+    );
 }
 
 #[test]
@@ -241,6 +452,22 @@ fn real_cells_open() {
             c.coverage.len(),
             c.bounds,
             t.elapsed(),
+        );
+        let with_strokes: Vec<&Vec<StrokePart>> = c
+            .features
+            .iter()
+            .filter_map(|f| f.strokes.as_ref())
+            .collect();
+        let parts: usize = with_strokes.iter().map(|s| s.len()).sum();
+        let quapos = with_strokes
+            .iter()
+            .flat_map(|s| s.iter())
+            .filter(|p| p.quapos.is_some())
+            .count();
+        println!(
+            "{}: {} features with strokes, {parts} parts, {quapos} with QUAPOS",
+            c.name,
+            with_strokes.len()
         );
         assert!(!c.features.is_empty(), "{}: no features", p.display());
         assert!(!c.coverage.is_empty(), "{}: no coverage", p.display());

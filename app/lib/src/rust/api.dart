@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -80,6 +80,18 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   List<TrackSummaryDto> listTracks();
 
   List<WaypointDto> listWaypoints();
+
+  /// The vector chart objects drawn at (`lat`, `lon`): points and lines
+  /// within `radius_px` (pixels at map zoom `zoom`), areas holding it,
+  /// with decoded attributes. Async, like `vector_tile`: it may load a
+  /// cell from disk.
+  Future<ObjectsAtDto> objectsAt({
+    required double lat,
+    required double lon,
+    required double zoom,
+    required double radiusPx,
+    required double pxPerMm,
+  });
 
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
@@ -262,6 +274,48 @@ class BridgeError implements FrbException {
 
 enum BridgeErrorKind { store, chart, notFound, notBoatGps, invalidInput, noFix }
 
+/// The cell the objects come from. `scale` is null when the cell gives
+/// none. `warning` is set when the cell is cancelled or some of its
+/// updates could not be applied.
+class CellSummaryDto {
+  final String name;
+  final int edition;
+  final int update;
+  final String issueDate;
+  final int? scale;
+  final String? warning;
+
+  const CellSummaryDto({
+    required this.name,
+    required this.edition,
+    required this.update,
+    required this.issueDate,
+    this.scale,
+    this.warning,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      edition.hashCode ^
+      update.hashCode ^
+      issueDate.hashCode ^
+      scale.hashCode ^
+      warning.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CellSummaryDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          edition == other.edition &&
+          update == other.update &&
+          issueDate == other.issueDate &&
+          scale == other.scale &&
+          warning == other.warning;
+}
+
 /// A chart file or folder that could not be read.
 class ChartErrorDto {
   final String path;
@@ -361,6 +415,48 @@ enum ChartKindDto {
 
   /// An S-57 vector chart (ENC base cell).
   enc,
+}
+
+/// One chart object under a point. `class_acronym` is the object class
+/// (`BOYLAT`; `class` is a Dart keyword); `prim` is "point", "line" or
+/// "area"; `name` is OBJNAM; `text` the TXTDSC/NTXTDS file's text.
+class ChartObjectDto {
+  final String classAcronym;
+  final String className;
+  final String? name;
+  final String prim;
+  final List<ObjectAttributeDto> attributes;
+  final String? text;
+
+  const ChartObjectDto({
+    required this.classAcronym,
+    required this.className,
+    this.name,
+    required this.prim,
+    required this.attributes,
+    this.text,
+  });
+
+  @override
+  int get hashCode =>
+      classAcronym.hashCode ^
+      className.hashCode ^
+      name.hashCode ^
+      prim.hashCode ^
+      attributes.hashCode ^
+      text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartObjectDto &&
+          runtimeType == other.runtimeType &&
+          classAcronym == other.classAcronym &&
+          className == other.className &&
+          name == other.name &&
+          prim == other.prim &&
+          attributes == other.attributes &&
+          text == other.text;
 }
 
 enum ColourModeDto { day, dusk, night }
@@ -488,6 +584,50 @@ class LatLonDto {
           runtimeType == other.runtimeType &&
           lat == other.lat &&
           lon == other.lon;
+}
+
+/// One attribute of a chart object: acronym, readable name, decoded value.
+class ObjectAttributeDto {
+  final String acronym;
+  final String name;
+  final String value;
+
+  const ObjectAttributeDto({
+    required this.acronym,
+    required this.name,
+    required this.value,
+  });
+
+  @override
+  int get hashCode => acronym.hashCode ^ name.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ObjectAttributeDto &&
+          runtimeType == other.runtimeType &&
+          acronym == other.acronym &&
+          name == other.name &&
+          value == other.value;
+}
+
+/// What a tap on a vector chart finds; `cell` is null when nothing was.
+class ObjectsAtDto {
+  final CellSummaryDto? cell;
+  final List<ChartObjectDto> objects;
+
+  const ObjectsAtDto({this.cell, required this.objects});
+
+  @override
+  int get hashCode => cell.hashCode ^ objects.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ObjectsAtDto &&
+          runtimeType == other.runtimeType &&
+          cell == other.cell &&
+          objects == other.objects;
 }
 
 class PositionFixDto {

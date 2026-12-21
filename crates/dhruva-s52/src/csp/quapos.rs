@@ -18,9 +18,9 @@
 //! QUAPOS01 (positional accuracy of coastlines and land), with QUALIN01
 //! for lines. Points go to QUAPNT01, shared with OBSTRN04.
 //!
-//! S-57 puts QUAPOS on the spatial records, edge by edge. The reader does
-//! not carry those to the feature, so this reads the feature's own QUAPOS
-//! for the whole line.
+//! S-57 puts QUAPOS on the spatial records, edge by edge. This reads the
+//! feature's QUAPOS: the draw-list builder portrays a feature's lines once
+//! per edge QUAPOS value, with that value set (ruling R10).
 
 use super::obstrn::{poor_quapos, quapnt01};
 use super::{int, push};

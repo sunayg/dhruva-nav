@@ -468,6 +468,7 @@ fn light_list() -> (DrawList, [f32; 2]) {
         geometry: Geometry::Point(at),
         bounds: b(0.0),
         scamin: None,
+        strokes: None,
     };
     let h = 0.05;
     let ring = vec![
@@ -481,10 +482,12 @@ fn light_list() -> (DrawList, [f32; 2]) {
         name: "DH5HAND1".into(),
         edition: 1,
         update: 0,
+        issue_date: String::new(),
         compilation_scale: 10_000,
         bounds: b(h),
         coverage: vec![ring],
         features: vec![light],
+        update_issues: Vec::new(),
     });
     let req = VectorRequest {
         tile: tile_at(at, 16),

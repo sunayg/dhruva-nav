@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! S-57 base cell (`.000`) reader: dataset parameters, vector records and
-//! features with their geometry (IHO S-57 Edition 3.1, Part 3).
+//! S-57 cell reader: a base cell (`.000`), with or without its update files,
+//! read into dataset parameters and features with their geometry (IHO S-57
+//! Edition 3.1, Part 3).
 //!
 //! Records are read in two passes, so their order in the file does not
 //! matter. A feature that points at a missing or unusable vector record
@@ -9,7 +10,9 @@
 //! cell still opens.
 
 use crate::geometry::{self, NodeId, UsedEdge};
-use crate::iso8211::{DdrField, Field, Iso8211, Record, Value};
+use crate::iso8211::Iso8211;
+use crate::raw::{RCNM_VC, RCNM_VE, RCNM_VI, Raw, RawFeature, corrupt};
+use crate::update::{self, UpdateIssue};
 use crate::{S57Error, catalogue};
 use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,14 @@ pub enum Prim {
     Area,
 }
 
+/// A run of points a line instruction strokes, and the QUAPOS of the
+/// edges it was made from (S-57 keeps QUAPOS on edges).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrokePart {
+    pub points: Vec<LatLon>,
+    pub quapos: Option<u8>,
+}
+
 /// One S-57 feature object.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feature {
@@ -51,329 +62,50 @@ pub struct Feature {
     pub bounds: Bounds,
     /// SCAMIN: the smallest scale (largest denominator) to show it at.
     pub scamin: Option<u32>,
+    /// The parts a line instruction strokes: edges in feature order,
+    /// joined while they continue and have the same QUAPOS. An area leaves
+    /// out its cell-limit edges (USAG 3) and masked edges (MASK 1). `None`
+    /// when no edge was left out and no edge has QUAPOS: then the geometry
+    /// is stroked.
+    pub strokes: Option<Vec<StrokePart>>,
 }
 
-/// A base cell.
+/// A cell: a base cell and the update files applied to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct S57Cell {
     /// Dataset name without its extension (`US5NY1DE`).
     pub name: String,
     pub edition: u32,
+    /// The last update applied (the base's UPDN if none was).
     pub update: u32,
+    /// DSID ISDT of the base or of the last update applied, `YYYYMMDD`.
+    pub issue_date: String,
     /// Compilation scale denominator (DSPM CSCL).
     pub compilation_scale: u32,
-    /// Outer rings of the `M_COVR` areas with `CATCOV=1`.
+    /// Where the cell has data, as rings read even-odd: every ring (outer
+    /// rings and holes) of the `M_COVR` areas with `CATCOV=1`, then every
+    /// ring of each `M_COVR` area with `CATCOV=2` (no coverage) that lies
+    /// inside the `CATCOV=1` rings (a point inside the area, even-odd over
+    /// its own rings, is inside them). A `CATCOV=2` area beside the
+    /// `CATCOV=1` areas, round them, or filling one of their holes is
+    /// already uncovered and is left out: added, it would read as covered.
+    /// Empty when the cell has no `CATCOV=1` area.
     pub coverage: Vec<Vec<LatLon>>,
     pub bounds: Bounds,
     pub features: Vec<Feature>,
+    /// Update files that were not applied, and why.
+    pub update_issues: Vec<UpdateIssue>,
 }
 
-const RCNM_FE: u8 = 100;
-const RCNM_VI: u8 = 110;
-const RCNM_VC: u8 = 120;
-const RCNM_VE: u8 = 130;
+/// S-57 attribute code of QUAPOS (quality of position).
+const QUAPOS: u16 = 402;
 
-fn corrupt(msg: impl Into<String>) -> S57Error {
-    S57Error::Corrupt(msg.into())
-}
-
-/// Index of a subfield by its label.
-fn col(ddr: &DdrField, label: &str) -> Result<usize, S57Error> {
-    ddr.subfields
-        .iter()
-        .position(|(l, _)| l == label)
-        .ok_or_else(|| corrupt(format!("{} has no {label} subfield", ddr.tag)))
-}
-
-fn int(row: &[Value], i: usize) -> Result<i64, S57Error> {
-    match row.get(i) {
-        Some(Value::Int(v)) => Ok(*v),
-        Some(Value::Text(s)) => s
-            .trim()
-            .parse()
-            .map_err(|_| corrupt(format!("expected a number, found {s:?}"))),
-        Some(Value::Float(f)) if f.fract() == 0.0 => Ok(*f as i64),
-        other => Err(corrupt(format!("expected a number, found {other:?}"))),
-    }
-}
-
-fn int_as<T: TryFrom<i64>>(row: &[Value], i: usize) -> Result<T, S57Error> {
-    let v = int(row, i)?;
-    T::try_from(v).map_err(|_| corrupt(format!("value {v} out of range")))
-}
-
-fn text(row: &[Value], i: usize) -> Result<String, S57Error> {
-    match row.get(i) {
-        Some(Value::Text(s)) => Ok(s.clone()),
-        Some(Value::Int(v)) => Ok(v.to_string()),
-        Some(Value::Float(f)) => Ok(f.to_string()),
-        other => Err(corrupt(format!("expected text, found {other:?}"))),
-    }
-}
-
-/// A `NAME` (`B(40)`): record name and record id.
-fn name(row: &[Value], i: usize) -> Result<(u8, u32), S57Error> {
-    let Some(Value::Bytes(b)) = row.get(i) else {
-        return Err(corrupt("bad record pointer"));
-    };
-    match (b.first(), b.get(1..5)) {
-        (Some(&rcnm), Some(id)) => Ok((rcnm, u32::from_le_bytes([id[0], id[1], id[2], id[3]]))),
-        _ => Err(corrupt("short record pointer")),
-    }
-}
-
-/// The DDR description of `field` and its decoded rows.
-fn decode<'a>(
-    iso: &'a Iso8211,
-    field: &Field,
-) -> Result<(&'a DdrField, Vec<Vec<Value>>), S57Error> {
-    let ddr = iso
-        .fields
-        .get(&field.tag)
-        .ok_or_else(|| corrupt(format!("field {} is not described", field.tag)))?;
-    Ok((ddr, field.subfields(ddr)?))
-}
-
-/// The one row of a non-repeating field.
-fn one_row<'a>(iso: &'a Iso8211, field: &Field) -> Result<(&'a DdrField, Vec<Value>), S57Error> {
-    let (ddr, rows) = decode(iso, field)?;
-    let row = rows
-        .into_iter()
-        .next()
-        .ok_or_else(|| corrupt(format!("field {} is empty", field.tag)))?;
-    Ok((ddr, row))
-}
-
-/// A vector record as stored: coordinates still in file units.
-#[derive(Default)]
-struct RawVector {
-    sg2d: Vec<(i64, i64)>,
-    sg3d: Vec<(i64, i64, i64)>,
-    /// Begin and end node (VRPT with TOPI 1 and 2) of an edge.
-    begin: Option<NodeId>,
-    end: Option<NodeId>,
-}
-
-/// A spatial pointer of a feature (FSPT).
-struct Pointer {
-    target: (u8, u32),
-    reversed: bool,
-    interior: bool,
-}
-
-struct RawFeature {
-    prim: u8,
-    objl: u16,
-    attrs: Vec<(u16, String)>,
-    pointers: Vec<Pointer>,
-}
-
-#[derive(Default)]
-struct Raw {
-    name: Option<String>,
-    edition: u32,
-    update: u32,
-    nall: u8,
-    cscl: u32,
-    comf: Option<u32>,
-    somf: Option<u32>,
-    vectors: HashMap<(u8, u32), RawVector>,
-    features: Vec<RawFeature>,
-}
-
-impl Raw {
-    fn read(iso: &Iso8211, records: &[Record]) -> Result<Raw, S57Error> {
-        let mut raw = Raw::default();
-        // DSSI comes before the features that need its lexical level.
-        for rec in records {
-            for f in &rec.fields {
-                match f.tag.as_str() {
-                    "DSID" => raw.read_dsid(iso, f)?,
-                    "DSSI" => {
-                        let (ddr, row) = one_row(iso, f)?;
-                        raw.nall = int_as(&row, col(ddr, "NALL")?)?;
-                    }
-                    "DSPM" => raw.read_dspm(iso, f)?,
-                    _ => {}
-                }
-            }
-        }
-        for rec in records {
-            if rec.fields.iter().any(|f| f.tag == "VRID") {
-                raw.read_vector(iso, rec)?;
-            } else if rec.fields.iter().any(|f| f.tag == "FRID") {
-                raw.read_feature(iso, rec)?;
-            }
-        }
-        Ok(raw)
-    }
-
-    fn read_dsid(&mut self, iso: &Iso8211, f: &Field) -> Result<(), S57Error> {
-        let (ddr, row) = one_row(iso, f)?;
-        let num = |label: &str| -> Result<u32, S57Error> {
-            let s = text(&row, col(ddr, label)?)?;
-            s.trim()
-                .parse()
-                .map_err(|_| corrupt(format!("DSID {label} is not a number: {s:?}")))
-        };
-        let dsnm = text(&row, col(ddr, "DSNM")?)?;
-        let stem = match dsnm.rsplit_once('.') {
-            Some((stem, _)) => stem,
-            None => &dsnm,
-        };
-        self.name = Some(stem.trim().to_owned());
-        self.edition = num("EDTN")?;
-        self.update = num("UPDN")?;
-        Ok(())
-    }
-
-    fn read_dspm(&mut self, iso: &Iso8211, f: &Field) -> Result<(), S57Error> {
-        let (ddr, row) = one_row(iso, f)?;
-        self.cscl = int_as(&row, col(ddr, "CSCL")?)?;
-        self.comf = Some(int_as(&row, col(ddr, "COMF")?)?);
-        self.somf = Some(int_as(&row, col(ddr, "SOMF")?)?);
-        Ok(())
-    }
-
-    fn read_vector(&mut self, iso: &Iso8211, rec: &Record) -> Result<(), S57Error> {
-        let mut key = None;
-        let mut v = RawVector::default();
-        for f in &rec.fields {
-            match f.tag.as_str() {
-                "VRID" => {
-                    let (ddr, row) = one_row(iso, f)?;
-                    key = Some((
-                        int_as(&row, col(ddr, "RCNM")?)?,
-                        int_as(&row, col(ddr, "RCID")?)?,
-                    ));
-                }
-                "SG2D" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (y, x) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?);
-                    for r in rows {
-                        v.sg2d.push((int(&r, y)?, int(&r, x)?));
-                    }
-                }
-                "SG3D" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (y, x, z) = (col(ddr, "YCOO")?, col(ddr, "XCOO")?, col(ddr, "VE3D")?);
-                    for r in rows {
-                        v.sg3d.push((int(&r, y)?, int(&r, x)?, int(&r, z)?));
-                    }
-                }
-                "VRPT" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (n, t) = (col(ddr, "NAME")?, col(ddr, "TOPI")?);
-                    for r in rows {
-                        let (rcnm, id) = name(&r, n)?;
-                        if rcnm != RCNM_VC {
-                            continue;
-                        }
-                        match int(&r, t)? {
-                            1 => v.begin = Some(id),
-                            2 => v.end = Some(id),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let key = key.ok_or_else(|| corrupt("vector record without VRID"))?;
-        self.vectors.insert(key, v);
-        Ok(())
-    }
-
-    fn read_feature(&mut self, iso: &Iso8211, rec: &Record) -> Result<(), S57Error> {
-        let mut feature = None;
-        let mut attrs = Vec::new();
-        let mut pointers = Vec::new();
-        for f in &rec.fields {
-            match f.tag.as_str() {
-                "FRID" => {
-                    let (ddr, row) = one_row(iso, f)?;
-                    let rcnm: u8 = int_as(&row, col(ddr, "RCNM")?)?;
-                    if rcnm != RCNM_FE {
-                        return Err(corrupt(format!("FRID with record name {rcnm}")));
-                    }
-                    feature = Some((
-                        int_as(&row, col(ddr, "PRIM")?)?,
-                        int_as(&row, col(ddr, "OBJL")?)?,
-                    ));
-                }
-                "ATTF" => attrs.extend(attributes(iso, f)?),
-                // National attributes only add names and notes: one that
-                // cannot be read is left out rather than losing the cell.
-                "NATF" => {
-                    let natf = if self.nall == 2 {
-                        Ok(ucs2_attributes(&f.data))
-                    } else {
-                        attributes(iso, f)
-                    };
-                    attrs.extend(natf.unwrap_or_default());
-                }
-                "FSPT" => {
-                    let (ddr, rows) = decode(iso, f)?;
-                    let (n, o, u) = (col(ddr, "NAME")?, col(ddr, "ORNT")?, col(ddr, "USAG")?);
-                    for r in rows {
-                        pointers.push(Pointer {
-                            target: name(&r, n)?,
-                            reversed: int(&r, o)? == 2,
-                            interior: int(&r, u)? == 2,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        let (prim, objl) = feature.ok_or_else(|| corrupt("feature record without FRID"))?;
-        self.features.push(RawFeature {
-            prim,
-            objl,
-            attrs,
-            pointers,
-        });
-        Ok(())
-    }
-}
-
-/// ATTF (or a Latin-1 NATF): attribute code and value per row.
-fn attributes(iso: &Iso8211, f: &Field) -> Result<Vec<(u16, String)>, S57Error> {
-    let (ddr, rows) = decode(iso, f)?;
-    let (l, v) = (col(ddr, "ATTL")?, col(ddr, "ATVL")?);
-    rows.iter()
-        .map(|r| Ok((int_as(r, l)?, text(r, v)?)))
-        .collect()
-}
-
-/// NATF at lexical level 2: each value is UCS-2 (little-endian) ending in
-/// a 0x001F unit, which the generic ISO 8211 decoder cannot split.
-fn ucs2_attributes(data: &[u8]) -> Vec<(u16, String)> {
-    let mut out = Vec::new();
-    let mut units = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&c| u16::from_le_bytes(c));
-    // ATTL is a 2-byte integer: one unit.
-    while let Some(code) = units.next() {
-        let mut s = Vec::new();
-        for u in units.by_ref() {
-            if u == 0x1F || u == 0x1E {
-                break;
-            }
-            s.push(u);
-        }
-        out.push((code, String::from_utf16_lossy(&s)));
-    }
-    out
-}
-
-/// An edge ready to use: its nodes and every point.
+/// An edge ready to use: its nodes, every point and its QUAPOS.
 struct Edge {
     begin: NodeId,
     end: NodeId,
     points: Vec<LatLon>,
+    quapos: Option<u8>,
 }
 
 struct Builder<'a> {
@@ -401,7 +133,7 @@ impl Builder<'_> {
             if rcnm != RCNM_VE {
                 continue;
             }
-            let (Some(begin), Some(end)) = (v.begin, v.end) else {
+            let (Some(begin), Some(end)) = (v.node(1), v.node(2)) else {
                 continue;
             };
             let (Some(b), Some(e)) = (
@@ -414,11 +146,27 @@ impl Builder<'_> {
             points.push(b);
             points.extend(v.sg2d.iter().map(|&(y, x)| self.latlon(y, x)));
             points.push(e);
-            self.edges.insert(id, Edge { begin, end, points });
+            let quapos = v
+                .attrs
+                .iter()
+                .rev()
+                .find(|(code, _)| *code == QUAPOS)
+                .and_then(|(_, value)| value.trim().parse().ok());
+            self.edges.insert(
+                id,
+                Edge {
+                    begin,
+                    end,
+                    points,
+                    quapos,
+                },
+            );
         }
     }
 
-    fn used_edges(&self, f: &RawFeature) -> Vec<UsedEdge<'_>> {
+    /// The feature's edges in its order. For an area (`area`), cell-limit
+    /// (USAG 3) and masked (MASK 1) edges are not stroked.
+    fn used_edges(&self, f: &RawFeature, area: bool) -> Vec<UsedEdge<'_>> {
         f.pointers
             .iter()
             .filter(|p| p.target.0 == RCNM_VE)
@@ -428,8 +176,10 @@ impl Builder<'_> {
                     begin: e.begin,
                     end: e.end,
                     points: &e.points,
-                    reversed: p.reversed,
-                    interior: p.interior,
+                    reversed: p.ornt == 2,
+                    interior: p.usag == 2,
+                    stroked: !(area && (p.usag == 3 || p.mask == 1)),
+                    quapos: e.quapos,
                 })
             })
             .collect()
@@ -460,24 +210,28 @@ impl Builder<'_> {
         }
     }
 
-    /// The feature, and its exterior rings if it is an area.
-    fn feature(&self, f: &RawFeature) -> Option<(Feature, Vec<Vec<LatLon>>)> {
-        let mut exteriors = Vec::new();
+    /// The feature, with its geometry.
+    fn feature(&self, f: &RawFeature) -> Option<Feature> {
+        let mut strokes = None;
+        // Strokes only when they differ from the geometry: an edge left out
+        // or one with QUAPOS.
+        let mut strokes_of = |edges: &[UsedEdge]| {
+            if edges.iter().any(|e| !e.stroked || e.quapos.is_some()) {
+                strokes = Some(geometry::strokes(edges));
+            }
+        };
         let (prim, geometry) = match f.prim {
             1 => (Prim::Point, self.point_geometry(f)?),
             2 => {
-                let parts = geometry::lines(&self.used_edges(f));
-                (Prim::Line, Geometry::Line(parts))
+                let edges = self.used_edges(f, false);
+                strokes_of(&edges);
+                (Prim::Line, Geometry::Line(geometry::lines(&edges)))
             }
             3 => {
-                let rings = geometry::rings(&self.used_edges(f));
-                let mut out = Vec::with_capacity(rings.len());
-                for r in rings {
-                    if r.exterior {
-                        exteriors.push(r.points.clone());
-                    }
-                    out.push(r.points);
-                }
+                let edges = self.used_edges(f, true);
+                strokes_of(&edges);
+                let rings = geometry::rings(&edges);
+                let out = rings.into_iter().map(|r| r.points).collect();
                 (Prim::Area, Geometry::Area(out))
             }
             // 255: no geometry (collection objects such as C_AGGR).
@@ -508,8 +262,9 @@ impl Builder<'_> {
             geometry,
             bounds,
             scamin,
+            strokes,
         };
-        Some((feature, exteriors))
+        Some(feature)
     }
 }
 
@@ -531,9 +286,20 @@ impl S57Cell {
 
     /// Read a base cell (`.000`). Update files are not applied.
     pub fn open(path: &Path) -> Result<S57Cell, S57Error> {
-        let bytes = std::fs::read(path)?;
-        let (iso, records) = Iso8211::open(&bytes)?;
-        let raw = Raw::read(&iso, &records)?;
+        Self::build(read_raw(path)?, Vec::new())
+    }
+
+    /// Read a base cell (`.000`) with its update files applied (see
+    /// [`crate::update_files`]). An update file that cannot be applied
+    /// stops the updates there and is listed in `update_issues`; the cell
+    /// still opens with the updates before it. Only a bad base is an error.
+    pub fn open_updated(base: &Path) -> Result<S57Cell, S57Error> {
+        let mut raw = read_raw(base)?;
+        let issues = update::apply_updates(&mut raw, base);
+        Self::build(raw, issues)
+    }
+
+    fn build(raw: Raw, update_issues: Vec<UpdateIssue>) -> Result<S57Cell, S57Error> {
         let name = raw
             .name
             .clone()
@@ -554,14 +320,20 @@ impl S57Cell {
 
         let mut features = Vec::with_capacity(raw.features.len());
         let mut coverage = Vec::new();
-        for f in &raw.features {
-            let Some((feature, exteriors)) = b.feature(f) else {
+        let mut no_coverage = Vec::new();
+        for f in raw.features.iter().flatten() {
+            let Some(feature) = b.feature(f) else {
                 continue;
             };
-            if feature.class == "M_COVR"
-                && feature.attrs.get("CATCOV").map(String::as_str) == Some("1")
-            {
-                coverage.extend(exteriors);
+            if feature.class == "M_COVR" {
+                match (
+                    feature.attrs.get("CATCOV").map(String::as_str),
+                    &feature.geometry,
+                ) {
+                    (Some("1"), Geometry::Area(rings)) => coverage.extend(rings.iter().cloned()),
+                    (Some("2"), Geometry::Area(rings)) => no_coverage.push(rings.clone()),
+                    _ => {}
+                }
             }
             features.push(feature);
         }
@@ -580,14 +352,86 @@ impl S57Cell {
                 .ok_or_else(|| corrupt("cell has no features"))?,
         };
 
+        // Only CATCOV=2 areas inside the CATCOV=1 coverage cut it.
+        let inside: Vec<Vec<Vec<LatLon>>> = no_coverage
+            .into_iter()
+            .filter(|area| inner_point(area).is_some_and(|p| in_rings(&coverage, p)))
+            .collect();
+        coverage.extend(inside.into_iter().flatten());
+
         Ok(S57Cell {
             name,
             edition: raw.edition,
             update: raw.update,
+            issue_date: raw.issue_date.clone(),
             compilation_scale: raw.cscl,
             coverage,
             bounds,
             features,
+            update_issues,
         })
     }
+}
+
+fn read_raw(path: &Path) -> Result<Raw, S57Error> {
+    let bytes = std::fs::read(path)?;
+    let (iso, records) = Iso8211::open(&bytes)?;
+    Raw::read(&iso, &records)
+}
+
+/// Even-odd test of `p` against `rings` (longitude as x).
+fn in_rings(rings: &[Vec<LatLon>], p: LatLon) -> bool {
+    let mut odd = false;
+    for r in rings {
+        let n = r.len();
+        for i in 0..n {
+            let (a, b) = (r[i], r[(i + 1) % n]);
+            if (a.lat > p.lat) != (b.lat > p.lat) {
+                let x = a.lon + (p.lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
+                if p.lon < x {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
+
+/// A point inside the area `rings` (outer rings and holes, even-odd): the
+/// middle of the widest stretch of the area's middle latitude that lies
+/// inside it. None for an area with no such stretch.
+fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
+    let (lo, hi) = rings
+        .iter()
+        .flatten()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.lat), hi.max(p.lat))
+        });
+    let lat = (lo + hi) / 2.0;
+    if !(lat.is_finite() && lo < hi) {
+        return None;
+    }
+    let mut xs: Vec<f64> = Vec::new();
+    for ring in rings {
+        let n = ring.len();
+        xs.extend((0..n).filter_map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            ((a.lat > lat) != (b.lat > lat))
+                .then(|| a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon))
+        }));
+    }
+    if xs.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    xs.sort_by(f64::total_cmp);
+    // Even-odd: the stretches between crossings 1-2, 3-4, … are inside.
+    xs.as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[a, b]| b > a)
+        .max_by(|[a0, a1], [b0, b1]| (a1 - a0).total_cmp(&(b1 - b0)))
+        .map(|[a, b]| LatLon {
+            lat,
+            lon: (a + b) / 2.0,
+        })
 }

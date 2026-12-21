@@ -6,19 +6,22 @@
 //! nothing into raster tiles: it is drawn from S-52 draw lists (see
 //! `dhruva-s52`).
 //!
-//! An [`EncChart`] keeps only the cell's name, scale, bounds and coverage.
-//! The cell itself is read through its prepared copy (`.dpc`) when needed,
-//! into a [`PreparedCache`] shared by all cells of a scan and bounded by
+//! An [`EncChart`] keeps only the cell's metadata ([`CellMeta`]: name,
+//! scale, bounds, coverage, update problems), which a scan reads from the
+//! head of its prepared copy (`.dpc`) without decoding the features. The
+//! cell itself is read through the `.dpc` when drawn, into a
+//! [`PreparedCache`] shared by all cells of a scan and bounded by
 //! estimated bytes (ruling R21): large chart sets do not all sit in memory.
 //!
-//! Coverage is the outer rings of the cell's `M_COVR` (`CATCOV=1`) areas;
-//! holes in them are not handled yet. A cell with no such area covers its
-//! bounds rectangle.
+//! Coverage is the cell's [`S57Cell::coverage`](dhruva_s57::S57Cell):
+//! rings read even-odd, so holes in the `M_COVR` (`CATCOV=1`) areas and
+//! `CATCOV=2` areas inside them are not covered. A cell with no `CATCOV=1`
+//! area covers its bounds rectangle.
 
 use crate::error::{ChartError, catch_panic};
 use crate::source::{ChartInfo, ChartKind, ChartSource, bounds_ring};
 use dhruva_core::{ColourMode, LatLon, TileId};
-use dhruva_s57::{PreparedCell, S57Error, open_prepared};
+use dhruva_s57::{CellMeta, PreparedCell, S57Error, open_prepared, prepared_meta};
 use lru::LruCache;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -49,6 +52,8 @@ fn named(path: &Path, e: ChartError) -> ChartError {
             ChartError::UnsupportedProjection(format!("{name}: {m}"))
         }
         ChartError::Unsupported(m) => ChartError::Unsupported(format!("{name}: {m}")),
+        ChartError::UpdateIgnored(m) => ChartError::UpdateIgnored(format!("{name}: {m}")),
+        ChartError::Cancelled(m) => ChartError::Cancelled(format!("{name}: {m}")),
         ChartError::Panicked(m) => ChartError::Panicked(format!("{name}: {m}")),
         ChartError::PartlyDamaged(e) => ChartError::PartlyDamaged(Box::new(named(path, *e))),
     }
@@ -155,6 +160,7 @@ pub struct EncChart {
     info: ChartInfo,
     coverage: Vec<Vec<LatLon>>,
     cache: Arc<PreparedCache>,
+    meta: CellMeta,
 }
 
 impl EncChart {
@@ -168,37 +174,42 @@ impl EncChart {
         )
     }
 
-    /// Open the base cell at `path`, its cell kept in the shared `cache`.
+    /// Open the base cell at `path` for the shared `cache`. Only the
+    /// cell's metadata is read (from the head of its `.dpc` when that is
+    /// fresh, else the cell is prepared first): the cell itself is loaded
+    /// into `cache` when it is drawn. An error names the file; a reader
+    /// panic is an error.
     pub fn open_in(path: &Path, cache: &Arc<PreparedCache>) -> Result<EncChart, ChartError> {
-        let prepared = cache.get(path)?;
-        let cell = &prepared.cell;
-        let name = if cell.name.is_empty() {
+        let meta =
+            catch_panic(|| Ok(prepared_meta(path, cache.dir())?)).map_err(|e| named(path, e))?;
+        let name = if meta.name.is_empty() {
             path.file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default()
         } else {
-            cell.name.clone()
+            meta.name.clone()
         };
-        let mut coverage: Vec<Vec<LatLon>> = cell
+        let mut coverage: Vec<Vec<LatLon>> = meta
             .coverage
             .iter()
             .filter(|r| r.len() >= 3)
             .cloned()
             .collect();
         if coverage.is_empty() {
-            coverage.push(bounds_ring(&cell.bounds));
+            coverage.push(bounds_ring(&meta.bounds));
         }
         Ok(EncChart {
             info: ChartInfo {
                 path: path.to_path_buf(),
                 name,
                 kind: ChartKind::Enc,
-                bounds: cell.bounds,
+                bounds: meta.bounds,
                 // 0 (not given) is S57Cell::NO_SCALE, as in the builder.
-                scale: cell.scale(),
+                scale: meta.scale(),
             },
             coverage,
             cache: cache.clone(),
+            meta,
         })
     }
 
@@ -207,6 +218,12 @@ impl EncChart {
     /// file; callers skip it.
     pub fn prepared(&self) -> Result<Arc<PreparedCell>, ChartError> {
         self.cache.get(&self.info.path)
+    }
+
+    /// The cell's metadata as the scan read it: edition, update, sources
+    /// and the update files that could not be applied.
+    pub fn meta(&self) -> &CellMeta {
+        &self.meta
     }
 
     /// The cache this cell is loaded into.

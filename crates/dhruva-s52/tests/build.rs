@@ -121,19 +121,28 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         bounds: bounds_of(&points),
         geometry,
         scamin: None,
+        strokes: None,
     }
 }
 
 /// A cell built by hand, covering `coverage` (one closed ring).
 fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    hand_cell_rings(scale, vec![coverage], features)
+}
+
+/// A cell built by hand whose coverage is `rings`, read even-odd (the
+/// first is the outer ring).
+fn hand_cell_rings(scale: u32, rings: Vec<Vec<LatLon>>, features: Vec<Feature>) -> PreparedCell {
     PreparedCell::new(S57Cell {
         name: "DH5HAND1".into(),
         edition: 1,
         update: 0,
+        issue_date: String::new(),
         compilation_scale: scale,
-        bounds: bounds_of(&coverage),
-        coverage: vec![coverage],
+        bounds: bounds_of(&rings[0]),
+        coverage: rings,
         features,
+        update_issues: Vec::new(),
     })
 }
 
@@ -221,14 +230,15 @@ fn in_triangles(v: &[[f32; 2]], p: [f64; 2]) -> bool {
 }
 
 /// What a painter shows at `p`: the Triangles items covering it that no
-/// earlier ClipOut removes there (the union of a ClipOut's rings is cut).
+/// earlier ClipOut removes there (a ClipOut cuts its rings read
+/// even-odd, so a ring inside a ring is a hole that is not cut).
 fn visible_triangles_at(list: &DrawList, p: [f64; 2]) -> Vec<(usize, u16)> {
     let mut clipped = false;
     let mut out = Vec::new();
     for (n, item) in list.items.iter().enumerate() {
         match item {
             DrawItem::ClipOut { rings } => {
-                clipped |= rings.iter().any(|r| inside(r, p));
+                clipped |= rings.iter().filter(|r| inside(r, p)).count() % 2 == 1;
             }
             DrawItem::ClipReset => clipped = false,
             DrawItem::Triangles {
@@ -869,6 +879,89 @@ fn finer_cell_clips_coarser() {
     assert!(overlap[0] < first_clip);
     assert!(fine_only[0] < first_clip);
     assert!(coarse_only[0] > first_clip);
+}
+
+#[test]
+fn coarse_cell_draws_in_finer_cell_hole() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    // The fine cell's coverage covers the whole tile but for a hole in
+    // its middle; the coarse cell has a depth area and a buoy there.
+    let hole_at = at_units(t, 2048.0, 2048.0);
+    let hole = square(hole_at, 0.0005);
+    let coarse = hand_cell(
+        50_000,
+        square(at, 0.05),
+        vec![
+            feature(
+                "DEPARE",
+                Geometry::Area(vec![square(at, 0.05)]),
+                &[("DRVAL1", "0"), ("DRVAL2", "5")],
+            ),
+            feature(
+                "BOYLAT",
+                Geometry::Point(hole_at),
+                &[("CATLAM", "1"), ("COLOUR", "3")],
+            ),
+        ],
+    );
+    let fine = hand_cell_rings(
+        10_000,
+        vec![square(at, 0.05), hole.clone()],
+        vec![feature(
+            "DEPARE",
+            Geometry::Area(vec![square(at, 0.05), hole]),
+            &[("DRVAL1", "10"), ("DRVAL2", "20")],
+        )],
+    );
+    let in_hole = units(hole_at, t);
+    let outside = units(at_units(t, 400.0, 400.0), t);
+    let colours_at = |list: &DrawList, p: [f64; 2]| -> Vec<u16> {
+        visible_triangles_at(list, p)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    };
+    let coarse_colour = colours_at(&build_draw_list(&[&coarse], &request(t), lib()), in_hole);
+    let fine_colour = colours_at(&build_draw_list(&[&fine], &request(t), lib()), outside);
+    assert_eq!(coarse_colour.len(), 1);
+    assert_eq!(fine_colour.len(), 1);
+    assert_ne!(coarse_colour, fine_colour);
+
+    let both = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    // In the hole the coarse depth area shows; elsewhere only the fine one.
+    assert_eq!(colours_at(&both, in_hole), coarse_colour);
+    assert_eq!(colours_at(&both, outside), fine_colour);
+    // The coarse buoy in the hole is not under the fine coverage.
+    assert!(
+        symbols(&both).iter().any(|(_, p)| near(*p, in_hole, 1.0)),
+        "the coarse buoy in the hole is drawn"
+    );
+}
+
+#[test]
+fn overlapping_finer_cells_both_cover() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let p = at_units(t, 2048.0, 2048.0);
+    let coarse = hand_cell(
+        50_000,
+        square(at, 0.05),
+        vec![feature(
+            "BOYLAT",
+            Geometry::Point(p),
+            &[("CATLAM", "1"), ("COLOUR", "3")],
+        )],
+    );
+    // Two finer cells, each a small square holding `p`: they overlap there.
+    let a = hand_cell(10_000, square(ll(p.lat, p.lon - 0.0005), 0.001), Vec::new());
+    let b = hand_cell(12_000, square(ll(p.lat, p.lon + 0.0005), 0.001), Vec::new());
+    let u = units(p, t);
+    let has_buoy = |list: &DrawList| symbols(list).iter().any(|(_, q)| near(*q, u, 1.0));
+    assert!(has_buoy(&build_draw_list(&[&coarse], &request(t), lib())));
+    // Under both finer cells: the coarse buoy is left out.
+    let list = build_draw_list(&[&coarse, &b, &a], &request(t), lib());
+    assert!(!has_buoy(&list), "{:?}", symbols(&list));
 }
 
 #[test]
@@ -2167,4 +2260,161 @@ fn important_text_wins_placement_over_a_name() {
     );
     let v = text_flags(&list);
     assert_eq!(v, vec![("clr 12.0".to_string(), true)], "{v:?}");
+}
+
+/// The `Line` items of `list` in `colour`: (dash, points).
+fn lines_in(list: &DrawList, colour: u16) -> Vec<(dhruva_s52::drawlist::LineKind, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line {
+                colour: c,
+                dash,
+                points,
+                ..
+            } if *c == colour => Some((*dash, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `p` lies on the segment `a`-`b`, within 1 tile unit.
+fn on_segment(p: [f32; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let p = [f64::from(p[0]), f64::from(p[1])];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
+    let q = [a[0] + t * d[0], a[1] + t * d[1]];
+    (p[0] - q[0]).hypot(p[1] - q[1]) < 1.0
+}
+
+/// Whether some step of `points` runs along the segment `a`-`b`.
+fn runs_along(points: &[[f32; 2]], a: [f64; 2], b: [f64; 2]) -> bool {
+    points
+        .windows(2)
+        .any(|w| on_segment(w[0], a, b) && on_segment(w[1], a, b))
+}
+
+/// The tile that holds the whole writer square, and the square's corners
+/// (SW, NW, NE, SE) in its units.
+fn square_tile() -> (TileId, [[f64; 2]; 4]) {
+    let t = tile_at(ll(40.05, -73.95), 10);
+    let c = [0, 1, 2, 3].map(|i| units(ll(SQUARE[i].0, SQUARE[i].1), t));
+    assert!(c.iter().flatten().all(|v| (0.0..TILE_UNITS).contains(v)));
+    (t, c)
+}
+
+#[test]
+fn cell_limit_edge_draws_no_line() {
+    // A DEPARE without depths is outlined in CHGRD. Edge 1 is the
+    // square's west side, SW to NW.
+    let (t, c) = square_tile();
+    let outline = |cell_limit_edge| {
+        let w = written(CellSpec {
+            depare_no_depths: true,
+            cell_limit_edge,
+            ..CellSpec::default()
+        });
+        lines_in(
+            &build_draw_list(&[&w.cell], &request(t), lib()),
+            colour("CHGRD"),
+        )
+    };
+    let along = |lines: &[(_, Vec<[f32; 2]>)], a, b| lines.iter().any(|l| runs_along(&l.1, a, b));
+
+    // Without USAG 3 every side is drawn.
+    let plain = outline(None);
+    for i in 0..4 {
+        assert!(along(&plain, c[i], c[(i + 1) % 4]), "side {i}: {plain:?}");
+    }
+    // With it, the west side is not; the other three still are.
+    let limited = outline(Some(1));
+    assert!(!along(&limited, c[0], c[1]), "{limited:?}");
+    for i in 1..4 {
+        assert!(
+            along(&limited, c[i], c[(i + 1) % 4]),
+            "side {i}: {limited:?}"
+        );
+    }
+}
+
+/// The writer's COALNE along edges 2 (north side, NW to NE, QUAPOS 4) and
+/// 3 (east side, NE to SE, no QUAPOS), read through the reader, made a
+/// `class` with `attrs`.
+fn two_edge_line(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
+    let w = written(CellSpec {
+        coastline: true,
+        edge_quapos: vec![(2, 4)],
+        ..CellSpec::default()
+    });
+    let mut cell = w.cell.cell.clone();
+    let f = cell
+        .features
+        .iter_mut()
+        .find(|f| f.class == "COALNE")
+        .unwrap();
+    assert!(f.strokes.is_some());
+    f.class = class.into();
+    for (k, v) in attrs {
+        f.attrs.insert(k.to_string(), v.to_string());
+    }
+    PreparedCell::new(cell)
+}
+
+/// SLCONS03 draws a low-accuracy shoreline construction `LC(LOWACC01)`
+/// (a thin DEPSC line with the LOWACC01 symbol along it) and a normal one
+/// `LS(SOLD,2,CSTLN)`: each part by its own edge's QUAPOS.
+#[test]
+fn low_accuracy_shoreline_part_uses_lowacc_line() {
+    let (t, c) = square_tile();
+    let cell = two_edge_line("SLCONS", &[]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let (low, normal) = (
+        lines_in(&list, colour("DEPSC")),
+        lines_in(&list, colour("CSTLN")),
+    );
+    let along = |lines: &[(_, Vec<[f32; 2]>)], a, b| lines.iter().any(|l| runs_along(&l.1, a, b));
+    assert!(along(&low, c[1], c[2]), "{low:?}");
+    assert!(!along(&low, c[2], c[3]), "{low:?}");
+    assert!(along(&normal, c[2], c[3]), "{normal:?}");
+    assert!(!along(&normal, c[1], c[2]), "{normal:?}");
+    let marks: Vec<[f32; 2]> = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == symbol_id("LOWACC01"))
+        .map(|s| s.1)
+        .collect();
+    assert!(!marks.is_empty());
+    assert!(
+        marks.iter().all(|p| on_segment(*p, c[1], c[2])),
+        "{marks:?}"
+    );
+}
+
+/// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
+/// the low-accuracy part only (ruling R10: QUAPOS is read from the edges).
+///
+/// The plan's test of this used the coastline, but QUALIN01's
+/// `LC(LOWACC21)` draws exactly as the normal `LS(SOLD,1,CSTLN)` here (a
+/// complex line is drawn solid in its style's colour, and LOWACC21 has
+/// no symbol), so the coastline cannot show the difference.
+#[test]
+fn low_accuracy_contour_part_is_dashed() {
+    use dhruva_s52::drawlist::LineKind;
+    let (t, c) = square_tile();
+    let cell = two_edge_line("DEPCNT", &[("VALDCO", "10")]);
+    let req = VectorRequest {
+        settings: other(),
+        ..request(t)
+    };
+    let list = build_draw_list(&[&cell], &req, lib());
+    let lines = lines_in(&list, colour("DEPCN"));
+    let kinds = |a, b| -> Vec<LineKind> {
+        lines
+            .iter()
+            .filter(|l| runs_along(&l.1, a, b))
+            .map(|l| l.0)
+            .collect()
+    };
+    assert_eq!(kinds(c[1], c[2]), [LineKind::Dash], "{lines:?}");
+    assert_eq!(kinds(c[2], c[3]), [LineKind::Solid], "{lines:?}");
 }

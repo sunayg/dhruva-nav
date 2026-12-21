@@ -16,8 +16,8 @@ fn estimated_bytes_is_at_least_the_prepared_file() {
 }
 
 use dhruva_core::Bounds;
-use dhruva_s57::{S57Cell, open_prepared};
-use s57_writer::{CellSpec, write_cell};
+use dhruva_s57::{S57Cell, UpdateIssueKind, open_prepared, prepared_meta, prune_prepared};
+use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ fn blank_keeping_stat(path: &Path) {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     cell: PathBuf,
     cache: PathBuf,
 }
@@ -55,11 +55,235 @@ fn fixture(spec: CellSpec) -> Fixture {
     let cache = dir.path().join("cache");
     std::fs::create_dir(&cache).unwrap();
     write_cell(&cell, spec);
-    Fixture {
-        _dir: dir,
-        cell,
-        cache,
+    Fixture { dir, cell, cache }
+}
+
+impl Fixture {
+    fn update_path(&self, update: u32) -> PathBuf {
+        self.dir.path().join(format!("DH5TEST1.{update:03}"))
     }
+
+    /// Write update `update` of edition 7 with no records: it applies and
+    /// only moves the update number on.
+    fn write_update(&self, update: u32) {
+        let spec = UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition: 7,
+            update,
+            records: Vec::new(),
+        };
+        write_update(&self.update_path(update), &spec);
+    }
+}
+
+/// Keep the `.dpc`'s prefix (magic, version, meta length, meta) and put
+/// garbage where the cell was.
+fn garble_cell_part(dpc: &Path) {
+    let bytes = std::fs::read(dpc).unwrap();
+    let meta_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let mut out = bytes[..16 + meta_len].to_vec();
+    assert!(out.len() < bytes.len());
+    out.extend_from_slice(b"not a cell at all");
+    std::fs::write(dpc, out).unwrap();
+}
+
+#[test]
+fn meta_read_without_features() {
+    let f = fixture(CellSpec::default());
+    let first = open_prepared(&f.cell, &f.cache).unwrap();
+    garble_cell_part(&dpc_files(&f.cache)[0]);
+    // A re-prepare would fail now: only the cached prefix can answer.
+    blank_keeping_stat(&f.cell);
+    let meta = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(meta.name, "DH5TEST1");
+    assert_eq!(meta.edition, 7);
+    assert_eq!(meta.update, 0);
+    assert_eq!(meta.scale(), 22_000);
+    assert_eq!(meta.coverage, first.cell.coverage);
+    assert_eq!(meta.bounds, first.cell.bounds);
+    assert_eq!(meta, first.meta);
+    assert_eq!(meta.sources.len(), 1);
+    assert_eq!(meta.sources[0].file, "DH5TEST1.000");
+}
+
+#[test]
+fn added_update_file_reprepares() {
+    let f = fixture(CellSpec::default());
+    assert_eq!(open_prepared(&f.cell, &f.cache).unwrap().cell.update, 0);
+    f.write_update(1);
+    let c = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(c.cell.update, 1);
+    assert_eq!(c.meta.update, 1);
+    assert_eq!(c.meta.sources.len(), 2);
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().update, 1);
+}
+
+#[test]
+fn removed_update_file_reprepares() {
+    let f = fixture(CellSpec::default());
+    f.write_update(1);
+    assert_eq!(open_prepared(&f.cell, &f.cache).unwrap().cell.update, 1);
+    std::fs::remove_file(f.update_path(1)).unwrap();
+    assert_eq!(open_prepared(&f.cell, &f.cache).unwrap().cell.update, 0);
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().update, 0);
+}
+
+#[test]
+fn new_edition_reprepares() {
+    let f = fixture(CellSpec::default());
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().edition, 7);
+    let mtime = std::fs::metadata(&f.cell).unwrap().modified().unwrap();
+    write_cell(
+        &f.cell,
+        CellSpec {
+            edition: 8,
+            ..CellSpec::default()
+        },
+    );
+    set_mtime(&f.cell, mtime + Duration::from_secs(2));
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().edition, 8);
+    assert_eq!(open_prepared(&f.cell, &f.cache).unwrap().cell.edition, 8);
+}
+
+#[test]
+fn update_issues_survive_in_meta() {
+    let f = fixture(CellSpec::default());
+    // A leftover update of another edition: an issue that cannot heal.
+    write_update(
+        &f.update_path(1),
+        &UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition: 6,
+            update: 1,
+            records: Vec::new(),
+        },
+    );
+    let first = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(first.update_issues.len(), 1, "{:?}", first.update_issues);
+    assert_eq!(first.update_issues[0].file, "DH5TEST1.001");
+    assert_eq!(first.update_issues[0].kind, UpdateIssueKind::Ignored);
+    let dpc = dpc_files(&f.cache).remove(0);
+    let bytes = std::fs::read(&dpc).unwrap();
+    // The second read is served by the cache: the base no longer parses.
+    blank_keeping_stat(&f.cell);
+    let second = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(second.update_issues, first.update_issues);
+    assert_eq!(std::fs::read(&dpc).unwrap(), bytes);
+}
+
+/// Set the permission bits of `path`.
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn update_unreadable_once_heals_on_next_open() {
+    // A read error can pass (a card slow to mount, a file still being
+    // copied). The file's size and mtime do not change when it heals, so
+    // a cell with a stale update must not be served from its `.dpc`. Both
+    // ways of reading the cache are checked: the heal is seen by the
+    // other one.
+    type Read = fn(&Path, &Path) -> (u32, usize);
+    let open: Read = |c, d| {
+        let p = open_prepared(c, d).unwrap();
+        (p.cell.update, p.meta.update_issues.len())
+    };
+    let meta: Read = |c, d| {
+        let m = prepared_meta(c, d).unwrap();
+        (m.update, m.update_issues.len())
+    };
+    for (first, then) in [(open, meta), (meta, open)] {
+        let f = fixture(CellSpec::default());
+        f.write_update(1);
+        let path = f.update_path(1);
+        let before = std::fs::metadata(&path).unwrap();
+        chmod(&path, 0o000);
+        if std::fs::File::open(&path).is_ok() {
+            eprintln!("skipped: permissions are not enforced (root?)");
+            chmod(&path, 0o644);
+            return;
+        }
+        assert_eq!(first(&f.cell, &f.cache), (0, 1));
+        let issue = &prepared_meta(&f.cell, &f.cache).unwrap().update_issues[0];
+        assert_eq!(issue.kind, UpdateIssueKind::Stale);
+        chmod(&path, 0o644);
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(then(&f.cell, &f.cache), (1, 0));
+        assert_eq!(first(&f.cell, &f.cache), (1, 0));
+    }
+}
+
+#[test]
+fn unstattable_update_does_not_fail_cell() {
+    let f = fixture(CellSpec::default());
+    // A dangling link: listed as an update file, but cannot be stat'ed.
+    std::os::unix::fs::symlink(f.dir.path().join("gone"), f.update_path(1)).unwrap();
+    let c = open_prepared(&f.cell, &f.cache).unwrap();
+    assert_eq!(c.cell.update, 0);
+    assert_eq!(c.meta.update_issues.len(), 1, "{:?}", c.meta.update_issues);
+    assert_eq!(c.meta.update_issues[0].file, "DH5TEST1.001");
+    let meta = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(meta.update_issues, c.meta.update_issues);
+    // Once the link points at a real update, the cell is prepared again.
+    std::fs::remove_file(f.update_path(1)).unwrap();
+    f.write_update(1);
+    assert_eq!(prepared_meta(&f.cell, &f.cache).unwrap().update, 1);
+}
+
+#[test]
+fn huge_meta_length_does_not_allocate() {
+    let f = fixture(CellSpec::default());
+    prepared_meta(&f.cell, &f.cache).unwrap();
+    let dpc = dpc_files(&f.cache).remove(0);
+    let mut bytes = std::fs::read(&dpc).unwrap();
+    // A meta length of 60 MiB (under the cap) in a file of a few kB.
+    bytes[12..16].copy_from_slice(&(60u32 << 20).to_le_bytes());
+    bytes.truncate(64);
+    std::fs::write(&dpc, &bytes).unwrap();
+    let meta = prepared_meta(&f.cell, &f.cache).unwrap();
+    assert_eq!(meta.name, "DH5TEST1");
+    assert_eq!(
+        open_prepared(&f.cell, &f.cache).unwrap().cell.name,
+        "DH5TEST1"
+    );
+}
+
+#[test]
+fn prune_keeps_live_cells_and_own_temp() {
+    let f = fixture(CellSpec::default());
+    open_prepared(&f.cell, &f.cache).unwrap();
+    let live = dpc_files(&f.cache).remove(0);
+    let orphan = f.cache.join("0123456789abcdef.dpc");
+    std::fs::write(&orphan, b"old").unwrap();
+    let pid = std::process::id();
+    let own_tmp = f.cache.join(format!("0123456789abcdef.{pid}.0.tmp"));
+    let other_tmp = f
+        .cache
+        .join(format!("0123456789abcdef.{}.0.tmp", pid.wrapping_add(1)));
+    std::fs::write(&own_tmp, b"half").unwrap();
+    std::fs::write(&other_tmp, b"left over").unwrap();
+
+    assert_eq!(prune_prepared(&f.cache, std::slice::from_ref(&f.cell)), 2);
+    let mut left: Vec<PathBuf> = std::fs::read_dir(&f.cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    left.sort();
+    let mut want = vec![live, own_tmp];
+    want.sort();
+    assert_eq!(left, want);
+}
+
+#[test]
+fn prune_drops_cells_whose_source_is_gone() {
+    let f = fixture(CellSpec::default());
+    open_prepared(&f.cell, &f.cache).unwrap();
+    std::fs::remove_file(&f.cell).unwrap();
+    assert_eq!(prune_prepared(&f.cache, std::slice::from_ref(&f.cell)), 1);
+    assert!(dpc_files(&f.cache).is_empty());
 }
 
 #[test]
@@ -239,11 +463,17 @@ fn real_cells_prepare_and_reopen_fast() {
         let t = Instant::now();
         let second = open_prepared(&path, cache.path()).unwrap();
         let warm = t.elapsed();
+        let t = Instant::now();
+        let meta = prepared_meta(&path, cache.path()).unwrap();
+        let meta_warm = t.elapsed();
         assert_eq!(first.cell.features.len(), second.cell.features.len());
         assert_eq!(first.cell, second.cell);
+        assert_eq!(meta, first.meta);
+        assert_eq!(first.cell, S57Cell::open_updated(&path).unwrap());
         println!(
-            "{}: {} features, cold {cold:?}, reopen {warm:?}",
+            "{} (update {}): {} features, cold {cold:?}, reopen {warm:?}, meta {meta_warm:?}",
             first.cell.name,
+            first.cell.update,
             first.cell.features.len()
         );
     }

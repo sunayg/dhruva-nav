@@ -119,6 +119,29 @@ class FakeEngineApi extends EngineApi {
     return Future.value(vectorTileBytes);
   }
 
+  /// What [objectsAt] returns (default: nothing found), and every
+  /// request (lat, lon, zoom, radiusPx, pxPerMm).
+  ObjectsAtDto objectsAtResult = const ObjectsAtDto(objects: []);
+  final objectsAtRequests = <(double, double, double, double, double)>[];
+
+  /// When set, [objectsAt] returns what this gives (to hold a request
+  /// open, or to fail it).
+  Future<ObjectsAtDto> Function(double lat, double lon)? onObjectsAt;
+
+  @override
+  Future<ObjectsAtDto> objectsAt(
+    double lat,
+    double lon,
+    double zoom,
+    double radiusPx,
+    double pxPerMm,
+  ) {
+    objectsAtRequests.add((lat, lon, zoom, radiusPx, pxPerMm));
+    final hook = onObjectsAt;
+    if (hook != null) return hook(lat, lon);
+    return Future.value(objectsAtResult);
+  }
+
   /// Every [s52Colours] and [s52Atlas] call, by mode.
   final s52ColourRequests = <ColourModeDto>[];
   final s52AtlasRequests = <ColourModeDto>[];

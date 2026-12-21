@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Dhruva
+GenericName=Chart plotter
+Comment=Marine chart plotter. Not for primary navigation.
+Exec=dhruva
+Icon=org.dhruvanav.dhruva
+Terminal=false
+Categories=Education;Geography;Maps;
+Keywords=chart;nautical;marine;sailing;navigation;

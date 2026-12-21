@@ -6,6 +6,7 @@
 //! clockwise and holes counter-clockwise (the S-57 convention), whatever
 //! the data said.
 
+use crate::StrokePart;
 use dhruva_core::{Bounds, LatLon};
 use std::collections::HashMap;
 
@@ -23,6 +24,11 @@ pub(crate) struct UsedEdge<'a> {
     pub reversed: bool,
     /// USAG 2: part of an interior boundary (a hole).
     pub interior: bool,
+    /// Drawn by line instructions: false for an area's cell-limit (USAG 3)
+    /// and masked (MASK 1) edges.
+    pub stroked: bool,
+    /// The edge's QUAPOS (ATTV).
+    pub quapos: Option<u8>,
 }
 
 impl UsedEdge<'_> {
@@ -68,6 +74,34 @@ pub(crate) fn lines(edges: &[UsedEdge]) -> Vec<Vec<LatLon>> {
         last = Some(e.finish(false));
     }
     parts.retain(|p| p.len() >= 2);
+    parts
+}
+
+/// The parts line instructions stroke: the edges that are stroked, in
+/// feature order, joined while one ends where the next begins and both
+/// have the same QUAPOS.
+pub(crate) fn strokes(edges: &[UsedEdge]) -> Vec<StrokePart> {
+    let mut parts: Vec<StrokePart> = Vec::new();
+    let mut last: Option<NodeId> = None;
+    for e in edges {
+        if !e.stroked {
+            last = None;
+            continue;
+        }
+        let joins =
+            last == Some(e.start(false)) && parts.last().is_some_and(|p| p.quapos == e.quapos);
+        if !joins {
+            parts.push(StrokePart {
+                points: Vec::new(),
+                quapos: e.quapos,
+            });
+        }
+        if let Some(part) = parts.last_mut() {
+            e.append(false, &mut part.points);
+        }
+        last = Some(e.finish(false));
+    }
+    parts.retain(|p| p.points.len() >= 2);
     parts
 }
 
@@ -229,6 +263,8 @@ mod tests {
             points,
             reversed: false,
             interior: false,
+            stroked: true,
+            quapos: None,
         }
     }
 
