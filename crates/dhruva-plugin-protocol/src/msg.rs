@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! Message and data types between the engine and the plugin host.
+//!
+//! Names follow the WIT package `dhruva:plugin` (Task 4 mirrors these).
+//! Units are in the names: `_nm`, `_kn`, `_deg` (true), `_m`, `_ms` (UTC).
+//!
+//! None of these types is recursive except [`UiNode`], which is encoded flat
+//! on the wire and dropped iteratively. Its derived `Clone`, `Debug` and
+//! `PartialEq` do recurse: check [`crate::tree_depth`] before using them on a
+//! tree that came from the host.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+// ---------------------------------------------------------------- ids
+
+/// Reverse-DNS plugin id, at most 128 bytes (checked by the engine).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PluginId(pub String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CallId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReqId(pub u64);
+
+/// Index into the ancillary fd list of the frame that carries it. A message
+/// never carries a raw fd number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FdIndex(pub u8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LatLon {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+// ---------------------------------------------------------------- permissions, errors
+
+/// What a plugin may ask for (stage 5 adds `FieldsRead`, `ChartQuery`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Permission {
+    Position,
+    RoutesRead,
+    Notices,
+    Propose,
+    Files,
+    Network,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HostError {
+    NotAllowed,
+    InvalidInput(String),
+    RateLimited,
+    TooLarge,
+    Busy,
+    Unavailable(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FaultKind {
+    Trap,
+    Deadline,
+    OutOfMemory,
+    StackOverflow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub memory_bytes: u64,
+    pub init_ms: u32,
+    pub quick_ms: u32,
+}
+
+// ---------------------------------------------------------------- engine -> host
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ToHost {
+    Hello {
+        version: u16,
+    },
+    Load {
+        plugin: PluginId,
+        wasm: Vec<u8>,
+        compiled: Option<Vec<u8>>,
+        limits: Limits,
+        first_run: bool,
+        settings_json: String,
+        permissions: Vec<Permission>,
+        data_dir: Option<FdIndex>,
+    },
+    Unload {
+        plugin: PluginId,
+    },
+    Call {
+        id: CallId,
+        plugin: PluginId,
+        call: Call,
+    },
+    Reply {
+        req: ReqId,
+        result: Result<Reply, HostError>,
+    },
+    Cancel {
+        plugin: PluginId,
+        job: u64,
+    },
+    Pause,
+    Resume,
+    Ping {
+        n: u64,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Call {
+    Init,
+    Event(Event),
+    Ui {
+        panel: String,
+        node: String,
+        action: UiAction,
+    },
+    Command {
+        name: String,
+        args: Vec<(String, Value)>,
+    },
+    Job {
+        job: u64,
+        name: String,
+        args: Vec<(String, Value)>,
+    },
+}
+
+// ---------------------------------------------------------------- host -> engine
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FromHost {
+    Hello {
+        version: u16,
+    },
+    Loaded {
+        plugin: PluginId,
+        offers: Offers,
+        compiled: Option<Vec<u8>>,
+    },
+    LoadFailed {
+        plugin: PluginId,
+        text: String,
+    },
+    CallDone {
+        id: CallId,
+        result: Result<CallOutput, String>,
+    },
+    Fault {
+        plugin: PluginId,
+        kind: FaultKind,
+        text: String,
+    },
+    Request {
+        plugin: PluginId,
+        req: ReqId,
+        request: Request,
+    },
+    Pong {
+        n: u64,
+    },
+}
+
+/// What a finished call returns (`run-command` and `run-job` give a value).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CallOutput {
+    Done,
+    Value(Value),
+}
+
+/// A plugin asking the engine for something (host interfaces of spec §7.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    Log(LogLine),
+    SetLayer(LayerData),
+    RemoveLayer(String),
+    SetPanel {
+        panel: String,
+        tree: UiNode,
+    },
+    UpdateNode {
+        panel: String,
+        node: UiNode,
+    },
+    Notice(Notice),
+    Propose(DraftProposal),
+    ReadFix,
+    ReadRoutes,
+    ReadRoute(String),
+    Fetch(FetchRequest),
+    PickFile {
+        title: String,
+        extensions: Vec<String>,
+    },
+    Progress {
+        job: u64,
+        fraction: Option<f32>,
+        text: String,
+    },
+}
+
+/// The engine's answer to a [`Request`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Reply {
+    /// Nothing to return (log, layers, panels, notices, progress).
+    Done,
+    Fix(Option<FixData>),
+    Routes(Vec<RouteSummary>),
+    Route(Option<RouteData>),
+    /// A draft was queued; the id is the engine's.
+    Proposed {
+        draft: String,
+    },
+    Fetched {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+        file_bytes: Option<u64>,
+    },
+    /// A read-only handle to the file the user picked.
+    File(FdIndex),
+    /// The user cancelled the picker.
+    Cancelled,
+}
+
+// ---------------------------------------------------------------- data
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Offers {
+    pub layers: Vec<LayerInfo>,
+    pub panels: Vec<PanelInfo>,
+    pub commands: Vec<CommandInfo>,
+    /// JSON Schema subset (spec §9.7), at most 64 KiB.
+    pub settings_schema: Option<String>,
+    pub wants: Vec<EventKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelInfo {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    pub name: String,
+    pub title: String,
+    pub effect: EffectClass,
+    pub is_job: bool,
+    pub takes_position: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EffectClass {
+    Reads,
+    Computes,
+    Network,
+    Proposes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EventKind {
+    Fix,
+    ActiveRoute,
+    Follow,
+    ColourMode,
+    SettingsChanged,
+    Paused,
+    Resumed,
+    DraftResult,
+}
+
+/// Events the engine pushes to a plugin (stage 4 set, spec §7.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    Fix(FixData),
+    ActiveRoute(Option<String>),
+    Follow(FollowState),
+    ColourMode(ColourModeKind),
+    SettingsChanged { settings_json: String },
+    Paused,
+    Resumed,
+    DraftResult { draft: String, approved: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FollowState {
+    Off,
+    Following,
+    Arrived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColourModeKind {
+    Day,
+    Dusk,
+    Night,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FixData {
+    pub at: LatLon,
+    pub cog_deg: Option<f64>,
+    pub sog_kn: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub utc_ms: i64,
+    pub simulated: bool,
+}
+
+/// Plain values for command and job arguments and results. Not recursive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Position(LatLon),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub level: LogLevel,
+    pub text: String,
+}
+
+// ---- routes, marks, tracks (plain; no dependency on the engine)
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteData {
+    pub name: String,
+    pub points: Vec<LatLon>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarkData {
+    pub name: String,
+    pub at: LatLon,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackData {
+    pub name: String,
+    /// `(utc_ms, position)`
+    pub points: Vec<(i64, LatLon)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteSummary {
+    pub id: String,
+    pub name: String,
+    pub length_nm: f64,
+}
+
+// ---- drafts, notices
+
+/// What a plugin may propose in stage 4. No activate or arm kinds exist.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProposedData {
+    NewRoute(RouteData),
+    NewMarks(Vec<MarkData>),
+    NewTrack(TrackData),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftProposal {
+    pub data: ProposedData,
+    /// Plugin text, shown quoted by the app (at most 300 chars).
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    Info,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+    pub level: Level,
+    pub sound: bool,
+}
+
+// ---- network
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HttpMethod {
+    Get,
+    Post,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchRequest {
+    pub method: HttpMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Name in the plugin's data folder; the body then goes to the file.
+    pub to_file: Option<String>,
+}
+
+// ---- layers
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColourRole {
+    Primary,
+    Secondary,
+    Muted,
+    Good,
+    Caution,
+    Danger,
+    Ramp0,
+    Ramp1,
+    Ramp2,
+    Ramp3,
+    Ramp4,
+    Ramp5,
+    Ramp6,
+    Ramp7,
+    Ramp8,
+    Ramp9,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginSymbol {
+    Arrow,
+    Barb,
+    Dot,
+    Cross,
+    Flag,
+    Boat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Symbol {
+    Plugin(PluginSymbol),
+    S52(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineStyle {
+    Solid,
+    Dash,
+    Dot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Geometry {
+    Point {
+        at: LatLon,
+        symbol: Symbol,
+        rotation_deg: f32,
+        label: Option<String>,
+    },
+    Polyline {
+        points: Vec<LatLon>,
+        width_mm: f32,
+        style: LineStyle,
+        label: Option<String>,
+    },
+    Polygon {
+        points: Vec<LatLon>,
+        width_mm: f32,
+        style: LineStyle,
+        /// 0 = outline only; the engine caps it (spec §9.2).
+        fill_alpha: u8,
+    },
+    Text {
+        at: LatLon,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: Option<String>,
+    /// Short details shown in the chart's object sheet.
+    pub details: Option<String>,
+    pub role: ColourRole,
+    pub geometry: Geometry,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerData {
+    pub layer: String,
+    pub features: Vec<Feature>,
+}
+
+// ---- panels
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextStyle {
+    Body,
+    Caption,
+    Heading,
+    Warning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quantity {
+    DistanceNm,
+    SpeedKn,
+    BearingDegTrue,
+    DepthM,
+    PressureHpa,
+    TemperatureC,
+    DurationH,
+    Count,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChartKind {
+    Line,
+    Bar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axis {
+    Time,
+    DistanceNm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Series {
+    pub name: String,
+    pub points: Vec<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ButtonStyle {
+    Normal,
+    Primary,
+    Danger,
+}
+
+/// The fixed widget set of spec §9.7. Bounds are enforced by the engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum UiKind {
+    Column,
+    Row,
+    Section {
+        title: String,
+    },
+    Divider,
+    Text {
+        text: String,
+        style: TextStyle,
+    },
+    Value {
+        label: String,
+        number: f64,
+        quantity: Quantity,
+    },
+    Facts {
+        rows: Vec<(String, String)>,
+    },
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Chart {
+        kind: ChartKind,
+        x: Axis,
+        series: Vec<Series>,
+    },
+    Progress {
+        job: Option<u64>,
+        fraction: Option<f32>,
+        text: String,
+    },
+    Status {
+        level: Level,
+        text: String,
+    },
+    Toggle {
+        label: String,
+        on: bool,
+    },
+    Choice {
+        label: String,
+        options: Vec<String>,
+        selected: u32,
+    },
+    Number {
+        label: String,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        quantity: Quantity,
+        slider: bool,
+    },
+    TextField {
+        label: String,
+        value: String,
+        max_len: u32,
+    },
+    DateTime {
+        label: String,
+        utc_ms: i64,
+    },
+    Position {
+        label: String,
+        at: Option<LatLon>,
+    },
+    File {
+        label: String,
+        name: Option<String>,
+    },
+    Button {
+        label: String,
+        style: ButtonStyle,
+    },
+}
+
+/// What a person did in a panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum UiAction {
+    Press,
+    SetBool(bool),
+    SetChoice(u32),
+    SetNumber(f64),
+    SetText(String),
+    SetDateTime(i64),
+    SetPosition(LatLon),
+    /// The user picked a file for a `File` node (the plugin then asks for it
+    /// with `Request::PickFile`).
+    SetFile(String),
+}
+
+/// A node of a panel tree: `{ id, kind, children }`.
+///
+/// On the wire the tree is a flat pre-order list of `(id, kind, child_count)`,
+/// so decoding a hostile, very deep tree cannot overflow the stack. `Drop` is
+/// iterative for the same reason.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiNode {
+    pub id: String,
+    pub kind: UiKind,
+    pub children: Vec<UiNode>,
+}
+
+impl UiNode {
+    pub fn new(id: impl Into<String>, kind: UiKind, children: Vec<UiNode>) -> Self {
+        UiNode {
+            id: id.into(),
+            kind,
+            children,
+        }
+    }
+}
+
+impl Drop for UiNode {
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut n) = stack.pop() {
+            stack.append(&mut n.children);
+        }
+    }
+}
+
+impl Serialize for UiNode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        // Count first (iteratively): the sequence length goes in front.
+        let mut count = 0usize;
+        let mut todo = vec![self];
+        while let Some(n) = todo.pop() {
+            count += 1;
+            todo.extend(n.children.iter());
+        }
+        let mut seq = s.serialize_seq(Some(count))?;
+        let mut todo = vec![self];
+        while let Some(n) = todo.pop() {
+            let kids = u32::try_from(n.children.len())
+                .map_err(|_| S::Error::custom("too many children"))?;
+            seq.serialize_element(&(&n.id, &n.kind, kids))?;
+            todo.extend(n.children.iter().rev());
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for UiNode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let flat = Vec::<(String, UiKind, u32)>::deserialize(d)?;
+        // Rebuild iteratively. A parent is finished when it has all children.
+        let mut stack: Vec<(UiNode, u32)> = Vec::new();
+        let mut root: Option<UiNode> = None;
+        for (id, kind, kids) in flat {
+            if root.is_some() {
+                return Err(D::Error::custom("extra nodes after the tree"));
+            }
+            stack.push((UiNode::new(id, kind, Vec::new()), kids));
+            while matches!(stack.last(), Some((_, 0))) {
+                let (node, _) = stack.pop().expect("checked non-empty");
+                match stack.last_mut() {
+                    Some((parent, left)) => {
+                        parent.children.push(node);
+                        *left -= 1;
+                    }
+                    None => root = Some(node),
+                }
+            }
+        }
+        root.ok_or_else(|| D::Error::custom("incomplete tree"))
+    }
+}
