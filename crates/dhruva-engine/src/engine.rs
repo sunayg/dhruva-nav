@@ -344,8 +344,10 @@ struct Core {
     mob_restore_error: Option<String>,
     /// The unreadable JSON still held by the `mob` setting (state lost).
     mob_unreadable_json: Option<String>,
-    /// The setting that holds (or will hold) a copy of that JSON.
-    mob_unreadable_key: String,
+    /// The setting that holds (or will hold) a copy of that JSON; `None`
+    /// when the search for a free one failed (it is then redone). Never a
+    /// key that holds a different copy.
+    mob_unreadable_key: Option<String>,
     /// The copy has been written. Until then `mob` is never overwritten:
     /// it holds the only copy.
     mob_unreadable_copied: bool,
@@ -1992,9 +1994,11 @@ impl Engine {
             });
         }
         // With no copy of an unreadable MOB yet, it goes in with the clear.
-        let extra = match (&core.mob_unreadable_json, core.mob_state_lost) {
+        let extra = match (core.mob_unreadable_json.clone(), core.mob_state_lost) {
             (Some(json), true) if !core.mob_unreadable_copied => {
-                Some((core.mob_unreadable_key.clone(), json.clone()))
+                // No key can be found: the clear fails and changes nothing.
+                let key = unreadable_key(&mut core, &json)?;
+                Some((key, json))
             }
             _ => None,
         };
@@ -2466,9 +2470,15 @@ impl Inner {
             && !core.mob_unreadable_copied
             && let Some(json) = core.mob_unreadable_json.clone()
         {
-            let key = core.mob_unreadable_key.clone();
-            match core.store.set_setting_quick(&key, &json) {
-                Ok(()) => core.mob_unreadable_copied = true,
+            let copy = unreadable_key(core, &json).and_then(|key| {
+                core.store.set_setting_quick(&key, &json)?;
+                Ok(key)
+            });
+            match copy {
+                Ok(key) => {
+                    core.mob_unreadable_copied = true;
+                    core.mob_restore_error = Some(state_lost_text(&key));
+                }
                 Err(e) => {
                     // `mob` holds the only copy: do not touch it.
                     core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
@@ -2616,24 +2626,47 @@ struct MobRestore {
     error: Option<String>,
     /// The unreadable JSON, while the `mob` setting still holds it.
     junk: Option<String>,
-    /// The setting that holds its copy.
-    copy_key: String,
+    /// The setting that holds its copy; `None` when no key could be found.
+    copy_key: Option<String>,
     copied: bool,
 }
 
 /// Where a copy of unreadable JSON `json` goes: `mob_unreadable`, unless it
 /// holds something else (that is never overwritten), then the first free
-/// `mob_unreadable_N`. The bool is true when the copy is already there.
-fn unreadable_copy_key(store: &Store, json: &str) -> Result<(String, bool)> {
-    let mut key = KEY_MOB_UNREADABLE.to_string();
-    for n in 2..100 {
+/// `mob_unreadable_N` (N up to 99). The bool is true when the copy is
+/// already there.
+fn find_unreadable_key(store: &Store, json: &str) -> Result<(String, bool)> {
+    let candidates = std::iter::once(KEY_MOB_UNREADABLE.to_string())
+        .chain((2..=99).map(|n| format!("{KEY_MOB_UNREADABLE}_{n}")));
+    for key in candidates {
         match store.get_setting(&key)? {
             None => return Ok((key, false)),
             Some(old) if old == json => return Ok((key, true)),
-            Some(_) => key = format!("{KEY_MOB_UNREADABLE}_{n}"),
+            Some(_) => {}
         }
     }
     Err(EngineError::Store("too many unreadable MOB copies".into()))
+}
+
+/// The key for the copy of `json`, found now if the search at open failed.
+/// Once chosen it is kept, also when the write to it fails.
+fn unreadable_key(core: &mut Core, json: &str) -> Result<String> {
+    if let Some(k) = &core.mob_unreadable_key {
+        return Ok(k.clone());
+    }
+    let (key, _) = find_unreadable_key(&core.store, json)?;
+    core.mob_unreadable_key = Some(key.clone());
+    Ok(key)
+}
+
+/// What the app shows while the saved MOB is lost and its copy is safe.
+fn state_lost_text(key: &str) -> String {
+    if key == KEY_MOB_UNREADABLE {
+        return MOB_STATE_LOST_TEXT.to_string();
+    }
+    format!(
+        "{MOB_STATE_LOST_TEXT} (an older copy in {KEY_MOB_UNREADABLE} was not overwritten; this one is in {key})"
+    )
 }
 
 /// Read the saved MOB on open. An unreadable (or unusable) setting is copied
@@ -2647,7 +2680,7 @@ fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
         state_lost: false,
         error: None,
         junk: None,
-        copy_key: KEY_MOB_UNREADABLE.to_string(),
+        copy_key: None,
         copied: true,
     };
     let Some(json) = store.get_setting(KEY_MOB)? else {
@@ -2661,30 +2694,33 @@ fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
         Err(e) => format!("unreadable ({e})"),
     };
     eprintln!("dhruva: stored MOB is {why}: {json}");
-    let mut msg = MOB_STATE_LOST_TEXT.to_string();
-    let copy = unreadable_copy_key(store, &json).and_then(|(key, there)| {
-        if !there {
-            store.set_setting(&key, &json)?;
-        }
-        Ok(key)
-    });
-    let (copy_key, copied) = match copy {
-        Ok(key) => {
-            if key != KEY_MOB_UNREADABLE {
-                let note = format!(
-                    "an older copy in {KEY_MOB_UNREADABLE} was not overwritten; this one is in {key}"
-                );
-                eprintln!("dhruva: {note}");
-                msg.push_str(&format!(" ({note})"));
+    // The key is chosen first and kept even if the write to it fails.
+    let (copy_key, copied, msg) = match find_unreadable_key(store, &json) {
+        Ok((key, there)) => match if there {
+            Ok(())
+        } else {
+            store.set_setting(&key, &json)
+        } {
+            Ok(()) => {
+                let msg = state_lost_text(&key);
+                (Some(key), true, msg)
             }
-            (key, true)
-        }
+            Err(e) => {
+                let msg =
+                    format!("{MOB_STATE_LOST_TEXT} (the unreadable copy could not be kept: {e})");
+                (Some(key), false, msg)
+            }
+        },
         Err(e) => {
-            eprintln!("dhruva: could not keep a copy of the unreadable MOB: {e}");
-            msg.push_str(&format!(" (the unreadable copy could not be kept: {e})"));
-            (KEY_MOB_UNREADABLE.to_string(), false)
+            let msg = format!("{MOB_STATE_LOST_TEXT} (the unreadable copy could not be kept: {e})");
+            (None, false, msg)
         }
     };
+    if copied {
+        eprintln!("dhruva: {msg}");
+    } else {
+        eprintln!("dhruva: could not keep a copy of the unreadable MOB: {msg}");
+    }
     Ok(MobRestore {
         watch: MobWatch::state_lost(now),
         restored: false,

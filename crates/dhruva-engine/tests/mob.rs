@@ -1464,3 +1464,68 @@ fn restore_rejects_positions_out_of_range() {
         e = Some(e2);
     }
 }
+
+fn refuse_key(dir: &TempDir, key: &str, on: bool) {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    if on {
+        c.execute_batch(&format!(
+            "CREATE TRIGGER refuse_key BEFORE INSERT ON settings
+             WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+    } else {
+        c.execute_batch("DROP TRIGGER refuse_key").unwrap();
+    }
+}
+
+#[test]
+fn failed_copy_to_numbered_key_never_overwrites_older_copy() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    write_setting(&dir, "mob_unreadable", "OLD");
+    write_setting(&dir, "mob", "{ junk");
+    refuse_key(&dir, "mob_unreadable_2", true);
+    let e = open(config(dir.path(), &clock));
+    let err = e.mob_restore_error().expect("restore error");
+    assert!(err.contains("copy could not be kept"), "{err}");
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    refuse_key(&dir, "mob_unreadable_2", false);
+    tick_for(&e, &clock, 10);
+    assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable_2").as_deref(),
+        Some("{ junk")
+    );
+    assert_eq!(saved_json(&dir)["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(active(e.mob_state()).save_error, None);
+    // The error no longer says the copy failed; StateLost still shows.
+    let err = e.mob_restore_error().expect("still state lost");
+    assert!(err.contains("MOB STATE LOST"), "{err}");
+    assert!(!err.contains("could not be kept"), "{err}");
+}
+
+#[test]
+fn clear_after_failed_numbered_copy_never_overwrites_older_copy() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    write_setting(&dir, "mob_unreadable", "OLD");
+    write_setting(&dir, "mob", "{ junk");
+    refuse_key(&dir, "mob_unreadable_2", true);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.clear_mob().is_err());
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
+    refuse_key(&dir, "mob_unreadable_2", false);
+    // Before any tick retry: the copy goes in with the clear.
+    e.clear_mob().unwrap();
+    assert_eq!(read_setting(&dir, "mob"), None);
+    assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable_2").as_deref(),
+        Some("{ junk")
+    );
+}
