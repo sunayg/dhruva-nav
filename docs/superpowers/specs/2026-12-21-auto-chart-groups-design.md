@@ -149,6 +149,22 @@ never shift when folders change.
 On Linux, where the keys work, the sheet shows each group's key next to
 its name, in both Compact and Comfortable (my call).
 
+### Groups with no chart in view — open: user deciding
+This applies to all groups, hand-made and automatic. OpenCPN lists every
+group in its "Chart Groups" menu, with no check of the view
+(`gui/src/canvas_menu.cpp:604-616`), and keys 0-9 switch with no view
+check either (`gui/src/chcanv.cpp:3030-3031`). Only its chart bar
+(the "piano") follows the view, and that lists charts, not groups.
+The two choices:
+- **Hide** groups with no chart at the view centre from the group sheet
+  (All charts always shows).
+- **Show them greyed** with "No charts here", still pickable.
+  Recommended: key numbers stay fixed while panning, and a group can be
+  picked before panning to its area.
+Either way the 0-9 keys keep their fixed order, and the active group never
+changes on its own because of the view; "No charts in X cover this area"
+stays as today. The check reuses `group_covers` at the view centre.
+
 ### Naming
 - An auto group is named after its folder (last path part), e.g. `KAP`.
   A folder with no last part (a drive root, `/`) is named by its full
