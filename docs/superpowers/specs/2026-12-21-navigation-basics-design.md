@@ -1,8 +1,9 @@
 # Navigation basics (stage 3): design
 
 Date: 2026-12-21.
-Status: open questions answered by the user 2026-12-21 (passed on by the coordinator
-session). An independent review comes next; nothing is built yet.
+Status: built, under review (2026-12-22). Open questions were answered by the user
+2026-12-21 (passed on by the coordinator session). Lines marked "(built, 2026-12-22)"
+record what the build did or changed.
 Builds on: `2026-12-19-dhruva-nav-design.md`, §8 stage 3.
 Research, with sources: `2026-12-21-navigation-basics-research-notes.md`.
 
@@ -255,7 +256,8 @@ flag:
   - It keeps running; both are independent.
   - With both alarms up, the alarm screen shows MOB first. Silencing MOB leaves the
     anchor alarm screen if the anchor is still in alarm, and its Stop still disarms the
-    anchor as today.
+    anchor as today. (Built, 2026-12-22: Silence with the anchor still sounding closes the
+    MOB full screen, so the anchor's Stop is not hidden. The MOB strip stays.)
 - **Boat GPS rule** (decision 2): MOB needs no Boat GPS.
 - **AI and MCP (stage 6):** read only. No tool to mark, silence, move or clear. Marking
   from AI is ruled out too: a false MOB at sea is dangerous.
@@ -328,7 +330,7 @@ flag:
 
 **Night mode.**
 - The MOB screen is red on black, with no white, as the anchor alarm screen is.
-- Day and dusk use white on red.
+- Day and dusk use white on red. (Built, 2026-12-22: in dusk `onMob` is tan, not white.)
 
 #### Failure and safety: tests needed (failure paths first)
 
@@ -419,7 +421,8 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
   - over the size limit;
   - malformed XML before any item ends.
 - **Truncated file** (XML broken after some items, e.g. a cut-off download): the
-  complete items are offered, with a problem "file ends early after track 2".
+  complete items are offered, with a problem "file ends early after track 2". (Built,
+  2026-12-22: a truncated track keeps its points so far as a partial track, with a note.)
 - **Per-item problems** skip the item, or the point, and are listed:
   - "route 3 "Bay run", point 12: longitude 200 out of range";
   - lat/lon missing, not a number, NaN, or out of range;
@@ -453,7 +456,7 @@ Crate layout is my call: **a new crate `crates/dhruva-gpx`**, pure (depends on
 | `time` (wpt) | `Waypoint.created` (new, optional) | |
 | `opencpn:guid` | id | If it parses as a UUID, else a new one |
 | `opencpn:arrival_radius` | – | Room for per-point arrival radius later |
-| `rte` name, `rtept`s | `Route` | Points as above |
+| `rte` name, `rtept`s | `Route` | Points as above. (Built, 2026-12-22: only name and id are kept for route points, up to 4 MiB of text per route.) |
 | `trk` name, `trkseg`, `trkpt` lat/lon, time | `Track` | See below |
 | `ele`, `magvar`, `hdop`, fix fields, `link`, `gpxx:*`, `gpxtpx:*` | – | |
 
@@ -486,12 +489,16 @@ UUIDv4.
   - the same id at the same position (1e-6°) is skipped and counted;
   - the same id at another position gets a new id. With the same name it is renamed
     "<name>-Dup-2026-12-21", OpenCPN's form.
-- **Route:** a known id gets a new id, as in OpenCPN.
+  - (Built, 2026-12-22: the moved-mark rule. A known id at a new position is skipped when
+    a visible mark with that name, or with its `-Dup-` name, sits at the file's position.)
+- **Route:** a known id gets a new id, as in OpenCPN. (Built, 2026-12-22: the same point
+  count plus the same first and last point is skipped; otherwise it gets a new id.)
 - **Track:**
   - a known id with the same point count and the same first and last point is skipped as
     a duplicate;
   - any other known id gets a new id. OpenCPN does not check tracks.
 - A track with fewer than 2 points is skipped with a note, as OpenCPN does.
+- Re-importing the same file adds nothing. (Built, 2026-12-22.)
 
 **Import API.**
 1. `gpx_preview(path) -> GpxPreview` lists:
@@ -501,6 +508,8 @@ UUIDv4.
    - whole-file errors.
 2. `gpx_import(path, selection) -> GpxImportReport` streams the file again and writes
    the selected items (see Locking). It reports what was imported, skipped and why.
+   (Built, 2026-12-22: each skipped item has a `skip_reason`, also used for "no valid
+   points" and "fewer than 2 points".)
 - **Paths, not bytes.** Passing a 200 MB file as bytes would hold it in Dart and copy it
   into Rust twice. On a budget tablet that can OOM-kill the process that runs the alarms.
   - On Android the app copies the picker's content URI to a file in the app's cache
@@ -530,7 +539,9 @@ UUIDv4.
     they are deleted after the next start, **on a background thread, in chunks, after
     the anchor and MOB watches are restored and the tick runs**. They are never deleted
     inside `open`.
-  - The user still sees an all-or-nothing import.
+  - The user still sees an all-or-nothing import. (Built, 2026-12-22: an import of more
+    than 5,000 parent rows is revealed in chunks, so a crash can leave part of an import
+    visible; the rest is cleaned up at the next open.)
 - `core` is taken only to send a `DataChanged` event at the end.
 - **Test:** a 2,000,000-point import runs while a simulated MOB and an anchor watch
   tick:
@@ -551,7 +562,9 @@ UUIDv4.
   - children in the XSD's order (e.g. `time` before `name`, `sym` after `link`), since
     strict readers check it.
 - Writing is streamed to a file (Linux: the chosen path; Android: a cache file handed
-  to the share or save sheet).
+  to the share or save sheet). (Built, 2026-12-22: the engine writes a temp file in the
+  cache. The app streams it (Android), or copies it to `<path>.part` and renames it
+  over the chosen path (Linux). A failed copy leaves the chosen file as it was.)
 - An export of more than 2,000,000 track points warns that Dhruva itself would refuse
   the file, and offers to export track by track.
 - The app saves it with the system file dialog (Linux) or the share/save sheet (Android).
@@ -591,6 +604,39 @@ UUIDv4.
   tones only, no white or amber.
 - **Android "Open with" Dhruva** for `.gpx` files: an intent filter, so a file from email
   or chat opens the same preview (my call; small and expected).
+- Android (built, 2026-12-22):
+  - The filters sit on a no-display trampoline, `OpenFileActivity`. It hands the file to
+    `MainActivity` with a one-time token, and a VIEW sent straight to `MainActivity` is
+    ignored.
+  - Only `content://` is accepted, never `file://`.
+  - `MainActivity` opens the stream the moment the intent arrives, because the sender's
+    read grant can lapse. The wait for it ends after 30 s, with an error that names the
+    file, and a descriptor nobody took is closed in `onDestroy`.
+  - A copy is refused above 1 GiB. Each copy goes in its own cache folder,
+    `gpx-import/<uuid>/`.
+- Past-MOB look (built, 2026-12-22): saved and imported `mob` / "Man Overboard" marks are
+  an outlined pin in the warning colour, never the live MOB symbol.
+- MOB heartbeat (built, 2026-12-22): the engine counts `tick_seq`. If the app sees no new
+  tick for 10 s, it raises the MOB NOT MONITORED alarm, and sounds it again 2 minutes
+  after a silence.
+- Place by hand (built, 2026-12-22): pick the place on the chart. It is blocked while a
+  dialog or the anchor alarm is up, and the strip says why.
+- Marks on the chart (built, 2026-12-22, replaced the same day, see below): drawn only
+  in view, at most 300, with labels from zoom 11.
+- Marks, user decision (2026-12-22): only marks in view are loaded on the chart, and the
+  Marks page pages and searches in the engine.
+  - The chart asks `marks_in_view` for the view plus a small margin, once the view has
+    rested for 250 ms and on `DataChanged`. An older reply is dropped. The app has no call
+    for the full list.
+  - The Marks page loads 100 at a time with a name search done in SQL. Routes page the
+    same way, as summaries with no points; a route's points load when it is opened.
+  - Export of "all marks" streams from the engine, not through Dart.
+- Clusters, user decision (2026-12-22): above 300 marks in view, the chart shows clusters,
+  computed in the engine on a grid of screen cells (the cell size comes from the theme).
+  A cell with one mark stays a mark. Marks of the followed route and MOB marks are never
+  clustered. Tapping a cluster zooms to fit it. OpenCPN draws every mark with no cap and
+  handles clutter with each mark's ScaMin; Dhruva clusters instead. Per-mark ScaMin is not
+  in this PR (tracked as an issue).
 
 ---
 
