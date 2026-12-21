@@ -125,13 +125,13 @@ fn parse_uuid(s: &str) -> Result<Uuid> {
     Uuid::parse_str(s).map_err(|e| bad("id", e))
 }
 
-fn parse_time(s: &str) -> Result<DateTime<Utc>> {
+pub(crate) fn parse_time(s: &str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|t| t.with_timezone(&Utc))
         .map_err(|e| bad("time", e))
 }
 
-fn format_time(t: &DateTime<Utc>) -> String {
+pub(crate) fn format_time(t: &DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
@@ -219,6 +219,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The connection, for the GPX import and export, which keep their own
+    /// SQL in `gpx.rs`.
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     /// Open or create the database at `path`, migrating the schema.
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;

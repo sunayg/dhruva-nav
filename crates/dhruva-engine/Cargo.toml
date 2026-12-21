@@ -10,6 +10,7 @@ dhruva-charts = { path = "../dhruva-charts" }
 dhruva-s52 = { path = "../dhruva-s52" }
 dhruva-s57 = { path = "../dhruva-s57" }
 dhruva-tides = { path = "../dhruva-tides" }
+dhruva-gpx = { path = "../dhruva-gpx" }
 tiny-skia.workspace = true
 serde_json.workspace = true
 serde.workspace = true

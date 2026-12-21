@@ -4,6 +4,7 @@ pub mod anchor;
 pub mod engine;
 pub mod error;
 pub mod follow;
+pub mod gpx;
 pub mod mob;
 pub mod model;
 pub mod position;
@@ -23,6 +24,7 @@ pub use engine::{
 };
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
+pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};
 pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, MobState, SavedMob};
 pub use model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};

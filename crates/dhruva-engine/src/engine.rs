@@ -268,6 +268,8 @@ pub enum EngineEvent {
     ChartsChanged,
     /// The tide library finished a (re)load.
     TidesChanged,
+    /// A GPX import added marks, routes or tracks.
+    DataChanged,
 }
 
 /// A stage of the once-a-second tick that can be made to panic once, to
@@ -541,6 +543,11 @@ struct Inner {
     tick_panic: Mutex<Option<TickStage>>,
     /// Test hook: the next MOB track start fails.
     fail_mob_track: AtomicBool,
+    /// Held for a whole GPX import, so two imports never run together.
+    /// Never held with `core` or `aux`.
+    import_lock: Mutex<()>,
+    /// Test hooks for a GPX import (a failure part way, a crash).
+    import_hooks: crate::gpx::ImportHooks,
     tides: Arc<crate::tides::Tides>,
 }
 
@@ -1037,6 +1044,8 @@ impl Engine {
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
             fail_mob_track: AtomicBool::new(false),
+            import_lock: Mutex::new(()),
+            import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
         });
 
@@ -2182,6 +2191,75 @@ impl Engine {
             }
         }
         lock(&self.inner.aux).delete_track(id)
+    }
+}
+
+// GPX import and export.
+impl Engine {
+    /// What a GPX file holds, with duplicates flagged. Parses with no
+    /// engine lock; `aux` is taken in short turns for the duplicate checks.
+    /// A whole-file error is `BadFile` and names the file.
+    pub fn gpx_preview(&self, path: &Path) -> Result<crate::gpx::GpxPreview> {
+        crate::gpx::preview(path, &self.inner.aux)
+    }
+
+    /// Import the selected items on a connection of its own, in short
+    /// chunks (see `crate::gpx`). `core` is taken only to send
+    /// `DataChanged` at the end.
+    pub fn gpx_import(
+        &self,
+        path: &Path,
+        sel: &crate::gpx::GpxSelection,
+    ) -> Result<crate::gpx::GpxImportReport> {
+        let _one_at_a_time = lock(&self.inner.import_lock);
+        let now = (self.inner.clock)();
+        let report = crate::gpx::import(
+            path,
+            sel,
+            &self.inner.db_path,
+            now,
+            &self.inner.import_hooks,
+        )?;
+        if report.waypoints + report.routes + report.tracks > 0 {
+            let _core = lock(&self.inner.core);
+            self.inner.emit(EngineEvent::DataChanged);
+        }
+        Ok(report)
+    }
+
+    /// How many track points an export of `sel` would hold (the app warns
+    /// above the 2,000,000 Dhruva itself reads).
+    pub fn gpx_export_point_count(&self, sel: &crate::gpx::ExportSelection) -> Result<usize> {
+        crate::gpx::export_point_count(&self.inner.aux, sel)
+    }
+
+    /// Write `sel` as GPX 1.1 to a temp file beside `path`, then rename it
+    /// over `path`. Returns how many marks or points were left out because
+    /// their position could not be written.
+    pub fn gpx_export(&self, sel: &crate::gpx::ExportSelection, path: &Path) -> Result<usize> {
+        crate::gpx::export(&self.inner.aux, sel, path)
+    }
+
+    /// Test hook: the import fails once it has written this many rows.
+    #[doc(hidden)]
+    pub fn inject_import_failure(&self, after_rows: usize) {
+        self.inner
+            .import_hooks
+            .fail_after
+            .store(after_rows, Ordering::SeqCst);
+    }
+
+    /// Test hook: rows the running (or last) import has written so far.
+    #[doc(hidden)]
+    pub fn import_rows_written(&self) -> usize {
+        self.inner.import_hooks.rows.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: the next import stops before its last commit, as a
+    /// crash would, and leaves its hidden rows behind.
+    #[doc(hidden)]
+    pub fn inject_import_crash(&self) {
+        self.inner.import_hooks.crash.store(true, Ordering::SeqCst);
     }
 }
 

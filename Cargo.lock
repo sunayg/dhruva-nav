@@ -421,6 +421,7 @@ dependencies = [
  "chrono",
  "dhruva-charts",
  "dhruva-core",
+ "dhruva-gpx",
  "dhruva-s52",
  "dhruva-s57",
  "dhruva-tides",

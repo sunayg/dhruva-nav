@@ -1055,7 +1055,7 @@ impl From<EngineEvent> for EngineEventDto {
                 d.kind = EngineEventKind::Mob;
                 d.mob = Some(s.into());
             }
-            EngineEvent::ChartsChanged => {}
+            EngineEvent::ChartsChanged | EngineEvent::DataChanged => {}
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
         }
         d

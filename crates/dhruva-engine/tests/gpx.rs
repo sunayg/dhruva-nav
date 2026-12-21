@@ -1,0 +1,1018 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! GPX import and export in the engine: preview, duplicates, chunked import
+//! off the watch lock, and export through a temp file.
+
+mod common;
+
+use chrono::{Duration, TimeZone, Utc};
+use common::{FakeClock, config, drain, fix_at, open};
+use dhruva_core::LatLon;
+use dhruva_engine::{
+    Engine, EngineConfig, EngineError, EngineEvent, ExportSelection, GpxSelection, MobState, Route,
+    Waypoint,
+};
+use dhruva_gpx::{Collect, GpxTrackHead, GpxWriter, Limits, read_file};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1" xmlns:opencpn="http://www.opencpn.org">
+"#;
+
+fn write_gpx(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, format!("{HEAD}{body}\n</gpx>\n")).unwrap();
+    p
+}
+
+fn wpt(name: &str, lat: f64, lon: f64, guid: Option<Uuid>) -> String {
+    let g = guid
+        .map(|g| format!("<extensions><opencpn:guid>{g}</opencpn:guid></extensions>"))
+        .unwrap_or_default();
+    format!("<wpt lat=\"{lat}\" lon=\"{lon}\"><name>{name}</name>{g}</wpt>\n")
+}
+
+fn trk(name: &str, guid: Option<Uuid>, pts: &[(f64, f64)]) -> String {
+    let g = guid
+        .map(|g| format!("<extensions><opencpn:guid>{g}</opencpn:guid></extensions>"))
+        .unwrap_or_default();
+    let p: String = pts
+        .iter()
+        .map(|(la, lo)| format!("<trkpt lat=\"{la}\" lon=\"{lo}\"/>"))
+        .collect();
+    format!("<trk><name>{name}</name>{g}<trkseg>{p}</trkseg></trk>\n")
+}
+
+fn rte(name: &str, guid: Option<Uuid>, pts: &[(f64, f64)]) -> String {
+    let g = guid
+        .map(|g| format!("<extensions><opencpn:guid>{g}</opencpn:guid></extensions>"))
+        .unwrap_or_default();
+    let p: String = pts
+        .iter()
+        .map(|(la, lo)| format!("<rtept lat=\"{la}\" lon=\"{lo}\"><name>p</name></rtept>"))
+        .collect();
+    format!("<rte><name>{name}</name>{g}{p}</rte>\n")
+}
+
+/// Everything the file's preview lists.
+fn sel_all(e: &Engine, file: &Path) -> GpxSelection {
+    let p = e.gpx_preview(file).unwrap();
+    GpxSelection {
+        waypoints: p.waypoints.iter().map(|i| i.index).collect(),
+        routes: p.routes.iter().map(|i| i.index).collect(),
+        tracks: p.tracks.iter().map(|i| i.index).collect(),
+    }
+}
+
+fn mark(name: &str, lat: f64, lon: f64) -> Waypoint {
+    Waypoint {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        pos: LatLon { lat, lon },
+        sym: None,
+        note: None,
+        created: None,
+    }
+}
+
+fn setup() -> (TempDir, FakeClock, Engine) {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    (dir, clock, e)
+}
+
+fn db_path(dir: &TempDir) -> PathBuf {
+    dir.path().join("data").join("dhruva.sqlite")
+}
+
+/// Rows in every table an import writes, hidden ones included.
+fn all_rows(dir: &TempDir) -> i64 {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    [
+        "waypoints",
+        "routes",
+        "route_points",
+        "tracks",
+        "track_points2",
+    ]
+    .iter()
+    .map(|t| {
+        c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    })
+    .sum()
+}
+
+fn read_back(path: &Path) -> Collect {
+    let mut c = Collect::default();
+    read_file(path, &Limits::default(), &mut c).unwrap();
+    c
+}
+
+// ---- Preview ----
+
+#[test]
+fn preview_counts_names_duplicates_problems() {
+    let (dir, _clock, e) = setup();
+    let known = mark("Known", 15.4, 73.8);
+    e.save_waypoint(&known).unwrap();
+    let body = format!(
+        "{}{}{}{}{}",
+        wpt("Known", 15.4, 73.8, Some(known.id)),
+        wpt("New", 16.0, 74.0, None),
+        wpt("Bad", 95.0, 74.0, None),
+        rte("Run", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        trk("Leg", None, &[(15.0, 73.0), (15.1, 73.1), (15.2, 73.2)]),
+    );
+    let f = write_gpx(dir.path(), "p.gpx", &body);
+    let p = e.gpx_preview(&f).unwrap();
+    assert_eq!(p.file_name, "p.gpx");
+    assert_eq!(p.waypoints.len(), 2, "{p:?}");
+    assert_eq!(p.waypoints[0].name, "Known");
+    assert_eq!(p.waypoints[0].index, 0);
+    assert_eq!(
+        p.waypoints[0].duplicate.as_deref(),
+        Some("already in Dhruva")
+    );
+    assert_eq!(p.waypoints[1].name, "New");
+    assert_eq!(p.waypoints[1].duplicate, None);
+    assert_eq!(p.routes.len(), 1);
+    assert_eq!(p.routes[0].name, "Run");
+    assert_eq!(p.routes[0].points, 2);
+    assert_eq!(p.tracks.len(), 1);
+    assert_eq!(p.tracks[0].points, 3);
+    assert_eq!(p.problems.len(), 1, "{:?}", p.problems);
+    assert!(p.problems[0].contains("latitude"), "{:?}", p.problems);
+    assert_eq!(p.truncated, None);
+    // A preview writes nothing.
+    assert_eq!(all_rows(&dir), 1);
+}
+
+#[test]
+fn preview_flags_a_known_track_and_names_the_file_on_a_whole_file_error() {
+    let (dir, _clock, e) = setup();
+    let body = trk("Leg", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]);
+    let f = write_gpx(dir.path(), "t.gpx", &body);
+    e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    let p = e.gpx_preview(&f).unwrap();
+    assert_eq!(p.tracks[0].duplicate.as_deref(), Some("already in Dhruva"));
+    let bad = dir.path().join("notgpx.gpx");
+    std::fs::write(&bad, "hello").unwrap();
+    match e.gpx_preview(&bad) {
+        Err(EngineError::BadFile(m)) => assert!(m.contains("notgpx.gpx"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    match e.gpx_import(&bad, &all_with_track(0)) {
+        Err(EngineError::BadFile(m)) => assert!(m.contains("notgpx.gpx"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(all_rows(&dir), 3);
+}
+
+// ---- Import ----
+
+#[test]
+fn import_selected_only() {
+    let (_dir, _clock, e) = setup();
+    let dir = TempDir::new().unwrap();
+    let body = format!(
+        "{}{}{}{}{}{}",
+        wpt("A", 15.0, 73.0, None),
+        wpt("B", 15.1, 73.1, None),
+        rte("R0", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        rte("R1", None, &[(16.0, 73.0), (16.1, 73.1)]),
+        trk("T0", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        trk("T1", None, &[(17.0, 73.0), (17.1, 73.1)]),
+    );
+    let f = write_gpx(dir.path(), "s.gpx", &body);
+    let rx = e.subscribe();
+    let sel = GpxSelection {
+        waypoints: vec![1],
+        routes: vec![0],
+        tracks: vec![1],
+    };
+    let r = e.gpx_import(&f, &sel).unwrap();
+    assert_eq!((r.waypoints, r.routes, r.tracks), (1, 1, 1));
+    assert_eq!(r.truncated, None);
+    let b = r.bounds.unwrap();
+    assert!(
+        b.south <= 15.0 && b.north >= 17.1 && b.west <= 73.0 && b.east >= 73.1,
+        "{b:?}"
+    );
+    let w = e.list_waypoints().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].name, "B");
+    let routes = e.list_routes().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].name, "R0");
+    assert_eq!(routes[0].points, 2);
+    let tracks = e.list_tracks().unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].name, "T1");
+    assert_eq!(tracks[0].points, 2);
+    assert!(tracks[0].length_nm > 5.0, "{}", tracks[0].length_nm);
+    assert_eq!(e.get_track(tracks[0].id).unwrap().points.len(), 2);
+    let evs = drain(&rx);
+    assert_eq!(
+        evs.iter()
+            .filter(|ev| **ev == EngineEvent::DataChanged)
+            .count(),
+        1,
+        "{evs:?}"
+    );
+}
+
+#[test]
+fn nothing_selected_imports_nothing_and_sends_no_event() {
+    let (dir, _clock, e) = setup();
+    let f = write_gpx(dir.path(), "n.gpx", &wpt("A", 15.0, 73.0, None));
+    let rx = e.subscribe();
+    let r = e.gpx_import(&f, &GpxSelection::default()).unwrap();
+    assert_eq!((r.waypoints, r.routes, r.tracks), (0, 0, 0));
+    assert!(drain(&rx).is_empty());
+    assert_eq!(all_rows(&dir), 0);
+}
+
+#[test]
+fn import_names_notes_and_bad_items() {
+    let (dir, _clock, e) = setup();
+    let body = "<wpt lat=\"15\" lon=\"73\"><desc>the desc</desc><cmt>the cmt</cmt><sym>anchor</sym><time>2026-05-01T10:00:00Z</time></wpt>\n\
+                <wpt lat=\"15.5\" lon=\"73\"><cmt>only cmt</cmt></wpt>\n\
+                <rte><name>Empty</name></rte>\n\
+                <trk><name>One</name><trkseg><trkpt lat=\"15\" lon=\"73\"/></trkseg></trk>\n\
+                <trk><name>Two</name><trkseg><trkpt lat=\"15\" lon=\"73\"/><trkpt lat=\"15.1\" lon=\"73\"/></trkseg></trk>";
+    let f = write_gpx(dir.path(), "q.gpx", body);
+    let r = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r.waypoints, r.routes, r.tracks), (2, 0, 1));
+    let w = e.list_waypoints().unwrap();
+    assert_eq!(w[0].name, "Mark 1");
+    assert_eq!(w[0].note.as_deref(), Some("the desc"));
+    assert_eq!(w[0].sym.as_deref(), Some("anchor"));
+    assert_eq!(
+        w[0].created,
+        Some(Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap())
+    );
+    assert_eq!(w[1].name, "Mark 2");
+    assert_eq!(w[1].note.as_deref(), Some("only cmt"));
+    assert!(e.list_routes().unwrap().is_empty());
+    let t = e.list_tracks().unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].name, "Two");
+    assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
+    assert!(
+        r.skipped.iter().any(|s| s.contains("Empty")),
+        "{:?}",
+        r.skipped
+    );
+    assert!(
+        r.skipped.iter().any(|s| s.contains("One")),
+        "{:?}",
+        r.skipped
+    );
+    // Skipped items leave no rows behind.
+    assert_eq!(all_rows(&dir), 2 + 1 + 2);
+}
+
+#[test]
+fn import_twice_skips_duplicates() {
+    let (_d, _clock, e) = setup();
+    let dir = TempDir::new().unwrap();
+    let body = format!(
+        "{}{}{}{}",
+        wpt("A", 15.0, 73.0, Some(Uuid::new_v4())),
+        wpt("B", 15.1, 73.1, Some(Uuid::new_v4())),
+        trk("T", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]),
+        // A route with a known id gets a new one, so it is imported again.
+        rte("R", Some(Uuid::new_v4()), &[(15.0, 73.0), (15.1, 73.1)]),
+    );
+    let f = write_gpx(dir.path(), "d.gpx", &body);
+    let r1 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r1.waypoints, r1.routes, r1.tracks), (2, 1, 1));
+    let r2 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r2.waypoints, r2.routes, r2.tracks), (0, 1, 0));
+    assert_eq!(r2.skipped.len(), 3, "{:?}", r2.skipped);
+    assert_eq!(e.list_waypoints().unwrap().len(), 2);
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
+    let routes = e.list_routes().unwrap();
+    assert_eq!(routes.len(), 2);
+    assert_ne!(routes[0].id, routes[1].id);
+}
+
+#[test]
+fn moved_mark_same_guid_gets_new_id_and_dup_name() {
+    let (dir, _clock, e) = setup(); // the fake clock reads 2026-12-20
+    let gid = Uuid::new_v4();
+    let f = write_gpx(dir.path(), "m1.gpx", &wpt("Pier", 15.0, 73.0, Some(gid)));
+    e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    // The same guid and the same name, 0.01 degrees away.
+    let f2 = write_gpx(dir.path(), "m2.gpx", &wpt("Pier", 15.01, 73.0, Some(gid)));
+    let r = e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap();
+    assert_eq!(r.waypoints, 1);
+    let w = e.list_waypoints().unwrap();
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0].id, gid);
+    assert_eq!(w[0].name, "Pier");
+    assert_ne!(w[1].id, gid);
+    assert_eq!(w[1].name, "Pier-Dup-2026-12-20");
+    // Another name: only the id changes.
+    let f3 = write_gpx(dir.path(), "m3.gpx", &wpt("Quay", 15.02, 73.0, Some(gid)));
+    e.gpx_import(&f3, &sel_all(&e, &f3)).unwrap();
+    assert_eq!(e.list_waypoints().unwrap()[2].name, "Quay");
+}
+
+#[test]
+fn known_track_id_with_other_points_gets_a_new_id() {
+    let (dir, _clock, e) = setup();
+    let gid = Uuid::new_v4();
+    let f = write_gpx(
+        dir.path(),
+        "a.gpx",
+        &trk("T", Some(gid), &[(15.0, 73.0), (15.1, 73.1)]),
+    );
+    e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    // Same id; a different last point.
+    let f2 = write_gpx(
+        dir.path(),
+        "b.gpx",
+        &trk("T", Some(gid), &[(15.0, 73.0), (15.3, 73.3)]),
+    );
+    let r = e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap();
+    assert_eq!(r.tracks, 1, "{:?}", r.skipped);
+    let t = e.list_tracks().unwrap();
+    assert_eq!(t.len(), 2);
+    assert_eq!(t[0].id, gid);
+    assert_ne!(t[1].id, gid);
+    // Nothing of the skipped copy is left over.
+    assert_eq!(all_rows(&dir), 2 + 2 + 2);
+}
+
+// ---- Failure ----
+
+#[test]
+fn cut_file_keeps_complete_items_and_reports_it() {
+    let (dir, _clock, e) = setup();
+    let full = format!(
+        "{}{}{}",
+        trk("T0", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        trk("T1", None, &[(16.0, 73.0), (16.1, 73.1)]),
+        trk("T2", None, &[(17.0, 73.0), (17.1, 73.1), (17.2, 73.2)]),
+    );
+    let f = write_gpx(dir.path(), "c.gpx", &full);
+    let p = e.gpx_preview(&f).unwrap();
+    assert_eq!(p.tracks.len(), 3);
+    // Cut the file inside the third track, between preview and import.
+    let text = std::fs::read_to_string(&f).unwrap();
+    let cut = text.find("<name>T2</name>").unwrap();
+    std::fs::write(&f, &text[..cut]).unwrap();
+    let r = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert!(
+        r.truncated.as_deref().is_some_and(|t| t.contains("early")),
+        "{r:?}"
+    );
+    assert_eq!(e.list_tracks().unwrap().len(), r.tracks);
+    assert!(r.tracks >= 2, "{r:?}");
+    // The preview of the cut file says so too.
+    assert!(e.gpx_preview(&f).unwrap().truncated.is_some());
+}
+
+#[test]
+fn file_changed_since_the_preview_leaves_nothing() {
+    let (dir, _clock, e) = setup();
+    let full = format!(
+        "{}{}{}",
+        wpt("A", 15.0, 73.0, None),
+        trk("T0", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        trk("T1", None, &[(16.0, 73.0), (16.1, 73.1)]),
+    );
+    let f = write_gpx(dir.path(), "x.gpx", &full);
+    assert_eq!(e.gpx_preview(&f).unwrap().tracks.len(), 2);
+    // The file now holds one track only; track 1 is still selected.
+    write_gpx(
+        dir.path(),
+        "x.gpx",
+        &format!(
+            "{}{}",
+            wpt("A", 15.0, 73.0, None),
+            trk("T0", None, &[(15.0, 73.0), (15.1, 73.1)])
+        ),
+    );
+    match e.gpx_import(&f, &all_with_track(1)) {
+        Err(EngineError::BadFile(m)) => {
+            assert!(
+                m.contains("x.gpx") && m.contains("changed since the preview"),
+                "{m}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(e.list_waypoints().unwrap().is_empty());
+    assert!(e.list_tracks().unwrap().is_empty());
+    // The rows written before the check are gone, not only hidden.
+    assert_eq!(all_rows(&dir), 0);
+}
+
+fn all_with_track(i: usize) -> GpxSelection {
+    GpxSelection {
+        waypoints: vec![0],
+        routes: vec![],
+        tracks: vec![i],
+    }
+}
+
+#[test]
+fn store_failure_part_way_deletes_the_rows_at_once() {
+    let (dir, _clock, e) = setup();
+    let pts: Vec<(f64, f64)> = (0..12_000)
+        .map(|i| (10.0 + i as f64 * 1e-5, 70.0))
+        .collect();
+    let f = write_gpx(
+        dir.path(),
+        "f.gpx",
+        &format!("{}{}", wpt("A", 15.0, 73.0, None), trk("Big", None, &pts)),
+    );
+    e.inject_import_failure(7_000);
+    let t = Instant::now();
+    match e.gpx_import(&f, &sel_all(&e, &f)) {
+        Err(EngineError::Store(m)) => assert!(m.contains("injected"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let took = t.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+    assert!(e.list_waypoints().unwrap().is_empty());
+    assert!(e.list_tracks().unwrap().is_empty());
+    // Deleted before the call returned: no hidden row waits for a restart.
+    assert_eq!(all_rows(&dir), 0);
+}
+
+#[test]
+fn crash_mid_import_never_deletes_existing_rows() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let x = mark("Mine", 15.0, 73.0);
+    let xr = Route {
+        id: Uuid::new_v4(),
+        name: "My route".into(),
+        points: vec![mark("a", 15.0, 73.0), mark("b", 15.1, 73.1)],
+    };
+    {
+        let e = open(config(dir.path(), &clock));
+        e.save_waypoint(&x).unwrap();
+        e.save_route(&xr).unwrap();
+        // The file holds the user's own ids (X at the same place, and a
+        // moved copy of X, and X's route) plus new items.
+        let body = format!(
+            "{}{}{}{}{}",
+            wpt("Mine", 15.0, 73.0, Some(x.id)),
+            wpt("Mine", 15.5, 73.0, Some(x.id)),
+            wpt("Fresh", 16.0, 73.0, None),
+            rte("My route", Some(xr.id), &[(15.0, 73.0), (15.1, 73.1)]),
+            trk("T", None, &[(15.0, 73.0), (15.1, 73.1)]),
+        );
+        let f = write_gpx(dir.path(), "k.gpx", &body);
+        e.inject_import_crash();
+        assert!(e.gpx_import(&f, &sel_all(&e, &f)).is_err());
+        // The crash left hidden rows, as a killed process would.
+        assert!(all_rows(&dir) > 2 + 2);
+        assert_eq!(e.list_waypoints().unwrap().len(), 1);
+    }
+    // After the restart the cleanup runs. Do its steps here, through the
+    // store, so no test waits on the background thread.
+    let store = dhruva_engine::Store::open(&db_path(&dir)).unwrap();
+    let ids = store.unfinished_import_ids().unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    while store.delete_unfinished_imports(5_000, &ids).unwrap() > 0 {}
+    drop(store);
+    let e = open(config(dir.path(), &clock));
+    let w = e.list_waypoints().unwrap();
+    assert_eq!(w, vec![x.clone()]);
+    let r = e.get_route(xr.id).unwrap();
+    assert_eq!(r.points.len(), 2);
+    assert_eq!(e.list_routes().unwrap().len(), 1);
+    assert!(e.list_tracks().unwrap().is_empty());
+    assert_eq!(all_rows(&dir), 1 + 1 + 2);
+}
+
+// ---- Export ----
+
+fn sample_export_data(e: &Engine) -> (Waypoint, Route, Uuid) {
+    let w = Waypoint {
+        id: Uuid::new_v4(),
+        name: "Café ø".into(),
+        pos: LatLon {
+            lat: 15.25,
+            lon: 73.5,
+        },
+        sym: Some("anchor".into()),
+        note: Some("deep & quiet".into()),
+        created: Some(Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap()),
+    };
+    e.save_waypoint(&w).unwrap();
+    let r = Route {
+        id: Uuid::new_v4(),
+        name: "Run".into(),
+        points: vec![mark("p1", 15.0, 73.0), mark("p2", 15.1, 73.1)],
+    };
+    e.save_route(&r).unwrap();
+    (w, r, Uuid::nil())
+}
+
+#[test]
+fn export_round_trip_ids_and_segments() {
+    let (dir, _clock, e) = setup();
+    let (w, r, _) = sample_export_data(&e);
+    // A track with two segments, as an import would make it.
+    let src = write_gpx(
+        dir.path(),
+        "seg.gpx",
+        "<trk><name>Two segs</name><trkseg><trkpt lat=\"15\" lon=\"73\"><time>2026-05-01T10:00:00Z</time></trkpt><trkpt lat=\"15.1\" lon=\"73\"/></trkseg>\
+         <trkseg><trkpt lat=\"16\" lon=\"73\"/><trkpt lat=\"16.1\" lon=\"73\"/></trkseg></trk>",
+    );
+    e.gpx_import(&src, &sel_all(&e, &src)).unwrap();
+    let tid = e.list_tracks().unwrap()[0].id;
+    let out = dir.path().join("out.gpx");
+    let skipped = e.gpx_export(&ExportSelection::default(), &out).unwrap();
+    assert_eq!(skipped, 0);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains(&format!("creator=\"Dhruva {}\"", env!("CARGO_PKG_VERSION"))));
+    // A fresh engine reads it back with the same ids and segments.
+    let dir2 = TempDir::new().unwrap();
+    let clock2 = FakeClock::new();
+    let e2 = open(config(dir2.path(), &clock2));
+    let p = e2.gpx_preview(&out).unwrap();
+    assert_eq!(
+        (p.waypoints.len(), p.routes.len(), p.tracks.len()),
+        (1, 1, 1)
+    );
+    let rep = e2.gpx_import(&out, &sel_all(&e2, &out)).unwrap();
+    assert_eq!((rep.waypoints, rep.routes, rep.tracks), (1, 1, 1));
+    assert_eq!(e2.list_waypoints().unwrap(), vec![w]);
+    let r2 = e2.get_route(r.id).unwrap();
+    assert_eq!(r2.name, "Run");
+    assert_eq!(r2.points.len(), 2);
+    assert_eq!(r2.points[0].id, r.points[0].id);
+    let t1 = e.get_track(tid).unwrap();
+    let t2 = e2.get_track(tid).unwrap();
+    assert_eq!(t2.points.len(), 4);
+    assert_eq!(
+        t2.points.iter().map(|p| p.segment).collect::<Vec<_>>(),
+        vec![0, 0, 1, 1]
+    );
+    assert_eq!(t2.points[0].time, t1.points[0].time);
+    assert_eq!(t2.points[1].time, None);
+}
+
+#[test]
+fn export_all_and_selection() {
+    let (dir, _clock, e) = setup();
+    let (w, r, _) = sample_export_data(&e);
+    let extra = mark("Other", 16.0, 73.0);
+    e.save_waypoint(&extra).unwrap();
+    let src = write_gpx(
+        dir.path(),
+        "t.gpx",
+        &trk("T", None, &[(15.0, 73.0), (15.1, 73.0)]),
+    );
+    e.gpx_import(&src, &sel_all(&e, &src)).unwrap();
+    let tid = e.list_tracks().unwrap()[0].id;
+
+    let all_out = dir.path().join("all.gpx");
+    e.gpx_export(&ExportSelection::default(), &all_out).unwrap();
+    let c = read_back(&all_out);
+    assert_eq!(
+        (c.waypoints.len(), c.routes.len(), c.tracks.len()),
+        (2, 1, 1)
+    );
+
+    let one = dir.path().join("one.gpx");
+    let sel = ExportSelection {
+        waypoints: Some(vec![w.id]),
+        routes: Some(vec![]),
+        tracks: None,
+    };
+    e.gpx_export(&sel, &one).unwrap();
+    let c = read_back(&one);
+    assert_eq!(c.waypoints.len(), 1);
+    assert_eq!(c.waypoints[0].name.as_deref(), Some("Café ø"));
+    assert!(c.routes.is_empty());
+    assert_eq!(c.tracks.len(), 1);
+
+    let only_route = dir.path().join("r.gpx");
+    let sel = ExportSelection {
+        waypoints: Some(vec![]),
+        routes: Some(vec![r.id]),
+        tracks: Some(vec![]),
+    };
+    e.gpx_export(&sel, &only_route).unwrap();
+    let c = read_back(&only_route);
+    assert_eq!(
+        (c.waypoints.len(), c.routes.len(), c.tracks.len()),
+        (0, 1, 0)
+    );
+
+    assert_eq!(
+        e.gpx_export_point_count(&ExportSelection::default())
+            .unwrap(),
+        2
+    );
+    let none = ExportSelection {
+        waypoints: None,
+        routes: None,
+        tracks: Some(vec![]),
+    };
+    assert_eq!(e.gpx_export_point_count(&none).unwrap(), 0);
+    let one_track = ExportSelection {
+        tracks: Some(vec![tid]),
+        ..Default::default()
+    };
+    assert_eq!(e.gpx_export_point_count(&one_track).unwrap(), 2);
+}
+
+#[test]
+fn export_leaves_no_partial_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _clock, e) = setup();
+    sample_export_data(&e);
+    // A folder that cannot be written to.
+    let ro = dir.path().join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let target = ro.join("out.gpx");
+    let res = e.gpx_export(&ExportSelection::default(), &target);
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(res, Err(EngineError::BadFile(_))), "{res:?}");
+    assert_eq!(std::fs::read_dir(&ro).unwrap().count(), 0);
+
+    // A failure after the temp file is made (the target is a folder): the
+    // temp file is removed and the target is untouched.
+    let blocked = dir.path().join("blocked.gpx");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), "x").unwrap();
+    assert!(e.gpx_export(&ExportSelection::default(), &blocked).is_err());
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    assert!(blocked.join("keep").exists());
+}
+
+#[test]
+fn export_replaces_an_existing_file_whole() {
+    let (dir, _clock, e) = setup();
+    sample_export_data(&e);
+    let out = dir.path().join("out.gpx");
+    std::fs::write(&out, "old").unwrap();
+    e.gpx_export(&ExportSelection::default(), &out).unwrap();
+    assert_eq!(read_back(&out).waypoints.len(), 1);
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|d| {
+                d.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn export_skips_points_it_cannot_write() {
+    let (dir, _clock, e) = setup();
+    let good = mark("Good", 15.0, 73.0);
+    e.save_waypoint(&good).unwrap();
+    let src = write_gpx(
+        dir.path(),
+        "t.gpx",
+        &trk("T", None, &[(15.0, 73.0), (15.1, 73.0), (15.2, 73.0)]),
+    );
+    e.gpx_import(&src, &sel_all(&e, &src)).unwrap();
+    let tid = e.list_tracks().unwrap()[0].id;
+    {
+        // Stored values that a GPX file cannot hold (an older bug, or a
+        // damaged file): the export must not stop for them.
+        let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+        for (name, lat, lon) in [
+            ("Far east", 10.0, 190.0),
+            ("Bad lat", 95.0, 10.0),
+            ("Infinite", 10.0, f64::INFINITY),
+        ] {
+            c.execute(
+                "INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![Uuid::new_v4().to_string(), name, lat, lon],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO track_points2 (track_id, lat, lon, segment) VALUES (?1, 100.0, 5.0, 0)",
+            [tid.to_string()],
+        )
+        .unwrap();
+    }
+    let out = dir.path().join("out.gpx");
+    let skipped = e.gpx_export(&ExportSelection::default(), &out).unwrap();
+    assert_eq!(skipped, 3);
+    let c = read_back(&out);
+    let names: Vec<_> = c
+        .waypoints
+        .iter()
+        .map(|w| w.name.clone().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Good", "Far east"]);
+    // 190 degrees east is -170.
+    assert!(
+        (c.waypoints[1].pos.lon + 170.0).abs() < 1e-9,
+        "{:?}",
+        c.waypoints[1].pos
+    );
+    assert_eq!(c.tracks[0].1.len(), 3);
+}
+
+// ---- Timing: an import must not delay the watches ----
+
+fn write_big_track(path: &Path, points: usize) {
+    let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut w = GpxWriter::new(f, "test").unwrap();
+    w.begin_track(&GpxTrackHead {
+        name: Some("Big".into()),
+        guid: None,
+    })
+    .unwrap();
+    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    for i in 0..points {
+        let pos = LatLon {
+            lat: 10.0 + i as f64 * 1e-6,
+            lon: 70.0 + (i % 1000) as f64 * 1e-5,
+        };
+        w.track_point(0, pos, Some(t0 + Duration::seconds(i as i64)))
+            .unwrap();
+    }
+    w.end_track().unwrap();
+    w.finish().unwrap().flush().unwrap();
+}
+
+fn real_clock_engine(dir: &TempDir) -> Arc<Engine> {
+    let cfg = EngineConfig {
+        no_tick_thread: true,
+        no_tides: true,
+        ..EngineConfig::new(dir.path().join("data"), vec![])
+    };
+    let e = Engine::open(cfg).unwrap();
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+    Arc::new(e)
+}
+
+fn live_fix(pos: LatLon) -> dhruva_engine::PositionFix {
+    dhruva_engine::PositionFix {
+        pos,
+        sog_kn: Some(0.0),
+        cog_deg: None,
+        accuracy_m: Some(5.0),
+        time: Utc::now(),
+        source: dhruva_engine::FixSource::Device,
+    }
+}
+
+/// Ticks every 100 ms on a real clock until stopped; keeps the slowest tick.
+struct Ticker {
+    stop: Arc<AtomicBool>,
+    worst: Arc<Mutex<std::time::Duration>>,
+    ticks: Arc<std::sync::atomic::AtomicUsize>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Ticker {
+    fn start(e: &Arc<Engine>) -> Ticker {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worst = Arc::new(Mutex::new(std::time::Duration::ZERO));
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handle = {
+            let (e, stop, worst, ticks) = (e.clone(), stop.clone(), worst.clone(), ticks.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    // The 100 ms beat of the test clock, not a wait for a job.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let t = Instant::now();
+                    e.tick();
+                    let d = t.elapsed();
+                    let mut w = worst.lock().unwrap();
+                    *w = (*w).max(d);
+                    ticks.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        };
+        Ticker {
+            stop,
+            worst,
+            ticks,
+            handle: Some(handle),
+        }
+    }
+    fn finish(mut self) -> (std::time::Duration, usize) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.handle.take().unwrap().join().unwrap();
+        (
+            *self.worst.lock().unwrap(),
+            self.ticks.load(Ordering::Relaxed),
+        )
+    }
+}
+
+fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let r = f();
+    assert!(
+        t.elapsed().as_secs_f64() < 1.0,
+        "{what} took {:?}",
+        t.elapsed()
+    );
+    r
+}
+
+/// Spin until the import has written `rows` rows, or ends.
+fn wait_for_rows(e: &Engine, rows: usize, imp: &std::thread::JoinHandle<()>) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while e.import_rows_written() < rows && !imp.is_finished() {
+        assert!(Instant::now() < deadline, "the import did not start");
+        std::thread::yield_now();
+    }
+}
+
+fn timing_scenario(points: usize) {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("big.gpx");
+    write_big_track(&file, points);
+    let here = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here));
+    let ticker = Ticker::start(&e);
+
+    let imp = {
+        let e = e.clone();
+        let f = file.clone();
+        std::thread::spawn(move || {
+            let sel = GpxSelection {
+                tracks: vec![0],
+                ..Default::default()
+            };
+            let r = e.gpx_import(&f, &sel).unwrap();
+            assert_eq!(r.tracks, 1);
+        })
+    };
+    wait_for_rows(&e, 6_000, &imp);
+    assert!(
+        !imp.is_finished(),
+        "the import ended before the watches were used"
+    );
+    // Both writes go through `core` while the import is writing.
+    timed("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
+    let st = timed("mark_mob", || e.mark_mob());
+    assert!(matches!(st, MobState::Active(_)));
+    assert!(
+        !imp.is_finished(),
+        "the import ended too soon to prove anything"
+    );
+    timed("push_fix", || e.push_fix(live_fix(here)));
+    imp.join().unwrap();
+    assert!(matches!(e.mob_state(), MobState::Active(ref a) if a.save_error.is_none()));
+    assert!(e.anchor_config().is_some());
+
+    // The big track: list, open and delete keep the same bound.
+    let list = timed("list_tracks", || e.list_tracks().unwrap());
+    // The MOB press recorded a short track of its own.
+    let big: Vec<_> = list.iter().filter(|t| t.points == points).collect();
+    assert_eq!(big.len(), 1, "{list:?}");
+    let id = big[0].id;
+    let t = e.get_track(id).unwrap();
+    assert_eq!(t.points.len(), points);
+    drop(t);
+    e.delete_track(id).unwrap();
+    assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
+    let (worst, ticks) = ticker.finish();
+    assert!(ticks >= 5, "only {ticks} ticks ran");
+    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
+    // The delete is chunked, but it removes every point.
+    assert_eq!(
+        points_of(&dir.path().join("data").join("dhruva.sqlite"), id),
+        0
+    );
+}
+
+fn points_of(db: &Path, track: Uuid) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM track_points2 WHERE track_id = ?1",
+            [track.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn import_does_not_delay_ticks() {
+    timing_scenario(100_000);
+}
+
+#[test]
+#[ignore = "2,000,000 points; run with --release"]
+fn import_does_not_delay_ticks_2m() {
+    timing_scenario(2_000_000);
+}
+
+#[test]
+fn mob_pressed_during_import_sounds_at_once() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Arc::new(open(config(dir.path(), &clock)));
+    let here = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(here, &clock));
+    let file = dir.path().join("big.gpx");
+    write_big_track(&file, 100_000);
+    let rx = e.subscribe();
+    let imp = {
+        let e = e.clone();
+        std::thread::spawn(move || {
+            e.gpx_import(
+                &file,
+                &GpxSelection {
+                    tracks: vec![0],
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+        })
+    };
+    // Wait until the import is writing.
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while e.import_rows_written() < 6_000 {
+        assert!(Instant::now() < deadline, "the import did not start");
+        assert!(!imp.is_finished(), "the import ended early");
+        std::thread::yield_now();
+    }
+    drain(&rx);
+    let t = Instant::now();
+    let st = e.mark_mob();
+    assert!(
+        t.elapsed().as_secs_f64() < 1.0,
+        "the press waited {:?}",
+        t.elapsed()
+    );
+    let MobState::Active(a) = st else {
+        panic!("not active")
+    };
+    assert!(a.sounding);
+    // The Mob event is in the channel as `mark_mob` returns.
+    let evs = drain(&rx);
+    assert!(
+        evs.iter()
+            .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Active(a)) if a.sounding)),
+        "{evs:?}"
+    );
+    assert!(!imp.is_finished(), "the import ended before the press");
+    imp.join().unwrap().unwrap();
+    clock.advance(1);
+    e.tick();
+    match e.mob_state() {
+        MobState::Active(a) => assert_eq!(a.save_error, None),
+        MobState::Inactive => panic!("MOB is not active"),
+    }
+
+    // If the file is busy at that moment (an import commit holds the lock)
+    // the press still sounds, and the tick's retry saves it.
+    let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let st = e.mark_mob();
+    assert!(matches!(st, MobState::Active(_)));
+    match e.mob_state() {
+        MobState::Active(a) => assert!(a.save_error.is_some()),
+        MobState::Inactive => panic!("MOB is not active"),
+    }
+    c.execute_batch("COMMIT").unwrap();
+    clock.advance(11);
+    e.tick();
+    match e.mob_state() {
+        MobState::Active(a) => assert_eq!(a.save_error, None),
+        MobState::Inactive => panic!("MOB is not active"),
+    }
+}
