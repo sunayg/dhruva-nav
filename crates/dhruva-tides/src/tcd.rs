@@ -627,7 +627,7 @@ impl Rd<'_> {
     }
 }
 
-fn units_of(text: &str) -> Option<Units> {
+pub(crate) fn units_of(text: &str) -> Option<Units> {
     let t = text.trim().to_ascii_lowercase();
     if t.starts_with("knot") {
         Some(if t.contains('2') || t.contains("squared") {
