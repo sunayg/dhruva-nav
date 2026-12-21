@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "app/rust"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "crates/dhruva-cm93", "app/rust"]
 exclude = ["crates/dhruva-tides/fuzz"]
 
 [workspace.package]
@@ -26,3 +26,5 @@ quick-xml = "0.38"
 log = "0.4"
 lyon_tessellation = "1"
 fontdue = "0.9"
+lzma-rs = "0.3"
+geo = { version = "0.34", default-features = false }

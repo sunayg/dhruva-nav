@@ -1,0 +1,15 @@
+[package]
+name = "dhruva-cm93"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dhruva-core = { path = "../dhruva-core" }
+dhruva-s57 = { path = "../dhruva-s57" }
+thiserror.workspace = true
+lzma-rs.workspace = true
+geo.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
