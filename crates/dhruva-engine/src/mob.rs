@@ -18,7 +18,7 @@ use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::engine::MAX_NAV_ACCURACY_M;
+use crate::engine::{finite_pos, usable_for_nav as usable};
 use crate::error::EngineError;
 use crate::position::{FixSource, PositionFix};
 use crate::signal::{Signal, SignalWatch};
@@ -154,18 +154,6 @@ impl Default for MobWatch {
     }
 }
 
-fn finite_pos(p: LatLon) -> bool {
-    p.lat.is_finite() && p.lon.is_finite()
-}
-
-/// A fix the MOB watch can use: finite position, accuracy missing or ≤ 100 m.
-fn usable(fix: &PositionFix) -> bool {
-    finite_pos(fix.pos)
-        && fix
-            .accuracy_m
-            .is_none_or(|a| a.is_finite() && a <= MAX_NAV_ACCURACY_M)
-}
-
 impl MobWatch {
     /// Inactive.
     pub fn new() -> Self {
@@ -206,7 +194,7 @@ impl MobWatch {
             accuracy_m: None,
             filled_at: None,
             source: None,
-            last_known: ctx.last_known,
+            last_known: ctx.last_known.filter(|lk| finite_pos(lk.pos)),
             history: Vec::new(),
         };
         // A fresh usable device fix first, then the simulator, else pending.
@@ -226,13 +214,10 @@ impl MobWatch {
         // A second press sounds again.
         match self.causes.iter_mut().find(|c| c.cause == MobCause::Press) {
             Some(c) => c.acknowledged = false,
-            None => self.causes.insert(
-                0,
-                CauseState {
-                    cause: MobCause::Press,
-                    acknowledged: false,
-                },
-            ),
+            None => self.causes.push(CauseState {
+                cause: MobCause::Press,
+                acknowledged: false,
+            }),
         }
         self.update_causes();
         id
@@ -250,7 +235,10 @@ impl MobWatch {
         if good {
             self.latest = Some((fix.clone(), now));
             for m in &mut self.marks {
-                if m.pos.is_none() && now - m.pressed_at <= MOB_FILL_WINDOW {
+                // A clock before the press (a restore after a reboot) means the
+                // time since the press is unknown: stay pending.
+                let since = now - m.pressed_at;
+                if m.pos.is_none() && since >= Duration::zero() && since <= MOB_FILL_WINDOW {
                     Self::fill(m, fix, now, 0.0);
                 }
             }
@@ -1234,5 +1222,45 @@ mod tests {
         let mut w = MobWatch::new();
         w.press(at(0), no_ctx());
         assert!(!w.saved().silenced);
+    }
+
+    #[test]
+    fn restore_with_clock_before_press_does_not_fill_pending() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        // The tablet reboots with its clock hours behind the press.
+        let mut r = MobWatch::restore(w.saved(), at(0) - Duration::hours(5));
+        r.on_fix(&dev(1.0), at(10) - Duration::hours(5));
+        assert_eq!(mark(&r, id).pos, None);
+        assert!(active(&r).guidance.is_none());
+    }
+
+    #[test]
+    fn press_after_state_lost_keeps_raise_order() {
+        let mut w = MobWatch::state_lost(at(0));
+        w.press(at(1), no_ctx());
+        let kinds: Vec<MobCause> = active(&w).causes.into_iter().map(|c| c.cause).collect();
+        assert_eq!(kinds, vec![MobCause::StateLost, MobCause::Press]);
+    }
+
+    #[test]
+    fn press_ignores_non_finite_last_known() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut w = MobWatch::new();
+            let id = w.press(
+                at(0),
+                PressContext {
+                    last_known: Some(LastKnown {
+                        pos: LatLon { lat: bad, lon: 1.0 },
+                        received_at: at(-5),
+                    }),
+                    ..no_ctx()
+                },
+            );
+            assert_eq!(mark(&w, id).last_known, None);
+            let json = serde_json::to_string(&w.saved()).unwrap();
+            let back: SavedMob = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.marks.len(), 1);
+        }
     }
 }

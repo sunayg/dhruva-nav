@@ -188,7 +188,7 @@ const KEY_VARIATION: &str = "variation";
 const MODEL_FILE: &str = "WMM.COF";
 
 /// Fixes worse than this are not used for route following or tracks.
-pub(crate) const MAX_NAV_ACCURACY_M: f64 = 100.0;
+const MAX_NAV_ACCURACY_M: f64 = 100.0;
 /// A track point is added when the boat has moved this far ...
 const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
@@ -484,12 +484,12 @@ fn load_model_on_open(path: &Path) -> ModelState {
     }
 }
 
-fn finite_pos(p: LatLon) -> bool {
+pub(crate) fn finite_pos(p: LatLon) -> bool {
     p.lat.is_finite() && p.lon.is_finite()
 }
 
 /// Good enough for route following and tracks.
-fn usable_for_nav(fix: &PositionFix) -> bool {
+pub(crate) fn usable_for_nav(fix: &PositionFix) -> bool {
     finite_pos(fix.pos)
         && fix
             .accuracy_m
