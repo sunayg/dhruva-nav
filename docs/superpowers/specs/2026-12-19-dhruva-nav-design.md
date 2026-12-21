@@ -97,8 +97,11 @@ No boat data is available. Everything is tested with device GPS, simulated posit
 
 Done the way OpenCPN does it (decided 2026-12-19): predictions computed offline from
 harmonic-constant files in the formats OpenCPN reads — XTide's TCD files and the older
-`HARMONIC` / `HARMONIC.IDX` pair. Ship the same freely redistributable default data OpenCPN
-ships, and let users add their own files. Show tide and current stations on the chart with
+`HARMONIC` / `HARMONIC.IDX` pair. Ship the freely redistributable default data OpenCPN
+ships, and let users add their own files. Changed 2026-12-21: of OpenCPN's three default
+files, Dhruva ships XTide's free US file and the TICON world file, but not
+`HARMONICS_NO_US`, whose licence is unclear; users may add it themselves. See
+`2026-12-21-tides-and-currents-design.md`. Show tide and current stations on the chart with
 a tide-height or current graph; expose predictions as an MCP read tool. Accuracy depends on
 the data available for an area; Dhruva does not source new data.
 

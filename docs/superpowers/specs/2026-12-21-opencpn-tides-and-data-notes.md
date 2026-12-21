@@ -97,12 +97,42 @@ Marked "unverified" where we read the code but did not run it.
   10 min steps), then step back by 1 min. Result to 1 minute
   (`tcmgr.cpp:93-155, 913-980`).
 
+### 2.1 Datums
+
+- OpenCPN adds the station's datum offset to every height and nothing more.
+  It reads the offset at `tcds_binary_harmonic.cpp:491` (TCD) and
+  `tcds_ascii_harmonic.cpp:489` (IDX) and adds it at `tcmgr.cpp:82`.
+- It never shows the datum name, warns or converts. The name is read only in
+  libtcd's debug dump (`tcmgr.cpp:2391`). No mention of the datum in
+  `tc_win.cpp` or in the station drawing in `chcanv.cpp` (searched).
+  TICON stations take the same path as any other.
+- What the shipped files hold. We read every record of the two TCD files
+  with a small script following libtcd's record layout
+  (`tcmgr.cpp:4686-4720, 6401-6620`), on the files in OpenCPN 5.14.2:
+  - `ticon-europe-global.tcd`: 1690 records, 1682 reference and 8
+    subordinate. Datums: 1605 LAT, 77 MLLW (the MLLW ones have source "US
+    National Oceanic and Atmospheric Administration"; 1635 have source
+    "TICON-4"). Datum offsets 0.02 to 7.25 m, none zero. So this file is on
+    chart datums, not mean sea level, though raw TICON constants are about
+    mean sea level.
+  - Each TICON-4 station has a quality note in the notes field: 1394 "No
+    obvious issues", 184 "Possible quality control issues", 42 "Possible
+    datum and quality control issues", 15 "Possible datum issues".
+  - `harmonics-dwf-20210110-free.tcd`: 8184 records, 3731 reference. Of the
+    1105 reference tide stations (name without "current"), 1055 are on
+    "Mean Lower Low Water" and 50 on "Approximate Level of Mean Lower Low
+    Water". Current stations have datum "Unknown".
+  - Where the TICON file's LAT values came from (TICON-4's datum
+    information or a computation by OpenCPN) is not confirmed.
+
 ## 3. How OpenCPN shows them
 
 - Tides and currents each have an on/off switch (`chcanv.cpp:13006-13014`).
 - **Tide stations:** at scales smaller than 1:500 000 a small bitmap. Closer
   in, a bar showing today's level between low and high water, with an arrow
   for rising or falling and the height as text (`chcanv.cpp:13594-13756`).
+- Icons of stations within 0.005° of each other are drawn once
+  (`chcanv.cpp:13575-13590`); both stay loaded.
 - **Current stations:** an orange diamond; arrows only at scales larger than
   1:1 000 000. Arrow length grows with log₁₀ of the speed; under 0.1 kn no
   arrow (`chcanv.cpp:13875-14010`). Speed label when zoomed in. Values step
@@ -207,6 +237,9 @@ Marked "unverified" where we read the code but did not run it.
 
 ### Not confirmed
 - Why OpenCPN's TICON file is BY-SA, not CC BY.
+- The TICON file includes UK stations (for example Aberdeen). They come via
+  TICON-4 (CC BY), with the same GESLA caveat; the UKHO objected to UK data
+  in XTide in 2001.
 - Whether GESLA's non-commercial sources carry over to TICON constants.
 - GOT and TPXO licence texts.
 - Whether an app store counts as an AVISO "operational platform".

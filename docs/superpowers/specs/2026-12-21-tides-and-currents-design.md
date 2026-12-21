@@ -8,37 +8,39 @@ Research with sources: `2026-12-21-opencpn-tides-and-data-notes.md` (called
 Decisions marked **(my call)** were made while drafting, with the user away.
 Each can be changed.
 
-## Open questions for the user
+## Decided by the user (2026-12-21)
 
-1. **Change §5.5: do not ship `HARMONICS_NO_US`.** §5.5 says to ship "the same
-   freely redistributable default data OpenCPN ships". One of OpenCPN's three
-   default files, `HARMONICS_NO_US`, is not clearly free. It holds old
-   Canadian, Japanese, Australian, Dutch and English stations; Debian's
+1. **`HARMONICS_NO_US` is not built in.** It is one of OpenCPN's three
+   default files, but its licence is unclear and probably not free: it holds
+   old Canadian, Japanese, Australian, Dutch and English stations; Debian's
    copyright file has no entry for it; the old grants for that data were
    non-commercial; Canada's terms forbid passing data on and forbid use for
-   navigation (notes §5). Recommendation: ship the other two kinds of data
-   only, and let users add this file themselves if they want it. This
-   changes a decided item, so it needs your yes.
-2. **Which world tide set to ship.** Outside the US, the only free station
-   data is built from TICON (CC BY 4.0). Three ways to get it:
-   - (a) OpenCPN's `ticon-europe-global.tcd`, 1690 stations, 0.9 MB,
-     CC BY-SA 4.0 per Debian. Ready to use. **Recommended for now.**
-   - (b) A file Dhruva builds from TICON-4 (4383 gauges, CC BY 4.0). Most
-     stations, but needs a build tool and approach C below.
-   - (c) openwatersio's tide-database, with its non-commercial stations
-     dropped. Wide coverage, but more sources to credit and more checking.
+   navigation (notes §5). Users may add it themselves. Main design §5.5 is
+   changed to match.
+2. **World tides: ship OpenCPN's `ticon-europe-global.tcd`** (1690 records,
+   0.9 MB, CC BY-SA 4.0 per Debian). Outside the US, the only free station
+   data is built from TICON. Not chosen: building our own file from TICON-4
+   (more stations, more work) or openwatersio's tide-database (more sources
+   to credit and check). Caveat kept on record: TICON is built from GESLA
+   records, some of which are non-commercial, and nobody says whether that
+   carries over to the constants; the file also has UK stations, whose
+   data the UK Hydrographic Office objected to in 2001 (notes §5).
 
-   All three share one caveat: TICON is built from GESLA records, some of
-   which are non-commercial, and nobody says whether that carries over to
-   the constants (notes §5). OpenCPN and Debian ship (a) today.
-3. **Stations whose heights are above mean sea level, not chart datum.**
-   TICON constants give heights about mean sea level (MSL). Charts give
-   depths below chart datum (LAT, MLLW and similar). A sailor who adds an
-   MSL height to a charted depth gets too much water. Recommendation: show
-   the height with a plain warning on the graph ("Heights above mean sea
-   level, not chart datum. Do not add to charted depths."), and still show
-   high and low water times, which are right. The other choice is to show
-   only times for such stations. **(my call: warning, pending your answer)**
+## Open question for the user
+
+3. **How to show each station's datum.** OpenCPN adds the datum offset to
+   every height and never shows the datum name, warns, or converts
+   (notes §2.1). The shipped files are on chart datums already: in OpenCPN's
+   TICON file 1605 of 1682 reference stations are on LAT and 77 on MLLW;
+   in the XTide US file, tide stations are on MLLW (notes §2.1). Raw TICON
+   constants are about mean sea level (MSL), so a file a user adds may not be.
+   Recommendation:
+   - show the datum on every tide graph ("Heights above LAT");
+   - show the TICON quality note when it is not "No obvious issues"
+     (for example "Possible datum issues");
+   - a plain warning only when the datum is MSL or unknown: "Heights above
+     mean sea level, not chart datum. Do not add to charted depths."
+   OpenCPN does none of these.
 
 ## Intent
 
@@ -96,8 +98,8 @@ good the data is and what it is measured from.
 | Set | Stations | Licence | Built in? |
 |---|---|---|---|
 | XTide `harmonics-dwf-20251228-free.tcd` | US and associated areas, tides and currents | Public domain (NOAA); attribution requested | **Yes** |
-| A TICON set (question 2; (a) recommended) | World tides, no currents | CC BY-SA 4.0 or CC BY 4.0 | **Yes** |
-| OpenCPN's `HARMONICS_NO_US` | Old non-US data | Unclear (question 1) | No; user may add it |
+| OpenCPN's `ticon-europe-global.tcd` | World tides (Europe and elsewhere), no currents | CC BY-SA 4.0 (DGFI-TUM) | **Yes** |
+| OpenCPN's `HARMONICS_NO_US` | Old non-US data | Unclear | No; user may add it |
 | Any TCD or IDX file | — | The user's business | User adds |
 
 - **Newer XTide release than OpenCPN's** (2025-12-28 against 2021-01-10).
@@ -114,8 +116,9 @@ good the data is and what it is measured from.
   a separate list, not the chart folders, because tide files are few and
   their order matters; see duplicates below.)
 - **Duplicates:** the same station name within 0.01 nm in two files → the
-  file higher in the list wins, user files above built-in ones. OpenCPN shows
-  both. **(my call)**
+  file higher in the list wins, user files above built-in ones. OpenCPN
+  loads both and only hides icons within 0.005° of each other when drawing
+  (notes §3). **(my call)**
 - **Credits:** a "Tide data" credits page lists each set, its licence and
   the attribution NOAA and DGFI-TUM ask for. The XTide liability notice
   ships with the data, as Debian does.
@@ -128,7 +131,7 @@ good the data is and what it is measured from.
 |---|---|---|
 | A. Wrap OpenCPN's C/C++ tide code (libtcd + tcmgr) | Least new code. But libtcd has 81 `exit()` calls and one global open file, so a bad file kills the app, and two TCD files can mix up reference stations (notes §1). Needs a C++ build on Android. | Rejected |
 | B. **Rust readers for TCD and IDX; XTide's maths in Rust, using the node factor and equilibrium tables in the file** | Same results as XTide and OpenCPN; no astronomy needed (the files carry tables for 1700–2100); readers can return errors instead of exiting. Only reads data already in XTide's formats. | **Chosen (my call)** |
-| C. B, plus node factors and equilibrium arguments computed in Rust from astronomy | Can load raw constants (TICON-4 CSV, NOAA harcon) and build our own world set (question 2 (b)). More maths to get right and test. | Later, only if question 2 picks (b). B leaves room for it: the predictor takes tables, wherever they come from. |
+| C. B, plus node factors and equilibrium arguments computed in Rust from astronomy | Can load raw constants (TICON-4 CSV, NOAA harcon) and build our own world set. More maths to get right and test. | Not now: the user chose OpenCPN's ready-made TICON file. B leaves room for it: the predictor takes tables, wherever they come from. |
 
 ## Engine
 
@@ -140,7 +143,9 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
 
 - **TCD reader** in Rust, written from libtcd's format (public domain). It
   reads the header, the constituent table, the yearly tables, and the
-  station records. Every length and offset is checked; a short or bad file
+  station records, including each station's datum name, source and notes
+  (TICON's quality note is in the notes field). Every length and offset is
+  checked; a short or bad file
   gives an error naming the file and the record. No `unwrap` on file data.
 - **IDX/HARMONIC reader.** A bad line is reported (file and line number) and
   that station dropped; the rest load. This fixes an OpenCPN fault (notes
