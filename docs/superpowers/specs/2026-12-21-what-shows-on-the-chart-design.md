@@ -1,6 +1,7 @@
 # What shows on the chart: groups, overlays and "Charts here" — design
 
-Date: 2026-12-21. Status: approved by the user (2026-12-21). Issue #20.
+Date: 2026-12-21. Status: approved by the user (2026-12-21); layer order
+changed by the user the same day ("Layer order" below). Issue #20.
 Replaces the draft `2026-12-21-auto-chart-groups-design.md`; everything
 the user decided there is kept here. Builds on chart groups and quilting
 (`2026-12-20-chart-groups-and-quilting-design.md`, PR #5) and on tides
@@ -16,11 +17,12 @@ small icons:
 - **Which charts.** People keep charts in one folder per source or area
   (KAPs, ENCs, MBTiles packs, satellite tiles). Today each group is made by
   hand. Dhruva should make a group per chart folder on its own (issue #20).
-- **Satellite or OSM over the charts.** In the user's words: for "reefs
-  and shallows the chart doesn't show well. satellite imagery is usually
-  newer. So i can also see if the charts make sense". Today a tile pack
-  draws *under* KAP and vector charts, so where a chart covers, the
-  imagery cannot be seen.
+- **Satellite or OSM imagery to check the charts.** In the user's words:
+  for "reefs and shallows the chart doesn't show well. satellite imagery is
+  usually newer. So i can also see if the charts make sense". The official
+  charts stay on top (the user's later choice, "Layer order" below). To
+  compare, switch the chart off for the session in "Charts here" and the
+  imagery under it shows.
 - **Switching one chart off for a quick check**, without hiding it for
   good in Settings.
 - **Overlays** such as tides (now), and later AIS or a grid, switched on
@@ -29,7 +31,8 @@ small icons:
 Goals:
 - One sheet, opened from the group button, holds all of these choices.
 - Groups appear with no setup and follow the chart folders.
-- Packs can be put over the charts, as in OpenCPN.
+- One fixed layer order, with the official charts always on top of tile
+  packs.
 - Group keys 0-9 never change meaning as you pan.
 
 Non-goals:
@@ -126,10 +129,11 @@ MBTiles packs:
 - Draw order: one raster `TileLayer` (base maps, KAPs and packs), then
   `VectorChartLayer` (ENCs) above it (`app/lib/map/chart_screen.dart:896-912`).
   `Quilt::select` sorts everything by scale, so a coarse pack draws under a
-  detailed KAP (`crates/dhruva-charts/src/quilt.rs:230-290`). Ruling R22
+  detailed KAP, but a detailed pack draws over a coarse KAP
+  (`crates/dhruva-charts/src/quilt.rs:230-290`). Ruling R22
   (`docs/superpowers/plans/2026-12-20-vector-charts-s57-decisions.md:42`)
-  made packs an underlay below vector charts. **This design reverses R22**:
-  read again, OpenCPN draws packs over the charts (above).
+  made packs an underlay below vector charts. This design keeps R22 and
+  extends it to KAPs: packs are always under every official chart.
 - Packs dim to a quarter at Night only (`crates/dhruva-charts/src/mbtiles.rs:301-315`).
 - Tides: `TidesLayerSwitch` (`app/lib/tides/tides_layer_switch.dart`) is a
   `SwitchListTile` in the chart Menu (`_openMenu` in `chart_screen.dart`).
@@ -197,7 +201,7 @@ The group button opens one bottom sheet with three parts, in this order
   heading), it goes into `DhruvaSizes` with both values.
 - **A chart or pack switched off shows on the chart screen**, not only in
   the sheet, because the sheet is closed most of the time. While any
-  session switch differs from its start state, the group button carries a
+  chart or pack is switched off this session, the group button carries a
   mark and its tooltip says "Some charts switched off". The sheet then
   has a "Switch all back on" row at the top of "Charts here". (My call,
   from review: otherwise a chart switched off where two overlapped could
@@ -224,10 +228,10 @@ Decided by the user:
 
 My calls:
 - "In view" means the group has a chart **that is on** at the view centre:
-  `group_covers(id, centre)`, changed so it skips charts switched off
-  this session and packs that are off. Today it checks only bounds and
-  the Settings hidden set (`engine.rs:1326-1345`), so it would say
-  "covered" over a pack that draws nothing. The same check drives the
+  `group_covers(id, centre)`, changed so it skips charts and packs
+  switched off this session. Today it checks only bounds and the Settings
+  hidden set (`engine.rs:1326-1345`), so it would say "covered" over a
+  chart that draws nothing. The same check drives the
   "No charts in X cover this area" message.
 - Picking a greyed group switches to it. The message shows, and the base
   map still draws. The active group never changes on its own because of
@@ -342,8 +346,7 @@ My calls:
   setting. The Overlays heading shows only when at least one overlay
   exists.
 - Overlays draw above the charts and packs, as today: tide markers sit in
-  the overlay layers above `VectorChartLayer`. Packs never cover an
-  overlay, the boat, a route, marks or the anchor ring.
+  the overlay layers above `VectorChartLayer` ("Layer order").
 
 ### Charts here
 
@@ -387,85 +390,81 @@ My calls:
 - A session choice is kept by chart path, across group changes, as
   OpenCPN does. A rescan keeps it for paths that still exist.
 
-### Packs over the charts
+### Layer order
+
+Decided by the user (2026-12-21, after the first approval: "official
+charts on top"). From the top down:
+
+1. Overlays: tides now, later AIS, a grid and plugin layers. Always above
+   everything, with the boat, routes, marks and the anchor ring.
+2. Official charts: vector charts (ENC) and KAPs.
+3. Tile packs (MBTiles: satellite, OSM and the like).
+4. CM93, when Dhruva reads it (not built yet; it goes here).
+5. The base map (GSHHG or a shapefile base map).
+
+A pack shows only where no official chart has data. A finer pack never
+draws over a coarser KAP.
+
+**Dhruva differs from OpenCPN here, by the user's choice.** OpenCPN draws
+packs after all other charts, on top of them: `RenderCharts`, then
+`RenderS57TextOverlay`, then `RenderMBTilesOverlay`
+(`gui/src/gl_chart_canvas.cpp:4300-4312`). That is why OpenCPN starts most
+packs off and cuts "basemap" packs when zoomed in: a pack on top would
+hide the charts. With packs underneath, those reasons go away (below).
+
+### Packs
 
 Decided by the user:
-- Packs are drawn **over** KAPs and vector charts, as in OpenCPN. Packs
-  marked `type=overlay` in their metadata go on top of the other packs.
 - No see-through setting. Packs dim at Dusk and Night.
-- A pack starts off, unless the active group holds only packs, or the
-  pack is in a folder whose path contains "basemap", or no KAP or vector
-  chart overlaps it (see below). The on/off is a
-  "Charts here" switch and lasts until the app closes.
+- The on/off is a "Charts here" switch and lasts until the app closes.
 
-My calls, copying OpenCPN where it is clear:
-- Within each pass (ordinary, then `type=overlay`), the most detailed pack
-  is drawn last, so it is on top (`gui/src/gl_chart_canvas.cpp:4674-4683`).
-- **A pack with no chart under it starts on** (decided by the user,
-  2026-12-21, from review). Without this, a pack in a mixed group would
-  start off even where no KAP or vector chart overlaps it. Today such a pack draws under All
-  charts (`quilt.rs:260-262`). After this change, at every start, that
-  area would show only the GSHHG base map until the pack is switched on
-  again. That breaks "never blank". So a pack starts off only if a
-  KAP or vector chart overlaps it (`kap_beside` in `quilt.rs:158-159`
-  already works this out). A pack alone in its area starts on, as it
-  draws today. This differs from OpenCPN.
-- The start state is worked out live, until the user touches that pack's
-  switch. Once touched, the user's choice holds for the session. OpenCPN
-  is less tidy: on each draw in a mixed group, a pack the user has not
-  clicked is put in the no-show list, and only a click takes it out
-  (`gui/src/gl_chart_canvas.cpp:4577-4584`, `gui/src/chcanv.cpp:14614-14631`).
-  So going from a packs-only group to a mixed one turns a pack off, and
-  going back does not turn it on.
-- A pack over 5000 MB starts off even when the group holds only packs,
-  as in OpenCPN (`gui/src/gl_chart_canvas.cpp:4577-4578`). Its switch
-  still turns it on. `ChartInfo` has no file size today; the catalog
-  adds it.
-- `type=overlay` is read from the pack's `metadata` table. `mbtiles.rs`
-  does not read it today.
-- A "basemap" pack stops drawing when the view is zoomed in more than 4
-  times past the pack's own scale, so the charts below show through, as in
-  OpenCPN (`gui/src/gl_chart_canvas.cpp:4565-4574`). Dhruva has no setting
-  for the factor; it is a constant of 4. The cut applies only at tiles
-  where a KAP or vector chart lies below. Elsewhere the pack keeps
-  overzooming as today (`quilt.rs:171`), rather than dropping to GSHHG.
+My calls (2026-12-21, after the layer order changed; each can be undone):
+- **Every pack starts on.** The user had chosen OpenCPN's rule: a pack
+  starts off unless the group holds only packs, or it is in a "basemap"
+  folder, or no chart lies under it. That rule exists in OpenCPN because
+  packs draw on top and would cover the charts
+  (`gui/src/gl_chart_canvas.cpp:4577-4584`). Under the charts a pack
+  covers nothing official; starting it off would only leave gaps showing
+  the base map, which breaks "never blank". This replaces decisions 5
+  (start state part) and 10 below. So the "basemap" folder rule and the
+  5000 MB rule are not built.
+- **No "basemap" cut.** OpenCPN stops drawing a "basemap" pack when zoomed
+  in more than 4 times past its scale, so vector charts show through
+  (`gui/src/gl_chart_canvas.cpp:4565-4574`). The charts are already on
+  top here, so the cut would only drop to the base map in a chart's gaps.
+- **`type=overlay` packs** (metadata `type=overlay`, read in `mbtiles.rs`)
+  stay with the packs, drawn after the other packs, so they are on top
+  of them but still under the official charts. As in OpenCPN, packs are
+  drawn in two passes, ordinary then `type=overlay`
+  (`gui/src/gl_chart_canvas.cpp:4670-4684`), and within each pass the most
+  detailed pack is drawn last, on top (`gui/src/gl_chart_canvas.cpp:4674-4683`).
+  A seamark overlay pack is therefore hidden wherever an official chart
+  has data; that follows the user's order.
 - Dimming: Dusk 0.8 and Night 0.3, as in OpenCPN
-  (`gui/src/mbtiles/mbtiles.cpp:790-800`). Today Dhruva dims only at
-  Night, to a quarter; Dusk dimming is added. At Night white becomes dark
-  grey; nothing is drawn white.
-- Base maps (GSHHG) stay under everything, as today.
+  (`gui/src/mbtiles/mbtiles.cpp:790-800`). Before, Dhruva dimmed only at
+  Night, to a quarter. At Night white becomes dark grey; nothing is drawn
+  white.
 - When the active group has no KAP or vector chart at a tile, the packs
-  are the reference charts, picked by `Quilt::select` as today. They are
-  still drawn in the pack layer, above the base maps.
+  are the reference charts, picked by `Quilt::select` as today.
 
 How it is drawn (left mostly to the builder):
-- Packs move out of the raster `TileLayer` into a second raster layer,
-  placed between `VectorChartLayer` and the overlays. The engine gives
-  "chart" tiles (base maps and KAPs) and "pack" tiles separately.
-  - A pack tile starts transparent, not filled with sea as `render_png`
-    does today (`render.rs:109-110`). Otherwise it would hide everything
-    below it.
-  - The layer is part of the cache key on both sides: the Rust tile cache
-    (`render.rs:31`) and the Dart image key `EngineTileImage`, today
-    (api, z, x, y, mode, generation) (`app/lib/map/engine_tile_provider.dart:85-105`).
-    Without it, the two layers would show each other's images.
-  - Each layer has its own bounded cache. Today there is one LRU of 512
-    tiles (`render.rs:25`).
-  - The pack layer is in the widget tree only while the engine says at
-    least one pack is on. Where no pack is picked for a tile, the engine
-    returns "no tile" rather than an empty PNG. So with no pack on, the
-    cost is as today.
+- Packs stay in the raster chart tile (`render_png`). Its order is: sea,
+  base maps, packs (ordinary, then `type=overlay`, each coarse to fine),
+  then KAPs coarse to fine, each clipped out where a selected ENC of equal
+  or finer scale covers, as today. `VectorChartLayer` stays above the
+  raster tile, so ENCs cover the packs too. One tile per position, so the
+  tile work and caches are as today. The headless
+  `render_tile_with_vectors` gets the same order for free.
+- Packs never cut a KAP or the vector layer, and are never in a clip
+  mask (`vector_cells_for` in `render.rs`, as today).
 - The engine works out an effective hidden set when it builds the quilt:
-  the Settings hidden charts, plus charts switched off this session, plus
-  packs that are off. This is passed to `Quilt::new`, as `failed_cells`
-  is added in `Charts::rebuild` (`engine.rs:299-309`). Filtering only
+  the Settings hidden charts, plus charts and packs switched off this
+  session. This is passed to `Quilt::new`, as `failed_cells` is added in
+  `Charts::rebuild` (`engine.rs:299-309`). Filtering only
   `Quilt::select`'s output is not enough, because ranges are made in
-  `Quilt::new` from every chart. An off pack would still cut a KAP's
-  overzoom (`quilt.rs:156`, `171`), and an off KAP would still limit a
-  pack (`quilt.rs:158-168`).
-- Packs no longer take part in the KAP and ENC clip masks. They already
-  never cut vector charts (`vector_cells_for` in `render.rs`); now they are
-  simply drawn over.
+  `Quilt::new` from every chart. A switched-off pack would still cut a
+  KAP's overzoom (`quilt.rs:156`, `171`), and a switched-off KAP would
+  still limit a pack (`quilt.rs:158-168`).
 - Turning a chart or pack on or off rebuilds the renderer with new
   settings, as `set_chart_hidden` does, and sends `ChartsChanged`. The
   tile generation changes, so no stale tile stays on screen. This drops
@@ -483,8 +482,8 @@ How it is drawn (left mostly to the builder):
 - Set a chart's session on/off by path, with the view centre. An unknown
   path is `InvalidInput`. Switching off the last chart that is on at that
   centre is refused with `InvalidInput`.
-- Switch all back on, and "is any session switch away from its start
-  state" (for the mark on the group button).
+- Switch all back on, and "is any chart switched off this session" (for
+  the mark on the group button).
 - `set_active_chart_group`, `group_covers` and the restore in `open`
   accept `auto:` ids. `save_chart_group` and `delete_chart_group` refuse
   them with `InvalidInput`.
@@ -510,10 +509,10 @@ store.
 | Unknown `auto:` id, or save/delete with an `auto:` id | `InvalidInput`. |
 | User tries to switch off the last chart under the centre | Switch disabled, "Only chart here"; engine refuses too. |
 | Every pack off and no KAP or vector chart here | The base map draws, as today with no charts. |
-| A pack fails to draw | Skipped for that tile, as today (`render_png`); charts below still show. |
+| A pack fails to draw | Skipped for that tile, as today (`render_png`); the base map shows under it and the charts above it still draw. |
 | App killed with charts switched off | They are all back on at the next start. |
 | A chart switched off where two overlapped; you pan to where it was the only chart | The base map shows there; the group button's mark and "Switch all back on" say why and undo it. |
-| A pack with no KAP or vector chart under it | Starts on, as it draws today |
+| A pack under a KAP or vector chart | Hidden where the chart has data; shows in the chart's gaps. Switch the chart off this session to see the pack. |
 | A folder below the active auto group's folder can't be read | "Can't be read": All charts shows, the saved id is kept. |
 | `set_active_chart_group` while a scan is installed | Waits for the install, check and save to finish, so the user's choice is not wiped. |
 | A switched-off chart's file goes away in a rescan | Its entry is dropped. |
@@ -535,23 +534,18 @@ Rust, `dhruva-charts`:
   - the same folder twice gives one group; a symlinked repeat gives none;
   - name clashes get the parent's name; a root gets its full path;
   - the order is stable.
-- Pack order and state:
-  - with a KAP and a coarser pack at a tile, the pack is in the pack layer
-    and drawn over the KAP;
+- Layer order in the chart tile:
+  - a KAP pixel hides a pack pixel at the same place, whether the pack is
+    coarser or finer than the KAP;
+  - the pack shows where no KAP has data, over the base map;
+  - with vectors painted (`render_tile_with_vectors`), an ENC pixel hides
+    a pack pixel;
   - `type=overlay` packs are drawn after ordinary ones;
-  - the most detailed pack is drawn last;
-  - a pack starts off in a mixed group and on in a packs-only group, and
-    on in a "basemap" path (also "BaseMap");
-  - over 5000 MB starts off even in a packs-only group;
-  - a touched pack keeps the user's choice across a group change;
-  - a "basemap" pack stops past 4 times its scale.
+  - the most detailed pack is drawn last among packs;
+  - every pack starts on.
 - Session off: a switched-off KAP is not selected, and does not limit
   another chart's range; a vector cell switched off is not in
   `vector_cells_for`.
-- A pack with no KAP or ENC overlapping it starts on in a mixed group.
-- A pack tile with no pack picked is "no tile"; a pack tile starts
-  transparent; chart and pack tiles never share a cache entry.
-- A "basemap" pack keeps overzooming where no chart lies below.
 - Dimming: Dusk 0.8 and Night 0.3 of pack colours; no pixel is white at
   Night.
 
@@ -620,8 +614,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
 3. Auto groups go in their own section, "From chart folders". They are not
    renamed or deleted one by one. One switch, on by default.
    "Copy to my groups" makes an editable copy.
-4. "Layers" means satellite or OSM over the charts, to check reefs and
-   shallows against newer imagery.
+4. "Layers" means satellite or OSM imagery, to check reefs and shallows
+   against newer imagery (first "over the charts"; under them since 11).
 5. Replicate OpenCPN, with no see-through, flick or swipe.
 6. The group button's sheet holds it all, not a piano bar.
 7. A chart switched off in the sheet stays off until the app closes;
@@ -631,7 +625,11 @@ Linux with `debugDefaultTargetPlatformOverride`):
 9. One sheet for everything: Groups, Overlays, Charts here. The Tides
    switch moves there.
 10. A pack with no KAP or vector chart overlapping it starts on, as it
-    draws today ("Start on").
+    draws today ("Start on"). Since 11, every pack starts on (my call,
+    "Packs").
+11. Layer order, top down: overlays; official charts (ENC and KAP); tile
+    packs; CM93 when it comes; the base map. "Official charts on top."
+    This differs from OpenCPN and keeps ruling R22.
 
 ## Review
 
@@ -640,13 +638,15 @@ the Dhruva code. Fixed from it:
 - the mark on the group button and "Switch all back on";
 - rows refresh while the sheet is open;
 - `group_covers` counts only charts that are on;
-- pack tiles start transparent and have their own cache key and cache;
+- pack tiles start transparent and have their own cache key and cache
+  (later dropped: with the layer order of decision 11, packs stay in the
+  chart tile);
 - the effective hidden set is built in `Quilt::new`;
 - lock order around install;
 - typed folder read failures;
 - a definition of "Charts here" for a per-tile quilt;
 - the sheet height cap;
 - the Tides row height;
-- the missing `type` and file-size fields;
-- the "basemap" cut only over charts;
+- the missing `type` and file-size fields (file size later not needed);
+- the "basemap" cut only over charts (later dropped with decision 11);
 - three OpenCPN citations.

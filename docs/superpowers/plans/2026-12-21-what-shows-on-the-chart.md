@@ -3,20 +3,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build one sheet, opened from the group button, for what the chart shows. It holds the hand-made groups and an automatic group for each chart folder, the overlays (Tides), and "Charts here", whose on/off switches last until the app closes. Tile packs draw over KAP and vector charts, as in OpenCPN.
+**Goal:** Build one sheet, opened from the group button, for what the chart shows. It holds the hand-made groups and an automatic group for each chart folder, the overlays (Tides), and "Charts here", whose on/off switches last until the app closes. Tile packs draw under the official charts (ENC and KAP) and over the base map, by the user's choice (design, "Layer order").
 
 **Architecture:**
 - `dhruva-charts`:
   - reports which folders it could not read;
   - works out the automatic groups with a pure function;
-  - decides whether a pack starts on;
-  - draws packs in a tile layer of their own, above the charts.
+  - draws packs in the chart tile above the base map and below every KAP, while ENCs stay in the vector layer above (see Task 4b).
 - `dhruva-engine` holds:
   - the auto groups, rebuilt on each scan install, with the fallback when the active one goes away;
   - the session on/off map, in memory only, folded into the quilt's hidden set;
   - "Charts here".
 - The app:
-  - adds a second tile layer above `VectorChartLayer`;
   - replaces the group sheet with the three-part sheet;
   - moves `TidesLayerSwitch` into it;
   - adds the auto section to Settings → Chart groups.
@@ -72,11 +70,9 @@
   | Auto group id | `auto:` + normalised folder path |
   | Setting key for the switch | `chart_groups_auto` (default on) |
   | Subfolder limit | more than 10 subfolders with charts → only the folder's own group |
-  | Big pack | `bytes >> 20 > 5000` |
-  | Basemap cut | view scale < pack scale / 4, only where a KAP or ENC is also picked for the tile |
+  | Layer order (top down) | overlays; ENC and KAP; packs (ordinary, then `type=overlay`, each coarse to fine); CM93 later; base map |
   | Pack dimming | Dusk × 0.8, Night × 0.3 (rounded) |
   | Sheet height | at most half the screen height |
-  | Pack tile cache | 256 entries |
   | "Charts here" tile limit | 100 visible tiles |
 - **Commits:** subject prefix `Chart display: …`; the body says why; the last line is `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Don't push.
 
@@ -191,6 +187,8 @@ Message: `Chart display: work out one group per chart folder`.
 
 ### Task 3: Which charts the quilt leaves out, and when a pack starts on
 
+> **Rework (2026-12-21, done in Task 4b):** the user changed the layer order (official charts on top). `pack_starts_on`, `starting_off`, `file_bytes` and the basemap cut are removed again; every pack starts on. `is_overlay_pack` stays.
+
 **Files:**
 - Modify:
   - `crates/dhruva-charts/src/source.rs`: trait methods.
@@ -248,6 +246,8 @@ Message: `Chart display: when a pack starts on; basemap packs give way to charts
 
 ### Task 4: Packs in a tile layer of their own
 
+> **Rework (2026-12-21, done in Task 4b):** packs go back into the chart tile, under the KAPs. `render_pack_png`, the pack cache and `Engine::render_pack_tile` are removed again. The dimming and the two-pass pack order stay.
+
 **Files:**
 - Modify:
   - `crates/dhruva-charts/src/render.rs`: split the layers, plus a pack cache.
@@ -290,6 +290,46 @@ Run: `cargo test -p dhruva-charts` → PASS.
 - [ ] **Step 5: Commit**
 
 Message: `Chart display: draw tile packs in their own layer, over the charts (reverses R22)`. Also add one line to `docs/superpowers/plans/2026-12-20-vector-charts-s57-decisions.md` under R22: "Reversed 2026-12-21: packs draw over charts, see 2026-12-21-what-shows-on-the-chart-design.md".
+
+### Task 4b: Packs back under the official charts
+
+The user's layer order (design, "Layer order"): overlays; ENC and KAP; packs; CM93 later; base map. A pack shows only where no official chart has data.
+
+**Files:**
+- Modify: `crates/dhruva-charts/src/render.rs`, `crates/dhruva-charts/src/quilt.rs`, `crates/dhruva-charts/src/source.rs`, `crates/dhruva-charts/src/mbtiles.rs`, `crates/dhruva-engine/src/engine.rs`, `docs/superpowers/plans/2026-12-20-vector-charts-s57-decisions.md` (the R22 line)
+- Test: `crates/dhruva-charts/tests/render.rs`, `crates/dhruva-charts/tests/quilt.rs`, `crates/dhruva-charts/tests/mbtiles.rs`, `crates/dhruva-engine/tests/engine.rs`
+
+**Interfaces:**
+- `render_png(tile, mode)` draws, in order: sea; base maps; packs (non-overlay pass, then `is_overlay_pack()` pass, each coarse to fine); then KAPs coarse to fine, each clipped out where a selected ENC of equal or finer scale covers (as before). Packs are never clipped and never in a clip mask. One 512-entry cache, as before.
+- Removed: `render_pack_png` and its cache; `Engine::render_pack_tile`; `pack_starts_on`, `starting_off`, `ChartSource::file_bytes` and the `MbTilesChart` file size; the basemap cut in `Quilt::select`; their tests.
+- Kept: `is_overlay_pack`; pack dimming (Dusk × 0.8, Night × 0.3).
+- Engine tests that read a pack's pixel go back to `render_tile`.
+- The R22 line in the decisions doc reads: "Kept and extended 2026-12-21: packs draw under all official charts (ENC and KAP), by the user's choice; see 2026-12-21-what-shows-on-the-chart-design.md".
+
+- [ ] **Step 1: Write the failing tests** (in `tests/render.rs`)
+
+- `kap_hides_coarser_pack`: a KAP (red) and a coarser pack (blue) cover the same pixel → red.
+- `kap_hides_finer_pack`: a KAP (red) and a finer pack (blue) → red. (Before, a finer pack drew over a coarser KAP.)
+- `pack_shows_where_no_kap_has_data`: a KAP covering half the tile; the other half shows the pack, over the base map.
+- `overlay_pack_drawn_after_finer_base_pack` and `finer_pack_on_top_within_a_pass`, kept, now on `render_png`.
+- `night_pack_never_white`, kept, now on `render_png`.
+- Engine: `enc_hides_pack_in_headless_render`: `render_tile_with_vectors` at a tile with an ENC cell and a pack → an ENC-coloured pixel where the cell has data.
+
+- [ ] **Step 2: Run them and check they fail**
+
+Run: `cargo test -p dhruva-charts --test render` and the engine test → FAIL (the pack is not in `render_png`).
+
+- [ ] **Step 3: Implement**
+
+Follow the Interfaces above. Remove the dropped code and tests named above.
+
+- [ ] **Step 4: Run them and check they pass**
+
+Run: `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `cargo fmt --check` → all clean.
+
+- [ ] **Step 5: Commit**
+
+Message: `Chart display: packs back under the official charts, by the user's choice`.
 
 ### Task 5: Auto groups in the engine
 
@@ -399,25 +439,14 @@ Message: `Chart display: fall back to all charts when an auto group goes, keep i
 - Test: `crates/dhruva-engine/tests/engine.rs`
 
 **Interfaces:**
-- Consumes: `starting_off` (Task 3); `render_pack_png` (Task 4).
-- `Charts` gains `session: HashMap<PathBuf, bool>`, the user's touched switches. `rebuild` passes this hidden set to the quilt:
-
-  ```
-  hidden ∪ failed_cells
-         ∪ {p | session[p] == false}
-         ∪ (starting_off(...) − {p | session[p] == true})
-  ```
-
-  `starting_off` is called with the group and with `hidden ∪ failed_cells`. On `install`, drop the `session` keys whose path is no longer in the catalog.
+- `Charts` gains `session_off: HashSet<PathBuf>`, the charts and packs switched off this session (every chart starts on). `rebuild` passes `hidden ∪ failed_cells ∪ session_off` to the quilt. On `install`, drop the paths no longer in the catalog.
 - Produces, on `Engine`:
   - `pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()>`:
     - An unknown path is `InvalidInput`.
     - With `on == false`, if this chart is the only non-basemap chart of the active group that is on and whose bounds contain `centre`, it is `InvalidInput("only chart here")`.
     - It sends `ChartsChanged`.
-  - `pub fn switch_all_back_on(&self)`: clears `session`, rebuilds, sends `ChartsChanged`.
-  - `pub fn any_chart_switched(&self) -> bool`: true when some `session` entry differs from the chart's start state.
-  - `pub fn packs_on(&self) -> bool`: true when any pack of the catalog is on.
-  - `pub fn render_pack_tile(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Option<Vec<u8>>>`.
+  - `pub fn switch_all_back_on(&self)`: clears `session_off`, rebuilds, sends `ChartsChanged`.
+  - `pub fn any_chart_switched(&self) -> bool`: true when `session_off` is not empty.
   - `pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere>`, with these types:
 
     ```rust
@@ -429,21 +458,19 @@ Message: `Chart display: fall back to all charts when an auto group goes, keep i
     - Listed: charts of the active group whose bounds contain the centre, plus every non-basemap chart that `charts_for` picks for the visible tiles at `z`.
     - Visible tiles: if more than 100 at `z`, step `z` down until ≤ 100.
     - Pick with a quilt in which only the Settings-hidden and failed charts are out. Cache it in `Charts` as `listing_quilt`; it equals the renderer's quilt while nothing is off, so no second `Quilt::new` is built then.
-    - State precedence: `HiddenInSettings` > `OffThisSession` (off for the session or by start state) > `OnlyChartHere` > `NotDrawnAtThisZoom` > `On`.
+    - State precedence: `HiddenInSettings` > `OffThisSession` > `OnlyChartHere` > `NotDrawnAtThisZoom` > `On`.
     - Sort by scale, ascending (most detailed first).
     - Work with `Arc` clones taken under the lock and no lock held while picking.
 - Changes:
   - `group_covers` skips charts in the effective hidden set (not only Settings-hidden).
-  - `render_tile_with_vectors` paints the pack PNG over the vectors when `render_pack_tile` returns some.
 
 - [ ] **Step 1: Write the failing tests**
 
 - `switched_off_chart_not_drawn_not_saved_back_after_restart`.
 - `cannot_switch_off_last_chart_at_centre`: the failure path.
 - `switch_all_back_on_clears_and_any_chart_switched_reports`.
-- `pack_over_kap_off_at_start_then_on`: `render_pack_tile` is `None`, then `Some` after `set_chart_on(true)`.
-- `pack_alone_on_at_start`.
-- `group_covers_false_over_off_pack`.
+- `switched_off_pack_not_drawn_and_back_on`: a pack's pixel (where no KAP covers) is gone after `set_chart_on(false)` and back after `switch_all_back_on`.
+- `group_covers_false_over_switched_off_pack`.
 - `charts_here_states_and_order`: a KAP, an ENC, a pack and a Settings-hidden KAP at the centre.
 - `charts_here_bounded`: with z 18 and world bounds the call returns, and it takes under 200 ms in `--release`. Mark it `#[ignore]` with a note. Without `--release`, only check that it returns.
 - `anchor_alarm_unaffected_by_switches`: arm with a Boat GPS fix, switch every chart off and set an auto group, drag the fix past the radius → `AnchorState::Alarm`.
@@ -480,13 +507,11 @@ Message: `Chart display: session on/off for charts and packs, and "Charts here"`
 - `void setChartOn(String path, bool on, double lat, double lon);`
 - `void switchAllBackOn();`
 - `bool anyChartSwitched();`
-- `bool packsOn();`
-- `Future<Uint8List?> renderPackTile(int z, int x, int y, ColourModeDto mode);`
 - `List<ChartHereDto> chartsHere(double lat, double lon, double south, double west, double north, double east, int z);` with `ChartHereDto { ChartInfoDto info; ChartHereStateDto state; }`.
 
-Each of these is `#[frb(sync)]`, except `renderPackTile`, which is async like `renderTile`. Errors are `BridgeError`, as today.
+Each of these is `#[frb(sync)]`. Errors are `BridgeError`, as today.
 
-`FakeEngineApi` keeps these in fields that tests set: `autoGroups`, `autoOn`, `notice`, `session` (a `Map<String,bool>`), `chartsHereList`, `packsOnValue`, `anySwitched`. It records calls in `calls` (the existing pattern).
+`FakeEngineApi` keeps these in fields that tests set: `autoGroups`, `autoOn`, `notice`, `sessionOff` (a `Set<String>`), `chartsHereList`, `anySwitched`. It records calls in `calls` (the existing pattern).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -506,46 +531,11 @@ Run the same command, then `flutter analyze` → PASS and clean.
 
 - [ ] **Step 5: Commit**
 
-Message: `Chart display: bridge the group, switch and pack calls`.
+Message: `Chart display: bridge the group and switch calls`.
 
-### Task 9: The pack tile layer in the app
+### Task 9: (dropped)
 
-**Files:**
-- Modify:
-  - `app/lib/map/engine_tile_provider.dart`: a layer in the key, and a pack render.
-  - `app/lib/map/chart_screen.dart`: the layer list.
-- Test: `app/test/vector_tile_images_test.dart` or a new `app/test/pack_layer_test.dart`
-
-**Interfaces:**
-- `enum EngineTileLayer { charts, packs }`. `EngineTileProvider` gains a `layer` constructor argument, default `charts`. `EngineTileImage` gains a `layer` field that is part of `==` and `hashCode`.
-- For `packs`, `_load` calls `api.renderPackTile`. On `null` it returns the transparent stand-in and does not evict it, since "no pack here" is a real result.
-- `chart_screen.dart`:
-  - Add a second `TileLayer` with its own provider, directly after `VectorChartLayer`.
-  - It is keyed `ValueKey(('packs', widget.mode, _chartsGeneration))`.
-  - It is present only while `_packsOn` is true. `_packsOn` is read from `api.packsOn()` on start and on each `ChartsChanged`.
-
-- [ ] **Step 1: Write the failing tests**
-
-- `chart_and_pack_tiles_have_different_keys`: same z/x/y/mode/generation, with layers `charts` and `packs` → not equal.
-- `pack_layer_absent_when_no_pack_on`: `FakeEngineApi.packsOnValue = false` → one `TileLayer` in the tree.
-- `pack_layer_above_vector_layer`: with `packsOnValue = true`, the pack `TileLayer` comes after `VectorChartLayer` in `FlutterMap.children`.
-- Run each in both sizes.
-
-- [ ] **Step 2: Run them and check they fail**
-
-Run: `flutter test -j 1 test/pack_layer_test.dart` → FAIL.
-
-- [ ] **Step 3: Implement**
-
-Follow the Interfaces above.
-
-- [ ] **Step 4: Run them and check they pass**
-
-Run the same command → PASS.
-
-- [ ] **Step 5: Commit**
-
-Message: `Chart display: a tile layer for packs, over the vector charts`.
+With the user's layer order, packs stay in the chart tile (Task 4b), so the app needs no second tile layer.
 
 ### Task 10: The sheet
 
@@ -661,7 +651,7 @@ Expected: pass. A large ENC folder must give one auto group per chart folder and
 
 Then run the app on Linux with a KAP folder and a satellite MBTiles folder. Check:
 - the sheet's three parts;
-- the pack over the KAP once switched on;
+- the pack under the KAP, showing in the KAP's gaps and where the KAP is switched off for the session;
 - the button mark;
 - Night;
 - both sizes (Settings → UI size).
