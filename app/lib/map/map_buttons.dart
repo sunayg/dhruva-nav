@@ -3,10 +3,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_button.dart';
 import '../theme.dart';
 import 'group_button.dart';
 
-/// The chart group button, then Menu, Colour and Centre over the chart: big
+/// The MOB button first, the chart group button, then Menu, Colour and Centre over the chart: big
 /// round buttons in Comfortable, a slim toolbar in Compact. Same keys and
 /// tooltips in both.
 ///
@@ -23,6 +24,7 @@ class MapButtons extends StatelessWidget {
     required this.onMenu,
     required this.onCycleMode,
     required this.onCentre,
+    required this.onMob,
   });
 
   final ColourModeDto mode;
@@ -37,14 +39,9 @@ class MapButtons extends StatelessWidget {
   final VoidCallback onCycleMode;
   final VoidCallback onCentre;
 
-  /// The height one column needs: the MOB slot, the group button and the
-  /// other buttons.
-  static double oneColumnHeight(DhruvaSizes sizes) =>
-      sizes.mobButton +
-      sizes.mapButtonGap +
-      (sizes.isCompact
-          ? 4 * sizes.fab + sizes.mapButtonGap
-          : 4 * sizes.fab + 3 * sizes.mapButtonGap);
+  /// The MOB button was held long enough. The button is first, outside
+  /// anything that folds, and never hidden.
+  final VoidCallback onMob;
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
@@ -85,14 +82,20 @@ class MapButtons extends StatelessWidget {
     final gap = sizes.mapButtonGap;
     // Comfortable: four round buttons with gaps. Compact: the group button,
     // a gap, then the toolbar of three.
-    final oneColumn = oneColumnHeight(sizes);
-    // The app's MOB button sits over this empty slot, at the bottom right of
-    // the last column: the buttons wrap around it and never sit under it. On
-    // a screen too short for one column the slot is dropped and the MOB
-    // button sits over the instrument strip instead (see ChartScreen).
-    final mobSlot = height >= oneColumn
-        ? SizedBox.square(dimension: sizes.mobButton)
-        : const SizedBox.shrink();
+    final oneColumn =
+        sizes.mobButton +
+        gap +
+        (sizes.isCompact ? 4 * sizes.fab + gap : 4 * sizes.fab + 3 * gap);
+    // A phone with banners up leaves a map too short for one column. The
+    // others then shrink to the smallest touch size (48) and the gaps with
+    // them, so every button, MOB first, still fits on the screen.
+    final squeezed = !sizes.isCompact && height < oneColumn;
+    final small = squeezed ? 48.0 : null;
+    final spacing = squeezed ? 8.0 : gap;
+    Widget fit(Widget w) =>
+        small == null ? w : SizedBox.square(dimension: small, child: w);
+    // MOB keeps its full size: only the others give way.
+    final mob = MobButton(onPressed: onMob);
     final group = GroupButton(
       key: const Key('groupButton'),
       name: groupName,
@@ -100,6 +103,7 @@ class MapButtons extends StatelessWidget {
       // In two or more columns the name would push the rest off screen.
       iconOnly: height < oneColumn,
     );
+    final groupFit = fit(group);
     Wrap column(double gap, List<Widget> children) => Wrap(
       direction: Axis.vertical,
       alignment: WrapAlignment.end,
@@ -110,21 +114,24 @@ class MapButtons extends StatelessWidget {
       children: children,
     );
     if (!sizes.isCompact) {
-      return column(gap, [
-        group,
+      return column(spacing, [
+        mob,
+        groupFit,
         for (final (key, tip, icon, onTap) in buttons)
-          FloatingActionButton(
-            key: key,
-            heroTag: null,
-            tooltip: tip,
-            onPressed: onTap,
-            child: Icon(icon),
+          fit(
+            FloatingActionButton(
+              key: key,
+              heroTag: null,
+              tooltip: tip,
+              onPressed: onTap,
+              child: Icon(icon),
+            ),
           ),
-        mobSlot,
       ]);
     }
     final theme = Theme.of(context);
     return column(gap, [
+      mob,
       group,
       Material(
         color: theme.extension<DhruvaColors>()!.panel,
@@ -150,7 +157,6 @@ class MapButtons extends StatelessWidget {
             ),
         ]),
       ),
-      mobSlot,
     ]);
   }
 }

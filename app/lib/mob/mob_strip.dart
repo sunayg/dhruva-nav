@@ -7,6 +7,9 @@
 library;
 
 import 'package:flutter/foundation.dart';
+
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../anchor/alarm_service.dart' show alarmLimitation;
@@ -70,12 +73,18 @@ class MobStrip extends StatelessWidget {
             BearingMode.both => mobBearingLines(g, mode).join(' / '),
             _ => mobBearingLines(g, mode).first,
           };
-    final lines = [?alarmLimitation, ...mobNotices(mob)];
+    final urgent = mobUrgentNotices(mob);
+    final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
     return Material(
       key: const Key('mobStrip'),
       color: colors.alarmBackground,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: sizes.mobStripMaxHeight),
+        constraints: BoxConstraints(
+          maxHeight: math.min(
+            sizes.mobStripMaxHeight,
+            MediaQuery.sizeOf(context).height * 0.5,
+          ),
+        ),
         child: SingleChildScrollView(
           child: InkWell(
             onTap: mob.showScreen,
@@ -93,6 +102,13 @@ class MobStrip extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // First, so a capped strip never scrolls them away.
+                  if (error != null) MobErrorStrip(why: error!),
+                  for (final l in urgent)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: sizes.gapSmall),
+                      child: Text(l, style: notice),
+                    ),
                   Wrap(
                     spacing: sizes.instrumentSpacing,
                     runSpacing: sizes.gapSmall,
@@ -147,7 +163,6 @@ class MobStrip extends StatelessWidget {
                         child: const Text('Place mark by hand'),
                       ),
                     ),
-                  if (error != null) MobErrorStrip(why: error!),
                   if (lines.isNotEmpty)
                     Padding(
                       padding: EdgeInsets.only(top: sizes.gapSmall),

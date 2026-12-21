@@ -31,9 +31,13 @@ pub const MOB_FILL_WINDOW: Duration = Duration::minutes(10);
 /// Earlier positions kept after `move_mark`.
 pub const MOB_HISTORY_MAX: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarkOrigin {
+    /// Made by a press; a fix may fill it in.
+    #[default]
     Pressed,
+    /// A pending mark whose position the user placed by hand.
+    Placed,
 }
 
 /// The last fix known when a press found no usable one. Shown as "last
@@ -48,6 +52,7 @@ pub struct LastKnown {
 pub struct MobMark {
     pub id: Uuid,
     pub number: u32,
+    #[serde(default)]
     pub origin: MarkOrigin,
     /// Receive clock.
     pub pressed_at: DateTime<Utc>,
@@ -310,7 +315,10 @@ impl MobWatch {
                     m.history.drain(..extra);
                 }
             }
-            None => m.filled_at = Some(now),
+            None => {
+                m.filled_at = Some(now);
+                m.origin = MarkOrigin::Placed;
+            }
         }
         m.pos = Some(to);
         Ok(())
@@ -967,6 +975,29 @@ mod tests {
         // A later fix does not overwrite a mark that is no longer pending.
         w.on_fix(&dev(7.0), at(30));
         assert_eq!(mark(&w, id).pos, Some(pos(4.0)));
+    }
+
+    #[test]
+    fn placed_pending_mark_is_marked_placed_and_survives_restore() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        assert_eq!(mark(&w, id).origin, MarkOrigin::Pressed);
+        w.move_mark(id, pos(4.0), at(20)).unwrap();
+        assert_eq!(mark(&w, id).origin, MarkOrigin::Placed);
+        // Through the saved file and back.
+        let json = serde_json::to_string(&w.saved()).unwrap();
+        let back: SavedMob = serde_json::from_str(&json).unwrap();
+        let r = MobWatch::restore(back, at(30));
+        assert_eq!(mark(&r, id).origin, MarkOrigin::Placed);
+        assert_eq!(mark(&r, id).pos, Some(pos(4.0)));
+    }
+
+    #[test]
+    fn moving_a_drawn_mark_keeps_its_origin() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), dev_ctx(0.0, 0));
+        w.move_mark(id, pos(4.0), at(20)).unwrap();
+        assert_eq!(mark(&w, id).origin, MarkOrigin::Pressed);
     }
 
     #[test]

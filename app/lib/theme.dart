@@ -161,7 +161,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     alarmButton: 56,
     mobNumeral: 64,
     mobArrow: 200,
-    mobStripMaxHeight: 128,
+    mobStripMaxHeight: 280,
   );
 
   static const compact = DhruvaSizes._(
@@ -196,7 +196,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
-    mobStripMaxHeight: 112,
+    mobStripMaxHeight: 200,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {

@@ -17,7 +17,7 @@ import '../theme.dart';
 import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
-import 'mob_symbol.dart';
+import 'mob_button.dart';
 import 'mob_text.dart';
 import 'mob_watch.dart';
 
@@ -124,11 +124,15 @@ class _Frame extends StatelessWidget {
     super.key,
     required this.api,
     required this.children,
+    this.header,
     this.pinned,
   });
 
   final EngineApi api;
   final List<Widget> children;
+
+  /// Kept at the head of the screen, never scrolled away.
+  final Widget? header;
 
   /// Kept at the foot of the screen, never scrolled out of reach.
   final Widget? pinned;
@@ -158,6 +162,16 @@ class _Frame extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (header case final h?)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            look.sizes.gapLarge * 1.5,
+                            look.sizes.gapLarge,
+                            look.sizes.gapLarge * 1.5,
+                            0,
+                          ),
+                          child: h,
+                        ),
                       Expanded(
                         child: ListView(
                           padding: EdgeInsets.all(look.sizes.gapLarge * 1.5),
@@ -283,9 +297,17 @@ class _MobScreenState extends State<MobScreen> {
       key: const Key('mobScreen'),
       api: mob.api,
       pinned: pinned,
+      // The hold button for a second mark: at the top, far from Silence,
+      // Chart and Clear, and it never scrolls away.
+      header: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: Text(mobReason(s), style: look.title)),
+          SizedBox(width: look.sizes.gapLarge),
+          MobButton(onPressed: mob.press),
+        ],
+      ),
       children: [
-        Text(mobReason(s), style: look.title),
-        SizedBox(height: look.sizes.gapSmall),
         Text('Marks where they went in — allow for drift', style: look.body),
         gap,
         for (final n in mobNotices(mob))

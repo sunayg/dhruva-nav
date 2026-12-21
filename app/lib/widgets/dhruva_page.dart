@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_scope.dart';
 import 'simulator_banner.dart';
 import '../theme.dart';
 
@@ -60,6 +61,7 @@ class DhruvaPage extends StatelessWidget {
                         ),
                       ),
                       ...actions,
+                      const MobHeaderButton(),
                     ],
                   ),
                 ),

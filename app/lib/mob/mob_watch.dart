@@ -30,8 +30,7 @@ const mobSilenceLimit = Duration(seconds: 10);
 const resoundMobAfter = Duration(minutes: 2);
 
 const mobMonitorLostText =
-    "MOB NOT MONITORED — Dhruva's engine stopped sending updates. "
-    'Restart Dhruva.';
+    'MOB NOT MONITORED — the engine stopped updating. Restart Dhruva.';
 
 /// Told when stopping the sound failed.
 const mobSoundMayBeOnText = 'Sound may still be on — tap Silence again.';
@@ -100,17 +99,35 @@ class MobWatch extends ChangeNotifier {
   /// Stopping the sound failed: it may still be on.
   bool soundMayBeOn = false;
 
-  /// Marks the crew has moved or placed by hand this session. The engine's
-  /// state does not say so, and a hand-placed mark must not claim it was
-  /// "marked N min after the press". Lost on restart.
-  final Set<String> movedMarks = {};
-
   /// The mark whose position the crew is picking on the chart, or null.
   /// The chart shows a crosshair and "Place here" while it is set.
   String? placingId;
 
+  /// Why "Place mark by hand" could not start (a dialog or the anchor alarm
+  /// is in the way). Shown with the strip's urgent lines, for a while.
+  String? placeNotice;
+  Timer? _placeNoticeTimer;
+
+  /// Tell the crew why a place-by-hand request did nothing.
+  void sayPlaceBlocked(String why) {
+    placeNotice = why;
+    _placeNoticeTimer?.cancel();
+    _placeNoticeTimer = Timer(const Duration(seconds: 8), () {
+      placeNotice = null;
+      _notify();
+    });
+    _notify();
+  }
+
+  void _clearPlaceNotice() {
+    _placeNoticeTimer?.cancel();
+    _placeNoticeTimer = null;
+    placeNotice = null;
+  }
+
   /// Ask the chart to pick a point for mark [id].
   void startPlacing(String id) {
+    _clearPlaceNotice();
     placingId = id;
     _notify();
   }
@@ -198,6 +215,7 @@ class MobWatch extends ChangeNotifier {
     _recoveredSub?.cancel();
     _watchdog?.cancel();
     _resound?.cancel();
+    _placeNoticeTimer?.cancel();
     super.dispose();
   }
 
@@ -254,7 +272,7 @@ class MobWatch extends ChangeNotifier {
     }
     if (!s.active) {
       placingId = null;
-      movedMarks.clear();
+      _clearPlaceNotice();
       _watchdog?.cancel();
       _watchdog = null;
       _silent = false;
@@ -355,7 +373,7 @@ class MobWatch extends ChangeNotifier {
       }
     } catch (e) {
       if (!_soundOn) return;
-      soundError = 'THE MOB ALARM SOUND FAILED ($e). Stay on watch.';
+      soundError = 'MOB SOUND FAILED ($e). Stay on watch.';
       _notify();
     }
   }
@@ -484,7 +502,6 @@ class MobWatch extends ChangeNotifier {
     } catch (e) {
       return 'Could not move the mark: ${_errorText(e)}.';
     }
-    movedMarks.add(id);
     _readBack();
     return null;
   }

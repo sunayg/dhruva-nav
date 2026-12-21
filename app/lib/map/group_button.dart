@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
 
 /// What the button and the sheet call "no group".
 const allChartsName = 'All charts';
@@ -99,9 +100,8 @@ Future<String?> showGroupSheet(
   required List<ChartGroupDto> groups,
   required String? active,
 }) {
-  return showModalBottomSheet<String>(
+  return showDhruvaSheet<String>(
     context: context,
-    showDragHandle: true,
     isScrollControlled: true,
     builder: (sheet) {
       Widget item(String? id, String name) {

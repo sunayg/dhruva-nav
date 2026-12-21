@@ -27,6 +27,7 @@ MobStateDto _mob({
             number: 1,
             pressedAtMs: 0,
             pos: LatLonDto(lat: 10, lon: 70),
+            placedByHand: false,
             simulated: false,
           ),
         ]
@@ -550,6 +551,7 @@ void main() {
             pressedAtMs: 5,
             pos: LatLonDto(lat: 1, lon: 1),
             filledLateS: 7,
+            placedByHand: false,
             simulated: true,
             accuracyM: 3,
             lastKnown: LatLonDto(lat: 2, lon: 2),

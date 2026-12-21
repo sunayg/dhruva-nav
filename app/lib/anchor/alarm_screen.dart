@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_button.dart';
 import '../theme.dart';
 import '../widgets/simulator_banner.dart';
 import 'anchor_watch.dart';
@@ -16,7 +17,7 @@ class AlarmOverlay extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
-    this.mobButtonBelow = false,
+    this.onMob,
   });
 
   final AnchorWatch watch;
@@ -25,19 +26,14 @@ class AlarmOverlay extends StatelessWidget {
 
   /// The app hosts the one MOB button above this screen, at the bottom
   /// left. Keep that corner free, away from Stop.
-  final bool mobButtonBelow;
+  final VoidCallback? onMob;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: watch,
     builder: (context, _) {
       if (!watch.showAlarmScreen) return const SizedBox.shrink();
-      return _AlarmScreen(
-        watch: watch,
-        api: api,
-        mode: mode,
-        mobButtonBelow: mobButtonBelow,
-      );
+      return _AlarmScreen(watch: watch, api: api, mode: mode, onMob: onMob);
     },
   );
 }
@@ -47,13 +43,13 @@ class _AlarmScreen extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
-    this.mobButtonBelow = false,
+    this.onMob,
   });
 
   final AnchorWatch watch;
   final EngineApi api;
   final ColourModeDto mode;
-  final bool mobButtonBelow;
+  final VoidCallback? onMob;
 
   @override
   Widget build(BuildContext context) {
@@ -213,9 +209,9 @@ class _AlarmScreen extends StatelessWidget {
                 ),
               ),
             ),
-            // The MOB button (hosted by the app) sits at the bottom right,
-            // away from Stop, so a hold on Stop can never mark a MOB.
-            if (mobButtonBelow)
+            // The MOB button sits at the bottom right, away from Stop, so a
+            // hold on Stop can never mark a MOB.
+            if (onMob != null)
               SafeArea(
                 top: false,
                 child: Padding(
@@ -231,12 +227,8 @@ class _AlarmScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      SizedBox(
-                        width:
-                            DhruvaSizes.of(context).mobButton +
-                            DhruvaSizes.of(context).gapLarge,
-                        height: DhruvaSizes.of(context).mobButton,
-                      ),
+                      // No Overlay above this screen: no hover tooltip.
+                      MobButton(onPressed: onMob!, tooltip: false),
                     ],
                   ),
                 ),

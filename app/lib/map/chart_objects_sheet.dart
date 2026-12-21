@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
 
 /// The sheet of what a tap on a vector chart found: the cell, a warning if
 /// the cell may be out of date, and one expandable row per object. It is
@@ -16,9 +17,8 @@ Future<void> showChartObjectsSheet(BuildContext context, ObjectsAtDto found) {
   final maxHeight =
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
-  return showModalBottomSheet<void>(
+  return showDhruvaSheet<void>(
     context: context,
-    showDragHandle: true,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: maxHeight),
     builder: (sheet) => ChartObjectsSheet(cell: cell, objects: found.objects),

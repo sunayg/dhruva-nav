@@ -14,7 +14,7 @@ import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
-import 'mob/mob_button_layer.dart';
+import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
 import 'mob/mob_strip.dart';
 import 'mob/mob_watch.dart';
@@ -77,9 +77,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// Reaches the pages (pop back to the chart to pick a point).
   final _navKey = GlobalKey<NavigatorState>();
 
-  /// How far above the screen's bottom the chart's map area ends; the MOB
-  /// button keeps above the instrument strip.
-  final _chartBottom = ValueNotifier<double>(0);
+  /// Which routes are open, so a place-by-hand never closes a dialog.
+  final _routes = _RouteWatch();
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -116,7 +115,6 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _sizeNotifier.dispose();
     _bearingsNotifier.dispose();
     _foldedNotifier.dispose();
-    _chartBottom.dispose();
     super.dispose();
   }
 
@@ -160,8 +158,17 @@ class _DhruvaAppState extends State<DhruvaApp> {
     );
   }
 
-  /// Place mark [id] by hand: back to the chart, then pick a point there.
+  /// Place mark [id] by hand: close the pages and sheets that hide the chart
+  /// (never a dialog), then pick a point there.
   void _placeByHand(String id) {
+    if (_watch.showAlarmScreen) {
+      _mob.sayPlaceBlocked('Stop the anchor alarm first, then place the mark');
+      return;
+    }
+    if (_routes.hasDialog) {
+      _mob.sayPlaceBlocked('Close the open dialog first, then place the mark');
+      return;
+    }
     _navKey.currentState?.popUntil((r) => r.isFirst);
     _mob.startPlacing(id);
     _mob.showChart();
@@ -182,6 +189,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
       density: resolveUiSize(_sizeNotifier.value, defaultTargetPlatform),
     ),
     navigatorKey: _navKey,
+    navigatorObservers: [_routes],
     // The alarm screens, the MOB strip and the MOB button sit above every
     // page, sheet and dialog. The strip is a row above the pages (they move
     // down); MOB comes before the anchor alarm.
@@ -221,13 +229,14 @@ class _DhruvaAppState extends State<DhruvaApp> {
                 removeTop: error || strip,
                 child: Stack(
                   children: [
-                    ?child,
+                    if (child != null)
+                      MobScope(onPress: _mob.press, child: child),
                     Positioned.fill(
                       child: AlarmOverlay(
                         watch: _watch,
                         api: widget.api,
                         mode: _mode,
-                        mobButtonBelow: true,
+                        onMob: _mob.press,
                       ),
                     ),
                     Positioned.fill(
@@ -235,15 +244,6 @@ class _DhruvaAppState extends State<DhruvaApp> {
                         mob: _mob,
                         bearings: _bearingsNotifier,
                         onPlaceByHand: _placeByHand,
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: MobButtonLayer(
-                        onPressed: _mob.press,
-                        chartBottom: _chartBottom,
-                        changes: Listenable.merge([_mob, _watch]),
-                        coveredByScreen: () =>
-                            _watch.showAlarmScreen || mobFull,
                       ),
                     ),
                   ],
@@ -258,7 +258,6 @@ class _DhruvaAppState extends State<DhruvaApp> {
       api: widget.api,
       watch: _watch,
       mob: _mob,
-      mobBottom: _chartBottom,
       mode: _mode,
       onCycleMode: _cycleMode,
       modeListenable: _modeNotifier,
@@ -273,4 +272,29 @@ class _DhruvaAppState extends State<DhruvaApp> {
       gpsOff: widget.gpsOff,
     ),
   );
+}
+
+/// Keeps the open routes, to tell whether a dialog is up.
+class _RouteWatch extends NavigatorObserver {
+  final _routes = <Route<dynamic>>[];
+
+  bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _routes.add(route);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _routes.remove(route);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _routes.remove(route);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _routes.remove(oldRoute);
+    if (newRoute != null) _routes.add(newRoute);
+  }
 }

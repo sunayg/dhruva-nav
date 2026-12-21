@@ -12,8 +12,7 @@ import '../widgets/position_text.dart';
 import 'mob_watch.dart';
 
 const mobSavedErrorText = 'MOB NOT SAVED — will be lost if Dhruva closes';
-const mobStateLostText =
-    'MOB STATE LOST ON RESTART — mark again if still needed';
+const mobStateLostText = 'MOB STATE LOST — mark again if still needed';
 const mobSimulatorText = 'SIMULATOR ON — MOB uses the device GPS';
 const mobRestoredText = 'Restored after restart';
 const mobSimulatedText = 'SIMULATED';
@@ -108,22 +107,32 @@ bool mobGpsLost(MobStateDto s) =>
 bool mobNeedsPlacing(MobStateDto s) =>
     mobTarget(s)?.pos == null && mobTarget(s) != null;
 
-/// Every note about the MOB that must be read, most urgent first. The
-/// screen and the strip show the same lines.
-List<String> mobNotices(MobWatch mob) {
+/// The notes that must come first, before the label and the numbers, so a
+/// capped strip never scrolls them away: why a place-by-hand did nothing,
+/// state lost, monitor lost, the sound error, MOB NOT SAVED, GPS lost or poor
+/// accuracy. (The press error is shown just above them.)
+List<String> mobUrgentNotices(MobWatch mob) {
   final s = mob.state;
-  final target = mobTarget(s);
-  final placed = target != null && mob.movedMarks.contains(target.id);
   return [
-    if (s.saveError != null) mobSavedErrorText,
+    if (mob.placeNotice != null) mob.placeNotice!,
     if (s.causes.any((c) => c.kind == MobCauseKind.stateLost) ||
         mob.restoreError != null)
       mobStateLostText,
     if (mob.monitorLost) mobMonitorLostText,
     if (mob.soundError != null) mob.soundError!,
+    if (s.saveError != null) mobSavedErrorText,
     if (mobGpsLost(s)) mobGpsLostText,
     if (s.causes.any((c) => c.kind == MobCauseKind.poorAccuracy))
       mobPoorAccuracyText,
+  ];
+}
+
+/// The other notes about the MOB, after the numbers.
+List<String> mobOtherNotices(MobWatch mob) {
+  final s = mob.state;
+  final target = mobTarget(s);
+  final placed = target != null && target.placedByHand;
+  return [
     if (s.simulatorNote) mobSimulatorText,
     if (s.restored) mobRestoredText,
     if (target != null && target.simulated) mobSimulatedText,
@@ -144,6 +153,13 @@ List<String> mobNotices(MobWatch mob) {
       'Marked ${_lateMinutes(target.filledLateS!)} min after the press',
   ];
 }
+
+/// Every note about the MOB that must be read, most urgent first. The
+/// screen shows them in one list.
+List<String> mobNotices(MobWatch mob) => [
+  ...mobUrgentNotices(mob),
+  ...mobOtherNotices(mob),
+];
 
 int _lateMinutes(int seconds) {
   final m = _minutes(seconds);

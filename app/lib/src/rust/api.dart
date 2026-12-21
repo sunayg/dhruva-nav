@@ -804,6 +804,10 @@ class MobMarkDto {
 
   /// Whole seconds from the press to the fix that filled it, when > 0.
   final PlatformInt64? filledLateS;
+
+  /// The user placed this mark by hand (it was pending). It has no
+  /// "filled late" delay.
+  final bool placedByHand;
   final bool simulated;
   final double? accuracyM;
   final LatLonDto? lastKnown;
@@ -817,6 +821,7 @@ class MobMarkDto {
     required this.pressedAtMs,
     this.pos,
     this.filledLateS,
+    required this.placedByHand,
     required this.simulated,
     this.accuracyM,
     this.lastKnown,
@@ -830,6 +835,7 @@ class MobMarkDto {
       pressedAtMs.hashCode ^
       pos.hashCode ^
       filledLateS.hashCode ^
+      placedByHand.hashCode ^
       simulated.hashCode ^
       accuracyM.hashCode ^
       lastKnown.hashCode ^
@@ -845,6 +851,7 @@ class MobMarkDto {
           pressedAtMs == other.pressedAtMs &&
           pos == other.pos &&
           filledLateS == other.filledLateS &&
+          placedByHand == other.placedByHand &&
           simulated == other.simulated &&
           accuracyM == other.accuracyM &&
           lastKnown == other.lastKnown &&
