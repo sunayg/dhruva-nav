@@ -76,6 +76,58 @@ fn same_family(a: ChartKind, b: ChartKind) -> bool {
     a == b || (fixed_scale(a) && fixed_scale(b))
 }
 
+/// Whether the path names a base-map pack ("basemap" in it, any case).
+fn is_basemap_path(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().contains("basemap")
+}
+
+/// Whether a tile pack starts switched on, as OpenCPN decides it
+/// (`bytes`: the file size, if known; `group_only_packs`: the group holds
+/// nothing but packs; `chart_under`: a KAP or ENC lies under the pack).
+pub fn pack_starts_on(
+    pack: &ChartInfo,
+    bytes: Option<u64>,
+    group_only_packs: bool,
+    chart_under: bool,
+) -> bool {
+    is_basemap_path(&pack.path)
+        || !chart_under
+        || (group_only_packs && bytes.is_none_or(|b| (b >> 20) <= 5000))
+}
+
+/// The packs in `group` (all charts when `None`), not in `hidden`, that
+/// start switched off.
+pub fn starting_off(
+    active: &[Arc<dyn ChartSource>],
+    group: Option<&ChartGroup>,
+    hidden: &HashSet<PathBuf>,
+) -> HashSet<PathBuf> {
+    let in_scope: Vec<&Arc<dyn ChartSource>> = active
+        .iter()
+        .filter(|c| !hidden.contains(&c.info().path))
+        .filter(|c| group.is_none_or(|g| in_group(&c.info().path, g)))
+        .collect();
+    let group_only_packs = in_scope
+        .iter()
+        .filter(|c| !is_basemap_path(&c.info().path))
+        .all(|c| c.info().kind == ChartKind::MbTiles);
+    let fixed: Vec<&ChartInfo> = in_scope
+        .iter()
+        .map(|c| c.info())
+        .filter(|i| fixed_scale(i.kind))
+        .collect();
+    in_scope
+        .iter()
+        .filter(|c| c.info().kind == ChartKind::MbTiles)
+        .filter(|c| {
+            let i = c.info();
+            let under = fixed.iter().any(|f| f.bounds.intersects(&i.bounds));
+            !pack_starts_on(i, c.file_bytes(), group_only_packs, under)
+        })
+        .map(|c| c.info().path.clone())
+        .collect()
+}
+
 /// Scale (1:N) of a tile at zoom `z`.
 pub fn view_scale(z: u8) -> f64 {
     Z0_SCALE / 2f64.powi(i32::from(z))
@@ -267,6 +319,16 @@ impl Quilt {
                 || v <= 20.0 * f64::from(c.coarsest_scale())
                 || c.tile_count().is_none_or(|n| n <= 500)
         });
+        // A base-map pack gives way to charts once zoomed in past four
+        // times its scale, where a KAP or ENC is drawn too.
+        if out.iter().any(|c| fixed_scale(c.info().kind)) {
+            out.retain(|c| {
+                let i = c.info();
+                i.kind != ChartKind::MbTiles
+                    || !is_basemap_path(&i.path)
+                    || v >= f64::from(i.scale) / 4.0
+            });
+        }
 
         let mut maps: Vec<Arc<dyn ChartSource>> = candidates
             .iter()

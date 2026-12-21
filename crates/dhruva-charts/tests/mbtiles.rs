@@ -728,3 +728,41 @@ fn tile_with_a_damaged_child_is_cached() {
     assert!(Arc::ptr_eq(&a, &b), "second request redrew the tile");
     assert_eq!(r.chart_failures(), 1);
 }
+
+#[test]
+fn overlay_type_read_from_metadata() {
+    let tile = encode(&solid([1, 2, 3, 255]), ImageFormat::Png);
+    for (v, want) in [
+        ("overlay", true),
+        ("OverLay", true),
+        ("baselayer", false),
+        ("", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let p = make(&dir, &[("type", v)], &[(2, 0, 0, tile.clone())]);
+        assert_eq!(
+            MbTilesChart::open(&p).unwrap().is_overlay_pack(),
+            want,
+            "{v:?}"
+        );
+    }
+    // No `type` key: not an overlay.
+    let dir = TempDir::new().unwrap();
+    let p = make(&dir, &[], &[(2, 0, 0, tile)]);
+    assert!(!MbTilesChart::open(&p).unwrap().is_overlay_pack());
+}
+
+#[test]
+fn file_bytes_is_file_length() {
+    let dir = TempDir::new().unwrap();
+    let p = make(
+        &dir,
+        &[],
+        &[(2, 0, 0, encode(&solid([1, 2, 3, 255]), ImageFormat::Png))],
+    );
+    let chart = MbTilesChart::open(&p).unwrap();
+    assert_eq!(
+        chart.file_bytes(),
+        Some(std::fs::metadata(&p).unwrap().len())
+    );
+}

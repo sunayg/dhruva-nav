@@ -2,7 +2,10 @@
 
 //! Quilt selection: which charts a tile draws at a zoom (OpenCPN scale ranges).
 
-use dhruva_charts::quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings, in_group, view_scale};
+use dhruva_charts::quilt::{
+    ChartGroup, GroupElement, Quilt, QuiltSettings, in_group, pack_starts_on, starting_off,
+    view_scale,
+};
 use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px};
 use std::collections::HashSet;
@@ -456,4 +459,179 @@ fn equal_scale_packs_choose_by_group() {
         });
         assert_eq!(got, vec![keep.to_string()], "not {other}");
     }
+}
+
+// ---- When a pack starts on; the basemap cut ----
+
+/// A tile pack at a given path, bounds and file size.
+struct SizedPack {
+    info: ChartInfo,
+    bytes: Option<u64>,
+}
+
+impl ChartSource for SizedPack {
+    fn info(&self) -> &ChartInfo {
+        &self.info
+    }
+    fn file_bytes(&self) -> Option<u64> {
+        self.bytes
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        Ok(())
+    }
+}
+
+fn sized_pack(path: &str, scale: u32, bounds: Bounds, bytes: Option<u64>) -> Arc<dyn ChartSource> {
+    Arc::new(SizedPack {
+        info: ChartInfo {
+            path: PathBuf::from(path),
+            name: path.into(),
+            kind: ChartKind::MbTiles,
+            bounds,
+            scale,
+        },
+        bytes,
+    })
+}
+
+fn box_at(south: f64, west: f64, north: f64, east: f64) -> Bounds {
+    Bounds {
+        south,
+        west,
+        north,
+        east,
+    }
+}
+
+fn pack_info(path: &str) -> ChartInfo {
+    sized_pack(path, 50_000, world(), None).info().clone()
+}
+
+#[test]
+fn pack_alone_starts_on_in_mixed_group() {
+    // The KAP is far from the pack.
+    let kap = bsb_at(25_000, box_at(10.0, 10.0, 11.0, 11.0));
+    let p = sized_pack(
+        "/p/sat.mbtiles",
+        50_000,
+        box_at(40.0, 40.0, 41.0, 41.0),
+        None,
+    );
+    let off = starting_off(&[kap, p], None, &HashSet::new());
+    assert!(off.is_empty(), "{off:?}");
+}
+
+#[test]
+fn pack_over_kap_starts_off() {
+    let kap = bsb_at(25_000, box_at(10.0, 10.0, 11.0, 11.0));
+    let p = sized_pack(
+        "/p/sat.mbtiles",
+        50_000,
+        box_at(10.5, 10.5, 12.0, 12.0),
+        None,
+    );
+    let off = starting_off(&[kap, p], None, &HashSet::new());
+    assert_eq!(off, HashSet::from([PathBuf::from("/p/sat.mbtiles")]));
+}
+
+#[test]
+fn pack_starts_on_in_packs_only_group() {
+    let a = sized_pack("/p/a.mbtiles", 50_000, world(), Some(10 << 20));
+    let b = sized_pack("/p/b.mbtiles", 50_000, world(), Some(10 << 20));
+    assert!(starting_off(&[a, b], None, &HashSet::new()).is_empty());
+    // The rule itself: packs only, a small pack, even with a chart under.
+    assert!(pack_starts_on(
+        &pack_info("/p/a.mbtiles"),
+        Some(10 << 20),
+        true,
+        true
+    ));
+    assert!(pack_starts_on(&pack_info("/p/a.mbtiles"), None, true, true));
+    // Mixed group, chart under: off.
+    assert!(!pack_starts_on(
+        &pack_info("/p/a.mbtiles"),
+        Some(10 << 20),
+        false,
+        true
+    ));
+}
+
+#[test]
+fn big_pack_starts_off_even_in_packs_only_group() {
+    let i = pack_info("/p/big.mbtiles");
+    assert!(!pack_starts_on(&i, Some(5001 << 20), true, true));
+    assert!(pack_starts_on(&i, Some(5000 << 20), true, true));
+}
+
+#[test]
+fn basemap_path_starts_on_any_case() {
+    let i = pack_info("/c/BaseMap/x.mbtiles");
+    assert!(pack_starts_on(&i, Some(9000 << 20), false, true));
+    let kap = bsb(25_000);
+    let p = sized_pack("/c/BaseMap/x.mbtiles", 50_000, world(), Some(9000 << 20));
+    assert!(starting_off(&[kap, p], None, &HashSet::new()).is_empty());
+}
+
+#[test]
+fn starting_off_ignores_hidden_charts_and_other_groups() {
+    let kap = bsb_at(25_000, box_at(10.0, 10.0, 11.0, 11.0));
+    let p = sized_pack(
+        "/p/sat.mbtiles",
+        50_000,
+        box_at(10.5, 10.5, 12.0, 12.0),
+        None,
+    );
+    // The KAP the pack would sit on is hidden: the pack is alone.
+    let hidden = HashSet::from([kap.info().path.clone()]);
+    assert!(starting_off(&[kap.clone(), p.clone()], None, &hidden).is_empty());
+    // The KAP is outside the group: also alone.
+    let g = ChartGroup {
+        id: "g".into(),
+        name: "g".into(),
+        elements: vec![GroupElement {
+            path: PathBuf::from("/p"),
+            excluded: vec![],
+        }],
+    };
+    assert!(starting_off(&[kap, p], Some(&g), &HashSet::new()).is_empty());
+}
+
+#[test]
+fn basemap_pack_cut_past_four_times_only_over_charts() {
+    let z = 12; // view scale about 136 500
+    let _ = z;
+    // Pack scale 50 000: cut when view < 12 500, i.e. zoom 15 (17 066).
+    // zoom 16 -> 8 533 < 12 500.
+    let zc = 16u8;
+    assert!(view_scale(zc) < 12_500.0 && view_scale(zc - 1) > 12_500.0);
+    let kap = bsb(10_000);
+    let bm = sized_pack("/c/basemap.mbtiles", 50_000, world(), None);
+    let all = vec![kap.clone(), bm.clone()];
+    let q = Quilt::new(&all, QuiltSettings::default());
+    let names = |v: Vec<Arc<dyn ChartSource>>| -> Vec<String> {
+        v.iter().map(|c| c.info().name.clone()).collect()
+    };
+    // Past the cut, over a KAP: pack gone.
+    let out = names(q.select(&all, zc));
+    assert!(!out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    assert!(out.contains(&"10000.kap".to_string()), "{out:?}");
+    // Not yet past the cut: pack still there.
+    let out = names(q.select(&all, zc - 1));
+    assert!(out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    // No KAP: still selected past the cut.
+    let only = vec![bm];
+    let q = Quilt::new(&only, QuiltSettings::default());
+    let out = names(q.select(&only, zc));
+    assert!(out.contains(&"/c/basemap.mbtiles".to_string()), "{out:?}");
+    // A pack without "basemap" in its path is not cut.
+    let sat = sized_pack("/c/sat.mbtiles", 50_000, world(), None);
+    let all = vec![kap, sat];
+    let q = Quilt::new(&all, QuiltSettings::default());
+    let out = names(q.select(&all, zc));
+    assert!(out.contains(&"/c/sat.mbtiles".to_string()), "{out:?}");
 }

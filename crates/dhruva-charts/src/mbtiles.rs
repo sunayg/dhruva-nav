@@ -46,6 +46,10 @@ pub struct MbTilesChart {
     /// Tile count as OpenCPN takes it, counted on first use.
     tile_count: OnceLock<Option<u64>>,
     path: PathBuf,
+    /// Metadata `type` is `overlay` (any case).
+    overlay: bool,
+    /// File length when opened.
+    bytes: Option<u64>,
 }
 
 impl Drop for MbTilesChart {
@@ -176,6 +180,10 @@ impl MbTilesChart {
             id: next_chart_id(),
             tile_count: OnceLock::new(),
             path: path.to_path_buf(),
+            overlay: meta
+                .get("type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("overlay")),
+            bytes: std::fs::metadata(path).ok().map(|m| m.len()),
         })
     }
 
@@ -485,6 +493,14 @@ impl ChartSource for MbTilesChart {
     /// `None` if the database cannot be read.
     fn tile_count(&self) -> Option<u64> {
         *self.tile_count.get_or_init(|| self.count_tiles().ok())
+    }
+
+    fn is_overlay_pack(&self) -> bool {
+        self.overlay
+    }
+
+    fn file_bytes(&self) -> Option<u64> {
+        self.bytes
     }
 
     fn coarsest_scale(&self) -> u32 {
