@@ -2,6 +2,8 @@
 
 #[path = "support/bsb_writer.rs"]
 mod bsb_writer;
+#[path = "../../dhruva-cm93/tests/support/cm93_writer.rs"]
+mod cm93_writer;
 #[path = "support/gshhs_writer.rs"]
 mod gshhs_writer;
 
@@ -600,4 +602,156 @@ fn unreadable_lists_a_subfolder_without_read_permission() {
         return;
     }
     assert_eq!(r.unreadable, vec![locked]);
+}
+
+// ---- CM93 sets ----
+
+fn cm93_cell(level: char, index: i32) -> Vec<u8> {
+    cm93_writer::CellWriter::new(level, index).bytes()
+}
+
+/// A set at `root` with one E cell. No dictionary.
+fn write_cm93_root(root: &Path) {
+    let cells = [("20261221/E/00000000.E", cm93_cell('E', 4_200_300))];
+    let cells: Vec<(&str, Vec<u8>)> = cells.iter().map(|(p, b)| (*p, b.clone())).collect();
+    cm93_writer::write_set(root, false, &cells);
+}
+
+/// The made-up dictionary files, copied into `dir`.
+fn copy_dict(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict");
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+}
+
+#[test]
+fn cm93_set_is_one_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    copy_dict(&root);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let charts = rep.catalog.charts();
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].kind, ChartKind::Cm93);
+    assert_eq!(charts[0].name, "CM93: cm93");
+}
+
+#[test]
+fn nested_root_not_added_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    write_cm93_root(&root.join("copy"));
+    copy_dict(&root);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+#[test]
+fn cm93_sets_lists_the_set() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    copy_dict(&root);
+    solid_kap(
+        &d.path().join("a.kap"),
+        tile_bounds(TileId {
+            z: 8,
+            x: 140,
+            y: 100,
+        }),
+        [1, 2, 3],
+        500_000,
+    );
+    let rep = scan(d.path());
+    assert_eq!(rep.catalog.charts().len(), 2);
+    let sets = rep.catalog.cm93_sets();
+    assert_eq!(sets.len(), 1);
+    assert!(sets[0].as_cm93().is_some());
+    assert_eq!(sets[0].info().kind, ChartKind::Cm93);
+}
+
+#[test]
+fn dictionary_in_parent_folder_opens() {
+    let d = tempfile::tempdir().unwrap();
+    copy_dict(d.path());
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}
+
+#[test]
+fn dictionary_above_the_scanned_folder_is_not_used() {
+    let d = tempfile::tempdir().unwrap();
+    copy_dict(d.path());
+    let top = d.path().join("charts");
+    write_cm93_root(&top.join("cm93"));
+    let rep = scan(&top);
+    assert!(rep.catalog.cm93_sets().is_empty());
+    assert_eq!(rep.errors.len(), 1);
+}
+
+#[test]
+fn rootlike_folder_without_dictionary_loads_kaps() {
+    let d = tempfile::tempdir().unwrap();
+    let sub = d.path().join("20261221/A");
+    fs::create_dir_all(&sub).unwrap();
+    solid_kap(
+        &sub.join("chart.kap"),
+        tile_bounds(TileId {
+            z: 8,
+            x: 140,
+            y: 100,
+        }),
+        [1, 2, 3],
+        500_000,
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert_eq!(rep.catalog.charts()[0].kind, ChartKind::Bsb);
+}
+
+#[test]
+fn rootlike_folder_with_cell_files_and_no_dictionary_errors_once() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    let rep = scan(d.path());
+    assert!(rep.catalog.charts().is_empty());
+    assert_eq!(rep.errors.len(), 1);
+    assert_eq!(rep.errors[0].0, root);
+    assert!(matches!(
+        &rep.errors[0].1,
+        ChartError::Unsupported(m) if m == "CM93 set without its dictionary files"
+    ));
+}
+
+#[test]
+fn cm93_set_that_fails_to_open_is_one_named_error() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("cm93");
+    write_cm93_root(&root);
+    copy_dict(&root);
+    // An opener that refuses the folder, as `Cm93Set::open` can.
+    let want = root.clone();
+    let open = move |p: &Path| -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+        if p == want {
+            Some(Err(ChartError::Corrupt("no".into())))
+        } else {
+            None
+        }
+    };
+    let rep = Catalog::scan_with(&[d.path().to_path_buf()], &open);
+    assert_eq!(rep.errors.len(), 1);
+    assert_eq!(rep.errors[0].0, root);
+    assert!(rep.catalog.charts().is_empty());
 }

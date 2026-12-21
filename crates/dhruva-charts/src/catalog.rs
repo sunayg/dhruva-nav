@@ -9,11 +9,13 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
+use crate::cm93::Cm93Set;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
+use dhruva_cm93::Dictionary;
 use dhruva_core::{TileId, tile_bounds};
 use dhruva_s57::UpdateIssueKind;
 use std::collections::HashSet;
@@ -128,14 +130,23 @@ impl Catalog {
         Self::scan_with(dirs, &move |p: &Path| Catalog::open_file(p, &cache))
     }
 
-    /// Open one file as a chart by its extension; `None` if it is not a
-    /// chart file. Only S-57 base cells (`.000`) are opened; update files
+    /// Open one file as a chart by its extension, or a folder as a CM93
+    /// set; `None` if it is not a chart. A folder is a set only when a
+    /// dictionary is found in it or above it. Only S-57 base cells (`.000`) are opened; update files
     /// (`.001` ...) are not charts. ENC cells are loaded into `cells`.
     #[doc(hidden)]
     pub fn open_file(
         p: &Path,
         cells: &Arc<PreparedCache>,
     ) -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+        if p.is_dir() {
+            // The walk has already found a dictionary at or below its top
+            // folder; this finds the same one (nearest first).
+            let dict_dir = Dictionary::find(p, Path::new("/"))?;
+            return Some(
+                Cm93Set::open(p, &dict_dir, cells).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
+            );
+        }
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -158,6 +169,7 @@ impl Catalog {
         let mut unreadable = Vec::new();
         for d in dirs {
             let mut w = Walk {
+                top: d,
                 open,
                 errors: &mut errors,
                 seen: &mut seen,
@@ -213,6 +225,15 @@ impl Catalog {
         (paths(over), paths(rest))
     }
 
+    /// Every CM93 set in the catalog.
+    pub fn cm93_sets(&self) -> Vec<Arc<dyn ChartSource>> {
+        self.entries
+            .iter()
+            .filter(|e| e.source.as_cm93().is_some())
+            .map(|e| e.source.clone())
+            .collect()
+    }
+
     /// The quilt of all charts in the catalog under `settings`.
     pub fn quilt(&self, settings: QuiltSettings) -> Quilt {
         let all: Vec<Arc<dyn ChartSource>> =
@@ -255,6 +276,9 @@ impl Catalog {
 
 /// State shared by the whole walk.
 struct Walk<'a> {
+    /// The chart folder this walk started in; dictionaries are looked for
+    /// no higher than this.
+    top: &'a Path,
     open: &'a FileOpener,
     errors: &'a mut Vec<(PathBuf, ChartError)>,
     seen: &'a mut HashSet<PathBuf>,
@@ -287,6 +311,31 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         Err(e) => {
             w.fail(dir, e);
             return;
+        }
+    }
+    if looks_like_cm93_root(dir) {
+        if Dictionary::find(dir, w.top).is_some() {
+            match catch_panic(|| Ok((w.open)(dir))) {
+                Ok(Some(Ok(source))) => {
+                    cat.entries.push(Entry {
+                        source,
+                        shapefile_basemap: false,
+                        builtin: false,
+                    });
+                    return;
+                }
+                Ok(Some(Err(e))) | Err(e) => {
+                    w.errors.push((dir.to_path_buf(), e));
+                    return;
+                }
+                // Not really a set: walk on.
+                Ok(None) => {}
+            }
+        } else if has_cm93_cell_files(dir) {
+            w.errors.push((
+                dir.to_path_buf(),
+                ChartError::Unsupported("CM93 set without its dictionary files".into()),
+            ));
         }
     }
     let rd = match fs::read_dir(dir) {
@@ -383,4 +432,83 @@ fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBu
         };
         errors.push((path.with_file_name(&issue.file), error));
     }
+}
+
+/// Most eight-digit folders, and most entries in each, that
+/// [`looks_like_cm93_root`] reads.
+const ROOT_PROBE_BLOCKS: usize = 16;
+const ROOT_PROBE_ENTRIES: usize = 16;
+
+fn is_block_name(name: &str) -> bool {
+    name.len() == 8 && name.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `dir` has an eight-digit sub-folder holding a one-letter `Z` or `A`-`G`
+/// folder (any case). Cheap: it reads `dir` and a few entries of at most a
+/// few of its eight-digit sub-folders.
+fn looks_like_cm93_root(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut probed = 0;
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        if !name.to_str().is_some_and(is_block_name) || !ent.path().is_dir() {
+            continue;
+        }
+        probed += 1;
+        if let Ok(inner) = fs::read_dir(ent.path()) {
+            for l in inner.flatten().take(ROOT_PROBE_ENTRIES) {
+                let n = l.file_name();
+                let is_level = n.to_str().is_some_and(|n| {
+                    matches!(n.as_bytes(), [c] if matches!(c.to_ascii_uppercase(), b'Z' | b'A'..=b'G'))
+                });
+                if is_level && l.path().is_dir() {
+                    return true;
+                }
+            }
+        }
+        if probed >= ROOT_PROBE_BLOCKS {
+            break;
+        }
+    }
+    false
+}
+
+/// A file name like a cell: `^[0-9A-Z][0-9]{7}\.[ZA-G](\.xz)?$`, any case.
+fn is_cm93_cell_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let tail = match b.len() {
+        10 => &b[8..],
+        13 if b[10..].eq_ignore_ascii_case(b".xz") => &b[8..10],
+        _ => return false,
+    };
+    b[0].is_ascii_alphanumeric()
+        && b[1..8].iter().all(u8::is_ascii_digit)
+        && tail[0] == b'.'
+        && matches!(tail[1].to_ascii_uppercase(), b'Z' | b'A'..=b'G')
+}
+
+/// `dir` holds a file named like a CM93 cell, directly or one or two
+/// folders down (`<block>/<level>/<cell>`).
+fn has_cm93_cell_files(dir: &Path) -> bool {
+    fn scan(dir: &Path, levels_left: usize) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return false;
+        };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let name = ent.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if path.is_dir() {
+                if levels_left > 0 && scan(&path, levels_left - 1) {
+                    return true;
+                }
+            } else if is_cm93_cell_name(name) {
+                return true;
+            }
+        }
+        false
+    }
+    scan(dir, 2)
 }
