@@ -397,13 +397,15 @@ charts on top"). From the top down:
 
 1. Overlays: tides now, later AIS, a grid and plugin layers. Always above
    everything, with the boat, routes, marks and the anchor ring.
-2. Official charts: vector charts (ENC) and KAPs.
-3. Tile packs (MBTiles: satellite, OSM and the like).
-4. CM93, when Dhruva reads it (not built yet; it goes here).
-5. The base map (GSHHG or a shapefile base map).
+2. Overlay packs: tile packs whose metadata says `type=overlay`. They are
+   see-through, like OpenSeaMap seamarks. They start off (below).
+3. Official charts: vector charts (ENC) and KAPs.
+4. Tile packs (MBTiles: satellite, OSM and the like).
+5. CM93, when Dhruva reads it (not built yet; it goes here).
+6. The base map (GSHHG or a shapefile base map).
 
-A pack shows only where no official chart has data. A finer pack never
-draws over a coarser KAP.
+A normal pack shows only where no official chart has data. A finer pack
+never draws over a coarser KAP.
 
 **Dhruva differs from OpenCPN here, by the user's choice.** OpenCPN draws
 packs after all other charts, on top of them: `RenderCharts`, then
@@ -432,14 +434,19 @@ My calls (2026-12-21, after the layer order changed; each can be undone):
   in more than 4 times past its scale, so vector charts show through
   (`gui/src/gl_chart_canvas.cpp:4565-4574`). The charts are already on
   top here, so the cut would only drop to the base map in a chart's gaps.
-- **`type=overlay` packs** (metadata `type=overlay`, read in `mbtiles.rs`)
-  stay with the packs, drawn after the other packs, so they are on top
-  of them but still under the official charts. As in OpenCPN, packs are
-  drawn in two passes, ordinary then `type=overlay`
-  (`gui/src/gl_chart_canvas.cpp:4670-4684`), and within each pass the most
-  detailed pack is drawn last, on top (`gui/src/gl_chart_canvas.cpp:4674-4683`).
-  A seamark overlay pack is therefore hidden wherever an official chart
-  has data; that follows the user's order.
+- **`type=overlay` packs go on top of the official charts and start off**
+  (decided by the user, 2026-12-21). They are see-through by design, so
+  drawn on top they add marks without hiding the chart. Within the
+  overlay packs the most detailed is drawn last, on top, as in OpenCPN
+  (`gui/src/gl_chart_canvas.cpp:4674-4683`). Normal packs are drawn coarse
+  to fine as well, under the charts.
+- An overlay pack's switch is in "Charts here", like any chart, and lasts
+  until the app closes. At each start it is off again. (My call: the
+  group button's mark means "some charts switched off"; an overlay pack
+  that is off, or switched on, does not set it.)
+- Overlay packs are picked on their own: they never limit or cut another
+  chart's range, and normal charts never limit them. (My call: a
+  see-through layer must not change which charts are drawn.)
 - Dimming: Dusk 0.8 and Night 0.3, as in OpenCPN
   (`gui/src/mbtiles/mbtiles.cpp:790-800`). Before, Dhruva dimmed only at
   Night, to a quarter. At Night white becomes dark grey; nothing is drawn
@@ -448,13 +455,21 @@ My calls (2026-12-21, after the layer order changed; each can be undone):
   are the reference charts, picked by `Quilt::select` as today.
 
 How it is drawn (left mostly to the builder):
-- Packs stay in the raster chart tile (`render_png`). Its order is: sea,
-  base maps, packs (ordinary, then `type=overlay`, each coarse to fine),
-  then KAPs coarse to fine, each clipped out where a selected ENC of equal
-  or finer scale covers, as today. `VectorChartLayer` stays above the
-  raster tile, so ENCs cover the packs too. One tile per position, so the
-  tile work and caches are as today. The headless
-  `render_tile_with_vectors` gets the same order for free.
+- Normal packs stay in the raster chart tile (`render_png`). Its order
+  is: sea, base maps, packs coarse to fine, then KAPs coarse to fine,
+  each clipped out where a selected ENC of equal or finer scale covers,
+  as today. `VectorChartLayer` stays above the raster tile, so ENCs cover
+  the packs too.
+- Overlay packs get a tile layer of their own, above `VectorChartLayer`
+  and below the overlays (tides, boat, routes). The engine gives an
+  overlay tile apart from the chart tile:
+  - it starts transparent;
+  - it is "no tile" where no overlay pack is picked;
+  - it has its own bounded cache, and the layer is part of the cache key
+    on both sides (Rust and the Dart `EngineTileImage`);
+  - the app has the layer in its tree only while the engine says an
+    overlay pack is on, so with none on the cost is as today.
+  The headless `render_tile_with_vectors` paints it over the vectors.
 - Packs never cut a KAP or the vector layer, and are never in a clip
   mask (`vector_cells_for` in `render.rs`, as today).
 - The engine works out an effective hidden set when it builds the quilt:
@@ -483,7 +498,10 @@ How it is drawn (left mostly to the builder):
   path is `InvalidInput`. Switching off the last chart that is on at that
   centre is refused with `InvalidInput`.
 - Switch all back on, and "is any chart switched off this session" (for
-  the mark on the group button).
+  the mark on the group button). Neither touches overlay packs: "Switch
+  all back on" leaves them as they are (my call).
+- Read the overlay tile, and "is any overlay pack on" (for the app's
+  overlay pack layer).
 - `set_active_chart_group`, `group_covers` and the restore in `open`
   accept `auto:` ids. `save_chart_group` and `delete_chart_group` refuse
   them with `InvalidInput`.
@@ -540,9 +558,13 @@ Rust, `dhruva-charts`:
   - the pack shows where no KAP has data, over the base map;
   - with vectors painted (`render_tile_with_vectors`), an ENC pixel hides
     a pack pixel;
-  - `type=overlay` packs are drawn after ordinary ones;
   - the most detailed pack is drawn last among packs;
-  - every pack starts on.
+  - every normal pack starts on; every overlay pack starts off;
+  - an overlay pack is not in the chart tile; it is in the overlay tile,
+    which is transparent where it has no data and "no tile" where no
+    overlay pack is picked; with vectors painted, an overlay pixel is
+    over an ENC pixel;
+  - an overlay pack does not change which charts the chart tile picks.
 - Session off: a switched-off KAP is not selected, and does not limit
   another chart's range; a vector cell switched off is not in
   `vector_cells_for`.
@@ -630,6 +652,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
 11. Layer order, top down: overlays; official charts (ENC and KAP); tile
     packs; CM93 when it comes; the base map. "Official charts on top."
     This differs from OpenCPN and keeps ruling R22.
+12. `type=overlay` packs (see-through, like OpenSeaMap seamarks) go on top
+    of the official charts, and start off at each start.
 
 ## Review
 
