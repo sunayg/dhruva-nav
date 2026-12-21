@@ -174,15 +174,23 @@ fn parse_bytes_never_panics_whole_file() {
 }
 
 /// Every number in the ASCII header, replaced by 0, 1, huge, negative and
-/// random values: counts and sizes drive the allocations.
+/// random values: counts and sizes drive the allocations. The file keeps its
+/// length and the binary tables stay at `[HEADER SIZE]`: a longer line takes
+/// room from the zero padding after the end marker, a shorter one adds zeros.
+/// (`HEADER SIZE` itself is mutated too; its tables stay where they were.)
 #[test]
 fn header_numbers_never_panic() {
     let (base, a) = short_ticon();
+    let tables_at = 4096;
+    assert!(a < tables_at && base.len() > tables_at);
     let head = String::from_utf8_lossy(&base[..a]).into_owned();
     let mut s = 0x0bad_5eed_0bad_5eedu64;
-    let mut tried = 0;
-    for line in head.lines() {
-        let Some((key, val)) = line.split_once("] = ") else {
+    let (mut tried, mut ok, mut in_records) = (0, 0, 0);
+    let mut pos = 0;
+    for line in head.split_inclusive('\n') {
+        let start = pos;
+        pos += line.len();
+        let Some((key, val)) = line.trim_end().split_once("] = ") else {
             continue;
         };
         if val.trim().parse::<i64>().is_err() {
@@ -201,14 +209,43 @@ fn header_numbers_never_panic() {
             &random,
             &random_big,
         ] {
-            let text = head.replace(line, &format!("{key}] = {new}"));
-            let mut v = text.into_bytes();
+            let new_line = format!("{key}] = {new}\n");
+            let mut v = Vec::with_capacity(base.len());
+            v.extend_from_slice(&base[..start]);
+            v.extend_from_slice(new_line.as_bytes());
+            v.extend_from_slice(&base[pos..a]);
+            // Back to the original length, from or into the zero padding
+            // after "\n" that follows the end marker.
+            let want = base.len();
+            let new_a = start + new_line.len() + (a - pos);
             v.extend_from_slice(&base[a..]);
+            if v.len() > want {
+                let cut = v.len() - want;
+                let from = new_a + 1;
+                assert!(v[from..from + cut].iter().all(|&b| b == 0), "padding");
+                v.drain(from..from + cut);
+            } else {
+                let at = new_a + 1;
+                let pad = want - v.len();
+                v.splice(at..at, std::iter::repeat_n(0u8, pad));
+            }
+            assert_eq!(v.len(), base.len());
+            assert_eq!(&v[tables_at..], &base[tables_at..], "tables moved");
             // Any result is fine; a panic or a huge allocation is not.
-            let _ = dhruva_tides::parse_bytes("header.tcd", &v);
+            match dhruva_tides::parse_bytes("header.tcd", &v) {
+                Ok(_) => ok += 1,
+                Err(dhruva_tides::TideError::Format {
+                    place: dhruva_tides::Place::Record(_),
+                    ..
+                }) => in_records += 1,
+                Err(_) => {}
+            }
             tried += 1;
         }
     }
-    println!("{tried} header variants");
+    println!(
+        "{tried} header variants: {ok} parse, {in_records} fail in a record, rest fail in the header or tables"
+    );
     assert!(tried > 100, "found too few numeric keys: {tried}");
+    assert!(ok + in_records > 50, "too few variants get past the header");
 }
