@@ -10,3 +10,4 @@ dhruva-core = { path = "../dhruva-core" }
 
 [dev-dependencies]
 tempfile.workspace = true
+serde_json.workspace = true
