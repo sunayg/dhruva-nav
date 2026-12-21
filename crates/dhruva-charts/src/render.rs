@@ -23,18 +23,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CACHE_TILES: usize = 512;
+const PACK_CACHE_TILES: usize = 256;
 const MAX_ZOOM: u8 = 22;
 /// Coverage rings are cut to the tile plus this margin (px) before filling
 /// the clip mask, so far-off vertices never reach the rasteriser.
 const MASK_MARGIN_PX: f64 = 16.0;
 
 type Cache = LruCache<(TileId, ColourMode), Arc<Vec<u8>>>;
+/// `None` is a cached "no pack here".
+type PackCache = LruCache<(TileId, ColourMode), Option<Arc<Vec<u8>>>>;
+
+/// Tile packs (MBTiles) draw in a layer of their own, over the charts.
+fn is_pack(c: &Arc<dyn ChartSource>) -> bool {
+    c.info().kind == ChartKind::MbTiles
+}
+
+fn check_tile(tile: TileId) -> Result<(), ChartError> {
+    if tile.z > MAX_ZOOM
+        || u64::from(tile.x) >= 1u64 << tile.z
+        || u64::from(tile.y) >= 1u64 << tile.z
+    {
+        return Err(ChartError::Unsupported("tile out of range".into()));
+    }
+    Ok(())
+}
 
 /// Draws tiles from a [`Catalog`]. Safe to call from several threads.
 pub struct TileRenderer {
     catalog: Arc<Catalog>,
     quilt: Quilt,
     cache: Mutex<Cache>,
+    pack_cache: Mutex<PackCache>,
     chart_failures: AtomicU64,
 }
 
@@ -45,6 +64,9 @@ impl TileRenderer {
             catalog,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(CACHE_TILES).expect("non-zero"),
+            )),
+            pack_cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(PACK_CACHE_TILES).expect("non-zero"),
             )),
             chart_failures: AtomicU64::new(0),
         }
@@ -93,12 +115,7 @@ impl TileRenderer {
     /// fine, each clipped out where a selected ENC of equal or finer scale
     /// covers. A chart that fails (or panics) is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
-        if tile.z > MAX_ZOOM
-            || u64::from(tile.x) >= 1u64 << tile.z
-            || u64::from(tile.y) >= 1u64 << tile.z
-        {
-            return Err(ChartError::Unsupported("tile out of range".into()));
-        }
+        check_tile(tile)?;
         let key = (tile, mode);
         if let Some(hit) = self.lock().get(&key) {
             return Ok(hit.clone());
@@ -116,7 +133,11 @@ impl TileRenderer {
         // Charts come coarse to fine, so each raster chart is clipped by a
         // shorter tail of `encs`: one mask per tail length, built lazily.
         let mut mask_for: Option<(usize, Clip)> = None;
-        for chart in charts.iter().filter(|c| c.as_vector().is_none()) {
+        // Packs are never drawn here, nor in a clip mask: see `render_pack_png`.
+        for chart in charts
+            .iter()
+            .filter(|c| c.as_vector().is_none() && !is_pack(c))
+        {
             let scale = chart.info().scale;
             let first = encs.partition_point(|e| e.info().scale > scale);
             let over = &encs[first..];
@@ -161,6 +182,64 @@ impl TileRenderer {
             cache.put(key, png.clone());
         }
         Ok(png)
+    }
+
+    /// PNG bytes of the tile packs for `tile`, on a transparent canvas, or
+    /// `None` when no pack is selected. The app draws it over the charts.
+    /// Two passes: base packs, then overlay packs; each coarse to fine, so
+    /// the finest pack is drawn last. A pack that fails (or panics) is
+    /// skipped for that tile.
+    pub fn render_pack_png(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        check_tile(tile)?;
+        let key = (tile, mode);
+        if let Some(hit) = self.lock_packs().get(&key) {
+            return Ok(hit.clone());
+        }
+        let packs: Vec<Arc<dyn ChartSource>> = self
+            .catalog
+            .charts_for(tile, &self.quilt)
+            .into_iter()
+            .filter(is_pack)
+            .collect();
+        let mut all_ok = true;
+        let result = if packs.is_empty() {
+            None
+        } else {
+            let mut canvas = tiny_skia::Pixmap::new(256, 256)
+                .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
+            for overlay in [false, true] {
+                // `charts_for` is coarse to fine; keep that order.
+                for pack in packs.iter().filter(|p| p.is_overlay_pack() == overlay) {
+                    match catch_panic(|| pack.render_into(tile, mode, &mut canvas)) {
+                        Ok(()) => {}
+                        Err(ChartError::PartlyDamaged(_)) => {
+                            self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                            all_ok = false;
+                        }
+                    }
+                }
+            }
+            Some(Arc::new(encode_png(&canvas)?))
+        };
+        if all_ok {
+            let mut cache = self.lock_packs();
+            if let Some(hit) = cache.get(&key) {
+                return Ok(hit.clone());
+            }
+            cache.put(key, result.clone());
+        }
+        Ok(result)
+    }
+
+    fn lock_packs(&self) -> std::sync::MutexGuard<'_, PackCache> {
+        self.pack_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {

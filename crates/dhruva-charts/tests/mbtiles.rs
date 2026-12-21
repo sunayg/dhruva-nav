@@ -323,11 +323,11 @@ fn dusk_unchanged_night_dimmed() {
     let chart = MbTilesChart::open(&p).unwrap();
     assert_eq!(
         px(&render(&chart, 1, 0, 0, ColourMode::Dusk), 9, 9),
-        [200, 100, 40, 255]
+        [160, 80, 32, 255]
     );
     assert_eq!(
         px(&render(&chart, 1, 0, 0, ColourMode::Night), 9, 9),
-        [50, 25, 10, 255]
+        [60, 30, 12, 255]
     );
 }
 
@@ -453,12 +453,15 @@ fn single_level_pack_underzooms_one_to_four_levels() {
     assert_eq!(px(&c, 128, 128), BLUE);
     assert_eq!(px(&c, 200, 10), SENTINEL);
     assert_eq!(px(&c, 10, 200), SENTINEL);
-    // Night dims underzoomed tiles like any other; Dusk leaves them alone.
+    // Dusk and Night dim underzoomed tiles like any other.
     assert_eq!(
         px(&render_on(&chart, 2, 0, 0, ColourMode::Night), 9, 9),
-        [64, 0, 0, 255]
+        [77, 0, 0, 255]
     );
-    assert_eq!(px(&render_on(&chart, 2, 0, 0, ColourMode::Dusk), 9, 9), RED);
+    assert_eq!(
+        px(&render_on(&chart, 2, 0, 0, ColourMode::Dusk), 9, 9),
+        [204, 0, 0, 255]
+    );
 }
 
 #[test]
@@ -723,8 +726,8 @@ fn tile_with_a_damaged_child_is_cached() {
     cat.add(Arc::new(MbTilesChart::open(&p).unwrap()));
     let r = TileRenderer::new(Arc::new(cat), QuiltSettings::default());
     let tile = TileId { z: 0, x: 0, y: 0 };
-    let a = r.render_png(tile, ColourMode::Day).unwrap();
-    let b = r.render_png(tile, ColourMode::Day).unwrap();
+    let a = r.render_pack_png(tile, ColourMode::Day).unwrap().unwrap();
+    let b = r.render_pack_png(tile, ColourMode::Day).unwrap().unwrap();
     assert!(Arc::ptr_eq(&a, &b), "second request redrew the tile");
     assert_eq!(r.chart_failures(), 1);
 }

@@ -1032,10 +1032,30 @@ mod groups {
         }
     }
 
+    /// The centre pixel of the pack layer; transparent when no pack is picked.
     fn centre_pixel(e: &Engine) -> [u8; 4] {
-        let png = e.render_tile(0, 0, 0, ColourMode::Day).unwrap();
+        let Some(png) = e.render_pack_tile(0, 0, 0, ColourMode::Day).unwrap() else {
+            return [0; 4];
+        };
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         img.get_pixel(128, 128).0
+    }
+
+    #[test]
+    fn pack_layer_is_none_with_no_pack_in_view() {
+        let f = fixture();
+        let e = open_fx(&f);
+        // Packs cover the centre: a layer.
+        assert!(
+            e.render_pack_tile(0, 0, 0, ColourMode::Day)
+                .unwrap()
+                .is_some()
+        );
+        // A group on a missing folder picks no pack.
+        let missing = f.dir.path().join("gone");
+        e.save_chart_group(&group("gm", "Gone", &missing)).unwrap();
+        e.set_active_chart_group(Some("gm")).unwrap();
+        assert_eq!(e.render_pack_tile(0, 0, 0, ColourMode::Day).unwrap(), None);
     }
 
     /// Two equal-scale packs over the same area: A is red, B is green.

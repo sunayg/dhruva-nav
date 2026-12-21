@@ -1176,6 +1176,22 @@ impl Engine {
             .map_err(|e| EngineError::Chart(e.to_string()))
     }
 
+    /// The pack layer of one tile (transparent PNG); `None` when no pack is
+    /// picked.
+    pub fn render_pack_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Option<Vec<u8>>> {
+        let renderer = lock(&self.inner.charts).renderer.clone();
+        renderer
+            .render_pack_png(TileId { z, x, y }, mode)
+            .map(|png| png.map(|p| p.as_ref().clone()))
+            .map_err(|e| EngineError::Chart(e.to_string()))
+    }
+
     /// The encoded draw list (`dhruva_s52::DrawList`) of one tile, from
     /// the ENC cells the quilt selects for it; `None` when it selects none.
     /// Not tied to a colour mode: colours are indices into
