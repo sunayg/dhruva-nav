@@ -850,3 +850,35 @@ fn tile_at_lonlat(lat: f64, lon: f64, z: u8) -> TileId {
         y: (y / 256.0) as u32,
     }
 }
+
+#[test]
+fn enc_across_180_is_chosen_on_both_sides() {
+    let d = tempfile::tempdir().unwrap();
+    write_cell(
+        &d.path().join("X180.000"),
+        CellSpec {
+            name: "X180".into(),
+            shift_deg: (-57.0, 253.95),
+            ..CellSpec::default()
+        },
+    );
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let quilt = rep.catalog.quilt(QuiltSettings::default());
+    for lon in [179.97, -179.97] {
+        let at = LatLon { lat: -16.95, lon };
+        let (x, y) = lonlat_to_world_px(at, 12);
+        let tile = TileId {
+            z: 12,
+            x: (x / 256.0) as u32,
+            y: (y / 256.0) as u32,
+        };
+        let names: Vec<String> = rep
+            .catalog
+            .charts_for(tile, &quilt)
+            .iter()
+            .map(|c| c.info().name.clone())
+            .collect();
+        assert!(names.iter().any(|n| n == "X180"), "lon {lon}: {names:?}");
+    }
+}

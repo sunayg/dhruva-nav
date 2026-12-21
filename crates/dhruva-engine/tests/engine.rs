@@ -2077,6 +2077,31 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_normalises_longitude() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        write_cell(
+            &charts.join("DH5TEST1.000"),
+            CellSpec {
+                shift_deg: (-57.0, 253.95),
+                ..CellSpec::default()
+            },
+        );
+        let e = open(config(dir.path(), &clock));
+        let errs = e.set_chart_dirs(vec![charts]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let west = objects(&e, -16.95, -179.97, 14.0);
+        let east = objects(&e, -16.95, 180.03, 14.0);
+        let name = |o: &ObjectsAt| o.cell.as_ref().map(|c| c.name.clone());
+        assert_eq!(name(&west).as_deref(), Some("DH5TEST1"), "{west:?}");
+        assert!(west.objects.iter().any(|o| o.class == "DEPARE"), "{west:?}");
+        assert_eq!(name(&east), name(&west));
+        assert_eq!(east.objects, west.objects);
+    }
+
+    #[test]
     fn objects_at_cell_without_scale_has_none() {
         // A cell with no compilation scale (CSCL 0) is drawn as the
         // smallest scale, but its scale is not known: not 1:100000000.

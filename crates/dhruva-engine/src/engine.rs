@@ -68,7 +68,9 @@ use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
     ScanOptions, TileRenderer,
 };
-use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px};
+use dhruva_core::{
+    ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px, norm_lon,
+};
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
     S52Settings, VectorRequest, build_draw_list, pick, tile_zoom,
@@ -947,6 +949,11 @@ impl Engine {
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
         }
+        // 180.05 is -179.95: the tile and the pick use the wrapped point.
+        let at = LatLon {
+            lat: at.lat,
+            lon: norm_lon(at.lon),
+        };
         let tile = tile_holding(at, tile_zoom(zoom));
         let (renderer, settings, generation) = {
             let c = lock(&self.inner.charts);
