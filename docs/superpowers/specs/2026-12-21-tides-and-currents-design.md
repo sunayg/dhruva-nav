@@ -21,33 +21,26 @@ Each can be changed.
    0.9 MB, CC BY-SA 4.0 per Debian). Outside the US, the only free station
    data is built from TICON. Not chosen: building our own file from TICON-4
    (more stations, more work) or openwatersio's tide-database (more sources
-   to credit and check). Caveat kept on record: TICON is built from GESLA
-   records, some of which are non-commercial, and nobody says whether that
-   carries over to the constants; the file also has UK stations, whose
-   data the UK Hydrographic Office objected to in 2001 (notes §5).
+   to credit and check). The licence caveat is under "Data" below.
 
-## Open question for the user
-
-3. **How to show each station's datum.** OpenCPN adds the datum offset to
-   every height and never shows the datum name, warns, or converts
-   (notes §2.1). The shipped files are on chart datums already: in OpenCPN's
-   TICON file 1605 of 1682 reference stations are on LAT and 77 on MLLW;
-   in the XTide US file, tide stations are on MLLW (notes §2.1). Raw TICON
-   constants are about mean sea level (MSL), so a file a user adds may not be.
-   Recommendation:
-   - show the datum on every tide graph ("Heights above LAT");
-   - show the TICON quality note when it is not "No obvious issues"
-     (for example "Possible datum issues");
-   - a plain warning only when the datum is MSL or unknown: "Heights above
-     mean sea level, not chart datum. Do not add to charted depths."
-   OpenCPN does none of these.
+3. **Datums: as OpenCPN does.** Each height is the harmonic sum plus the
+   station's datum offset, nothing more. No datum label, no quality notes,
+   no warnings, no times-only mode. OpenCPN reads the offset at
+   `gui/src/tcds_binary_harmonic.cpp:491` (TCD) and
+   `gui/src/tcds_ascii_harmonic.cpp:489` (IDX), adds it at
+   `gui/src/tcmgr.cpp:82`, and reads the datum name only in libtcd's debug
+   dump (`gui/src/tcmgr.cpp:2391`); OpenCPN master `6994b847`. The shipped
+   files are already on chart datums: OpenCPN's TICON file has 1605 stations
+   on LAT and 77 on MLLW; XTide's US tide stations are on MLLW (notes §2.1).
+   A file a user adds may be on mean sea level; that is the user's choice
+   of data, as in OpenCPN.
 
 ## Intent
 
 A sailor sees tide and current stations on the chart, taps one, and sees
 when high and low water are and how strong the current runs, for any day,
-with no internet. It works anywhere free data exists, and says plainly how
-good the data is and what it is measured from.
+with no internet. It works anywhere free data exists, and says which data
+each prediction comes from.
 
 ## Goals
 
@@ -74,8 +67,8 @@ good the data is and what it is measured from.
 
 ## Anti-goals (failure even if it works)
 
-- A wrong height that looks right: a prediction shown without its datum, or
-  an MSL height presented as a chart-datum height.
+- A wrong height that looks right: the datum offset left out, or feet read
+  as metres.
 - One bad tide file stops other tide files or the charts from loading.
 - Predictions need the internet.
 - Night mode shows white or bright blue on the graph or the stations.
@@ -122,6 +115,10 @@ good the data is and what it is measured from.
 - **Credits:** a "Tide data" credits page lists each set, its licence and
   the attribution NOAA and DGFI-TUM ask for. The XTide liability notice
   ships with the data, as Debian does.
+- **Licence caveat:** TICON is built from GESLA sea-level records, some of
+  them non-commercial, and nobody says whether that carries over to the
+  constants; the TICON file also holds UK stations, and the UK Hydrographic
+  Office objected to UK data in XTide in 2001 (notes §5).
 - **Disclaimer:** each graph shows the data source and "Predictions, not for
   primary navigation".
 
@@ -143,8 +140,8 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
 
 - **TCD reader** in Rust, written from libtcd's format (public domain). It
   reads the header, the constituent table, the yearly tables, and the
-  station records, including each station's datum name, source and notes
-  (TICON's quality note is in the notes field). Every length and offset is
+  station records, including each station's datum offset and source. Every
+  length and offset is
   checked; a short or bad file
   gives an error naming the file and the record. No `unwrap` on file data.
 - **IDX/HARMONIC reader.** A bad line is reported (file and line number) and
@@ -152,7 +149,7 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
   §1). OpenCPN's "^" current-direction lines are read too.
 - **Format by content, not extension:** a TCD starts with `[VERSION] =`.
   **(my call)** Extension is a fallback hint only.
-- **Memory:** station records (name, position, type, datum, time zone,
+- **Memory:** station records (name, position, type, time zone,
   reference) in memory for all stations; constants loaded on first use and
   kept in a cache bounded by entries (say 256 stations). **(my call)**
 - **Station index:** a simple grid by latitude and longitude for "stations
@@ -192,7 +189,7 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
   and its state now: height and rising/falling, or current speed and
   direction.
 - `tide_station(id, from, to)` → curve points (every 10 minutes), events
-  (high, low, slack, max flood, max ebb) with times, datum, units, time
+  (high, low, slack, max flood, max ebb) with times, units, time
   zone, source, reference station.
 - Stage 6 MCP read tool calls the same functions.
 
@@ -216,10 +213,9 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
     (tides) or flood, ebb and slack (currents) with times and values;
   - a list of the day's events, big enough to read at a glance;
   - previous / next day, and "today";
-  - datum, units, time zone shown (device time by default; station time
+  - units and time zone shown (device time by default; station time
     or UTC as choices) **(my call)**;
-  - source file, reference station for subordinate stations, and the MSL
-    warning where it applies (question 3).
+  - source file, and the reference station for subordinate stations.
 - **Units:** metres or feet for heights, from settings. Knots for currents.
 - **Colours:** all from `DhruvaColors` and the colour mode. Day, Dusk and
   Night. Night is red on black: curve, text, now line and markers in reds,
