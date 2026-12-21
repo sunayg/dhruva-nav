@@ -132,6 +132,11 @@ that.
   own latch** (`mob_sim_latched_out`). Arming the anchor or starting the simulator must
   not reset it while a MOB is active. The anchor's shared `sim_latched_out` is reset by
   both, and re-using it would let simulator fixes back in, and could cancel a GpsLost.
+- The latch is also set at a press whose mark comes from a device fix (one received
+  in the 30 s before the press). Once the real GPS has placed the person, a simulator
+  must never stand in for it: if the GPS then dies, GpsLost sounds instead of the
+  simulator hiding it. This is a safety exception to "a simulator fix is used exactly
+  like a device fix" (CLAUDE.md); the simulator still enters only through the normal path.
 - **One source for everything MOB shows.** `Guidance` carries the boat's position, COG
   and SOG from the same fix that gave the bearing, so the arrow, the boat-to-mark line
   and the numbers never mix a device fix with a simulator fix.
