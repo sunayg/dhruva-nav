@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! Limits applied in the host, before anything goes on the wire.
+//!
+//! The engine decodes what the host sends with bounded decoders and kills a
+//! host that sends something over a limit. A plugin must never be able to
+//! cause that, so every limit the decoders enforce is checked here first and
+//! the plugin gets `invalid-input` or `too-large` instead.
+
+use crate::linker::bindings::dhruva::plugin::types as w;
+use dhruva_plugin_protocol::{self as p, HostError};
+
+/// `picked-file.read` returns at most this many bytes per call.
+pub const MAX_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest panel tree on the wire (spec §6.6).
+pub const MAX_PANEL_BYTES: usize = 256 * 1024;
+/// Largest encoded request: the frame cap less room for the envelope.
+pub const MAX_REQUEST_BYTES: usize = p::MAX_FRAME_BYTES as usize - 512;
+
+fn too_large() -> HostError {
+    HostError::TooLarge
+}
+
+/// Count limits of a layer, checked on the plugin's own data before it is
+/// converted (a layer can be 200,000 features).
+pub fn check_layer(l: &w::LayerData) -> Result<(), HostError> {
+    if l.features.len() > p::MAX_FEATURES {
+        return Err(too_large());
+    }
+    for f in &l.features {
+        let n = match &f.geometry {
+            w::Geometry::Polyline(g) => g.points.len(),
+            w::Geometry::Polygon(g) => g.points.len(),
+            w::Geometry::Point(_) | w::Geometry::Text(_) => 0,
+        };
+        if n > p::MAX_FEATURE_POINTS {
+            return Err(too_large());
+        }
+    }
+    Ok(())
+}
+
+/// Turn the flat pre-order list a plugin gives into a tree, refusing one that
+/// is over the node or depth limit or that is not one complete tree. Never
+/// recurses.
+pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
+    if flat.len() > p::MAX_PANEL_NODES {
+        return Err(too_large());
+    }
+    // Each entry is a parent still waiting for children.
+    let mut stack: Vec<(p::UiNode, u32)> = Vec::new();
+    let mut root: Option<p::UiNode> = None;
+    for n in flat {
+        if root.is_some() {
+            return Err(HostError::InvalidInput(
+                "more nodes after the tree is complete".into(),
+            ));
+        }
+        let kind: p::UiKind = n.kind.into();
+        check_kind(&kind)?;
+        stack.push((p::UiNode::new(n.id, kind, Vec::new()), n.child_count));
+        if stack.len() > p::MAX_PANEL_DEPTH {
+            return Err(too_large());
+        }
+        while matches!(stack.last(), Some((_, 0))) {
+            let Some((node, _)) = stack.pop() else { break };
+            match stack.last_mut() {
+                Some((parent, left)) => {
+                    parent.children.push(node);
+                    *left -= 1;
+                }
+                None => root = Some(node),
+            }
+        }
+    }
+    root.ok_or_else(|| HostError::InvalidInput("the tree is empty or not complete".into()))
+}
+
+/// The collection limits of one widget.
+fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
+    let ok = match k {
+        p::UiKind::Facts { rows } => rows.len() <= p::MAX_FACTS_ROWS,
+        p::UiKind::Table { columns, rows } => {
+            columns.len() <= p::MAX_TABLE_COLUMNS
+                && rows.len() <= p::MAX_TABLE_ROWS
+                && rows.iter().all(|r| r.len() <= p::MAX_TABLE_COLUMNS)
+        }
+        p::UiKind::Chart { series, .. } => {
+            series.len() <= p::MAX_SERIES
+                && series
+                    .iter()
+                    .all(|s| s.points.len() <= p::MAX_SERIES_POINTS)
+        }
+        p::UiKind::Choice { options, .. } => options.len() <= p::MAX_CHOICE_OPTIONS,
+        p::UiKind::TextField { value, .. } => value.chars().count() <= p::MAX_TEXT_FIELD_CHARS,
+        _ => true,
+    };
+    if ok { Ok(()) } else { Err(too_large()) }
+}
+
+/// Limits of a request that is ready to send: clamps what is clamped,
+/// refuses what is refused, and keeps the encoded size under the frame cap
+/// (a panel under 256 KiB).
+pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
+    match req {
+        p::Request::ReadMarksInBox { max, .. } => {
+            *max = (*max).min(p::MAX_MARKS_IN_BOX as u16);
+        }
+        p::Request::ReadTracks { page_size, .. } => {
+            if usize::from(*page_size) > p::MAX_TRACKS_PAGE {
+                return Err(HostError::InvalidInput(format!(
+                    "page-size is at most {}",
+                    p::MAX_TRACKS_PAGE
+                )));
+            }
+        }
+        p::Request::ReadTrack { max_points, .. } | p::Request::ReadActive { max_points } => {
+            *max_points = (*max_points).min(p::MAX_READ_POINTS as u32);
+        }
+        p::Request::PickFile { extensions, .. } => {
+            if extensions.len() > p::MAX_EXTENSIONS {
+                return Err(too_large());
+            }
+        }
+        p::Request::Fetch(f) => {
+            if f.headers.len() > p::MAX_REQUEST_HEADERS || f.body.len() > p::MAX_FETCH_BODY {
+                return Err(too_large());
+            }
+        }
+        p::Request::Notice(n) => {
+            if n.title.chars().count() > p::MAX_NOTICE_TITLE_CHARS
+                || n.text.chars().count() > p::MAX_NOTICE_TEXT_CHARS
+            {
+                return Err(HostError::InvalidInput(format!(
+                    "title is at most {} and text at most {} characters",
+                    p::MAX_NOTICE_TITLE_CHARS,
+                    p::MAX_NOTICE_TEXT_CHARS
+                )));
+            }
+        }
+        p::Request::Propose(d) => {
+            let n = match &d.data {
+                p::ProposedData::NewRoute(r) => r.points.len().saturating_sub(p::MAX_ROUTE_POINTS),
+                p::ProposedData::NewMarks(m) => m.len().saturating_sub(p::MAX_LISTED),
+                p::ProposedData::NewTrack(t) => t.points.len().saturating_sub(p::MAX_ROUTE_POINTS),
+            };
+            if n > 0 {
+                return Err(too_large());
+            }
+        }
+        _ => {}
+    }
+    let size = postcard::experimental::serialized_size(&*req).map_err(|_| too_large())?;
+    let cap = match req {
+        p::Request::SetPanel { .. } | p::Request::UpdateNode { .. } => MAX_PANEL_BYTES,
+        _ => MAX_REQUEST_BYTES,
+    };
+    if size > cap {
+        return Err(too_large());
+    }
+    Ok(())
+}
+
+/// `Offers` the decoders accept: the engine's `Loaded` must not be refused.
+pub fn check_offers(o: &p::Offers) -> Result<(), String> {
+    let ok = o.layers.len() <= p::MAX_OFFER_ITEMS
+        && o.panels.len() <= p::MAX_OFFER_ITEMS
+        && o.commands.len() <= p::MAX_OFFER_COMMANDS
+        && o.wants.len() <= p::MAX_WANTS
+        && o.settings_schema
+            .as_ref()
+            .is_none_or(|s| s.len() <= p::MAX_SETTINGS_BYTES);
+    if ok {
+        Ok(())
+    } else {
+        Err("the plugin offers more than the limits allow".to_string())
+    }
+}
+
+/// At most `n` chars of `s`.
+pub fn truncate_chars(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn node(child_count: u32) -> w::UiFlatNode {
+        w::UiFlatNode {
+            id: "n".into(),
+            kind: w::UiKind::Column,
+            child_count,
+        }
+    }
+
+    /// A chain of `n` columns: each holds the next.
+    fn chain(n: u32) -> Vec<w::UiFlatNode> {
+        (0..n).map(|i| node(u32::from(i + 1 != n))).collect()
+    }
+
+    #[test]
+    fn tree_at_the_limits_is_accepted_and_over_is_refused() {
+        assert!(flat_to_tree(chain(p::MAX_PANEL_DEPTH as u32)).is_ok());
+        assert_eq!(
+            flat_to_tree(chain(p::MAX_PANEL_DEPTH as u32 + 1)).unwrap_err(),
+            HostError::TooLarge
+        );
+        // 2,000 nodes, flat under one root: ok; 2,001: too large.
+        let wide = |n: u32| -> Vec<w::UiFlatNode> {
+            let mut v = vec![node(n - 1)];
+            v.extend((1..n).map(|_| node(0)));
+            v
+        };
+        assert!(flat_to_tree(wide(p::MAX_PANEL_NODES as u32)).is_ok());
+        assert_eq!(
+            flat_to_tree(wide(p::MAX_PANEL_NODES as u32 + 1)).unwrap_err(),
+            HostError::TooLarge
+        );
+        assert_eq!(
+            flat_to_tree(chain(10_000)).unwrap_err(),
+            HostError::TooLarge
+        );
+    }
+
+    #[test]
+    fn broken_trees_are_invalid_input() {
+        assert!(matches!(
+            flat_to_tree(vec![]),
+            Err(HostError::InvalidInput(_))
+        ));
+        // A parent that never gets its child.
+        assert!(matches!(
+            flat_to_tree(vec![node(1)]),
+            Err(HostError::InvalidInput(_))
+        ));
+        // Two roots.
+        assert!(matches!(
+            flat_to_tree(vec![node(0), node(0)]),
+            Err(HostError::InvalidInput(_))
+        ));
+    }
+
+    fn frame_decodes(req: &p::Request) -> bool {
+        let msg = p::FromHost::Request {
+            plugin: p::PluginId("org.example.plugin".into()),
+            req: p::ReqId(1),
+            request: req.clone(),
+        };
+        let mut buf = Vec::new();
+        p::write_frame(&mut buf, &msg).is_ok()
+            && p::read_frame::<_, p::FromHost>(&mut Cursor::new(buf)).is_ok()
+    }
+
+    #[test]
+    fn what_the_checks_accept_the_engine_decoder_accepts() {
+        // Notice at its limits.
+        let mut n = p::Request::Notice(p::Notice {
+            title: "t".repeat(p::MAX_NOTICE_TITLE_CHARS),
+            text: "é".repeat(p::MAX_NOTICE_TEXT_CHARS),
+            level: p::Level::Info,
+            sound: false,
+        });
+        assert!(check_request(&mut n).is_ok());
+        assert!(frame_decodes(&n));
+        // A table at its limits.
+        let table = p::UiNode::new(
+            "t",
+            p::UiKind::Table {
+                columns: vec![String::new(); p::MAX_TABLE_COLUMNS],
+                rows: vec![vec![String::new(); p::MAX_TABLE_COLUMNS]; p::MAX_TABLE_ROWS],
+            },
+            vec![],
+        );
+        let mut r = p::Request::SetPanel {
+            panel: "main".into(),
+            tree: table,
+        };
+        assert!(check_request(&mut r).is_ok());
+        assert!(frame_decodes(&r));
+        // A layer with the most features.
+        let feature = p::Feature {
+            id: None,
+            details: None,
+            role: p::ColourRole::Primary,
+            geometry: p::Geometry::Text {
+                at: p::LatLon {
+                    lat_deg: 1.0,
+                    lon_deg: 2.0,
+                },
+                text: String::new(),
+            },
+        };
+        let mut l = p::Request::SetLayer(p::LayerData {
+            layer: "l".into(),
+            features: vec![feature; p::MAX_FEATURES],
+        });
+        assert!(check_request(&mut l).is_ok());
+        assert!(frame_decodes(&l));
+    }
+
+    #[test]
+    fn over_limit_requests_are_refused_or_clamped() {
+        let mut m = p::Request::ReadMarksInBox {
+            south_deg: 0.0,
+            west_deg: 0.0,
+            north_deg: 1.0,
+            east_deg: 1.0,
+            max: 5000,
+        };
+        check_request(&mut m).unwrap();
+        assert!(matches!(m, p::Request::ReadMarksInBox { max: 300, .. }));
+        let mut t = p::Request::ReadTrack {
+            id: "x".into(),
+            from_utc_ms: None,
+            to_utc_ms: None,
+            max_points: 1_000_000,
+        };
+        check_request(&mut t).unwrap();
+        assert!(matches!(
+            t,
+            p::Request::ReadTrack {
+                max_points: 10_000,
+                ..
+            }
+        ));
+        let mut page = p::Request::ReadTracks {
+            page: 0,
+            page_size: 101,
+        };
+        assert!(matches!(
+            check_request(&mut page),
+            Err(HostError::InvalidInput(_))
+        ));
+        let mut ok = p::Request::ReadTracks {
+            page: 0,
+            page_size: 100,
+        };
+        assert!(check_request(&mut ok).is_ok());
+        let mut long = p::Request::Notice(p::Notice {
+            title: "t".repeat(81),
+            text: String::new(),
+            level: p::Level::Info,
+            sound: false,
+        });
+        assert!(check_request(&mut long).is_err());
+        let mut huge_log = p::Request::Log(p::LogLine {
+            level: p::LogLevel::Info,
+            text: "x".repeat(MAX_REQUEST_BYTES + 1),
+        });
+        assert_eq!(
+            check_request(&mut huge_log).unwrap_err(),
+            HostError::TooLarge
+        );
+    }
+}

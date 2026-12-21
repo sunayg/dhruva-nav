@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! The WIT types (what a plugin sees) and the protocol types (what goes on
+//! the socket) mirror each other one to one. These are the conversions, written
+//! out so that a change to one side is a compile error here, not a silent
+//! mismatch.
+
+use crate::linker::bindings::dhruva::plugin::types as w;
+use dhruva_plugin_protocol as p;
+
+/// Both directions for an enum whose cases carry nothing.
+macro_rules! unit_enum {
+    ($w:ty, $p:ty, [$($v:ident),+ $(,)?]) => {
+        impl From<$w> for $p {
+            fn from(x: $w) -> $p {
+                match x { $(<$w>::$v => <$p>::$v),+ }
+            }
+        }
+        impl From<$p> for $w {
+            fn from(x: $p) -> $w {
+                match x { $(<$p>::$v => <$w>::$v),+ }
+            }
+        }
+    };
+}
+
+unit_enum!(
+    w::Permission,
+    p::Permission,
+    [Position, RoutesRead, Notices, Propose, Files, Network]
+);
+unit_enum!(w::LogLevel, p::LogLevel, [Debug, Info, Warn, Error]);
+unit_enum!(
+    w::EffectClass,
+    p::EffectClass,
+    [Reads, Computes, Network, Proposes]
+);
+unit_enum!(
+    w::EventKind,
+    p::EventKind,
+    [
+        Fix,
+        ActiveRoute,
+        Follow,
+        ColourMode,
+        SettingsChanged,
+        Paused,
+        Resumed,
+        DraftResult
+    ]
+);
+unit_enum!(w::FollowState, p::FollowState, [Off, Following, Arrived]);
+unit_enum!(w::ColourModeKind, p::ColourModeKind, [Day, Dusk, Night]);
+unit_enum!(w::Level, p::Level, [Info, Warning]);
+unit_enum!(w::HttpMethod, p::HttpMethod, [Get, Post]);
+unit_enum!(
+    w::ColourRole,
+    p::ColourRole,
+    [
+        Primary, Secondary, Muted, Good, Caution, Danger, Ramp0, Ramp1, Ramp2, Ramp3, Ramp4, Ramp5,
+        Ramp6, Ramp7, Ramp8, Ramp9
+    ]
+);
+unit_enum!(
+    w::PluginSymbol,
+    p::PluginSymbol,
+    [Arrow, Barb, Dot, Cross, Flag, Boat]
+);
+unit_enum!(w::LineStyle, p::LineStyle, [Solid, Dash, Dot]);
+unit_enum!(
+    w::TextStyle,
+    p::TextStyle,
+    [Body, Caption, Heading, Warning]
+);
+unit_enum!(
+    w::Quantity,
+    p::Quantity,
+    [
+        DistanceNm,
+        SpeedKn,
+        BearingDegTrue,
+        DepthM,
+        PressureHpa,
+        TemperatureC,
+        DurationH,
+        Count
+    ]
+);
+unit_enum!(w::ChartKind, p::ChartKind, [Line, Bar]);
+unit_enum!(w::Axis, p::Axis, [Time, DistanceNm]);
+unit_enum!(w::ButtonStyle, p::ButtonStyle, [Normal, Primary, Danger]);
+
+// ---------------------------------------------------------------- small records
+
+impl From<w::LatLon> for p::LatLon {
+    fn from(x: w::LatLon) -> Self {
+        p::LatLon {
+            lat_deg: x.lat_deg,
+            lon_deg: x.lon_deg,
+        }
+    }
+}
+
+impl From<p::LatLon> for w::LatLon {
+    fn from(x: p::LatLon) -> Self {
+        w::LatLon {
+            lat_deg: x.lat_deg,
+            lon_deg: x.lon_deg,
+        }
+    }
+}
+
+impl From<w::LogLine> for p::LogLine {
+    fn from(x: w::LogLine) -> Self {
+        p::LogLine {
+            level: x.level.into(),
+            text: x.text,
+        }
+    }
+}
+
+impl From<w::Value> for p::Value {
+    fn from(x: w::Value) -> Self {
+        match x {
+            w::Value::Bool(b) => p::Value::Bool(b),
+            w::Value::Int(i) => p::Value::Int(i),
+            w::Value::Float(f) => p::Value::Float(f),
+            w::Value::Text(t) => p::Value::Text(t),
+            w::Value::Position(l) => p::Value::Position(l.into()),
+        }
+    }
+}
+
+impl From<p::Value> for w::Value {
+    fn from(x: p::Value) -> Self {
+        match x {
+            p::Value::Bool(b) => w::Value::Bool(b),
+            p::Value::Int(i) => w::Value::Int(i),
+            p::Value::Float(f) => w::Value::Float(f),
+            p::Value::Text(t) => w::Value::Text(t),
+            p::Value::Position(l) => w::Value::Position(l.into()),
+        }
+    }
+}
+
+impl From<w::HostError> for p::HostError {
+    fn from(x: w::HostError) -> Self {
+        match x {
+            w::HostError::NotAllowed => p::HostError::NotAllowed,
+            w::HostError::InvalidInput(t) => p::HostError::InvalidInput(t),
+            w::HostError::RateLimited => p::HostError::RateLimited,
+            w::HostError::TooLarge => p::HostError::TooLarge,
+            w::HostError::Busy => p::HostError::Busy,
+            w::HostError::Unavailable(t) => p::HostError::Unavailable(t),
+            w::HostError::Failed(t) => p::HostError::Failed(t),
+        }
+    }
+}
+
+impl From<p::HostError> for w::HostError {
+    fn from(x: p::HostError) -> Self {
+        match x {
+            p::HostError::NotAllowed => w::HostError::NotAllowed,
+            p::HostError::InvalidInput(t) => w::HostError::InvalidInput(t),
+            p::HostError::RateLimited => w::HostError::RateLimited,
+            p::HostError::TooLarge => w::HostError::TooLarge,
+            p::HostError::Busy => w::HostError::Busy,
+            p::HostError::Unavailable(t) => w::HostError::Unavailable(t),
+            p::HostError::Failed(t) => w::HostError::Failed(t),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- engine to plugin
+
+impl From<p::FixData> for w::FixData {
+    fn from(x: p::FixData) -> Self {
+        w::FixData {
+            at: x.at.into(),
+            cog_deg: x.cog_deg,
+            sog_kn: x.sog_kn,
+            accuracy_m: x.accuracy_m,
+            utc_ms: x.utc_ms,
+            simulated: x.simulated,
+        }
+    }
+}
+
+impl From<p::Event> for w::Event {
+    fn from(x: p::Event) -> Self {
+        match x {
+            p::Event::Fix(f) => w::Event::Fix(f.into()),
+            p::Event::ActiveRoute(r) => w::Event::ActiveRoute(r),
+            p::Event::Follow(s) => w::Event::Follow(s.into()),
+            p::Event::ColourMode(m) => w::Event::ColourMode(m.into()),
+            p::Event::SettingsChanged { settings_json } => w::Event::SettingsChanged(settings_json),
+            p::Event::Paused => w::Event::Paused,
+            p::Event::Resumed => w::Event::Resumed,
+            p::Event::DraftResult { draft, approved } => {
+                w::Event::DraftResult(w::DraftResult { draft, approved })
+            }
+        }
+    }
+}
+
+impl From<p::UiAction> for w::UiAction {
+    fn from(x: p::UiAction) -> Self {
+        match x {
+            p::UiAction::Press => w::UiAction::Press,
+            p::UiAction::SetBool(b) => w::UiAction::SetBool(b),
+            p::UiAction::SetChoice(i) => w::UiAction::SetChoice(i),
+            p::UiAction::SetNumber(n) => w::UiAction::SetNumber(n),
+            p::UiAction::SetText(t) => w::UiAction::SetText(t),
+            p::UiAction::SetDateTime(ms) => w::UiAction::SetDateTime(ms),
+            p::UiAction::SetPosition(l) => w::UiAction::SetPosition(l.into()),
+            p::UiAction::SetFile(n) => w::UiAction::SetFile(n),
+        }
+    }
+}
+
+impl From<p::RouteSummary> for w::RouteSummary {
+    fn from(x: p::RouteSummary) -> Self {
+        w::RouteSummary {
+            id: x.id,
+            name: x.name,
+            length_nm: x.length_nm,
+        }
+    }
+}
+
+impl From<p::RouteData> for w::RouteData {
+    fn from(x: p::RouteData) -> Self {
+        w::RouteData {
+            name: x.name,
+            points: x.points.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<p::MarkData> for w::MarkData {
+    fn from(x: p::MarkData) -> Self {
+        w::MarkData {
+            id: x.id,
+            name: x.name,
+            at: x.at.into(),
+        }
+    }
+}
+
+impl From<p::TrackData> for w::TrackData {
+    fn from(x: p::TrackData) -> Self {
+        w::TrackData {
+            name: x.name,
+            points: x.points.into_iter().map(|(t, l)| (t, l.into())).collect(),
+        }
+    }
+}
+
+impl From<p::TrackInfo> for w::TrackInfo {
+    fn from(x: p::TrackInfo) -> Self {
+        w::TrackInfo {
+            id: x.id,
+            name: x.name,
+            points: x.points,
+            length_nm: x.length_nm,
+        }
+    }
+}
+
+impl From<p::ActiveRoute> for w::ActiveRoute {
+    fn from(x: p::ActiveRoute) -> Self {
+        w::ActiveRoute {
+            id: x.id,
+            name: x.name,
+            legs: x.legs,
+            length_nm: x.length_nm,
+        }
+    }
+}
+
+impl From<p::FollowStatus> for w::FollowStatus {
+    fn from(x: p::FollowStatus) -> Self {
+        w::FollowStatus {
+            leg: x.leg,
+            to_wp: x.to_wp,
+            dist_nm: x.dist_nm,
+            brg_deg: x.brg_deg,
+            xte_nm: x.xte_nm,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- plugin to engine
+
+impl From<w::MarkData> for p::MarkData {
+    fn from(x: w::MarkData) -> Self {
+        p::MarkData {
+            id: x.id,
+            name: x.name,
+            at: x.at.into(),
+        }
+    }
+}
+
+impl From<w::RouteData> for p::RouteData {
+    fn from(x: w::RouteData) -> Self {
+        p::RouteData {
+            name: x.name,
+            points: x.points.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<w::TrackData> for p::TrackData {
+    fn from(x: w::TrackData) -> Self {
+        p::TrackData {
+            name: x.name,
+            points: x.points.into_iter().map(|(t, l)| (t, l.into())).collect(),
+        }
+    }
+}
+
+impl From<w::ProposedData> for p::ProposedData {
+    fn from(x: w::ProposedData) -> Self {
+        match x {
+            w::ProposedData::NewRoute(r) => p::ProposedData::NewRoute(r.into()),
+            w::ProposedData::NewMarks(m) => {
+                p::ProposedData::NewMarks(m.into_iter().map(Into::into).collect())
+            }
+            w::ProposedData::NewTrack(t) => p::ProposedData::NewTrack(t.into()),
+        }
+    }
+}
+
+impl From<w::DraftProposal> for p::DraftProposal {
+    fn from(x: w::DraftProposal) -> Self {
+        p::DraftProposal {
+            data: x.data.into(),
+            note: x.note,
+        }
+    }
+}
+
+impl From<w::Notice> for p::Notice {
+    fn from(x: w::Notice) -> Self {
+        p::Notice {
+            title: x.title,
+            text: x.text,
+            level: x.level.into(),
+            sound: x.sound,
+        }
+    }
+}
+
+impl From<w::FetchRequest> for p::FetchRequest {
+    fn from(x: w::FetchRequest) -> Self {
+        p::FetchRequest {
+            method: x.method.into(),
+            url: x.url,
+            headers: x.headers,
+            body: x.body,
+            to_file: x.to_file,
+        }
+    }
+}
+
+impl From<w::Symbol> for p::Symbol {
+    fn from(x: w::Symbol) -> Self {
+        match x {
+            w::Symbol::Plugin(s) => p::Symbol::Plugin(s.into()),
+            w::Symbol::S52(n) => p::Symbol::S52(n),
+        }
+    }
+}
+
+impl From<w::Geometry> for p::Geometry {
+    fn from(x: w::Geometry) -> Self {
+        match x {
+            w::Geometry::Point(g) => p::Geometry::Point {
+                at: g.at.into(),
+                symbol: g.symbol.into(),
+                rotation_deg: g.rotation_deg,
+                label: g.label,
+            },
+            w::Geometry::Polyline(g) => p::Geometry::Polyline {
+                points: g.points.into_iter().map(Into::into).collect(),
+                width_mm: g.width_mm,
+                style: g.style.into(),
+                label: g.label,
+            },
+            w::Geometry::Polygon(g) => p::Geometry::Polygon {
+                points: g.points.into_iter().map(Into::into).collect(),
+                width_mm: g.width_mm,
+                style: g.style.into(),
+                fill_alpha: g.fill_alpha,
+            },
+            w::Geometry::Text(g) => p::Geometry::Text {
+                at: g.at.into(),
+                text: g.text,
+            },
+        }
+    }
+}
+
+impl From<w::Feature> for p::Feature {
+    fn from(x: w::Feature) -> Self {
+        p::Feature {
+            id: x.id,
+            details: x.details,
+            role: x.role.into(),
+            geometry: x.geometry.into(),
+        }
+    }
+}
+
+impl From<w::UiKind> for p::UiKind {
+    fn from(x: w::UiKind) -> Self {
+        match x {
+            w::UiKind::Column => p::UiKind::Column,
+            w::UiKind::Row => p::UiKind::Row,
+            w::UiKind::Section(title) => p::UiKind::Section { title },
+            w::UiKind::Divider => p::UiKind::Divider,
+            w::UiKind::Text(k) => p::UiKind::Text {
+                text: k.text,
+                style: k.style.into(),
+            },
+            w::UiKind::Value(k) => p::UiKind::Value {
+                label: k.label,
+                number: k.number,
+                quantity: k.quantity.into(),
+            },
+            w::UiKind::Facts(rows) => p::UiKind::Facts { rows },
+            w::UiKind::Table(k) => p::UiKind::Table {
+                columns: k.columns,
+                rows: k.rows,
+            },
+            w::UiKind::Chart(k) => p::UiKind::Chart {
+                kind: k.kind.into(),
+                x: k.x.into(),
+                series: k
+                    .series
+                    .into_iter()
+                    .map(|s| p::Series {
+                        name: s.name,
+                        points: s.points,
+                    })
+                    .collect(),
+            },
+            w::UiKind::Progress(k) => p::UiKind::Progress {
+                job: k.job,
+                fraction: k.fraction,
+                text: k.text,
+            },
+            w::UiKind::Status(k) => p::UiKind::Status {
+                level: k.level.into(),
+                text: k.text,
+            },
+            w::UiKind::Toggle(k) => p::UiKind::Toggle {
+                label: k.label,
+                on: k.on,
+            },
+            w::UiKind::Choice(k) => p::UiKind::Choice {
+                label: k.label,
+                options: k.options,
+                selected: k.selected,
+            },
+            w::UiKind::Number(k) => p::UiKind::Number {
+                label: k.label,
+                value: k.value,
+                min: k.min,
+                max: k.max,
+                step: k.step,
+                quantity: k.quantity.into(),
+                slider: k.slider,
+            },
+            w::UiKind::TextField(k) => p::UiKind::TextField {
+                label: k.label,
+                value: k.value,
+                max_len: k.max_len,
+            },
+            w::UiKind::DateTime(k) => p::UiKind::DateTime {
+                label: k.label,
+                utc_ms: k.utc_ms,
+            },
+            w::UiKind::Position(k) => p::UiKind::Position {
+                label: k.label,
+                at: k.at.map(Into::into),
+            },
+            w::UiKind::File(k) => p::UiKind::File {
+                label: k.label,
+                name: k.name,
+            },
+            w::UiKind::Button(k) => p::UiKind::Button {
+                label: k.label,
+                style: k.style.into(),
+            },
+        }
+    }
+}
+
+impl From<w::Offers> for p::Offers {
+    fn from(x: w::Offers) -> Self {
+        p::Offers {
+            layers: x
+                .layers
+                .into_iter()
+                .map(|l| p::LayerInfo {
+                    id: l.id,
+                    name: l.name,
+                })
+                .collect(),
+            panels: x
+                .panels
+                .into_iter()
+                .map(|l| p::PanelInfo {
+                    id: l.id,
+                    title: l.title,
+                })
+                .collect(),
+            commands: x
+                .commands
+                .into_iter()
+                .map(|c| p::CommandInfo {
+                    name: c.name,
+                    title: c.title,
+                    effect: c.effect.into(),
+                    is_job: c.is_job,
+                    takes_position: c.takes_position,
+                })
+                .collect(),
+            settings_schema: x.settings_schema,
+            wants: x.wants.into_iter().map(Into::into).collect(),
+        }
+    }
+}
