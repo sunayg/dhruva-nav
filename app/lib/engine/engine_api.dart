@@ -164,6 +164,19 @@ abstract class EngineApi {
   FollowStatusDto? followStatus();
   String? activeRouteId();
 
+  // Man overboard. Every call is sync, so a press is never queued behind
+  // an async call.
+  /// Press MOB. Never throws: a failed save shows in `saveError`.
+  MobStateDto markMob();
+  void silenceMob();
+  void setMobTarget(String id);
+  void moveMobMark(String id, LatLonDto to);
+  MobStateDto mobState();
+  String? mobRestoreError();
+  MobClearReportDto clearMob();
+  void resumeSuspendedRoute();
+  void discardSuspendedRoute();
+
   // Tracks.
   String startTrack(String name);
   void stopTrack();
@@ -391,6 +404,26 @@ class BridgeEngineApi extends EngineApi {
   FollowStatusDto? followStatus() => _engine.followStatus();
   @override
   String? activeRouteId() => _engine.activeRouteId();
+
+  @override
+  MobStateDto markMob() => _engine.markMob();
+  @override
+  void silenceMob() => _engine.silenceMob();
+  @override
+  void setMobTarget(String id) => _engine.setMobTarget(id: id);
+  @override
+  void moveMobMark(String id, LatLonDto to) =>
+      _engine.moveMobMark(id: id, to: to);
+  @override
+  MobStateDto mobState() => _engine.mobState();
+  @override
+  String? mobRestoreError() => _engine.mobRestoreError();
+  @override
+  MobClearReportDto clearMob() => _engine.clearMob();
+  @override
+  void resumeSuspendedRoute() => _engine.resumeSuspendedRoute();
+  @override
+  void discardSuspendedRoute() => _engine.discardSuspendedRoute();
 
   @override
   String startTrack(String name) => _engine.startTrack(name: name);

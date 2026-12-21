@@ -220,6 +220,72 @@ void main() {
     expect(kinds, [EngineEventKind.chartsChanged]);
   });
 
+  test(
+    'fake mob: markMob returns an active state and emits a mob event',
+    () async {
+      final got = <EngineEventDto>[];
+      api.events().listen(got.add);
+      expect(api.mobState().active, isFalse);
+      final s = api.markMob();
+      expect(s.active, isTrue);
+      expect(s.marks, hasLength(1));
+      expect(s.sounding, isTrue);
+      expect(s.causes.single.kind, MobCauseKind.press);
+      expect(api.mobState(), s);
+      expect(api.mobCalls, ['markMob']);
+      await Future<void>.delayed(Duration.zero);
+      final ev = got.singleWhere((e) => e.kind == EngineEventKind.mob);
+      expect(ev.mob, s);
+    },
+  );
+
+  test('fake mob: silence, target, move and clear', () async {
+    final s = api.markMob();
+    api.silenceMob();
+    expect(api.mobState().sounding, isFalse);
+    expect(api.mobState().causes.every((c) => c.acknowledged), isTrue);
+    final id = s.marks.single.id;
+    api.setMobTarget(id);
+    expect(api.mobState().targetId, id);
+    api.moveMobMark(id, const LatLonDto(lat: 1, lon: 2));
+    expect(api.mobState().marks.single.pos, const LatLonDto(lat: 1, lon: 2));
+    expect(() => api.setMobTarget('nope'), throwsA(isA<BridgeError>()));
+    final r = api.clearMob();
+    expect(r.saved, 1);
+    expect(api.mobState().active, isFalse);
+    expect(api.mobCalls, contains('silenceMob'));
+    expect(api.mobCalls.last, 'clearMob');
+  });
+
+  test('fake mob: clearMobError makes clear fail and keeps the MOB', () {
+    api.markMob();
+    api.clearMobError = BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'disk full',
+    );
+    expect(() => api.clearMob(), throwsA(isA<BridgeError>()));
+    expect(api.mobState().active, isTrue);
+  });
+
+  test('fake mob: emitMob sets the state and sends an event', () async {
+    final got = <EngineEventDto>[];
+    api.events().listen(got.add);
+    const s = MobStateDto(
+      active: true,
+      marks: [],
+      causes: [],
+      sounding: true,
+      elapsedS: 3,
+      restored: true,
+      simulatorNote: false,
+    );
+    api.emitMob(s);
+    expect(api.mobState(), s);
+    await Future<void>.delayed(Duration.zero);
+    expect(got.single.kind, EngineEventKind.mob);
+    expect(got.single.mob, s);
+  });
+
   test('new ids differ', () {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));
   });

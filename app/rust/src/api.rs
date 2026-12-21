@@ -12,9 +12,9 @@ use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
-    VariationSource, Waypoint,
+    EngineEvent, FixSource, FollowStatus, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
+    ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
+    Track, TrackPoint, TrackSummary, Variation, VariationSource, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -83,7 +83,7 @@ fn from_ms(ms: i64) -> Result<DateTime<Utc>, BridgeError> {
 
 // Plain data types.
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatLonDto {
     pub lat: f64,
     pub lon: f64,
@@ -333,7 +333,7 @@ impl From<MagZone> for MagZoneDto {
 
 /// The variation at a place and time. `uncertainty_deg` can be infinite or
 /// NaN in the blackout zone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VariationDto {
     /// Degrees, east positive.
     pub var_deg: f64,
@@ -789,6 +789,185 @@ impl From<TrackSummary> for TrackSummaryDto {
     }
 }
 
+// Man overboard.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobCauseKind {
+    Press,
+    GpsLost,
+    PoorAccuracy,
+    StateLost,
+}
+
+/// One reason the MOB alarm is on, oldest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobCauseDto {
+    pub kind: MobCauseKind,
+    pub acknowledged: bool,
+    /// When the cause was raised (GpsLost only).
+    pub since_ms: Option<i64>,
+    /// The poor accuracy (PoorAccuracy only).
+    pub accuracy_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobMarkDto {
+    pub id: String,
+    pub number: u32,
+    pub pressed_at_ms: i64,
+    /// `None` while the position is pending.
+    pub pos: Option<LatLonDto>,
+    /// Whole seconds from the press to the fix that filled it, when > 0.
+    pub filled_late_s: Option<i64>,
+    pub simulated: bool,
+    pub accuracy_m: Option<f64>,
+    pub last_known: Option<LatLonDto>,
+    /// Whole seconds from the last known fix to the press.
+    pub last_known_age_s: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobGuidanceDto {
+    pub distance_nm: f64,
+    pub bearing_deg: f64,
+    pub bearing_mag_deg: Option<f64>,
+    pub var: Option<VariationDto>,
+    pub boat: LatLonDto,
+    pub cog_deg: Option<f64>,
+    pub sog_kn: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobStateDto {
+    pub active: bool,
+    pub marks: Vec<MobMarkDto>,
+    pub target_id: Option<String>,
+    pub guidance: Option<MobGuidanceDto>,
+    pub causes: Vec<MobCauseDto>,
+    pub sounding: bool,
+    pub elapsed_s: i64,
+    pub save_error: Option<String>,
+    pub restored: bool,
+    pub simulator_note: bool,
+    pub suspended_route: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobClearReportDto {
+    pub saved: u32,
+    pub skipped: Vec<u32>,
+    pub resume_route_name: Option<String>,
+}
+
+impl From<MobCause> for MobCauseDto {
+    fn from(c: MobCause) -> Self {
+        let (kind, since_ms, accuracy_m) = match c {
+            MobCause::Press => (MobCauseKind::Press, None, None),
+            MobCause::GpsLost { since } => {
+                (MobCauseKind::GpsLost, Some(since.timestamp_millis()), None)
+            }
+            MobCause::PoorAccuracy { accuracy_m } => {
+                (MobCauseKind::PoorAccuracy, None, Some(accuracy_m))
+            }
+            MobCause::StateLost => (MobCauseKind::StateLost, None, None),
+        };
+        MobCauseDto {
+            kind,
+            acknowledged: false,
+            since_ms,
+            accuracy_m,
+        }
+    }
+}
+
+impl From<MobMark> for MobMarkDto {
+    fn from(m: MobMark) -> Self {
+        // Whole seconds, on the receive clock, as the clear note counts them.
+        let filled_late_s = m
+            .filled_at
+            .map(|f| (f - m.pressed_at).num_seconds())
+            .filter(|s| *s > 0);
+        MobMarkDto {
+            id: m.id.to_string(),
+            number: m.number,
+            pressed_at_ms: m.pressed_at.timestamp_millis(),
+            pos: m.pos.map(Into::into),
+            filled_late_s,
+            simulated: m.source == Some(FixSource::Simulator),
+            accuracy_m: m.accuracy_m,
+            last_known_age_s: m
+                .last_known
+                .as_ref()
+                .map(|lk| (m.pressed_at - lk.received_at).num_seconds().max(0)),
+            last_known: m.last_known.map(|lk| lk.pos.into()),
+        }
+    }
+}
+
+impl From<dhruva_engine::Guidance> for MobGuidanceDto {
+    fn from(g: dhruva_engine::Guidance) -> Self {
+        MobGuidanceDto {
+            distance_nm: g.distance_nm,
+            bearing_deg: g.bearing_deg,
+            bearing_mag_deg: g.bearing_mag_deg,
+            var: g.var.map(Into::into),
+            boat: g.boat.into(),
+            cog_deg: g.cog_deg,
+            sog_kn: g.sog_kn,
+        }
+    }
+}
+
+impl From<MobState> for MobStateDto {
+    fn from(s: MobState) -> Self {
+        match s {
+            MobState::Inactive => MobStateDto {
+                active: false,
+                marks: Vec::new(),
+                target_id: None,
+                guidance: None,
+                causes: Vec::new(),
+                sounding: false,
+                elapsed_s: 0,
+                save_error: None,
+                restored: false,
+                simulator_note: false,
+                suspended_route: None,
+            },
+            MobState::Active(a) => MobStateDto {
+                active: true,
+                marks: a.marks.into_iter().map(Into::into).collect(),
+                target_id: a.target.map(|t| t.to_string()),
+                guidance: a.guidance.map(Into::into),
+                causes: a
+                    .causes
+                    .into_iter()
+                    .map(|c| MobCauseDto {
+                        acknowledged: c.acknowledged,
+                        ..c.cause.into()
+                    })
+                    .collect(),
+                sounding: a.sounding,
+                elapsed_s: a.elapsed_s,
+                save_error: a.save_error,
+                restored: a.restored,
+                simulator_note: a.simulator_note,
+                suspended_route: a.suspended_route,
+            },
+        }
+    }
+}
+
+impl From<MobClearReport> for MobClearReportDto {
+    fn from(r: MobClearReport) -> Self {
+        MobClearReportDto {
+            saved: u32::try_from(r.saved.len()).unwrap_or(u32::MAX),
+            skipped: r.skipped,
+            resume_route_name: r.resume_route.map(|(_, name)| name),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineEventKind {
     Fix,
@@ -796,6 +975,9 @@ pub enum EngineEventKind {
     /// `follow` is `None` when no route is followed (or no usable fix yet).
     Follow,
     ChartsChanged,
+    /// `mob` is set; sent once a second while a MOB is active, and on
+    /// every change.
+    Mob,
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
@@ -811,6 +993,8 @@ pub struct EngineEventDto {
     /// The fix's course as a magnetic bearing (Fix only; `None` with no
     /// course, no variation or in the blackout zone).
     pub cog_mag_deg: Option<f64>,
+    /// The MOB state (Mob only).
+    pub mob: Option<MobStateDto>,
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -822,6 +1006,7 @@ impl From<EngineEvent> for EngineEventDto {
             follow: None,
             var: None,
             cog_mag_deg: None,
+            mob: None,
         };
         match e {
             EngineEvent::Fix { fix: f, var } => {
@@ -841,8 +1026,11 @@ impl From<EngineEvent> for EngineEventDto {
                 d.kind = EngineEventKind::Follow;
                 d.follow = s.map(Into::into);
             }
-            // Mapped in the MOB bridge task; `forward_events` skips it for now.
-            EngineEvent::ChartsChanged | EngineEvent::Mob(_) => {}
+            EngineEvent::Mob(s) => {
+                d.kind = EngineEventKind::Mob;
+                d.mob = Some(s.into());
+            }
+            EngineEvent::ChartsChanged => {}
         }
         d
     }
@@ -858,9 +1046,6 @@ fn forward_events(
     builder
         .spawn(move || {
             while let Ok(ev) = rx.recv() {
-                if matches!(ev, EngineEvent::Mob(_)) {
-                    continue;
-                }
                 if !send(ev.into()) {
                     return;
                 }
@@ -1364,6 +1549,56 @@ impl DhruvaEngine {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
 
+    // Man overboard. Every call is sync: the press is never queued behind a
+    // slow async call, and the others only take the engine's quick lock.
+
+    /// Press MOB. Never an error: a failed save is shown in `save_error`.
+    #[frb(sync)]
+    pub fn mark_mob(&self) -> MobStateDto {
+        self.engine.mark_mob().into()
+    }
+
+    #[frb(sync)]
+    pub fn silence_mob(&self) {
+        self.engine.silence_mob();
+    }
+
+    #[frb(sync)]
+    pub fn set_mob_target(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.set_mob_target(parse_id(&id)?)?)
+    }
+
+    #[frb(sync)]
+    pub fn move_mob_mark(&self, id: String, to: LatLonDto) -> Result<(), BridgeError> {
+        Ok(self.engine.move_mob_mark(parse_id(&id)?, to.into())?)
+    }
+
+    #[frb(sync)]
+    pub fn mob_state(&self) -> MobStateDto {
+        self.engine.mob_state().into()
+    }
+
+    /// Why a saved MOB could not be read back at start-up, if so.
+    #[frb(sync)]
+    pub fn mob_restore_error(&self) -> Option<String> {
+        self.engine.mob_restore_error()
+    }
+
+    #[frb(sync)]
+    pub fn clear_mob(&self) -> Result<MobClearReportDto, BridgeError> {
+        Ok(self.engine.clear_mob()?.into())
+    }
+
+    #[frb(sync)]
+    pub fn resume_suspended_route(&self) -> Result<(), BridgeError> {
+        Ok(self.engine.resume_suspended_route()?)
+    }
+
+    #[frb(sync)]
+    pub fn discard_suspended_route(&self) {
+        self.engine.discard_suspended_route();
+    }
+
     #[frb(sync)]
     pub fn deactivate_route(&self) {
         self.engine.deactivate_route();
@@ -1420,6 +1655,7 @@ impl DhruvaEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dhruva_engine::{CauseState, MobActive};
 
     #[test]
     fn unknown_poor_accuracy_is_none() {
@@ -1524,6 +1760,267 @@ mod tests {
         let d = EngineEventDto::from(EngineEvent::Fix { fix, var: None });
         assert_eq!(d.cog_mag_deg, None);
         assert!(d.var.is_none());
+    }
+
+    fn t(secs: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()
+    }
+
+    fn pt(lat: f64, lon: f64) -> LatLon {
+        LatLon { lat, lon }
+    }
+
+    fn mark(number: u32) -> MobMark {
+        MobMark {
+            id: Uuid::new_v4(),
+            number,
+            origin: dhruva_engine::MarkOrigin::Pressed,
+            pressed_at: t(0),
+            pos: Some(pt(50.0, -1.0)),
+            fix_time: Some(t(0)),
+            fix_age_s: Some(1.0),
+            accuracy_m: Some(4.0),
+            filled_at: Some(t(0)),
+            source: Some(FixSource::Device),
+            last_known: None,
+            history: vec![],
+        }
+    }
+
+    fn active(marks: Vec<MobMark>, causes: Vec<CauseState>) -> MobState {
+        MobState::Active(MobActive {
+            marks,
+            target: None,
+            guidance: None,
+            causes,
+            sounding: true,
+            elapsed_s: 7,
+            save_error: None,
+            restored: false,
+            simulator_note: false,
+            suspended_route: None,
+        })
+    }
+
+    fn dto_of(s: MobState) -> MobStateDto {
+        MobStateDto::from(s)
+    }
+
+    #[test]
+    fn inactive_mob_is_an_empty_dto() {
+        let d = dto_of(MobState::Inactive);
+        assert!(!d.active);
+        assert!(d.marks.is_empty() && d.causes.is_empty());
+        assert!(!d.sounding && !d.restored && !d.simulator_note);
+        assert_eq!(d.elapsed_s, 0);
+        assert!(d.target_id.is_none() && d.guidance.is_none());
+        assert!(d.save_error.is_none() && d.suspended_route.is_none());
+    }
+
+    #[test]
+    fn pending_mark_has_no_position_but_a_last_known() {
+        let mut m = mark(1);
+        m.pos = None;
+        m.fix_time = None;
+        m.filled_at = None;
+        m.source = None;
+        m.accuracy_m = None;
+        m.last_known = Some(dhruva_engine::mob::LastKnown {
+            pos: pt(49.5, -2.0),
+            received_at: t(-185),
+        });
+        let d = dto_of(active(vec![m], vec![]));
+        assert!(d.active);
+        let m = &d.marks[0];
+        assert_eq!(m.pos, None);
+        assert_eq!(
+            m.last_known,
+            Some(LatLonDto {
+                lat: 49.5,
+                lon: -2.0
+            })
+        );
+        assert_eq!(m.last_known_age_s, Some(185));
+        assert_eq!(m.filled_late_s, None);
+        assert!(!m.simulated);
+        assert_eq!(m.number, 1);
+        assert_eq!(m.pressed_at_ms, t(0).timestamp_millis());
+        assert!(Uuid::parse_str(&m.id).is_ok());
+    }
+
+    #[test]
+    fn mark_filled_late_reports_the_delay() {
+        let mut m = mark(2);
+        m.filled_at = Some(t(120));
+        m.source = Some(FixSource::Simulator);
+        let d = dto_of(active(vec![m], vec![]));
+        assert_eq!(d.marks[0].filled_late_s, Some(120));
+        assert!(d.marks[0].simulated);
+        assert_eq!(d.marks[0].accuracy_m, Some(4.0));
+        // Filled at the press: no delay is shown.
+        let d = dto_of(active(vec![mark(1)], vec![]));
+        assert_eq!(d.marks[0].filled_late_s, None);
+        assert!(!d.marks[0].simulated);
+    }
+
+    #[test]
+    fn causes_keep_their_order_and_details() {
+        let causes = vec![
+            CauseState {
+                cause: MobCause::Press,
+                acknowledged: true,
+            },
+            CauseState {
+                cause: MobCause::GpsLost { since: t(30) },
+                acknowledged: false,
+            },
+            CauseState {
+                cause: MobCause::PoorAccuracy { accuracy_m: 62.0 },
+                acknowledged: false,
+            },
+            CauseState {
+                cause: MobCause::StateLost,
+                acknowledged: false,
+            },
+        ];
+        let d = dto_of(active(vec![mark(1)], causes));
+        let kinds: Vec<_> = d.causes.iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MobCauseKind::Press,
+                MobCauseKind::GpsLost,
+                MobCauseKind::PoorAccuracy,
+                MobCauseKind::StateLost
+            ]
+        );
+        assert!(d.causes[0].acknowledged && !d.causes[1].acknowledged);
+        assert_eq!(d.causes[0].since_ms, None);
+        assert_eq!(d.causes[1].since_ms, Some(t(30).timestamp_millis()));
+        assert_eq!(d.causes[2].accuracy_m, Some(62.0));
+        assert_eq!(d.causes[1].accuracy_m, None);
+        assert!(d.sounding);
+        assert_eq!(d.elapsed_s, 7);
+    }
+
+    #[test]
+    fn engine_fields_and_guidance_pass_through() {
+        let m = mark(1);
+        let id = m.id;
+        let MobState::Active(mut a) = active(vec![m], vec![]) else {
+            unreachable!()
+        };
+        a.target = Some(id);
+        a.save_error = Some("disk".into());
+        a.restored = true;
+        a.simulator_note = true;
+        a.suspended_route = Some("Home".into());
+        a.guidance = Some(dhruva_engine::Guidance {
+            distance_nm: 0.25,
+            bearing_deg: 358.0,
+            var: Some(var_of(5.0, MagZone::Normal)),
+            bearing_mag_deg: Some(353.0),
+            boat: pt(50.1, -1.1),
+            cog_deg: Some(90.0),
+            sog_kn: None,
+            fix_received_at: t(0),
+            source: FixSource::Device,
+        });
+        let d = dto_of(MobState::Active(a));
+        assert_eq!(d.target_id, Some(id.to_string()));
+        assert_eq!(d.save_error.as_deref(), Some("disk"));
+        assert!(d.restored && d.simulator_note);
+        assert_eq!(d.suspended_route.as_deref(), Some("Home"));
+        let g = d.guidance.unwrap();
+        assert_eq!(g.bearing_mag_deg, Some(353.0));
+        assert_eq!(g.var.unwrap().var_deg, 5.0);
+        assert_eq!(g.cog_deg, Some(90.0));
+        assert_eq!(g.sog_kn, None);
+        assert_eq!(
+            g.boat,
+            LatLonDto {
+                lat: 50.1,
+                lon: -1.1
+            }
+        );
+    }
+
+    #[test]
+    fn clear_report_maps_counts_and_route_name() {
+        let r = MobClearReportDto::from(MobClearReport {
+            saved: vec![Uuid::new_v4(), Uuid::new_v4()],
+            skipped: vec![3],
+            resume_route: Some((Uuid::new_v4(), "Home".into())),
+        });
+        assert_eq!(r.saved, 2);
+        assert_eq!(r.skipped, vec![3]);
+        assert_eq!(r.resume_route_name.as_deref(), Some("Home"));
+    }
+
+    #[test]
+    fn mob_event_becomes_a_mob_dto() {
+        let d = EngineEventDto::from(EngineEvent::Mob(active(vec![mark(1)], vec![])));
+        assert_eq!(d.kind, EngineEventKind::Mob);
+        assert!(d.mob.unwrap().active);
+        let d = EngineEventDto::from(EngineEvent::Mob(MobState::Inactive));
+        assert_eq!(d.kind, EngineEventKind::Mob);
+        assert!(!d.mob.unwrap().active);
+    }
+
+    #[test]
+    fn mob_events_reach_the_sink() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        forward_events(std::thread::Builder::new(), rx, move |e| {
+            out_tx.send(e).is_ok()
+        })
+        .unwrap();
+        tx.send(EngineEvent::Mob(active(vec![mark(1)], vec![])))
+            .unwrap();
+        let e = out_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(e.kind, EngineEventKind::Mob);
+        assert!(e.mob.unwrap().active);
+    }
+
+    #[test]
+    fn mob_calls_with_a_bad_id_are_invalid_input() {
+        let (e, dir) = open_test_engine();
+        let kind = |r: Result<(), BridgeError>| r.unwrap_err().kind;
+        assert_eq!(
+            kind(e.set_mob_target("nope".into())),
+            BridgeErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(e.move_mob_mark("nope".into(), LatLonDto { lat: 1.0, lon: 1.0 })),
+            BridgeErrorKind::InvalidInput
+        );
+        // A well-formed id of no mark is not found.
+        assert_eq!(
+            kind(e.set_mob_target(Uuid::new_v4().to_string())),
+            BridgeErrorKind::NotFound
+        );
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mark_mob_through_the_bridge_is_active_and_clears() {
+        let (e, dir) = open_test_engine();
+        assert!(!e.mob_state().active);
+        let d = e.mark_mob();
+        assert!(d.active);
+        assert_eq!(d.marks.len(), 1);
+        assert_eq!(d.marks[0].pos, None, "no fix yet: the mark is pending");
+        assert!(e.mob_state().active);
+        e.silence_mob();
+        let r = e.clear_mob().unwrap();
+        assert_eq!(r.skipped, vec![1]);
+        assert!(!e.mob_state().active);
+        assert_eq!(e.mob_restore_error(), None);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {

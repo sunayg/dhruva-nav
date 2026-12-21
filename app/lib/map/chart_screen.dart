@@ -388,6 +388,9 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.anchor:
         // Followed by AnchorWatch; this screen listens to that.
         break;
+      case EngineEventKind.mob:
+        // Shown by the MOB screens, not here.
+        break;
       case EngineEventKind.chartsChanged:
         // The generation is part of every tile's image key, so the new
         // tile layer renders afresh instead of reusing old-chart images.

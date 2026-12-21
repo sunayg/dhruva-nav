@@ -679,6 +679,195 @@ class FakeEngineApi extends EngineApi {
   final startedTracks = <String>[];
   int stops = 0;
   final deletedTracks = <String>[];
+  // Man overboard.
+  MobStateDto mob = const MobStateDto(
+    active: false,
+    marks: [],
+    causes: [],
+    sounding: false,
+    elapsedS: 0,
+    restored: false,
+    simulatorNote: false,
+  );
+  final mobCalls = <String>[];
+  Object? clearMobError;
+  String? mobRestoreErrorText;
+
+  /// Set the MOB state and send it as an event.
+  void emitMob(MobStateDto s) {
+    mob = s;
+    emit(EngineEventDto(kind: EngineEventKind.mob, mob: s));
+  }
+
+  MobMarkDto _mobMark(int number) => MobMarkDto(
+    id: 'mob-mark-$number',
+    number: number,
+    pressedAtMs: 0,
+    pos: fix?.pos,
+    simulated: false,
+  );
+
+  /// Like the engine: a press makes (or adds to) an active MOB with an
+  /// unacknowledged Press cause, and sends the state.
+  @override
+  MobStateDto markMob() {
+    mobCalls.add('markMob');
+    final marks = [...mob.marks, _mobMark(mob.marks.length + 1)];
+    final causes = mob.active
+        ? mob.causes
+        : const [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)];
+    emitMob(
+      MobStateDto(
+        active: true,
+        marks: marks,
+        targetId: mob.targetId ?? marks.first.id,
+        causes: causes,
+        sounding: true,
+        elapsedS: mob.elapsedS,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+    return mob;
+  }
+
+  @override
+  void silenceMob() {
+    mobCalls.add('silenceMob');
+    if (!mob.active) return;
+    emitMob(
+      MobStateDto(
+        active: true,
+        marks: mob.marks,
+        targetId: mob.targetId,
+        guidance: mob.guidance,
+        causes: [
+          for (final c in mob.causes)
+            MobCauseDto(
+              kind: c.kind,
+              acknowledged: true,
+              sinceMs: c.sinceMs,
+              accuracyM: c.accuracyM,
+            ),
+        ],
+        sounding: false,
+        elapsedS: mob.elapsedS,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
+
+  MobMarkDto _knownMark(String id) {
+    return mob.marks.firstWhere(
+      (m) => m.id == id,
+      orElse: () => throw BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'no such mark',
+      ),
+    );
+  }
+
+  @override
+  void setMobTarget(String id) {
+    mobCalls.add('setMobTarget');
+    _knownMark(id);
+    emitMob(
+      MobStateDto(
+        active: mob.active,
+        marks: mob.marks,
+        targetId: id,
+        guidance: mob.guidance,
+        causes: mob.causes,
+        sounding: mob.sounding,
+        elapsedS: mob.elapsedS,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
+
+  @override
+  void moveMobMark(String id, LatLonDto to) {
+    mobCalls.add('moveMobMark');
+    _knownMark(id);
+    emitMob(
+      MobStateDto(
+        active: mob.active,
+        marks: [
+          for (final m in mob.marks)
+            if (m.id == id)
+              MobMarkDto(
+                id: m.id,
+                number: m.number,
+                pressedAtMs: m.pressedAtMs,
+                pos: to,
+                simulated: m.simulated,
+                accuracyM: m.accuracyM,
+              )
+            else
+              m,
+        ],
+        targetId: mob.targetId,
+        guidance: mob.guidance,
+        causes: mob.causes,
+        sounding: mob.sounding,
+        elapsedS: mob.elapsedS,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
+
+  @override
+  MobStateDto mobState() => mob;
+
+  @override
+  String? mobRestoreError() => mobRestoreErrorText;
+
+  /// Fails with [clearMobError] if set (the MOB then stays active). Else
+  /// every mark with a position is saved, and the MOB goes inactive.
+  @override
+  MobClearReportDto clearMob() {
+    mobCalls.add('clearMob');
+    final err = clearMobError;
+    if (err != null) throw err;
+    final saved = mob.marks.where((m) => m.pos != null).length;
+    final skipped = [
+      for (final m in mob.marks)
+        if (m.pos == null) m.number,
+    ];
+    final route = mob.suspendedRoute;
+    emitMob(
+      const MobStateDto(
+        active: false,
+        marks: [],
+        causes: [],
+        sounding: false,
+        elapsedS: 0,
+        restored: false,
+        simulatorNote: false,
+      ),
+    );
+    return MobClearReportDto(
+      saved: saved,
+      skipped: Uint32List.fromList(skipped),
+      resumeRouteName: route,
+    );
+  }
+
+  @override
+  void resumeSuspendedRoute() => mobCalls.add('resumeSuspendedRoute');
+  @override
+  void discardSuspendedRoute() => mobCalls.add('discardSuspendedRoute');
+
   @override
   String startTrack(String name) {
     startedTracks.add(name);
