@@ -338,7 +338,7 @@ class _TidePanelState extends State<TidePanel> {
     }
   }
 
-  /// Every prediction error reads "No prediction: <reason>".
+  /// Every prediction error reads "No prediction: `<reason>`".
   static String _noPrediction(String reason) =>
       reason.startsWith('No prediction') ? reason : 'No prediction: $reason';
 
