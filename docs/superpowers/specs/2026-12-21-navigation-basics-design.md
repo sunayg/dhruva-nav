@@ -268,6 +268,10 @@ flag:
 - Sizes come from `DhruvaSizes`; add `mobButton` for both densities: at least 48 px
   Comfortable and 40 px Compact.
 - It never folds into a menu.
+- It is also reachable on every other screen without going back first (coordinator
+  ruling during the build): in the header of every page and pop-up sheet, on the MOB
+  screen (for a second mark, away from Silence) and on the anchor alarm screen. Each
+  sits in its screen's own layout, so it never covers another control.
 - A 1-second press-and-hold (decision 1) with a filling ring.
 - Desktop: Ctrl+Space (decision 1), bound at the app root so it works while a text field
   or sheet has focus. Ctrl+Space is also the default input-method switch for fcitx and
