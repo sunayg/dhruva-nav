@@ -9,6 +9,7 @@ mod cache;
 mod colours;
 pub mod csp;
 pub mod drawlist;
+mod hpgl;
 pub mod instruction;
 mod labels;
 mod library;
@@ -26,6 +27,7 @@ pub use colours::UNKNOWN_COLOUR;
 pub use csp::{conditional, sounding};
 pub use dhruva_core::RasterClip;
 pub use drawlist::{DrawItem, DrawList};
+pub use hpgl::{HpglDrawing, HpglFill, HpglStroke, parse_colour_ref};
 pub use instruction::{Instruction, LineKind, Rotation};
 pub use library::{
     DisplayCategory, Library, LineStyleDef, Lookup, LookupTable, PatternDef, RASTER_MM_PER_PX,

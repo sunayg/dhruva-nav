@@ -296,3 +296,98 @@ fn bad_xml_is_an_error() {
     assert!(Library::from_xml(b"not xml at all <<<").is_err());
     assert!(Library::from_xml(b"<chartsymbols></chartsymbols>").is_err());
 }
+
+// ---------------------------------------------------------------------------
+// HPGL drawings and bitmap patterns.
+
+use dhruva_s52::parse_colour_ref;
+
+const BITMAP_PATTERNS: [&str; 8] = [
+    "FOULAR01", "FOULAR02", "CROSSX01", "CROSSX02", "NODATA04", "FSHFAC04", "FSHHAV02", "MARSHES1",
+];
+
+#[test]
+fn every_line_style_has_a_drawing() {
+    let lib = Library::builtin();
+    assert_eq!(lib.line_style_count(), 57);
+    for l in lib.line_styles() {
+        let name = &l.name;
+        // PLNRTE03 is one filled circle (`PM0;CI86;PM2;FP`) and no stroke.
+        assert!(
+            !l.drawing.strokes.is_empty() || !l.drawing.fills.is_empty(),
+            "{name} has no stroke or fill"
+        );
+        if name != "PLNRTE03" {
+            assert!(!l.drawing.strokes.is_empty(), "{name} has no stroke");
+        }
+        assert!(!l.colours.is_empty(), "{name} has no colours");
+        for s in &l.drawing.strokes {
+            assert!(s.colour < l.colours.len(), "{name} colour index");
+        }
+    }
+}
+
+#[test]
+fn every_vector_pattern_has_a_drawing() {
+    let lib = Library::builtin();
+    let mut vector = 0;
+    for p in lib.patterns() {
+        if p.raster_symbol.is_some() {
+            continue;
+        }
+        vector += 1;
+        assert!(
+            !p.drawing.strokes.is_empty() || !p.drawing.fills.is_empty(),
+            "{} has no drawing",
+            p.name
+        );
+        assert!(p.cell_mm[0] > 0.0 && p.cell_mm[1] > 0.0, "{}", p.name);
+    }
+    assert!(vector > 20, "{vector}");
+}
+
+#[test]
+fn achare51_repeat_is_32_28_mm() {
+    let l = Library::builtin().line_style("ACHARE51").expect("ACHARE51");
+    assert!((l.repeat_mm - 32.28).abs() < 0.005, "{}", l.repeat_mm);
+}
+
+#[test]
+fn airare02_cell_is_38_24_mm_wide() {
+    let p = Library::builtin().pattern("AIRARE02").expect("AIRARE02");
+    assert!((p.cell_mm[0] - 38.24).abs() < 0.005, "{:?}", p.cell_mm);
+    assert_eq!(p.box_min_units[0], 435);
+}
+
+#[test]
+fn bitmap_patterns_have_symbols() {
+    let lib = Library::builtin();
+    for name in BITMAP_PATTERNS {
+        let p = lib.pattern(name).expect(name);
+        let id = p
+            .raster_symbol
+            .unwrap_or_else(|| panic!("{name} no symbol"));
+        let sym = &lib.symbols()[usize::from(id)];
+        assert_eq!(sym.id, id, "{name}");
+        assert_eq!(Some(sym.atlas_rect), p.atlas_rect, "{name}");
+        assert!(!sym.rotates && sym.bitmap_angle_deg == 0.0, "{name}");
+        assert!(lib.symbol(name).is_none(), "{name} must not be named");
+    }
+    let n = lib
+        .patterns()
+        .iter()
+        .filter(|p| p.raster_symbol.is_some())
+        .count();
+    assert_eq!(n, 8);
+}
+
+#[test]
+fn multi_colour_ref_parses() {
+    let lib = Library::builtin();
+    if let Some(l) = lib.line_styles().find(|l| l.colours.len() > 1) {
+        assert_eq!(l.colours.len(), parse_colour_ref(&l.colour_ref).len());
+    }
+    let r = parse_colour_ref("ACHMGDBCHBLK");
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[1], ('B', "CHBLK".to_string()));
+}
