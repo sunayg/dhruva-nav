@@ -8,4 +8,9 @@ description = "Messages and framing between the Dhruva engine and the plugin hos
 publish = false
 
 [dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+rustix = { version = "1", features = ["net", "fs", "std"] }
 
+[dev-dependencies]
+tempfile = "3"

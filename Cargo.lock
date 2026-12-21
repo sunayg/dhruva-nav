@@ -608,6 +608,12 @@ dependencies = [
 [[package]]
 name = "dhruva-plugin-protocol"
 version = "0.1.0"
+dependencies = [
+ "postcard",
+ "rustix",
+ "serde",
+ "tempfile",
+]
 
 [[package]]
 name = "dhruva-s52"

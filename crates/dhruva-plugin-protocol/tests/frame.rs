@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+use dhruva_plugin_protocol::*;
+use std::fmt::Debug;
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+
+fn id(s: &str) -> PluginId {
+    PluginId(s.to_string())
+}
+
+fn pt(lat_deg: f64, lon_deg: f64) -> LatLon {
+    LatLon { lat_deg, lon_deg }
+}
+
+fn round_trip<M: serde::Serialize + serde::de::DeserializeOwned + PartialEq + Debug>(m: M) {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &m).expect("write");
+    let back: M = read_frame(&mut Cursor::new(buf)).expect("read");
+    assert_eq!(back, m);
+}
+
+fn small_tree() -> UiNode {
+    UiNode::new(
+        "root",
+        UiKind::Column,
+        vec![
+            UiNode::new(
+                "sec",
+                UiKind::Section {
+                    title: "Rings".into(),
+                },
+                vec![
+                    UiNode::new(
+                        "t",
+                        UiKind::Text {
+                            text: "hi".into(),
+                            style: TextStyle::Body,
+                        },
+                        vec![],
+                    ),
+                    UiNode::new("d", UiKind::Divider, vec![]),
+                ],
+            ),
+            UiNode::new(
+                "go",
+                UiKind::Button {
+                    label: "Refresh".into(),
+                    style: ButtonStyle::Primary,
+                },
+                vec![],
+            ),
+        ],
+    )
+}
+
+fn offers() -> Offers {
+    Offers {
+        layers: vec![LayerInfo {
+            id: "rings".into(),
+            name: "Rings".into(),
+        }],
+        panels: vec![PanelInfo {
+            id: "main".into(),
+            title: "Range rings".into(),
+        }],
+        commands: vec![CommandInfo {
+            name: "go".into(),
+            title: "Go".into(),
+            effect: EffectClass::Computes,
+            is_job: true,
+            takes_position: true,
+        }],
+        settings_schema: Some("{}".into()),
+        wants: vec![EventKind::Fix, EventKind::Paused],
+    }
+}
+
+fn fix() -> FixData {
+    FixData {
+        at: pt(50.1, -1.2),
+        cog_deg: Some(90.0),
+        sog_kn: Some(5.5),
+        accuracy_m: None,
+        utc_ms: 1_700_000_000_000,
+        simulated: true,
+    }
+}
+
+fn load_msg(data_dir: Option<FdIndex>) -> ToHost {
+    ToHost::Load {
+        plugin: id("org.example.rings"),
+        wasm: vec![0, 97, 115, 109],
+        compiled: None,
+        limits: Limits {
+            memory_bytes: 128 << 20,
+            init_ms: 5000,
+            quick_ms: 2000,
+        },
+        first_run: true,
+        settings_json: "{\"rings\":3}".into(),
+        permissions: vec![Permission::Position, Permission::Network],
+        data_dir,
+    }
+}
+
+#[test]
+fn round_trips_every_message_kind() {
+    let p = id("org.example.rings");
+    let to_host = vec![
+        ToHost::Hello {
+            version: PROTOCOL_VERSION,
+        },
+        load_msg(Some(FdIndex(0))),
+        ToHost::Unload { plugin: p.clone() },
+        ToHost::Call {
+            id: CallId(1),
+            plugin: p.clone(),
+            call: Call::Init,
+        },
+        ToHost::Call {
+            id: CallId(2),
+            plugin: p.clone(),
+            call: Call::Event(Event::Fix(fix())),
+        },
+        ToHost::Call {
+            id: CallId(3),
+            plugin: p.clone(),
+            call: Call::Ui {
+                panel: "main".into(),
+                node: "go".into(),
+                action: UiAction::Press,
+            },
+        },
+        ToHost::Call {
+            id: CallId(4),
+            plugin: p.clone(),
+            call: Call::Command {
+                name: "go".into(),
+                args: vec![("at".into(), Value::Position(pt(1.0, 2.0)))],
+            },
+        },
+        ToHost::Call {
+            id: CallId(5),
+            plugin: p.clone(),
+            call: Call::Job {
+                job: 9,
+                name: "route".into(),
+                args: vec![("n".into(), Value::Int(3))],
+            },
+        },
+        ToHost::Reply {
+            req: ReqId(7),
+            result: Ok(Reply::Fix(Some(fix()))),
+        },
+        ToHost::Reply {
+            req: ReqId(8),
+            result: Ok(Reply::Cancelled),
+        },
+        ToHost::Reply {
+            req: ReqId(9),
+            result: Ok(Reply::File(FdIndex(1))),
+        },
+        ToHost::Reply {
+            req: ReqId(10),
+            result: Ok(Reply::Fetched {
+                status: 200,
+                headers: vec![("a".into(), "b".into())],
+                body: vec![1, 2, 3],
+                file_bytes: Some(3),
+            }),
+        },
+        ToHost::Reply {
+            req: ReqId(11),
+            result: Err(HostError::NotAllowed),
+        },
+        ToHost::Cancel {
+            plugin: p.clone(),
+            job: 9,
+        },
+        ToHost::Pause,
+        ToHost::Resume,
+        ToHost::Ping { n: 42 },
+        ToHost::Shutdown,
+    ];
+    for m in to_host {
+        round_trip(m);
+    }
+
+    let layer = LayerData {
+        layer: "rings".into(),
+        features: vec![
+            Feature {
+                id: Some("r1".into()),
+                details: None,
+                role: ColourRole::Primary,
+                geometry: Geometry::Polyline {
+                    points: vec![pt(0.0, 0.0), pt(0.1, 0.1)],
+                    width_mm: 0.5,
+                    style: LineStyle::Dash,
+                    label: Some("1 nm".into()),
+                },
+            },
+            Feature {
+                id: None,
+                details: Some("wind".into()),
+                role: ColourRole::Ramp3,
+                geometry: Geometry::Point {
+                    at: pt(0.0, 0.0),
+                    symbol: Symbol::Plugin(PluginSymbol::Barb),
+                    rotation_deg: 45.0,
+                    label: None,
+                },
+            },
+        ],
+    };
+    let requests = vec![
+        Request::Log(LogLine {
+            level: LogLevel::Info,
+            text: "x".into(),
+        }),
+        Request::SetLayer(layer),
+        Request::RemoveLayer("rings".into()),
+        Request::SetPanel {
+            panel: "main".into(),
+            tree: small_tree(),
+        },
+        Request::UpdateNode {
+            panel: "main".into(),
+            node: small_tree(),
+        },
+        Request::Notice(Notice {
+            title: "Wind".into(),
+            text: "25 kn".into(),
+            level: Level::Warning,
+            sound: false,
+        }),
+        Request::Propose(DraftProposal {
+            data: ProposedData::NewRoute(RouteData {
+                name: "Passage".into(),
+                points: vec![pt(1.0, 1.0), pt(2.0, 2.0)],
+            }),
+            note: Some("best".into()),
+        }),
+        Request::Propose(DraftProposal {
+            data: ProposedData::NewTrack(TrackData {
+                name: "t".into(),
+                points: vec![(5, pt(1.0, 1.0))],
+            }),
+            note: None,
+        }),
+        Request::ReadFix,
+        Request::ReadRoutes,
+        Request::ReadRoute("r".into()),
+        Request::Fetch(FetchRequest {
+            method: HttpMethod::Get,
+            url: "https://tiles.example.org/a".into(),
+            headers: vec![],
+            body: vec![],
+            to_file: Some("a.bin".into()),
+        }),
+        Request::PickFile {
+            title: "GRIB".into(),
+            extensions: vec!["grb2".into()],
+        },
+        Request::Progress {
+            job: 9,
+            fraction: Some(0.5),
+            text: "half".into(),
+        },
+    ];
+    let mut from_host = vec![
+        FromHost::Hello {
+            version: PROTOCOL_VERSION,
+        },
+        FromHost::Loaded {
+            plugin: p.clone(),
+            offers: offers(),
+            compiled: Some(vec![1]),
+        },
+        FromHost::LoadFailed {
+            plugin: p.clone(),
+            text: "bad".into(),
+        },
+        FromHost::CallDone {
+            id: CallId(1),
+            result: Ok(CallOutput::Done),
+        },
+        FromHost::CallDone {
+            id: CallId(2),
+            result: Ok(CallOutput::Value(Value::Float(1.5))),
+        },
+        FromHost::CallDone {
+            id: CallId(3),
+            result: Err("boom".into()),
+        },
+        FromHost::Fault {
+            plugin: p.clone(),
+            kind: FaultKind::Deadline,
+            text: "slow".into(),
+        },
+        FromHost::Pong { n: 42 },
+    ];
+    for (i, request) in requests.into_iter().enumerate() {
+        from_host.push(FromHost::Request {
+            plugin: p.clone(),
+            req: ReqId(i as u64),
+            request,
+        });
+    }
+    for m in from_host {
+        round_trip(m);
+    }
+}
+
+#[test]
+fn refuses_length_over_cap_before_allocating() {
+    let mut bytes = (MAX_FRAME_BYTES + 1).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&[0u8; 64]);
+    let mut cur = Cursor::new(bytes);
+    let err = read_frame::<_, ToHost>(&mut cur).unwrap_err();
+    assert!(matches!(err, FrameError::TooLarge(16_777_217)), "{err:?}");
+    assert_eq!(cur.position(), 4, "must not read past the prefix");
+}
+
+#[test]
+fn truncated_frame_is_an_error() {
+    let mut bytes = 100u32.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&[0u8; 10]);
+    let err = read_frame::<_, ToHost>(&mut Cursor::new(bytes)).unwrap_err();
+    assert!(matches!(err, FrameError::Truncated), "{err:?}");
+}
+
+#[test]
+fn garbage_is_decode_error() {
+    let mut bytes = 20u32.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&[0xFF; 20]);
+    let err = read_frame::<_, ToHost>(&mut Cursor::new(bytes)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+}
+
+#[test]
+fn passed_fd_is_readable_on_far_side() {
+    let mut f = tempfile::tempfile().unwrap();
+    f.write_all(b"hello grib").unwrap();
+    let (a, b) = UnixStream::pair().unwrap();
+    write_frame_with_fds(&a, &load_msg(Some(FdIndex(0))), &[f.as_fd()]).unwrap();
+    let (msg, mut fds): (ToHost, Vec<OwnedFd>) = read_frame_with_fds(&b).unwrap();
+    assert_eq!(msg, load_msg(Some(FdIndex(0))));
+    assert_eq!(fds.len(), 1);
+    let mut got = File::from(fds.remove(0));
+    got.seek(SeekFrom::Start(0)).unwrap();
+    let mut s = String::new();
+    got.read_to_string(&mut s).unwrap();
+    assert_eq!(s, "hello grib");
+}
+
+#[test]
+fn extra_fds_are_closed() {
+    // Three fds, the message uses one. The other two are the write ends of
+    // socket pairs: once the receiver drops them, our read ends see EOF.
+    // (Checking fd numbers with fcntl would race with other tests' fds.)
+    let mut f = tempfile::tempfile().unwrap();
+    f.write_all(b"x").unwrap();
+    let (keep_a, mut watch_a) = UnixStream::pair().unwrap();
+    let (keep_b, mut watch_b) = UnixStream::pair().unwrap();
+    let (a, b) = UnixStream::pair().unwrap();
+    write_frame_with_fds(
+        &a,
+        &load_msg(Some(FdIndex(0))),
+        &[f.as_fd(), keep_a.as_fd(), keep_b.as_fd()],
+    )
+    .unwrap();
+    drop(keep_a);
+    drop(keep_b);
+    let (_msg, mut fds): (ToHost, Vec<OwnedFd>) = read_frame_with_fds(&b).unwrap();
+    assert_eq!(fds.len(), 3);
+    let used = fds.remove(0);
+    // Receiver still holds the two extras: nothing to read yet, not EOF.
+    watch_a.set_nonblocking(true).unwrap();
+    let mut one = [0u8; 1];
+    assert_eq!(
+        watch_a.read(&mut one).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(fds);
+    watch_a.set_nonblocking(false).unwrap();
+    assert_eq!(watch_a.read(&mut one).unwrap(), 0, "extra fd 1 closed");
+    assert_eq!(watch_b.read(&mut one).unwrap(), 0, "extra fd 2 closed");
+    drop(used);
+}
+
+#[test]
+fn more_than_four_fds_refused() {
+    let f = tempfile::tempfile().unwrap();
+    let (a, _b) = UnixStream::pair().unwrap();
+    let fds: Vec<_> = (0..5).map(|_| f.as_fd()).collect();
+    let err = write_frame_with_fds(&a, &ToHost::Pause, &fds).unwrap_err();
+    assert!(matches!(err, FrameError::TooManyFds(5)), "{err:?}");
+}
+
+fn chain(levels: usize) -> UiNode {
+    let mut node = UiNode::new("leaf", UiKind::Divider, vec![]);
+    for _ in 0..levels {
+        node = UiNode::new("n", UiKind::Column, vec![node]);
+    }
+    node
+}
+
+#[test]
+fn deep_tree_depth_is_iterative() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let t = chain(100_000);
+            assert_eq!(tree_depth(&t), 17);
+            // Shallow trees give their real depth.
+            assert_eq!(tree_depth(&small_tree()), 3);
+            assert_eq!(tree_depth(&UiNode::new("x", UiKind::Divider, vec![])), 1);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn deep_tree_survives_the_wire() {
+    // A hostile deep tree decodes without recursion; the engine then rejects
+    // it by its depth.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let t = chain(20_000);
+            let mut buf = Vec::new();
+            write_frame(
+                &mut buf,
+                &Request::SetPanel {
+                    panel: "p".into(),
+                    tree: t,
+                },
+            )
+            .unwrap();
+            let back: Request = read_frame(&mut Cursor::new(buf)).unwrap();
+            let Request::SetPanel { tree, .. } = &back else {
+                panic!("wrong request")
+            };
+            assert_eq!(tree_depth(tree), 17);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn bad_tree_shapes_are_decode_errors() {
+    // child_count claims more children than there are nodes.
+    let flat: Vec<(String, UiKind, u32)> = vec![("a".into(), UiKind::Column, 2)];
+    let body = postcard::to_allocvec(&flat).unwrap();
+    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    let err = read_frame::<_, UiNode>(&mut Cursor::new(bytes)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+}
+
+#[test]
+fn trailing_bytes_are_decode_error() {
+    let mut body = postcard::to_allocvec(&ToHost::Pause).unwrap();
+    body.push(0);
+    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    let err = read_frame::<_, ToHost>(&mut Cursor::new(bytes)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+}
