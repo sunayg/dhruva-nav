@@ -297,6 +297,12 @@ Written first, as CLAUDE.md asks.
   XTide's file are NOAA's own (source "CO-OPS Metadata API"). The
   subordinate station test uses wider limits (say 10 minutes and 0.15 m),
   because XTide's offset method is not NOAA's.
+  Measured while building (2026-12-21): heights agree within 0.013 m and
+  slack times within 3 minutes, but a few flat high and low waters and
+  current maxima differ by up to 3.7 minutes. Near a flat top that shift
+  changes the height by under 1 mm, below NOAA's printed resolution. So
+  the times of highs, lows and maxima are tested to 4 minutes, together
+  with the height or speed at NOAA's time (0.05 m, 0.1 kn).
 - **New Year:** no jump in the curve across 1 January.
 - **A TICON station:** predictions for one station checked against XTide's
   `tide` program output, committed as a fixture. **(my call)**
