@@ -1987,6 +1987,52 @@ mod vectors {
     }
 
     #[test]
+    fn overlay_pack_over_enc_in_headless_render() {
+        const OVER: [u8; 4] = [255, 0, 255, 255];
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let render = |e: &Engine| {
+            decode(
+                &e.render_tile_with_vectors(t.z, t.x, t.y, ColourMode::Day, LOGICAL_PX_PER_MM)
+                    .unwrap(),
+            )
+        };
+        assert!(!e.overlay_packs_on());
+        let before = render(&e);
+        let under = decode(&e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap());
+        let enc_px: Vec<(u32, u32)> = before
+            .enumerate_pixels()
+            .filter(|(x, y, p)| under.get_pixel(*x, *y) != *p)
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(enc_px.len() > 1000, "the cell drew only {}", enc_px.len());
+        assert!(
+            e.render_overlay_tile(t.z, t.x, t.y, ColourMode::Day)
+                .unwrap()
+                .is_none()
+        );
+        // Add an overlay pack and rescan.
+        let path = f.charts.join("sea.mbtiles");
+        write_pack(&path, t, OVER);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
+            .unwrap();
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(e.overlay_packs_on());
+        // Not in the chart tile ...
+        let under = decode(&e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap());
+        assert!(under.pixels().all(|p| p.0 != OVER));
+        // ... but over the ENC where both have data.
+        let after = render(&e);
+        for &(x, y) in &enc_px {
+            assert_eq!(after.get_pixel(x, y).0, OVER, "({x},{y})");
+        }
+    }
+
+    #[test]
     fn prepared_cells_kept_in_data_dir_across_restart() {
         let f = fixture((0.0, 5.0));
         let prepared = f.root.join("data").join("prepared");

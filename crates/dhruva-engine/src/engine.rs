@@ -1223,6 +1223,29 @@ impl Engine {
             .map_err(|e| EngineError::Chart(e.to_string()))
     }
 
+    /// PNG bytes of the overlay packs (`type=overlay`) for one tile, on a
+    /// transparent canvas; `None` when no overlay pack covers it. The app
+    /// draws it above the vector charts.
+    pub fn render_overlay_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Option<Vec<u8>>> {
+        let renderer = lock(&self.inner.charts).renderer.clone();
+        renderer
+            .render_overlay_png(TileId { z, x, y }, mode)
+            .map(|o| o.map(|png| png.as_ref().clone()))
+            .map_err(|e| EngineError::Chart(e.to_string()))
+    }
+
+    /// Whether any overlay pack is selected (the app then asks for overlay
+    /// tiles).
+    pub fn overlay_packs_on(&self) -> bool {
+        lock(&self.inner.charts).renderer.has_overlay_packs()
+    }
+
     /// The encoded draw list (`dhruva_s52::DrawList`) of one tile, from
     /// the ENC cells the quilt selects for it; `None` when it selects none.
     /// Not tied to a colour mode: colours are indices into
@@ -1457,8 +1480,9 @@ impl Engine {
     }
 
     /// PNG bytes of one tile: the raster tile with the tile's draw list
-    /// painted over it in `mode`. The headless image path; the app paints
-    /// draw lists itself.
+    /// painted over it in `mode`, then the overlay tile over that when
+    /// there is one. The headless image path; the app paints draw lists
+    /// itself.
     pub fn render_tile_with_vectors(
         &self,
         z: u8,
@@ -1468,16 +1492,31 @@ impl Engine {
         px_per_mm: f32,
     ) -> Result<Vec<u8>> {
         let png = self.render_tile(z, x, y, mode)?;
-        let Some(bytes) = self.vector_tile(z, x, y, px_per_mm)? else {
+        let vectors = self.vector_tile(z, x, y, px_per_mm)?;
+        let overlay = self.render_overlay_tile(z, x, y, mode)?;
+        if vectors.is_none() && overlay.is_none() {
             return Ok(png);
-        };
+        }
         let chart = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
-        let list = DrawList::decode(&bytes).map_err(chart)?;
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| chart(e.to_string()))?;
-        catch_unwind(AssertUnwindSafe(|| {
-            dhruva_s52::paint(&list, Library::builtin(), mode, px_per_mm, &mut canvas)
-        }))
-        .map_err(|_| chart("vector painting failed".into()))?;
+        if let Some(bytes) = vectors {
+            let list = DrawList::decode(&bytes).map_err(chart)?;
+            catch_unwind(AssertUnwindSafe(|| {
+                dhruva_s52::paint(&list, Library::builtin(), mode, px_per_mm, &mut canvas)
+            }))
+            .map_err(|_| chart("vector painting failed".into()))?;
+        }
+        if let Some(bytes) = overlay {
+            let over = tiny_skia::Pixmap::decode_png(&bytes).map_err(|e| chart(e.to_string()))?;
+            canvas.draw_pixmap(
+                0,
+                0,
+                over.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
         canvas.encode_png().map_err(|e| chart(e.to_string()))
     }
 

@@ -23,12 +23,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CACHE_TILES: usize = 512;
+const OVERLAY_CACHE_TILES: usize = 256;
 const MAX_ZOOM: u8 = 22;
 /// Coverage rings are cut to the tile plus this margin (px) before filling
 /// the clip mask, so far-off vertices never reach the rasteriser.
 const MASK_MARGIN_PX: f64 = 16.0;
 
 type Cache = LruCache<(TileId, ColourMode), Arc<Vec<u8>>>;
+/// `None` is a cached "no overlay pack here".
+type OverlayCache = LruCache<(TileId, ColourMode), Option<Arc<Vec<u8>>>>;
 
 /// Tile packs (MBTiles): drawn above the base map, under every KAP.
 fn is_pack(c: &Arc<dyn ChartSource>) -> bool {
@@ -48,18 +51,32 @@ fn check_tile(tile: TileId) -> Result<(), ChartError> {
 /// Draws tiles from a [`Catalog`]. Safe to call from several threads.
 pub struct TileRenderer {
     catalog: Arc<Catalog>,
+    /// The charts: overlay packs are hidden from it, so they never limit or
+    /// cut another chart's range.
     quilt: Quilt,
+    /// The overlay packs: every other chart is hidden from it.
+    overlay_quilt: Quilt,
     cache: Mutex<Cache>,
+    overlay_cache: Mutex<OverlayCache>,
     chart_failures: AtomicU64,
 }
 
 impl TileRenderer {
     pub fn new(catalog: Arc<Catalog>, settings: QuiltSettings) -> Self {
+        let (overlays, others) = catalog.split_overlay_paths();
+        let with_hidden = |extra: &std::collections::HashSet<std::path::PathBuf>| QuiltSettings {
+            hidden: settings.hidden.union(extra).cloned().collect(),
+            ..settings.clone()
+        };
         TileRenderer {
-            quilt: catalog.quilt(settings),
+            quilt: catalog.quilt(with_hidden(&overlays)),
+            overlay_quilt: catalog.quilt(with_hidden(&others)),
             catalog,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(CACHE_TILES).expect("non-zero"),
+            )),
+            overlay_cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(OVERLAY_CACHE_TILES).expect("non-zero"),
             )),
             chart_failures: AtomicU64::new(0),
         }
@@ -105,7 +122,8 @@ impl TileRenderer {
     }
 
     /// PNG bytes of `tile`. Sea first, then base maps, then tile packs
-    /// (ordinary, then overlay), then each KAP coarse to fine, each KAP
+    /// (never overlay packs: see [`TileRenderer::render_overlay_png`]), then
+    /// each KAP coarse to fine, each KAP
     /// clipped out where a selected ENC of equal or finer scale covers. A
     /// chart that fails (or panics) is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
@@ -127,15 +145,16 @@ impl TileRenderer {
         // Charts come coarse to fine, so each raster chart is clipped by a
         // shorter tail of `encs`: one mask per tail length, built lazily.
         let mut mask_for: Option<(usize, Clip)> = None;
-        // Order: base maps, packs (ordinary, then overlay), then KAPs. Each
-        // group comes coarse to fine, as `charts_for` returns it.
+        // Order: base maps, packs, then KAPs. Each group comes coarse to
+        // fine, as `charts_for` returns it. Overlay packs are not in this
+        // quilt.
         let rank = |c: &Arc<dyn ChartSource>| -> u8 {
             if c.info().kind == ChartKind::Basemap {
                 0
             } else if is_pack(c) {
-                1 + u8::from(c.is_overlay_pack())
+                1
             } else {
-                3
+                2
             }
         };
         let mut raster: Vec<&Arc<dyn ChartSource>> =
@@ -202,6 +221,66 @@ impl TileRenderer {
             cache.put(key, png.clone());
         }
         Ok(png)
+    }
+
+    /// Whether any overlay pack is in the catalog (and not hidden or
+    /// outside the group): the app then asks for overlay tiles.
+    pub fn has_overlay_packs(&self) -> bool {
+        self.overlay_quilt.has_charts()
+    }
+
+    /// PNG bytes of the overlay packs for `tile`, on a transparent canvas,
+    /// or `None` when none is picked. The app draws it over the vector
+    /// charts. Coarse to fine, so the finest pack is drawn last. A pack
+    /// that fails (or panics) is skipped for that tile.
+    pub fn render_overlay_png(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        check_tile(tile)?;
+        let key = (tile, mode);
+        if let Some(hit) = self.lock_overlay().get(&key) {
+            return Ok(hit.clone());
+        }
+        let packs: Vec<Arc<dyn ChartSource>> = self
+            .catalog
+            .charts_for(tile, &self.overlay_quilt)
+            .into_iter()
+            .filter(|c| is_pack(c) && c.is_overlay_pack())
+            .collect();
+        let mut all_ok = true;
+        let result = if packs.is_empty() {
+            None
+        } else {
+            let mut canvas = tiny_skia::Pixmap::new(256, 256)
+                .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
+            for pack in &packs {
+                match catch_panic(|| pack.render_into(tile, mode, &mut canvas)) {
+                    Ok(()) => {}
+                    Err(ChartError::PartlyDamaged(_)) => {
+                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => {
+                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                        all_ok = false;
+                    }
+                }
+            }
+            Some(Arc::new(encode_png(&canvas)?))
+        };
+        if all_ok {
+            let mut cache = self.lock_overlay();
+            if let Some(hit) = cache.get(&key) {
+                return Ok(hit.clone());
+            }
+            cache.put(key, result.clone());
+        }
+        Ok(result)
+    }
+
+    fn lock_overlay(&self) -> std::sync::MutexGuard<'_, OverlayCache> {
+        self.overlay_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {

@@ -220,6 +220,11 @@ impl Quilt {
         Quilt { settings, ranges }
     }
 
+    /// Whether the quilt has any chart (base maps are not counted).
+    pub fn has_charts(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     pub fn settings(&self) -> &QuiltSettings {
         &self.settings
     }

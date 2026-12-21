@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tile packs draw in the chart tile: over the base map, under every KAP.
+//! Overlay packs draw in a tile of their own, above the charts.
 
 use dhruva_charts::quilt::QuiltSettings;
 use dhruva_charts::{
@@ -202,15 +203,116 @@ fn pack_draws_over_the_base_map() {
 }
 
 #[test]
-fn overlay_pack_drawn_after_finer_base_pack() {
+fn overlay_pack_not_in_chart_tile() {
     let d = TempDir::new().unwrap();
-    // Base red at zoom 3 (finer), overlay blue at zoom 2 (coarser).
+    let r = renderer(vec![
+        kap(RED),
+        pack(&d, "over", Some("overlay"), &[(3, 0, 0, BLUE)]),
+    ]);
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 100, 100), RED);
+    assert!(img.pixels().all(|p| p.0 != BLUE), "overlay in chart tile");
+}
+
+#[test]
+fn overlay_pack_never_in_chart_tile_over_base_pack() {
+    // Was `overlay_pack_drawn_after_finer_base_pack` (Task 4b): the overlay
+    // pass is gone from `render_png`; the overlay tile has the overlay pack.
+    let d = TempDir::new().unwrap();
     let r = renderer(vec![
         pack(&d, "base", None, &[(3, 0, 0, RED)]),
         pack(&d, "over", Some("overlay"), &[(2, 0, 0, BLUE)]),
     ]);
     let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
-    assert_eq!(at(&img, 100, 100), BLUE);
+    assert_eq!(at(&img, 100, 100), RED);
+    let ov = decode(&r.render_overlay_png(T3, ColourMode::Day).unwrap().unwrap());
+    assert_eq!(at(&ov, 100, 100), BLUE);
+}
+
+#[test]
+fn overlay_tile_has_overlay_pack() {
+    let d = TempDir::new().unwrap();
+    let r = renderer(vec![
+        kap(RED),
+        pack(&d, "over", Some("overlay"), &[(3, 0, 0, BLUE)]),
+    ]);
+    assert!(r.has_overlay_packs());
+    let ov = r.render_overlay_png(T3, ColourMode::Day).unwrap();
+    let ov = decode(&ov.expect("an overlay tile"));
+    assert_eq!(at(&ov, 100, 100), BLUE);
+}
+
+#[test]
+fn overlay_tile_transparent_where_no_data() {
+    let d = TempDir::new().unwrap();
+    // Zoom 1: the overlay pack has the west tile only.
+    let t = TileId { z: 1, x: 1, y: 0 };
+    let r = renderer(vec![
+        kap(RED),
+        pack(
+            &d,
+            "over",
+            Some("overlay"),
+            &[(1, 0, 0, BLUE), (1, 0, 1, BLUE)],
+        ),
+    ]);
+    let west = TileId { z: 1, x: 0, y: 0 };
+    let ov = decode(
+        &r.render_overlay_png(west, ColourMode::Day)
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&ov, 100, 100), BLUE);
+    // East tile: no data, so transparent (or no tile at all).
+    if let Some(png) = r.render_overlay_png(t, ColourMode::Day).unwrap() {
+        let ov = decode(&png);
+        assert!(ov.pixels().all(|p| p.0[3] == 0), "not transparent");
+    }
+}
+
+#[test]
+fn overlay_tile_none_without_overlay_packs() {
+    let d = TempDir::new().unwrap();
+    let r = renderer(vec![kap(RED), pack(&d, "p", None, &[(3, 0, 0, BLUE)])]);
+    assert!(!r.has_overlay_packs());
+    assert!(r.render_overlay_png(T3, ColourMode::Day).unwrap().is_none());
+}
+
+#[test]
+fn overlay_pack_does_not_change_chart_pick() {
+    let d = TempDir::new().unwrap();
+    // Zoom 8 is far past the KAP's own scale (overzoom).
+    let t = TileId {
+        z: 8,
+        x: 60,
+        y: 100,
+    };
+    let alone = renderer(vec![kap(RED)]);
+    let with = renderer(vec![
+        kap(RED),
+        pack(&d, "over", Some("overlay"), &[(8, 60, 100, BLUE)]),
+    ]);
+    let a = alone.render_png(t, ColourMode::Day).unwrap();
+    let b = with.render_png(t, ColourMode::Day).unwrap();
+    assert!(a == b, "the chart tile changed");
+    assert_eq!(at(&decode(&b), 100, 100), RED);
+}
+
+#[test]
+fn overlay_tile_night_never_white() {
+    let d = TempDir::new().unwrap();
+    let r = renderer(vec![
+        kap(RED),
+        pack(&d, "w", Some("overlay"), &[(3, 0, 0, WHITE)]),
+    ]);
+    let ov = decode(
+        &r.render_overlay_png(T3, ColourMode::Night)
+            .unwrap()
+            .unwrap(),
+    );
+    let max = ov.pixels().flat_map(|p| p.0[..3].to_vec()).max().unwrap();
+    assert!(max <= 77, "max channel {max}");
+    assert!(max > 0);
 }
 
 #[test]

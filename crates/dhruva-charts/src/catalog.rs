@@ -200,6 +200,19 @@ impl Catalog {
         self.entries.iter().map(|e| e.source.info()).collect()
     }
 
+    /// Paths of the overlay packs (`type=overlay` tile packs) and of every
+    /// other chart, as two sets.
+    pub fn split_overlay_paths(&self) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+        let (over, rest): (Vec<_>, Vec<_>) = self
+            .entries
+            .iter()
+            .map(|e| &e.source)
+            .partition(|s| s.is_overlay_pack());
+        let paths =
+            |v: Vec<&Arc<dyn ChartSource>>| v.iter().map(|s| s.info().path.clone()).collect();
+        (paths(over), paths(rest))
+    }
+
     /// The quilt of all charts in the catalog under `settings`.
     pub fn quilt(&self, settings: QuiltSettings) -> Quilt {
         let all: Vec<Arc<dyn ChartSource>> =
