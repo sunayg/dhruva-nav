@@ -157,7 +157,7 @@ fn golden_path(name: &str) -> PathBuf {
 
 fn check(name: &str, bytes: Vec<u8>) {
     let path = golden_path(name);
-    if std::env::var_os("DHRUVA_WRITE_GOLDEN").is_some() {
+    if std::env::var("DHRUVA_WRITE_GOLDEN").as_deref() == Ok("1") {
         std::fs::write(&path, &bytes).unwrap();
         return;
     }
