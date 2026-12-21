@@ -629,9 +629,15 @@ class FakeEngineApi extends EngineApi {
 
   @override
   List<TideSourceDto> tideSources() => tideSourceList;
+
+  /// When set, `addTideFiles` throws it (after recording the paths).
+  BridgeError? addTideError;
+
   @override
   Future<void> addTideFiles(List<String> paths) async {
     addedTideFiles.add(List.of(paths));
+    final e = addTideError;
+    if (e != null) throw e;
   }
 
   @override

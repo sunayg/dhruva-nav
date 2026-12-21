@@ -10,6 +10,9 @@ class FakeSettingsPlatform implements SettingsPlatform {
   /// When true the picker throws [PickerUnavailable].
   bool pickerMissing = false;
 
+  /// What the file picker returns (null = cancelled).
+  List<String>? pickedFiles;
+
   @override
   bool needsAllFilesAccess = false;
   bool allFilesGranted = false;
@@ -21,6 +24,13 @@ class FakeSettingsPlatform implements SettingsPlatform {
     calls.add('pick');
     if (pickerMissing) throw const PickerUnavailable('no portal');
     return picked;
+  }
+
+  @override
+  Future<List<String>?> pickFiles() async {
+    calls.add('pickFiles');
+    if (pickerMissing) throw const PickerUnavailable('no portal');
+    return pickedFiles;
   }
 
   @override

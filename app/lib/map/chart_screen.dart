@@ -730,6 +730,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onModeChanged: widget.onSetMode,
           size: widget.sizeListenable,
           onSizeChanged: widget.onSetSize,
+          tidePrefs: _tidePrefs,
           mapCentre: () => _mapReady
               ? _map.camera.center
               : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos)),

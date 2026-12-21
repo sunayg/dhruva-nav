@@ -23,6 +23,10 @@ abstract class SettingsPlatform {
   /// [PickerUnavailable] if no picker can be shown.
   Future<String?> pickDirectory();
 
+  /// Ask the user for one or more files; real paths. Null if cancelled.
+  /// Throws [PickerUnavailable] if no picker can be shown.
+  Future<List<String>?> pickFiles();
+
   /// True on Android, where charts outside app storage need "All files
   /// access" before the engine can read them by path.
   bool get needsAllFilesAccess;
@@ -73,6 +77,31 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     } catch (e) {
       throw PickerUnavailable('$e');
     }
+  }
+
+  @override
+  Future<List<String>?> pickFiles() async {
+    // Any failure means "no picker here", as for pickDirectory.
+    try {
+      final files = await _filesPick();
+      return files == null || files.isEmpty ? null : files;
+    } catch (e) {
+      throw PickerUnavailable('$e');
+    }
+  }
+
+  /// Several files, as real paths (null if cancelled). Tide files have
+  /// no one extension (a HARMONIC file has none), so any type is allowed.
+  static Future<List<String>?> _filesPick() async {
+    final picked = await FilePicker.pickFiles(
+      dialogTitle: 'Tide files',
+      type: FileType.any,
+    );
+    final paths = [
+      for (final f in picked)
+        if (f.path != null) f.path!,
+    ];
+    return paths.isEmpty ? null : paths;
   }
 
   Future<String?> _filePick() async {
