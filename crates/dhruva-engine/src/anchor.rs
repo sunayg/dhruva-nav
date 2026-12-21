@@ -464,7 +464,7 @@ mod tests {
             assert!(!st.is_alarm(), "t={s} {st:?}");
             s += 5;
         }
-        match w.on_fix(&fix(31, 10.0, Some(80.0)), at(30)) {
+        match w.on_fix(&fix(30, 10.0, Some(80.0)), at(30)) {
             AnchorState::PoorAccuracy { accuracy_m } => assert_eq!(accuracy_m, 80.0),
             st => panic!("{st:?}"),
         }
