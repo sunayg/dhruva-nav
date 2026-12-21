@@ -556,3 +556,67 @@ fn cm93_only_folder_is_not_no_charts() {
         assert!(e.group_covers(Some(&g.id), inside), "group {}", g.name);
     }
 }
+
+#[test]
+fn unreadable_stored_offsets_are_not_overwritten_by_a_save() {
+    let f = home_fixture(false);
+    let (key, set_id) = {
+        let e = open(&f);
+        let k = home_area_key(&e);
+        let id = k.split('|').next().unwrap().to_string();
+        (k, id)
+    };
+    let setting = format!("cm93_offsets/{set_id}");
+    let garbage = "{not json, but a person may want to look at it";
+    {
+        let store = Store::open(&f.data.join("dhruva.sqlite")).unwrap();
+        store.set_setting(&setting, garbage).unwrap();
+    }
+    let e = open(&f);
+    let err = e.set_cm93_offset(&key, 5.0, 5.0).unwrap_err();
+    assert!(
+        !err.to_string().is_empty()
+            && !matches!(err, EngineError::InvalidInput(ref m) if m.is_empty()),
+        "{err}"
+    );
+    let store = Store::open(&f.data.join("dhruva.sqlite")).unwrap();
+    assert_eq!(
+        store.get_setting(&setting).unwrap().as_deref(),
+        Some(garbage)
+    );
+    // Drawing still works, with no offsets.
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 0);
+    assert!(
+        pick(&e, buoy_at(home_index()), 2.0)
+            .objects
+            .iter()
+            .any(|o| o.class == "BOYLAT")
+    );
+}
+
+#[test]
+fn save_during_rescan_is_not_lost() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    let key = home_area_key(&e);
+    let old_catalog_sets = e.charts().len();
+    // The rescan lands after the save found its set (in the old catalog)
+    // and before it saved: the new catalog read no offset.
+    e.set_cm93_offset_with(&key, 100.0, 0.0, &|| {
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+    })
+    .unwrap();
+    assert_eq!(e.charts().len(), old_catalog_sets);
+    let moved = LatLon {
+        lat: at.lat,
+        lon: at.lon + 100.0 / (111_320.0 * at.lat.to_radians().cos()),
+    };
+    let there = pick(&e, moved, 2.0);
+    assert!(
+        there.objects.iter().any(|o| o.class == "BOYLAT"),
+        "{there:?}"
+    );
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+}

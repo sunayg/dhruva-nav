@@ -2548,6 +2548,20 @@ impl Engine {
     /// as a draft a person approves (design §7); nothing in the engine
     /// calls it on its own.
     pub fn set_cm93_offset(&self, area_key: &str, east_m: f64, north_m: f64) -> Result<()> {
+        self.set_cm93_offset_with(area_key, east_m, north_m, &|| {})
+    }
+
+    /// Test hook: [`Engine::set_cm93_offset`] running `after_lookup` once
+    /// the set has been found and before anything is saved, where a
+    /// rescan can be made to land.
+    #[doc(hidden)]
+    pub fn set_cm93_offset_with(
+        &self,
+        area_key: &str,
+        east_m: f64,
+        north_m: f64,
+        after_lookup: &dyn Fn(),
+    ) -> Result<()> {
         if !(east_m.is_finite() && north_m.is_finite()) {
             return Err(EngineError::InvalidInput(format!(
                 "CM93 offset is not a number: {east_m}, {north_m}"
@@ -2561,6 +2575,7 @@ impl Engine {
         let set = source
             .as_cm93()
             .ok_or_else(|| EngineError::InvalidInput("not a CM93 set".into()))?;
+        after_lookup();
         let offset = (
             east_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
             north_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
@@ -2569,7 +2584,7 @@ impl Engine {
             // Saved and applied under one store lock, so two saves do not
             // lose each other's change.
             let core = lock(&self.inner.core);
-            let mut offsets = Inner::read_cm93_offsets(&core, set.set_id());
+            let mut offsets = Inner::load_cm93_offsets(&core, set.set_id())?;
             if offset == (0.0, 0.0) {
                 offsets.remove(area_key);
             } else {
@@ -2590,6 +2605,17 @@ impl Engine {
             set.set_offsets(offsets);
         }
         lock(&self.inner.charts).drawing_changed();
+        // A rescan may have installed a new catalog after the lookup above:
+        // its sets read their offsets before this save. Give the current
+        // set what is stored now.
+        if let Some(now) = self.inner.cm93_set_of_key(area_key)
+            && !Arc::ptr_eq(&now, &source)
+            && let Some(current) = now.as_cm93()
+        {
+            let offsets = Inner::read_cm93_offsets(&lock(&self.inner.core), current.set_id());
+            current.set_offsets(offsets);
+            lock(&self.inner.charts).drawing_changed();
+        }
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
     }
@@ -3982,38 +4008,34 @@ impl Inner {
         lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
     }
 
-    /// The offsets saved for the CM93 set `set_id`, read with the store
-    /// lock held by the caller. An unreadable value counts as none (and is
-    /// logged); non-finite numbers are dropped and the rest clamped.
-    fn read_cm93_offsets(core: &Core, set_id: &str) -> HashMap<String, (f64, f64)> {
+    /// The offsets saved for the CM93 set `set_id`, exactly: a store error
+    /// or a value that is not readable is an error (a save must never
+    /// overwrite what it could not read). Non-finite numbers are dropped
+    /// and the rest clamped.
+    fn load_cm93_offsets(core: &Core, set_id: &str) -> Result<HashMap<String, (f64, f64)>> {
         let key = format!("{KEY_CM93_OFFSETS}{set_id}");
-        let json = match core.store.get_setting(&key) {
-            Ok(Some(j)) => j,
-            Ok(None) => return HashMap::new(),
-            Err(e) => {
-                eprintln!("dhruva: CM93 offsets of {set_id} not read: {e}");
-                return HashMap::new();
-            }
+        let Some(json) = core.store.get_setting(&key)? else {
+            return Ok(HashMap::new());
         };
-        match serde_json::from_str::<HashMap<String, [f64; 2]>>(&json) {
-            Ok(m) => m
-                .into_iter()
-                .filter(|(_, v)| v[0].is_finite() && v[1].is_finite())
-                .map(|(k, v)| {
-                    (
-                        k,
-                        (
-                            v[0].clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
-                            v[1].clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
-                        ),
-                    )
-                })
-                .collect(),
-            Err(e) => {
-                eprintln!("dhruva: CM93 offsets of {set_id} are unreadable ({e}); using none");
-                HashMap::new()
-            }
-        }
+        let m = serde_json::from_str::<HashMap<String, [f64; 2]>>(&json).map_err(|e| {
+            EngineError::Store(format!(
+                "the saved CM93 offsets of {set_id} cannot be read ({e}); nothing was changed"
+            ))
+        })?;
+        let clamp = |v: f64| v.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M);
+        Ok(m.into_iter()
+            .filter(|(_, v)| v[0].is_finite() && v[1].is_finite())
+            .map(|(k, v)| (k, (clamp(v[0]), clamp(v[1]))))
+            .collect())
+    }
+
+    /// [`Inner::load_cm93_offsets`] for drawing: what cannot be read counts
+    /// as no offsets (and is logged), so the chart still draws.
+    fn read_cm93_offsets(core: &Core, set_id: &str) -> HashMap<String, (f64, f64)> {
+        Self::load_cm93_offsets(core, set_id).unwrap_or_else(|e| {
+            eprintln!("dhruva: CM93 offsets of {set_id} not used: {e}");
+            HashMap::new()
+        })
     }
 
     /// Give every CM93 set of `catalog` its saved offsets. Done before a
