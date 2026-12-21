@@ -807,3 +807,40 @@ fn cell_search_reaches_block_level_cell() {
     let rep = scan(d.path());
     assert_eq!(rep.catalog.cm93_sets().len(), 1);
 }
+
+/// `top/cm93` is a link to a set that lies outside `top`.
+#[cfg(unix)]
+fn linked_set(dict_in_top: bool) -> (tempfile::TempDir, PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path().join("top");
+    fs::create_dir_all(&top).unwrap();
+    let outside = d.path().join("outside/cm93");
+    write_cm93_root(&outside);
+    if dict_in_top {
+        copy_dict(&top);
+    } else {
+        copy_dict(&outside);
+    }
+    std::os::unix::fs::symlink(&outside, top.join("cm93")).unwrap();
+    (d, top)
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_set_with_dictionary_in_top_opens() {
+    let (_d, top) = linked_set(true);
+    let rep = scan(&top);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_set_with_dictionary_inside_opens() {
+    let (_d, top) = linked_set(false);
+    let rep = scan(&top);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}

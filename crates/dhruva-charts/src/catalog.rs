@@ -142,8 +142,14 @@ impl Catalog {
         if p.is_dir() {
             // The walk has already found a dictionary at or below its top
             // folder; this finds the same one (nearest first).
-            // Absolute and without `..`, or `find` finds nothing.
-            let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            // `find` needs an absolute path without `..`. Keep links as they
+            // are (a set linked in from elsewhere keeps its place under the
+            // chart folder); only `..` forces a canonical path.
+            let abs = if p.components().any(|c| c == std::path::Component::ParentDir) {
+                fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+            } else {
+                std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+            };
             let dict_dir = Dictionary::find(&abs, Path::new("/"))?;
             return Some(
                 Cm93Set::open(p, &dict_dir, cells).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
@@ -316,9 +322,10 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         }
     }
     if looks_like_cm93_root(dir) && has_cm93_cell_files(dir) {
-        // Same form for both, or `find` refuses (`..`) or finds nothing.
+        // Only `top` is canonical; see below.
         let abs_top = fs::canonicalize(w.top).unwrap_or_else(|_| w.top.to_path_buf());
-        let abs_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        // `dir` stays lexically under `top`, even when it is a link out.
+        let abs_dir = abs_top.join(dir.strip_prefix(w.top).unwrap_or(Path::new("")));
         if Dictionary::find(&abs_dir, &abs_top).is_some() {
             match catch_panic(|| Ok((w.open)(dir))) {
                 Ok(Some(Ok(source))) => {
