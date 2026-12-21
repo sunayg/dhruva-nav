@@ -158,8 +158,9 @@ assume longitudes do not wrap:
     treats these as bad:
     - A cell whose unwrapped coverage spans 180° of longitude or more, or
       whose coverage ring does not close after unwrapping (it wraps the
-      world). The cell fails to open, with an error naming the file, and
-      is skipped like any bad chart.
+      world). *Amended during the build (ruling R42):* it is not refused.
+      It opens with full-width bounds and empty coverage, flagged
+      `covers_nothing`: it cuts nothing, but is still drawn and picked.
     - A single feature with that shape. It is dropped, with a warning
       naming the cell and the feature's class, and the cell still opens.
     - Neither ever panics.
