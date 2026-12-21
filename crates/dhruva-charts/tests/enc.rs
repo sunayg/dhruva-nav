@@ -890,7 +890,7 @@ fn counted_load<'a>(
 ) -> impl FnOnce() -> Result<dhruva_s57::PreparedCell, ChartError> + 'a {
     move || {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(dhruva_s57::open_prepared(path, dir).map_err(ChartError::from)?)
+        dhruva_s57::open_prepared(path, dir).map_err(ChartError::from)
     }
 }
 
