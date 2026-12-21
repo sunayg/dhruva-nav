@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
 thiserror.workspace = true
+log.workspace = true
 serde.workspace = true
 postcard.workspace = true
 

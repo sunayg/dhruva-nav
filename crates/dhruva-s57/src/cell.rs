@@ -14,7 +14,7 @@ use crate::iso8211::Iso8211;
 use crate::raw::{RCNM_VC, RCNM_VE, RCNM_VI, Raw, RawFeature, corrupt};
 use crate::update::{self, UpdateIssue};
 use crate::{S57Error, catalogue};
-use dhruva_core::{Bounds, LatLon};
+use dhruva_core::{Bounds, LatLon, norm_lon, rings_contain, unwrap_lons};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -96,6 +96,12 @@ pub struct S57Cell {
     /// Update files that were not applied, and why.
     pub update_issues: Vec<UpdateIssue>,
 }
+
+/// A feature or coverage whose longitude span (followed point to point)
+/// reaches this many degrees is not drawn across the map.
+const MAX_SPAN_DEG: f64 = 180.0;
+
+const WRAPPING_COVERAGE: &str = "coverage wraps or spans 180° or more of longitude";
 
 /// S-57 attribute code of QUAPOS (quality of position).
 const QUAPOS: u16 = 402;
@@ -325,6 +331,18 @@ impl S57Cell {
             let Some(feature) = b.feature(f) else {
                 continue;
             };
+            let is_coverage = feature.class == "M_COVR"
+                && feature.attrs.get("CATCOV").map(String::as_str) == Some("1");
+            if feature.bounds.lon_span_deg() >= MAX_SPAN_DEG {
+                if is_coverage {
+                    return Err(corrupt(WRAPPING_COVERAGE));
+                }
+                log::warn!(
+                    "{name}: {} spans 180° or more of longitude; left out",
+                    feature.class
+                );
+                continue;
+            }
             if feature.class == "M_COVR" {
                 match (
                     feature.attrs.get("CATCOV").map(String::as_str),
@@ -338,24 +356,38 @@ impl S57Cell {
             features.push(feature);
         }
 
-        let bounds = match geometry::bounds(coverage.iter().flatten()) {
+        // Coverage that wraps the world, or spans half of it, cannot be
+        // drawn or picked: the cell is reported and skipped.
+        let mut coverage_bounds: Option<Bounds> = None;
+        for ring in &coverage {
+            let Some(first) = ring.first() else {
+                continue;
+            };
+            let unwrapped = unwrap_lons(ring, first.lon);
+            let end_lon = unwrapped.last().map_or(first.lon, |p| p.lon);
+            if (end_lon - first.lon).abs() > MAX_SPAN_DEG {
+                return Err(corrupt(WRAPPING_COVERAGE));
+            }
+            if let Some(rb) = geometry::bounds(ring.iter()) {
+                coverage_bounds = Some(coverage_bounds.map_or(rb, |c| c.union(&rb)));
+            }
+        }
+        if coverage_bounds.is_some_and(|c| c.lon_span_deg() >= MAX_SPAN_DEG) {
+            return Err(corrupt(WRAPPING_COVERAGE));
+        }
+        let bounds = match coverage_bounds {
             Some(b) => b,
             None => features
                 .iter()
                 .map(|f| f.bounds)
-                .reduce(|a, b| Bounds {
-                    south: a.south.min(b.south),
-                    west: a.west.min(b.west),
-                    north: a.north.max(b.north),
-                    east: a.east.max(b.east),
-                })
+                .reduce(|a, b| a.union(&b))
                 .ok_or_else(|| corrupt("cell has no features"))?,
         };
 
         // Only CATCOV=2 areas inside the CATCOV=1 coverage cut it.
         let inside: Vec<Vec<Vec<LatLon>>> = no_coverage
             .into_iter()
-            .filter(|area| inner_point(area).is_some_and(|p| in_rings(&coverage, p)))
+            .filter(|area| inner_point(area).is_some_and(|p| rings_contain(&coverage, p)))
             .collect();
         coverage.extend(inside.into_iter().flatten());
 
@@ -379,28 +411,14 @@ fn read_raw(path: &Path) -> Result<Raw, S57Error> {
     Raw::read(&iso, &records)
 }
 
-/// Even-odd test of `p` against `rings` (longitude as x).
-fn in_rings(rings: &[Vec<LatLon>], p: LatLon) -> bool {
-    let mut odd = false;
-    for r in rings {
-        let n = r.len();
-        for i in 0..n {
-            let (a, b) = (r[i], r[(i + 1) % n]);
-            if (a.lat > p.lat) != (b.lat > p.lat) {
-                let x = a.lon + (p.lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
-                if p.lon < x {
-                    odd = !odd;
-                }
-            }
-        }
-    }
-    odd
-}
-
 /// A point inside the area `rings` (outer rings and holes, even-odd): the
 /// middle of the widest stretch of the area's middle latitude that lies
 /// inside it. None for an area with no such stretch.
 fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
+    // Follow the rings across 180°: every ring is unwrapped from the first
+    // ring's first point.
+    let reference = rings.iter().flatten().next()?.lon;
+    let rings: Vec<Vec<LatLon>> = rings.iter().map(|r| unwrap_lons(r, reference)).collect();
     let (lo, hi) = rings
         .iter()
         .flatten()
@@ -412,7 +430,7 @@ fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
         return None;
     }
     let mut xs: Vec<f64> = Vec::new();
-    for ring in rings {
+    for ring in &rings {
         let n = ring.len();
         xs.extend((0..n).filter_map(|i| {
             let (a, b) = (ring[i], ring[(i + 1) % n]);
@@ -432,6 +450,6 @@ fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
         .max_by(|[a0, a1], [b0, b1]| (a1 - a0).total_cmp(&(b1 - b0)))
         .map(|[a, b]| LatLon {
             lat,
-            lon: (a + b) / 2.0,
+            lon: norm_lon((a + b) / 2.0),
         })
 }

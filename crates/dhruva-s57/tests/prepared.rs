@@ -478,3 +478,26 @@ fn real_cells_prepare_and_reopen_fast() {
         );
     }
 }
+
+#[test]
+fn grid_across_180_finds_features_on_both_sides() {
+    let f = fixture(CellSpec {
+        shift_deg: (-57.0, 253.95),
+        ..CellSpec::default()
+    });
+    let p = open_prepared(&f.cell, &f.cache).unwrap();
+    assert!(p.cell.bounds.west > p.cell.bounds.east);
+    // The whole cell: every feature once.
+    assert_eq!(p.features_in(&p.cell.bounds).count(), p.cell.features.len());
+    // Each side of 180 finds the DEPARE and M_COVR, which cover both.
+    for q in [
+        b(-16.99, 179.96, -16.95, 179.99),
+        b(-16.99, -179.99, -16.95, -179.96),
+    ] {
+        let got: Vec<_> = p.features_in(&q).map(|f| f.class.as_str()).collect();
+        assert!(got.contains(&"DEPARE"), "{q:?}: {got:?}");
+        assert!(got.contains(&"M_COVR"), "{q:?}: {got:?}");
+    }
+    // A box on the far side of the world finds nothing.
+    assert_eq!(p.features_in(&b(-16.99, 0.0, -16.95, 10.0)).count(), 0);
+}
