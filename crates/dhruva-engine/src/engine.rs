@@ -101,7 +101,7 @@ use uuid::Uuid;
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
-use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext};
+use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, SavedMob};
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::store::Store;
@@ -196,6 +196,13 @@ const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
+const KEY_MOB: &str = "mob";
+/// A copy of an unreadable `mob` setting, made before any MOB write.
+const KEY_MOB_UNREADABLE: &str = "mob_unreadable";
+/// After a failed MOB save, or a failed start of the MOB track, the tick
+/// tries again no sooner than this.
+const MOB_SAVE_RETRY: Duration = Duration::seconds(10);
+const MOB_STATE_LOST_TEXT: &str = "MOB STATE LOST ON RESTART \u{2014} mark again if still needed";
 const KEY_VARIATION: &str = "variation";
 /// The user's own magnetic model, in the data folder.
 const MODEL_FILE: &str = "WMM.COF";
@@ -263,6 +270,17 @@ pub enum TickStage {
     Mob,
 }
 
+/// What `clear_mob` did.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MobClearReport {
+    /// Ids of the waypoints written (equal to the mark ids).
+    pub saved: Vec<Uuid>,
+    /// Numbers of the marks that had no position at all.
+    pub skipped: Vec<u32>,
+    /// The route that was followed before the MOB: id and name.
+    pub resume_route: Option<(Uuid, String)>,
+}
+
 struct Recording {
     id: Uuid,
     last: Option<TrackPoint>,
@@ -310,6 +328,19 @@ struct Core {
     /// The MOB track could not be started; retried on the next MOB-path fix
     /// or tick while the MOB lasts.
     mob_track_pending: bool,
+    /// The MOB track is not started again before this time.
+    mob_next_track_retry: Option<DateTime<Utc>>,
+    /// Why the last MOB save failed (shown by the app); `None` when saved.
+    mob_save_error: Option<String>,
+    /// The tick does not try the failed save again before this time.
+    mob_next_save_retry: Option<DateTime<Utc>>,
+    /// The MOB was restored from a readable saved setting.
+    mob_restored: bool,
+    /// The saved MOB was unreadable: the `mob` setting is left alone until
+    /// the user clears.
+    mob_state_lost: bool,
+    /// Why the saved MOB could not be restored on open.
+    mob_restore_error: Option<String>,
 }
 
 impl Core {
@@ -323,6 +354,8 @@ impl Core {
                 *received_at -= step;
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
+            self.mob_next_track_retry = self.mob_next_track_retry.map(|t| t - step);
+            self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
         }
         self.clock_seen = now;
     }
@@ -809,6 +842,8 @@ impl Engine {
             }
         }
 
+        let (mob, mob_restored, mob_state_lost, mob_restore_error) = restore_mob(&store, now)?;
+
         let recording = match store.get_setting(KEY_RECORDING)? {
             Some(s) => match Uuid::parse_str(&s) {
                 Ok(id) => Some(Recording { id, last: None }),
@@ -931,13 +966,19 @@ impl Engine {
                 follower: None,
                 follow_status: None,
                 recording,
-                mob: MobWatch::new(),
+                mob,
                 mob_sent: MobState::Inactive,
                 mob_sim_latched_out: false,
                 device_since_sim_start: false,
                 suspended: None,
                 mob_var: None,
                 mob_track_pending: false,
+                mob_next_track_retry: None,
+                mob_save_error: None,
+                mob_next_save_retry: None,
+                mob_restored,
+                mob_state_lost,
+                mob_restore_error,
             }),
             aux: Mutex::new(aux),
             model: RwLock::new(model),
@@ -1835,8 +1876,12 @@ impl Engine {
         if suspended_now {
             self.inner.emit(EngineEvent::Follow(None));
         }
-        // Store writes come last, with a short wait for a busy file. A
-        // failure is retried by the next MOB-path fix or tick.
+        // Store writes come last, each with a short wait for a busy file.
+        // A failed save is sent again with its error and retried by the
+        // tick; a failed track start is retried by the next MOB-path fix
+        // or tick.
+        self.inner.save_mob(&mut core, now);
+        self.inner.send_mob(&mut core, now, false);
         self.inner.try_start_mob_track(&mut core, now);
         // The event above is the state the press made; the track is not part
         // of it, so it is returned as sent.
@@ -1849,7 +1894,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.silence();
-        self.inner.send_mob(&mut core, now, false);
+        self.inner.mob_changed(&mut core, now);
     }
 
     /// Point the guidance at mark `id`. `NotFound` for an unknown mark.
@@ -1858,7 +1903,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.set_target(id)?;
-        self.inner.send_mob(&mut core, now, false);
+        self.inner.mob_changed(&mut core, now);
         Ok(())
     }
 
@@ -1869,8 +1914,102 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.move_mark(id, to, now)?;
-        self.inner.send_mob(&mut core, now, false);
+        self.inner.mob_changed(&mut core, now);
         Ok(())
+    }
+
+    /// Clear the MOB: every mark is kept as a waypoint.
+    ///
+    /// In one transaction each mark is upserted as a waypoint (named
+    /// `MOB {n} {HH:MM}Z` from the UTC time of its press, symbol `mob`, the
+    /// mark's id as id, so a retry never duplicates) and the saved MOB is
+    /// deleted. A mark whose position is still pending is saved at its last
+    /// known position, with a note; one with neither is skipped and named in
+    /// the report. If the transaction fails nothing changes, the MOB stays
+    /// active and the error is returned. With no MOB active this does
+    /// nothing. The MOB track keeps recording. A route suspended by the MOB
+    /// is offered in the report and kept until `resume_suspended_route` or
+    /// `discard_suspended_route`.
+    pub fn clear_mob(&self) -> Result<MobClearReport> {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        core.rebase(now);
+        let MobState::Active(active) = core.mob.state() else {
+            return Ok(MobClearReport::default());
+        };
+        let mut report = MobClearReport::default();
+        let mut waypoints = Vec::new();
+        for m in &active.marks {
+            let (pos, note) = match (m.pos, &m.last_known) {
+                (Some(pos), _) => (pos, None),
+                (None, Some(lk)) => {
+                    // Whole minutes between the last fix and the press, both
+                    // on the receive clock.
+                    let mins = (m.pressed_at - lk.received_at).num_minutes().max(0);
+                    (
+                        lk.pos,
+                        Some(format!(
+                            "MOB position never fixed; last known position, {mins} min old"
+                        )),
+                    )
+                }
+                (None, None) => {
+                    report.skipped.push(m.number);
+                    continue;
+                }
+            };
+            report.saved.push(m.id);
+            waypoints.push(Waypoint {
+                id: m.id,
+                name: format!("MOB {} {}Z", m.number, m.pressed_at.format("%H:%M")),
+                pos,
+                sym: Some("mob".into()),
+                note,
+                created: Some(m.pressed_at),
+            });
+        }
+        core.store.clear_mob(&waypoints, KEY_MOB)?;
+        report.resume_route = core
+            .suspended
+            .as_ref()
+            .map(|f| (f.route_id(), f.route_name().to_string()));
+        core.mob = MobWatch::new();
+        core.mob_sim_latched_out = false;
+        core.mob_var = None;
+        core.mob_track_pending = false;
+        core.mob_next_track_retry = None;
+        core.mob_save_error = None;
+        core.mob_next_save_retry = None;
+        core.mob_restored = false;
+        core.mob_state_lost = false;
+        core.mob_restore_error = None;
+        self.inner.send_mob(&mut core, now, true);
+        Ok(report)
+    }
+
+    /// Why the saved MOB could not be restored on open, if so. Cleared by
+    /// `clear_mob`.
+    pub fn mob_restore_error(&self) -> Option<String> {
+        lock(&self.inner.core).mob_restore_error.clone()
+    }
+
+    /// Bring back the route that the MOB suspended. `NotFound` if there is
+    /// none (also after a restart); refused while a MOB is active.
+    pub fn resume_suspended_route(&self) -> Result<()> {
+        let mut core = lock(&self.inner.core);
+        if core.mob.is_active() {
+            return Err(EngineError::InvalidInput("Clear the MOB first".into()));
+        }
+        let follower = core.suspended.take().ok_or(EngineError::NotFound)?;
+        core.follower = Some(follower);
+        core.follow_status = None;
+        self.inner.emit(EngineEvent::Follow(None));
+        Ok(())
+    }
+
+    /// Drop the route the MOB suspended.
+    pub fn discard_suspended_route(&self) {
+        lock(&self.inner.core).suspended = None;
     }
 
     pub fn mob_state(&self) -> MobState {
@@ -2138,6 +2277,9 @@ impl Inner {
         self.maybe_inject_panic(TickStage::Mob);
         core.rebase(now);
         core.mob.on_tick(now);
+        if core.mob_save_error.is_some() && core.mob_next_save_retry.is_none_or(|t| now >= t) {
+            self.save_mob(&mut core, now);
+        }
         if core.mob_track_pending {
             self.try_start_mob_track(&mut core, now);
         }
@@ -2176,7 +2318,12 @@ impl Inner {
                 core.mob_sim_latched_out = true;
             }
             if !simulated || !core.mob_sim_latched_out {
+                let pending_before = core.mob.pending_count();
                 core.mob.on_fix(&fix, now);
+                // A pending mark was filled: save it (only then).
+                if core.mob.pending_count() != pending_before {
+                    self.save_mob(core, now);
+                }
                 if usable_for_nav(&fix) {
                     if let Some(v) = var.clone() {
                         core.mob_var = Some((fix.pos, v));
@@ -2220,6 +2367,12 @@ impl Inner {
     fn try_start_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
         if core.recording.is_some() || !core.mob.is_active() {
             core.mob_track_pending = false;
+            core.mob_next_track_retry = None;
+            return;
+        }
+        // Each try can wait up to 250 ms with `core` held: after a failure
+        // wait before the next one.
+        if core.mob_next_track_retry.is_some_and(|t| now < t) {
             return;
         }
         let name = format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"));
@@ -2232,14 +2385,51 @@ impl Inner {
             Ok(id) => {
                 core.recording = Some(Recording { id, last: None });
                 core.mob_track_pending = false;
+                core.mob_next_track_retry = None;
             }
             Err(e) => {
                 if !core.mob_track_pending {
                     eprintln!("dhruva: could not start the MOB track (will retry): {e}");
                 }
                 core.mob_track_pending = true;
+                core.mob_next_track_retry = Some(now + MOB_SAVE_RETRY);
             }
         }
+    }
+
+    /// Save the MOB (the `mob` setting) with a short wait for a busy file.
+    /// A failure sets `save_error` and the time of the next retry by the
+    /// tick; a success clears the error. Not while the saved MOB was
+    /// unreadable: that setting is left alone until the user clears. The
+    /// caller sends the state afterwards.
+    fn save_mob(&self, core: &mut Core, now: DateTime<Utc>) {
+        if !core.mob.is_active() || core.mob_state_lost {
+            return;
+        }
+        let result = serde_json::to_string(&core.mob.saved())
+            .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))
+            .and_then(|json| core.store.set_setting_quick(KEY_MOB, &json));
+        match result {
+            Ok(()) => {
+                core.mob_save_error = None;
+                core.mob_next_save_retry = None;
+            }
+            Err(e) => {
+                if core.mob_save_error.is_none() {
+                    eprintln!("dhruva: could not save the MOB (will retry): {e}");
+                }
+                core.mob_save_error = Some(e.to_string());
+                core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
+            }
+        }
+    }
+
+    /// The user changed the MOB: send it, save it straight away, and send it
+    /// again if the save changed what the app shows.
+    fn mob_changed(&self, core: &mut Core, now: DateTime<Utc>) {
+        self.send_mob(core, now, false);
+        self.save_mob(core, now);
+        self.send_mob(core, now, false);
     }
 
     /// Work out the variation at the boat's MOB position (without holding
@@ -2273,6 +2463,8 @@ impl Inner {
                     .as_ref()
                     .is_some_and(|(_, received_at)| now - *received_at <= MOB_FIX_MAX_AGE);
             a.suspended_route = core.suspended.as_ref().map(|f| f.route_name().to_string());
+            a.save_error = core.mob_save_error.clone();
+            a.restored = core.mob_restored;
         }
         st
     }
@@ -2299,6 +2491,52 @@ impl Inner {
 
     fn emit(&self, ev: EngineEvent) {
         lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
+    }
+}
+
+/// Is the saved MOB one that `MobWatch::restore` can use safely? Anything
+/// else is treated as unreadable.
+fn saved_mob_is_usable(s: &SavedMob) -> bool {
+    let ids: HashSet<Uuid> = s.marks.iter().map(|m| m.id).collect();
+    s.version == 1
+        && !s.marks.is_empty()
+        && ids.len() == s.marks.len()
+        && s.target.is_none_or(|t| ids.contains(&t))
+        && s.marks.iter().all(|m| {
+            m.pos.is_none_or(finite_pos)
+                && m.history.iter().all(|p| finite_pos(*p))
+                && m.last_known.as_ref().is_none_or(|lk| finite_pos(lk.pos))
+        })
+}
+
+/// Read the saved MOB on open. Returns the watch, whether it was restored,
+/// whether the state was lost, and the restore error. An unreadable setting
+/// is copied to `mob_unreadable` before anything else is written, and the
+/// watch then sounds `StateLost`: never silence.
+fn restore_mob(
+    store: &Store,
+    now: DateTime<Utc>,
+) -> Result<(MobWatch, bool, bool, Option<String>)> {
+    let Some(json) = store.get_setting(KEY_MOB)? else {
+        return Ok((MobWatch::new(), false, false, None));
+    };
+    match serde_json::from_str::<SavedMob>(&json) {
+        Ok(saved) if saved_mob_is_usable(&saved) => {
+            Ok((MobWatch::restore(saved, now), true, false, None))
+        }
+        other => {
+            let why = match other {
+                Err(e) => format!("unreadable ({e})"),
+                Ok(_) => "not usable".to_string(),
+            };
+            eprintln!("dhruva: stored MOB is {why}: {json}");
+            let mut msg = MOB_STATE_LOST_TEXT.to_string();
+            if let Err(e) = store.set_setting(KEY_MOB_UNREADABLE, &json) {
+                eprintln!("dhruva: could not keep a copy of the unreadable MOB: {e}");
+                msg.push_str(&format!(" (the unreadable copy could not be kept: {e})"));
+            }
+            Ok((MobWatch::state_lost(now), false, true, Some(msg)))
+        }
     }
 }
 

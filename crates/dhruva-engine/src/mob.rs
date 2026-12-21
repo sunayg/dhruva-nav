@@ -172,6 +172,11 @@ impl MobWatch {
         self.active
     }
 
+    /// Marks still waiting for a position.
+    pub(crate) fn pending_count(&self) -> usize {
+        self.marks.iter().filter(|m| m.pos.is_none()).count()
+    }
+
     /// Never fails. Returns the id of the new mark.
     pub fn press(&mut self, now: DateTime<Utc>, ctx: PressContext) -> Uuid {
         if self.active {

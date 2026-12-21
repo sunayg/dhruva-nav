@@ -16,8 +16,8 @@ pub use dhruva_s57::Prim;
 #[doc(hidden)]
 pub use engine::TickStage;
 pub use engine::{
-    CellSummary, ChartObject, Clock, Engine, EngineConfig, EngineEvent, ObjectAttribute, ObjectsAt,
-    S52Symbol,
+    CellSummary, ChartObject, Clock, Engine, EngineConfig, EngineEvent, MobClearReport,
+    ObjectAttribute, ObjectsAt, S52Symbol,
 };
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
