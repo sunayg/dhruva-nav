@@ -2,6 +2,7 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -217,6 +218,25 @@ void main() {
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
     expect(api.deletedTracks, ['t1']);
+  });
+
+  testWidgets('track_with_null_times_shows_on_chart', (tester) async {
+    // Imported GPX points may have no time.
+    api.tracks['t1'] = const TrackDto(
+      id: 't1',
+      name: 'Imported',
+      points: [
+        TrackPointDto(pos: LatLonDto(lat: 18.9, lon: 72.8)),
+        TrackPointDto(pos: LatLonDto(lat: 18.95, lon: 72.85), timeMs: 1000),
+        TrackPointDto(pos: LatLonDto(lat: 19.0, lon: 72.9)),
+      ],
+    );
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Tracks');
+    await tester.tap(find.byKey(const Key('show_t1')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TrackLayer), findsOneWidget);
   });
 
   testWidgets('simulator_banner_shows_on_routes_screen', (tester) async {

@@ -746,14 +746,15 @@ impl From<RouteSummary> for RouteSummaryDto {
 #[derive(Debug, Clone)]
 pub struct TrackPointDto {
     pub pos: LatLonDto,
-    pub time_ms: i64,
+    /// `None` for an imported point without a time.
+    pub time_ms: Option<i64>,
 }
 
 impl From<TrackPoint> for TrackPointDto {
     fn from(p: TrackPoint) -> Self {
         TrackPointDto {
             pos: p.pos.into(),
-            time_ms: p.time.timestamp_millis(),
+            time_ms: p.time.map(|t| t.timestamp_millis()),
         }
     }
 }

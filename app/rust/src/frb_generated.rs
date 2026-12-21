@@ -5290,7 +5290,7 @@ impl SseDecode for crate::api::TrackPointDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_pos = <crate::api::LatLonDto>::sse_decode(deserializer);
-        let mut var_timeMs = <i64>::sse_decode(deserializer);
+        let mut var_timeMs = <Option<i64>>::sse_decode(deserializer);
         return crate::api::TrackPointDto {
             pos: var_pos,
             time_ms: var_timeMs,
@@ -7574,7 +7574,7 @@ impl SseEncode for crate::api::TrackPointDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::LatLonDto>::sse_encode(self.pos, serializer);
-        <i64>::sse_encode(self.time_ms, serializer);
+        <Option<i64>>::sse_encode(self.time_ms, serializer);
     }
 }
 

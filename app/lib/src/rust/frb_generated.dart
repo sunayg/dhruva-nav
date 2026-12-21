@@ -4127,7 +4127,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return TrackPointDto(
       pos: dco_decode_lat_lon_dto(arr[0]),
-      timeMs: dco_decode_i_64(arr[1]),
+      timeMs: dco_decode_opt_box_autoadd_i_64(arr[1]),
     );
   }
 
@@ -5560,7 +5560,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TrackPointDto sse_decode_track_point_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_pos = sse_decode_lat_lon_dto(deserializer);
-    var var_timeMs = sse_decode_i_64(deserializer);
+    var var_timeMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     return TrackPointDto(pos: var_pos, timeMs: var_timeMs);
   }
 
@@ -6860,7 +6860,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_lat_lon_dto(self.pos, serializer);
-    sse_encode_i_64(self.timeMs, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.timeMs, serializer);
   }
 
   @protected

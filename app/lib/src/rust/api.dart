@@ -1587,9 +1587,11 @@ class TrackDto {
 
 class TrackPointDto {
   final LatLonDto pos;
-  final PlatformInt64 timeMs;
 
-  const TrackPointDto({required this.pos, required this.timeMs});
+  /// `None` for an imported point without a time.
+  final PlatformInt64? timeMs;
+
+  const TrackPointDto({required this.pos, this.timeMs});
 
   @override
   int get hashCode => pos.hashCode ^ timeMs.hashCode;

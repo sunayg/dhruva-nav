@@ -2602,3 +2602,58 @@ fn big_track_delete_does_not_stall_arming_the_anchor() {
     assert!(worst < std::time::Duration::from_secs(1), "{worst:?}");
     assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
 }
+
+#[test]
+fn unfinished_import_cleaned_after_restart_not_in_open() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    drop(open(config(dir.path(), &clock)));
+    let db = dir.path().join("data").join("dhruva.sqlite");
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        c.execute(
+            "INSERT INTO tracks (id, name, started, length_nm, points, import_id)
+             VALUES ('half', 'half', '2026-12-20T02:00:00Z', 0.0, 0, 'imp1')",
+            [],
+        )
+        .unwrap();
+        {
+            let mut ins = c
+                .prepare(
+                    "INSERT INTO track_points2 (track_id, lat, lon, time, segment, import_id)
+                     VALUES ('half', ?1, 73.8, NULL, 0, 'imp1')",
+                )
+                .unwrap();
+            for i in 0..200_000 {
+                ins.execute(rusqlite::params![15.0 + i as f64 * 1e-7])
+                    .unwrap();
+            }
+        }
+        c.execute_batch("COMMIT").unwrap();
+    }
+    let count = |sql: &str| -> i64 {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let t = std::time::Instant::now();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let open_time = t.elapsed();
+    eprintln!("open with 200,000 hidden points took {open_time:?}");
+    // Cleanup is paced (5,000 rows per 50 ms pause), so `open` cannot have
+    // waited for it.
+    assert!(
+        open_time < std::time::Duration::from_secs(1),
+        "open took {open_time:?}"
+    );
+    assert!(e.list_tracks().unwrap().is_empty(), "hidden while it lasts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while count("SELECT COUNT(*) FROM tracks WHERE id = 'half'") > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cleanup did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(count("SELECT COUNT(*) FROM track_points2"), 0);
+}

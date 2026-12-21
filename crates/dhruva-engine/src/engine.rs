@@ -1060,6 +1060,14 @@ impl Engine {
             .name("dhruva-backfill".into())
             .spawn(move || backfill_loop(weak));
 
+        // Delete what an import cut short by a crash left behind, a chunk
+        // at a time on the second connection. Never inside `open`: 2 million
+        // hidden points must not hold up the watches.
+        let weak = Arc::downgrade(&inner);
+        let _ = std::thread::Builder::new()
+            .name("dhruva-import-cleanup".into())
+            .spawn(move || import_cleanup_loop(weak));
+
         // Parse the S-52 library off the caller's thread: the app's first
         // sync bridge call that needs it (the colour table) would otherwise
         // parse chartsymbols.xml on the UI thread. A failed spawn only
@@ -2232,6 +2240,29 @@ fn backfill_loop(weak: Weak<Inner>) {
     }
 }
 
+/// Rows deleted per turn of the import cleanup.
+const IMPORT_CLEANUP_CHUNK: usize = 5_000;
+
+/// Delete the rows of unfinished imports, one chunk per turn, with a pause
+/// between turns (as `delete_track` does) so `core` writes such as MOB saves
+/// and track points are never starved. Holds the engine only while a chunk
+/// runs, so it never delays a drop and ends soon after one.
+fn import_cleanup_loop(weak: Weak<Inner>) {
+    loop {
+        let Some(inner) = weak.upgrade() else { return };
+        let n = lock(&inner.aux).delete_unfinished_imports(IMPORT_CLEANUP_CHUNK);
+        drop(inner);
+        match n {
+            Ok(0) => return,
+            Ok(_) => std::thread::sleep(crate::store::DELETE_YIELD),
+            Err(e) => {
+                eprintln!("dhruva: unfinished import cleanup stopped: {e}");
+                return;
+            }
+        }
+    }
+}
+
 fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
     loop {
         match stop.recv_timeout(TICK) {
@@ -2773,7 +2804,9 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
         None => true,
         Some(last) => {
             distance_nm(last.pos, fix.pos) * M_PER_NM >= TRACK_MIN_DIST_M
-                || (fix.time - last.time).abs() >= TRACK_MIN_INTERVAL
+                || last
+                    .time
+                    .is_none_or(|t| (fix.time - t).abs() >= TRACK_MIN_INTERVAL)
         }
     };
     if !due {
@@ -2781,7 +2814,8 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
     }
     let p = TrackPoint {
         pos: fix.pos,
-        time: fix.time,
+        time: Some(fix.time),
+        segment: 0,
     };
     match core.store.append_track_point_quick(rec.id, p.clone()) {
         Ok(()) => rec.last = Some(p),

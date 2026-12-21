@@ -35,7 +35,10 @@ pub struct RouteSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackPoint {
     pub pos: LatLon,
-    pub time: DateTime<Utc>,
+    /// `None` for a point from a GPX file that has no time.
+    pub time: Option<DateTime<Utc>>,
+    /// Segment number inside the track (GPX `trkseg`). The recorder writes 0.
+    pub segment: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
