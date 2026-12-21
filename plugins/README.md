@@ -1,0 +1,36 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
+# Sample and test plugins
+
+Its own Cargo workspace (not part of the root one), licensed
+`Apache-2.0 OR MIT`. The plugin API is the WIT package `dhruva:plugin@0.1.0`
+in `crates/dhruva-plugin-api/wit`; the Rust guest SDK is
+`crates/dhruva-plugin-sdk`.
+
+Build everything (needs `rustup target add wasm32-wasip2`):
+
+    scripts/build-plugins.sh
+
+Each plugin comes out as a WebAssembly component in `target/plugins/<name>.wasm`.
+Look at the API a component uses with `wasm-tools component wit <file>`.
+
+## `range-rings`: the sample plugin
+
+Draws rings of 1, 2, 3 ... nm around a saved mark. Its geometry is plain
+Rust with a unit test that runs on the host:
+
+    cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+
+## `bad/*`: plugins that misbehave on purpose
+
+For the host's tests. Each does one thing, and nothing else.
+
+| Plugin | What it does | Where |
+|---|---|---|
+| `spin-quick` | loops forever | `on-event` |
+| `spin-job` | loops forever, ignores the cancel flag | `run-job` (job `spin`) |
+| `memory-hog` | grows memory 1 MiB at a time, to 2 GiB | `init` |
+| `stack-overflow` | recurses without end | `run-command("go")` |
+| `trap-init` | executes `unreachable` | `init` |
+| `huge-layer` | publishes a layer of 300,000 features | `run-command("go")` |
+| `notice-flood` | raises 1,000 notices | `init` |
+| `deep-panel` | sets a panel 10,000 levels deep | `run-command("go")` |

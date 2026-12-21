@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "range-rings"
+description = "Sample plugin: range rings around a saved mark"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dhruva-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

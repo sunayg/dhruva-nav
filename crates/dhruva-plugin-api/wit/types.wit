@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+/// Types shared by the host interfaces and the guest. Each one mirrors a
+/// type of `dhruva-plugin-protocol` with the same meaning. Units are in the
+/// names: `-nm`, `-kn`, `-deg` (true), `-m`, `-ms` (UTC).
+@since(version = 0.1.0)
+interface types {
+    record lat-lon {
+        lat-deg: f64,
+        lon-deg: f64,
+    }
+
+    // ---- permissions and errors
+
+    /// What a plugin may ask for. The engine enforces each one.
+    enum permission {
+        position,
+        routes-read,
+        notices,
+        propose,
+        files,
+        network,
+    }
+
+    /// What a host call returns when it fails.
+    variant host-error {
+        not-allowed,
+        invalid-input(string),
+        rate-limited,
+        too-large,
+        busy,
+        unavailable(string),
+        failed(string),
+    }
+
+    // ---- log
+
+    enum log-level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    record log-line {
+        level: log-level,
+        text: string,
+    }
+
+    // ---- values, arguments
+
+    /// A plain value for command and job arguments and results.
+    variant value {
+        %bool(bool),
+        int(s64),
+        float(f64),
+        text(string),
+        position(lat-lon),
+    }
+
+    /// A named argument: `(name, value)`.
+    type arg = tuple<string, value>;
+
+    // ---- events
+
+    record fix-data {
+        at: lat-lon,
+        cog-deg: option<f64>,
+        sog-kn: option<f64>,
+        accuracy-m: option<f64>,
+        utc-ms: s64,
+        simulated: bool,
+    }
+
+    enum follow-state {
+        off,
+        following,
+        arrived,
+    }
+
+    enum colour-mode-kind {
+        day,
+        dusk,
+        night,
+    }
+
+    /// Which events a plugin wants (`offers.wants`).
+    enum event-kind {
+        fix,
+        active-route,
+        follow,
+        colour-mode,
+        settings-changed,
+        paused,
+        resumed,
+        draft-result,
+    }
+
+    record draft-result {
+        draft: string,
+        approved: bool,
+    }
+
+    /// Events the engine pushes to a plugin (stage 4 set). Later events go
+    /// in new interfaces marked `@since`, never in new cases here.
+    variant event {
+        fix(fix-data),
+        /// The id of the active route, or none when there is none.
+        active-route(option<string>),
+        follow(follow-state),
+        colour-mode(colour-mode-kind),
+        /// The whole settings object as JSON.
+        settings-changed(string),
+        paused,
+        resumed,
+        draft-result(draft-result),
+    }
+
+    // ---- what a plugin offers
+
+    record layer-info {
+        id: string,
+        name: string,
+    }
+
+    record panel-info {
+        id: string,
+        title: string,
+    }
+
+    /// `reads` only reads data; `computes` works on data with no outside
+    /// effect; `network` talks to its hosts; `proposes` may make drafts.
+    enum effect-class {
+        reads,
+        computes,
+        network,
+        proposes,
+    }
+
+    record command-info {
+        name: string,
+        title: string,
+        effect: effect-class,
+        is-job: bool,
+        takes-position: bool,
+    }
+
+    record offers {
+        layers: list<layer-info>,
+        panels: list<panel-info>,
+        commands: list<command-info>,
+        /// A JSON Schema subset (spec §9.7), at most 64 KiB.
+        settings-schema: option<string>,
+        wants: list<event-kind>,
+    }
+
+    /// What the host tells a plugin when it starts. These are not in the
+    /// protocol: the host fills them from what it was loaded with.
+    record init-context {
+        /// The API version the host speaks, for example "0.1.0".
+        api-version: string,
+        /// The whole settings object as JSON.
+        settings-json: string,
+        permissions: list<permission>,
+    }
+
+    // ---- routes, marks and tracks
+
+    record route-data {
+        name: string,
+        points: list<lat-lon>,
+    }
+
+    record mark-data {
+        name: string,
+        at: lat-lon,
+    }
+
+    record track-data {
+        name: string,
+        /// `(utc-ms, position)`
+        points: list<tuple<s64, lat-lon>>,
+    }
+
+    record route-summary {
+        id: string,
+        name: string,
+        length-nm: f64,
+    }
+
+    // ---- drafts and notices
+
+    /// What a plugin may propose in stage 4. The kinds that activate a
+    /// route or arm the anchor are reserved in `drafts-later`.
+    variant proposed-data {
+        new-route(route-data),
+        new-marks(list<mark-data>),
+        new-track(track-data),
+    }
+
+    record draft-proposal {
+        data: proposed-data,
+        /// Plugin text, shown quoted by the app (at most 300 characters).
+        note: option<string>,
+    }
+
+    enum level {
+        info,
+        warning,
+    }
+
+    record notice {
+        title: string,
+        text: string,
+        level: level,
+        sound: bool,
+    }
+
+    // ---- network
+
+    enum http-method {
+        get,
+        post,
+    }
+
+    record fetch-request {
+        method: http-method,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+        /// A name in the plugin's data folder. The body then goes to the file.
+        to-file: option<string>,
+    }
+
+    /// The answer to a fetch (`Reply::Fetched` in the protocol).
+    record fetch-response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+        /// Set when the body went to a file: how many bytes were written.
+        file-bytes: option<u64>,
+    }
+
+    // ---- layers
+
+    /// Colour roles. The app maps them to colours for the current colour
+    /// mode (Day, Dusk or Night). A plugin never sends a colour.
+    enum colour-role {
+        primary,
+        secondary,
+        muted,
+        good,
+        caution,
+        danger,
+        ramp0,
+        ramp1,
+        ramp2,
+        ramp3,
+        ramp4,
+        ramp5,
+        ramp6,
+        ramp7,
+        ramp8,
+        ramp9,
+    }
+
+    enum plugin-symbol {
+        arrow,
+        barb,
+        dot,
+        cross,
+        flag,
+        boat,
+    }
+
+    variant symbol {
+        plugin(plugin-symbol),
+        /// An S-52 symbol number.
+        s52(u16),
+    }
+
+    enum line-style {
+        solid,
+        dash,
+        %dot,
+    }
+
+    record point-geometry {
+        at: lat-lon,
+        symbol: symbol,
+        rotation-deg: f32,
+        label: option<string>,
+    }
+
+    record polyline-geometry {
+        points: list<lat-lon>,
+        width-mm: f32,
+        style: line-style,
+        label: option<string>,
+    }
+
+    record polygon-geometry {
+        points: list<lat-lon>,
+        width-mm: f32,
+        style: line-style,
+        /// 0 means outline only. The engine caps it (spec §9.2).
+        fill-alpha: u8,
+    }
+
+    record text-geometry {
+        at: lat-lon,
+        text: string,
+    }
+
+    variant geometry {
+        point(point-geometry),
+        polyline(polyline-geometry),
+        polygon(polygon-geometry),
+        text(text-geometry),
+    }
+
+    record feature {
+        id: option<string>,
+        /// Short details for the chart's object sheet.
+        details: option<string>,
+        role: colour-role,
+        geometry: geometry,
+    }
+
+    record layer-data {
+        layer: string,
+        features: list<feature>,
+    }
+
+    // ---- panels
+
+    enum text-style {
+        body,
+        caption,
+        heading,
+        warning,
+    }
+
+    /// What a number means. The app formats it in the user's units.
+    enum quantity {
+        distance-nm,
+        speed-kn,
+        bearing-deg-true,
+        depth-m,
+        pressure-hpa,
+        temperature-c,
+        duration-h,
+        count,
+    }
+
+    enum chart-kind {
+        line,
+        bar,
+    }
+
+    enum axis {
+        time,
+        distance-nm,
+    }
+
+    record series {
+        name: string,
+        points: list<tuple<f64, f64>>,
+    }
+
+    enum button-style {
+        normal,
+        primary,
+        danger,
+    }
+
+    /// The fixed widget set of spec §9.7. The engine enforces the bounds.
+    variant ui-kind {
+        column,
+        row,
+        section(string),
+        divider,
+        text(ui-text),
+        value(ui-value),
+        facts(list<tuple<string, string>>),
+        table(ui-table),
+        chart(ui-chart),
+        progress(ui-progress),
+        status(ui-status),
+        toggle(ui-toggle),
+        choice(ui-choice),
+        number(ui-number),
+        text-field(ui-text-field),
+        date-time(ui-date-time),
+        position(ui-position),
+        file(ui-file),
+        button(ui-button),
+    }
+
+    record ui-text {
+        text: string,
+        style: text-style,
+    }
+
+    record ui-value {
+        label: string,
+        number: f64,
+        quantity: quantity,
+    }
+
+    record ui-table {
+        columns: list<string>,
+        rows: list<list<string>>,
+    }
+
+    record ui-chart {
+        kind: chart-kind,
+        x: axis,
+        series: list<series>,
+    }
+
+    record ui-progress {
+        job: option<u64>,
+        fraction: option<f32>,
+        text: string,
+    }
+
+    record ui-status {
+        level: level,
+        text: string,
+    }
+
+    record ui-toggle {
+        label: string,
+        on: bool,
+    }
+
+    record ui-choice {
+        label: string,
+        options: list<string>,
+        selected: u32,
+    }
+
+    record ui-number {
+        label: string,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        quantity: quantity,
+        slider: bool,
+    }
+
+    record ui-text-field {
+        label: string,
+        value: string,
+        max-len: u32,
+    }
+
+    record ui-date-time {
+        label: string,
+        utc-ms: s64,
+    }
+
+    record ui-position {
+        label: string,
+        at: option<lat-lon>,
+    }
+
+    record ui-file {
+        label: string,
+        name: option<string>,
+    }
+
+    record ui-button {
+        label: string,
+        style: button-style,
+    }
+
+    /// One node of a panel tree, flattened.
+    ///
+    /// WIT has no recursive types, so a tree crosses the API as a flat
+    /// list: the nodes in pre-order (a parent, then all of its first
+    /// child's subtree, then the next child's, and so on), each with the
+    /// number of its direct children. This is the same layout the engine-
+    /// host protocol uses on the wire. The list is one tree with one root;
+    /// a list that is empty, has a child count that does not fit, or has
+    /// more nodes after the root is complete is invalid.
+    record ui-flat-node {
+        id: string,
+        kind: ui-kind,
+        child-count: u32,
+    }
+
+    /// A whole panel tree, or the subtree of one node, as a pre-order list.
+    type ui-tree = list<ui-flat-node>;
+
+    /// What a person did in a panel.
+    variant ui-action {
+        press,
+        set-bool(bool),
+        set-choice(u32),
+        set-number(f64),
+        set-text(string),
+        set-date-time(s64),
+        set-position(lat-lon),
+        /// The person picked a file for a `file` node. The plugin then asks
+        /// for it with `files.pick-file`.
+        set-file(string),
+    }
+}

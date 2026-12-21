@@ -21,3 +21,4 @@
 
 # Results of the tablet and desktop performance runs
 /build/
+/plugins/target/

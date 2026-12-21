@@ -12,8 +12,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-wasip2
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
+      - uses: taiki-e/install-action@v2.91.6
+        with:
+          tool: wasm-tools@1.264.0
+      - run: scripts/build-plugins.sh
+      - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.1.0'
       - run: cargo test --workspace
       - uses: taiki-e/install-action@v2.91.6
         with:
