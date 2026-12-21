@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart';
 
 /// Records what the anchor watch asked of the background service.
@@ -10,6 +11,15 @@ class FakeAlarmService implements AlarmService {
   int stops = 0;
   final alarms = <String>[];
   int clears = 0;
+
+  /// Every alarm shown, with its kind.
+  final shown = <(AlarmKind, String)>[];
+
+  /// The kinds whose alarm notification is up now.
+  final alarmUp = <AlarmKind>{};
+
+  /// Every [setWatching] call, in order.
+  final watching = <Set<AlarmKind>>[];
   bool running = false;
 
   /// When set, [start] fails with this message.
@@ -58,10 +68,21 @@ class FakeAlarmService implements AlarmService {
   }
 
   @override
-  Future<void> showAlarm(String reason) async => alarms.add(reason);
+  Future<void> setWatching(Set<AlarmKind> kinds) async =>
+      watching.add({...kinds});
 
   @override
-  Future<void> clearAlarm() async => clears++;
+  Future<void> showAlarm(AlarmKind kind, String reason) async {
+    alarms.add(reason);
+    shown.add((kind, reason));
+    alarmUp.add(kind);
+  }
+
+  @override
+  Future<void> clearAlarm(AlarmKind kind) async {
+    clears++;
+    alarmUp.remove(kind);
+  }
 
   int backgrounds = 0;
   @override

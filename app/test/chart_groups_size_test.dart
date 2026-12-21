@@ -5,6 +5,7 @@
 // tap target meets the floor (40 in Compact, 48 in Comfortable), and the
 // sizes come from DhruvaSizes.
 
+import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -231,8 +232,7 @@ void main() {
         asLinux();
         final watch = AnchorWatch(
           api: api,
-          service: FakeAlarmService(),
-          player: FakeAlarmPlayer(),
+          hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
         )..start();
         addTearDown(watch.dispose);
         for (final view in const [Size(800, 1600), Size(360, 1600)]) {

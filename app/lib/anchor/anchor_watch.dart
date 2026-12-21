@@ -11,7 +11,10 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
-import 'alarm_service.dart';
+import '../alarm/alarm_hub.dart';
+
+export '../alarm/alarm_hub.dart'
+    show playerCallTimeout, serviceCallTimeout, serviceStartTimeoutText;
 
 /// Radius the anchor sheet starts at, and its limits, in metres.
 const defaultRadiusM = 40.0;
@@ -21,20 +24,6 @@ const maxRadiusM = 300.0;
 /// After a Stop whose disarm failed, the alarm sounds again after this
 /// long if the watch is still in alarm.
 const resoundAfter = Duration(minutes: 2);
-
-/// The longest the watch waits for the alarm player to stop. The player
-/// bounds its own stop the same way and throws; either way the failure is
-/// told.
-const playerCallTimeout = Duration(seconds: 10);
-
-/// The longest the watch waits for one service start, stop or check.
-const serviceCallTimeout = Duration(seconds: 10);
-
-/// Told on the anchor page and chart when the service did not start in
-/// time.
-const serviceStartTimeoutText =
-    'The background anchor watch did not start in time. '
-    'Keep Dhruva open with the screen on.';
 
 /// Told on the alarm screen when stopping the sound failed.
 const soundMayBeOnText = 'Sound may still be on — tap Stop again.';
@@ -114,11 +103,13 @@ String _errorText(Object e) => switch (e) {
 };
 
 class AnchorWatch extends ChangeNotifier {
-  AnchorWatch({required this.api, required this.service, required this.player});
+  AnchorWatch({required this.api, required this.hub});
 
   final EngineApi api;
-  final AlarmService service;
-  final AlarmPlayer player;
+
+  /// Owns the background service and the sound, shared with the MOB watch.
+  /// Not disposed here: the app disposes it.
+  final AlarmHub hub;
 
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
@@ -163,7 +154,7 @@ class AnchorWatch extends ChangeNotifier {
   bool monitorLost = false;
 
   /// Why the alarm cannot show as a notification (e.g. notifications off).
-  String? notificationWarning;
+  String? get notificationWarning => hub.notificationWarning;
 
   /// Shown after Stop alarm: the watch is off, offer to re-arm.
   bool offerRearm = false;
@@ -172,18 +163,13 @@ class AnchorWatch extends ChangeNotifier {
   /// same spot".
   AnchorConfigDto? stoppedConfig;
 
+  /// Why the background service could not start, told on the anchor sheet
+  /// and chart.
+  String? get serviceError => hub.serviceError;
+
   /// Problems told on the alarm screen or anchor sheet until resolved.
-  String? serviceError;
   String? soundError;
   String? alarmScreenError;
-
-  /// The service was last asked to start (true) or stop (false). Set
-  /// when asked, not on success, so a failed start is not retried on
-  /// every state change.
-  bool _serviceOn = false;
-
-  /// Starts and stops of the service run one after another on this chain.
-  Future<void> _serviceChain = Future<void>.value();
 
   /// Stopping the sound failed or did not answer: it may still be on. The
   /// alarm screen stays up with a Stop button that tries again.
@@ -254,8 +240,9 @@ class AnchorWatch extends ChangeNotifier {
       // Treated as an event stream that ended at once.
       scheduleMicrotask(_onEventsDone);
     }
-    _playerSub = player.interrupted.listen((_) => _onPlayerInterrupted());
-    _recoveredSub = player.recovered.listen((_) {
+    hub.addListener(_onHubChanged);
+    _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    _recoveredSub = hub.recovered.listen((_) {
       if (soundError == null) return;
       soundError = null;
       notifyListeners();
@@ -269,7 +256,7 @@ class AnchorWatch extends ChangeNotifier {
       _apply(api.anchorState());
     } catch (e) {
       final why = 'Could not read the anchor watch: ${_errorText(e)}';
-      serviceError = why;
+      hub.serviceError = why;
       // Shown on the chart until dismissed: the watch may be armed.
       restoreError ??= why;
     }
@@ -278,12 +265,16 @@ class AnchorWatch extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    hub.removeListener(_onHubChanged);
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
     _resound?.cancel();
     super.dispose();
   }
+
+  /// The service or notification state changed.
+  void _onHubChanged() => _notify();
 
   void _onEventsDone() {
     debugPrint('Anchor watch: engine events ended; the watch is unmonitored');
@@ -316,7 +307,7 @@ class AnchorWatch extends ChangeNotifier {
   /// Play, and tell the alarm screen whether it worked.
   Future<void> _play() async {
     try {
-      await player.play();
+      await hub.sound(AlarmKind.anchor, alarmText);
       if (soundError != null && sounding) {
         soundError = null;
         notifyListeners();
@@ -352,7 +343,7 @@ class AnchorWatch extends ChangeNotifier {
           // The notification says the same as the screen; updated once,
           // not on every fix (each update would alert again).
           if (nowOutside && sounding && alarm == state) {
-            unawaited(service.showAlarm(alarmText));
+            hub.updateAlarm(AlarmKind.anchor, alarmText);
           }
         }
         if (changed) notifyListeners();
@@ -403,10 +394,12 @@ class AnchorWatch extends ChangeNotifier {
         hasFix = true;
       }
     }
-    _syncService();
+    hub.setActive(AlarmKind.anchor, armed);
     if (s.isAlarm) {
       if (sounding) {
-        if (alarm?.kind != s.kind) unawaited(service.showAlarm(alarmReason(s)));
+        if (alarm?.kind != s.kind) {
+          hub.updateAlarm(AlarmKind.anchor, alarmReason(s));
+        }
         alarm = s;
       } else if (!_acked || s.kind != _ackedKind) {
         _clearAck();
@@ -417,114 +410,6 @@ class AnchorWatch extends ChangeNotifier {
       _clearAck();
     }
     notifyListeners();
-  }
-
-  /// Bring the service in line with [armed], after any start or stop
-  /// already under way. Without the chain a stop still in flight from
-  /// Stop could land after a quick re-arm's start, leaving the watch armed
-  /// with no service (no wake lock, no watchdog).
-  void _syncService() {
-    if (_serviceOn == armed) return;
-    _serviceChain = _serviceChain.then((_) => _reconcileService());
-  }
-
-  /// Checks [armed] again after every await: it may have changed since.
-  /// Every step is bounded by [serviceCallTimeout], so a hung platform
-  /// call never holds up the steps behind it (e.g. a quick re-arm's start
-  /// behind a stop that never answers).
-  Future<void> _reconcileService() async {
-    while (!_disposed && _serviceOn != armed) {
-      if (armed) {
-        _serviceOn = true;
-        // Outside the chain: a permission dialog may never be answered.
-        unawaited(_askNotifications());
-        String? err;
-        final start = service.start();
-        try {
-          err = await start.timeout(serviceCallTimeout);
-        } on TimeoutException {
-          err = serviceStartTimeoutText;
-          // It may still land: after a disarm (stop it again) or while
-          // still armed (then it did start).
-          unawaited(start.then(_afterLateStart, onError: (_) {}));
-        } catch (e) {
-          err =
-              'The background anchor watch could not start ($e). '
-              'Keep Dhruva open with the screen on.';
-        }
-        String? warning;
-        try {
-          warning = await service.notificationProblem().timeout(
-            serviceCallTimeout,
-          );
-        } catch (e) {
-          debugPrint('Anchor watch: notification check failed: $e');
-          warning = notificationWarning;
-        }
-        if (!armed) continue; // disarmed meanwhile: the stop clears these
-        if (err != serviceError || warning != notificationWarning) {
-          serviceError = err;
-          notificationWarning = warning;
-          _notify();
-        }
-      } else {
-        _serviceOn = false;
-        serviceError = null;
-        _notify();
-        final stop = service.stop();
-        try {
-          await stop.timeout(serviceCallTimeout);
-        } catch (e) {
-          debugPrint('Anchor watch: service stop failed or hung: $e');
-          // A stop that lands late may end the service a re-arm has
-          // started since: then start it again.
-          unawaited(stop.then((_) => _afterLateStop(), onError: (_) {}));
-        }
-      }
-    }
-  }
-
-  void _afterLateStart(String? err) {
-    if (_disposed) return;
-    if (!armed) {
-      // Disarmed since: the stop may have run before this start landed,
-      // leaving the service (and its notification) on. Stop it again.
-      debugPrint('Anchor watch: a late service start landed while disarmed');
-      _serviceOn = true;
-      _syncService();
-      return;
-    }
-    if (!_serviceOn || serviceError != serviceStartTimeoutText) return;
-    serviceError = err;
-    _notify();
-  }
-
-  void _afterLateStop() {
-    if (_disposed || !armed || !_serviceOn) return;
-    debugPrint('Anchor watch: a late service stop landed while armed');
-    _serviceOn = false;
-    _syncService();
-  }
-
-  /// Ask for notification permission, then check again what the alarm
-  /// can show. Never awaited by the service chain.
-  Future<void> _askNotifications() async {
-    try {
-      await service.requestNotificationPermission();
-    } catch (e) {
-      debugPrint('Anchor watch: notification permission request failed: $e');
-    }
-    if (_disposed || !armed) return;
-    try {
-      final warning = await service.notificationProblem().timeout(
-        serviceCallTimeout,
-      );
-      if (_disposed || !armed || warning == notificationWarning) return;
-      notificationWarning = warning;
-      _notify();
-    } catch (e) {
-      debugPrint('Anchor watch: notification check failed: $e');
-    }
   }
 
   bool _disposed = false;
@@ -543,7 +428,6 @@ class AnchorWatch extends ChangeNotifier {
     alarmScreenError = null;
     notifyListeners();
     _setOverLockScreen(true);
-    unawaited(service.showAlarm(alarmText));
     await _play();
   }
 
@@ -615,7 +499,6 @@ class AnchorWatch extends ChangeNotifier {
       return;
     }
     _stopAgain = false;
-    unawaited(service.clearAlarm());
     if (retry) {
       notifyListeners();
       return;
@@ -650,8 +533,9 @@ class AnchorWatch extends ChangeNotifier {
   /// alarm screen (over the lock screen too) until a Stop works.
   Future<void> _stopSound() async {
     try {
-      // Bounded: a stop that never answers must not block the disarm.
-      await player.stop().timeout(playerCallTimeout);
+      // Bounded by the hub: a stop that never answers must not block the
+      // disarm.
+      await hub.silence(AlarmKind.anchor);
       stopFailed = false;
       failedStops = 0;
       soundMayBeOn = false;
@@ -688,7 +572,7 @@ class AnchorWatch extends ChangeNotifier {
   void _setOverLockScreen(bool on) {
     if (_overLockScreen == on) return;
     _overLockScreen = on;
-    unawaited(service.showOverLockScreen(on));
+    unawaited(hub.showOverLockScreen(on));
   }
 
   /// After Stop: arm again with the same radius, at the boat.
@@ -731,7 +615,7 @@ class AnchorWatch extends ChangeNotifier {
     silencing = true;
     _notify();
     try {
-      await player.stop().timeout(playerCallTimeout);
+      await hub.silence(AlarmKind.anchor);
       soundMayBeOn = false;
     } catch (e) {
       debugPrint('Alarm stop from the chart strip failed: $e');
@@ -742,7 +626,7 @@ class AnchorWatch extends ChangeNotifier {
   }
 
   /// Back while armed: keep running in the background.
-  void moveToBackground() => unawaited(service.moveToBackground());
+  void moveToBackground() => unawaited(hub.moveToBackground());
 
   void dismissRestoreError() {
     restoreError = null;

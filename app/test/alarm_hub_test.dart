@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'dart:async';
+
+import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/anchor/alarm_service.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'fakes/fake_alarm.dart';
+
+void main() {
+  late FakeAlarmService service;
+  late FakeAlarmPlayer player;
+  late AlarmHub hub;
+
+  setUp(() {
+    service = FakeAlarmService();
+    player = FakeAlarmPlayer();
+    hub = AlarmHub(service: service, player: player);
+  });
+  tearDown(() => hub.dispose());
+
+  test('anchor_disarmed_during_mob_keeps_service_up', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    hub.setActive(AlarmKind.anchor, false);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    expect(service.stops, 0);
+    expect(service.starts, 1);
+  });
+
+  test('mob_clear_with_anchor_armed_keeps_service_up', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    hub.setActive(AlarmKind.mob, false);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    expect(service.stops, 0);
+  });
+
+  test('service_stops_when_last_kind_goes', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    hub.setActive(AlarmKind.anchor, false);
+    await pumpEventQueue();
+    expect(service.stops, 0);
+    hub.setActive(AlarmKind.mob, false);
+    await pumpEventQueue();
+    expect(service.running, isFalse);
+    expect(service.stops, 1);
+  });
+
+  test('anchor_stop_while_mob_sounds_leaves_mob_sound_on', () async {
+    await hub.sound(AlarmKind.anchor, 'ANCHOR DRAGGING');
+    await hub.sound(AlarmKind.mob, 'MAN OVERBOARD');
+    expect(service.alarmUp, {AlarmKind.anchor, AlarmKind.mob});
+
+    await hub.silence(AlarmKind.anchor);
+
+    expect(player.stops, 0, reason: 'MOB still needs the sound');
+    expect(player.playing, isTrue);
+    expect(hub.holds(AlarmKind.anchor), isFalse);
+    expect(hub.holds(AlarmKind.mob), isTrue);
+    expect(service.alarmUp, {AlarmKind.mob}, reason: 'only anchor cleared');
+  });
+
+  test('mob_stop_while_anchor_sounds_leaves_anchor_sound_on', () async {
+    await hub.sound(AlarmKind.anchor, 'ANCHOR DRAGGING');
+    await hub.sound(AlarmKind.mob, 'MAN OVERBOARD');
+    await hub.silence(AlarmKind.mob);
+    expect(player.stops, 0);
+    expect(player.playing, isTrue);
+    expect(service.alarmUp, {AlarmKind.anchor});
+  });
+
+  test('silence_last_holder_stops_the_player', () async {
+    await hub.sound(AlarmKind.anchor, 'x');
+    await hub.silence(AlarmKind.anchor);
+    expect(player.stops, 1);
+    expect(player.playing, isFalse);
+    expect(hub.holds(AlarmKind.anchor), isFalse);
+    expect(service.alarmUp, isEmpty);
+  });
+
+  test('silence_last_holder_stop_fails_throws', () async {
+    await hub.sound(AlarmKind.mob, 'x');
+    player.failStop = StateError('player hung');
+    await expectLater(hub.silence(AlarmKind.mob), throwsStateError);
+    expect(hub.holds(AlarmKind.mob), isFalse);
+  });
+
+  testWidgets('silence_that_never_answers_times_out_and_throws', (
+    tester,
+  ) async {
+    await hub.sound(AlarmKind.anchor, 'x');
+    player.holdStop = Completer<void>(); // never completes
+    final result = expectLater(
+      hub.silence(AlarmKind.anchor),
+      throwsA(isA<TimeoutException>()),
+    );
+    await tester.pump(playerCallTimeout + const Duration(seconds: 1));
+    await result;
+    expect(hub.holds(AlarmKind.anchor), isFalse);
+  });
+
+  test('silence_without_a_hold_still_tries_to_stop_a_stuck_sound', () async {
+    // A Stop that failed earlier left the sound maybe on; the retry must
+    // reach the player although the kind holds nothing now.
+    await hub.sound(AlarmKind.anchor, 'x');
+    player.failStop = StateError('hung');
+    await expectLater(hub.silence(AlarmKind.anchor), throwsStateError);
+    player.failStop = null;
+    await hub.silence(AlarmKind.anchor);
+    expect(player.stops, 2);
+    expect(player.playing, isFalse);
+  });
+
+  test('kind_taking_the_sound_during_an_inflight_stop_keeps_it', () async {
+    // MOB takes the sound while anchor's failing stop is in flight: the
+    // stop was not needed any more, so anchor's silence returns normally
+    // and MOB's sound is played again.
+    await hub.sound(AlarmKind.anchor, 'x');
+    final hold = player.holdStop = Completer<void>();
+    final silencing = hub.silence(AlarmKind.anchor);
+    await pumpEventQueue();
+    await hub.sound(AlarmKind.mob, 'MAN OVERBOARD');
+    player.holdStop = null;
+    hold.complete();
+    await silencing;
+    expect(hub.holds(AlarmKind.mob), isTrue);
+    expect(player.plays, 2);
+    expect(service.alarmUp, contains(AlarmKind.mob));
+  });
+
+  test(
+    'failed_inflight_stop_after_other_kind_took_the_sound_is_not_needed',
+    () async {
+      await hub.sound(AlarmKind.anchor, 'x');
+      final hold = player.holdStop = Completer<void>();
+      final silencing = hub.silence(AlarmKind.anchor);
+      await pumpEventQueue();
+      await hub.sound(AlarmKind.mob, 'MAN OVERBOARD');
+      player.holdStop = null;
+      // The stop that was in flight now fails; MOB wants the sound on and
+      // has asked for it again, so anchor's silence returns normally.
+      hold.completeError(StateError('late failure'));
+      await silencing;
+      expect(hub.holds(AlarmKind.mob), isTrue);
+      expect(service.alarmUp, {AlarmKind.mob});
+    },
+  );
+
+  test('sound_after_failed_stop_plays_again', () async {
+    await hub.sound(AlarmKind.anchor, 'x');
+    player.failStop = StateError('hung');
+    await expectLater(hub.silence(AlarmKind.anchor), throwsStateError);
+    expect(player.plays, 1);
+    player.failStop = null;
+    await hub.sound(AlarmKind.anchor, 'x');
+    expect(player.plays, 2);
+    expect(hub.holds(AlarmKind.anchor), isTrue);
+    expect(player.playing, isTrue);
+  });
+
+  test('sound_shows_the_notification_once_per_reason', () async {
+    await hub.sound(AlarmKind.anchor, 'A');
+    await hub.sound(AlarmKind.anchor, 'A'); // e.g. after an interrupt
+    expect(service.shown, [(AlarmKind.anchor, 'A')]);
+    expect(player.plays, 2, reason: 'the player is asked each time');
+    hub.updateAlarm(AlarmKind.anchor, 'B');
+    expect(service.shown.last, (AlarmKind.anchor, 'B'));
+  });
+
+  test('update_alarm_ignored_when_kind_does_not_hold', () async {
+    hub.updateAlarm(AlarmKind.mob, 'B');
+    expect(service.shown, isEmpty);
+  });
+
+  test('sound_play_failure_throws_but_keeps_the_hold', () async {
+    player.failPlay = StateError('no sound');
+    await expectLater(hub.sound(AlarmKind.mob, 'x'), throwsStateError);
+    expect(hub.holds(AlarmKind.mob), isTrue);
+  });
+
+  test('interrupted_is_forwarded_from_the_player', () async {
+    var n = 0;
+    final sub = hub.interrupted.listen((_) => n++);
+    player.interrupt();
+    await pumpEventQueue();
+    expect(n, 1);
+    await sub.cancel();
+  });
+
+  test('set_watching_sends_kinds_in_order', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(service.watching, [
+      {AlarmKind.anchor},
+      {AlarmKind.anchor, AlarmKind.mob},
+    ]);
+    hub.setActive(AlarmKind.anchor, false);
+    hub.setActive(AlarmKind.anchor, false); // no change: not sent again
+    await pumpEventQueue();
+    expect(service.watching.last, {AlarmKind.mob});
+    expect(service.watching, hasLength(3));
+  });
+
+  test('start_failure_is_told_and_not_retried_on_every_change', () async {
+    service.startError = 'no service';
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'no service');
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    expect(service.starts, 1);
+  });
+
+  test('watchdog_text_for_mob', () {
+    expect(
+      watchdogText({AlarmKind.mob}).title,
+      'MOB WATCH STOPPED — open Dhruva',
+    );
+    expect(
+      watchdogText({AlarmKind.mob, AlarmKind.anchor}).title,
+      'MOB WATCH STOPPED — open Dhruva',
+    );
+    final anchor = watchdogText({AlarmKind.anchor});
+    expect(anchor.title, 'ANCHOR WATCH STOPPED');
+    expect(
+      anchor.body,
+      'Dhruva is no longer watching the anchor. Open Dhruva now.',
+    );
+    // Nothing known (a heartbeat from an older build): the anchor text.
+    expect(watchdogText(const {}).title, 'ANCHOR WATCH STOPPED');
+  });
+
+  test('persistent_notification_text_for_each_set', () {
+    expect(watchingTitle({AlarmKind.anchor}), 'Anchor watch on');
+    expect(watchingTitle({AlarmKind.mob}), 'MOB watch on');
+    expect(
+      watchingTitle({AlarmKind.mob, AlarmKind.anchor}),
+      'MOB and anchor watch on',
+    );
+  });
+
+  test('heartbeat_carries_the_kinds_and_parses_back', () {
+    final msg = heartbeatMessage({AlarmKind.anchor, AlarmKind.mob});
+    expect(msg, {
+      'beat': true,
+      'kinds': ['anchor', 'mob'],
+    });
+    expect(parseHeartbeat(msg), {AlarmKind.anchor, AlarmKind.mob});
+    expect(parseHeartbeat('heartbeat'), isNull, reason: 'not a beat any more');
+    expect(
+      parseHeartbeat({
+        'beat': true,
+        'kinds': ['x'],
+      }),
+      isEmpty,
+    );
+  });
+
+  test('mob_alarm_notification_uses_its_own_channel_and_id', () {
+    final a = alarmNotificationFor(AlarmKind.anchor, 'drag');
+    final m = alarmNotificationFor(AlarmKind.mob, '');
+    expect(a.id, 4101);
+    expect(a.title, 'ANCHOR ALARM');
+    expect(a.body, 'drag');
+    expect(a.details.channelId, 'anchor_alarm_v2');
+    expect(m.id, 4103);
+    expect(m.title, 'MAN OVERBOARD');
+    expect(m.body, 'Man overboard — tap to open');
+    expect(m.details.channelId, 'mob_alarm_v1');
+    expect(m.details.channelName, 'Man overboard');
+    expect(m.details.fullScreenIntent, isTrue);
+    expect(m.details.playSound, isTrue);
+    expect(m.details.additionalFlags, [4]);
+    expect(
+      (m.details.sound as RawResourceAndroidNotificationSound).sound,
+      'anchor_alarm',
+    );
+    expect(m.details.audioAttributesUsage, AudioAttributesUsage.alarm);
+  });
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -91,8 +92,7 @@ void main() {
   testWidgets('compact_targets_are_at_least_40', (tester) async {
     final watch = AnchorWatch(
       api: api,
-      service: FakeAlarmService(),
-      player: FakeAlarmPlayer(),
+      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
     )..start();
     addTearDown(watch.dispose);
     await pumpIn(
@@ -319,8 +319,7 @@ void main() {
     addTearDown(tester.view.reset);
     final watch = AnchorWatch(
       api: api,
-      service: FakeAlarmService(),
-      player: FakeAlarmPlayer(),
+      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
     )..start();
     addTearDown(watch.dispose);
     await tester.pumpWidget(

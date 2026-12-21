@@ -20,15 +20,22 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart'
     hide NotificationVisibility;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../alarm/alarm_hub.dart' show AlarmKind;
+
 /// The background part of the anchor watch.
 abstract class AlarmService {
   /// Start keeping the app alive. Null on success, else why it failed.
   Future<String?> start();
   Future<void> stop();
 
-  /// Show the alarm over everything (lock screen too), with [reason].
-  Future<void> showAlarm(String reason);
-  Future<void> clearAlarm();
+  /// Which watches need the service now: the notification text, and what
+  /// the watchdog warns about. Called whenever the set changes, also with
+  /// the empty set before a stop.
+  Future<void> setWatching(Set<AlarmKind> kinds);
+
+  /// Show [kind]'s alarm over everything (lock screen too), with [reason].
+  Future<void> showAlarm(AlarmKind kind, String reason);
+  Future<void> clearAlarm(AlarmKind kind);
 
   /// Send the app to the background without ending it (Back while armed).
   Future<void> moveToBackground();
@@ -81,7 +88,7 @@ AlarmPlayer defaultAlarmPlayer() =>
 const _serviceId = 4100;
 const _alarmNotificationId = 4101;
 const _watchdogNotificationId = 4102;
-const _heartbeat = 'heartbeat';
+const _mobAlarmNotificationId = 4103;
 
 /// MainActivity.kt: alarm volume and showing over the lock screen.
 const _alarmChannel = MethodChannel('org.dhruvanav.dhruva/alarm_volume');
@@ -118,6 +125,117 @@ final _alarmDetails = AndroidNotificationDetails(
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
 );
+
+/// The man-overboard alarm: the same raw tone, alarm usage, insistent and
+/// full screen as [_alarmDetails], on its own channel so the crew can tell
+/// the two apart in the system settings. A new channel id is needed for any
+/// later change to its sound or vibration (see [_alarmDetails]).
+final _mobAlarmDetails = AndroidNotificationDetails(
+  'mob_alarm_v1',
+  'Man overboard',
+  channelDescription: 'Wakes you when someone goes overboard.',
+  importance: Importance.max,
+  priority: Priority.max,
+  category: AndroidNotificationCategory.alarm,
+  fullScreenIntent: true,
+  ongoing: true,
+  autoCancel: false,
+  channelBypassDnd: true,
+  playSound: true,
+  sound: const RawResourceAndroidNotificationSound('anchor_alarm'),
+  audioAttributesUsage: AudioAttributesUsage.alarm,
+  enableVibration: true,
+  vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
+  additionalFlags: Int32List.fromList(const [4]),
+  visibility: NotificationVisibility.public,
+);
+
+/// The notification for [kind]'s alarm: its id, texts and channel.
+({int id, String title, String body, AndroidNotificationDetails details})
+alarmNotificationFor(AlarmKind kind, String reason) => switch (kind) {
+  AlarmKind.anchor => (
+    id: _alarmNotificationId,
+    title: 'ANCHOR ALARM',
+    body: reason,
+    details: _alarmDetails,
+  ),
+  AlarmKind.mob => (
+    id: _mobAlarmNotificationId,
+    title: 'MAN OVERBOARD',
+    body: reason.isEmpty ? mobAlarmBody : reason,
+    details: _mobAlarmDetails,
+  ),
+};
+
+/// The MOB alarm notification's text when no reason is given.
+const mobAlarmBody = 'Man overboard — tap to open';
+
+/// The persistent notification's title while [kinds] are watched.
+String watchingTitle(Set<AlarmKind> kinds) {
+  final mob = kinds.contains(AlarmKind.mob);
+  final anchor = kinds.contains(AlarmKind.anchor);
+  if (mob && anchor) return 'MOB and anchor watch on';
+  if (mob) return 'MOB watch on';
+  return 'Anchor watch on';
+}
+
+String _watchingBody(Set<AlarmKind> kinds) {
+  final mob = kinds.contains(AlarmKind.mob);
+  final anchor = kinds.contains(AlarmKind.anchor);
+  if (mob && anchor) {
+    return 'Dhruva is watching for man overboard and the anchor. '
+        'Tap to open.';
+  }
+  if (mob) return 'Dhruva is watching for man overboard. Tap to open.';
+  return 'Dhruva is watching the anchor. Tap to open.';
+}
+
+/// What the watchdog says when the heartbeats stop. [kinds] is what the
+/// last heartbeat said was being watched; MOB wins when it is among them.
+/// With no kinds known (no heartbeat yet) it is the anchor text.
+({String title, String body, String serviceBody}) watchdogText(
+  Set<AlarmKind> kinds,
+) {
+  final mob = kinds.contains(AlarmKind.mob);
+  if (!mob) {
+    return (
+      title: 'ANCHOR WATCH STOPPED',
+      body: 'Dhruva is no longer watching the anchor. Open Dhruva now.',
+      serviceBody: 'Open Dhruva to watch the anchor again.',
+    );
+  }
+  return (
+    title: 'MOB WATCH STOPPED — open Dhruva',
+    body: kinds.contains(AlarmKind.anchor)
+        ? 'Dhruva is no longer watching for man overboard or the anchor. '
+              'Open Dhruva now.'
+        : 'Dhruva is no longer watching for man overboard. '
+              'Open Dhruva now.',
+    serviceBody: 'Open Dhruva to watch again.',
+  );
+}
+
+/// The message the main isolate sends the watchdog: a beat, and what is
+/// being watched.
+Map<String, Object> heartbeatMessage(Set<AlarmKind> kinds) => {
+  'beat': true,
+  'kinds': [
+    for (final k in AlarmKind.values)
+      if (kinds.contains(k)) k.name,
+  ],
+};
+
+/// The kinds a heartbeat carries, or null if [data] is not a heartbeat.
+Set<AlarmKind>? parseHeartbeat(Object? data) {
+  if (data is! Map || data['beat'] != true) return null;
+  final kinds = data['kinds'];
+  return {
+    if (kinds is List)
+      for (final k in kinds)
+        for (final kind in AlarmKind.values)
+          if (kind.name == k) kind,
+  };
+}
 
 /// Used only when the main isolate is gone, so the app's own tone cannot
 /// play: the system alarm sound, repeated until the notification goes
@@ -161,6 +279,9 @@ class AndroidAlarmService implements AlarmService {
   AndroidFlutterLocalNotificationsPlugin? _notes;
   Timer? _beat;
 
+  /// What the hub says needs the service now (see [setWatching]).
+  Set<AlarmKind> _kinds = const {};
+
   Future<AndroidFlutterLocalNotificationsPlugin> _n() async =>
       _notes ??= await _notifications();
 
@@ -200,8 +321,8 @@ class AndroidAlarmService implements AlarmService {
         result = await FlutterForegroundTask.startService(
           serviceId: _serviceId,
           serviceTypes: [ForegroundServiceTypes.location],
-          notificationTitle: 'Anchor watch on',
-          notificationText: 'Dhruva is watching the anchor. Tap to open.',
+          notificationTitle: watchingTitle(_kinds),
+          notificationText: _watchingBody(_kinds),
           notificationInitialRoute: '/',
           callback: anchorWatchdogCallback,
         );
@@ -213,9 +334,9 @@ class AndroidAlarmService implements AlarmService {
       _beat?.cancel();
       _beat = Timer.periodic(
         _heartbeatEvery,
-        (_) => FlutterForegroundTask.sendDataToTask(_heartbeat),
+        (_) => FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds)),
       );
-      FlutterForegroundTask.sendDataToTask(_heartbeat);
+      FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
       return null;
     } catch (e) {
       return 'The background anchor watch could not start ($e). '
@@ -236,13 +357,31 @@ class AndroidAlarmService implements AlarmService {
   }
 
   @override
-  Future<void> showAlarm(String reason) async {
+  Future<void> setWatching(Set<AlarmKind> kinds) async {
+    // Set before any await: a start that follows reads it.
+    _kinds = {...kinds};
+    if (_beat == null || kinds.isEmpty) return;
     try {
+      // The next heartbeat tells the watchdog; the notification now.
+      FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
+      await FlutterForegroundTask.updateService(
+        notificationTitle: watchingTitle(_kinds),
+        notificationText: _watchingBody(_kinds),
+      );
+    } catch (e) {
+      debugPrint('Alarm service: updating the notification failed: $e');
+    }
+  }
+
+  @override
+  Future<void> showAlarm(AlarmKind kind, String reason) async {
+    try {
+      final n = alarmNotificationFor(kind, reason);
       await (await _n()).show(
-        id: _alarmNotificationId,
-        title: 'ANCHOR ALARM',
-        body: reason,
-        notificationDetails: _alarmDetails,
+        id: n.id,
+        title: n.title,
+        body: n.body,
+        notificationDetails: n.details,
       );
       FlutterForegroundTask.wakeUpScreen();
     } catch (e) {
@@ -293,9 +432,14 @@ class AndroidAlarmService implements AlarmService {
   }
 
   @override
-  Future<void> clearAlarm() async {
+  Future<void> clearAlarm(AlarmKind kind) async {
     try {
-      await (await _n()).cancel(id: _alarmNotificationId);
+      await (await _n()).cancel(
+        id: switch (kind) {
+          AlarmKind.anchor => _alarmNotificationId,
+          AlarmKind.mob => _mobAlarmNotificationId,
+        },
+      );
     } catch (e) {
       debugPrint('Anchor watch: clearing the alarm notification failed: $e');
     }
@@ -333,14 +477,17 @@ class HeartbeatMonitor {
   bool get overdue => _elapsed() - _lastBeat >= _watchdogTimeout;
 }
 
-/// The main isolate sends a heartbeat every 5 s while the anchor is armed.
-/// If they stop for 30 s (the app was swiped away, or its isolate died)
-/// nothing is watching the anchor any more: sound the system alarm and say
+/// The main isolate sends a heartbeat every 5 s while the anchor or MOB
+/// watch is on. If they stop for 30 s (the app was swiped away, or its
+/// isolate died) nothing is watching any more: sound the system alarm and say
 /// so. It stops when heartbeats come back or the service stops.
 class _WatchdogHandler extends TaskHandler {
   final _beats = HeartbeatMonitor();
   bool _warned = false;
   AndroidFlutterLocalNotificationsPlugin? _notes;
+
+  /// What the latest heartbeat said is being watched.
+  Set<AlarmKind> _kinds = const {};
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
@@ -349,7 +496,9 @@ class _WatchdogHandler extends TaskHandler {
 
   @override
   void onReceiveData(Object data) {
-    if (data != _heartbeat) return;
+    final kinds = parseHeartbeat(data);
+    if (kinds == null) return;
+    _kinds = kinds;
     _beats.beat();
     if (_warned) {
       _warned = false;
@@ -366,17 +515,18 @@ class _WatchdogHandler extends TaskHandler {
 
   Future<void> _warn() async {
     try {
+      final text = watchdogText(_kinds);
       final n = _notes ??= await _notifications();
       await n.show(
         id: _watchdogNotificationId,
-        title: 'ANCHOR WATCH STOPPED',
-        body: 'Dhruva is no longer watching the anchor. Open Dhruva now.',
+        title: text.title,
+        body: text.body,
         notificationDetails: _watchdogDetails,
       );
       FlutterForegroundTask.wakeUpScreen();
       await FlutterForegroundTask.updateService(
-        notificationTitle: 'ANCHOR WATCH STOPPED',
-        notificationText: 'Open Dhruva to watch the anchor again.',
+        notificationTitle: text.title,
+        notificationText: text.serviceBody,
       );
     } catch (e) {
       debugPrint('Anchor watchdog: $e');
@@ -934,9 +1084,11 @@ class DesktopAlarmService implements AlarmService {
   @override
   Future<void> stop() async {}
   @override
-  Future<void> showAlarm(String reason) async {}
+  Future<void> setWatching(Set<AlarmKind> kinds) async {}
   @override
-  Future<void> clearAlarm() async {}
+  Future<void> showAlarm(AlarmKind kind, String reason) async {}
+  @override
+  Future<void> clearAlarm(AlarmKind kind) async {}
   @override
   Future<void> moveToBackground() async {}
   @override

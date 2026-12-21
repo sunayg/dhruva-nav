@@ -3,6 +3,7 @@
 // The "Vector charts" section of Settings, in both UI sizes, as Linux and
 // as Android.
 
+import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_screen.dart';
@@ -502,8 +503,7 @@ void main() {
     addTearDown(api.close);
     final watch = AnchorWatch(
       api: api,
-      service: FakeAlarmService(),
-      player: FakeAlarmPlayer(),
+      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
     )..start();
     addTearDown(watch.dispose);
     tester.view.physicalSize = const Size(800, 1600);

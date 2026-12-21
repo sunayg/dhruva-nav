@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_group_edit_screen.dart';
@@ -45,8 +46,7 @@ void main() {
     api = FakeEngineApi();
     watch = AnchorWatch(
       api: api,
-      service: FakeAlarmService(),
-      player: FakeAlarmPlayer(),
+      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
     )..start();
   });
   tearDown(() {

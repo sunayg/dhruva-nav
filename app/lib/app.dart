@@ -8,6 +8,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'anchor/alarm_screen.dart';
+import 'alarm/alarm_hub.dart';
 import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
@@ -73,19 +74,24 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// watch must restart the background service and sound any alarm.
   late final AnchorWatch _watch;
 
+  /// The one owner of the background service and the alarm sound, shared
+  /// by the anchor watch and the MOB watch.
+  late final AlarmHub _hub;
+
   @override
   void initState() {
     super.initState();
-    _watch = AnchorWatch(
-      api: widget.api,
+    _hub = AlarmHub(
       service: widget.alarmService ?? defaultAlarmService(),
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
-    )..start();
+    );
+    _watch = AnchorWatch(api: widget.api, hub: _hub)..start();
   }
 
   @override
   void dispose() {
     _watch.dispose();
+    _hub.dispose();
     _modeNotifier.dispose();
     _sizeNotifier.dispose();
     _bearingsNotifier.dispose();

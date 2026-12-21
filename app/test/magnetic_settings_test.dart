@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_screen.dart';
@@ -127,8 +128,7 @@ void main() {
       platform = FakeSettingsPlatform();
       watch = AnchorWatch(
         api: api,
-        service: FakeAlarmService(),
-        player: FakeAlarmPlayer(),
+        hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
       )..start();
       bearings = ValueNotifier(BearingMode.trueOnly);
       bearingsSet.clear();
