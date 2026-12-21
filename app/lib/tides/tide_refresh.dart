@@ -88,6 +88,9 @@ class TideStationsController extends ChangeNotifier {
   bool _dirty = false;
   bool _disposed = false;
 
+  /// When the markers were last read well.
+  DateTime? _lastGood;
+
   /// Bumped on every view change and refresh request; a reply is used only
   /// if it still carries the current number.
   int _generation = 0;
@@ -164,11 +167,21 @@ class TideStationsController extends ChangeNotifier {
       );
       if (!_disposed && generation == _generation) {
         _stations = reply;
+        _lastGood = _now();
         notifyListeners();
       }
     } catch (e) {
-      // Keep the markers shown; the next refresh tries again.
+      // Keep the markers shown for one refresh period; the next refresh
+      // tries again. Older markers go, so no stale current arrow stays up.
       debugPrint('Tide stations not read: $e');
+      final good = _lastGood;
+      if (!_disposed &&
+          generation == _generation &&
+          _stations.isNotEmpty &&
+          (good == null || _now().difference(good) > tideRefreshEvery)) {
+        _stations = const [];
+        notifyListeners();
+      }
     } finally {
       _running = false;
     }

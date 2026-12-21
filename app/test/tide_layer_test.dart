@@ -276,6 +276,45 @@ void main() {
     });
   });
 
+  group('stale markers', () {
+    testWidgets('failed_fetch_clears_markers_older_than_5_minutes', (
+      tester,
+    ) async {
+      final api = SlowApi();
+      addTearDown(api.close);
+      final prefs = TidePrefsController();
+      var t = DateTime.utc(2026, 12, 21, 12);
+      final c = TideStationsController(api: api, prefs: prefs, now: () => t);
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending[0].complete([station('a', 15, 75)]);
+      await tester.pump();
+      expect(c.stations.single.info.id, 'a');
+      // A failure soon after a good fetch keeps the markers.
+      t = t.add(const Duration(minutes: 4));
+      c.refreshNow();
+      api.pending[1].completeError(StateError('boom'));
+      await tester.pump();
+      expect(c.stations.single.info.id, 'a');
+      // A failure when the last good fetch is older than 5 minutes clears
+      // them, so no stale current arrow stays up.
+      t = t.add(const Duration(minutes: 2));
+      var notified = 0;
+      c.addListener(() => notified++);
+      c.refreshNow();
+      api.pending[2].completeError(StateError('boom'));
+      await tester.pump();
+      expect(c.stations, isEmpty);
+      expect(notified, 1);
+      // A good fetch brings them back.
+      c.refreshNow();
+      api.pending[3].complete([station('b', 15, 75)]);
+      await tester.pump();
+      expect(c.stations.single.info.id, 'b');
+      c.dispose();
+    });
+  });
+
   group('bad numbers', () {
     test('level_nan_is_zero_and_clamped', () {
       expect(TideMarkerPainter.safeLevel(double.nan), 0.0);
