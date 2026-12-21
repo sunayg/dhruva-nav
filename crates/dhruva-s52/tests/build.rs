@@ -2418,3 +2418,269 @@ fn low_accuracy_contour_part_is_dashed() {
     assert_eq!(kinds(c[1], c[2]), [LineKind::Dash], "{lines:?}");
     assert_eq!(kinds(c[2], c[3]), [LineKind::Solid], "{lines:?}");
 }
+
+// ---- cells across 180 degrees ----
+
+/// The box of lat −17..−16, lon 179.9 east to −179.9 (it spans 180).
+fn across_bounds() -> Bounds {
+    Bounds {
+        south: -17.0,
+        west: 179.9,
+        north: -16.0,
+        east: -179.9,
+    }
+}
+
+/// The ring of [`across_bounds`], as the reader gives it: longitudes
+/// wrapped into −180..180.
+fn across_ring() -> Vec<LatLon> {
+    vec![
+        ll(-17.0, 179.9),
+        ll(-16.0, 179.9),
+        ll(-16.0, -179.9),
+        ll(-17.0, -179.9),
+        ll(-17.0, 179.9),
+    ]
+}
+
+fn with_bounds(mut f: Feature, b: Bounds) -> Feature {
+    f.bounds = b;
+    f
+}
+
+/// A cell across 180 degrees: coverage `ring`, bounds [`across_bounds`].
+fn across_cell(scale: u32, ring: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "DH5ACROS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: scale,
+        bounds: across_bounds(),
+        coverage: vec![ring],
+        features,
+        update_issues: Vec::new(),
+    })
+}
+
+/// Area in tile units of `t` of the box lat −17..−16, lon 179.9..180.1
+/// that falls inside the tile, over the world copies.
+fn across_box_in_tile(t: TileId) -> f64 {
+    let (x0, y0) = {
+        let u = units(ll(-16.0, 179.9), t);
+        (u[0], u[1])
+    };
+    let (x1, y1) = {
+        let u = units(ll(-17.0, 180.1), t);
+        (u[0], u[1])
+    };
+    let world = TILE_UNITS * 2f64.powi(i32::from(t.z));
+    let overlap = |a: f64, b: f64| (b.min(TILE_UNITS) - a.max(0.0)).max(0.0);
+    let h = overlap(y0.min(y1), y0.max(y1));
+    [-world, 0.0, world]
+        .iter()
+        .map(|o| overlap(x0 + o, x1 + o) * h)
+        .sum()
+}
+
+#[test]
+fn area_across_180_fills_only_near_180() {
+    let depare = with_bounds(
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![across_ring()]),
+            &[("DRVAL1", "0"), ("DRVAL2", "5")],
+        ),
+        across_bounds(),
+    );
+    let cell = across_cell(10_000, across_ring(), vec![depare]);
+    let depvs = colour("DEPVS");
+    for z in [0u8, 2, 4, 12] {
+        let mut tiles = vec![
+            tile_at(ll(-16.5, 179.95), z),
+            tile_at(ll(-16.5, -179.95), z),
+        ];
+        tiles.dedup();
+        for t in tiles {
+            let list = build_draw_list(&[&cell], &request(t), lib());
+            let got = triangle_area(&list, depvs);
+            let want = across_box_in_tile(t);
+            assert!(want > 0.0, "z{z} {t:?}: test box misses the tile");
+            assert!(
+                (got - want).abs() / want < 0.01,
+                "z{z} {t:?}: triangles {got}, want {want}"
+            );
+        }
+    }
+    // Far from 180 nothing is filled (not a band across the world).
+    let far = tile_at(ll(-16.5, 0.0), 4);
+    let list = build_draw_list(&[&cell], &request(far), lib());
+    assert_eq!(triangle_area(&list, depvs), 0.0);
+    assert!(
+        !list
+            .items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Triangles { .. })),
+        "no triangles at lon 0"
+    );
+}
+
+#[test]
+fn line_across_180_is_continuous() {
+    let coalne = with_bounds(
+        feature(
+            "COALNE",
+            Geometry::Line(vec![vec![ll(-16.5, 179.9), ll(-16.5, -179.9)]]),
+            &[],
+        ),
+        across_bounds(),
+    );
+    let cell = across_cell(10_000, across_ring(), vec![coalne]);
+    let z = 8;
+    for (p, edge_x) in [(ll(-16.5, 179.95), 4096.0), (ll(-16.5, -179.95), 0.0)] {
+        let t = tile_at(p, z);
+        let list = build_draw_list(&[&cell], &request(t), lib());
+        let lines: Vec<&Vec<[f32; 2]>> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Line { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "{t:?}: no line");
+        for pts in &lines {
+            let len: f64 = pts
+                .windows(2)
+                .map(|w| f64::from(w[1][0] - w[0][0]).hypot(f64::from(w[1][1] - w[0][1])))
+                .sum();
+            assert!(len <= TILE_UNITS * 1.1, "{t:?}: line of {len} units");
+        }
+        let reaches = lines.iter().flat_map(|l| l.iter()).any(|p| {
+            if edge_x == 0.0 {
+                p[0] <= 1.0
+            } else {
+                p[0] >= 4095.0
+            }
+        });
+        assert!(reaches, "{t:?}: no line reaches the edge x={edge_x}");
+    }
+}
+
+#[test]
+fn wide_feature_never_panics() {
+    // A band round the world: lons −170, −50, 70, −170.
+    let ring = vec![
+        ll(-17.0, -170.0),
+        ll(-16.0, -50.0),
+        ll(-16.5, 70.0),
+        ll(-17.0, -170.0),
+    ];
+    let land = feature("LNDARE", Geometry::Area(vec![ring.clone()]), &[]);
+    let line = feature("COALNE", Geometry::Line(vec![ring.clone()]), &[]);
+    let wide = Bounds {
+        south: -17.0,
+        west: -180.0,
+        north: -16.0,
+        east: 180.0,
+    };
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5WIDE1".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: wide,
+        coverage: vec![ring],
+        features: vec![land, line],
+        update_issues: Vec::new(),
+    });
+    for z in 0..=6u8 {
+        for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
+            let t = tile_at(ll(-16.5, lon), z);
+            let _ = build_draw_list(&[&cell], &request(t), lib());
+        }
+    }
+}
+
+#[test]
+fn coverage_across_180_cuts_coarser_cell() {
+    let area = |class: &str| {
+        with_bounds(
+            feature(
+                class,
+                Geometry::Area(vec![across_ring()]),
+                &[("DRVAL1", "0"), ("DRVAL2", "5")],
+            ),
+            across_bounds(),
+        )
+    };
+    let coarse_ring = vec![
+        ll(-18.0, 179.0),
+        ll(-15.0, 179.0),
+        ll(-15.0, -179.0),
+        ll(-18.0, -179.0),
+        ll(-18.0, 179.0),
+    ];
+    let coarse = PreparedCell::new(S57Cell {
+        name: "DH3COARS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 100_000,
+        bounds: Bounds {
+            south: -18.0,
+            west: 179.0,
+            north: -15.0,
+            east: -179.0,
+        },
+        coverage: vec![coarse_ring.clone()],
+        features: vec![with_bounds(
+            feature(
+                "DEPARE",
+                Geometry::Area(vec![coarse_ring]),
+                &[("DRVAL1", "10"), ("DRVAL2", "20")],
+            ),
+            Bounds {
+                south: -18.0,
+                west: 179.0,
+                north: -15.0,
+                east: -179.0,
+            },
+        )],
+        update_issues: Vec::new(),
+    });
+    let fine = across_cell(10_000, across_ring(), vec![area("DEPARE")]);
+    let t = tile_at(ll(-16.5, -179.95), 10);
+    let list = build_draw_list(&[&coarse, &fine], &request(t), lib());
+    let first_clip = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::ClipOut { .. }))
+        .expect("the fine cell's coverage cuts the coarse one");
+    let coarse_fill = list.items.iter().position(|i| {
+        matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("DEPMS") || *c == colour("DEPDW"))
+    });
+    // The fine fill (DEPVS) comes before the cut, the coarse one after.
+    let fine_fill = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("DEPVS")));
+    assert!(fine_fill.is_some_and(|p| p < first_clip), "{fine_fill:?}");
+    assert!(
+        coarse_fill.is_none_or(|p| p > first_clip),
+        "coarse fill {coarse_fill:?} before the cut {first_clip}"
+    );
+    // The ClipOut ring lies inside this tile's left part: it reaches the
+    // tile's x range, not a world-wide band.
+    let DrawItem::ClipOut { rings } = &list.items[first_clip] else {
+        unreachable!()
+    };
+    assert!(!rings.is_empty() && rings.iter().all(|r| r.len() >= 3));
+    let max_x = rings
+        .iter()
+        .flatten()
+        .map(|p| f64::from(p[0]))
+        .fold(f64::MIN, f64::max);
+    assert!(max_x < 3.0 * TILE_UNITS, "ring is local: {max_x}");
+}

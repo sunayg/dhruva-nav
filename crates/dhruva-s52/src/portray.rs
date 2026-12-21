@@ -6,7 +6,7 @@
 use crate::csp::{self, conditional};
 use crate::instruction::{self, Instruction, Parsed, Rotation};
 use crate::{DisplayCategory, Library, Lookup, LookupTable, S52Settings};
-use dhruva_core::{Bounds, LatLon};
+use dhruva_core::{Bounds, LatLon, rings_contain};
 use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, depth_contours};
 use std::borrow::Cow;
 
@@ -92,26 +92,9 @@ impl<'a> CellContext<'a> {
         self.features_in(&b).into_iter().find(|f| {
             matches!(f.class.as_str(), "DEPARE" | "DRGARE")
                 && f.prim == Prim::Area
-                && matches!(&f.geometry, Geometry::Area(rings) if inside(rings, p))
+                && matches!(&f.geometry, Geometry::Area(rings) if rings_contain(rings, p))
         })
     }
-}
-
-/// Even-odd test over all rings (holes included).
-fn inside(rings: &[Vec<LatLon>], p: LatLon) -> bool {
-    let mut odd = false;
-    for ring in rings {
-        for w in ring.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            if (a.lat > p.lat) != (b.lat > p.lat) {
-                let lon = a.lon + (p.lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon);
-                if p.lon < lon {
-                    odd = !odd;
-                }
-            }
-        }
-    }
-    odd
 }
 
 fn table_for(prim: Prim) -> LookupTable {

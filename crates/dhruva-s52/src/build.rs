@@ -89,7 +89,10 @@ use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
 };
-use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_core::{
+    Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, world_px_to_lonlat,
+    wrap_offsets,
+};
 use dhruva_s57::{Feature, Geometry, PreparedCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -113,6 +116,8 @@ const BUFFER: f64 = 64.0;
 const SIMPLIFY: f64 = 4.0;
 /// ClipOut rings are clipped to the tile and this much around it.
 const CLIP_MARGIN: f64 = 4096.0;
+/// How far past the tile a world copy of a shape still counts, in units.
+pub(crate) const WRAP_MARGIN: f64 = CLIP_MARGIN;
 /// How far from its light an arc or sector leg can reach, in millimetres
 /// (the largest all-round circle is 25 mm, the legs 25 mm).
 const LIGHT_REACH_MM: f64 = 26.0;
@@ -302,6 +307,11 @@ impl Frame {
         [w[0] - self.origin[0], w[1] - self.origin[1]]
     }
 
+    /// A ring of world points in tile units.
+    fn local_ring(&self, ring: &[P]) -> Vec<P> {
+        ring.iter().map(|p| self.local(*p)).collect()
+    }
+
     /// Whether this tile holds the world point (half-open on each axis).
     fn owns(&self, w: P) -> bool {
         let l = self.local(w);
@@ -337,35 +347,112 @@ impl Frame {
         }
     }
 
-    /// A run of points in world units, without non-finite points and
-    /// without points within [`SIMPLIFY`] of the one before (the last
-    /// point is always kept, so rings stay closed).
-    fn path(&self, pts: &[LatLon]) -> Vec<P> {
-        let mut out: Vec<P> = Vec::with_capacity(pts.len());
-        let n = pts.len();
-        for (i, p) in pts.iter().enumerate() {
-            let Some(w) = self.world_of(*p) else { continue };
-            let kept = out.len();
-            if let Some(last) = out.last_mut() {
-                let close = (w[0] - last[0]).abs() < SIMPLIFY && (w[1] - last[1]).abs() < SIMPLIFY;
-                if close {
-                    if i == n - 1 && kept > 1 {
-                        *last = w;
-                    }
-                    continue;
-                }
-            }
-            out.push(w);
+    /// `p` with its x moved by whole worlds to within half a world of the
+    /// tile's centre.
+    pub(crate) fn fold(&self, mut p: P) -> P {
+        let centre = self.origin[0] + TILE / 2.0;
+        let turns = ((p[0] - centre) / self.world).round();
+        if turns.is_finite() {
+            p[0] -= turns * self.world;
         }
-        out
+        p
     }
 
-    fn local_path(&self, pts: &[LatLon]) -> Vec<P> {
-        let mut v = self.path(pts);
-        for p in &mut v {
-            *p = self.local(*p);
+    /// The longitude at the tile's centre.
+    fn centre_lon(&self) -> f64 {
+        (self.origin[0] + TILE / 2.0) / self.world * 360.0 - 180.0
+    }
+
+    /// Paths of one feature (or cell) in world units, in one phase: the
+    /// first point of the first path is taken within half a world of the
+    /// tile's centre, every other point within half a world of the one
+    /// before, and later paths start near the first path's start (so the
+    /// holes of an area stay with its outer ring). Points that are not
+    /// finite are dropped, and so are points within [`SIMPLIFY`] of the
+    /// one before (the last point is always kept, so rings stay closed; a ring that would
+    /// be left with fewer than three corners is kept whole).
+    ///
+    /// The result holds the paths once per world copy that reaches the
+    /// tile and `margin` units round it: a feature across 180 degrees
+    /// shows at both ends of a tile as wide as the world. The copy that
+    /// needs no shift (if it reaches the tile) comes first. A shape a world
+    /// wide or more is not closed once unwrapped: it draws as an open
+    /// shape and never panics.
+    pub(crate) fn world_copies(&self, paths: &[Vec<LatLon>], margin: f64) -> Vec<Vec<Vec<P>>> {
+        let mut start: Option<f64> = None;
+        let mut base: Vec<Vec<P>> = Vec::with_capacity(paths.len());
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        for pts in paths {
+            let finite: Vec<LatLon> = pts
+                .iter()
+                .copied()
+                .filter(|p| p.lat.is_finite() && p.lon.is_finite())
+                .collect();
+            let unwrapped = unwrap_lons(&finite, start.unwrap_or_else(|| self.centre_lon()));
+            if start.is_none() {
+                start = unwrapped.first().map(|p| p.lon);
+            }
+            let n = unwrapped.len();
+            let mut out: Vec<P> = Vec::with_capacity(n);
+            for (i, p) in unwrapped.iter().enumerate() {
+                let (x, y) = lonlat_to_world_px(*p, self.tile.z);
+                let w = [x * UNITS_PER_PX, y * UNITS_PER_PX];
+                if let Some(last) = out.last_mut() {
+                    let close =
+                        (w[0] - last[0]).abs() < SIMPLIFY && (w[1] - last[1]).abs() < SIMPLIFY;
+                    if close {
+                        if i == n - 1 && out.len() > 1 {
+                            *out.last_mut().expect("not empty") = w;
+                        }
+                        continue;
+                    }
+                }
+                out.push(w);
+            }
+            // A small closed ring is kept whole: thinning it to a line would
+            // make it vanish (a cell across 180 degrees seen from far off).
+            if out.len() < 4 && n >= 4 && unwrapped.first() == unwrapped.last() {
+                out = unwrapped
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = lonlat_to_world_px(*p, self.tile.z);
+                        [x * UNITS_PER_PX, y * UNITS_PER_PX]
+                    })
+                    .collect();
+            }
+            for w in &out {
+                min_x = min_x.min(w[0]);
+                max_x = max_x.max(w[0]);
+            }
+            base.push(out);
         }
-        v
+        if !min_x.is_finite() || !max_x.is_finite() {
+            return Vec::new();
+        }
+        let mut offsets = wrap_offsets(
+            min_x,
+            max_x,
+            self.world,
+            self.origin[0] - margin,
+            self.origin[0] + TILE + margin,
+        );
+        offsets.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        offsets
+            .into_iter()
+            .map(|o| {
+                base.iter()
+                    .map(|path| path.iter().map(|p| [p[0] + o, p[1]]).collect())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// [`Frame::world_copies`], all in one list.
+    pub(crate) fn world_paths(&self, paths: &[Vec<LatLon>], margin: f64) -> Vec<Vec<P>> {
+        self.world_copies(paths, margin)
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 
@@ -391,8 +478,12 @@ fn f32s(p: P) -> [f32; 2] {
 enum Shape {
     None,
     Point(P),
-    Lines(Vec<Vec<P>>),
-    Area(Vec<Vec<P>>),
+    /// Line parts (once per world copy that reaches the tile) and where a
+    /// label goes.
+    Lines(Vec<Vec<P>>, Option<P>),
+    /// Rings (once per world copy that reaches the tile) and where a
+    /// label goes.
+    Area(Vec<Vec<P>>, Option<P>),
 }
 
 impl Shape {
@@ -400,20 +491,37 @@ impl Shape {
         match &f.geometry {
             Geometry::Point(p) => fr.world_of(*p).map_or(Shape::None, Shape::Point),
             Geometry::Soundings(_) => Shape::None,
-            Geometry::Line(parts) => Shape::Lines(
-                parts
-                    .iter()
-                    .map(|p| fr.path(p))
-                    .filter(|p| p.len() >= 2)
-                    .collect(),
-            ),
-            Geometry::Area(rings) => Shape::Area(
-                rings
-                    .iter()
-                    .map(|r| fr.path(r))
-                    .filter(|r| r.len() >= 3)
-                    .collect(),
-            ),
+            Geometry::Line(parts) => {
+                let copies = fr.world_copies(parts, WRAP_MARGIN);
+                // The label goes on the first copy, in the tile's own turn.
+                let anchor = copies.first().and_then(|c| {
+                    let first = c.iter().find(|p| p.len() >= 2)?;
+                    midpoint(first).map(|a| fr.fold(a))
+                });
+                Shape::Lines(
+                    copies
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p.len() >= 2)
+                        .collect(),
+                    anchor,
+                )
+            }
+            Geometry::Area(rings) => {
+                let copies = fr.world_copies(rings, WRAP_MARGIN);
+                let anchor = copies.first().and_then(|c| {
+                    let rings: Vec<Vec<P>> = c.iter().filter(|r| r.len() >= 3).cloned().collect();
+                    tessellate::inside_point(&rings).map(|a| fr.fold(a))
+                });
+                Shape::Area(
+                    copies
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| r.len() >= 3)
+                        .collect(),
+                    anchor,
+                )
+            }
         }
     }
 
@@ -423,15 +531,14 @@ impl Shape {
         match self {
             Shape::None => None,
             Shape::Point(p) => Some(*p),
-            Shape::Lines(parts) => midpoint(parts.first()?),
-            Shape::Area(rings) => tessellate::inside_point(rings),
+            Shape::Lines(_, a) | Shape::Area(_, a) => *a,
         }
     }
 
     /// The paths a line instruction strokes: line parts or area rings.
     fn strokes(&self) -> &[Vec<P>] {
         match self {
-            Shape::Lines(v) | Shape::Area(v) => v,
+            Shape::Lines(v, _) | Shape::Area(v, _) => v,
             _ => &[],
         }
     }
@@ -611,9 +718,18 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         .clip_out
         .iter()
         .flat_map(|c| c.rings.iter().map(move |r| (c.scale, r)))
-        .map(|(scale, r)| {
-            let ring = tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE);
-            (scale, ring)
+        .flat_map(|(scale, r)| {
+            // Each ring alone, once per world copy that reaches the tile.
+            let fr = &b.fr;
+            fr.world_paths(std::slice::from_ref(r), WRAP_MARGIN)
+                .into_iter()
+                .map(|w| {
+                    (
+                        scale,
+                        tessellate::clip_ring(&fr.local_ring(&w), CLIP_SQUARE),
+                    )
+                })
+                .collect::<Vec<_>>()
         })
         .filter(|(_, r)| !r.is_empty())
         .collect();
@@ -644,13 +760,13 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
             }
         }
         b.cell(cell, section, &covered);
-        let coverage: Cover = cell
-            .cell
-            .coverage
-            .iter()
-            .map(|r| tessellate::clip_ring(&b.fr.local_path(r), CLIP_SQUARE))
-            .filter(|r| !r.is_empty())
-            .collect();
+        // All rings in one phase, once per world copy that reaches the tile.
+        let coverage: Cover =
+            b.fr.world_paths(&cell.cell.coverage, WRAP_MARGIN)
+                .iter()
+                .map(|r| tessellate::clip_ring(&b.fr.local_ring(r), CLIP_SQUARE))
+                .filter(|r| !r.is_empty())
+                .collect();
         if !coverage.is_empty() {
             finer.push(coverage.clone());
         }
@@ -784,6 +900,23 @@ impl Builder<'_> {
         }
     }
 
+    /// The reader's strokes of `f` in world units, with each one's QUAPOS:
+    /// all parts in one phase, once per world copy that reaches the tile.
+    fn stroke_paths(&self, f: &Feature) -> Vec<(Option<u8>, Vec<P>)> {
+        let parts: Vec<&dhruva_s57::StrokePart> = f.strokes.iter().flatten().collect();
+        let points: Vec<Vec<LatLon>> = parts.iter().map(|p| p.points.clone()).collect();
+        self.fr
+            .world_copies(&points, WRAP_MARGIN)
+            .into_iter()
+            .flat_map(|copy| {
+                copy.into_iter()
+                    .zip(parts.iter().map(|p| p.quapos))
+                    .map(|(path, quapos)| (quapos, path))
+            })
+            .filter(|(_, path)| path.len() >= 2)
+            .collect()
+    }
+
     fn feature(
         &mut self,
         f: &Feature,
@@ -809,13 +942,8 @@ impl Builder<'_> {
         let anchor = shape.anchor();
         // The reader's strokes (edges without cell-limit and masked ones,
         // split by QUAPOS), else the geometry.
-        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) = f
-            .strokes
-            .iter()
-            .flatten()
-            .map(|part| (part.quapos, self.fr.path(&part.points)))
-            .filter(|(_, path)| path.len() >= 2)
-            .unzip();
+        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) =
+            self.stroke_paths(f).into_iter().unzip();
         // Edges with QUAPOS: the line instructions are portrayed once per
         // QUAPOS value, after the rest.
         let by_quapos = stroke_quapos.iter().any(Option::is_some);
@@ -830,7 +958,7 @@ impl Builder<'_> {
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
             clipped
                 .get_or_insert_with(|| match shape {
-                    Shape::Area(rings) => rings
+                    Shape::Area(rings, _) => rings
                         .iter()
                         .map(|r| {
                             let local: Vec<P> = r.iter().map(|p| fr.local(*p)).collect();
@@ -861,7 +989,7 @@ impl Builder<'_> {
                     colour,
                     transparency,
                 } => {
-                    if !matches!(shape, Shape::Area(_)) {
+                    if !matches!(shape, Shape::Area(..)) {
                         continue;
                     }
                     let rings = clipped_rings(&self.fr, &shape);
@@ -880,7 +1008,7 @@ impl Builder<'_> {
                     }
                 }
                 Instruction::AreaPattern { name } => {
-                    if !matches!(shape, Shape::Area(_)) {
+                    if !matches!(shape, Shape::Area(..)) {
                         continue;
                     }
                     let rings = clipped_rings(&self.fr, &shape);

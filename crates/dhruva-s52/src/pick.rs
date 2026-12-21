@@ -9,7 +9,7 @@
 //! more detailed than that cell wins, and in that cell only the features
 //! [`shown`] at this view (lookup, display category, SCAMIN).
 
-use crate::build::{Frame, Shown, UNITS_PER_PX, feature_index, sane_px_per_mm, shown};
+use crate::build::{Frame, Shown, UNITS_PER_PX, WRAP_MARGIN, feature_index, sane_px_per_mm, shown};
 use crate::tessellate::{self, P};
 use crate::{CellContext, Library, S52Settings, view_scale};
 use dhruva_core::{Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat};
@@ -143,12 +143,11 @@ fn tile_at(p: LatLon, z: u8) -> TileId {
     }
 }
 
-/// Rings in world units, without points that are not finite.
+/// Rings in world units, without points that are not finite, as the
+/// builder draws them: all in one phase, once per world copy that reaches
+/// the tile (so a ring across 180 degrees holds points on both sides).
 fn world_rings(fr: &Frame, rings: &[Vec<LatLon>]) -> Vec<Vec<P>> {
-    rings
-        .iter()
-        .map(|r| r.iter().filter_map(|p| fr.world_of(*p)).collect())
-        .collect()
+    fr.world_paths(rings, WRAP_MARGIN)
 }
 
 /// Whether `rings`, read even-odd, hold the world point `at`.
@@ -163,6 +162,13 @@ fn covers(fr: &Frame, cell: &PreparedCell, at: P) -> bool {
         return inside(fr, &cell.cell.coverage, at);
     }
     let b = cell.cell.bounds;
+    // A box across 180 degrees has its west past its east: put the east a
+    // turn on.
+    let east = if b.east < b.west {
+        b.east + 360.0
+    } else {
+        b.east
+    };
     let ring = vec![
         LatLon {
             lat: b.south,
@@ -174,11 +180,11 @@ fn covers(fr: &Frame, cell: &PreparedCell, at: P) -> bool {
         },
         LatLon {
             lat: b.north,
-            lon: b.east,
+            lon: east,
         },
         LatLon {
             lat: b.south,
-            lon: b.east,
+            lon: east,
         },
     ];
     inside(fr, std::slice::from_ref(&ring), at)

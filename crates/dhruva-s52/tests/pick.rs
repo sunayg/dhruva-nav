@@ -469,3 +469,47 @@ fn pick_uses_layer_tile_zoom() {
     assert!(has_buoy(n + 0.6), "drawn at tile zoom {}", n + 1.0);
     assert!(has_buoy(n + 1.0));
 }
+
+#[test]
+fn pick_across_180_both_sides() {
+    let ring = vec![
+        ll(-17.0, 179.9),
+        ll(-16.0, 179.9),
+        ll(-16.0, -179.9),
+        ll(-17.0, -179.9),
+        ll(-17.0, 179.9),
+    ];
+    let b = Bounds {
+        south: -17.0,
+        west: 179.9,
+        north: -16.0,
+        east: -179.9,
+    };
+    let mut depare = feature(
+        "DEPARE",
+        Geometry::Area(vec![ring.clone()]),
+        &[("DRVAL1", "5"), ("DRVAL2", "10")],
+    );
+    depare.bounds = b;
+    let cell = PreparedCell::new(S57Cell {
+        name: "DH5ACROS".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 10_000,
+        bounds: b,
+        coverage: vec![ring],
+        features: vec![depare],
+        update_issues: Vec::new(),
+    });
+    let cells = [&cell];
+    for lon in [179.95, -179.95] {
+        let got = classes(&cells, &pick(&cells, &request(ll(-16.5, lon), 12.0), lib()));
+        assert_eq!(got, ["DEPARE"], "at lon {lon}");
+    }
+    // Outside the box on either side: nothing.
+    for lon in [179.8, -179.8, 0.0] {
+        let got = classes(&cells, &pick(&cells, &request(ll(-16.5, lon), 12.0), lib()));
+        assert!(got.is_empty(), "at lon {lon}: {got:?}");
+    }
+}
