@@ -1489,15 +1489,13 @@ fn pattern_anchors_line_up_across_tiles() {
 }
 
 #[test]
-fn complex_line_draws_line_and_repeated_symbol() {
-    // LC(FSHFAC02): a line in the style's colour and the FSHFAC02 symbol
-    // repeated along it.
+fn complex_line_draws_hpgl_repeats_not_a_symbol() {
+    // LC(FSHFAC02): the style's own HPGL drawing, repeated along the line
+    // (it used to be a solid line plus the same-named symbol).
     let z = 16;
     let at = ll(40.07, -73.95);
     let t = tile_at(at, z);
     let style = lib().line_style("FSHFAC02").unwrap();
-    let id = symbol_id("FSHFAC02");
-    // Across most of the tile, inside it.
     let in_tile = |x: f64, y: f64| {
         world_px_to_lonlat(
             f64::from(t.x) * 256.0 + x / 16.0,
@@ -1522,31 +1520,21 @@ fn complex_line_draws_line_and_repeated_symbol() {
         },
         lib(),
     );
-    let token = style.colour_ref[1..].to_string();
     assert!(
-        list.items
-            .iter()
-            .any(|i| matches!(i, DrawItem::Line { colour, .. } if *colour == colour_of(&token))),
+        !symbols(&list).iter().any(|s| s.0 == symbol_id("FSHFAC02")),
         "{:?}",
         list.items
     );
-    let along: Vec<[f32; 2]> = symbols(&list)
-        .into_iter()
-        .filter(|s| s.0 == id)
-        .map(|s| s.1)
-        .collect();
-    // One symbol per repeat.
-    let len = 3500.0;
-    let repeat = f64::from(style.size_mm[0]) * f64::from(LOGICAL_PX_PER_MM) * 16.0;
-    let want = (len / repeat).floor() as usize;
-    assert!(
-        along.len() + 1 >= want && along.len() <= want + 1,
-        "{} symbols, want about {want}",
-        along.len()
+    let token = style.colours[0].clone();
+    assert!(line_colours(&list).iter().all(|c| *c == colour_of(&token)));
+    // One drawing per repeat, then the plain tail.
+    let repeat = f64::from(style.repeat_mm) * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let repeats = (3500.0 / repeat).ceil() as usize - 1;
+    assert_eq!(
+        all_lines(&list).len(),
+        repeats * style.drawing.strokes.len() + 1,
+        "{repeats} repeats"
     );
-    // On the line.
-    let y = 2000.0;
-    assert!(along.iter().all(|p| (f64::from(p[1]) - y).abs() < 1.0));
 }
 
 #[test]
@@ -2379,16 +2367,26 @@ fn low_accuracy_shoreline_part_uses_lowacc_line() {
     assert!(!along(&low, c[2], c[3]), "{low:?}");
     assert!(along(&normal, c[2], c[3]), "{normal:?}");
     assert!(!along(&normal, c[1], c[2]), "{normal:?}");
-    let marks: Vec<[f32; 2]> = symbols(&list)
-        .into_iter()
-        .filter(|s| s.0 == symbol_id("LOWACC01"))
-        .map(|s| s.1)
-        .collect();
-    assert!(!marks.is_empty());
+    // LOWACC01 is a line style now, not a symbol: its repeats are small
+    // boxes (five-point lines in its colour), all on the low-accuracy edge.
     assert!(
-        marks.iter().all(|p| on_segment(*p, c[1], c[2])),
-        "{marks:?}"
+        !symbols(&list).iter().any(|s| s.0 == symbol_id("LOWACC01")),
+        "{:?}",
+        list.items
     );
+    let reach = 2.0 * f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let boxes: Vec<_> = low.iter().filter(|l| l.1.len() == 5).collect();
+    assert!(!boxes.is_empty(), "{low:?}");
+    for (_, pts) in boxes {
+        for p in pts {
+            let p = [f64::from(p[0]), f64::from(p[1])];
+            let (a, b) = (c[1], c[2]);
+            let (e, f) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let t = ((e[0] * f[0] + e[1] * f[1]) / (e[0] * e[0] + e[1] * e[1])).clamp(0.0, 1.0);
+            let d = (a[0] + t * e[0] - p[0]).hypot(a[1] + t * e[1] - p[1]);
+            assert!(d < reach, "{p:?} is {d} from the edge");
+        }
+    }
 }
 
 /// A depth contour along two edges, one with QUAPOS 4: DEPCNT02 dashes
@@ -2418,6 +2416,306 @@ fn low_accuracy_contour_part_is_dashed() {
     };
     assert_eq!(kinds(c[1], c[2]), [LineKind::Dash], "{lines:?}");
     assert_eq!(kinds(c[2], c[3]), [LineKind::Solid], "{lines:?}");
+}
+
+// ---- complex lines (LC) drawn from HPGL ----
+
+fn cable_list(t: TileId, pts: Vec<LatLon>) -> DrawList {
+    let cable = feature("CBLSUB", Geometry::Line(vec![pts]), &[]);
+    let lookup = dhruva_s52::select_lookup(&cable, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(CBLSUB06)"), "{lookup:?}");
+    let cell = hand_cell(
+        10_000,
+        square(at_units(t, 2048.0, 2048.0), 0.05),
+        vec![cable],
+    );
+    build_draw_list(
+        &[&cell],
+        &VectorRequest {
+            settings: other(),
+            ..request(t)
+        },
+        lib(),
+    )
+}
+
+fn all_lines(list: &DrawList) -> Vec<(f32, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line {
+                width_px, points, ..
+            } => Some((*width_px, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CBLSUB06's repeat in tile units at the default density, and its
+/// drawing's x extent about the pivot, in tile units.
+fn cable_style() -> (f64, f64, f64) {
+    let d = lib().line_style("CBLSUB06").unwrap();
+    let s = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let bb = d.drawing.bbox_units().unwrap();
+    let pivot = f64::from(d.pivot[0]);
+    (
+        f64::from(d.repeat_mm) * s,
+        (f64::from(bb[0]) - pivot) * s / 100.0,
+        (f64::from(bb[2]) - pivot) * s / 100.0,
+    )
+}
+
+#[test]
+fn lc_has_no_solid_underline() {
+    // 100 mm of CBLSUB06 across a z16 tile: short strokes only, and some
+    // leave the line by more than 0.5 mm (the wave).
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let mm = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let (x0, x1, y) = (-1000.0, -1000.0 + 100.0 * mm, 2000.0);
+    let list = cable_list(t, vec![at_units(t, x0, y), at_units(t, x1, y)]);
+    let (repeat, _, _) = cable_style();
+    let lines = all_lines(&list);
+    assert!(lines.len() >= 10, "{} lines", lines.len());
+    for (_, pts) in &lines {
+        let xs = pts.iter().map(|p| f64::from(p[0]));
+        let span = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
+        assert!(span < repeat, "a line {span} units long: {pts:?}");
+    }
+    let wave = lines
+        .iter()
+        .flat_map(|l| &l.1)
+        .any(|p| (f64::from(p[1]) - y).abs() > 0.5 * mm);
+    assert!(wave, "no point leaves the line");
+}
+
+#[test]
+fn lc_colours_are_tokens() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let list = cable_list(
+        t,
+        vec![at_units(t, 100.0, 2000.0), at_units(t, 3900.0, 2000.0)],
+    );
+    let token = &lib().line_style("CBLSUB06").unwrap().colours[0];
+    let want = colour(token);
+    let cols: Vec<u16> = line_colours(&list);
+    assert!(
+        cols.len() > 5 && cols.iter().all(|c| *c == want),
+        "{cols:?}"
+    );
+}
+
+#[test]
+fn lc_densely_digitised_line_gets_repeats() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let mm = f64::from(LOGICAL_PX_PER_MM) * 16.0;
+    let (x0, x1, y) = (-1000.0, -1000.0 + 100.0 * mm, 2000.0);
+    let two = cable_list(t, vec![at_units(t, x0, y), at_units(t, x1, y)]);
+    let dense: Vec<LatLon> = (0..=200)
+        .map(|i| at_units(t, x0 + (x1 - x0) * f64::from(i) / 200.0, y))
+        .collect();
+    let many = cable_list(t, dense);
+    let (a, b) = (all_lines(&two), all_lines(&many));
+    assert!(a.len() >= 10, "{} lines", a.len());
+    assert_eq!(a.len(), b.len());
+    for (p, q) in a.iter().zip(&b) {
+        assert_eq!(p.1.len(), q.1.len());
+        for (u, v) in p.1.iter().zip(&q.1) {
+            assert!(
+                (u[0] - v[0]).abs() < 0.5 && (u[1] - v[1]).abs() < 0.5,
+                "{u:?} {v:?}"
+            );
+        }
+    }
+}
+
+/// The segments of `lines` (in A units, shifted by `dx`) cut to the band
+/// `lo..hi` in x, rounded, sorted.
+fn band(lines: &[(f32, Vec<[f32; 2]>)], dx: f64, lo: f64, hi: f64) -> Vec<[i64; 4]> {
+    let mut out = Vec::new();
+    for (_, pts) in lines {
+        for w in pts.windows(2) {
+            let a = [f64::from(w[0][0]) + dx, f64::from(w[0][1])];
+            let b = [f64::from(w[1][0]) + dx, f64::from(w[1][1])];
+            let (mut t0, mut t1) = (0.0f64, 1.0f64);
+            let d = b[0] - a[0];
+            if d.abs() < 1e-9 {
+                if a[0] < lo || a[0] > hi {
+                    continue;
+                }
+            } else {
+                let (u, v) = ((lo - a[0]) / d, (hi - a[0]) / d);
+                t0 = t0.max(u.min(v));
+                t1 = t1.min(u.max(v));
+            }
+            if t0 >= t1 && d.abs() >= 1e-9 {
+                continue;
+            }
+            let at = |t: f64| [a[0] + t * d, a[1] + t * (b[1] - a[1])];
+            let (p, q) = (at(t0), at(t1));
+            let r = |v: f64| (v * 2.0).round() as i64;
+            out.push([r(p[0]), r(p[1]), r(q[0]), r(q[1])]);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn lc_repeat_across_tile_edge_drawn_by_both() {
+    // A repeat whose drawing straddles the edge between two tiles is
+    // drawn by both, and the repeats before it keep their phase: the
+    // line's start is in the left tile, far from the edge.
+    let z = 16;
+    let left = tile_at(ll(40.07, -73.95), z);
+    let right = TileId {
+        x: left.x + 1,
+        ..left
+    };
+    let (repeat, lo, hi) = cable_style();
+    // The repeat k = 3 is centred on the edge.
+    let anchor = TILE_UNITS - (lo + hi) / 2.0;
+    let y = 2000.0;
+    let start = anchor - 3.0 * repeat;
+    let end = TILE_UNITS + 3.0 * TILE_UNITS / 2.0;
+    let pts = |t: TileId, dx: f64| vec![at_units(t, start - dx, y), at_units(t, end - dx, y)];
+    let build = |t: TileId, dx: f64| {
+        let cell = hand_cell(
+            10_000,
+            square(at_units(t, 2048.0, 2048.0), 0.2),
+            vec![feature("CBLSUB", Geometry::Line(vec![pts(t, dx)]), &[])],
+        );
+        build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings: other(),
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    let a = all_lines(&build(left, 0.0));
+    let b = all_lines(&build(right, TILE_UNITS));
+    // Inside both tiles' stroke margin the two lists draw the same.
+    let (lo_x, hi_x) = (TILE_UNITS - 60.0, TILE_UNITS + 60.0);
+    let (ba, bb) = (band(&a, 0.0, lo_x, hi_x), band(&b, TILE_UNITS, lo_x, hi_x));
+    assert!(ba.len() >= 2, "{ba:?}");
+    assert_eq!(ba, bb);
+    // The straddling repeat is in both: strokes on each side of the edge.
+    let both = |lines: &[(f32, Vec<[f32; 2]>)], dx: f64| {
+        let xs: Vec<f64> = lines
+            .iter()
+            .flat_map(|l| l.1.iter().map(|p| f64::from(p[0]) + dx))
+            .collect();
+        (
+            xs.iter().any(|x| *x < TILE_UNITS),
+            xs.iter().any(|x| *x >= TILE_UNITS),
+        )
+    };
+    assert_eq!(both(&a, 0.0), (true, true));
+    assert_eq!(both(&b, TILE_UNITS), (true, true));
+}
+
+/// RESARE with CATREA 27 is `LC(ESSARE01)`: a tick toward +y at each
+/// repeat. Every point of a line that is not on the area's boundary must
+/// be inside the area (even-odd over `rings`, in tile units).
+fn assert_ticks_inside(list: &DrawList, rings: &[Vec<[f64; 2]>]) {
+    let tok = colour(&lib().line_style("ESSARE01").unwrap().colours[0]);
+    let on_ring = |p: [f64; 2]| {
+        rings.iter().any(|r| {
+            r.windows(2).any(|w| {
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let l2 = d[0] * d[0] + d[1] * d[1];
+                if l2 == 0.0 {
+                    return false;
+                }
+                let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / l2).clamp(0.0, 1.0);
+                (w[0][0] + t * d[0] - p[0]).hypot(w[0][1] + t * d[1] - p[1]) < 1.0
+            })
+        })
+    };
+    let even_odd = |p: [f64; 2]| {
+        let mut odd = false;
+        for r in rings {
+            for w in r.windows(2) {
+                if (w[0][1] > p[1]) != (w[1][1] > p[1]) {
+                    let x = w[0][0] + (p[1] - w[0][1]) / (w[1][1] - w[0][1]) * (w[1][0] - w[0][0]);
+                    if p[0] < x {
+                        odd = !odd;
+                    }
+                }
+            }
+        }
+        odd
+    };
+    let (mut off, mut bad) = (0, Vec::new());
+    for (_, pts) in lines_in(list, tok).iter().map(|l| (l.0, &l.1)) {
+        for p in pts {
+            let p = [f64::from(p[0]), f64::from(p[1])];
+            if p[0] < -60.0 || p[0] > TILE_UNITS + 60.0 || p[1] < -60.0 || p[1] > TILE_UNITS + 60.0
+            {
+                continue;
+            }
+            if on_ring(p) {
+                continue;
+            }
+            off += 1;
+            if !even_odd(p) {
+                bad.push(p);
+            }
+        }
+    }
+    assert!(off >= 6, "only {off} off-axis points");
+    assert!(bad.is_empty(), "{} ticks outside: {bad:?}", bad.len());
+}
+
+fn resare() -> (&'static str, Vec<(&'static str, &'static str)>) {
+    ("RESARE", vec![("CATREA", "27")])
+}
+
+#[test]
+fn lc_ticks_point_into_area_through_the_builder() {
+    // A clockwise ring from the hand cell (the shape the builder makes
+    // its own rings from).
+    let at = ll(40.05, -73.95);
+    let t = tile_at(at, 13);
+    let ring = square(at, 0.01);
+    let (class, attrs) = resare();
+    let f = feature(class, Geometry::Area(vec![ring.clone()]), &attrs);
+    let lookup = dhruva_s52::select_lookup(&f, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(ESSARE01)"), "{lookup:?}");
+    let cell = hand_cell(10_000, square(at, 0.05), vec![f]);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let local: Vec<[f64; 2]> = ring.iter().map(|p| units(*p, t)).collect();
+    assert_ticks_inside(&list, &[local]);
+}
+
+#[test]
+fn lc_ticks_inside_on_reader_strokes() {
+    // The writer's DEPARE (square, with a hole) as a RESARE: its edges
+    // come from the reader's strokes.
+    // (The reader keeps strokes where an edge is a cell limit: edge 1.)
+    let w = written(CellSpec {
+        cell_limit_edge: Some(1),
+        ..CellSpec::default()
+    });
+    let mut cell = w.cell.cell.clone();
+    let f = cell
+        .features
+        .iter_mut()
+        .find(|f| f.class == "DEPARE")
+        .unwrap();
+    assert!(f.strokes.is_some());
+    f.class = "RESARE".into();
+    f.attrs.insert("CATREA".into(), "27".into());
+    let lookup = dhruva_s52::select_lookup(f, lib()).unwrap();
+    assert!(lookup.instruction.contains("LC(ESSARE01)"), "{lookup:?}");
+    let cell = PreparedCell::new(cell);
+    let t = tile_at(ll(40.05, -73.95), 11);
+    let list = build_draw_list(&[&cell], &request(t), lib());
+    let ring = |pts: &[(f64, f64)]| -> Vec<[f64; 2]> {
+        pts.iter().map(|&(a, b)| units(ll(a, b), t)).collect()
+    };
+    assert_ticks_inside(&list, &[ring(&SQUARE), ring(&HOLE)]);
 }
 
 // ---- cells across 180 degrees ----
