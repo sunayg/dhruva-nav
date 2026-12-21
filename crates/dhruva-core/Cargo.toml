@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+world_magnetic_model = "1.2025"

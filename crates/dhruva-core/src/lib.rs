@@ -3,6 +3,7 @@
 pub mod geo;
 pub mod mode;
 pub mod tiles;
+pub mod wmm;
 
 pub use geo::{
     Bounds, LatLon, M_PER_NM, RasterClip, along_track_nm, bearing_deg, cross_track_nm, destination,
@@ -10,3 +11,4 @@ pub use geo::{
 };
 pub use mode::ColourMode;
 pub use tiles::{TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat, zoom_for_scale};
+pub use wmm::{MagField, MagZone, WmmError, WmmModel, decimal_year};
