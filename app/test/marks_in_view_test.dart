@@ -13,6 +13,7 @@ import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -362,6 +363,47 @@ void main() {
     }
   }
 
+  group('cluster badge', () {
+    for (final density in UiDensity.values) {
+      for (final count in [7, 1234, 12345, 123456]) {
+        testWidgets('count_${count}_fits_inside_the_badge_${density.name}', (
+          tester,
+        ) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: Scaffold(
+                body: Center(
+                  child: ClusterBadge(
+                    cluster: MarkClusterDto(
+                      center: const LatLonDto(lat: 1, lon: 1),
+                      count: count,
+                      south: 0,
+                      west: 0,
+                      north: 2,
+                      east: 2,
+                    ),
+                    onTap: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          final badge = tester.getRect(find.byType(ClusterBadge));
+          final text = find.text('$count');
+          final para = tester.renderObject<RenderParagraph>(text);
+          // The width the digits need, after any scaling, is inside the badge.
+          final scale = para.getTransformTo(null).storage[0];
+          expect(
+            para.getMaxIntrinsicWidth(double.infinity) * scale,
+            lessThanOrEqualTo(badge.width),
+            reason: '$count is wider than the badge',
+          );
+        });
+      }
+    }
+  });
+
   group('marks page', () {
     testWidgets('pages_by_100_searches_and_never_asks_for_everything', (
       tester,
@@ -430,6 +472,28 @@ void main() {
       await g.up();
       await tester.pump(const Duration(milliseconds: 100));
     }
+
+    testWidgets('an_older_track_list_reply_never_replaces_a_newer_one', (
+      tester,
+    ) async {
+      api.tracks['t1'] = const TrackDto(id: 't1', name: 'First', points: []);
+      final older = Completer<void>();
+      final newer = Completer<void>();
+      api.listTracksGates.addAll([older, newer]);
+      await pumpApp(tester);
+      await openMenuItem(tester, 'Tracks');
+      // The page asked once (held). An import adds a track and asks again.
+      api.tracks['t2'] = const TrackDto(id: 't2', name: 'Second', points: []);
+      api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      newer.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Second'), findsOneWidget);
+      // The first, older reply arrives last: it must not win.
+      older.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Second'), findsOneWidget);
+    });
 
     testWidgets('mob_hold_works_while_delete_track_is_in_flight', (
       tester,

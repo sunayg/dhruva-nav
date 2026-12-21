@@ -1044,6 +1044,8 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsStringSync('<gpx/>');
         final target = File('${cache.path}/chosen.gpx');
+        // The user's own file that happens to be named like a part file.
+        final theirs = File('${target.path}.part')..writeAsStringSync('mine');
         dialog
           ..streams = false
           ..bareTarget = target.path;
@@ -1063,15 +1065,31 @@ void main() {
           f.saveExport(temp, 'dhruva-marks.gpx'),
           throwsA(isA<FileSystemException>()),
         );
-        // The write went to <path>.part, the chosen file holds none of the
-        // half copy (the dialog made it empty), and the part file is gone.
-        expect(seen, ['${target.path}.part']);
+        // The write went to <path>.<random>.part, never to the user's own
+        // <path>.part; the chosen file holds none of the half copy (the
+        // dialog made it empty), and the part file is gone.
+        expect(seen, hasLength(1));
+        expect(
+          seen.single,
+          matches(
+            RegExp('^${RegExp.escape(target.path)}\\.[0-9a-f]{8,}\\.part\$'),
+          ),
+        );
+        expect(File(seen.single).existsSync(), isFalse);
+        expect(theirs.readAsStringSync(), 'mine');
         expect(target.readAsStringSync(), '');
-        expect(File('${target.path}.part').existsSync(), isFalse);
         // A copy that works is renamed over the chosen path.
         expect(await make(android: false).saveExport(temp, 'x.gpx'), isTrue);
         expect(target.readAsStringSync(), '<gpx/>');
-        expect(File('${target.path}.part').existsSync(), isFalse);
+        expect(theirs.readAsStringSync(), 'mine');
+        expect(
+          cache
+              .listSync()
+              .whereType<File>()
+              .map((f) => f.path)
+              .where((p) => p.endsWith('.part') && p != theirs.path),
+          isEmpty,
+        );
       });
 
       test('linux_save_cancelled_copies_nothing', () async {

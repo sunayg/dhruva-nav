@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert' show utf8;
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -170,7 +171,14 @@ class DefaultGpxFiles implements GpxFiles {
     // Copy beside the chosen file, then rename over it: a copy that fails
     // half way never leaves a half-written file where the user chose.
     final target = uri.toFilePath();
-    final part = File('$target.part');
+    // A name nobody else uses, so the user's own `<path>.part` is never
+    // touched.
+    final rnd = math.Random.secure();
+    final tag = [
+      for (var i = 0; i < 4; i++)
+        rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    final part = File('$target.$tag.part');
     try {
       await (copier ?? (from, to) => from.copy(to))(file, part.path);
       await part.rename(target);

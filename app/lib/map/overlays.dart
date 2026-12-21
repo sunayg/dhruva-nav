@@ -167,14 +167,21 @@ class ClusterBadge extends StatelessWidget {
             color: scheme.surface,
             border: Border.all(color: scheme.primary, width: sizes.noteBorder),
           ),
-          child: Center(
-            child: Text(
-              '${cluster.count}',
-              maxLines: 1,
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: sizes.clusterBadge * 0.34,
-                color: scheme.primary,
+          // A count of five or six digits shrinks to fit the badge.
+          child: Padding(
+            padding: EdgeInsets.all(sizes.clusterBadge * 0.1),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '${cluster.count}',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: sizes.clusterBadge * 0.34,
+                    color: scheme.primary,
+                  ),
+                ),
               ),
             ),
           ),

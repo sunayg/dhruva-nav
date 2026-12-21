@@ -588,6 +588,9 @@ class FakeEngineApi extends EngineApi {
   /// Every `listMarksPage` request, as (offset, limit, query).
   final listMarksPageCalls = <(int, int, String?)>[];
 
+  /// When set, [listMarksPage] waits for it.
+  Completer<void>? listMarksPageGate;
+
   /// When set, `marksInView` waits for it (to test a slow, stale reply).
   /// One gate per call: the list is taken from the front.
   final marksInViewGates = <Completer<void>>[];
@@ -699,6 +702,7 @@ class FakeEngineApi extends EngineApi {
     String? query,
   }) async {
     listMarksPageCalls.add((offset, limit, query));
+    if (listMarksPageGate != null) await listMarksPageGate!.future;
     if (failListWaypoints != null) throw failListWaypoints!;
     final q = (query ?? '').toLowerCase();
     final all = [
@@ -1091,17 +1095,25 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  Future<List<TrackSummaryDto>> listTracks() async => [
-    if (failListTracks != null) throw failListTracks!,
-    for (final t in tracks.values)
-      TrackSummaryDto(
-        id: t.id,
-        name: t.name,
-        startedMs: trackStartedMs[t.id] ?? 1766000000000,
-        lengthNm: 2.5,
-        points: t.points.length,
-      ),
-  ];
+  Future<List<TrackSummaryDto>> listTracks() async {
+    if (failListTracks != null) throw failListTracks!;
+    // The list as it was when asked, even if the reply is held back.
+    final list = [
+      for (final t in tracks.values)
+        TrackSummaryDto(
+          id: t.id,
+          name: t.name,
+          startedMs: trackStartedMs[t.id] ?? 1766000000000,
+          lengthNm: 2.5,
+          points: t.points.length,
+        ),
+    ];
+    if (listTracksGates.isNotEmpty) await listTracksGates.removeAt(0).future;
+    return list;
+  }
+
+  /// Each `listTracks` call waits for the next gate here, if any.
+  final listTracksGates = <Completer<void>>[];
   @override
   Future<void> deleteTrack(String id) async {
     deletedTracks.add(id);

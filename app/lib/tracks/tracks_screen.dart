@@ -66,17 +66,21 @@ class _TracksScreenState extends State<TracksScreen> {
     super.dispose();
   }
 
+  int _readSeq = 0;
+
   /// An unreadable list is told on the page, never a red screen.
   Future<void> _read() async {
+    // Only the newest reply counts: an older one that arrives late is dropped.
+    final mine = ++_readSeq;
     try {
       final tracks = await widget.api.listTracks();
-      if (!mounted) return;
+      if (!mounted || mine != _readSeq) return;
       setState(() {
         _tracks = tracks;
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || mine != _readSeq) return;
       setState(() => _error = 'Could not read the tracks: ${errorText(e)}');
     }
   }

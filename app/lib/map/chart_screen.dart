@@ -496,7 +496,8 @@ class _ChartScreenState extends State<ChartScreen> {
     } on BridgeError {
       marks = 0;
     }
-    if (!mounted) return;
+    // A route edit may have started while the number was being read.
+    if (!mounted || _edit != null) return;
     final mark = WaypointDto(
       id: newId(),
       name: 'Mark ${marks + 1}',

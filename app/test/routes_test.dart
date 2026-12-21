@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
@@ -78,6 +80,21 @@ void main() {
     expect(api.savedWaypoints, hasLength(1));
     expect(api.savedWaypoints.single.name, isNotEmpty);
     expect(api.savedWaypoints.single.pos.lat, closeTo(18.92, 0.5));
+  });
+
+  testWidgets('a_long_press_drop_is_dropped_if_a_route_edit_starts_first', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    api.listMarksPageGate = Completer<void>();
+    await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));
+    await tester.pump(const Duration(milliseconds: 500));
+    // While the mark number is being read, a route edit starts.
+    await openMenuItem(tester, 'New route');
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+    api.listMarksPageGate!.complete();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.savedWaypoints, isEmpty);
   });
 
   testWidgets('tapping_chart_in_edit_mode_adds_points', (tester) async {
