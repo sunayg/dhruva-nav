@@ -29,5 +29,5 @@ pub use predict::{Curve, ReferencePredictor};
 pub use station::{Constants, Offsets, StationDetail, StationKind, StationRecord, Units};
 pub use subordinate::{SubordinatePredictor, build_curve};
 pub use tables::{Constituent, Tables};
-pub use tcd::{TcdFile, is_tcd, read_tables};
+pub use tcd::{TcdFile, is_tcd, parse_bytes, read_tables};
 pub use zone::resolve_zone;

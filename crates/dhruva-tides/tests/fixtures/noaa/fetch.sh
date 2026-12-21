@@ -26,5 +26,7 @@ tide 8518750 20270101 20270131 hilo battery_8518750_hilo.json
 tide 9414392 20270101 20270131 hilo oyster_point_9414392_hilo.json
 # A NOAA station inside OpenCPN's TICON file (Balboa, Panama; on MLLW there).
 tide 9812501 20270101 20270131 hilo balboa_9812501_hilo.json
+# Its datums (metric; MSL and MLLW), from the metadata API.
+curl -sSf "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9812501/datums.json?units=metric" -o balboa_9812501_datums.json
 # A reference (harmonic) current station: max flood, max ebb and slack.
 current SFB1202 17 20270101 20270114 golden_gate_SFB1202_17_max_slack.json

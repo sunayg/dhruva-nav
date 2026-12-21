@@ -57,15 +57,18 @@ impl<'a> BitReader<'a> {
         }
         let mut v: u64 = 0;
         let mut p = self.pos;
+        // Take whole runs of bits from one byte at a time.
         while p < end {
             let byte = self
                 .buf
                 .get((p >> 3) as usize)
                 .copied()
                 .ok_or(BitsError::RunsPastEnd)?;
-            let bit = (byte >> (7 - (p & 7))) & 1;
-            v = (v << 1) | u64::from(bit);
-            p += 1;
+            let used = (p & 7) as u32;
+            let n = (8 - used).min((end - p) as u32);
+            let chunk = (u32::from(byte) >> (8 - used - n)) & ((1u32 << n) - 1);
+            v = (v << n) | u64::from(chunk);
+            p += u64::from(n);
         }
         self.pos = end;
         Ok(v as u32)

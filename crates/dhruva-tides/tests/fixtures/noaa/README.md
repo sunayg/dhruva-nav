@@ -17,6 +17,7 @@ currents are knots (`units=english`), positive flood.
 | `battery_8518750_hilo.json` | The Battery | high and low water, January 2027 |
 | `oyster_point_9414392_hilo.json` | Oyster Point Marina 9414392 (subordinate to San Francisco in XTide's file) | high and low water, January 2027 |
 | `balboa_9812501_hilo.json` | Balboa, Panama 9812501 (a NOAA station in OpenCPN's TICON file) | high and low water, January 2027 |
+| `balboa_9812501_datums.json` | Balboa 9812501 | NOAA datums in metres: MSL 0.0, MLLW −2.569 (metadata API, not datagetter) |
 | `golden_gate_SFB1202_17_max_slack.json` | Golden Gate Bridge 0.88 nmi NE, bin 17 (21 ft) | max flood, max ebb, slack, 2027-01-01 to 2027-01-14 |
 
 The exact request of each file is in `fetch.sh`.

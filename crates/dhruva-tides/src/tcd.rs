@@ -848,6 +848,12 @@ fn parse_record(
     Ok((station, constants))
 }
 
+/// Parse a TCD file held in memory. `name` names the file in errors. This
+/// is the entry point of the fuzz target: it never panics on any bytes.
+pub fn parse_bytes(name: &str, bytes: &[u8]) -> Result<TcdFile, TideError> {
+    TcdFile::from_bytes(Path::new(name), bytes)
+}
+
 /// A TCD file's stations and tables. The file bytes are not kept; constants
 /// are read from the file again on demand.
 #[derive(Debug)]

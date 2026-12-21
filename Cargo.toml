@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "app/rust"]
+exclude = ["crates/dhruva-tides/fuzz"]
 
 [workspace.package]
 version = "0.1.0"
