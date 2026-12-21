@@ -51,7 +51,8 @@ impl From<EngineError> for BridgeError {
             EngineError::Chart(_) => BridgeErrorKind::Chart,
             EngineError::NotFound => BridgeErrorKind::NotFound,
             EngineError::NotBoatGps => BridgeErrorKind::NotBoatGps,
-            EngineError::InvalidInput(_) => BridgeErrorKind::InvalidInput,
+            // Until the bridge has its own BadFile kind (a later task).
+            EngineError::InvalidInput(_) | EngineError::BadFile(_) => BridgeErrorKind::InvalidInput,
             EngineError::NoFix => BridgeErrorKind::NoFix,
         };
         BridgeError {
@@ -709,7 +710,7 @@ impl From<EngineEvent> for EngineEventDto {
             follow: None,
         };
         match e {
-            EngineEvent::Fix(f) => {
+            EngineEvent::Fix { fix: f, .. } => {
                 d.kind = EngineEventKind::Fix;
                 d.fix = Some(f.into());
             }

@@ -242,7 +242,8 @@ impl WmmModel {
         } else {
             0.0
         };
-        let zone = if h_nt < BLACKOUT_H_NT {
+        // A NaN H (bad input) is not usable either: fail safe to blackout.
+        let zone = if !h_nt.is_finite() || h_nt < BLACKOUT_H_NT {
             MagZone::Blackout
         } else if h_nt < CAUTION_H_NT {
             MagZone::Caution

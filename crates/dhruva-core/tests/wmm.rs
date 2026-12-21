@@ -106,10 +106,7 @@ fn poles_are_finite() {
     let m = WmmModel::bundled();
     for lat in [90.0, -90.0, 89.99999, -89.99999] {
         let f = m.field(lat, 0.0, 0.0, 2026.0);
-        assert!(
-            f.var_deg.is_finite() || f.zone == MagZone::Blackout,
-            "lat {lat}"
-        );
+        assert!(f.var_deg.is_finite(), "lat {lat}");
         assert!(
             f.h_nt.is_finite() && f.annual_change_deg.is_finite(),
             "lat {lat}"
@@ -171,4 +168,18 @@ fn decimal_year_values() {
     assert!((y("2025-07-02T12:00:00Z") - 2025.5).abs() < 0.001);
     assert!((y("2024-12-31T00:00:00Z") - (2024.0 + 365.0 / 366.0)).abs() < 1e-9);
     assert!(decimal_year(Utc.timestamp_opt(0, 0).unwrap()).is_finite());
+}
+
+#[test]
+fn non_finite_input_is_blackout() {
+    let m = WmmModel::bundled();
+    for (lat, lon, year) in [
+        (f64::NAN, 0.0, 2026.0),
+        (50.0, f64::NAN, 2026.0),
+        (50.0, 0.0, f64::NAN),
+        (50.0, 0.0, f64::INFINITY),
+    ] {
+        let f = m.field(lat, lon, 0.0, year);
+        assert_eq!(f.zone, MagZone::Blackout, "{lat} {lon} {year}");
+    }
 }

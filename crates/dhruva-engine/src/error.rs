@@ -18,6 +18,9 @@ pub enum EngineError {
     /// An argument is out of range or not a finite number.
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    /// A file cannot be used; the message names it.
+    #[error("bad file: {0}")]
+    BadFile(String),
     /// No position fix is available.
     #[error("no position fix")]
     NoFix,

@@ -220,7 +220,7 @@ fn simulator_emits_fixes_and_drags_anchor() {
         e.tick();
         for ev in drain(&rx) {
             match ev {
-                EngineEvent::Fix(f) => {
+                EngineEvent::Fix { fix: f, .. } => {
                     assert_eq!(f.source, FixSource::Simulator);
                     fixes += 1;
                 }
@@ -569,7 +569,7 @@ fn tick_thread_runs_and_drop_does_not_hang() {
     }));
     // The tick thread produces a simulator fix about once a second.
     let ev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-    assert!(matches!(ev, EngineEvent::Fix(_)));
+    assert!(matches!(ev, EngineEvent::Fix { .. }));
     let t = std::time::Instant::now();
     drop(e);
     assert!(t.elapsed() < std::time::Duration::from_millis(500));
@@ -842,7 +842,7 @@ fn simulator_not_persisted() {
     assert!(
         !drain(&rx)
             .iter()
-            .any(|ev| matches!(ev, EngineEvent::Fix(_)))
+            .any(|ev| matches!(ev, EngineEvent::Fix { .. }))
     );
 }
 

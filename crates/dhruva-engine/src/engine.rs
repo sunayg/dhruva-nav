@@ -59,7 +59,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
@@ -68,6 +68,7 @@ use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
     ScanOptions, TileRenderer,
 };
+use dhruva_core::WmmModel;
 use dhruva_core::{ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px};
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
@@ -85,6 +86,7 @@ use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::store::Store;
+use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -175,6 +177,9 @@ const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
+const KEY_VARIATION: &str = "variation";
+/// The user's own magnetic model, in the data folder.
+const MODEL_FILE: &str = "WMM.COF";
 
 /// Fixes worse than this are not used for route following or tracks.
 const MAX_NAV_ACCURACY_M: f64 = 100.0;
@@ -217,7 +222,11 @@ impl EngineConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
-    Fix(PositionFix),
+    /// A fix, with the variation at the boat (`None` for a bad position).
+    Fix {
+        fix: PositionFix,
+        var: Option<Variation>,
+    },
     Anchor(AnchorState),
     Follow(Option<FollowStatus>),
     ChartsChanged,
@@ -235,6 +244,10 @@ struct Core {
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
+    /// The latest fix from a device (not the simulator): its `time` is the
+    /// GPS date used when the clock is wrong.
+    last_device_fix: Option<PositionFix>,
+    variation_source: VariationSource,
     /// A device fix has arrived since the watch was armed or the simulator
     /// was started: simulator fixes no longer reach the anchor watch.
     sim_latched_out: bool,
@@ -367,6 +380,11 @@ fn normalise_group(g: &ChartGroup) -> ChartGroup {
     }
 }
 
+struct ModelState {
+    model: Arc<WmmModel>,
+    info: ModelInfo,
+}
+
 struct Inner {
     clock: Clock,
     db_path: PathBuf,
@@ -376,6 +394,10 @@ struct Inner {
     /// Where the built-in base map's files are written.
     builtin_dir: PathBuf,
     core: Mutex<Core>,
+    /// The magnetic model in use. Never held together with `core`.
+    model: RwLock<ModelState>,
+    /// Where the user's `WMM.COF` lives.
+    model_path: PathBuf,
     charts: Mutex<Charts>,
     /// Signalled when `first_scan_done` is set.
     first_scan: Condvar,
@@ -395,6 +417,52 @@ pub struct Engine {
 /// the anchor watch.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn bundled_state(file_error: Option<String>) -> ModelState {
+    let model = WmmModel::bundled();
+    ModelState {
+        model: Arc::new(model.clone()),
+        info: ModelInfo::of(model, ModelSource::Bundled, file_error),
+    }
+}
+
+/// Read a user's `WMM.COF`. The error names the file. A model older than
+/// the bundled one is refused: it would make the variation worse.
+fn read_model_file(path: &Path) -> std::result::Result<WmmModel, String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
+    let model = WmmModel::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
+    let bundled = WmmModel::bundled();
+    if model.epoch() < bundled.epoch() {
+        return Err(format!(
+            "{shown}: the model is from {}, older than the built-in {}",
+            model.epoch(),
+            bundled.epoch()
+        ));
+    }
+    Ok(model)
+}
+
+/// The model to start with: the user's file if there is one and it is good,
+/// else the bundled one (and, for a bad file, why).
+fn load_model_on_open(path: &Path) -> ModelState {
+    if !path.exists() {
+        return bundled_state(None);
+    }
+    match read_model_file(path) {
+        Ok(model) => {
+            let info = ModelInfo::of(&model, ModelSource::File, None);
+            ModelState {
+                model: Arc::new(model),
+                info,
+            }
+        }
+        Err(msg) => {
+            eprintln!("dhruva: your magnetic model is not used: {msg}");
+            bundled_state(Some(msg))
+        }
+    }
 }
 
 fn finite_pos(p: LatLon) -> bool {
@@ -728,6 +796,18 @@ impl Engine {
             },
             None => S52Settings::default(),
         };
+        let variation_source = match store.get_setting(KEY_VARIATION)? {
+            Some(json) => serde_json::from_str::<VariationSource>(&json)
+                .ok()
+                .filter(VariationSource::is_valid)
+                .unwrap_or_else(|| {
+                    eprintln!("dhruva: stored variation setting is unreadable: {json}");
+                    VariationSource::Auto
+                }),
+            None => VariationSource::Auto,
+        };
+        let model_path = cfg.data_dir.join(MODEL_FILE);
+        let model = load_model_on_open(&model_path);
         let renderer = Arc::new(TileRenderer::new(
             catalog.clone(),
             QuiltSettings {
@@ -752,6 +832,8 @@ impl Engine {
                 anchor,
                 anchor_sent,
                 last_fix: None,
+                last_device_fix: None,
+                variation_source,
                 sim_latched_out: false,
                 anchor_restore_error,
                 sim: None,
@@ -759,6 +841,8 @@ impl Engine {
                 follow_status: None,
                 recording,
             }),
+            model: RwLock::new(model),
+            model_path,
             charts: Mutex::new(Charts {
                 dirs: dirs.clone(),
                 renderer,
@@ -1329,8 +1413,9 @@ impl Engine {
     /// Boat GPS); see the module docs for the rest while simulating.
     pub fn push_fix(&self, fix: PositionFix) {
         let now = (self.inner.clock)();
+        let var = self.inner.variation_for_fix(&fix, now);
         let mut core = lock(&self.inner.core);
-        self.inner.handle_fix(&mut core, fix, now);
+        self.inner.handle_fix(&mut core, fix, now, var);
     }
 
     /// Start (`Some`) or stop (`None`) the simulator. Not saved: it is off
@@ -1360,6 +1445,87 @@ impl Engine {
 
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock(&self.inner.core).last_fix.clone()
+    }
+
+    // Magnetic variation.
+
+    /// The variation at `at`, now. Uses the GPS date of the latest device
+    /// fix when the clock is more than 30 days away from it.
+    pub fn variation_at(&self, at: LatLon) -> Variation {
+        let now = (self.inner.clock)();
+        self.inner.variation_at(at, now, None)
+    }
+
+    /// The magnetic model in use.
+    pub fn magnetic_model(&self) -> ModelInfo {
+        self.inner
+            .model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .info
+            .clone()
+    }
+
+    /// Use a `WMM.COF` file the user picked, and keep a copy in the data
+    /// folder. A file that does not parse, or is older than the bundled
+    /// model, is refused (`BadFile`) and nothing changes.
+    pub fn load_magnetic_model(&self, src: &Path) -> Result<ModelInfo> {
+        let model = read_model_file(src).map_err(EngineError::BadFile)?;
+        // Copy to a temporary name first so a failed copy leaves the old
+        // file alone.
+        let tmp = self.inner.model_path.with_extension("COF.tmp");
+        std::fs::copy(src, &tmp)
+            .and_then(|_| std::fs::rename(&tmp, &self.inner.model_path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                EngineError::Store(format!(
+                    "cannot save {}: {e}",
+                    self.inner.model_path.display()
+                ))
+            })?;
+        let info = ModelInfo::of(&model, ModelSource::File, None);
+        let mut st = self.inner.model.write().unwrap_or_else(|e| e.into_inner());
+        *st = ModelState {
+            model: Arc::new(model),
+            info: info.clone(),
+        };
+        Ok(info)
+    }
+
+    /// Go back to the bundled model and delete the user's file.
+    pub fn remove_magnetic_model(&self) -> Result<ModelInfo> {
+        match std::fs::remove_file(&self.inner.model_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(EngineError::Store(format!(
+                    "cannot delete {}: {e}",
+                    self.inner.model_path.display()
+                )));
+            }
+        }
+        let st = bundled_state(None);
+        let info = st.info.clone();
+        *self.inner.model.write().unwrap_or_else(|e| e.into_inner()) = st;
+        Ok(info)
+    }
+
+    pub fn variation_source(&self) -> VariationSource {
+        lock(&self.inner.core).variation_source
+    }
+
+    /// `InvalidInput` unless a manual value is finite and within 180 degrees.
+    pub fn set_variation_source(&self, s: VariationSource) -> Result<()> {
+        if !s.is_valid() {
+            return Err(EngineError::InvalidInput(
+                "variation must be a number from -180 to 180".to_string(),
+            ));
+        }
+        let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
+        let mut core = lock(&self.inner.core);
+        core.store.set_setting(KEY_VARIATION, &json)?;
+        core.variation_source = s;
+        Ok(())
     }
 
     // Boat GPS.
@@ -1607,20 +1773,67 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 }
 
 impl Inner {
+    /// The variation at `fix`, worked out without holding `core` (it is
+    /// taken only for a moment to read the date and the source).
+    fn variation_for_fix(&self, fix: &PositionFix, now: DateTime<Utc>) -> Option<Variation> {
+        finite_pos(fix.pos).then(|| {
+            let device_time = (fix.source == FixSource::Device).then_some(fix.time);
+            self.variation_at(fix.pos, now, device_time)
+        })
+    }
+
+    /// `device_time`: the GPS date to use; `None` reads the latest device fix.
+    fn variation_at(
+        &self,
+        at: LatLon,
+        now: DateTime<Utc>,
+        device_time: Option<DateTime<Utc>>,
+    ) -> Variation {
+        let (source, last) = {
+            let core = lock(&self.core);
+            (
+                core.variation_source,
+                core.last_device_fix.as_ref().map(|f| f.time),
+            )
+        };
+        let model = self
+            .model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone();
+        variation::compute(&model, source, at, now, device_time.or(last))
+    }
+
     fn tick(&self) {
         let now = (self.clock)();
+        // The variation is worked out before `core` is taken for the tick.
+        let sim_fix = lock(&self.core).sim.as_ref().map(|s| s.fix_at(now));
+        let sim_var = sim_fix
+            .as_ref()
+            .and_then(|f| self.variation_for_fix(f, now).map(|v| (f.pos, v)));
         let mut core = lock(&self.core);
         if let Some(fix) = core.sim.as_ref().map(|s| s.fix_at(now)) {
-            self.handle_fix(&mut core, fix, now);
+            // The simulator may have been changed in between: then the
+            // value is for another place and is left out.
+            let var = sim_var.filter(|(p, _)| *p == fix.pos).map(|(_, v)| v);
+            self.handle_fix(&mut core, fix, now, var);
         }
         core.anchor.on_tick(now);
         self.send_anchor(&mut core, false);
     }
 
-    fn handle_fix(&self, core: &mut Core, fix: PositionFix, now: DateTime<Utc>) {
+    fn handle_fix(
+        &self,
+        core: &mut Core,
+        fix: PositionFix,
+        now: DateTime<Utc>,
+        var: Option<Variation>,
+    ) {
         let simulated = fix.source == FixSource::Simulator;
         if !simulated {
             core.sim_latched_out = true;
+            core.last_device_fix = Some(fix.clone());
         }
 
         // Anchor path: see the module docs.
@@ -1635,13 +1848,17 @@ impl Inner {
             return;
         }
         core.last_fix = Some(fix.clone());
-        self.emit(EngineEvent::Fix(fix.clone()));
+        self.emit(EngineEvent::Fix {
+            fix: fix.clone(),
+            var: var.clone(),
+        });
 
         if !usable_for_nav(&fix) {
             return;
         }
         if let Some(f) = core.follower.as_mut() {
-            let st = f.update(&fix);
+            let mut st = f.update(&fix);
+            st.var = var;
             core.follow_status = Some(st.clone());
             self.emit(EngineEvent::Follow(Some(st)));
         }

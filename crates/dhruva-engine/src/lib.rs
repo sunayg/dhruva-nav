@@ -7,6 +7,7 @@ pub mod follow;
 pub mod model;
 pub mod position;
 pub mod store;
+pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use dhruva_s57::Prim;
@@ -19,3 +20,4 @@ pub use follow::{FollowStatus, RouteFollower};
 pub use model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 pub use store::Store;
+pub use variation::{ModelInfo, ModelSource, Variation, VariationSource};
