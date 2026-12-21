@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
+// These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `known_accuracy`, `parse_id`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
@@ -859,6 +859,10 @@ class MobStateDto {
   final List<MobCauseDto> causes;
   final bool sounding;
   final PlatformInt64 elapsedS;
+
+  /// Counts the engine's MOB ticks; user actions leave it unchanged. The
+  /// app's proof the engine's MOB stage is alive.
+  final PlatformInt64 tickSeq;
   final String? saveError;
   final bool restored;
   final bool simulatorNote;
@@ -872,6 +876,7 @@ class MobStateDto {
     required this.causes,
     required this.sounding,
     required this.elapsedS,
+    required this.tickSeq,
     this.saveError,
     required this.restored,
     required this.simulatorNote,
@@ -887,6 +892,7 @@ class MobStateDto {
       causes.hashCode ^
       sounding.hashCode ^
       elapsedS.hashCode ^
+      tickSeq.hashCode ^
       saveError.hashCode ^
       restored.hashCode ^
       simulatorNote.hashCode ^
@@ -904,6 +910,7 @@ class MobStateDto {
           causes == other.causes &&
           sounding == other.sounding &&
           elapsedS == other.elapsedS &&
+          tickSeq == other.tickSeq &&
           saveError == other.saveError &&
           restored == other.restored &&
           simulatorNote == other.simulatorNote &&

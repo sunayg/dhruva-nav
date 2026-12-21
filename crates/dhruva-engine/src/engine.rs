@@ -336,6 +336,8 @@ struct Core {
     track_drop_logged_at: Option<DateTime<Utc>>,
     /// The tick does not try the failed save again before this time.
     mob_next_save_retry: Option<DateTime<Utc>>,
+    /// Counts MOB ticks (see `MobActive::tick_seq`); only `tick_mob` moves it.
+    mob_tick_seq: u64,
     /// The MOB was restored from a readable saved setting.
     mob_restored: bool,
     /// The saved MOB was unreadable and the `mob` setting still holds that
@@ -990,6 +992,7 @@ impl Engine {
                 track_drop_logged_at: None,
                 mob_save_error: None,
                 mob_next_save_retry: None,
+                mob_tick_seq: 0,
                 mob_restored: restored.restored,
                 mob_state_lost: restored.state_lost,
                 mob_restore_error: restored.error,
@@ -2320,6 +2323,7 @@ impl Inner {
         self.maybe_inject_panic(TickStage::Mob);
         core.rebase(now);
         core.mob.on_tick(now);
+        core.mob_tick_seq = core.mob_tick_seq.wrapping_add(1);
         // The event comes first, every tick while active (for the elapsed
         // time), before any store write.
         let force = core.mob.is_active();
@@ -2573,6 +2577,7 @@ impl Inner {
             a.suspended_route = core.suspended.as_ref().map(|f| f.route_name().to_string());
             a.save_error = core.mob_save_error.clone();
             a.restored = core.mob_restored;
+            a.tick_seq = core.mob_tick_seq;
         }
         st
     }

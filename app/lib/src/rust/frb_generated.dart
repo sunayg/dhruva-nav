@@ -3346,8 +3346,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobStateDto dco_decode_mob_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return MobStateDto(
       active: dco_decode_bool(arr[0]),
       marks: dco_decode_list_mob_mark_dto(arr[1]),
@@ -3356,10 +3356,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       causes: dco_decode_list_mob_cause_dto(arr[4]),
       sounding: dco_decode_bool(arr[5]),
       elapsedS: dco_decode_i_64(arr[6]),
-      saveError: dco_decode_opt_String(arr[7]),
-      restored: dco_decode_bool(arr[8]),
-      simulatorNote: dco_decode_bool(arr[9]),
-      suspendedRoute: dco_decode_opt_String(arr[10]),
+      tickSeq: dco_decode_i_64(arr[7]),
+      saveError: dco_decode_opt_String(arr[8]),
+      restored: dco_decode_bool(arr[9]),
+      simulatorNote: dco_decode_bool(arr[10]),
+      suspendedRoute: dco_decode_opt_String(arr[11]),
     );
   }
 
@@ -4472,6 +4473,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_causes = sse_decode_list_mob_cause_dto(deserializer);
     var var_sounding = sse_decode_bool(deserializer);
     var var_elapsedS = sse_decode_i_64(deserializer);
+    var var_tickSeq = sse_decode_i_64(deserializer);
     var var_saveError = sse_decode_opt_String(deserializer);
     var var_restored = sse_decode_bool(deserializer);
     var var_simulatorNote = sse_decode_bool(deserializer);
@@ -4484,6 +4486,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       causes: var_causes,
       sounding: var_sounding,
       elapsedS: var_elapsedS,
+      tickSeq: var_tickSeq,
       saveError: var_saveError,
       restored: var_restored,
       simulatorNote: var_simulatorNote,
@@ -5664,6 +5667,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_mob_cause_dto(self.causes, serializer);
     sse_encode_bool(self.sounding, serializer);
     sse_encode_i_64(self.elapsedS, serializer);
+    sse_encode_i_64(self.tickSeq, serializer);
     sse_encode_opt_String(self.saveError, serializer);
     sse_encode_bool(self.restored, serializer);
     sse_encode_bool(self.simulatorNote, serializer);

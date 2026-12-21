@@ -851,6 +851,9 @@ pub struct MobStateDto {
     pub causes: Vec<MobCauseDto>,
     pub sounding: bool,
     pub elapsed_s: i64,
+    /// Counts the engine's MOB ticks; user actions leave it unchanged. The
+    /// app's proof the engine's MOB stage is alive.
+    pub tick_seq: i64,
     pub save_error: Option<String>,
     pub restored: bool,
     pub simulator_note: bool,
@@ -934,6 +937,7 @@ impl From<MobState> for MobStateDto {
                 causes: Vec::new(),
                 sounding: false,
                 elapsed_s: 0,
+                tick_seq: 0,
                 save_error: None,
                 restored: false,
                 simulator_note: false,
@@ -954,6 +958,7 @@ impl From<MobState> for MobStateDto {
                     .collect(),
                 sounding: a.sounding,
                 elapsed_s: a.elapsed_s,
+                tick_seq: i64::try_from(a.tick_seq).unwrap_or(i64::MAX),
                 save_error: a.save_error,
                 restored: a.restored,
                 simulator_note: a.simulator_note,
@@ -1800,6 +1805,7 @@ mod tests {
             causes,
             sounding: true,
             elapsed_s: 7,
+            tick_seq: 0,
             save_error: None,
             restored: false,
             simulator_note: false,

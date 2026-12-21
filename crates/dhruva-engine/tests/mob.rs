@@ -1591,3 +1591,44 @@ fn mob_track_point_on_locked_db_does_not_stall_ticks() {
         "a dropped point came back"
     );
 }
+
+/// Every Mob event's `tick_seq`, in order.
+fn tick_seqs(evs: &[EngineEvent]) -> Vec<u64> {
+    evs.iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::Mob(MobState::Active(a)) => Some(a.tick_seq),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tick_seq_advances_per_tick_not_per_action() {
+    let (_d, clock, e) = setup();
+    let rx = e.subscribe();
+    e.mark_mob();
+    let first = *tick_seqs(&drain(&rx)).last().unwrap();
+    // Actions leave it alone, however many events they send.
+    e.mark_mob();
+    e.silence_mob();
+    let id = active(e.mob_state()).marks[0].id;
+    e.set_mob_target(id).unwrap();
+    e.move_mob_mark(id, dev2()).unwrap();
+    let after_actions = tick_seqs(&drain(&rx));
+    assert!(!after_actions.is_empty());
+    assert!(
+        after_actions.iter().all(|s| *s == first),
+        "actions must not tick: {first} {after_actions:?}"
+    );
+    // Each tick moves it on by exactly one, with or without marks' time.
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        clock.advance(1);
+        e.tick();
+        let s = tick_seqs(&drain(&rx));
+        assert_eq!(s.len(), 1, "one event per tick");
+        seen.push(s[0]);
+    }
+    assert_eq!(seen, vec![first + 1, first + 2, first + 3]);
+    assert_eq!(active(e.mob_state()).tick_seq, first + 3);
+}

@@ -276,6 +276,7 @@ void main() {
       causes: [],
       sounding: true,
       elapsedS: 3,
+      tickSeq: 5,
       restored: true,
       simulatorNote: false,
     );

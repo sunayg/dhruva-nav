@@ -102,6 +102,10 @@ pub struct MobActive {
     /// True while any cause is not acknowledged.
     pub sounding: bool,
     pub elapsed_s: i64,
+    /// Counts the engine's one-second MOB ticks. Filled by the engine; a
+    /// user action (press, silence, move) carries the current value
+    /// unchanged, so only a tick moves it on.
+    pub tick_seq: u64,
     // Filled by the engine; always default here.
     pub save_error: Option<String>,
     pub restored: bool,
@@ -343,6 +347,7 @@ impl MobWatch {
             causes: self.causes.clone(),
             sounding: self.causes.iter().any(|c| !c.acknowledged),
             elapsed_s,
+            tick_seq: 0,
             save_error: None,
             restored: false,
             simulator_note: false,

@@ -686,6 +686,7 @@ class FakeEngineApi extends EngineApi {
     causes: [],
     sounding: false,
     elapsedS: 0,
+    tickSeq: 0,
     restored: false,
     simulatorNote: false,
   );
@@ -695,6 +696,28 @@ class FakeEngineApi extends EngineApi {
   /// When set, [markMob] throws it (the engine cannot really fail here).
   Object? markMobError;
   String? mobRestoreErrorText;
+
+  /// One engine tick: `tickSeq` moves on by one, and `elapsedS` by one while
+  /// there are marks (as the engine's does), then the state is sent. Actions
+  /// (press, silence, target, move) send events without ticking.
+  void tickMob() {
+    emitMob(
+      MobStateDto(
+        active: mob.active,
+        marks: mob.marks,
+        targetId: mob.targetId,
+        guidance: mob.guidance,
+        causes: mob.causes,
+        sounding: mob.sounding,
+        elapsedS: mob.marks.isEmpty ? mob.elapsedS : mob.elapsedS + 1,
+        tickSeq: mob.tickSeq + 1,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
 
   /// Set the MOB state and send it as an event.
   void emitMob(MobStateDto s) {
@@ -739,6 +762,7 @@ class FakeEngineApi extends EngineApi {
         causes: causes,
         sounding: true,
         elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
         suspendedRoute: mob.suspendedRoute,
@@ -768,6 +792,7 @@ class FakeEngineApi extends EngineApi {
         ],
         sounding: false,
         elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
         saveError: mob.saveError,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
@@ -799,6 +824,7 @@ class FakeEngineApi extends EngineApi {
         causes: mob.causes,
         sounding: mob.sounding,
         elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
         saveError: mob.saveError,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
@@ -836,6 +862,7 @@ class FakeEngineApi extends EngineApi {
         causes: mob.causes,
         sounding: mob.sounding,
         elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
         saveError: mob.saveError,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
@@ -870,6 +897,7 @@ class FakeEngineApi extends EngineApi {
         causes: [],
         sounding: false,
         elapsedS: 0,
+        tickSeq: 0,
         restored: false,
         simulatorNote: false,
       ),

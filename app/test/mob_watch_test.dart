@@ -17,6 +17,7 @@ MobStateDto _mob({
   ],
   bool restored = false,
   int elapsedS = 0,
+  int tickSeq = 0,
 }) => MobStateDto(
   active: active,
   marks: active
@@ -34,6 +35,7 @@ MobStateDto _mob({
   causes: active ? causes : const [],
   sounding: active && sounding,
   elapsedS: elapsedS,
+  tickSeq: tickSeq,
   restored: restored,
   simulatorNote: false,
 );
@@ -302,11 +304,11 @@ void main() {
     mobTest('failed_lock_screen_call_is_retried', (tester) async {
       service.failLockScreen = StateError('no window flag');
       watch.start();
-      api.emitMob(_mob(elapsedS: 0));
+      api.emitMob(_mob(tickSeq: 0));
       await settle(tester);
       expect(service.lockScreen, isEmpty);
       service.failLockScreen = null;
-      api.emitMob(_mob(elapsedS: 1));
+      api.emitMob(_mob(tickSeq: 1));
       await settle(tester);
       expect(service.lockScreen, [true]);
     });
@@ -368,7 +370,7 @@ void main() {
     mobTest('a_mob_event_every_second_is_never_lost', (tester) async {
       watch.start();
       for (var i = 0; i < 30; i++) {
-        api.emitMob(_mob(sounding: false, elapsedS: i));
+        api.emitMob(_mob(sounding: false, tickSeq: i + 1));
         await tester.pump(const Duration(seconds: 1));
       }
       expect(watch.monitorLost, isFalse);
@@ -380,14 +382,14 @@ void main() {
       api.emitMob(_mob(sounding: false));
       await tester.pump(const Duration(seconds: 11));
       expect(watch.monitorLost, isTrue);
-      api.emitMob(_mob(sounding: false, elapsedS: 11));
+      api.emitMob(_mob(sounding: false, tickSeq: 11));
       await settle(tester);
       expect(watch.monitorLost, isFalse);
       expect(player.playing, isFalse, reason: 'the lost-monitor sound ends');
     });
 
     mobTest('action_events_are_not_heartbeats', (tester) async {
-      // The stream is open but the engine's tick is stuck: elapsedS never
+      // The stream is open but the engine's tick is stuck: tickSeq never
       // moves. Silence sends an event, which is not a sign of life.
       watch.start();
       api.emitMob(_mob(sounding: false));
@@ -401,6 +403,39 @@ void main() {
       expect(player.playing, isFalse, reason: 'quiet for the full 2 minutes');
       await tester.pump(const Duration(seconds: 40));
       expect(player.playing, isTrue);
+    });
+
+    mobTest('state_lost_with_no_marks_ticks_are_heartbeats', (tester) async {
+      // After a StateLost restore the MOB is active with no marks, so
+      // elapsedS stays 0 for ever. Ticks still prove the engine is alive.
+      watch.start();
+      api.emitMob(
+        const MobStateDto(
+          active: true,
+          marks: [],
+          causes: [
+            MobCauseDto(kind: MobCauseKind.stateLost, acknowledged: true),
+          ],
+          sounding: false,
+          elapsedS: 0,
+          tickSeq: 0,
+          restored: true,
+          simulatorNote: false,
+        ),
+      );
+      await settle(tester);
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(seconds: 1));
+        api.tickMob();
+      }
+      expect(api.mob.elapsedS, 0);
+      expect(watch.monitorLost, isFalse);
+      expect(player.playing, isFalse);
+      watch.silence(); // an action: still no false alarm after it
+      await tester.pump(const Duration(seconds: 1));
+      api.tickMob();
+      await tester.pump(const Duration(seconds: 1));
+      expect(watch.monitorLost, isFalse);
     });
 
     mobTest('silence_after_monitor_lost_from_sounding_state_stops', (
@@ -524,6 +559,7 @@ void main() {
         causes: [],
         sounding: false,
         elapsedS: 0,
+        tickSeq: 0,
         restored: false,
         simulatorNote: false,
       );

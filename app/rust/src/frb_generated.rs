@@ -4259,6 +4259,7 @@ impl SseDecode for crate::api::MobStateDto {
         let mut var_causes = <Vec<crate::api::MobCauseDto>>::sse_decode(deserializer);
         let mut var_sounding = <bool>::sse_decode(deserializer);
         let mut var_elapsedS = <i64>::sse_decode(deserializer);
+        let mut var_tickSeq = <i64>::sse_decode(deserializer);
         let mut var_saveError = <Option<String>>::sse_decode(deserializer);
         let mut var_restored = <bool>::sse_decode(deserializer);
         let mut var_simulatorNote = <bool>::sse_decode(deserializer);
@@ -4271,6 +4272,7 @@ impl SseDecode for crate::api::MobStateDto {
             causes: var_causes,
             sounding: var_sounding,
             elapsed_s: var_elapsedS,
+            tick_seq: var_tickSeq,
             save_error: var_saveError,
             restored: var_restored,
             simulator_note: var_simulatorNote,
@@ -5376,6 +5378,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobStateDto {
             self.causes.into_into_dart().into_dart(),
             self.sounding.into_into_dart().into_dart(),
             self.elapsed_s.into_into_dart().into_dart(),
+            self.tick_seq.into_into_dart().into_dart(),
             self.save_error.into_into_dart().into_dart(),
             self.restored.into_into_dart().into_dart(),
             self.simulator_note.into_into_dart().into_dart(),
@@ -6277,6 +6280,7 @@ impl SseEncode for crate::api::MobStateDto {
         <Vec<crate::api::MobCauseDto>>::sse_encode(self.causes, serializer);
         <bool>::sse_encode(self.sounding, serializer);
         <i64>::sse_encode(self.elapsed_s, serializer);
+        <i64>::sse_encode(self.tick_seq, serializer);
         <Option<String>>::sse_encode(self.save_error, serializer);
         <bool>::sse_encode(self.restored, serializer);
         <bool>::sse_encode(self.simulator_note, serializer);

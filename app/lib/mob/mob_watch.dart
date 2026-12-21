@@ -20,7 +20,7 @@ import '../engine/engine_api.dart';
 const mobHoldDuration = Duration(seconds: 1);
 
 /// The engine sends a MOB event every tick (1 s) while a MOB is active, and
-/// each one moves `elapsedS` on. This long without such an event, the
+/// each one moves `tickSeq` on. This long without such an event, the
 /// engine's MOB stage is stuck. Longer than the 5 s database busy timeout,
 /// so one slow write is not taken for a stuck engine.
 const mobSilenceLimit = Duration(seconds: 10);
@@ -42,6 +42,7 @@ const _inactive = MobStateDto(
   causes: [],
   sounding: false,
   elapsedS: 0,
+  tickSeq: 0,
   restored: false,
   simulatorNote: false,
 );
@@ -109,7 +110,7 @@ class MobWatch extends ChangeNotifier {
   /// The engine's event stream ended.
   bool _eventsDone = false;
 
-  /// No tick (a MOB event with `elapsedS` moved on) for [mobSilenceLimit]
+  /// No tick (a MOB event with a higher `tickSeq`) for [mobSilenceLimit]
   /// while a MOB is active. Action events (a silence, a move) are not ticks.
   bool _silent = false;
   Timer? _watchdog;
@@ -217,9 +218,9 @@ class MobWatch extends ChangeNotifier {
     final before = state;
     state = s;
     // Only a tick shows the engine's MOB stage is alive: a user action
-    // (silence, move, press) sends an event too, with the same elapsedS.
+    // (silence, move, press) sends an event too, with the same tickSeq.
     final tick =
-        heard && (!before.active || !s.active || s.elapsedS != before.elapsedS);
+        heard && (!before.active || !s.active || s.tickSeq > before.tickSeq);
     if (tick) {
       _silent = false;
       _watchdog?.cancel();
