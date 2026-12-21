@@ -15,4 +15,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
-      - run: scripts/check-plugin-licences.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: scripts/test-check-plugin-licences.sh && scripts/check-plugin-licences.sh
