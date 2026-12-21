@@ -1531,11 +1531,27 @@ impl Builder<'_> {
         }
     }
 
-    /// AP(name): the pattern's symbol (a library symbol of the same name)
-    /// on a grid fixed to the world, so tiles line up: columns every size
-    /// plus minimum spacing, rows likewise, every other row moved half a step
-    /// for a staggered pattern. Only anchors inside the area and inside
-    /// this tile. A pattern with no such symbol draws no fill.
+    /// AP(name): the pattern drawn on a grid fixed to the world, so tiles
+    /// line up and the fill does not slide as the map moves.
+    /// Ported from OpenCPN s52plib.cpp (GPLv2+), Copyright (C) David S. Register
+    ///
+    /// The grid step is `PatternDef::cell_mm` in both directions: for a
+    /// vector pattern its box (grown to hold the pivot) plus the minimum
+    /// distance (`CreatePatternBufferSpec`, `s52plib.cpp` 10209-10225); for
+    /// a bitmap pattern the bitmap alone (10224-10225; `chartsymbols.cpp`
+    /// 572-578). Row `j` moves half a step when the pattern is staggered
+    /// (`PATP == 'S'`, 10196, 8669) and `j` is odd. A vector cell at grid
+    /// point `g` draws its HPGL with the box's top-left point on `g`
+    /// (`r0`, 10311-10316); a bitmap pattern puts its symbol's pivot on
+    /// `g` + the pivot, kept to points inside the area and this tile.
+    ///
+    /// `rings` are the area's rings in tile units, clipped to the tile
+    /// (even-odd). A cell is drawn when its drawing could meet them. A cell
+    /// no ring edge comes near is wholly inside or wholly outside, and is
+    /// drawn whole or not at all; the others have their strokes cut to the
+    /// rings (OpenCPN clips its pattern texture to the polygon) and a fill
+    /// that is not wholly inside dropped. At most [`MAX_GRID_ANCHORS`]
+    /// cells are drawn, and 4 times that many tried.
     #[allow(clippy::too_many_arguments)]
     fn pattern(
         &mut self,
@@ -1547,29 +1563,65 @@ impl Builder<'_> {
         owner: u64,
         covered: &[Cover],
     ) {
-        let Some(def) = self.lib.pattern(name) else {
+        let lib = self.lib;
+        let Some(def) = lib.pattern(name) else {
             log::debug!("no pattern {name:?}; drawn as QUESMRK1");
             self.question_mark_at(anchor, priority, section, owner, covered);
             return;
         };
-        let Some(sym) = self.lib.symbol(name) else {
-            log::debug!("pattern {name:?} has no symbol; no fill");
+        let index = tessellate::RingIndex::new(rings);
+        if index.is_empty() {
             return;
+        }
+        let cell_mm = def.cell_mm.map(f64::from);
+        if !cell_mm.iter().all(|s| s.is_finite() && *s >= MIN_REPEAT_MM) {
+            return;
+        }
+        let upm = self.fr.units_per_mm;
+        let step = cell_mm.map(|s| s * upm);
+        // What one cell draws, from its grid point: the offset of the
+        // part that can be seen (a bitmap pattern: its pivot), and
+        // the drawing and colours of a vector one.
+        let scale = upm / 100.0;
+        let raster = def
+            .raster_symbol
+            .and_then(|id| lib.symbols().get(usize::from(id)));
+        let (foot_lo, foot_hi) = if let Some(sym) = raster {
+            let px = f64::from(RASTER_MM_PER_PX) * upm;
+            let at = [f64::from(sym.pivot[0]) * px, f64::from(sym.pivot[1]) * px];
+            (at, at)
+        } else {
+            let Some(bb) = def.drawing.bbox_units() else {
+                return;
+            };
+            let m = f64::from(def.box_min_units[0]);
+            let n = f64::from(def.box_min_units[1]);
+            // A dot runs a pixel to the right; widths are under it.
+            (
+                [
+                    (f64::from(bb[0]) - m) * scale - UNITS_PER_PX,
+                    (f64::from(bb[1]) - n) * scale - UNITS_PER_PX,
+                ],
+                [
+                    (f64::from(bb[2]) - m) * scale + 2.0 * UNITS_PER_PX,
+                    (f64::from(bb[3]) - n) * scale + UNITS_PER_PX,
+                ],
+            )
         };
-        if rings.is_empty() {
+        if !(foot_lo.iter().chain(&foot_hi).all(|v| v.is_finite())) {
             return;
         }
-        let step_mm = [
-            f64::from(def.size_mm[0] + def.distance_mm[0]),
-            f64::from(def.size_mm[1] + def.distance_mm[0]),
-        ];
-        if !step_mm.iter().all(|s| s.is_finite() && *s >= MIN_REPEAT_MM) {
-            return;
-        }
-        let step = step_mm.map(|s| s * self.fr.units_per_mm);
+        let colours: Vec<u16> = def.colours.iter().map(|t| self.colours.get(t)).collect();
+        let pivot = [def.box_min_units[0] as f32, def.box_min_units[1] as f32];
         let o = self.fr.origin;
-        let rows = (o[1] / step[1]).ceil() as i64..=((o[1] + TILE) / step[1]).floor() as i64;
-        let mut count = 0;
+        // The rings' box in world units.
+        let (lo, hi) = (
+            [index.lo()[0] + o[0], index.lo()[1] + o[1]],
+            [index.hi()[0] + o[0], index.hi()[1] + o[1]],
+        );
+        let rows = ((lo[1] - foot_hi[1]) / step[1]).ceil() as i64
+            ..=((hi[1] - foot_lo[1]) / step[1]).floor() as i64;
+        let (mut drawn, mut tried) = (0usize, 0usize);
         for j in rows {
             let shift = if def.staggered && j.rem_euclid(2) == 1 {
                 step[0] / 2.0
@@ -1577,27 +1629,56 @@ impl Builder<'_> {
                 0.0
             };
             let y = j as f64 * step[1];
-            let first = ((o[0] - shift) / step[0]).ceil() as i64;
-            let last = ((o[0] + TILE - shift) / step[0]).floor() as i64;
+            let first = ((lo[0] - foot_hi[0] - shift) / step[0]).ceil() as i64;
+            let last = ((hi[0] - foot_lo[0] - shift) / step[0]).floor() as i64;
             for i in first..=last {
-                let w = [i as f64 * step[0] + shift, y];
-                if !self.fr.owns(w) {
-                    continue;
-                }
-                let l = self.fr.local(w);
-                if !tessellate::inside(rings, l) {
-                    continue;
-                }
-                count += 1;
-                if count > MAX_GRID_ANCHORS {
+                tried += 1;
+                if tried > 4 * MAX_GRID_ANCHORS {
                     return;
                 }
-                let item = DrawItem::Symbol {
-                    id: sym.id,
-                    at: f32s(l),
-                    rotation_deg: 0.0,
-                };
-                self.push(section, priority, RANK_PATTERN, item);
+                let g = [i as f64 * step[0] + shift, y];
+                let local = self.fr.local(g);
+                let (box_lo, box_hi) = (
+                    [local[0] + foot_lo[0], local[1] + foot_lo[1]],
+                    [local[0] + foot_hi[0], local[1] + foot_hi[1]],
+                );
+                let near = index.edge_near(box_lo, box_hi);
+                if let Some(sym) = raster {
+                    let at = box_lo;
+                    if !self.fr.owns([at[0] + o[0], at[1] + o[1]]) || !index.inside(at) {
+                        continue;
+                    }
+                    drawn += 1;
+                    if drawn > MAX_GRID_ANCHORS {
+                        return;
+                    }
+                    let item = DrawItem::Symbol {
+                        id: sym.id,
+                        at: f32s(at),
+                        rotation_deg: 0.0,
+                    };
+                    self.push(section, priority, RANK_PATTERN, item);
+                    continue;
+                }
+                let centre = [(box_lo[0] + box_hi[0]) / 2.0, (box_lo[1] + box_hi[1]) / 2.0];
+                if !near && !index.inside(centre) {
+                    continue;
+                }
+                drawn += 1;
+                if drawn > MAX_GRID_ANCHORS {
+                    return;
+                }
+                self.emit_drawing(
+                    &def.drawing,
+                    &colours,
+                    g,
+                    pivot,
+                    0.0,
+                    near.then_some(&index),
+                    priority,
+                    section,
+                    RANK_PATTERN,
+                );
             }
         }
     }
@@ -1740,7 +1821,8 @@ impl Builder<'_> {
     /// one-point stroke is a dot, one pixel long and screen-horizontal),
     /// fills as `Triangles`. A colour index past `colours` is the first
     /// colour. With `clip_rings` (tile units, even-odd) strokes are cut to
-    /// them and fills not wholly inside are dropped.
+    /// them and fills not wholly inside are dropped (a fill is not wholly
+    /// inside if a ring edge crosses it or a hole lies within it).
     ///
     /// HPGL +y is screen-down, so with the turn a drawing's +y side is
     /// the right of the direction of travel: ticks on a clockwise ring
@@ -1753,7 +1835,7 @@ impl Builder<'_> {
         at: P,
         pivot_units: [f32; 2],
         angle_rad: f64,
-        clip_rings: Option<&[Vec<P>]>,
+        clip_rings: Option<&tessellate::RingIndex>,
         priority: u8,
         section: usize,
         rank: u8,
@@ -1785,7 +1867,7 @@ impl Builder<'_> {
             }
             let width_px = self.width_px(k.width_units).min(MAX_LC_STROKE_WIDTH_PX);
             let parts = match clip_rings {
-                Some(rings) => clip_to_rings(&pts, rings),
+                Some(rings) => rings.clip_line(&pts),
                 None => vec![pts],
             };
             for part in parts {
@@ -1806,8 +1888,12 @@ impl Builder<'_> {
             if let Some(rings) = clip_rings {
                 let mut closed = ring.clone();
                 closed.push(ring[0]);
-                let parts = clip_to_rings(&closed, rings);
+                let parts = rings.clip_line(&closed);
                 if parts.len() != 1 || parts[0].len() != closed.len() {
+                    continue;
+                }
+                // A hole wholly inside the fill crosses none of its edges.
+                if rings.has_vertex_in(&ring) {
                     continue;
                 }
             }
@@ -2036,61 +2122,6 @@ fn param_range(a: P, d: P, lo: P, hi: P) -> Option<(f64, f64)> {
         }
     }
     (t0 <= t1).then_some((t0, t1))
-}
-
-/// The parts of the polyline `pts` inside `rings` (even-odd): each segment
-/// is cut where it crosses a ring edge, and a piece is kept if its middle
-/// is inside. Pieces that meet are joined.
-fn clip_to_rings(pts: &[P], rings: &[Vec<P>]) -> Vec<Vec<P>> {
-    let mut parts: Vec<Vec<P>> = Vec::new();
-    let mut cur: Vec<P> = Vec::new();
-    for w in pts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let mut cuts = vec![0.0f64, 1.0];
-        for r in rings {
-            for i in 0..r.len() {
-                let (p, q) = (r[i], r[(i + 1) % r.len()]);
-                let e = [q[0] - p[0], q[1] - p[1]];
-                let den = d[0] * e[1] - d[1] * e[0];
-                if den == 0.0 {
-                    continue;
-                }
-                let t = ((p[0] - a[0]) * e[1] - (p[1] - a[1]) * e[0]) / den;
-                let u = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) / den;
-                if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
-                    cuts.push(t);
-                }
-            }
-        }
-        cuts.sort_by(f64::total_cmp);
-        for c in cuts.windows(2) {
-            let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
-            let (p, q) = (at(c[0]), at(c[1]));
-            if c[1] - c[0] <= 0.0 {
-                continue;
-            }
-            if tessellate::inside(rings, at((c[0] + c[1]) / 2.0)) {
-                if cur.last() != Some(&p) {
-                    if cur.len() >= 2 {
-                        parts.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                    cur.push(p);
-                }
-                cur.push(q);
-            } else {
-                if cur.len() >= 2 {
-                    parts.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-            }
-        }
-    }
-    if cur.len() >= 2 {
-        parts.push(cur);
-    }
-    parts
 }
 
 #[cfg(test)]
@@ -2549,9 +2580,20 @@ mod tests {
         // At 1 px/mm a HPGL unit is 0.16 tile units: the fill is 32 wide,
         // the stroke 64.
         let draw = |clip: Option<&[Vec<P>]>| {
+            let index = clip.map(tessellate::RingIndex::new);
             let mut b = builder(&s, 1.0);
             let at = wp(&b, 1000.0, 1000.0);
-            b.emit_drawing(&d, &[3, 4], at, [0.0, 0.0], 0.0, clip, 4, 0, RANK_LINE);
+            b.emit_drawing(
+                &d,
+                &[3, 4],
+                at,
+                [0.0, 0.0],
+                0.0,
+                index.as_ref(),
+                4,
+                0,
+                RANK_LINE,
+            );
             b.sections[0]
                 .items
                 .iter()
@@ -2598,6 +2640,99 @@ mod tests {
             !xs.is_empty() && xs.iter().all(|x| (999.9..=1010.1).contains(x)),
             "{xs:?}"
         );
+    }
+
+    #[test]
+    fn linear_pattern_not_staggered() {
+        // DIAMOND1 (filltype L): every row at the same columns, rows one
+        // cell apart (no feature selects it, so the builder is called
+        // directly).
+        let s = S52Settings::default();
+        let mut b = builder(&s, 1.0);
+        let def = b.lib.pattern("DIAMOND1").unwrap();
+        assert!(!def.staggered && def.raster_symbol.is_none());
+        let ring = vec![vec![[0.0, 0.0], [TILE, 0.0], [TILE, TILE], [0.0, TILE]]];
+        b.pattern("DIAMOND1", &ring, None, 4, 0, 0, &[]);
+        let k = &def.drawing.strokes[0];
+        let sc = b.fr.units_per_mm / 100.0;
+        let d = [
+            f64::from(k.points[1][0] - k.points[0][0]) * sc,
+            f64::from(k.points[1][1] - k.points[0][1]) * sc,
+        ];
+        let step = [
+            f64::from(def.cell_mm[0]) * b.fr.units_per_mm,
+            f64::from(def.cell_mm[1]) * b.fr.units_per_mm,
+        ];
+        let firsts: Vec<[f64; 2]> = lc_lines(&b)
+            .iter()
+            .filter(|l| {
+                l.2.len() == 2
+                    && (f64::from(l.2[1][0] - l.2[0][0]) - d[0]).abs() < 0.01
+                    && (f64::from(l.2[1][1] - l.2[0][1]) - d[1]).abs() < 0.01
+            })
+            .map(|l| {
+                [
+                    f64::from(l.2[0][0]) + b.fr.origin[0],
+                    f64::from(l.2[0][1]) + b.fr.origin[1],
+                ]
+            })
+            .collect();
+        assert!(firsts.len() >= 20, "{} whole cells", firsts.len());
+        let o = firsts[0];
+        let mut rows = std::collections::BTreeSet::new();
+        for p in &firsts {
+            let (c, r) = ((p[0] - o[0]) / step[0], (p[1] - o[1]) / step[1]);
+            assert!(
+                (c - c.round()).abs() * step[0] < 0.1,
+                "{p:?} off the columns"
+            );
+            assert!((r - r.round()).abs() * step[1] < 0.1, "{p:?} off the rows");
+            rows.insert(r.round() as i64);
+        }
+        assert!(rows.len() >= 3, "{rows:?}");
+    }
+
+    #[test]
+    fn fill_over_a_hole_in_the_clip_rings_is_dropped() {
+        // A hole wholly inside a fill crosses none of its edges, yet the
+        // fill is not wholly inside the area.
+        let s = S52Settings::default();
+        let d = HpglDrawing {
+            strokes: Vec::new(),
+            fills: vec![HpglFill {
+                colour: 0,
+                alpha: 255,
+                ring: vec![
+                    [0.0, 0.0],
+                    [400.0, 0.0],
+                    [400.0, 400.0],
+                    [0.0, 400.0],
+                    [0.0, 0.0],
+                ],
+            }],
+        };
+        let draw = |clip: &[Vec<P>]| {
+            let mut b = builder(&s, 1.0);
+            let at = wp(&b, 1000.0, 1000.0);
+            let index = tessellate::RingIndex::new(clip);
+            b.emit_drawing(&d, &[3], at, [0.0, 0.0], 0.0, Some(&index), 4, 0, RANK_LINE);
+            b.sections[0].items.len()
+        };
+        let outer = vec![
+            [900.0, 900.0],
+            [1200.0, 900.0],
+            [1200.0, 1200.0],
+            [900.0, 1200.0],
+        ];
+        // The fill spans 1000..1064 on both axes.
+        let hole = vec![
+            [1020.0, 1020.0],
+            [1030.0, 1020.0],
+            [1030.0, 1030.0],
+            [1020.0, 1030.0],
+        ];
+        assert_eq!(draw(&[outer.clone()]), 1);
+        assert_eq!(draw(&[outer, hole]), 0);
     }
 
     #[test]
