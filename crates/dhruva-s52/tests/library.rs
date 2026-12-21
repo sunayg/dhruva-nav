@@ -391,3 +391,32 @@ fn multi_colour_ref_parses() {
     assert_eq!(r.len(), 2);
     assert_eq!(r[1], ('B', "CHBLK".to_string()));
 }
+
+#[test]
+fn bitmap_pattern_cell_is_bitmap_size() {
+    // A pattern drawn from a bitmap steps by the bitmap alone (OpenCPN
+    // chartsymbols.cpp:572-578, s52plib.cpp:10224-10225). MARSHES1 is
+    // 40 x 40 px and FOULAR01 32 x 32 px (chartsymbols.xml).
+    let lib = Library::builtin();
+    let px = 25.4_f32 / 96.0;
+    for (name, side) in [("MARSHES1", 40.0), ("FOULAR01", 32.0)] {
+        let p = lib.pattern(name).expect(name);
+        assert!(
+            (p.cell_mm[0] - side * px).abs() < 1e-4,
+            "{name} {:?}",
+            p.cell_mm
+        );
+        assert!(
+            (p.cell_mm[1] - side * px).abs() < 1e-4,
+            "{name} {:?}",
+            p.cell_mm
+        );
+        assert_eq!(p.box_min_units, [0, 0], "{name}");
+    }
+    for name in BITMAP_PATTERNS {
+        let p = lib.pattern(name).expect(name);
+        let r = p.atlas_rect.expect(name);
+        assert!((p.cell_mm[0] - f32::from(r[2]) * px).abs() < 1e-4, "{name}");
+        assert!((p.cell_mm[1] - f32::from(r[3]) * px).abs() < 1e-4, "{name}");
+    }
+}

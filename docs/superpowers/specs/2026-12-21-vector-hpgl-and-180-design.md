@@ -120,7 +120,9 @@ assume longitudes do not wrap:
    one (`chartsymbols.cpp:322`, `572`). These eight patterns become
    entries in the symbol table, drawn as `Symbol` items on the same world
    grid:
-   - The step is the bitmap plus its minimum distance.
+   - The step is the bitmap size, as OpenCPN does (`chartsymbols.cpp:572–578`,
+     `s52plib.cpp:10224–10225`); the minimum distance applies only to vector
+     patterns.
    - Only grid points inside the area are drawn, and each bitmap is drawn
      whole. A bitmap can overhang the area's edge by up to its own size.
      OpenCPN clips exactly; a `Symbol` cannot be clipped to an area.

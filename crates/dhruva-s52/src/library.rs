@@ -748,7 +748,7 @@ fn parse_line_styles(styles: &Element) -> Result<HashMap<String, LineStyleDef>, 
             size_mm,
             pivot,
             origin,
-            drawing: HpglDrawing::parse(&hpgl, &pens),
+            drawing: HpglDrawing::parse_named(&hpgl, &pens, &name),
             hpgl,
             colour_ref,
             colours,
@@ -840,15 +840,7 @@ fn parse_patterns(
             let hpgl = hpgl(p);
             let colour_ref = p.text_or_empty("color-ref").to_string();
             let (pens, colours) = split_colour_ref(&colour_ref);
-            let (cell_mm, box_min_units) = if p.child("vector").is_some() {
-                pattern_cell(size_mm, pivot, origin, distance_mm[0])
-            } else {
-                (
-                    [size_mm[0] + distance_mm[0], size_mm[1] + distance_mm[0]],
-                    [0; 2],
-                )
-            };
-            let prefers_vector = p.text_or_empty("prefer-bitmap") == "no";
+            let prefers_vector = matches!(p.text_or_empty("prefer-bitmap"), "no" | "false");
             let raster_symbol = match (atlas_rect, atlas_pivot) {
                 (Some(rect), Some(pv)) if !prefers_vector => {
                     let id = u16::try_from(symbols.len())
@@ -868,6 +860,22 @@ fn parse_patterns(
                 }
                 _ => None,
             };
+            // A pattern drawn from its bitmap steps by the bitmap size alone:
+            // OpenCPN sets PADF='R' and the size to the bitmap
+            // (chartsymbols.cpp:572-578) and adds the minimum distance only
+            // in the vector branch (s52plib.cpp:10224-10225). The cell is
+            // laid out from the bitmap's top-left (box_min 0,0); the symbol
+            // keeps its own pivot.
+            let (cell_mm, box_min_units) = match (raster_symbol, atlas_rect) {
+                (Some(_), Some(r)) => (
+                    [
+                        f32::from(r[2]) * RASTER_MM_PER_PX,
+                        f32::from(r[3]) * RASTER_MM_PER_PX,
+                    ],
+                    [0, 0],
+                ),
+                _ => pattern_cell(size_mm, pivot, origin, distance_mm[0]),
+            };
             Ok(PatternDef {
                 name: name.clone(),
                 size_mm,
@@ -876,7 +884,7 @@ fn parse_patterns(
                 distance_mm,
                 staggered: p.text_or_empty("filltype") == "S",
                 constant_spacing: p.text_or_empty("spacing") != "V",
-                drawing: HpglDrawing::parse(&hpgl, &pens),
+                drawing: HpglDrawing::parse_named(&hpgl, &pens, &name),
                 hpgl,
                 colour_ref,
                 atlas_rect,

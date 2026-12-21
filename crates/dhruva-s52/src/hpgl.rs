@@ -48,8 +48,21 @@ impl HpglDrawing {
     /// `s52plib.cpp:11928-11934`). Never panics; a bad command is logged and
     /// skipped; the output is bounded.
     pub fn parse(hpgl: &str, pens: &[char]) -> HpglDrawing {
+        Self::parse_named(hpgl, pens, "")
+    }
+
+    /// As [`HpglDrawing::parse`]; `name` (a line style or pattern) is put
+    /// in every warning.
+    pub fn parse_named(hpgl: &str, pens: &[char], name: &str) -> HpglDrawing {
+        Self::parse_counting(hpgl, pens, name).0
+    }
+
+    /// Parses and also returns how many warnings were logged.
+    fn parse_counting(hpgl: &str, pens: &[char], name: &str) -> (HpglDrawing, usize) {
         let mut p = Parser {
             pens,
+            name,
+            warnings: 0,
             out: HpglDrawing::default(),
             pos: [0.0, 0.0],
             colour: 0,
@@ -62,13 +75,15 @@ impl HpglDrawing {
         };
         for token in hpgl.split(';') {
             if p.points >= MAX_POINTS {
-                log::warn!("HPGL: more than {MAX_POINTS} points; the rest is dropped");
+                p.warn(format_args!(
+                    "more than {MAX_POINTS} points; the rest is dropped"
+                ));
                 break;
             }
             p.command(token.trim());
         }
         p.finish_stroke();
-        p.out
+        (p.out, p.warnings)
     }
 
     /// Smallest box holding every point (circles included), or None if empty.
@@ -104,6 +119,8 @@ pub fn parse_colour_ref(s: &str) -> Vec<(char, String)> {
 
 struct Parser<'a> {
     pens: &'a [char],
+    name: &'a str,
+    warnings: usize,
     out: HpglDrawing,
     /// The current point (`lineStart`).
     pos: [f32; 2],
@@ -120,6 +137,11 @@ struct Parser<'a> {
 }
 
 impl Parser<'_> {
+    fn warn(&mut self, msg: std::fmt::Arguments<'_>) {
+        self.warnings += 1;
+        log::warn!("HPGL {}: {msg}", self.name);
+    }
+
     fn command(&mut self, token: &str) {
         if token.is_empty() {
             return;
@@ -140,14 +162,15 @@ impl Parser<'_> {
                         poly.extend(pts);
                     }
                 }
-                "CI" => {
-                    if let Some(r) = parse_num(args) {
+                "CI" => match parse_num(args) {
+                    Some(r) if r > 0.0 => {
                         let ring = circle(self.pos, r, false);
                         self.fill(ring);
                     }
-                }
+                    _ => self.warn(format_args!("bad CI {args:?}")),
+                },
                 "PM" => self.polygon_ends(),
-                "AA" => log::warn!("HPGL: AA is not implemented"),
+                "AA" => self.warn(format_args!("AA is not implemented")),
                 _ => {}
             }
             return;
@@ -166,22 +189,26 @@ impl Parser<'_> {
                     self.finish_stroke();
                     self.width_units = w;
                 }
-                _ => log::warn!("HPGL: bad SW {args:?}"),
+                _ => self.warn(format_args!("bad SW {args:?}")),
             },
             "ST" => match parse_num(args) {
                 // s52plib.cpp:12249-12251.
                 Some(n) => self.alpha = ((4.0 - n) * 64.0).clamp(0.0, 255.0) as u8,
-                None => log::warn!("HPGL: bad ST {args:?}"),
+                None => self.warn(format_args!("bad ST {args:?}")),
             },
             "PU" => {
                 self.finish_stroke();
+                // Deliberate departure: several pairs are read and the last
+                // wins (OpenCPN's ParsePoint reads one). No shipped HPGL has them.
                 match parse_points(args).last() {
                     Some(p) => self.pos = *p,
-                    None => log::warn!("HPGL: bad PU {args:?}"),
+                    None => self.warn(format_args!("bad PU {args:?}")),
                 }
             }
             "PD" => {
                 if args.is_empty() {
+                    // Deliberate departure from s52plib.cpp:12265-12268: the dot is
+                    // one point, not a 1-unit line; no shipped HPGL needs the difference.
                     // A dot (s52plib.cpp:12265-12267): one point, drawn 1 px
                     // long by the painter.
                     self.finish_stroke();
@@ -192,7 +219,7 @@ impl Parser<'_> {
                 }
                 let pts = parse_points(args);
                 if pts.is_empty() {
-                    log::warn!("HPGL: bad PD {args:?}");
+                    self.warn(format_args!("bad PD {args:?}"));
                     return;
                 }
                 self.points += pts.len();
@@ -214,7 +241,7 @@ impl Parser<'_> {
                             points: ring,
                         });
                     }
-                    _ => log::warn!("HPGL: bad CI {args:?}"),
+                    _ => self.warn(format_args!("bad CI {args:?}")),
                 }
             }
             "PM" => {
@@ -230,7 +257,10 @@ impl Parser<'_> {
                 self.finish_stroke();
                 match self.pending.take() {
                     Some(ring) if ring.len() >= 3 => self.fill(ring),
-                    _ => log::warn!("HPGL: FP with no polygon"),
+                    // A PM body of only CI (PLNRTE03) leaves just the start
+                    // point; its circle was filled already.
+                    Some(_) => {}
+                    None => self.warn(format_args!("FP with no polygon")),
                 }
             }
             _ => {}
@@ -385,6 +415,42 @@ mod tests {
     }
 
     #[test]
+    fn plnrte03_logs_no_warning() {
+        // `PM0;CI86;PM2;FP`: the circle is filled inside PM; FP has nothing
+        // more to fill and is not an error.
+        let lib = crate::Library::builtin();
+        let l = lib.line_style("PLNRTE03").expect("PLNRTE03");
+        let (d, warnings) = HpglDrawing::parse_counting(&l.hpgl, &['A'], "PLNRTE03");
+        assert_eq!(d.fills.len(), 1);
+        assert_eq!(warnings, 0);
+        // Every shipped style and pattern parses without a warning.
+        for l in lib.line_styles() {
+            let pens: Vec<char> = parse_colour_ref(&l.colour_ref)
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            assert_eq!(
+                HpglDrawing::parse_counting(&l.hpgl, &pens, &l.name).1,
+                0,
+                "{}",
+                l.name
+            );
+        }
+        for p in lib.patterns() {
+            let pens: Vec<char> = parse_colour_ref(&p.colour_ref)
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            assert_eq!(
+                HpglDrawing::parse_counting(&p.hpgl, &pens, &p.name).1,
+                0,
+                "{}",
+                p.name
+            );
+        }
+    }
+
+    #[test]
     fn unknown_pen_is_first_colour() {
         let d = HpglDrawing::parse("SPZ;PU0,0;PD5,5;", &PENS);
         assert_eq!(d.strokes[0].colour, 0);
@@ -433,6 +499,6 @@ mod tests {
         // Bounded output.
         let d = HpglDrawing::parse(&"PU0,0;CI100;".repeat(100_000), &PENS);
         let n: usize = d.strokes.iter().map(|s| s.points.len()).sum();
-        assert!(n <= 200_000, "{n}");
+        assert!(n <= MAX_POINTS + 64, "{n}");
     }
 }
