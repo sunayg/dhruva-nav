@@ -18,7 +18,7 @@
 
 use crate::Cm93Error;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How an attribute's value is stored in a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +112,9 @@ impl Dictionary {
     /// [`Dictionary::load`] works. Nothing is searched above `stop`, and
     /// nothing at all when `start` is not under `stop`.
     pub fn find(start: &Path, stop: &Path) -> Option<PathBuf> {
-        if !start.starts_with(stop) {
+        // `..` could climb past `stop` while still passing `starts_with`.
+        let has_parent_dir = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+        if has_parent_dir(start) || has_parent_dir(stop) || !start.starts_with(stop) {
             return None;
         }
         let mut cur = start;

@@ -167,3 +167,21 @@ fn oversize_file_is_too_big() {
         Err(Cm93Error::TooBig(_))
     ));
 }
+
+#[test]
+fn find_refuses_parent_dir_components() {
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("a");
+    let b = a.join("b");
+    fs::create_dir_all(&b).unwrap();
+    // A dictionary above the chart folder `a`.
+    copy_dict(t.path());
+    // `a/..` starts_with `a`, but would climb out of it.
+    assert_eq!(Dictionary::find(&a.join(".."), &a), None);
+    assert_eq!(Dictionary::find(&b.join("..").join(".."), &a), None);
+    assert_eq!(Dictionary::find(&a, &a.join("..")), None);
+    assert_eq!(
+        Dictionary::find(&a.join("..").join(".."), &a.join("..")),
+        None
+    );
+}
