@@ -52,6 +52,11 @@ impl RouteFollower {
         self.route.id
     }
 
+    /// Name of the route being followed.
+    pub fn route_name(&self) -> &str {
+        &self.route.name
+    }
+
     pub fn update(&mut self, fix: &PositionFix) -> FollowStatus {
         let pos = fix.pos;
         let n = self.route.points.len();

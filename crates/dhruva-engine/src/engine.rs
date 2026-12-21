@@ -57,6 +57,13 @@
 //!   while the simulator runs it uses only simulator fixes (land testing);
 //!   otherwise device fixes. Stopping the simulator clears a simulated
 //!   `last_fix`. The simulator is never saved, so it is off after a restart.
+//! * Man overboard: every device fix reaches the MOB watch (not gated on
+//!   Boat GPS), also while the simulator runs. Simulator fixes reach it only
+//!   until the first device fix since the press (or since the simulator was
+//!   started, if that is later), and the MOB watch has its own latch for it:
+//!   `arm_anchor` and `set_simulator` never reset it. The press prefers a
+//!   device fix received in the last 30 s. While a MOB is active the track
+//!   recorder takes MOB-path fixes only and the route follower gets none.
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
@@ -89,6 +96,7 @@ use uuid::Uuid;
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
+use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext};
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::store::Store;
@@ -235,7 +243,19 @@ pub enum EngineEvent {
     },
     Anchor(AnchorState),
     Follow(Option<FollowStatus>),
+    /// The man-overboard state: on every change and once a second while
+    /// a MOB is active (for the elapsed time).
+    Mob(MobState),
     ChartsChanged,
+}
+
+/// A stage of the once-a-second tick that can be made to panic once, to
+/// test that one stage cannot stop another.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickStage {
+    Anchor,
+    Mob,
 }
 
 struct Recording {
@@ -250,9 +270,16 @@ struct Core {
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
-    /// The latest fix from a device (not the simulator): its `time` is the
-    /// GPS date used when the clock is wrong.
-    last_device_fix: Option<PositionFix>,
+    /// When `last_fix` was received (the engine's clock).
+    last_fix_at: Option<DateTime<Utc>>,
+    /// The latest fix from a device (not the simulator) and when it was
+    /// received (the engine's clock, as the watches use): its `time` is the
+    /// GPS date used when the clock is wrong. The receive time, never the
+    /// fix's own time, tells how old it is.
+    last_device_fix: Option<(PositionFix, DateTime<Utc>)>,
+    /// The newest clock reading the engine has seen: a smaller one is a
+    /// backward step.
+    clock_seen: DateTime<Utc>,
     variation_source: VariationSource,
     /// A device fix has arrived since the watch was armed or the simulator
     /// was started: simulator fixes no longer reach the anchor watch.
@@ -263,6 +290,34 @@ struct Core {
     follower: Option<RouteFollower>,
     follow_status: Option<FollowStatus>,
     recording: Option<Recording>,
+    mob: MobWatch,
+    /// Last MOB state sent as an event.
+    mob_sent: MobState,
+    /// The MOB watch's own latch for simulator fixes (see the module docs).
+    mob_sim_latched_out: bool,
+    /// A device fix has arrived since the simulator was started.
+    device_since_sim_start: bool,
+    /// The route that was followed at the first press.
+    suspended: Option<RouteFollower>,
+    /// The variation at the boat's latest MOB-path position, so a MOB state
+    /// can be built under `core` without the model lock.
+    mob_var: Option<(LatLon, Variation)>,
+}
+
+impl Core {
+    /// Note the clock reading `now`. On a backward step every receive time
+    /// kept here moves back by the step, as the watches do for theirs, so a
+    /// fix received minutes ago still looks minutes old.
+    fn rebase(&mut self, now: DateTime<Utc>) {
+        if now < self.clock_seen {
+            let step = self.clock_seen - now;
+            if let Some((_, received_at)) = &mut self.last_device_fix {
+                *received_at -= step;
+            }
+            self.last_fix_at = self.last_fix_at.map(|t| t - step);
+        }
+        self.clock_seen = now;
+    }
 }
 
 struct Charts {
@@ -418,6 +473,8 @@ struct Inner {
     /// is held.
     model_files: Mutex<()>,
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
+    /// Test hook: the next run of this tick stage panics.
+    tick_panic: Mutex<Option<TickStage>>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -839,6 +896,7 @@ impl Engine {
         // Opened after `core`'s store, so the migration has already run.
         let aux = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
+        let opened_at = (clock)();
         let inner = Arc::new(Inner {
             clock,
             db_path,
@@ -853,7 +911,9 @@ impl Engine {
                 anchor,
                 anchor_sent,
                 last_fix: None,
+                last_fix_at: None,
                 last_device_fix: None,
+                clock_seen: opened_at,
                 variation_source,
                 sim_latched_out: false,
                 anchor_restore_error,
@@ -861,6 +921,12 @@ impl Engine {
                 follower: None,
                 follow_status: None,
                 recording,
+                mob: MobWatch::new(),
+                mob_sent: MobState::Inactive,
+                mob_sim_latched_out: false,
+                device_since_sim_start: false,
+                suspended: None,
+                mob_var: None,
             }),
             aux: Mutex::new(aux),
             model: RwLock::new(model),
@@ -885,6 +951,7 @@ impl Engine {
             rescan: Mutex::new(()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
+            tick_panic: Mutex::new(None),
         });
 
         let (stop, ticker) = if cfg.no_tick_thread {
@@ -1463,6 +1530,7 @@ impl Engine {
         core.sim = cfg.map(|c| Simulator::new(c, now));
         if was_off && core.sim.is_some() {
             core.sim_latched_out = false;
+            core.device_since_sim_start = false;
         }
         if core.sim.is_none()
             && core
@@ -1471,6 +1539,7 @@ impl Engine {
                 .is_some_and(|f| f.source == FixSource::Simulator)
         {
             core.last_fix = None;
+            core.last_fix_at = None;
         }
     }
 
@@ -1677,11 +1746,117 @@ impl Engine {
     /// the next usable fix on.
     pub fn activate_route(&self, id: Uuid) -> Result<()> {
         let mut core = lock(&self.inner.core);
+        if core.mob.is_active() {
+            return Err(EngineError::InvalidInput("Clear the MOB first".into()));
+        }
         let route = core.store.get_route(id)?;
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
         core.follow_status = None;
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
+    }
+
+    // Man overboard.
+
+    /// Press MOB. Never fails and never waits for the store: the new state
+    /// is sent as an event before anything is written. The mark comes from
+    /// a device fix received in the last 30 s, else from the simulator (on
+    /// land, with no device fix since it started), else it stays pending.
+    /// The first press suspends the route being followed and starts a track
+    /// if none records; a track that cannot be started is logged only.
+    pub fn mark_mob(&self) -> MobState {
+        let now = (self.inner.clock)();
+        self.inner.refresh_mob_var(now);
+        let mut core = lock(&self.inner.core);
+        core.rebase(now);
+        let was_active = core.mob.is_active();
+        let ctx = PressContext {
+            device: core.last_device_fix.clone(),
+            sim: if core.device_since_sim_start {
+                None
+            } else {
+                core.sim.as_ref().map(|s| s.fix_at(now))
+            },
+            last_known: match (&core.last_fix, core.last_fix_at) {
+                (Some(f), Some(received_at)) if finite_pos(f.pos) => Some(LastKnown {
+                    pos: f.pos,
+                    received_at,
+                }),
+                _ => None,
+            },
+        };
+        // Simulator fixes reach MOB only on land. A later press never lets
+        // them back in.
+        core.mob_sim_latched_out = (was_active && core.mob_sim_latched_out)
+            || core.device_since_sim_start
+            || core.sim.is_none();
+        core.mob.press(now, ctx);
+        // The first press suspends the route (the state shows its name).
+        let suspended_now = !was_active && core.follower.is_some();
+        if suspended_now {
+            core.suspended = core.follower.take();
+            core.follow_status = None;
+        }
+        let state = self.inner.mob_view(&core, now);
+        self.inner.send_mob(&mut core, now, true);
+        if suspended_now {
+            self.inner.emit(EngineEvent::Follow(None));
+        }
+        // Store writes come last, with a short wait for a busy file.
+        if core.recording.is_none() {
+            let name = format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"));
+            match core.store.start_recording_quick(&name, KEY_RECORDING) {
+                Ok(id) => core.recording = Some(Recording { id, last: None }),
+                Err(e) => eprintln!("dhruva: could not start the MOB track: {e}"),
+            }
+        }
+        // The event above is the state the press made; the track is not part
+        // of it, so it is returned as sent.
+        state
+    }
+
+    /// Stop the sound for every cause raised now. Not a clear.
+    pub fn silence_mob(&self) {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        core.rebase(now);
+        core.mob.silence();
+        self.inner.send_mob(&mut core, now, false);
+    }
+
+    /// Point the guidance at mark `id`. `NotFound` for an unknown mark.
+    pub fn set_mob_target(&self, id: Uuid) -> Result<()> {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        core.rebase(now);
+        core.mob.set_target(id)?;
+        self.inner.send_mob(&mut core, now, false);
+        Ok(())
+    }
+
+    /// Put mark `id` at `to` ("we can see them, here"); the old position is
+    /// kept in the mark's history.
+    pub fn move_mob_mark(&self, id: Uuid, to: LatLon) -> Result<()> {
+        let now = (self.inner.clock)();
+        let mut core = lock(&self.inner.core);
+        core.rebase(now);
+        core.mob.move_mark(id, to, now)?;
+        self.inner.send_mob(&mut core, now, false);
+        Ok(())
+    }
+
+    pub fn mob_state(&self) -> MobState {
+        let now = (self.inner.clock)();
+        self.inner.refresh_mob_var(now);
+        let core = lock(&self.inner.core);
+        self.inner.mob_view(&core, now)
+    }
+
+    /// Test hook: the next run of tick stage `stage` panics once, with the
+    /// engine lock held.
+    #[doc(hidden)]
+    pub fn inject_tick_panic(&self, stage: TickStage) {
+        *lock(&self.inner.tick_panic) = Some(stage);
     }
 
     pub fn deactivate_route(&self) {
@@ -1854,7 +2029,7 @@ impl Inner {
             let core = lock(&self.core);
             (
                 core.variation_source,
-                core.last_device_fix.as_ref().map(|f| f.time),
+                core.last_device_fix.as_ref().map(|(f, _)| f.time),
             )
         };
         let model = self
@@ -1866,22 +2041,72 @@ impl Inner {
         variation::compute(&model, source, at, now, device_time.or(last))
     }
 
+    /// One tick, in stages. Each stage runs on its own under
+    /// `catch_unwind`, so a panic in one cannot skip another: the GpsLost
+    /// alarms depend on them. A panic while holding `core` poisons it; every
+    /// later `lock` recovers it with `into_inner`, so later ticks go on.
     fn tick(&self) {
         let now = (self.clock)();
+        self.run_stage("simulator", || self.tick_simulator(now));
+        self.run_stage("anchor", || self.tick_anchor(now));
+        self.run_stage("mob", || self.tick_mob(now));
+    }
+
+    fn run_stage(&self, name: &str, f: impl FnOnce()) {
+        if catch_unwind(AssertUnwindSafe(f)).is_err() {
+            eprintln!("dhruva: engine tick stage '{name}' panicked");
+        }
+    }
+
+    /// Panic once if the test hook asks for `stage`.
+    fn maybe_inject_panic(&self, stage: TickStage) {
+        let hit = {
+            let mut p = lock(&self.tick_panic);
+            let hit = *p == Some(stage);
+            if hit {
+                *p = None;
+            }
+            hit
+        };
+        if hit {
+            // No panic hook output: this is a test hook.
+            std::panic::resume_unwind(Box::new("injected tick panic"));
+        }
+    }
+
+    fn tick_simulator(&self, now: DateTime<Utc>) {
         // The variation is worked out before `core` is taken for the tick.
         let sim_fix = lock(&self.core).sim.as_ref().map(|s| s.fix_at(now));
         let sim_var = sim_fix
             .as_ref()
             .and_then(|f| self.variation_for_fix(f, now).map(|v| (f.pos, v)));
         let mut core = lock(&self.core);
+        core.rebase(now);
         if let Some(fix) = core.sim.as_ref().map(|s| s.fix_at(now)) {
             // The simulator may have been changed in between: then the
             // value is for another place and is left out.
             let var = sim_var.filter(|(p, _)| *p == fix.pos).map(|(_, v)| v);
             self.handle_fix(&mut core, fix, now, var);
         }
+    }
+
+    fn tick_anchor(&self, now: DateTime<Utc>) {
+        let mut core = lock(&self.core);
+        self.maybe_inject_panic(TickStage::Anchor);
+        core.rebase(now);
         core.anchor.on_tick(now);
         self.send_anchor(&mut core, false);
+    }
+
+    fn tick_mob(&self, now: DateTime<Utc>) {
+        self.refresh_mob_var(now);
+        let mut core = lock(&self.core);
+        self.maybe_inject_panic(TickStage::Mob);
+        core.rebase(now);
+        core.mob.on_tick(now);
+        // Every tick while active, for the elapsed time.
+        let force = core.mob.is_active();
+        self.send_mob(&mut core, now, force);
     }
 
     fn handle_fix(
@@ -1891,10 +2116,12 @@ impl Inner {
         now: DateTime<Utc>,
         var: Option<Variation>,
     ) {
+        core.rebase(now);
         let simulated = fix.source == FixSource::Simulator;
         if !simulated {
             core.sim_latched_out = true;
-            core.last_device_fix = Some(fix.clone());
+            core.device_since_sim_start = true;
+            core.last_device_fix = Some((fix.clone(), now));
         }
 
         // Anchor path: see the module docs.
@@ -1904,17 +2131,39 @@ impl Inner {
             self.send_anchor(core, false);
         }
 
+        // MOB path: not gated on Boat GPS. A device fix latches simulator
+        // fixes out for as long as the MOB lasts.
+        let mob_active = core.mob.is_active();
+        if mob_active {
+            if !simulated {
+                core.mob_sim_latched_out = true;
+            }
+            if !simulated || !core.mob_sim_latched_out {
+                core.mob.on_fix(&fix, now);
+                if usable_for_nav(&fix) {
+                    if let Some(v) = var.clone() {
+                        core.mob_var = Some((fix.pos, v));
+                    }
+                    record_track_point(core, &fix);
+                }
+                self.send_mob(core, now, false);
+            }
+        }
+
         // Display and navigation: simulator fixes only while it runs.
         if core.sim.is_some() != simulated {
             return;
         }
         core.last_fix = Some(fix.clone());
+        core.last_fix_at = Some(now);
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
         });
 
-        if !usable_for_nav(&fix) {
+        // During a MOB the follower is suspended and the track takes the
+        // MOB path's fixes only.
+        if mob_active || !usable_for_nav(&fix) {
             return;
         }
         if let Some(f) = core.follower.as_mut() {
@@ -1924,6 +2173,51 @@ impl Inner {
             self.emit(EngineEvent::Follow(Some(st)));
         }
         record_track_point(core, &fix);
+    }
+
+    /// Work out the variation at the boat's MOB position (without holding
+    /// `core` while the model is read) and keep it for `mob_view`.
+    fn refresh_mob_var(&self, now: DateTime<Utc>) {
+        let boat = match lock(&self.core).mob.state() {
+            MobState::Active(a) => a.guidance.map(|g| g.boat),
+            MobState::Inactive => None,
+        };
+        if let Some(boat) = boat {
+            let v = self.variation_at(boat, now, None);
+            lock(&self.core).mob_var = Some((boat, v));
+        }
+    }
+
+    /// The MOB state as the app sees it: the watch's state with what the
+    /// engine knows added (variation at the boat, simulator note, the
+    /// suspended route).
+    fn mob_view(&self, core: &Core, now: DateTime<Utc>) -> MobState {
+        let mut st = core.mob.state();
+        if let MobState::Active(a) = &mut st {
+            if let (Some(g), Some((at, v))) = (a.guidance.as_mut(), &core.mob_var)
+                && *at == g.boat
+            {
+                g.bearing_mag_deg = v.to_magnetic(g.bearing_deg);
+                g.var = Some(v.clone());
+            }
+            a.simulator_note = core.sim.is_some()
+                && core
+                    .last_device_fix
+                    .as_ref()
+                    .is_some_and(|(_, received_at)| now - *received_at <= MOB_FIX_MAX_AGE);
+            a.suspended_route = core.suspended.as_ref().map(|f| f.route_name().to_string());
+        }
+        st
+    }
+
+    /// Send the MOB state if it changed since the last event (or always
+    /// when `force`).
+    fn send_mob(&self, core: &mut Core, now: DateTime<Utc>, force: bool) {
+        let st = self.mob_view(core, now);
+        if force || st != core.mob_sent {
+            core.mob_sent = st.clone();
+            self.emit(EngineEvent::Mob(st));
+        }
     }
 
     /// Send the anchor state if it changed since the last event (or always

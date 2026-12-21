@@ -13,12 +13,15 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use dhruva_s57::Prim;
+#[doc(hidden)]
+pub use engine::TickStage;
 pub use engine::{
     CellSummary, ChartObject, Clock, Engine, EngineConfig, EngineEvent, ObjectAttribute, ObjectsAt,
     S52Symbol,
 };
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
+pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, MobState, SavedMob};
 pub use model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 pub use store::Store;

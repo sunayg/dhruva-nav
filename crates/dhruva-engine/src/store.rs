@@ -776,6 +776,20 @@ impl Store {
         result
     }
 
+    /// Start a track and save its id under `key`, waiting for a busy file
+    /// only `MOB_BUSY_TIMEOUT`, because a press starts the track with the
+    /// engine's `core` lock held. The normal timeout is put back afterwards.
+    pub fn start_recording_quick(&self, name: &str, key: &str) -> Result<Uuid> {
+        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        let result = self
+            .start_track(name)
+            .and_then(|id| self.set_setting(key, &id.to_string()).map(|()| id));
+        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
+            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+        }
+        result
+    }
+
     /// Save all `marks` (insert or update by id) and delete setting `key`
     /// in one IMMEDIATE transaction: either both happen or neither.
     pub fn clear_mob(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {

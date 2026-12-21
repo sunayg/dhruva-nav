@@ -841,7 +841,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.kind = EngineEventKind::Follow;
                 d.follow = s.map(Into::into);
             }
-            EngineEvent::ChartsChanged => {}
+            // Mapped in the MOB bridge task; `forward_events` skips it for now.
+            EngineEvent::ChartsChanged | EngineEvent::Mob(_) => {}
         }
         d
     }
@@ -857,6 +858,9 @@ fn forward_events(
     builder
         .spawn(move || {
             while let Ok(ev) = rx.recv() {
+                if matches!(ev, EngineEvent::Mob(_)) {
+                    continue;
+                }
                 if !send(ev.into()) {
                     return;
                 }
