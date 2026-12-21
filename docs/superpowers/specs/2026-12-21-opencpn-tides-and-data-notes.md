@@ -21,7 +21,7 @@ Marked "unverified" where we read the code but did not run it.
     (`tcds_ascii_harmonic.cpp:87-90`).
   - `.tcd` / `.TCD`: XTide's binary Tide Constituent Database, read with
     libtcd.
-  - Anything else, or a missing file, gives `TC_FILE_NOT_FOUND` (`:55, :88`).
+  - Anything else, or a missing file, gives `TC_FILE_NOT_FOUND` (`:56, :88`).
 - **libtcd is pasted into `gui/src/tcmgr.cpp`** (from about line 1122). It is
   public domain (Jan C. Depner, `tcmgr.cpp:1122-1135`). It keeps one global
   open file. It calls `exit()` on errors; there are 81 `exit(` calls in the
@@ -55,13 +55,13 @@ Marked "unverified" where we read the code but did not run it.
   may be looked up in the wrong file, because libtcd has one global file
   (`tcds_binary_harmonic.cpp:557`, `tcmgr.cpp:5320-5335`) (unverified).
 - Every drawing loop starts at index 1, while the list starts at 0, so the
-  first station may never be drawn (`chcanv.cpp:13469`, `tcmgr.h:118`)
+  first station may never be drawn (`chcanv.cpp:13469`, `gui/include/gui/tcmgr.h:118`)
   (unverified).
 - The graph's "LMT" time is the station's standard offset plus one hour when
   *the computer's* clock is in summer time. Hard-coded US zone labels (AST,
   EST, CST) appear north of 20° (`tc_win.cpp:750-783, 902-905`).
 - The graph has hard-coded colours (`wxColour(0,100,255)`, red
-  `wxColor(230,54,54)`), later re-coloured (`tc_win.cpp:248-253, 440-445`).
+  `wxColor(230,54,54)`), later re-coloured (`tc_win.cpp:247-253, 440-445`).
 - A leftover debug `printf` in `blend_tide` (`tcmgr.cpp:489`).
 - A station is a current station if its name contains "CURRENT"
   (`tcds_binary_harmonic.cpp:428-433`).
@@ -71,6 +71,15 @@ Marked "unverified" where we read the code but did not run it.
 - **Height** (`tcmgr.cpp:387-405`, ported from XTide):
 
   h(t) = Z₀ + Σₙ Aₙ · fₙ(year) · cos(ωₙ · (t − t_year + meridian) + V₀ₙ+uₙ(year) − κₙ)
+
+  - meridian: the time zone the phases refer to. libtcd defines the TCD
+    `zone_offset` as "time zone offset from GMT0 (meridian, integer
+    +/-HHMM)" (`tcmgr.cpp:2203`). OpenCPN sets the meridian from the zone
+    name's standard offset instead (`tcds_binary_harmonic.cpp:455-457`) and
+    uses `zone_offset` only for subordinate stations (`:573-574`). In the
+    2021 XTide file all tide stations have `zone_offset` 0 but all 2626
+    current stations are −0400 to −1000 (independent review, decoding the
+    file).
 
   - Aₙ amplitude, κₙ phase (epoch) of constituent n, ωₙ its speed;
   - fₙ node factor and V₀+u equilibrium argument for the year, taken from
@@ -110,15 +119,16 @@ Marked "unverified" where we read the code but did not run it.
   with a small script following libtcd's record layout
   (`tcmgr.cpp:4686-4720, 6401-6620`), on the files in OpenCPN 5.14.2:
   - `ticon-europe-global.tcd`: 1690 records, 1682 reference and 8
-    subordinate. Datums: 1605 LAT, 77 MLLW (the MLLW ones have source "US
-    National Oceanic and Atmospheric Administration"; 1635 have source
-    "TICON-4"). Datum offsets 0.02 to 7.25 m, none zero. So this file is on
+    subordinate. Datums: 1605 LAT, 77 MLLW. Sources: 1635 "TICON-4", 47 "US
+    National Oceanic and Atmospheric Administration" (all MLLW); the other
+    30 MLLW stations are TICON-4. Datum offsets 0.02 to 7.25 m, none zero. So this file is on
     chart datums, not mean sea level, though raw TICON constants are about
     mean sea level.
   - Each TICON-4 station has a quality note in the notes field: 1394 "No
     obvious issues", 184 "Possible quality control issues", 42 "Possible
     datum and quality control issues", 15 "Possible datum issues".
-  - `harmonics-dwf-20210110-free.tcd`: 8184 records, 3731 reference. Of the
+  - `harmonics-dwf-20210110-free.tcd` (the 2021 file OpenCPN ships, not
+    the 2025 one Dhruva plans to ship): 8184 records, 3731 reference. Of the
     1105 reference tide stations (name without "current"), 1055 are on
     "Mean Lower Low Water" and 50 on "Approximate Level of Mean Lower Low
     Water". Current stations have datum "Unknown".

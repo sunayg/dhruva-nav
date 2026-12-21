@@ -1,6 +1,6 @@
 # Tides and currents — design
 
-Date: 2026-12-21. Status: draft for approval. The last piece of stage 2 in
+Date: 2026-12-21. Status: draft for approval. A stage 2 piece in
 `2026-12-19-dhruva-nav-design.md` (§8), which fixed the outline in §5.5.
 Research with sources: `2026-12-21-opencpn-tides-and-data-notes.md` (called
 "the notes" below).
@@ -31,7 +31,8 @@ Each can be changed.
    `gui/src/tcmgr.cpp:82`, and reads the datum name only in libtcd's debug
    dump (`gui/src/tcmgr.cpp:2391`); OpenCPN master `6994b847`. The shipped
    files are already on chart datums: OpenCPN's TICON file has 1605 stations
-   on LAT and 77 on MLLW; XTide's US tide stations are on MLLW (notes §2.1).
+   on LAT and 77 on MLLW; XTide's US tide stations (2021 file) are on MLLW
+   (notes §2.1).
    A file a user adds may be on mean sea level; that is the user's choice
    of data, as in OpenCPN.
 
@@ -96,6 +97,9 @@ each prediction comes from.
 | Any TCD or IDX file | — | The user's business | User adds |
 
 - **Newer XTide release than OpenCPN's** (2025-12-28 against 2021-01-10).
+  The station counts and datums in this doc and the notes were measured on
+  OpenCPN's 2021 file; the 2025 file must be checked the same way before
+  it ships.
   **(my call)** Later releases are picked up the same way, by replacing the
   file.
 - **Shipped like the Natural Earth base map:** embedded in the engine and
@@ -126,7 +130,7 @@ each prediction comes from.
 
 | Approach | Trade-off | Decision |
 |---|---|---|
-| A. Wrap OpenCPN's C/C++ tide code (libtcd + tcmgr) | Least new code. But libtcd has 81 `exit()` calls and one global open file, so a bad file kills the app, and two TCD files can mix up reference stations (notes §1). Needs a C++ build on Android. | Rejected |
+| A. Wrap OpenCPN's C/C++ tide code (libtcd + tcmgr) | Least new code. But libtcd has 81 `exit()` calls and one global open file, so a bad file kills the app, and two TCD files may mix up reference stations (unverified, notes §1). Needs a C++ build on Android. | Rejected |
 | B. **Rust readers for TCD and IDX; XTide's maths in Rust, using the node factor and equilibrium tables in the file** | Same results as XTide and OpenCPN; no astronomy needed (the files carry tables for 1700–2100); readers can return errors instead of exiting. Only reads data already in XTide's formats. | **Chosen (my call)** |
 | C. B, plus node factors and equilibrium arguments computed in Rust from astronomy | Can load raw constants (TICON-4 CSV, NOAA harcon) and build our own world set. More maths to get right and test. | Not now: the user chose OpenCPN's ready-made TICON file. B leaves room for it: the predictor takes tables, wherever they come from. |
 
@@ -158,9 +162,21 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
 ### Predicting
 
 - **Height** (notes §2), as XTide does it:
-  h(t) = Z₀ + Σ Aₙ fₙ(y) cos(ωₙ (t − t_y) + (V₀+u)ₙ(y) − κₙ),
+  h(t) = Z₀ + Σ Aₙ fₙ(y) cos(ωₙ ((t − t_y) + m) + (V₀+u)ₙ(y) − κₙ),
   t_y = 1 January 00:00 UTC of year y. Blend across New Year like XTide
   (one hour each side) so the curve has no step.
+- **Meridian m:** the time zone the station's phases κₙ refer to, in
+  seconds, with the sign XTide uses (`tcmgr.cpp:172, 397`). It comes from
+  the TCD record's `zone_offset`, which libtcd defines as "time zone offset
+  from GMT0 (meridian, integer +/-HHMM)" (`tcmgr.cpp:2203`), or from the
+  IDX meridian line. It has nothing to do with the time zone used for
+  display. It matters: in OpenCPN's 2021 XTide file every tide station has
+  meridian 0, but all 2626 current stations have −0400 to −1000; most
+  `HARMONICS_NO_US` stations are non-zero too (independent review,
+  decoding the files). OpenCPN takes the meridian from the zone name's
+  standard offset instead (`tcds_binary_harmonic.cpp:455-457`); whether
+  that gives the same result where the two differ is not checked. Getting
+  it wrong shifts predictions by hours, so a test covers it (below).
 - **Units:** metres internally (`_m`), currents in knots (`_kn`), directions
   in degrees true (`_deg`). Feet converted on read. Knots² (hydraulic)
   stations as XTide: ±√|v|.
@@ -177,7 +193,11 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
   files): an error, not a guess.
 - **Time zones:** each station's zone name (TCD stores IANA names such as
   `:America/New_York`) is resolved with an IANA zone database built into
-  the app, so it works offline. The crate is the builder's choice.
+  the app, so it works offline. The crate is the builder's choice, but it
+  must include the tz database's old-name links (`backward`): some files
+  use old names such as `:America/Montreal` (133 times in
+  `HARMONICS_NO_US`). An unknown zone falls back to UTC, and the graph
+  says the times are UTC.
   OpenCPN's "LMT" fault (depends on the computer's summer time) is not
   copied.
 
@@ -214,7 +234,8 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
   - a list of the day's events, big enough to read at a glance;
   - previous / next day, and "today";
   - units and time zone shown (device time by default; station time
-    or UTC as choices) **(my call)**;
+    or UTC as choices) **(my call;** OpenCPN defaults to station time,
+    but a sailor plans in the time on their own clock);
   - source file, and the reference station for subordinate stations.
 - **Units:** metres or feet for heights, from settings. Knots for currents.
 - **Colours:** all from `DhruvaColors` and the colour mode. Day, Dusk and
@@ -262,16 +283,22 @@ Written first, as CLAUDE.md asks.
   - San Francisco 9414290 and The Battery 8518750: hourly heights (MLLW,
     UTC) over two weeks spanning New Year, and high/low for a month;
   - one subordinate tide station (high/low only);
-  - one current station: max flood, max ebb and slack times and speeds.
+  - one reference (harmonic) current station with a non-zero meridian:
+    max flood, max ebb and slack times and speeds. This catches a wrong
+    meridian, which the two tide stations above (meridian 0) would not.
 - **Tolerances (my call, to tighten once measured):** heights within
   0.05 m, high/low and slack times within 3 minutes, current speeds within
   0.1 kn. XTide's constants and NOAA's differ slightly, so exact agreement
-  is not expected.
+  is not expected. These hold for reference stations, whose constants in
+  XTide's file are NOAA's own (source "CO-OPS Metadata API"). The
+  subordinate station test uses wider limits (say 10 minutes and 0.15 m),
+  because XTide's offset method is not NOAA's.
 - **New Year:** no jump in the curve across 1 January.
 - **A TICON station:** predictions for one station checked against XTide's
   `tide` program output, committed as a fixture. **(my call)**
 - **Units and datums:** a feet station gives metres; datum offset applied;
-  knots² station gives the square root.
+  a knots² station gives the square root. The knots² fixture is made up
+  for the test: the 2021 XTide file has no knots² stations.
 - **Failure paths:** truncated TCD, TCD with a bad record count, IDX with a
   bad line, an unknown file, a missing reference station. Each reported by
   name; the other files load.
@@ -289,6 +316,6 @@ hard-coded graph colours.
 
 ## Stage fit
 
-Stage 2, last piece. No stage 3 features (GPX, MOB, magnetic variation).
+Stage 2. S-57 part 2 and CM93 are other stage 2 pieces with their own plans. No stage 3 features (GPX, MOB, magnetic variation).
 The engine API is ready for the stage 6 MCP tool but no MCP work is done
 here.
