@@ -8,16 +8,17 @@
 //! 1. every collection in a message has a maximum element count (the limits
 //!    below; spec §6.6 where it states one), checked as elements arrive;
 //! 2. one **decode budget** per frame, charged for every collection's
-//!    elements as they are allocated: `min(8 × wire bytes, 64 MiB)`, at least
-//!    256 KiB. A frame that would decode to more is refused as soon as the
-//!    budget runs out (`FrameError::Decode`).
+//!    elements as they are allocated: `min(24 × wire bytes, 64 MiB)`, at
+//!    least 1 MiB. A frame that would decode to more is refused as soon as
+//!    the budget runs out (`FrameError::Decode`).
 //!
 //! Strings and byte strings need no charge: they are never larger in memory
 //! than on the wire, so the wire cap already bounds them. Only the strings
-//! with a stated limit get a cap. The 8× factor is the worst ratio of a
-//! valid at-the-limit message (a smallest valid `Feature` is 21 bytes on the
-//! wire and about 112 in memory); a hostile frame still costs at most
-//! 64 MiB, plus one `Vec` growth step.
+//! with a stated limit get a cap. The factor 24 is the true worst ratio of a
+//! valid message: an empty `String` (or `Vec`) is 1 wire byte and 24 bytes in
+//! memory, so a table at its limits (500 rows of 64 empty cells) needs
+//! exactly 24 × its wire size. A hostile frame still costs at most 64 MiB
+//! plus one `Vec` growth step, so only small frames gain from the factor.
 //!
 //! The budget lives in a thread-local set by [`crate::read_frame`] (and the fd
 //! variants) for the length of one decode and restored after, so it is not
@@ -88,11 +89,11 @@ pub const MAX_NOTICE_TEXT_CHARS: usize = 300;
 pub const MAX_TEXT_FIELD_CHARS: usize = 1000;
 
 /// Least decode budget, so small honest messages are never refused.
-pub const MIN_DECODE_BUDGET: usize = 256 * 1024;
+pub const MIN_DECODE_BUDGET: usize = 1024 * 1024;
 /// Most decoded memory one frame may use for collections.
 pub const MAX_DECODE_BUDGET: usize = 64 * 1024 * 1024;
 /// Budget factor over the wire size.
-pub const DECODE_BUDGET_FACTOR: usize = 8;
+pub const DECODE_BUDGET_FACTOR: usize = 24;
 
 /// The decode budget for a frame body of `wire_bytes`.
 pub fn decode_budget(wire_bytes: usize) -> usize {
@@ -168,7 +169,7 @@ impl<'de, T: Deserialize<'de>, const MAX: usize> Deserialize<'de> for Capped<T, 
                     }
                     if v.len() == v.capacity() {
                         // Grow by doubling, but charge what is added.
-                        let new_cap = (v.capacity() * 2).clamp(4, MAX);
+                        let new_cap = v.capacity().saturating_mul(2).max(4).min(MAX);
                         if !charge((new_cap - v.capacity()).saturating_mul(elem)) {
                             return Err(over_budget());
                         }
