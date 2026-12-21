@@ -153,11 +153,30 @@ abstract class EngineApi {
 
   // Waypoints and routes.
   void saveWaypoint(WaypointDto w);
-  List<WaypointDto> listWaypoints();
+
+  /// The marks in a box, nearest its centre first, at most [limit], and how
+  /// many the box holds in all. `west > east` means the box crosses 180°.
+  /// There is no call for the whole list: the chart loads what is in view
+  /// and the Marks page pages and searches in the engine.
+  Future<MarkListDto> marksInBox(
+    double south,
+    double west,
+    double north,
+    double east,
+    int limit,
+  );
+
+  /// One page of marks by name (case-insensitive), with how many marks
+  /// match [query] (a name search) in all.
+  Future<MarkListDto> listMarksPage(int offset, int limit, {String? query});
   void deleteWaypoint(String id);
   void saveRoute(RouteDto r);
-  RouteDto getRoute(String id);
-  List<RouteSummaryDto> listRoutes();
+
+  /// A route with its points. Async: a route can have 10,000 points.
+  Future<RouteDto> getRoute(String id);
+
+  /// One page of route summaries (no points) and the number of routes.
+  Future<RouteListDto> listRoutesPage(int offset, int limit);
   void deleteRoute(String id);
   void activateRoute(String id);
   void deactivateRoute();
@@ -181,9 +200,11 @@ abstract class EngineApi {
   String startTrack(String name);
   void stopTrack();
   String? recordingTrack();
-  TrackDto getTrack(String id);
-  List<TrackSummaryDto> listTracks();
-  void deleteTrack(String id);
+  // These three are async: a track can have millions of points, and a
+  // sync call would freeze the UI isolate (and the MOB hold with it).
+  Future<TrackDto> getTrack(String id);
+  Future<List<TrackSummaryDto>> listTracks();
+  Future<void> deleteTrack(String id);
 
   // GPX. All four calls are async: they read or write whole files. Paths,
   // not bytes. An unusable file is a [BridgeError] of kind `badFile`
@@ -441,15 +462,31 @@ class BridgeEngineApi extends EngineApi {
   @override
   void saveWaypoint(WaypointDto w) => _engine.saveWaypoint(w: w);
   @override
-  List<WaypointDto> listWaypoints() => _engine.listWaypoints();
+  Future<MarkListDto> marksInBox(
+    double south,
+    double west,
+    double north,
+    double east,
+    int limit,
+  ) => _engine.marksInBox(
+    south: south,
+    west: west,
+    north: north,
+    east: east,
+    limit: limit,
+  );
+  @override
+  Future<MarkListDto> listMarksPage(int offset, int limit, {String? query}) =>
+      _engine.listMarksPage(offset: offset, limit: limit, query: query);
   @override
   void deleteWaypoint(String id) => _engine.deleteWaypoint(id: id);
   @override
   void saveRoute(RouteDto r) => _engine.saveRoute(r: r);
   @override
-  RouteDto getRoute(String id) => _engine.getRoute(id: id);
+  Future<RouteDto> getRoute(String id) => _engine.getRoute(id: id);
   @override
-  List<RouteSummaryDto> listRoutes() => _engine.listRoutes();
+  Future<RouteListDto> listRoutesPage(int offset, int limit) =>
+      _engine.listRoutesPage(offset: offset, limit: limit);
   @override
   void deleteRoute(String id) => _engine.deleteRoute(id: id);
   @override
@@ -488,11 +525,11 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? recordingTrack() => _engine.recordingTrack();
   @override
-  TrackDto getTrack(String id) => _engine.getTrack(id: id);
+  Future<TrackDto> getTrack(String id) => _engine.getTrack(id: id);
   @override
-  List<TrackSummaryDto> listTracks() => _engine.listTracks();
+  Future<List<TrackSummaryDto>> listTracks() => _engine.listTracks();
   @override
-  void deleteTrack(String id) => _engine.deleteTrack(id: id);
+  Future<void> deleteTrack(String id) => _engine.deleteTrack(id: id);
 
   @override
   Future<GpxPreviewDto> gpxPreview(String path) =>

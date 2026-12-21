@@ -1886,3 +1886,225 @@ fn a_page_of_100k_marks_and_a_search_are_quick() {
     let (p, total) = e.list_marks_page(0, 100, Some("mark 99999")).unwrap();
     assert_eq!((names(&p), total), (vec!["mark 99999"], 1));
 }
+
+// ---- Clusters ----
+
+use dhruva_engine::{MAX_EXACT_MARKS, MarkItem, MarkView};
+
+/// A cell is about 0.31° at zoom 8 with 56 px cells.
+fn view(south: f64, west: f64, north: f64, east: f64) -> MarkView {
+    MarkView {
+        south,
+        west,
+        north,
+        east,
+        zoom: 8.0,
+        cell_px: 56.0,
+    }
+}
+
+/// `n` marks on a 0.02° grid starting at (10, 70): they fall into few cells.
+fn grid_marks(e: &Engine, n: usize) -> Vec<Waypoint> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let w = plain_mark(
+            &format!("g{i}"),
+            10.0 + (i / 30) as f64 * 0.02,
+            70.0 + (i % 30) as f64 * 0.02,
+        );
+        e.save_waypoint(&w).unwrap();
+        out.push(w);
+    }
+    out
+}
+
+fn item_count(i: &MarkItem) -> usize {
+    match i {
+        MarkItem::Mark(_) => 1,
+        MarkItem::Cluster { count, .. } => *count,
+    }
+}
+
+#[test]
+fn up_to_300_marks_are_sent_one_by_one_and_301_cluster() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let all = grid_marks(&e, MAX_EXACT_MARKS - 1);
+    let v = view(9.0, 69.0, 12.0, 72.0);
+    let got = e.marks_in_view(&v).unwrap();
+    assert_eq!(got.total, 299);
+    assert_eq!(got.items.len(), 299);
+    assert!(got.items.iter().all(|i| matches!(i, MarkItem::Mark(_))));
+    // 300: still every mark.
+    let extra = plain_mark("g299", 10.0 + 9.0 * 0.02, 70.0 + 29.0 * 0.02);
+    e.save_waypoint(&extra).unwrap();
+    let got = e.marks_in_view(&v).unwrap();
+    assert_eq!((got.total, got.items.len()), (300, 300));
+    assert!(got.items.iter().all(|i| matches!(i, MarkItem::Mark(_))));
+    // 301: clusters, whose counts add up to the total.
+    e.save_waypoint(&plain_mark("g300", 11.0, 71.0)).unwrap();
+    let got = e.marks_in_view(&v).unwrap();
+    assert_eq!(got.total, 301);
+    assert!(got.items.len() < 301);
+    assert!(
+        got.items
+            .iter()
+            .any(|i| matches!(i, MarkItem::Cluster { count, .. } if *count >= 2))
+    );
+    assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 301);
+    // Every mark lies in the bounds of exactly one cluster, or is a mark.
+    let mut marks: Vec<Waypoint> = all;
+    marks.push(extra);
+    marks.push(plain_mark("g300", 11.0, 71.0));
+    for m in &marks {
+        let hits = got
+            .items
+            .iter()
+            .filter(|i| match i {
+                MarkItem::Cluster {
+                    south,
+                    west,
+                    north,
+                    east,
+                    ..
+                } => {
+                    m.pos.lat >= *south - 1e-9
+                        && m.pos.lat <= *north + 1e-9
+                        && m.pos.lon >= *west - 1e-9
+                        && m.pos.lon <= *east + 1e-9
+                }
+                MarkItem::Mark(w) => w.name == m.name,
+            })
+            .count();
+        assert!(hits >= 1, "{} is in no cluster", m.name);
+    }
+    // A lone mark in a cell stays a mark.
+    let lone = plain_mark("lone", 11.9, 71.9);
+    e.save_waypoint(&lone).unwrap();
+    let got = e.marks_in_view(&v).unwrap();
+    assert!(
+        got.items
+            .iter()
+            .any(|i| matches!(i, MarkItem::Mark(w) if w.name == "lone"))
+    );
+}
+
+#[test]
+fn route_and_mob_marks_are_never_clustered() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let all = grid_marks(&e, 400);
+    // Two marks of the followed route, deep inside the dense cells.
+    let route = Route {
+        id: Uuid::new_v4(),
+        name: "R".into(),
+        points: vec![all[5].clone(), all[100].clone()],
+    };
+    e.save_route(&route).unwrap();
+    e.activate_route(route.id).unwrap();
+    // A MOB mark, saved among them.
+    let mut mob = plain_mark("MOB 12:00", 10.01, 70.01);
+    mob.sym = Some("mob".into());
+    e.save_waypoint(&mob).unwrap();
+    let mut garmin = plain_mark("Garmin", 10.02, 70.02);
+    garmin.sym = Some("Man Overboard".into());
+    e.save_waypoint(&garmin).unwrap();
+    let got = e.marks_in_view(&view(9.0, 69.0, 12.0, 72.0)).unwrap();
+    assert_eq!(got.total, 402);
+    assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 402);
+    for name in ["g5", "g100", "MOB 12:00", "Garmin"] {
+        assert!(
+            got.items
+                .iter()
+                .any(|i| matches!(i, MarkItem::Mark(w) if w.name == name)),
+            "{name} was clustered"
+        );
+    }
+    assert!(
+        got.items
+            .iter()
+            .any(|i| matches!(i, MarkItem::Cluster { .. }))
+    );
+}
+
+#[test]
+fn clusters_continue_across_the_date_line() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    // 200 marks each side, 0.01° apart, all within one cell around 180°.
+    for i in 0..200 {
+        e.save_waypoint(&plain_mark(
+            &format!("e{i}"),
+            -17.0,
+            179.9 + i as f64 * 0.0005,
+        ))
+        .unwrap();
+        e.save_waypoint(&plain_mark(
+            &format!("w{i}"),
+            -17.0,
+            -179.9 - i as f64 * 0.0005,
+        ))
+        .unwrap();
+    }
+    let got = e.marks_in_view(&view(-18.0, 179.0, -16.0, -179.0)).unwrap();
+    assert_eq!(got.total, 400);
+    assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 400);
+    // The marks right on both sides of the line share cells: few clusters,
+    // not one per side only.
+    let big = got
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            MarkItem::Cluster {
+                count, west, east, ..
+            } => Some((*count, *west, *east)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!big.is_empty());
+    assert!(
+        big.iter().any(|(_, w, east)| *w < 180.0 && *east > 180.0),
+        "no cluster spans the line: {big:?}"
+    );
+}
+
+#[test]
+fn clusters_of_100k_marks_are_quick_and_the_watches_stay_free() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    }));
+    let ticker = Ticker::start(&e);
+    let mut worst = std::time::Duration::ZERO;
+    let mut mob_took = std::time::Duration::ZERO;
+    let mut pressed = false;
+    for round in 0..10 {
+        let t = Instant::now();
+        // The whole 10° × 10° grid in view at zoom 5.
+        let mut v = view(9.0, 69.0, 21.0, 81.0);
+        v.zoom = 5.0;
+        let got = e.marks_in_view(&v).unwrap();
+        worst = worst.max(t.elapsed());
+        assert_eq!(got.total, 100_000);
+        assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 100_000);
+        assert!(got.items.len() < 5_000, "{} items", got.items.len());
+        if round == 3 && !pressed {
+            let t = Instant::now();
+            assert!(matches!(e.mark_mob(), MobState::Active(_)));
+            mob_took = t.elapsed();
+            pressed = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (tick_worst, ticks) = ticker.finish();
+    eprintln!("marks_in_view 100k: worst {worst:?}, tick {tick_worst:?}, mob {mob_took:?}");
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
+    assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
+    assert!(worst.as_secs_f64() < 1.0, "the call took {worst:?}");
+}

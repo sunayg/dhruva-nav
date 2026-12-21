@@ -10,7 +10,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use uuid::Uuid;
 
 use crate::error::EngineError;
-use crate::model::{Route, RouteSummary, StoredElement, Track, TrackPoint, TrackSummary, Waypoint};
+use crate::model::{
+    MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
+    TrackPoint, TrackSummary, Waypoint,
+};
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -149,6 +152,44 @@ fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
         prev = Some(p);
     }
     total
+}
+
+fn wrap_lon(x: f64) -> f64 {
+    (x + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// The longitude ranges of a box (two when it crosses 180°), its centre
+/// longitude, its west edge wrapped to -180..180, and its width in degrees.
+fn lon_ranges(west: f64, east: f64) -> (Vec<(f64, f64)>, f64, f64, f64) {
+    let mut width = east - west;
+    if width < 0.0 {
+        width += 360.0;
+    }
+    if width >= 360.0 {
+        return (vec![(-180.0, 180.0)], wrap_lon(west + 180.0), -180.0, 360.0);
+    }
+    let w = wrap_lon(west);
+    let e = w + width;
+    let clon = wrap_lon(w + width / 2.0);
+    let ranges = if e > 180.0 {
+        vec![(w, 180.0), (-180.0, e - 360.0)]
+    } else {
+        vec![(w, e)]
+    };
+    (ranges, clon, w, width)
+}
+
+/// A cluster cell's totals.
+#[derive(Default)]
+struct CellAcc {
+    count: usize,
+    min_lat: f64,
+    max_lat: f64,
+    min_d: f64,
+    max_d: f64,
+    sum_lat: f64,
+    sum_d: f64,
+    first_id: String,
 }
 
 /// A waypoint row as read from SQL, before its text is parsed.
@@ -473,24 +514,7 @@ impl Store {
         if !(south.is_finite() && west.is_finite() && north.is_finite() && east.is_finite()) {
             return Err(EngineError::InvalidInput("the box is not a number".into()));
         }
-        let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
-        let mut width = east - west;
-        if width < 0.0 {
-            width += 360.0;
-        }
-        // Longitude ranges to read, and the box centre (lon wrapped).
-        let (ranges, clon): (Vec<(f64, f64)>, f64) = if width >= 360.0 {
-            (vec![(-180.0, 180.0)], wrap(west + 180.0))
-        } else {
-            let w = wrap(west);
-            let e = w + width;
-            let clon = wrap(w + width / 2.0);
-            if e > 180.0 {
-                (vec![(w, 180.0), (-180.0, e - 360.0)], clon)
-            } else {
-                (vec![(w, e)], clon)
-            }
-        };
+        let (ranges, clon, _, _) = lon_ranges(west, east);
         let clat = (south + north) / 2.0;
         let cos2 = clat.to_radians().cos().powi(2);
         let mut total = 0usize;
@@ -524,6 +548,136 @@ impl Store {
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found.truncate(limit);
         Ok((found.into_iter().map(|(_, w)| w).collect(), total))
+    }
+
+    /// The marks in view: all of them up to `MAX_EXACT_MARKS`; above that,
+    /// clusters on a grid of screen cells (one mark alone in a cell stays a
+    /// mark). Marks of the route `active_route` and marks with a MOB symbol
+    /// are never clustered. A cell is `cell_px` wide on a 256 px Web
+    /// Mercator world at `zoom`; its height is the same in degrees, scaled
+    /// by the cosine of the view's middle latitude.
+    pub fn marks_in_view(
+        &self,
+        view: &MarkView,
+        active_route: Option<Uuid>,
+    ) -> Result<MarksInView> {
+        let MarkView {
+            south,
+            west,
+            north,
+            east,
+            zoom,
+            cell_px,
+        } = *view;
+        if ![south, west, north, east, zoom, cell_px]
+            .iter()
+            .all(|x| x.is_finite())
+        {
+            return Err(EngineError::InvalidInput("the view is not a number".into()));
+        }
+        let (ranges, _, w0, _) = lon_ranges(west, east);
+        let mut total = 0usize;
+        for &(lo, hi) in &ranges {
+            let n: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM waypoints
+                 WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4",
+                params![south, north, lo, hi],
+                |r| r.get(0),
+            )?;
+            total += usize::try_from(n).unwrap_or(0);
+        }
+        if total <= MAX_EXACT_MARKS {
+            let (marks, _) = self.marks_in_box(south, west, north, east, MAX_EXACT_MARKS)?;
+            return Ok(MarksInView {
+                items: marks.into_iter().map(MarkItem::Mark).collect(),
+                total,
+            });
+        }
+        let route = active_route.map(|r| r.to_string());
+        let zoom = zoom.clamp(0.0, 30.0);
+        let cell_lon = cell_px.clamp(8.0, 512.0) * 360.0 / (256.0 * zoom.exp2());
+        let cell_lat = cell_lon * ((south + north) / 2.0).to_radians().cos().max(0.05);
+        // Marks that are never clustered: MOB symbols and the followed route.
+        const PINNED: &str = "(lower(COALESCE(sym, '')) IN ('mob', 'man overboard')
+             OR id IN (SELECT wp_id FROM route_points WHERE route_id = ?5))";
+        let mut items = Vec::new();
+        let mut cells: std::collections::HashMap<(i64, i64), CellAcc> = Default::default();
+        for (k, &(lo, hi)) in ranges.iter().enumerate() {
+            // Longitude counted from the box's west edge, so cells carry on
+            // over 180°.
+            let off = if k == 0 { -w0 } else { 360.0 - w0 };
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT id, name, lat, lon, sym, note, created FROM waypoints
+                 WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
+                   AND {PINNED} LIMIT 1000"
+            ))?;
+            let rows = stmt.query_map(params![south, north, lo, hi, route], waypoint_row)?;
+            for row in rows {
+                items.push(MarkItem::Mark(row?.into_waypoint()?));
+            }
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT CAST((lon + ?6) / ?7 AS INTEGER) AS cx,
+                        CAST((lat - ?1) / ?8 AS INTEGER) AS cy,
+                        COUNT(*), MIN(lat), MAX(lat), MIN(lon + ?6), MAX(lon + ?6),
+                        SUM(lat), SUM(lon + ?6), MIN(id)
+                 FROM waypoints
+                 WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
+                   AND NOT {PINNED}
+                 GROUP BY cx, cy"
+            ))?;
+            let mut rows = stmt.query(params![
+                south, north, lo, hi, route, off, cell_lon, cell_lat
+            ])?;
+            while let Some(r) = rows.next()? {
+                let key = (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?);
+                let n = usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0);
+                let (min_lat, max_lat, min_d, max_d): (f64, f64, f64, f64) =
+                    (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
+                let (sum_lat, sum_d): (f64, f64) = (r.get(7)?, r.get(8)?);
+                let id: String = r.get(9)?;
+                let c = cells.entry(key).or_default();
+                if c.count == 0 {
+                    c.min_lat = min_lat;
+                    c.max_lat = max_lat;
+                    c.min_d = min_d;
+                    c.max_d = max_d;
+                    c.first_id = id;
+                } else {
+                    c.min_lat = c.min_lat.min(min_lat);
+                    c.max_lat = c.max_lat.max(max_lat);
+                    c.min_d = c.min_d.min(min_d);
+                    c.max_d = c.max_d.max(max_d);
+                }
+                c.count += n;
+                c.sum_lat += sum_lat;
+                c.sum_d += sum_d;
+            }
+        }
+        for c in cells.into_values() {
+            if c.count == 1 {
+                let w: WaypointRow = self.conn.query_row(
+                    "SELECT id, name, lat, lon, sym, note, created FROM waypoints WHERE id = ?1",
+                    [&c.first_id],
+                    waypoint_row,
+                )?;
+                items.push(MarkItem::Mark(w.into_waypoint()?));
+                continue;
+            }
+            let n = c.count as f64;
+            let cw = wrap_lon(w0 + c.min_d);
+            items.push(MarkItem::Cluster {
+                center: LatLon {
+                    lat: c.sum_lat / n,
+                    lon: wrap_lon(w0 + c.sum_d / n),
+                },
+                count: c.count,
+                south: c.min_lat,
+                west: cw,
+                north: c.max_lat,
+                east: cw + (c.max_d - c.min_d),
+            });
+        }
+        Ok(MarksInView { items, total })
     }
 
     pub fn list_marks_page(

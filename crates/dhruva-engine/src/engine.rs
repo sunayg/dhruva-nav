@@ -1853,6 +1853,17 @@ impl Engine {
         lock(&self.inner.aux).marks_in_box(south, west, north, east, limit)
     }
 
+    /// What the chart draws for the marks in `view`: every mark up to 300,
+    /// clusters above. Reads on the second connection (`core` is taken only
+    /// first, and let go, to learn the route being followed).
+    pub fn marks_in_view(
+        &self,
+        view: &crate::model::MarkView,
+    ) -> Result<crate::model::MarksInView> {
+        let active = self.active_route_id();
+        lock(&self.inner.aux).marks_in_view(view, active)
+    }
+
     /// One page of marks by name, with a name search. Reads on the second
     /// connection.
     pub fn list_marks_page(

@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -54,7 +54,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void deleteRoute({required String id});
 
-  void deleteTrack({required String id});
+  Future<void> deleteTrack({required String id});
 
   void deleteWaypoint({required String id});
 
@@ -69,9 +69,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   FollowStatusDto? followStatus();
 
-  RouteDto getRoute({required String id});
+  Future<RouteDto> getRoute({required String id});
 
-  TrackDto getTrack({required String id});
+  Future<TrackDto> getTrack({required String id});
 
   /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
   /// were left out because their position could not be written.
@@ -104,11 +104,22 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<ChartGroupDto> listChartGroups();
 
-  List<RouteSummaryDto> listRoutes();
+  /// One page of marks sorted by name, and how many marks match `query`
+  /// (a case-insensitive name search) in all. Async.
+  Future<MarkListDto> listMarksPage({
+    required int offset,
+    required int limit,
+    String? query,
+  });
 
-  List<TrackSummaryDto> listTracks();
+  /// One page of route summaries (no points) and the number of routes.
+  /// Async.
+  Future<RouteListDto> listRoutesPage({
+    required int offset,
+    required int limit,
+  });
 
-  List<WaypointDto> listWaypoints();
+  Future<List<TrackSummaryDto>> listTracks();
 
   /// Use a `WMM.COF` the user picked. A bad file is `BadFile`.
   Future<ModelInfoDto> loadMagneticModel({required String path});
@@ -129,6 +140,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Press MOB. Never an error: a failed save is shown in `save_error`.
   MobStateDto markMob();
+
+  /// The marks in a box (south, west, north, east in degrees), nearest the
+  /// centre first, at most `limit`, and how many the box holds in all.
+  /// `west > east` means the box crosses 180°. Async: it reads the file.
+  Future<MarkListDto> marksInBox({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    required int limit,
+  });
 
   /// Why a saved MOB could not be read back at start-up, if so.
   String? mobRestoreError();
@@ -941,6 +963,26 @@ class LatLonDto {
 
 enum MagZoneDto { normal, caution, blackout }
 
+/// Some marks and how many there are in all (more than are listed when the
+/// list was capped or paged).
+class MarkListDto {
+  final List<WaypointDto> marks;
+  final int total;
+
+  const MarkListDto({required this.marks, required this.total});
+
+  @override
+  int get hashCode => marks.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkListDto &&
+          runtimeType == other.runtimeType &&
+          marks == other.marks &&
+          total == other.total;
+}
+
 /// One reason the MOB alarm is on, oldest first.
 class MobCauseDto {
   final MobCauseKind kind;
@@ -1377,6 +1419,25 @@ class RouteDto {
           id == other.id &&
           name == other.name &&
           points == other.points;
+}
+
+/// One page of route summaries and the number of routes in all.
+class RouteListDto {
+  final List<RouteSummaryDto> routes;
+  final int total;
+
+  const RouteListDto({required this.routes, required this.total});
+
+  @override
+  int get hashCode => routes.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RouteListDto &&
+          runtimeType == other.runtimeType &&
+          routes == other.routes &&
+          total == other.total;
 }
 
 class RouteSummaryDto {

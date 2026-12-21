@@ -285,6 +285,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MagZoneDto dco_decode_mag_zone_dto(dynamic raw);
 
   @protected
+  MarkListDto dco_decode_mark_list_dto(dynamic raw);
+
+  @protected
   MobCauseDto dco_decode_mob_cause_dto(dynamic raw);
 
   @protected
@@ -376,6 +379,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RouteDto dco_decode_route_dto(dynamic raw);
+
+  @protected
+  RouteListDto dco_decode_route_list_dto(dynamic raw);
 
   @protected
   RouteSummaryDto dco_decode_route_summary_dto(dynamic raw);
@@ -763,6 +769,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MagZoneDto sse_decode_mag_zone_dto(SseDeserializer deserializer);
 
   @protected
+  MarkListDto sse_decode_mark_list_dto(SseDeserializer deserializer);
+
+  @protected
   MobCauseDto sse_decode_mob_cause_dto(SseDeserializer deserializer);
 
   @protected
@@ -880,6 +889,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RouteDto sse_decode_route_dto(SseDeserializer deserializer);
+
+  @protected
+  RouteListDto sse_decode_route_list_dto(SseDeserializer deserializer);
 
   @protected
   RouteSummaryDto sse_decode_route_summary_dto(SseDeserializer deserializer);
@@ -1382,6 +1394,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_mag_zone_dto(MagZoneDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_mark_list_dto(MarkListDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_mob_cause_dto(MobCauseDto self, SseSerializer serializer);
 
   @protected
@@ -1530,6 +1545,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_route_dto(RouteDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_route_list_dto(RouteListDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_route_summary_dto(
