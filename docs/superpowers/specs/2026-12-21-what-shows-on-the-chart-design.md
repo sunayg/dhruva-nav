@@ -1,6 +1,6 @@
 # What shows on the chart: groups, overlays and "Charts here" — design
 
-Date: 2026-12-21. Status: draft for the user's approval. Issue #20.
+Date: 2026-12-21. Status: approved by the user (2026-12-21). Issue #20.
 Replaces the draft `2026-12-21-auto-chart-groups-design.md`; everything
 the user decided there is kept here. Builds on chart groups and quilting
 (`2026-12-20-chart-groups-and-quilting-design.md`, PR #5) and on tides
@@ -394,18 +394,19 @@ Decided by the user:
   marked `type=overlay` in their metadata go on top of the other packs.
 - No see-through setting. Packs dim at Dusk and Night.
 - A pack starts off, unless the active group holds only packs, or the
-  pack is in a folder whose path contains "basemap". The on/off is a
+  pack is in a folder whose path contains "basemap", or no KAP or vector
+  chart overlaps it (see below). The on/off is a
   "Charts here" switch and lasts until the app closes.
 
 My calls, copying OpenCPN where it is clear:
 - Within each pass (ordinary, then `type=overlay`), the most detailed pack
   is drawn last, so it is on top (`gui/src/gl_chart_canvas.cpp:4674-4683`).
-- **Needs the user's yes: a pack with no chart under it starts on.**
-  Under the rule above, a pack in a mixed group starts off even where no
-  KAP or vector chart overlaps it. Today such a pack draws under All
+- **A pack with no chart under it starts on** (decided by the user,
+  2026-12-21, from review). Without this, a pack in a mixed group would
+  start off even where no KAP or vector chart overlaps it. Today such a pack draws under All
   charts (`quilt.rs:260-262`). After this change, at every start, that
   area would show only the GSHHG base map until the pack is switched on
-  again. That breaks "never blank". My call: a pack starts off only if a
+  again. That breaks "never blank". So a pack starts off only if a
   KAP or vector chart overlaps it (`kap_beside` in `quilt.rs:158-159`
   already works this out). A pack alone in its area starts on, as it
   draws today. This differs from OpenCPN.
@@ -512,7 +513,7 @@ store.
 | A pack fails to draw | Skipped for that tile, as today (`render_png`); charts below still show. |
 | App killed with charts switched off | They are all back on at the next start. |
 | A chart switched off where two overlapped; you pan to where it was the only chart | The base map shows there; the group button's mark and "Switch all back on" say why and undo it. |
-| A pack with no KAP or vector chart under it | Starts on, as it draws today (pending the user's yes). |
+| A pack with no KAP or vector chart under it | Starts on, as it draws today |
 | A folder below the active auto group's folder can't be read | "Can't be read": All charts shows, the saved id is kept. |
 | `set_active_chart_group` while a scan is installed | Waits for the install, check and save to finish, so the user's choice is not wiped. |
 | A switched-off chart's file goes away in a rescan | Its entry is dropped. |
@@ -629,13 +630,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
    still be picked. Keys stay fixed.
 9. One sheet for everything: Groups, Overlays, Charts here. The Tides
    switch moves there.
-
-## Waiting for the user
-
-- A pack with no KAP or vector chart overlapping it starts **on** (my
-  call, from review). Under decision 5's "starts off", such a pack, which
-  draws today, would show only the base map at every start. See "Packs
-  over the charts".
+10. A pack with no KAP or vector chart overlapping it starts on, as it
+    draws today ("Start on").
 
 ## Review
 
