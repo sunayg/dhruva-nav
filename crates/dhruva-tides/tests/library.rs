@@ -87,6 +87,8 @@ fn duplicate_higher_wins() {
     assert_eq!(st[0].stations, 1690);
     assert_eq!(st[1].stations, 1690);
     let europe = bx(35.0, -10.0, 60.0, 30.0);
+    assert!(l.station(&StationId("b#1".into())).is_none());
+    assert!(l.station(&StationId("a#1".into())).is_some());
     let got = l.stations_in(europe, T0, 300);
     assert!(!got.is_empty());
     assert!(got.iter().all(|s| s.info.id.0.starts_with("a#")));
@@ -241,19 +243,161 @@ fn unknown_zone_is_utc() {
 fn cache_bounded() {
     let (l, _) = lib();
     let world = bx(-90.0, -180.0, 90.0, 180.0);
-    // Reference stations come first in the listing.
-    let refs: Vec<_> = l
+    // Reference stations come first in the listing; take ones that predict.
+    let mut ok = 0;
+    for info in l
         .list_in(world, 10_000)
         .into_iter()
         .filter(|s| s.is_reference)
-        .map(|s| s.id)
-        .take(300)
-        .collect();
-    assert_eq!(refs.len(), 300);
-    for id in &refs {
-        let _ = l.predict(id, T0 + 86400, T0 + 86400 + 3600);
+    {
+        if l.predict(&info.id, T0 + 86400, T0 + 86400 + 3600).is_ok() {
+            ok += 1;
+            assert!(l.cached_constants() <= 256);
+            if ok == 300 {
+                break;
+            }
+        }
     }
-    assert!(l.cached_constants() <= 256);
-    assert!(l.cached_constants() > 0);
-    let _ = l.station(&refs[0]).expect("lookup");
+    assert_eq!(ok, 300);
+    assert_eq!(l.cached_constants(), 256);
+}
+
+fn idx_lib(name: &str) -> (TideLibrary, Vec<SourceStatus>) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/idx")
+        .join(name);
+    TideLibrary::load(&[SourceSpec {
+        key: "u".into(),
+        name: "Mine".into(),
+        path,
+    }])
+}
+
+const WORLD: Bounds = Bounds {
+    south: -90.0,
+    west: -180.0,
+    north: 90.0,
+    east: 180.0,
+};
+
+#[test]
+fn hidden_reference_is_not_listed_but_used() {
+    let (l, st) = idx_lib("hidden_ref.IDX");
+    assert!(st[0].error.is_none(), "{:?}", st[0].error);
+    assert_eq!(st[0].stations, 4, "hidden reference not counted");
+    let names = |v: Vec<String>| {
+        let mut v = v;
+        v.sort();
+        v
+    };
+    let listed = names(l.list_in(WORLD, 100).into_iter().map(|s| s.name).collect());
+    assert_eq!(
+        listed,
+        ["Hidden Ref Sub", "Lost Sub", "Second Sub", "Shown Harbour"]
+    );
+    let t = unix_s(2027, 6, 1, 0, 0);
+    let states = l.stations_in(WORLD, t, 100);
+    assert!(states.iter().all(|s| s.info.name != "Unlisted Harbour"));
+    assert!(states.iter().any(|s| s.info.name == "Hidden Ref Sub"));
+    // Lost Sub has no reference: skipped, not an error for the call.
+    assert!(states.iter().all(|s| s.info.name != "Lost Sub"));
+    // Station record 4 is the hidden one.
+    assert!(l.station(&StationId("u#4".into())).is_none());
+    let sub = l
+        .list_in(WORLD, 100)
+        .into_iter()
+        .find(|s| s.name == "Hidden Ref Sub")
+        .unwrap();
+    assert!(!sub.is_reference);
+    assert_eq!(sub.reference_name.as_deref(), Some("Unlisted Harbour"));
+    let p = l
+        .predict(&sub.id, t, t + 86400)
+        .expect("subordinate predicts");
+    assert_eq!(p.points.len(), 145);
+    let lost = l
+        .list_in(WORLD, 100)
+        .into_iter()
+        .find(|s| s.name == "Lost Sub")
+        .unwrap();
+    assert!(l.predict(&lost.id, t, t + 3600).is_err());
+}
+
+#[test]
+fn warnings_name_file_and_line() {
+    let (l, st) = idx_lib("bad_line.IDX");
+    assert!(st[0].error.is_none());
+    assert_eq!(st[0].warnings.len(), 1, "{:?}", st[0].warnings);
+    assert!(
+        st[0].warnings[0].contains("bad_line.IDX, line 3"),
+        "{:?}",
+        st[0].warnings
+    );
+    assert_eq!(st[0].stations, 2);
+    assert_eq!(l.list_in(WORLD, 10).len(), 2);
+}
+
+#[test]
+fn station_outside_table_years_is_skipped() {
+    let (l, _) = idx_lib("hidden_ref.IDX");
+    // The fixture's tables cover 2026 to 2028.
+    assert!(l.stations_in(WORLD, unix_s(2027, 6, 1, 0, 0), 100).len() >= 2);
+    assert!(
+        l.stations_in(WORLD, unix_s(1950, 6, 1, 0, 0), 100)
+            .is_empty()
+    );
+    let (b, _) = lib();
+    let sf = bx(37.78, -122.50, 37.82, -122.40);
+    assert!(b.stations_in(sf, unix_s(1500, 1, 1, 0, 0), 100).is_empty());
+}
+
+#[test]
+fn odd_bounds_do_not_hang() {
+    let (l, _) = lib();
+    let inf = f64::INFINITY;
+    assert!(l.list_in(bx(-inf, -inf, inf, inf), 5).is_empty());
+    assert!(l.list_in(bx(f64::NAN, 0.0, 10.0, 10.0), 5).is_empty());
+    assert!(l.list_in(bx(0.0, 0.0, f64::NAN, 10.0), 5).is_empty());
+    let huge = l.list_in(bx(-1e9, -1e9, 1e9, 1e9), 5);
+    assert_eq!(huge.len(), 5);
+    // East beyond 180 wraps: 170 to 190 is 170 to -170.
+    let got = l.list_in(bx(-20.0, 170.0, -10.0, 190.0), 10_000);
+    assert!(
+        got.iter().any(|s| s.pos.lon > -172.0 && s.pos.lon < -171.5),
+        "Apia"
+    );
+    assert!(
+        got.iter().any(|s| s.pos.lon > 178.0 && s.pos.lon < 178.8),
+        "Suva"
+    );
+}
+
+#[test]
+fn repeated_key_is_an_error() {
+    let (l, st) = TideLibrary::load(&[ticon_spec("k"), ticon_spec("k")]);
+    assert!(st[0].error.is_none());
+    assert_eq!(st[0].stations, 1690);
+    let e = st[1].error.as_deref().expect("error");
+    assert!(e.contains("used twice"), "{e}");
+    assert_eq!(st[1].stations, 0);
+    assert!(l.station(&StationId("k#1".into())).is_some());
+}
+
+#[test]
+fn extreme_times_are_invalid_input() {
+    let (l, _) = lib();
+    let id = l.list_in(WORLD, 1).remove(0).id;
+    for (a, b) in [
+        (i64::MIN, i64::MAX),
+        (0, i64::MAX),
+        (i64::MIN, 0),
+        (i64::MAX, i64::MIN),
+    ] {
+        assert!(
+            matches!(l.predict(&id, a, b), Err(TideError::InvalidInput(_))),
+            "{a} {b}"
+        );
+    }
+    // Near the end of i64: a window the right size must not overflow either.
+    let r = l.predict(&id, i64::MAX - 3600, i64::MAX);
+    assert!(r.is_err());
 }

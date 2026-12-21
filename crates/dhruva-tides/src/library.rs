@@ -127,6 +127,43 @@ fn cell(lat: f64, lon: f64) -> (i32, i32) {
     (lat.floor() as i32, lon.floor() as i32)
 }
 
+/// The box with latitudes inside ±90 and longitudes inside ±180 (a box
+/// that wraps, such as east 190, becomes west > east; one 360° wide or more
+/// is the whole circle). `None` for a NaN or infinite edge or south > north.
+fn normalise(b: Bounds) -> Option<Bounds> {
+    if ![b.south, b.west, b.north, b.east]
+        .iter()
+        .all(|x| x.is_finite())
+    {
+        return None;
+    }
+    let (south, north) = (b.south.max(-90.0), b.north.min(90.0));
+    if south > north {
+        return None;
+    }
+    if b.east - b.west >= 360.0 {
+        return Some(Bounds {
+            south,
+            west: -180.0,
+            north,
+            east: 180.0,
+        });
+    }
+    let wrap = |x: f64| {
+        if (-180.0..=180.0).contains(&x) {
+            x
+        } else {
+            (x + 180.0).rem_euclid(360.0) - 180.0
+        }
+    };
+    Some(Bounds {
+        south,
+        west: wrap(b.west),
+        north,
+        east: wrap(b.east),
+    })
+}
+
 /// Depth in metres from "(depth N ft)" or "(depth N m)"; 0 if the name has
 /// none, so a station without a depth counts as the shallowest.
 fn depth_m(name: &str) -> f64 {
@@ -176,14 +213,23 @@ impl TideLibrary {
                 warnings: Vec::new(),
             };
             let source = lib.sources.len();
-            let file = match open_data_file(&spec.path) {
-                Ok((file, warnings)) => {
-                    status.warnings = warnings.iter().map(|w| w.to_string()).collect();
-                    Some(file)
-                }
-                Err(e) => {
-                    status.error = Some(e.to_string());
-                    None
+            let file = if lib.sources.iter().any(|o| o.key == spec.key) {
+                status.error = Some(format!(
+                    "{}: the source key {} is used twice",
+                    spec.path.display(),
+                    spec.key
+                ));
+                None
+            } else {
+                match open_data_file(&spec.path) {
+                    Ok((file, warnings)) => {
+                        status.warnings = warnings.iter().map(|w| w.to_string()).collect();
+                        Some(file)
+                    }
+                    Err(e) => {
+                        status.error = Some(e.to_string());
+                        None
+                    }
                 }
             };
             if let Some(file) = &file {
@@ -294,10 +340,10 @@ impl TideLibrary {
     /// then subordinates; source priority, then record order), with current
     /// stations at the same place ordered shallowest first.
     fn ordered_in(&self, bounds: Bounds) -> Vec<usize> {
-        let (lat0, lat1) = (
-            bounds.south.max(-90.0).floor() as i32,
-            bounds.north.min(90.0).floor() as i32,
-        );
+        let Some(bounds) = normalise(bounds) else {
+            return Vec::new();
+        };
+        let (lat0, lat1) = (bounds.south.floor() as i32, bounds.north.floor() as i32);
         let lon_ranges: Vec<(i32, i32)> = if bounds.west <= bounds.east {
             vec![(bounds.west.floor() as i32, bounds.east.floor() as i32)]
         } else {
@@ -458,12 +504,15 @@ impl TideLibrary {
 
     /// The curve of a station from `from_s` to `to_s` (at most 8 days).
     pub fn predict(&self, id: &StationId, from_s: i64, to_s: i64) -> Result<Prediction, TideError> {
-        if to_s <= from_s {
+        let Some(span) = to_s.checked_sub(from_s) else {
+            return Err(TideError::InvalidInput("the window is too long".into()));
+        };
+        if span <= 0 {
             return Err(TideError::InvalidInput(
                 "the end is not after the start".into(),
             ));
         }
-        if to_s - from_s > MAX_WINDOW_S {
+        if span > MAX_WINDOW_S {
             return Err(TideError::InvalidInput(
                 "the window is longer than 8 days".into(),
             ));
@@ -472,11 +521,14 @@ impl TideLibrary {
             .entry(id)
             .ok_or_else(|| TideError::NotFound(id.0.clone()))?;
         let mut curve = self.curve(e)?;
-        let mut points = Vec::with_capacity(((to_s - from_s) / POINT_STEP_S + 1) as usize);
+        let mut points = Vec::with_capacity((span / POINT_STEP_S + 1) as usize);
         let mut t = from_s;
         while t <= to_s {
             points.push((t, curve.value(t)?));
-            t += POINT_STEP_S;
+            match t.checked_add(POINT_STEP_S) {
+                Some(n) => t = n,
+                None => break,
+            }
         }
         let events = curve.events(from_s, to_s)?;
         let tz = self.zone_of(e);
