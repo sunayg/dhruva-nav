@@ -111,6 +111,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
+  VariationDto dco_decode_box_autoadd_variation_dto(dynamic raw);
+
+  @protected
   WaypointDto dco_decode_box_autoadd_waypoint_dto(dynamic raw);
 
   @protected
@@ -219,6 +222,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<WaypointDto> dco_decode_list_waypoint_dto(dynamic raw);
 
   @protected
+  MagZoneDto dco_decode_mag_zone_dto(dynamic raw);
+
+  @protected
+  ModelInfoDto dco_decode_model_info_dto(dynamic raw);
+
+  @protected
   ObjectAttributeDto dco_decode_object_attribute_dto(dynamic raw);
 
   @protected
@@ -259,6 +268,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  VariationDto? dco_decode_opt_box_autoadd_variation_dto(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
@@ -304,6 +316,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  VariationDto dco_decode_variation_dto(dynamic raw);
 
   @protected
   WaypointDto dco_decode_waypoint_dto(dynamic raw);
@@ -406,6 +421,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  VariationDto sse_decode_box_autoadd_variation_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WaypointDto sse_decode_box_autoadd_waypoint_dto(SseDeserializer deserializer);
@@ -538,6 +558,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<WaypointDto> sse_decode_list_waypoint_dto(SseDeserializer deserializer);
 
   @protected
+  MagZoneDto sse_decode_mag_zone_dto(SseDeserializer deserializer);
+
+  @protected
+  ModelInfoDto sse_decode_model_info_dto(SseDeserializer deserializer);
+
+  @protected
   ObjectAttributeDto sse_decode_object_attribute_dto(
     SseDeserializer deserializer,
   );
@@ -596,6 +622,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  VariationDto? sse_decode_opt_box_autoadd_variation_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -639,6 +670,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  VariationDto sse_decode_variation_dto(SseDeserializer deserializer);
 
   @protected
   WaypointDto sse_decode_waypoint_dto(SseDeserializer deserializer);
@@ -774,6 +808,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_variation_dto(
+    VariationDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_waypoint_dto(
@@ -947,6 +987,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mag_zone_dto(MagZoneDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_model_info_dto(ModelInfoDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_object_attribute_dto(
     ObjectAttributeDto self,
     SseSerializer serializer,
@@ -1016,6 +1062,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_variation_dto(
+    VariationDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
     SseSerializer serializer,
@@ -1074,6 +1126,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_variation_dto(VariationDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_waypoint_dto(WaypointDto self, SseSerializer serializer);

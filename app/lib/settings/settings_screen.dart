@@ -13,6 +13,7 @@ import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
 import 'charts_list_screen.dart';
+import 'magnetic_section.dart';
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
 import 'vector_settings_section.dart';
@@ -44,6 +45,8 @@ class SettingsScreen extends StatefulWidget {
     required this.onModeChanged,
     required this.size,
     required this.onSizeChanged,
+    this.bearings,
+    this.onBearingsChanged,
     required this.mapCentre,
     this.platform,
   });
@@ -58,6 +61,11 @@ class SettingsScreen extends StatefulWidget {
   /// The Size choice now; the app sets the theme from it.
   final ValueListenable<UiSize> size;
   final ValueChanged<UiSize> onSizeChanged;
+
+  /// The Bearings choice now (True, Magnetic or Both); the app keeps it.
+  /// Without it the section keeps its own, for a screen shown alone.
+  final ValueListenable<BearingMode>? bearings;
+  final ValueChanged<BearingMode>? onBearingsChanged;
 
   /// Where the simulator starts: the centre of the chart.
   final LatLng Function() mapCentre;
@@ -87,6 +95,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _speed = TextEditingController(text: '5');
   final _course = TextEditingController(text: '0');
   String? _simError;
+
+  final _ownBearings = ValueNotifier(BearingMode.trueOnly);
 
   late final Future<String> _version = _platform.version();
 
@@ -136,6 +146,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _ownBearings.dispose();
     _pathController.dispose();
     _speed.dispose();
     _course.dispose();
@@ -439,6 +450,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text('Size', style: heading),
           const SizedBox(height: 8),
           _sizes(),
+          const SizedBox(height: 32),
+          MagneticSection(
+            api: _api,
+            platform: _platform,
+            bearings: widget.bearings ?? _ownBearings,
+            onBearingsChanged:
+                widget.onBearingsChanged ?? (b) => _ownBearings.value = b,
+          ),
           const SizedBox(height: 32),
           Text('Vector charts', style: heading),
           const SizedBox(height: 8),

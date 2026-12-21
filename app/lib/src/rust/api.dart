@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_ms`, `invalid`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -81,6 +81,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<WaypointDto> listWaypoints();
 
+  /// Use a `WMM.COF` the user picked. A bad file is `BadFile`.
+  Future<ModelInfoDto> loadMagneticModel({required String path});
+
+  ModelInfoDto magneticModel();
+
+  /// `None`: automatic (from the model).
+  double? manualVariation();
+
   /// The vector chart objects drawn at (`lat`, `lon`): points and lines
   /// within `radius_px` (pixels at map zoom `zoom`), areas holding it,
   /// with decoded attributes. Async, like `vector_tile`: it may load a
@@ -108,6 +116,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   void pushFix({required PositionFixDto fix});
 
   String? recordingTrack();
+
+  /// Back to the built-in model; deletes the user's file.
+  Future<ModelInfoDto> removeMagneticModel();
 
   Future<Uint8List> renderTile({
     required int z,
@@ -164,6 +175,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void setChartHidden({required String path, required bool hidden});
 
+  /// `Some`: a manual value, east positive, within 180 degrees
+  /// (else `InvalidInput`). `None`: automatic.
+  void setManualVariation({double? varDeg});
+
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
   void setS52Settings({required S52SettingsDto s});
@@ -176,6 +191,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String startTrack({required String name});
 
   void stopTrack();
+
+  VariationDto variationAt({required double lat, required double lon});
 
   /// The encoded draw list of one tile, or null when no vector chart is
   /// drawn there. Async (ruling R24): a cache miss builds the list, and
@@ -272,7 +289,18 @@ class BridgeError implements FrbException {
           message == other.message;
 }
 
-enum BridgeErrorKind { store, chart, notFound, notBoatGps, invalidInput, noFix }
+enum BridgeErrorKind {
+  store,
+  chart,
+  notFound,
+  notBoatGps,
+  invalidInput,
+  noFix,
+
+  /// A whole file is unusable (for example a bad `WMM.COF`); the message
+  /// names it.
+  badFile,
+}
 
 /// The cell the objects come from. `scale` is null when the cell gives
 /// none. `warning` is set when the cell is cancelled or some of its
@@ -472,16 +500,30 @@ class EngineEventDto {
   final AnchorStateDto? anchor;
   final FollowStatusDto? follow;
 
+  /// Variation at the boat (Fix only).
+  final VariationDto? var_;
+
+  /// The fix's course as a magnetic bearing (Fix only; `None` with no
+  /// course, no variation or in the blackout zone).
+  final double? cogMagDeg;
+
   const EngineEventDto({
     required this.kind,
     this.fix,
     this.anchor,
     this.follow,
+    this.var_,
+    this.cogMagDeg,
   });
 
   @override
   int get hashCode =>
-      kind.hashCode ^ fix.hashCode ^ anchor.hashCode ^ follow.hashCode;
+      kind.hashCode ^
+      fix.hashCode ^
+      anchor.hashCode ^
+      follow.hashCode ^
+      var_.hashCode ^
+      cogMagDeg.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -491,7 +533,9 @@ class EngineEventDto {
           kind == other.kind &&
           fix == other.fix &&
           anchor == other.anchor &&
-          follow == other.follow;
+          follow == other.follow &&
+          var_ == other.var_ &&
+          cogMagDeg == other.cogMagDeg;
 }
 
 enum EngineEventKind {
@@ -516,6 +560,11 @@ class FollowStatusDto {
   final PlatformInt64? etaMs;
   final bool finished;
 
+  /// `btw_deg` as a magnetic bearing; `None` with no variation or in the
+  /// blackout zone.
+  final double? btwMagDeg;
+  final VariationDto? var_;
+
   const FollowStatusDto({
     required this.nextIndex,
     required this.nextName,
@@ -524,6 +573,8 @@ class FollowStatusDto {
     required this.xteNm,
     this.etaMs,
     required this.finished,
+    this.btwMagDeg,
+    this.var_,
   });
 
   @override
@@ -534,7 +585,9 @@ class FollowStatusDto {
       btwDeg.hashCode ^
       xteNm.hashCode ^
       etaMs.hashCode ^
-      finished.hashCode;
+      finished.hashCode ^
+      btwMagDeg.hashCode ^
+      var_.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -547,7 +600,9 @@ class FollowStatusDto {
           btwDeg == other.btwDeg &&
           xteNm == other.xteNm &&
           etaMs == other.etaMs &&
-          finished == other.finished;
+          finished == other.finished &&
+          btwMagDeg == other.btwMagDeg &&
+          var_ == other.var_;
 }
 
 class GroupElementDto {
@@ -584,6 +639,52 @@ class LatLonDto {
           runtimeType == other.runtimeType &&
           lat == other.lat &&
           lon == other.lon;
+}
+
+enum MagZoneDto { normal, caution, blackout }
+
+/// The magnetic model in use.
+class ModelInfoDto {
+  final String name;
+  final double epoch;
+  final String coefDate;
+  final double validToYear;
+
+  /// The user's own `WMM.COF` is in use.
+  final bool fromFile;
+
+  /// Why the user's file was not used on start.
+  final String? fileError;
+
+  const ModelInfoDto({
+    required this.name,
+    required this.epoch,
+    required this.coefDate,
+    required this.validToYear,
+    required this.fromFile,
+    this.fileError,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      epoch.hashCode ^
+      coefDate.hashCode ^
+      validToYear.hashCode ^
+      fromFile.hashCode ^
+      fileError.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelInfoDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          epoch == other.epoch &&
+          coefDate == other.coefDate &&
+          validToYear == other.validToYear &&
+          fromFile == other.fromFile &&
+          fileError == other.fileError;
 }
 
 /// One attribute of a chart object: acronym, readable name, decoded value.
@@ -912,6 +1013,56 @@ class TrackSummaryDto {
           name == other.name &&
           startedMs == other.startedMs &&
           lengthNm == other.lengthNm;
+}
+
+/// The variation at a place and time. `uncertainty_deg` can be infinite or
+/// NaN in the blackout zone.
+class VariationDto {
+  /// Degrees, east positive.
+  final double varDeg;
+  final double annualChangeDeg;
+  final MagZoneDto zone;
+  final double uncertaintyDeg;
+  final bool manual;
+  final bool expired;
+  final bool dateSuspect;
+  final String modelName;
+
+  const VariationDto({
+    required this.varDeg,
+    required this.annualChangeDeg,
+    required this.zone,
+    required this.uncertaintyDeg,
+    required this.manual,
+    required this.expired,
+    required this.dateSuspect,
+    required this.modelName,
+  });
+
+  @override
+  int get hashCode =>
+      varDeg.hashCode ^
+      annualChangeDeg.hashCode ^
+      zone.hashCode ^
+      uncertaintyDeg.hashCode ^
+      manual.hashCode ^
+      expired.hashCode ^
+      dateSuspect.hashCode ^
+      modelName.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VariationDto &&
+          runtimeType == other.runtimeType &&
+          varDeg == other.varDeg &&
+          annualChangeDeg == other.annualChangeDeg &&
+          zone == other.zone &&
+          uncertaintyDeg == other.uncertaintyDeg &&
+          manual == other.manual &&
+          expired == other.expired &&
+          dateSuspect == other.dateSuspect &&
+          modelName == other.modelName;
 }
 
 class WaypointDto {

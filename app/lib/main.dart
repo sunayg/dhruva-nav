@@ -73,7 +73,7 @@ typedef _Started = ({
   DeviceGps gps,
   ColourModeDto mode,
   ColourModeStore modeStore,
-  ({UiSize size, bool instrumentsFolded}) ui,
+  ({UiSize size, bool instrumentsFolded, BearingMode bearings}) ui,
   UiPrefsStore uiStore,
 });
 
@@ -137,6 +137,7 @@ class _BootAppState extends State<BootApp> {
           modeStore: started.modeStore,
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
+          initialBearings: started.ui.bearings,
           uiPrefsStore: started.uiStore,
         );
       }

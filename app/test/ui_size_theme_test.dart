@@ -12,9 +12,12 @@ import 'fakes/fake_engine_api.dart';
 
 class FakeUiPrefsStore implements UiPrefsStore {
   final sizes = <UiSize>[];
+  final bearings = <BearingMode>[];
   final folds = <bool>[];
   @override
   Future<void> saveSize(UiSize size) async => sizes.add(size);
+  @override
+  Future<void> saveBearings(BearingMode mode) async => bearings.add(mode);
   @override
   Future<void> saveInstrumentsFolded(bool folded) async => folds.add(folded);
 }
@@ -82,6 +85,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.sizes, [UiSize.compact]);
     expect(sizesAt(tester, const Key('size_compact')), DhruvaSizes.compact);
+  });
+
+  Future<void> openSettings(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('changing_bearings_saves_it', (tester) async {
+    final store = FakeUiPrefsStore();
+    await tester.pumpWidget(DhruvaApp(api: api, uiPrefsStore: store));
+    await tester.pump(const Duration(milliseconds: 100));
+    await openSettings(tester);
+    final both = find.byKey(const Key('bearings_both'));
+    await tester.ensureVisible(both);
+    await tester.tap(both);
+    await tester.pumpAndSettle();
+    expect(store.bearings, [BearingMode.both]);
+    expect(tester.widget(both), isA<FilledButton>());
+  });
+
+  testWidgets('app_uses_saved_bearings', (tester) async {
+    await tester.pumpWidget(
+      DhruvaApp(api: api, initialBearings: BearingMode.magnetic),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await openSettings(tester);
+    expect(
+      tester.widget(find.byKey(const Key('bearings_magnetic'))),
+      isA<FilledButton>(),
+    );
+    expect(
+      tester.widget(find.byKey(const Key('bearings_trueOnly'))),
+      isA<OutlinedButton>(),
+    );
   });
 
   testWidgets('fold_is_saved', (tester) async {

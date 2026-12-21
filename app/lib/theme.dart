@@ -23,6 +23,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.panel,
     required this.bannerBackground,
     required this.bannerText,
+    required this.warning,
   });
 
   /// Boat icon fill and outline.
@@ -35,6 +36,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   /// SIMULATOR banner.
   final Color bannerBackground;
   final Color bannerText;
+
+  /// Cautions that are not alarms (for example a compass that may be
+  /// unreliable). Night uses a brighter red, never another hue.
+  final Color warning;
 
   @override
   DhruvaColors copyWith() => this;
@@ -52,6 +57,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
         t,
       )!,
       bannerText: Color.lerp(bannerText, other.bannerText, t)!,
+      warning: Color.lerp(warning, other.warning, t)!,
     );
   }
 }
@@ -247,6 +253,7 @@ abstract final class DhruvaTheme {
         panel: Color(0xE6F4F4F0),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
+        warning: Color(0xFF8A5300),
       ),
     ),
     ColourModeDto.dusk => _build(
@@ -263,6 +270,7 @@ abstract final class DhruvaTheme {
         panel: Color(0xE61A2226),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
+        warning: Color(0xFFFFB300),
       ),
     ),
     ColourModeDto.night => _build(
@@ -279,6 +287,7 @@ abstract final class DhruvaTheme {
         panel: Color(0xE6000000),
         bannerBackground: _black,
         bannerText: nightRed,
+        warning: Color(0xFFFF0000),
       ),
     ),
   };

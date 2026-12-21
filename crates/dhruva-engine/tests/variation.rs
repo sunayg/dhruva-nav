@@ -10,7 +10,7 @@ use chrono::{TimeZone, Utc};
 use common::{FakeClock, config, drain, fix_at, open};
 use dhruva_core::{LatLon, MagZone, WmmModel, decimal_year};
 use dhruva_engine::{
-    EngineError, EngineEvent, ModelSource, Route, Variation, VariationSource, Waypoint,
+    EngineError, EngineEvent, ModelSource, Route, SimConfig, Variation, VariationSource, Waypoint,
 };
 use tempfile::TempDir;
 
@@ -272,4 +272,46 @@ fn file_gone_bad_between_runs_falls_back_and_says_so() {
     assert_eq!(info.source, ModelSource::Bundled);
     assert!(info.file_error.unwrap().contains("WMM.COF"));
     assert!(e.variation_at(here()).var_deg.is_finite());
+}
+
+#[test]
+fn simulator_fix_has_var_with_a_1970_clock() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::at(Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap());
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.set_simulator(Some(SimConfig {
+        start: here(),
+        sog_kn: 3.0,
+        cog_deg: 90.0,
+    }));
+    clock.advance(1);
+    e.tick();
+    let var = drain(&rx)
+        .into_iter()
+        .find_map(|ev| match ev {
+            EngineEvent::Fix { var, .. } => Some(var),
+            _ => None,
+        })
+        .expect("a Fix event");
+    let v = var.expect("a variation");
+    assert!(v.var_deg.is_finite());
+    assert!(v.date_suspect);
+}
+
+#[test]
+fn saved_copy_is_the_text_that_was_checked() {
+    // The saved file is made from the text that was parsed, so what is in
+    // the data folder always loads as the model in use.
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::at(day(2026, 7, 1));
+    let e = open(config(dir.path(), &clock));
+    let src = dir.path().join("mine.COF");
+    std::fs::write(&src, bundled_text()).unwrap();
+    e.load_magnetic_model(&src).unwrap();
+    // Changing the source afterwards does not touch the saved copy.
+    std::fs::write(&src, "garbage\n").unwrap();
+    let saved = std::fs::read_to_string(dir.path().join("data/WMM.COF")).unwrap();
+    assert_eq!(saved, bundled_text());
+    assert!(!dir.path().join("data/WMM.COF.tmp").exists());
 }

@@ -403,6 +403,10 @@ struct Inner {
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
+    /// Held for a whole load or remove of the magnetic model file, so the
+    /// file and the model in use stay together. Never taken while `core`
+    /// is held.
+    model_files: Mutex<()>,
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
 }
 
@@ -430,6 +434,11 @@ fn bundled_state(file_error: Option<String>) -> ModelState {
 /// Read a user's `WMM.COF`. The error names the file. A model older than
 /// the bundled one is refused: it would make the variation worse.
 fn read_model_file(path: &Path) -> std::result::Result<WmmModel, String> {
+    read_model_text(path).map(|(model, _)| model)
+}
+
+/// Like `read_model_file`, and also the text that was checked.
+fn read_model_text(path: &Path) -> std::result::Result<(WmmModel, String), String> {
     let shown = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
     let model = WmmModel::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
@@ -441,7 +450,7 @@ fn read_model_file(path: &Path) -> std::result::Result<WmmModel, String> {
             bundled.epoch()
         ));
     }
-    Ok(model)
+    Ok((model, text))
 }
 
 /// The model to start with: the user's file if there is one and it is good,
@@ -861,6 +870,7 @@ impl Engine {
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
+            model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
         });
 
@@ -1470,11 +1480,12 @@ impl Engine {
     /// folder. A file that does not parse, or is older than the bundled
     /// model, is refused (`BadFile`) and nothing changes.
     pub fn load_magnetic_model(&self, src: &Path) -> Result<ModelInfo> {
-        let model = read_model_file(src).map_err(EngineError::BadFile)?;
-        // Copy to a temporary name first so a failed copy leaves the old
-        // file alone.
+        let _files = lock(&self.inner.model_files);
+        let (model, text) = read_model_text(src).map_err(EngineError::BadFile)?;
+        // Write the text that was checked to a temporary name first so a
+        // failed write leaves the old file alone.
         let tmp = self.inner.model_path.with_extension("COF.tmp");
-        std::fs::copy(src, &tmp)
+        std::fs::write(&tmp, text)
             .and_then(|_| std::fs::rename(&tmp, &self.inner.model_path))
             .map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
@@ -1494,6 +1505,7 @@ impl Engine {
 
     /// Go back to the bundled model and delete the user's file.
     pub fn remove_magnetic_model(&self) -> Result<ModelInfo> {
+        let _files = lock(&self.inner.model_files);
         match std::fs::remove_file(&self.inner.model_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

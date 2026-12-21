@@ -396,6 +396,72 @@ class FakeEngineApi extends EngineApi {
     boat = v;
   }
 
+  /// Magnetic variation. [magVar] is what the model gives; a manual value
+  /// replaces it.
+  double magVar = -1.2;
+  MagZoneDto magZone = MagZoneDto.normal;
+  double? manual;
+  final manualVarSet = <double?>[];
+  BridgeError? failSetManualVar;
+  ModelInfoDto modelInfo = const ModelInfoDto(
+    name: 'WMM-2025',
+    epoch: 2025.0,
+    coefDate: '11/13/2024',
+    validToYear: 2030.0,
+    fromFile: false,
+  );
+  final loadedModels = <String>[];
+  int removedModels = 0;
+  BridgeError? failLoadModel;
+  @override
+  VariationDto variationAt(double lat, double lon) => VariationDto(
+    varDeg: manual ?? magVar,
+    annualChangeDeg: manual == null ? 0.1 : 0,
+    zone: manual == null ? magZone : MagZoneDto.normal,
+    uncertaintyDeg: manual == null ? 0.5 : 0,
+    manual: manual != null,
+    expired: false,
+    dateSuspect: false,
+    modelName: manual == null ? modelInfo.name : 'Manual',
+  );
+  @override
+  ModelInfoDto magneticModel() => modelInfo;
+  @override
+  Future<ModelInfoDto> loadMagneticModel(String path) async {
+    if (failLoadModel != null) throw failLoadModel!;
+    loadedModels.add(path);
+    modelInfo = ModelInfoDto(
+      name: 'WMM-2025',
+      epoch: 2025.0,
+      coefDate: '11/13/2024',
+      validToYear: 2030.0,
+      fromFile: true,
+    );
+    return modelInfo;
+  }
+
+  @override
+  Future<ModelInfoDto> removeMagneticModel() async {
+    removedModels++;
+    modelInfo = const ModelInfoDto(
+      name: 'WMM-2025',
+      epoch: 2025.0,
+      coefDate: '11/13/2024',
+      validToYear: 2030.0,
+      fromFile: false,
+    );
+    return modelInfo;
+  }
+
+  @override
+  double? manualVariation() => manual;
+  @override
+  void setManualVariation(double? varDeg) {
+    if (failSetManualVar != null) throw failSetManualVar!;
+    manualVarSet.add(varDeg);
+    manual = varDeg;
+  }
+
   /// Every arm call as (at, radius). Like the engine, a successful arm
   /// emits Watching at 0 m (no fix yet) and saves the config.
   final arms = <(LatLonDto?, double)>[];

@@ -47,6 +47,8 @@ class ChartScreen extends StatefulWidget {
     required this.onSetMode,
     required this.sizeListenable,
     required this.onSetSize,
+    this.bearingsListenable,
+    this.onSetBearings,
     required this.foldedListenable,
     required this.onSetFolded,
     this.mapController,
@@ -71,6 +73,10 @@ class ChartScreen extends StatefulWidget {
   /// The Size choice, for Settings, and the way to set it.
   final ValueListenable<UiSize> sizeListenable;
   final ValueChanged<UiSize> onSetSize;
+
+  /// The Bearings choice (True, Magnetic or Both) and the way to change it.
+  final ValueListenable<BearingMode>? bearingsListenable;
+  final ValueChanged<BearingMode>? onSetBearings;
 
   /// Whether the instrument strip is folded (Compact only), and the way to
   /// fold or unfold it.
@@ -709,6 +715,8 @@ class _ChartScreenState extends State<ChartScreen> {
           onModeChanged: widget.onSetMode,
           size: widget.sizeListenable,
           onSizeChanged: widget.onSetSize,
+          bearings: widget.bearingsListenable,
+          onBearingsChanged: widget.onSetBearings,
           mapCentre: () => _mapReady
               ? _map.camera.center
               : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos)),

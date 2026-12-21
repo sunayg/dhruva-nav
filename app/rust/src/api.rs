@@ -9,11 +9,12 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
-use dhruva_core::{ColourMode, LatLon};
+use dhruva_core::{ColourMode, LatLon, MagZone};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route,
-    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Waypoint,
+    EngineEvent, FixSource, FollowStatus, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt,
+    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
+    VariationSource, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -36,6 +37,9 @@ pub enum BridgeErrorKind {
     NotBoatGps,
     InvalidInput,
     NoFix,
+    /// A whole file is unusable (for example a bad `WMM.COF`); the message
+    /// names it.
+    BadFile,
 }
 
 #[derive(Debug, Clone)]
@@ -51,8 +55,8 @@ impl From<EngineError> for BridgeError {
             EngineError::Chart(_) => BridgeErrorKind::Chart,
             EngineError::NotFound => BridgeErrorKind::NotFound,
             EngineError::NotBoatGps => BridgeErrorKind::NotBoatGps,
-            // Until the bridge has its own BadFile kind (a later task).
-            EngineError::InvalidInput(_) | EngineError::BadFile(_) => BridgeErrorKind::InvalidInput,
+            EngineError::InvalidInput(_) => BridgeErrorKind::InvalidInput,
+            EngineError::BadFile(_) => BridgeErrorKind::BadFile,
             EngineError::NoFix => BridgeErrorKind::NoFix,
         };
         BridgeError {
@@ -277,10 +281,15 @@ pub struct FollowStatusDto {
     pub xte_nm: f64,
     pub eta_ms: Option<i64>,
     pub finished: bool,
+    /// `btw_deg` as a magnetic bearing; `None` with no variation or in the
+    /// blackout zone.
+    pub btw_mag_deg: Option<f64>,
+    pub var: Option<VariationDto>,
 }
 
 impl From<FollowStatus> for FollowStatusDto {
     fn from(s: FollowStatus) -> Self {
+        let btw_mag_deg = s.var.as_ref().and_then(|v| v.to_magnetic(s.btw_deg));
         FollowStatusDto {
             next_index: u32::try_from(s.next_index).unwrap_or(u32::MAX),
             next_name: s.next_name,
@@ -289,6 +298,83 @@ impl From<FollowStatus> for FollowStatusDto {
             xte_nm: s.xte_nm,
             eta_ms: s.eta.map(|t| t.timestamp_millis()),
             finished: s.finished,
+            btw_mag_deg,
+            var: s.var.map(Into::into),
+        }
+    }
+}
+
+// Magnetic variation.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagZoneDto {
+    Normal,
+    Caution,
+    Blackout,
+}
+
+impl From<MagZone> for MagZoneDto {
+    fn from(z: MagZone) -> Self {
+        match z {
+            MagZone::Normal => MagZoneDto::Normal,
+            MagZone::Caution => MagZoneDto::Caution,
+            MagZone::Blackout => MagZoneDto::Blackout,
+        }
+    }
+}
+
+/// The variation at a place and time. `uncertainty_deg` can be infinite or
+/// NaN in the blackout zone.
+#[derive(Debug, Clone)]
+pub struct VariationDto {
+    /// Degrees, east positive.
+    pub var_deg: f64,
+    pub annual_change_deg: f64,
+    pub zone: MagZoneDto,
+    pub uncertainty_deg: f64,
+    pub manual: bool,
+    pub expired: bool,
+    pub date_suspect: bool,
+    pub model_name: String,
+}
+
+impl From<Variation> for VariationDto {
+    fn from(v: Variation) -> Self {
+        VariationDto {
+            var_deg: v.var_deg,
+            annual_change_deg: v.annual_change_deg,
+            zone: v.zone.into(),
+            uncertainty_deg: v.uncertainty_deg,
+            manual: v.manual,
+            expired: v.expired,
+            date_suspect: v.date_suspect,
+            model_name: v.model_name,
+        }
+    }
+}
+
+/// The magnetic model in use.
+#[derive(Debug, Clone)]
+pub struct ModelInfoDto {
+    pub name: String,
+    pub epoch: f64,
+    pub coef_date: String,
+    pub valid_to_year: f64,
+    /// The user's own `WMM.COF` is in use.
+    pub from_file: bool,
+    /// Why the user's file was not used on start.
+    pub file_error: Option<String>,
+}
+
+impl From<ModelInfo> for ModelInfoDto {
+    fn from(m: ModelInfo) -> Self {
+        ModelInfoDto {
+            name: m.name,
+            epoch: m.epoch,
+            coef_date: m.coef_date,
+            valid_to_year: m.valid_to_year,
+            from_file: m.source == ModelSource::File,
+            file_error: m.file_error,
         }
     }
 }
@@ -699,6 +785,11 @@ pub struct EngineEventDto {
     pub fix: Option<PositionFixDto>,
     pub anchor: Option<AnchorStateDto>,
     pub follow: Option<FollowStatusDto>,
+    /// Variation at the boat (Fix only).
+    pub var: Option<VariationDto>,
+    /// The fix's course as a magnetic bearing (Fix only; `None` with no
+    /// course, no variation or in the blackout zone).
+    pub cog_mag_deg: Option<f64>,
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -708,10 +799,17 @@ impl From<EngineEvent> for EngineEventDto {
             fix: None,
             anchor: None,
             follow: None,
+            var: None,
+            cog_mag_deg: None,
         };
         match e {
-            EngineEvent::Fix { fix: f, .. } => {
+            EngineEvent::Fix { fix: f, var } => {
                 d.kind = EngineEventKind::Fix;
+                d.cog_mag_deg = match (&var, f.cog_deg) {
+                    (Some(v), Some(c)) => v.to_magnetic(c),
+                    _ => None,
+                };
+                d.var = var.map(Into::into);
                 d.fix = Some(f.into());
             }
             EngineEvent::Anchor(s) => {
@@ -1085,6 +1183,51 @@ impl DhruvaEngine {
 
     // Boat GPS.
 
+    // Magnetic variation.
+
+    #[frb(sync)]
+    pub fn variation_at(&self, lat: f64, lon: f64) -> VariationDto {
+        self.engine.variation_at(LatLon { lat, lon }).into()
+    }
+
+    #[frb(sync)]
+    pub fn magnetic_model(&self) -> ModelInfoDto {
+        self.engine.magnetic_model().into()
+    }
+
+    /// Use a `WMM.COF` the user picked. A bad file is `BadFile`.
+    pub fn load_magnetic_model(&self, path: String) -> Result<ModelInfoDto, BridgeError> {
+        Ok(self
+            .engine
+            .load_magnetic_model(&PathBuf::from(path))?
+            .into())
+    }
+
+    /// Back to the built-in model; deletes the user's file.
+    pub fn remove_magnetic_model(&self) -> Result<ModelInfoDto, BridgeError> {
+        Ok(self.engine.remove_magnetic_model()?.into())
+    }
+
+    /// `None`: automatic (from the model).
+    #[frb(sync)]
+    pub fn manual_variation(&self) -> Option<f64> {
+        match self.engine.variation_source() {
+            VariationSource::Auto => None,
+            VariationSource::Manual { var_deg } => Some(var_deg),
+        }
+    }
+
+    /// `Some`: a manual value, east positive, within 180 degrees
+    /// (else `InvalidInput`). `None`: automatic.
+    #[frb(sync)]
+    pub fn set_manual_variation(&self, var_deg: Option<f64>) -> Result<(), BridgeError> {
+        let s = match var_deg {
+            None => VariationSource::Auto,
+            Some(var_deg) => VariationSource::Manual { var_deg },
+        };
+        Ok(self.engine.set_variation_source(s)?)
+    }
+
     #[frb(sync)]
     pub fn boat_gps(&self) -> Option<bool> {
         self.engine.boat_gps()
@@ -1267,6 +1410,82 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert_eq!(k, EngineEventKind::ChartsChanged);
+    }
+
+    fn var_of(var_deg: f64, zone: MagZone) -> Variation {
+        Variation {
+            var_deg,
+            annual_change_deg: 0.0,
+            zone,
+            uncertainty_deg: f64::INFINITY,
+            manual: false,
+            expired: false,
+            date_suspect: false,
+            model_name: "WMM-2025".into(),
+        }
+    }
+
+    fn follow(btw_deg: f64, var: Option<Variation>) -> FollowStatus {
+        FollowStatus {
+            next_index: 1,
+            next_name: "B".into(),
+            dtw_nm: 3.0,
+            btw_deg,
+            xte_nm: 0.0,
+            eta: None,
+            finished: false,
+            var,
+        }
+    }
+
+    #[test]
+    fn follow_dto_has_magnetic_btw() {
+        let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Normal))));
+        assert_eq!(d.btw_mag_deg, Some(3.0));
+        assert_eq!(d.var.unwrap().var_deg, 5.0);
+        let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Blackout))));
+        assert_eq!(d.btw_mag_deg, None);
+        // The value still goes through, with its zone and a non-finite error.
+        let v = d.var.unwrap();
+        assert_eq!(v.zone, MagZoneDto::Blackout);
+        assert!(v.uncertainty_deg.is_infinite());
+        assert_eq!(FollowStatusDto::from(follow(10.0, None)).btw_mag_deg, None);
+    }
+
+    #[test]
+    fn fix_event_has_magnetic_cog() {
+        let fix = PositionFix {
+            pos: LatLon {
+                lat: 50.0,
+                lon: 0.0,
+            },
+            sog_kn: Some(5.0),
+            cog_deg: Some(358.0),
+            accuracy_m: None,
+            time: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            source: FixSource::Device,
+        };
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix: fix.clone(),
+            var: Some(var_of(5.0, MagZone::Normal)),
+        });
+        assert_eq!(d.cog_mag_deg, Some(3.0));
+        assert!(d.var.is_some());
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix: fix.clone(),
+            var: Some(var_of(5.0, MagZone::Blackout)),
+        });
+        assert_eq!(d.cog_mag_deg, None);
+        let d = EngineEventDto::from(EngineEvent::Fix { fix, var: None });
+        assert_eq!(d.cog_mag_deg, None);
+        assert!(d.var.is_none());
+    }
+
+    #[test]
+    fn bad_file_has_its_own_kind() {
+        let e = BridgeError::from(EngineError::BadFile("x.COF: bad".into()));
+        assert_eq!(e.kind, BridgeErrorKind::BadFile);
+        assert!(e.message.contains("x.COF"));
     }
 
     fn sim(lat: f64, lon: f64, sog_kn: f64, cog_deg: f64) -> SimConfigDto {

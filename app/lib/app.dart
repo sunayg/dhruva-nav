@@ -30,12 +30,14 @@ class DhruvaApp extends StatefulWidget {
     this.modeStore,
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
+    this.initialBearings = BearingMode.trueOnly,
     this.uiPrefsStore,
   });
 
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;
   final bool initialInstrumentsFolded;
+  final BearingMode initialBearings;
 
   /// Where those are saved; none in tests.
   final UiPrefsStore? uiPrefsStore;
@@ -63,6 +65,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
   late ColourModeDto _mode = widget.initialMode;
   late final _modeNotifier = ValueNotifier(widget.initialMode);
   late final _sizeNotifier = ValueNotifier(widget.initialSize);
+  late final _bearingsNotifier = ValueNotifier(widget.initialBearings);
   late final _foldedNotifier = ValueNotifier(widget.initialInstrumentsFolded);
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
@@ -85,6 +88,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _watch.dispose();
     _modeNotifier.dispose();
     _sizeNotifier.dispose();
+    _bearingsNotifier.dispose();
     _foldedNotifier.dispose();
     super.dispose();
   }
@@ -105,6 +109,11 @@ class _DhruvaAppState extends State<DhruvaApp> {
   void _setSize(UiSize s) {
     setState(() => _sizeNotifier.value = s);
     _save(widget.uiPrefsStore?.saveSize(s), 'Size');
+  }
+
+  void _setBearings(BearingMode b) {
+    _bearingsNotifier.value = b;
+    _save(widget.uiPrefsStore?.saveBearings(b), 'Bearings');
   }
 
   void _setFolded(bool folded) {
@@ -156,6 +165,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
       onSetMode: _setMode,
       sizeListenable: _sizeNotifier,
       onSetSize: _setSize,
+      bearingsListenable: _bearingsNotifier,
+      onSetBearings: _setBearings,
       foldedListenable: _foldedNotifier,
       onSetFolded: _setFolded,
       mapController: widget.mapController,

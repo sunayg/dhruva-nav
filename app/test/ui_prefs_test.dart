@@ -40,4 +40,18 @@ void main() {
     expect(prefs.size, UiSize.auto, reason: 'unknown');
     expect(prefs.instrumentsFolded, isFalse, reason: 'unknown');
   });
+
+  test('bearing_mode_file_round_trip', () async {
+    final dir = await Directory.systemTemp.createTemp('dhruva-ui');
+    addTearDown(() => dir.delete(recursive: true));
+
+    expect((await FileUiPrefsStore.load(dir)).bearings, BearingMode.trueOnly);
+    final store = FileUiPrefsStore(dir);
+    for (final b in BearingMode.values) {
+      await store.saveBearings(b);
+      expect((await FileUiPrefsStore.load(dir)).bearings, b);
+    }
+    await File('${dir.path}/bearings').writeAsString('sideways');
+    expect((await FileUiPrefsStore.load(dir)).bearings, BearingMode.trueOnly);
+  });
 }

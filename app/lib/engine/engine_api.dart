@@ -118,6 +118,23 @@ abstract class EngineApi {
   bool? boatGps();
   void setBoatGps(bool v);
 
+  // Magnetic variation.
+  VariationDto variationAt(double lat, double lon);
+  ModelInfoDto magneticModel();
+
+  /// Use a `WMM.COF` the user picked. A bad file throws a [BridgeError] of
+  /// kind `badFile` whose message names it.
+  Future<ModelInfoDto> loadMagneticModel(String path);
+
+  /// Back to the built-in model; deletes the user's file.
+  Future<ModelInfoDto> removeMagneticModel();
+
+  /// Null: automatic (from the model).
+  double? manualVariation();
+
+  /// East positive; null for automatic.
+  void setManualVariation(double? varDeg);
+
   // Anchor watch.
   void armAnchor(LatLonDto? at, double radiusM);
   void disarmAnchor();
@@ -308,6 +325,22 @@ class BridgeEngineApi extends EngineApi {
   bool? boatGps() => _engine.boatGps();
   @override
   void setBoatGps(bool v) => _engine.setBoatGps(v: v);
+
+  @override
+  VariationDto variationAt(double lat, double lon) =>
+      _engine.variationAt(lat: lat, lon: lon);
+  @override
+  ModelInfoDto magneticModel() => _engine.magneticModel();
+  @override
+  Future<ModelInfoDto> loadMagneticModel(String path) =>
+      _engine.loadMagneticModel(path: path);
+  @override
+  Future<ModelInfoDto> removeMagneticModel() => _engine.removeMagneticModel();
+  @override
+  double? manualVariation() => _engine.manualVariation();
+  @override
+  void setManualVariation(double? varDeg) =>
+      _engine.setManualVariation(varDeg: varDeg);
 
   @override
   void armAnchor(LatLonDto? at, double radiusM) =>

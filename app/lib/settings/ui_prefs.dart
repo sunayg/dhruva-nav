@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// How big the controls are, and whether the instrument strip is folded.
-/// Both are kept across launches, like the colour mode.
+/// How big the controls are, whether the instrument strip is folded, and
+/// which bearings are shown. All are kept across launches, like the colour mode.
 library;
 
 import 'dart:io';
@@ -10,6 +10,10 @@ import 'package:flutter/foundation.dart';
 
 /// The user's Size choice.
 enum UiSize { auto, comfortable, compact }
+
+/// Which bearings are shown: true, magnetic, or both. A display choice
+/// only: nothing in the engine depends on it.
+enum BearingMode { trueOnly, magnetic, both }
 
 /// What is drawn: Comfortable is the touch-first size, Compact gives the
 /// chart more room.
@@ -30,6 +34,7 @@ UiDensity resolveUiSize(UiSize choice, TargetPlatform platform) =>
 
 abstract class UiPrefsStore {
   Future<void> saveSize(UiSize size);
+  Future<void> saveBearings(BearingMode mode);
   Future<void> saveInstrumentsFolded(bool folded);
 }
 
@@ -40,20 +45,24 @@ class FileUiPrefsStore implements UiPrefsStore {
   final Directory dataDir;
 
   static File _sizeFile(Directory dir) => File('${dir.path}/ui_size');
+  static File _bearingsFile(Directory dir) => File('${dir.path}/bearings');
   static File _foldedFile(Directory dir) =>
       File('${dir.path}/instruments_folded');
 
   /// The saved values; Auto and unfolded for any missing, unreadable or
   /// unknown value. Never throws.
-  static Future<({UiSize size, bool instrumentsFolded})> load(
-    Directory dataDir,
-  ) async {
+  static Future<({UiSize size, bool instrumentsFolded, BearingMode bearings})>
+  load(Directory dataDir) async {
     final size = await _read(_sizeFile(dataDir));
     final folded = await _read(_foldedFile(dataDir));
+    final bearings = await _read(_bearingsFile(dataDir));
     return (
       size:
           UiSize.values.where((s) => s.name == size).firstOrNull ?? UiSize.auto,
       instrumentsFolded: folded == 'true',
+      bearings:
+          BearingMode.values.where((b) => b.name == bearings).firstOrNull ??
+          BearingMode.trueOnly,
     );
   }
 
@@ -69,6 +78,10 @@ class FileUiPrefsStore implements UiPrefsStore {
 
   @override
   Future<void> saveSize(UiSize size) => _write(_sizeFile(dataDir), size.name);
+
+  @override
+  Future<void> saveBearings(BearingMode mode) =>
+      _write(_bearingsFile(dataDir), mode.name);
 
   @override
   Future<void> saveInstrumentsFolded(bool folded) =>
