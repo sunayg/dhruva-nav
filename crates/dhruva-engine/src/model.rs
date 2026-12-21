@@ -11,6 +11,10 @@ pub struct Waypoint {
     pub id: Uuid,
     pub name: String,
     pub pos: LatLon,
+    /// Chart symbol name (for example a MOB mark). `None` for a plain mark.
+    pub sym: Option<String>,
+    pub note: Option<String>,
+    pub created: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ pub struct TrackSummary {
     pub name: String,
     pub started: DateTime<Utc>,
     pub length_nm: f64,
+    pub points: usize,
 }
 
 /// One element of a chart group as stored (JSON in `chart_groups.elements`).

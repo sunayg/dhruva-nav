@@ -551,7 +551,14 @@ class _ChartScreenState extends State<ChartScreen> {
     if (name == null || name.trim().isEmpty || !mounted) return;
     if (!_try(
       () => widget.api.saveWaypoint(
-        WaypointDto(id: mark.id, name: name.trim(), pos: mark.pos),
+        WaypointDto(
+          id: mark.id,
+          name: name.trim(),
+          pos: mark.pos,
+          sym: mark.sym,
+          note: mark.note,
+          createdMs: mark.createdMs,
+        ),
       ),
     )) {
       return;

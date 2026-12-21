@@ -7,6 +7,12 @@
 //!   follower, track recorder, latest fix and the cached Boat GPS answer.
 //!   Every fix and tick runs under it, so they are handled one at a time in
 //!   order.
+//! * `aux` (a `Mutex<Store>`) is a second connection to the same file. Track
+//!   reads, lists and deletes and the track-length backfill (thread
+//!   `dhruva-backfill`, a `Weak` like the tick thread) run on it, so a big
+//!   track never holds `core`, which runs the anchor alarm. Never take
+//!   `core` while holding `aux`. The recorder appends points on `core`'s
+//!   connection and keeps each track's length and count up to date.
 //! * `charts` (a `Mutex`) only guards a swap of the chart set, the S-52
 //!   settings and the draw-list cache. Tiles are rendered with no engine
 //!   lock held: the method clones the `Arc<TileRenderer>` and lets go.
@@ -394,6 +400,10 @@ struct Inner {
     /// Where the built-in base map's files are written.
     builtin_dir: PathBuf,
     core: Mutex<Core>,
+    /// A second connection to the same file, for track reads, lists and
+    /// deletes and the length backfill, so they never hold `core`. Never
+    /// take `core` while holding this guard.
+    aux: Mutex<Store>,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -826,6 +836,8 @@ impl Engine {
             },
         ));
 
+        // Opened after `core`'s store, so the migration has already run.
+        let aux = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
         let inner = Arc::new(Inner {
             clock,
@@ -850,6 +862,7 @@ impl Engine {
                 follow_status: None,
                 recording,
             }),
+            aux: Mutex::new(aux),
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -885,6 +898,14 @@ impl Engine {
                 .map_err(|e| EngineError::Store(format!("cannot start tick thread: {e}")))?;
             (Some(tx), Some(handle))
         };
+
+        // Fill in the length and count of tracks made before schema v3, a
+        // few at a time, on the second connection. A failed spawn only
+        // leaves that to `list_tracks`.
+        let weak = Arc::downgrade(&inner);
+        let _ = std::thread::Builder::new()
+            .name("dhruva-backfill".into())
+            .spawn(move || backfill_loop(weak));
 
         // Parse the S-52 library off the caller's thread: the app's first
         // sync bridge call that needs it (the colour table) would otherwise
@@ -1705,22 +1726,28 @@ impl Engine {
         lock(&self.inner.core).recording.as_ref().map(|r| r.id)
     }
 
+    /// Reads on the second connection: `core` is not held.
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
-        lock(&self.inner.core).store.get_track(id)
+        lock(&self.inner.aux).get_track(id)
     }
 
+    /// Reads on the second connection: `core` is not held.
     pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
-        lock(&self.inner.core).store.list_tracks()
+        lock(&self.inner.aux).list_tracks()
     }
 
     /// Delete a track; deleting the one being recorded stops recording.
+    /// `core` is held only to stop the recording; the delete (which can be
+    /// long for a big track) runs on the second connection.
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
-        let mut core = lock(&self.inner.core);
-        if core.recording.as_ref().is_some_and(|r| r.id == id) {
-            core.store.delete_setting(KEY_RECORDING)?;
-            core.recording = None;
+        {
+            let mut core = lock(&self.inner.core);
+            if core.recording.as_ref().is_some_and(|r| r.id == id) {
+                core.store.delete_setting(KEY_RECORDING)?;
+                core.recording = None;
+            }
         }
-        core.store.delete_track(id)
+        lock(&self.inner.aux).delete_track(id)
     }
 }
 
@@ -1765,6 +1792,24 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     }
     lock(&inner.charts).first_scan_done = true;
     inner.first_scan.notify_all();
+}
+
+/// Fill in stored track lengths, 50 tracks per turn, until none are left.
+/// Holds the engine only while a batch runs, so it never delays a drop.
+fn backfill_loop(weak: Weak<Inner>) {
+    loop {
+        let Some(inner) = weak.upgrade() else { return };
+        let batch = lock(&inner.aux).backfill_track_lengths(50);
+        drop(inner);
+        match batch {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("dhruva: track length backfill stopped: {e}");
+                return;
+            }
+        }
+    }
 }
 
 fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {

@@ -708,6 +708,7 @@ class FakeEngineApi extends EngineApi {
         name: t.name,
         startedMs: trackStartedMs[t.id] ?? 1766000000000,
         lengthNm: 2.5,
+        points: t.points.length,
       ),
   ];
   @override

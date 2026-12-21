@@ -3204,13 +3204,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TrackSummaryDto dco_decode_track_summary_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return TrackSummaryDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
       startedMs: dco_decode_i_64(arr[2]),
       lengthNm: dco_decode_f_64(arr[3]),
+      points: dco_decode_u_32(arr[4]),
     );
   }
 
@@ -3266,12 +3267,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WaypointDto dco_decode_waypoint_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return WaypointDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
       pos: dco_decode_lat_lon_dto(arr[2]),
+      sym: dco_decode_opt_String(arr[3]),
+      note: dco_decode_opt_String(arr[4]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[5]),
     );
   }
 
@@ -4238,11 +4242,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_startedMs = sse_decode_i_64(deserializer);
     var var_lengthNm = sse_decode_f_64(deserializer);
+    var var_points = sse_decode_u_32(deserializer);
     return TrackSummaryDto(
       id: var_id,
       name: var_name,
       startedMs: var_startedMs,
       lengthNm: var_lengthNm,
+      points: var_points,
     );
   }
 
@@ -4304,7 +4310,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_pos = sse_decode_lat_lon_dto(deserializer);
-    return WaypointDto(id: var_id, name: var_name, pos: var_pos);
+    var var_sym = sse_decode_opt_String(deserializer);
+    var var_note = sse_decode_opt_String(deserializer);
+    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    return WaypointDto(
+      id: var_id,
+      name: var_name,
+      pos: var_pos,
+      sym: var_sym,
+      note: var_note,
+      createdMs: var_createdMs,
+    );
   }
 
   @protected
@@ -5218,6 +5234,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_i_64(self.startedMs, serializer);
     sse_encode_f_64(self.lengthNm, serializer);
+    sse_encode_u_32(self.points, serializer);
   }
 
   @protected
@@ -5268,6 +5285,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_lat_lon_dto(self.pos, serializer);
+    sse_encode_opt_String(self.sym, serializer);
+    sse_encode_opt_String(self.note, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
   }
 }
 

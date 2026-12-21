@@ -42,6 +42,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   }
 
+  testWidgets('rename_mark_keeps_symbol_note_and_created', (tester) async {
+    api.waypoints.add(
+      const WaypointDto(
+        id: 'm1',
+        name: 'MOB 12:00',
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        sym: 'mob',
+        note: 'Port side',
+        createdMs: 1766000000000,
+      ),
+    );
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const Key('mark_m1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('markRename')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('nameField')), 'Lost fender');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    final saved = api.savedWaypoints.single;
+    expect(saved.name, 'Lost fender');
+    expect(saved.sym, 'mob');
+    expect(saved.note, 'Port side');
+    expect(saved.createdMs, 1766000000000);
+  });
+
   testWidgets('long_press_drops_mark', (tester) async {
     await pumpApp(tester);
     await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));

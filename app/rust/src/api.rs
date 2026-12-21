@@ -651,6 +651,11 @@ pub struct WaypointDto {
     pub id: String,
     pub name: String,
     pub pos: LatLonDto,
+    /// Chart symbol name; `None` for a plain mark.
+    pub sym: Option<String>,
+    pub note: Option<String>,
+    /// When the mark was made (ms since 1970 UTC); `None` if unknown.
+    pub created_ms: Option<i64>,
 }
 
 impl From<Waypoint> for WaypointDto {
@@ -659,6 +664,9 @@ impl From<Waypoint> for WaypointDto {
             id: w.id.to_string(),
             name: w.name,
             pos: w.pos.into(),
+            sym: w.sym,
+            note: w.note,
+            created_ms: w.created.map(|t| t.timestamp_millis()),
         }
     }
 }
@@ -670,6 +678,9 @@ impl TryFrom<WaypointDto> for Waypoint {
             id: parse_id(&w.id)?,
             name: w.name,
             pos: w.pos.into(),
+            sym: w.sym,
+            note: w.note,
+            created: w.created_ms.map(from_ms).transpose()?,
         })
     }
 }
@@ -763,6 +774,7 @@ pub struct TrackSummaryDto {
     pub name: String,
     pub started_ms: i64,
     pub length_nm: f64,
+    pub points: u32,
 }
 
 impl From<TrackSummary> for TrackSummaryDto {
@@ -772,6 +784,7 @@ impl From<TrackSummary> for TrackSummaryDto {
             name: t.name,
             started_ms: t.started.timestamp_millis(),
             length_nm: t.length_nm,
+            points: u32::try_from(t.points).unwrap_or(u32::MAX),
         }
     }
 }

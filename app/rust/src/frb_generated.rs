@@ -4051,11 +4051,13 @@ impl SseDecode for crate::api::TrackSummaryDto {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_startedMs = <i64>::sse_decode(deserializer);
         let mut var_lengthNm = <f64>::sse_decode(deserializer);
+        let mut var_points = <u32>::sse_decode(deserializer);
         return crate::api::TrackSummaryDto {
             id: var_id,
             name: var_name,
             started_ms: var_startedMs,
             length_nm: var_lengthNm,
+            points: var_points,
         };
     }
 }
@@ -4123,10 +4125,16 @@ impl SseDecode for crate::api::WaypointDto {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_pos = <crate::api::LatLonDto>::sse_decode(deserializer);
+        let mut var_sym = <Option<String>>::sse_decode(deserializer);
+        let mut var_note = <Option<String>>::sse_decode(deserializer);
+        let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
         return crate::api::WaypointDto {
             id: var_id,
             name: var_name,
             pos: var_pos,
+            sym: var_sym,
+            note: var_note,
+            created_ms: var_createdMs,
         };
     }
 }
@@ -4871,6 +4879,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::TrackSummaryDto {
             self.name.into_into_dart().into_dart(),
             self.started_ms.into_into_dart().into_dart(),
             self.length_nm.into_into_dart().into_dart(),
+            self.points.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4912,6 +4921,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::WaypointDto {
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.pos.into_into_dart().into_dart(),
+            self.sym.into_into_dart().into_dart(),
+            self.note.into_into_dart().into_dart(),
+            self.created_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5681,6 +5693,7 @@ impl SseEncode for crate::api::TrackSummaryDto {
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.started_ms, serializer);
         <f64>::sse_encode(self.length_nm, serializer);
+        <u32>::sse_encode(self.points, serializer);
     }
 }
 
@@ -5740,6 +5753,9 @@ impl SseEncode for crate::api::WaypointDto {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
         <crate::api::LatLonDto>::sse_encode(self.pos, serializer);
+        <Option<String>>::sse_encode(self.sym, serializer);
+        <Option<String>>::sse_encode(self.note, serializer);
+        <Option<i64>>::sse_encode(self.created_ms, serializer);
     }
 }
 

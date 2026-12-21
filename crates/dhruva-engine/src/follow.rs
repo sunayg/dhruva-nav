@@ -130,6 +130,9 @@ mod tests {
             id: Uuid::new_v4(),
             name: name.into(),
             pos,
+            sym: None,
+            note: None,
+            created: None,
         }
     }
     fn route(pts: &[(&str, LatLon)]) -> Route {

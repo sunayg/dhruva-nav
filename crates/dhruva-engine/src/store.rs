@@ -6,7 +6,7 @@ use dhruva_charts::{ChartGroup, GroupElement};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dhruva_core::{LatLon, distance_nm};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::error::EngineError;
@@ -15,7 +15,7 @@ use crate::model::{Route, RouteSummary, StoredElement, Track, TrackPoint, TrackS
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE waypoints (
@@ -66,6 +66,17 @@ CREATE TABLE chart_groups (
 );
 ";
 
+/// Marks get a symbol, a note and a created time; tracks keep their length
+/// and point count so a list does not walk every point. Old rows have NULL
+/// there and are filled in later (see `Store::backfill_track_lengths`).
+const SCHEMA_V3: &str = "
+ALTER TABLE waypoints ADD COLUMN sym TEXT;
+ALTER TABLE waypoints ADD COLUMN note TEXT;
+ALTER TABLE waypoints ADD COLUMN created TEXT;
+ALTER TABLE tracks ADD COLUMN length_nm REAL;
+ALTER TABLE tracks ADD COLUMN points INTEGER;
+";
+
 fn bad(what: &str, e: impl std::fmt::Display) -> EngineError {
     EngineError::Store(format!("bad {what} in database: {e}"))
 }
@@ -112,6 +123,33 @@ fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     total
 }
 
+fn upsert_waypoint(conn: &Connection, w: &Waypoint) -> Result<()> {
+    conn.execute(
+        "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+             name = ?2, lat = ?3, lon = ?4, sym = ?5, note = ?6, created = ?7",
+        params![
+            w.id.to_string(),
+            w.name,
+            w.pos.lat,
+            w.pos.lon,
+            w.sym,
+            w.note,
+            w.created.as_ref().map(format_time)
+        ],
+    )?;
+    Ok(())
+}
+
+/// What `Store::walk_track` found.
+struct TrackWalk {
+    length_nm: f64,
+    count: i64,
+    last_seq: i64,
+    last: Option<LatLon>,
+}
+
 /// Switch to WAL (stored in the file, so later opens find it on). The
 /// switch needs an exclusive lock and SQLite does not call the busy handler
 /// for it, so while another connection opens the same new file it is
@@ -134,6 +172,11 @@ fn enable_wal(conn: &Connection) -> Result<String> {
 
 /// How long to wait for another connection's lock.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a man-overboard save waits for a lock. Short, because it runs
+/// with the engine's `core` lock held and the alarm must not wait on a
+/// busy file.
+const MOB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Persistent storage in one SQLite file (WAL mode).
 ///
@@ -184,6 +227,10 @@ impl Store {
         if version < 2 {
             tx.execute_batch(SCHEMA_V2)?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(SCHEMA_V3)?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         Ok(())
@@ -291,33 +338,34 @@ impl Store {
     // Stand-alone waypoints.
 
     pub fn save_waypoint(&self, w: &Waypoint) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = ?2, lat = ?3, lon = ?4",
-            params![w.id.to_string(), w.name, w.pos.lat, w.pos.lon],
-        )?;
-        Ok(())
+        upsert_waypoint(&self.conn, w)
     }
 
     pub fn list_waypoints(&self) -> Result<Vec<Waypoint>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, lat, lon FROM waypoints ORDER BY rowid")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, lat, lon, sym, note, created FROM waypoints ORDER BY rowid",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, f64>(2)?,
                 r.get::<_, f64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, lat, lon) = row?;
+            let (id, name, lat, lon, sym, note, created) = row?;
             out.push(Waypoint {
                 id: parse_uuid(&id)?,
                 name,
                 pos: LatLon { lat, lon },
+                sym,
+                note,
+                created: created.as_deref().map(parse_time).transpose()?,
             });
         }
         Ok(out)
@@ -386,6 +434,9 @@ impl Store {
                 id: parse_uuid(&wp_id)?,
                 name,
                 pos: LatLon { lat, lon },
+                sym: None,
+                note: None,
+                created: None,
             });
         }
         Ok(out)
@@ -438,23 +489,50 @@ impl Store {
     pub fn start_track(&self, name: &str) -> Result<Uuid> {
         let id = Uuid::new_v4();
         self.conn.execute(
-            "INSERT INTO tracks (id, name, started) VALUES (?1, ?2, ?3)",
+            "INSERT INTO tracks (id, name, started, length_nm, points)
+             VALUES (?1, ?2, ?3, 0.0, 0)",
             params![id.to_string(), name, format_time(&Utc::now())],
         )?;
         Ok(id)
     }
 
-    /// Append one point. `NotFound` if the track does not exist.
+    /// Append one point and keep the track's length and count up to date,
+    /// in one transaction. `NotFound` if the track does not exist. A track
+    /// whose length is still NULL (made before schema v3) stays NULL: the
+    /// backfill fills it.
     pub fn append_track_point(&self, id: Uuid, p: TrackPoint) -> Result<()> {
-        // INSERT..SELECT adds the row only when the track exists, in one statement.
-        let n = self.conn.execute(
+        let key = id.to_string();
+        // IMMEDIATE: the write lock is taken first, so the previous point
+        // read here is the one the new point follows.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let prev: Option<LatLon> = tx
+            .query_row(
+                "SELECT lat, lon FROM track_points WHERE track_id = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [&key],
+                |r| {
+                    Ok(LatLon {
+                        lat: r.get(0)?,
+                        lon: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        // INSERT..SELECT adds the row only when the track exists.
+        let n = tx.execute(
             "INSERT INTO track_points (track_id, lat, lon, time)
              SELECT id, ?2, ?3, ?4 FROM tracks WHERE id = ?1",
-            params![id.to_string(), p.pos.lat, p.pos.lon, format_time(&p.time)],
+            params![key, p.pos.lat, p.pos.lon, format_time(&p.time)],
         )?;
         if n == 0 {
             return Err(EngineError::NotFound);
         }
+        let step = prev.map_or(0.0, |q| distance_nm(q, p.pos));
+        tx.execute(
+            "UPDATE tracks SET points = points + 1, length_nm = length_nm + ?2 WHERE id = ?1",
+            params![key, step],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -488,51 +566,125 @@ impl Store {
         Ok(Track { id, name, points })
     }
 
+    /// All tracks. A track whose length is not stored yet (made before
+    /// schema v3) is worked out here and stored.
     pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, started FROM tracks ORDER BY rowid")?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
+            .prepare("SELECT id, name, started, length_nm, points FROM tracks ORDER BY rowid")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
         let mut out = Vec::new();
-        for row in rows {
-            let (key, name, started) = row?;
+        for (key, name, started, length, points) in rows {
+            let (length_nm, points) = match (length, points) {
+                (Some(l), Some(n)) => (l, n),
+                _ => self.fill_track_stats(&key)?,
+            };
             out.push(TrackSummary {
                 id: parse_uuid(&key)?,
                 name,
                 started: parse_time(&started)?,
-                length_nm: self.track_length_nm(&key)?,
+                length_nm,
+                points: points.max(0) as usize,
             });
         }
         Ok(out)
     }
 
-    /// Length without loading timestamps.
-    fn track_length_nm(&self, key: &str) -> Result<f64> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT lat, lon FROM track_points WHERE track_id = ?1 ORDER BY seq")?;
-        let rows = stmt.query_map([key], |r| {
-            Ok(LatLon {
-                lat: r.get(0)?,
-                lon: r.get(1)?,
-            })
+    /// Length, count and last point of a track's points after `after_seq`,
+    /// continuing a path that ends at `prev`. Reads only; no timestamps.
+    fn walk_track(&self, key: &str, after_seq: i64, mut prev: Option<LatLon>) -> Result<TrackWalk> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, lat, lon FROM track_points
+             WHERE track_id = ?1 AND seq > ?2 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![key, after_seq], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                LatLon {
+                    lat: r.get(1)?,
+                    lon: r.get(2)?,
+                },
+            ))
         })?;
-        let mut total = 0.0;
-        let mut prev: Option<LatLon> = None;
+        let mut w = TrackWalk {
+            length_nm: 0.0,
+            count: 0,
+            last_seq: after_seq,
+            last: prev,
+        };
         for row in rows {
-            let p = row?;
+            let (seq, p) = row?;
             if let Some(q) = prev {
-                total += distance_nm(q, p);
+                w.length_nm += distance_nm(q, p);
             }
             prev = Some(p);
+            w.count += 1;
+            w.last_seq = seq;
+            w.last = Some(p);
         }
-        Ok(total)
+        Ok(w)
+    }
+
+    /// Work out a track's length and count and store them (only where
+    /// still NULL). The long walk is a plain read, so appends are not held
+    /// up; the write lock is taken only to add any points that arrived
+    /// during the walk and to store the result.
+    fn fill_track_stats(&self, key: &str) -> Result<(f64, i64)> {
+        let first = self.walk_track(key, 0, None)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let tail = self.walk_track(key, first.last_seq, first.last)?;
+        let length_nm = first.length_nm + tail.length_nm;
+        let count = first.count + tail.count;
+        let n = tx.execute(
+            "UPDATE tracks SET length_nm = ?2, points = ?3
+             WHERE id = ?1 AND (length_nm IS NULL OR points IS NULL)",
+            params![key, length_nm, count],
+        )?;
+        if n == 0 {
+            // Filled meanwhile (an append cannot fill a NULL one): use it.
+            let stored = tx
+                .query_row(
+                    "SELECT length_nm, points FROM tracks WHERE id = ?1",
+                    [key],
+                    |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+                )
+                .optional()?;
+            tx.commit()?;
+            return Ok(match stored {
+                Some((Some(l), Some(c))) => (l, c),
+                _ => (length_nm, count),
+            });
+        }
+        tx.commit()?;
+        Ok((length_nm, count))
+    }
+
+    /// Fill the length and count of up to `max_tracks` tracks that have
+    /// none (made before schema v3). Returns how many were filled; 0 means
+    /// none are left.
+    pub fn backfill_track_lengths(&self, max_tracks: usize) -> Result<usize> {
+        let keys: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id FROM tracks WHERE length_nm IS NULL OR points IS NULL LIMIT ?1",
+            )?;
+            stmt.query_map([max_tracks as i64], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for key in &keys {
+            self.fill_track_stats(key)?;
+        }
+        Ok(keys.len())
     }
 
     /// Deleting a track that does not exist is not an error.
@@ -562,6 +714,33 @@ impl Store {
         Ok(())
     }
 
+    /// Like `set_setting`, but gives up after `MOB_BUSY_TIMEOUT` instead of
+    /// waiting for the normal busy timeout. For the man-overboard save,
+    /// which runs under the engine's `core` lock. The normal timeout is put
+    /// back afterwards, also when the write failed.
+    pub fn set_setting_quick(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        let result = self.set_setting(key, value);
+        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
+            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+        }
+        result
+    }
+
+    /// Save all `marks` (insert or update by id) and delete setting `key`
+    /// in one IMMEDIATE transaction: either both happen or neither.
+    pub fn clear_mob(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for m in marks {
+            upsert_waypoint(&tx, m)?;
+        }
+        tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM settings WHERE key = ?1", [key])?;
@@ -580,6 +759,9 @@ mod tests {
             id: Uuid::new_v4(),
             name: name.into(),
             pos: LatLon { lat, lon },
+            sym: None,
+            note: None,
+            created: None,
         }
     }
 
@@ -715,6 +897,249 @@ mod tests {
         assert!(s.list_tracks().unwrap().is_empty());
     }
 
+    fn track_pts(n: usize) -> Vec<TrackPoint> {
+        (0..n)
+            .map(|i| TrackPoint {
+                pos: LatLon {
+                    lat: i as f64 / 60.0,
+                    lon: 80.0,
+                },
+                time: Utc.timestamp_opt(1_700_000_000 + i as i64, 0).unwrap(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn migration_from_v2_adds_columns_and_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        let w = wp("Old", 1.0, 2.0);
+        let track = Uuid::new_v4();
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute_batch(SCHEMA_V2).unwrap();
+            c.execute(
+                "INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, 1.0, 2.0)",
+                params![w.id.to_string(), w.name],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tracks (id, name, started) VALUES (?1, 'Old', ?2)",
+                params![track.to_string(), format_time(&Utc::now())],
+            )
+            .unwrap();
+            for p in track_pts(3) {
+                c.execute(
+                    "INSERT INTO track_points (track_id, lat, lon, time) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        track.to_string(),
+                        p.pos.lat,
+                        p.pos.lon,
+                        format_time(&p.time)
+                    ],
+                )
+                .unwrap();
+            }
+            c.pragma_update(None, "user_version", 2).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let ver: i64 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 3);
+        let got = s.list_waypoints().unwrap();
+        assert_eq!(got, vec![w]);
+        assert_eq!(got[0].sym, None);
+        // The old track has no stored length: it is worked out when listed.
+        let list = s.list_tracks().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].points, 3);
+        assert!(
+            (list[0].length_nm - 2.0).abs() < 0.01,
+            "{}",
+            list[0].length_nm
+        );
+        // ... and stored.
+        let (len, n): (f64, i64) = s
+            .conn
+            .query_row("SELECT length_nm, points FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert!((len - 2.0).abs() < 0.01);
+        assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn waypoint_sym_note_created_round_trip() {
+        let (_d, s) = open();
+        let mut w = wp("MOB 12:00", 12.5, 80.1);
+        w.sym = Some("mob".into());
+        w.note = Some("Fell off the port side".into());
+        w.created = Some(Utc.timestamp_opt(1_700_000_000, 123_456_789).unwrap());
+        s.save_waypoint(&w).unwrap();
+        assert_eq!(s.list_waypoints().unwrap(), vec![w.clone()]);
+        // Updating with the fields cleared clears them.
+        let plain = Waypoint {
+            sym: None,
+            note: None,
+            created: None,
+            ..w
+        };
+        s.save_waypoint(&plain).unwrap();
+        assert_eq!(s.list_waypoints().unwrap(), vec![plain]);
+    }
+
+    #[test]
+    fn append_keeps_length_and_count() {
+        let (_d, s) = open();
+        let id = s.start_track("T").unwrap();
+        let (len, n): (f64, i64) = s
+            .conn
+            .query_row("SELECT length_nm, points FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((len, n), (0.0, 0));
+        for p in track_pts(3) {
+            s.append_track_point(id, p).unwrap();
+        }
+        let (len, n): (f64, i64) = s
+            .conn
+            .query_row("SELECT length_nm, points FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert!((len - 2.0).abs() < 0.01, "{len}");
+        assert_eq!(n, 3);
+        let list = s.list_tracks().unwrap();
+        assert_eq!(list[0].points, 3);
+        // A point for a track that is gone changes nothing.
+        assert!(matches!(
+            s.append_track_point(Uuid::new_v4(), track_pts(1).remove(0)),
+            Err(EngineError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn append_to_an_unfilled_track_leaves_it_for_the_backfill() {
+        let (_d, s) = open();
+        let id = s.start_track("Old").unwrap();
+        for p in track_pts(3) {
+            s.append_track_point(id, p).unwrap();
+        }
+        s.conn
+            .execute("UPDATE tracks SET length_nm = NULL, points = NULL", [])
+            .unwrap();
+        s.append_track_point(id, track_pts(5).remove(4)).unwrap();
+        let (len, n): (Option<f64>, Option<i64>) = s
+            .conn
+            .query_row("SELECT length_nm, points FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((len, n), (None, None));
+        assert_eq!(s.backfill_track_lengths(10).unwrap(), 1);
+        let list = s.list_tracks().unwrap();
+        assert_eq!(list[0].points, 4);
+        assert!(list[0].length_nm > 3.9);
+        assert_eq!(s.backfill_track_lengths(10).unwrap(), 0);
+    }
+
+    #[test]
+    fn backfill_fills_in_batches() {
+        let (_d, s) = open();
+        for _ in 0..3 {
+            let id = s.start_track("T").unwrap();
+            for p in track_pts(2) {
+                s.append_track_point(id, p).unwrap();
+            }
+        }
+        s.conn
+            .execute("UPDATE tracks SET length_nm = NULL, points = NULL", [])
+            .unwrap();
+        assert_eq!(s.backfill_track_lengths(2).unwrap(), 2);
+        assert_eq!(s.backfill_track_lengths(2).unwrap(), 1);
+        assert_eq!(s.backfill_track_lengths(2).unwrap(), 0);
+        let nulls: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE length_nm IS NULL OR points IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(nulls, 0);
+    }
+
+    fn lock_from_another_connection(path: &Path) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c
+    }
+
+    #[test]
+    fn clear_mob_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dhruva.db");
+        let mut s = Store::open(&path).unwrap();
+        s.conn
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        s.set_setting("mob", "{}").unwrap();
+        let marks = [wp("MOB", 1.0, 2.0), wp("Pos 2", 1.1, 2.1)];
+
+        // Another connection holds the write lock: nothing is written.
+        let other = lock_from_another_connection(&path);
+        assert!(s.clear_mob(&marks, "mob").is_err());
+        other.execute_batch("ROLLBACK").unwrap();
+        assert!(s.list_waypoints().unwrap().is_empty());
+        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
+
+        // A failure part way (the second mark is refused) rolls the first back.
+        s.conn
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON waypoints WHEN NEW.name = 'Pos 2'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(s.clear_mob(&marks, "mob").is_err());
+        assert!(s.list_waypoints().unwrap().is_empty());
+        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
+        s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+
+        // Without trouble both marks are in and the setting is gone.
+        s.clear_mob(&marks, "mob").unwrap();
+        assert_eq!(s.list_waypoints().unwrap().len(), 2);
+        assert_eq!(s.get_setting("mob").unwrap(), None);
+        // Again: upsert by id, still two.
+        s.clear_mob(&marks, "mob").unwrap();
+        assert_eq!(s.list_waypoints().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn set_setting_quick_gives_up_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dhruva.db");
+        let s = Store::open(&path).unwrap();
+        let other = lock_from_another_connection(&path);
+        let t = std::time::Instant::now();
+        assert!(s.set_setting_quick("mob", "{}").is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        other.execute_batch("ROLLBACK").unwrap();
+        // The long timeout is back and the store works.
+        let ms: i64 = s
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ms, 5000);
+        s.set_setting("mob", "{}").unwrap();
+        s.set_setting_quick("mob", "{1}").unwrap();
+        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{1}"));
+    }
+
     #[test]
     fn settings_persist_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -748,7 +1173,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
-        assert_eq!(ver, 2);
+        assert_eq!(ver, 3);
     }
 
     #[test]
@@ -773,7 +1198,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 2);
+        assert_eq!(ver, 3);
     }
 
     #[test]

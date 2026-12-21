@@ -331,6 +331,9 @@ fn route_follow_status_and_events() {
         id: uuid::Uuid::new_v4(),
         name: name.into(),
         pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
     };
     let r = Route {
         id: uuid::Uuid::new_v4(),
@@ -378,6 +381,9 @@ fn active_route_id_follows_activate_and_deactivate() {
                 lat: 15.5,
                 lon: 73.8,
             },
+            sym: None,
+            note: None,
+            created: None,
         }],
     };
     e.save_route(&r).unwrap();
@@ -404,6 +410,9 @@ fn deleting_the_followed_route_stops_following_it() {
                 lat: 15.5,
                 lon: 73.8,
             },
+            sym: None,
+            note: None,
+            created: None,
         }],
     };
     let (followed, other) = (route("North"), route("South"));
@@ -547,6 +556,9 @@ fn waypoint_passthroughs() {
         id: uuid::Uuid::new_v4(),
         name: "Buoy".into(),
         pos: start(),
+        sym: None,
+        note: None,
+        created: None,
     };
     e.save_waypoint(&w).unwrap();
     assert_eq!(e.list_waypoints().unwrap(), vec![w.clone()]);
@@ -2356,5 +2368,104 @@ mod vectors {
             e.chart_errors()
         );
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+    }
+}
+
+#[test]
+fn track_reads_run_beside_fixes() {
+    // `list_tracks` and `get_track` use the second connection, not `core`:
+    // they finish while fixes are pushed and a track is recorded.
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = Arc::new(open(config(dir.path(), &clock)));
+    let id = e.start_track("busy").unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (e, stop) = (e.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut reads = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) || reads < 20 {
+                let list = e.list_tracks().unwrap();
+                assert_eq!(list.len(), 1);
+                e.get_track(id).unwrap();
+                reads += 1;
+            }
+            reads
+        })
+    };
+    let mut pos = start();
+    for _ in 0..200 {
+        pos.lat += 0.0002;
+        clock.advance(1);
+        let mut f = fix_at(pos, &clock);
+        f.sog_kn = Some(5.0);
+        e.push_fix(f);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(reader.join().unwrap() >= 20);
+    let list = e.list_tracks().unwrap();
+    assert_eq!(list[0].points, e.get_track(id).unwrap().points.len());
+    assert!(list[0].points >= 100, "points={}", list[0].points);
+    assert!(list[0].length_nm > 1.0, "{}", list[0].length_nm);
+}
+
+#[test]
+fn delete_track_of_the_recording_stops_it_and_removes_it() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("gone").unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    assert_eq!(e.get_track(id).unwrap().points.len(), 1);
+    e.delete_track(id).unwrap();
+    assert_eq!(e.recording_track(), None);
+    assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
+    assert!(e.list_tracks().unwrap().is_empty());
+    // The recording is not restored after a restart either.
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.recording_track(), None);
+}
+
+#[test]
+fn background_backfill_fills_old_tracks() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let id = {
+        let e = open(config(dir.path(), &clock));
+        let id = e.start_track("old").unwrap();
+        let mut pos = start();
+        for _ in 0..3 {
+            pos.lat += 1.0 / 60.0;
+            clock.advance(60);
+            e.push_fix(fix_at(pos, &clock));
+        }
+        e.stop_track().unwrap();
+        id
+    };
+    let db = dir.path().join("data").join("dhruva.sqlite");
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute("UPDATE tracks SET length_nm = NULL, points = NULL", [])
+            .unwrap();
+    }
+    let _e = open(config(dir.path(), &clock));
+    let c = rusqlite::Connection::open(&db).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (len, n): (Option<f64>, Option<i64>) = c
+            .query_row(
+                "SELECT length_nm, points FROM tracks WHERE id = ?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        if let (Some(len), Some(n)) = (len, n) {
+            assert_eq!(n, 3);
+            assert!((len - 2.0).abs() < 0.05, "{len}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "backfill did not run");
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }

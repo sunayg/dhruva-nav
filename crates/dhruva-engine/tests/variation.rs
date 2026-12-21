@@ -192,6 +192,9 @@ fn follow_status_carries_var() {
         id: uuid::Uuid::new_v4(),
         name: name.into(),
         pos: LatLon { lat, lon: 0.0 },
+        sym: None,
+        note: None,
+        created: None,
     };
     let r = Route {
         id: uuid::Uuid::new_v4(),

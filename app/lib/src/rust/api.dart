@@ -1027,17 +1027,23 @@ class TrackSummaryDto {
   final String name;
   final PlatformInt64 startedMs;
   final double lengthNm;
+  final int points;
 
   const TrackSummaryDto({
     required this.id,
     required this.name,
     required this.startedMs,
     required this.lengthNm,
+    required this.points,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ name.hashCode ^ startedMs.hashCode ^ lengthNm.hashCode;
+      id.hashCode ^
+      name.hashCode ^
+      startedMs.hashCode ^
+      lengthNm.hashCode ^
+      points.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1047,7 +1053,8 @@ class TrackSummaryDto {
           id == other.id &&
           name == other.name &&
           startedMs == other.startedMs &&
-          lengthNm == other.lengthNm;
+          lengthNm == other.lengthNm &&
+          points == other.points;
 }
 
 /// The variation at a place and time. `uncertainty_deg` can be infinite or
@@ -1105,10 +1112,30 @@ class WaypointDto {
   final String name;
   final LatLonDto pos;
 
-  const WaypointDto({required this.id, required this.name, required this.pos});
+  /// Chart symbol name; `None` for a plain mark.
+  final String? sym;
+  final String? note;
+
+  /// When the mark was made (ms since 1970 UTC); `None` if unknown.
+  final PlatformInt64? createdMs;
+
+  const WaypointDto({
+    required this.id,
+    required this.name,
+    required this.pos,
+    this.sym,
+    this.note,
+    this.createdMs,
+  });
 
   @override
-  int get hashCode => id.hashCode ^ name.hashCode ^ pos.hashCode;
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      pos.hashCode ^
+      sym.hashCode ^
+      note.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1117,5 +1144,8 @@ class WaypointDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
-          pos == other.pos;
+          pos == other.pos &&
+          sym == other.sym &&
+          note == other.note &&
+          createdMs == other.createdMs;
 }
