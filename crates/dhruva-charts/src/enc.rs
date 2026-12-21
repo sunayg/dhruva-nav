@@ -60,7 +60,7 @@ fn named(path: &Path, e: ChartError) -> ChartError {
 }
 
 struct Held {
-    lru: LruCache<PathBuf, (Arc<PreparedCell>, usize)>,
+    lru: LruCache<(PathBuf, u64), (Arc<PreparedCell>, usize)>,
     bytes: usize,
 }
 
@@ -130,18 +130,32 @@ impl PreparedCache {
     /// The cell at `path`, from memory or loaded (through its `.dpc`). An
     /// error names the file; a reader panic is an error.
     pub fn get(&self, path: &Path) -> Result<Arc<PreparedCell>, ChartError> {
-        if let Some((cell, _)) = self.lock().lru.get(path) {
+        self.get_or_load(path, 0, || Ok(open_prepared(path, &self.dir)?))
+    }
+
+    /// The cell at (`path`, `version`), from memory or built by `load`.
+    /// The version is part of the key: a cell rebuilt under a new version
+    /// (a CM93 offset change) is a different entry, and old versions age
+    /// out by the byte budget like any other. `load` runs without the lock
+    /// held; an error names the file and a panic in `load` is an error.
+    pub fn get_or_load(
+        &self,
+        path: &Path,
+        version: u64,
+        load: impl FnOnce() -> Result<PreparedCell, ChartError>,
+    ) -> Result<Arc<PreparedCell>, ChartError> {
+        let key = (path.to_path_buf(), version);
+        if let Some((cell, _)) = self.lock().lru.get(&key) {
             return Ok(cell.clone());
         }
         // Loaded without the lock held: other cells stay usable meanwhile.
-        let cell =
-            catch_panic(|| Ok(open_prepared(path, &self.dir)?)).map_err(|e| named(path, e))?;
+        let cell = catch_panic(load).map_err(|e| named(path, e))?;
         let cell = Arc::new(cell);
         let bytes = cell.estimated_bytes();
         if bytes <= self.budget {
             let mut h = self.lock();
             // Another thread may have loaded it meanwhile.
-            if let Some((_, old)) = h.lru.put(path.to_path_buf(), (cell.clone(), bytes)) {
+            if let Some((_, old)) = h.lru.put(key, (cell.clone(), bytes)) {
                 h.bytes -= old;
             }
             h.bytes += bytes;

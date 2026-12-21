@@ -882,3 +882,96 @@ fn enc_across_180_is_chosen_on_both_sides() {
         assert!(names.iter().any(|n| n == "X180"), "lon {lon}: {names:?}");
     }
 }
+
+fn counted_load<'a>(
+    path: &'a Path,
+    dir: &'a Path,
+    calls: &'a std::sync::atomic::AtomicUsize,
+) -> impl FnOnce() -> Result<dhruva_s57::PreparedCell, ChartError> + 'a {
+    move || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(dhruva_s57::open_prepared(path, dir).map_err(ChartError::from)?)
+    }
+}
+
+#[test]
+fn version_is_part_of_key() {
+    use std::sync::atomic::AtomicUsize;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("A.000");
+    enc(&p, "A", 50_000);
+    let prep = d.path().join("prep");
+    let cache = dhruva_charts::PreparedCache::new(prep.clone(), 64 << 20);
+    let calls = AtomicUsize::new(0);
+    let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let a1 = cache
+        .get_or_load(&p, 1, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(n(), 1);
+    let a2 = cache
+        .get_or_load(&p, 2, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(n(), 2, "a new version loads again");
+    assert!(!Arc::ptr_eq(&a1, &a2));
+    let a2b = cache
+        .get_or_load(&p, 2, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(n(), 2, "the same version is served from memory");
+    assert!(Arc::ptr_eq(&a2, &a2b));
+    // `get` is version 0, a key of its own.
+    cache.get(&p).unwrap();
+    assert_eq!(cache.held_cells(), 3);
+}
+
+#[test]
+fn old_version_ages_out_by_bytes() {
+    use std::sync::atomic::AtomicUsize;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("A.000");
+    enc(&p, "A", 50_000);
+    let prep = d.path().join("prep");
+    let cell_bytes = dhruva_s57::open_prepared(&p, &prep)
+        .unwrap()
+        .estimated_bytes();
+    // Room for one cell only.
+    let budget = cell_bytes * 3 / 2;
+    let cache = dhruva_charts::PreparedCache::new(prep.clone(), budget);
+    let calls = AtomicUsize::new(0);
+    let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    cache
+        .get_or_load(&p, 1, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(cache.held_cells(), 1);
+    // Version 1 stays until the budget needs the room.
+    cache
+        .get_or_load(&p, 1, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(n(), 1);
+    cache
+        .get_or_load(&p, 2, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(cache.held_cells(), 1, "version 1 aged out");
+    assert!(cache.held_bytes() <= budget);
+    cache
+        .get_or_load(&p, 1, counted_load(&p, &prep, &calls))
+        .unwrap();
+    assert_eq!(n(), 3, "version 1 had to be loaded again");
+}
+
+#[test]
+fn loader_panic_is_error_named() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = dhruva_charts::PreparedCache::new(d.path().join("prep"), 64 << 20);
+    let p = d.path().join("W.000");
+    let Err(err) = cache.get_or_load(&p, 3, || panic!("bad cell")) else {
+        panic!("a panicking loader gave a cell");
+    };
+    assert!(matches!(err, ChartError::Panicked(_)), "{err:?}");
+    assert!(err.to_string().contains("W.000"), "{err}");
+    assert_eq!(cache.held_cells(), 0);
+    // A loader error is named too, and nothing is kept.
+    let Err(err) = cache.get_or_load(&p, 3, || Err(ChartError::Corrupt("x".into()))) else {
+        panic!("a failing loader gave a cell");
+    };
+    assert!(err.to_string().contains("W.000"), "{err}");
+}
