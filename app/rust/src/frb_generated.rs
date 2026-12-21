@@ -4180,6 +4180,7 @@ impl SseDecode for crate::api::TideStationStateDto {
         let mut var_levelFraction = <f64>::sse_decode(deserializer);
         let mut var_directionDeg = <Option<f64>>::sse_decode(deserializer);
         let mut var_slack = <bool>::sse_decode(deserializer);
+        let mut var_error = <Option<String>>::sse_decode(deserializer);
         return crate::api::TideStationStateDto {
             info: var_info,
             value: var_value,
@@ -4187,6 +4188,7 @@ impl SseDecode for crate::api::TideStationStateDto {
             level_fraction: var_levelFraction,
             direction_deg: var_directionDeg,
             slack: var_slack,
+            error: var_error,
         };
     }
 }
@@ -5081,6 +5083,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::TideStationStateDto {
             self.level_fraction.into_into_dart().into_dart(),
             self.direction_deg.into_into_dart().into_dart(),
             self.slack.into_into_dart().into_dart(),
+            self.error.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6008,6 +6011,7 @@ impl SseEncode for crate::api::TideStationStateDto {
         <f64>::sse_encode(self.level_fraction, serializer);
         <Option<f64>>::sse_encode(self.direction_deg, serializer);
         <bool>::sse_encode(self.slack, serializer);
+        <Option<String>>::sse_encode(self.error, serializer);
     }
 }
 

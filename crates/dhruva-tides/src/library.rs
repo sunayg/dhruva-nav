@@ -86,6 +86,8 @@ pub struct StationState {
     /// ebb direction.
     pub direction_deg: Option<f64>,
     pub slack: bool,
+    /// Why there is no prediction (value and level are NaN then).
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -430,28 +432,45 @@ impl TideLibrary {
 
     /// Stations inside `bounds` with their state at `at_s`: at most `max`,
     /// references first. A station that cannot be predicted at that time
-    /// (for example outside the years of its tables) is left out.
+    /// (for example outside the years of its tables) comes back with a NaN
+    /// value and `error` set.
     pub fn stations_in(&self, bounds: Bounds, at_s: i64, max: usize) -> Vec<StationState> {
         let mut out = Vec::new();
         for n in self.ordered_in(bounds) {
             if out.len() >= max {
                 break;
             }
-            if let Some(s) = self.state_of(&self.entries[n], at_s) {
-                out.push(s);
-            }
+            out.push(self.state_of(&self.entries[n], at_s));
         }
         out
     }
 
-    fn state_of(&self, e: &Entry, at_s: i64) -> Option<StationState> {
+    fn state_of(&self, e: &Entry, at_s: i64) -> StationState {
         let info = self.info_of(e);
-        let mut curve = self.curve(e).ok()?;
-        let value = curve.value(at_s).ok()?;
-        let rising = curve.slope(at_s).ok()? > 0.0;
-        let events = curve
-            .events(at_s - STATE_WINDOW_S, at_s + STATE_WINDOW_S)
-            .ok()?;
+        match self.try_state_of(e, info.clone(), at_s) {
+            Ok(s) => s,
+            Err(err) => StationState {
+                info,
+                value: f64::NAN,
+                rising: false,
+                level_fraction: f64::NAN,
+                direction_deg: None,
+                slack: false,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    fn try_state_of(
+        &self,
+        e: &Entry,
+        info: StationInfo,
+        at_s: i64,
+    ) -> Result<StationState, TideError> {
+        let mut curve = self.curve(e)?;
+        let value = curve.value(at_s)?;
+        let rising = curve.slope(at_s)? > 0.0;
+        let events = curve.events(at_s - STATE_WINDOW_S, at_s + STATE_WINDOW_S)?;
         match info.kind {
             StationKind::Tide => {
                 let prev = events.iter().rfind(|ev| {
@@ -471,13 +490,14 @@ impl TideLibrary {
                     }
                     _ => 0.5,
                 };
-                Some(StationState {
+                Ok(StationState {
                     info,
                     value,
                     rising,
                     level_fraction,
                     direction_deg: None,
                     slack: false,
+                    error: None,
                 })
             }
             StationKind::Current => {
@@ -486,13 +506,14 @@ impl TideLibrary {
                 } else {
                     info.ebb_dir_deg
                 };
-                Some(StationState {
+                Ok(StationState {
                     info,
                     value,
                     rising,
                     level_fraction: 0.5,
                     direction_deg,
                     slack: value.abs() < SLACK_KN,
+                    error: None,
                 })
             }
         }

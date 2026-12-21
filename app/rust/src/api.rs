@@ -1342,6 +1342,8 @@ pub struct TideStationStateDto {
     pub level_fraction: f64,
     pub direction_deg: Option<f64>,
     pub slack: bool,
+    /// Why there is no prediction (value is NaN then).
+    pub error: Option<String>,
 }
 
 impl From<dhruva_tides::StationState> for TideStationStateDto {
@@ -1353,6 +1355,7 @@ impl From<dhruva_tides::StationState> for TideStationStateDto {
             level_fraction: s.level_fraction,
             direction_deg: s.direction_deg,
             slack: s.slack,
+            error: s.error,
         }
     }
 }

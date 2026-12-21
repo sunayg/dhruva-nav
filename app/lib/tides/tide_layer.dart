@@ -130,7 +130,7 @@ class _TideMarker extends StatelessWidget {
           if (isCurrent &&
               showSpeed &&
               !s.slack &&
-              s.directionDeg != null &&
+              s.error == null &&
               s.value.isFinite)
             Positioned(
               top: DhruvaSizes.of(context).tideMarker,
@@ -173,11 +173,18 @@ class TideMarkerPainter extends CustomPainter {
   /// same two getters (for the Night check).
   List<Color> get colours => [_fill, _outline];
 
+  /// The station could not be predicted: a dot, whatever its kind.
+  bool get hasError => station.error != null;
+
   /// A current is drawn as a dot at slack or when direction or speed is
   /// missing or not a number.
   bool get drawsDot {
     final dir = station.directionDeg;
-    return station.slack || dir == null || dir.isNaN || station.value.isNaN;
+    return hasError ||
+        station.slack ||
+        dir == null ||
+        dir.isNaN ||
+        station.value.isNaN;
   }
 
   /// A level fraction safe to draw: NaN is empty, the rest clamped.
@@ -200,7 +207,9 @@ class TideMarkerPainter extends CustomPainter {
       ..strokeWidth = unit * 0.14
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
-    if (_isCurrent) {
+    if (hasError) {
+      _paintDot(canvas, c, unit, outline);
+    } else if (_isCurrent) {
       _paintCurrent(canvas, c, unit, outline);
     } else {
       _paintTide(canvas, c, unit, outline);
@@ -238,11 +247,15 @@ class TideMarkerPainter extends CustomPainter {
     canvas.drawPath(tri, fill);
   }
 
+  void _paintDot(Canvas canvas, Offset c, double unit, Paint outline) {
+    canvas.drawCircle(c, unit * 0.14, outline);
+    canvas.drawCircle(c, unit * 0.14, Paint()..color = _fill);
+  }
+
   void _paintCurrent(Canvas canvas, Offset c, double unit, Paint outline) {
     final dir = station.directionDeg;
     if (drawsDot || dir == null) {
-      canvas.drawCircle(c, unit * 0.14, outline);
-      canvas.drawCircle(c, unit * 0.14, Paint()..color = _fill);
+      _paintDot(canvas, c, unit, outline);
       return;
     }
     final a = dir * math.pi / 180;

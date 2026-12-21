@@ -3302,8 +3302,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TideStationStateDto dco_decode_tide_station_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return TideStationStateDto(
       info: dco_decode_tide_station_info_dto(arr[0]),
       value: dco_decode_f_64(arr[1]),
@@ -3311,6 +3311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       levelFraction: dco_decode_f_64(arr[3]),
       directionDeg: dco_decode_opt_box_autoadd_f_64(arr[4]),
       slack: dco_decode_bool(arr[5]),
+      error: dco_decode_opt_String(arr[6]),
     );
   }
 
@@ -4458,6 +4459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_levelFraction = sse_decode_f_64(deserializer);
     var var_directionDeg = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_slack = sse_decode_bool(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
     return TideStationStateDto(
       info: var_info,
       value: var_value,
@@ -4465,6 +4467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       levelFraction: var_levelFraction,
       directionDeg: var_directionDeg,
       slack: var_slack,
+      error: var_error,
     );
   }
 
@@ -5522,6 +5525,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_64(self.levelFraction, serializer);
     sse_encode_opt_box_autoadd_f_64(self.directionDeg, serializer);
     sse_encode_bool(self.slack, serializer);
+    sse_encode_opt_String(self.error, serializer);
   }
 
   @protected

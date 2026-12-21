@@ -33,6 +33,7 @@ TideStationStateDto station(
   bool slack = false,
   double value = 1.0,
   double level = 0.6,
+  String? error,
 }) => TideStationStateDto(
   info: TideStationInfoDto(
     id: id,
@@ -51,6 +52,7 @@ TideStationStateDto station(
   levelFraction: level,
   directionDeg: dir,
   slack: slack,
+  error: error,
 );
 
 /// Night rule: red on black, no white, no blue (0..255 values).
@@ -311,7 +313,33 @@ void main() {
         p(station('a', 0, 0, kind: k, dir: 90, value: double.nan)).drawsDot,
         isTrue,
       );
+      // A station with an error draws a dot, tide or current.
+      final bad = station(
+        'a',
+        0,
+        0,
+        value: double.nan,
+        level: double.nan,
+        error: 'No prediction: x',
+      );
+      expect(p(bad).drawsDot, isTrue);
+      expect(p(bad).hasError, isTrue);
+      expect(p(station('a', 0, 0)).hasError, isFalse);
+      final cur = station(
+        'a',
+        0,
+        0,
+        kind: k,
+        dir: 90,
+        error: 'No prediction: x',
+      );
+      expect(p(cur).drawsDot, isTrue);
       // Painting any of them does not throw.
+      for (final s in [bad, cur]) {
+        final rec = PictureRecorder();
+        p(s).paint(Canvas(rec), const Size(48, 48));
+        rec.endRecording();
+      }
       for (final s in [
         station('a', 0, 0, kind: k, dir: 90, value: double.infinity),
         station('a', 0, 0, kind: k, dir: 90, value: double.nan),
@@ -346,6 +374,21 @@ void main() {
       api.tideStates = [
         station('t1', 18.9, 72.8),
         station('t2', 18.9, 72.8001), // under t1: thinned away
+        station(
+          'e1',
+          18.87,
+          72.8,
+          value: double.nan,
+          level: double.nan,
+          error: 'No prediction: outside the years of the tables',
+        ),
+        station(
+          'c3',
+          18.93,
+          72.8,
+          kind: TideStationKindDto.current,
+          value: 1.5,
+        ),
         station(
           'c1',
           18.95,
@@ -459,6 +502,22 @@ void main() {
       expect(find.text('2.0 kn'), findsOneWidget);
       // Slack: a dot, no speed.
       expect(find.byKey(const Key('tide_speed_c2')), findsNothing);
+    });
+
+    testWidgets('error_station_marker_still_taps', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable);
+      expect(find.byKey(const Key('tide_e1')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('tide_e1')));
+      await tester.pump();
+      expect(tapped, ['e1']);
+    });
+
+    testWidgets('current_without_direction_shows_speed_only', (tester) async {
+      await pumpLayer(tester, UiDensity.comfortable, zoom: 12.5);
+      expect(find.byKey(const Key('tide_speed_c3')), findsOneWidget);
+      expect(find.text('1.5 kn'), findsOneWidget);
+      // An error station has no speed text.
+      expect(find.byKey(const Key('tide_speed_e1')), findsNothing);
     });
 
     testWidgets('off_hides_layer', (tester) async {

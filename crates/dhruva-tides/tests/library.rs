@@ -299,8 +299,10 @@ fn hidden_reference_is_not_listed_but_used() {
     let states = l.stations_in(WORLD, t, 100);
     assert!(states.iter().all(|s| s.info.name != "Unlisted Harbour"));
     assert!(states.iter().any(|s| s.info.name == "Hidden Ref Sub"));
-    // Lost Sub has no reference: skipped, not an error for the call.
-    assert!(states.iter().all(|s| s.info.name != "Lost Sub"));
+    // Lost Sub has no reference: listed with an error, not an error for the call.
+    let lost = states.iter().find(|s| s.info.name == "Lost Sub").unwrap();
+    assert!(lost.error.as_deref().unwrap().contains("reference"));
+    assert!(lost.value.is_nan());
     // Station record 4 is the hidden one.
     assert!(l.station(&StationId("u#4".into())).is_none());
     let sub = l
@@ -337,17 +339,30 @@ fn warnings_name_file_and_line() {
 }
 
 #[test]
-fn station_outside_table_years_is_skipped() {
+fn station_outside_table_years_comes_back_with_an_error() {
     let (l, _) = idx_lib("hidden_ref.IDX");
     // The fixture's tables cover 2026 to 2028.
-    assert!(l.stations_in(WORLD, unix_s(2027, 6, 1, 0, 0), 100).len() >= 2);
+    let ok = l.stations_in(WORLD, unix_s(2027, 6, 1, 0, 0), 100);
+    assert!(ok.len() >= 2);
+    // Lost Sub has no reference, so it has an error at any time.
     assert!(
-        l.stations_in(WORLD, unix_s(1950, 6, 1, 0, 0), 100)
-            .is_empty()
+        ok.iter()
+            .filter(|s| s.info.name != "Lost Sub")
+            .all(|s| s.error.is_none() && s.value.is_finite())
     );
+    let old = l.stations_in(WORLD, unix_s(1950, 6, 1, 0, 0), 100);
+    assert_eq!(old.len(), ok.len());
+    for s in &old {
+        assert!(s.error.is_some(), "{:?}", s.info.name);
+        assert!(s.value.is_nan() && s.level_fraction.is_nan());
+        assert_eq!(s.direction_deg, None);
+        assert!(!s.slack);
+    }
     let (b, _) = lib();
     let sf = bx(37.78, -122.50, 37.82, -122.40);
-    assert!(b.stations_in(sf, unix_s(1500, 1, 1, 0, 0), 100).is_empty());
+    let old = b.stations_in(sf, unix_s(1500, 1, 1, 0, 0), 100);
+    assert!(!old.is_empty());
+    assert!(old.iter().all(|s| s.error.is_some() && s.value.is_nan()));
 }
 
 #[test]

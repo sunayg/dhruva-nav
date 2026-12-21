@@ -1119,6 +1119,9 @@ class TideStationStateDto {
   final double? directionDeg;
   final bool slack;
 
+  /// Why there is no prediction (value is NaN then).
+  final String? error;
+
   const TideStationStateDto({
     required this.info,
     required this.value,
@@ -1126,6 +1129,7 @@ class TideStationStateDto {
     required this.levelFraction,
     this.directionDeg,
     required this.slack,
+    this.error,
   });
 
   @override
@@ -1135,7 +1139,8 @@ class TideStationStateDto {
       rising.hashCode ^
       levelFraction.hashCode ^
       directionDeg.hashCode ^
-      slack.hashCode;
+      slack.hashCode ^
+      error.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1147,7 +1152,8 @@ class TideStationStateDto {
           rising == other.rising &&
           levelFraction == other.levelFraction &&
           directionDeg == other.directionDeg &&
-          slack == other.slack;
+          slack == other.slack &&
+          error == other.error;
 }
 
 class TrackDto {
