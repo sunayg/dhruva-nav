@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Vector charts: HPGL line styles and patterns, and cells across 180°
 
-Date: 2026-12-21. Status: draft. Issues #8 and #9. This follows
+Date: 2026-12-21. Status: approved 2026-12-21 (the user approved decision 1, "yes, plain lines"). Issues #8 and #9. This follows
 `2026-12-20-vector-chart-drawing-design.md` (approved) and ruling R13 in
 `../plans/2026-12-20-vector-charts-s57-decisions.md`.
 
@@ -51,7 +51,7 @@ assume longitudes do not wrap:
    - *This departs from the approved design's "the symbol and pattern
      library is sent to the app once".* Draw lists grow where there are
      patterns. The app already rasterises a tile's geometry once (R36).
-     Sent to the user for a yes (see "Asked").
+     The user approved this exception on 2026-12-21.
 2. **HPGL is parsed once**, when the library loads, into strokes, fills and
    circles in HPGL units (0.01 mm):
    - Commands: `SP`, `SW`, `ST`, `PU`, `PD` (with no arguments: a dot one
@@ -173,7 +173,9 @@ assume longitudes do not wrap:
 ## Asked
 
 - *Expand HPGL in the draw list (decision 1) instead of a vector-symbol
-  table sent once.* Recommended: yes. Sent to the coordinator 2026-12-21.
+  table sent once.* The user said "yes, plain lines" (2026-12-21). The
+  bitmap patterns (decision 6) and OpenCPN's complex-line rule with no
+  solid line under it (decision 3) stand too.
 
 ## Not in this work
 
