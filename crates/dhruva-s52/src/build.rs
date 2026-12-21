@@ -572,12 +572,12 @@ enum Shape {
 }
 
 impl Shape {
-    fn new(f: &Feature, fr: &Frame) -> Shape {
+    fn new(f: &Feature, fr: &Frame, margin: f64) -> Shape {
         match &f.geometry {
             Geometry::Point(p) => fr.world_of(*p).map_or(Shape::None, Shape::Point),
             Geometry::Soundings(_) => Shape::None,
             Geometry::Line(parts) => {
-                let copies = fr.world_copies(parts, WRAP_MARGIN);
+                let copies = fr.world_copies(parts, margin);
                 // The label goes on the first copy, in the tile's own turn.
                 let anchor = copies.first().and_then(|c| {
                     let first = c.iter().find(|p| p.len() >= 2)?;
@@ -593,7 +593,7 @@ impl Shape {
                 )
             }
             Geometry::Area(rings) => {
-                let copies = fr.world_copies(rings, WRAP_MARGIN);
+                let copies = fr.world_copies(rings, margin);
                 // Borrowed: a ring with under three points adds no crossing
                 // pair that does not cancel.
                 let anchor = copies
@@ -757,6 +757,10 @@ struct Builder<'a> {
     /// Positions (latitude, longitude bits) of the lights whose text is
     /// drawn: only the first light at a position gets text.
     lit_texts: HashSet<(u64, u64)>,
+    /// How far from its line a complex-line repeat can reach, in tile
+    /// units: the library's largest distance of a drawing's point from
+    /// its pivot.
+    lc_reach: f64,
 }
 
 /// What kind of aid to navigation a feature is, for the text switches.
@@ -790,6 +794,7 @@ fn aton(f: &Feature) -> Option<Aton> {
 /// on bad geometry or values; what cannot be drawn is left out.
 pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Library) -> DrawList {
     let fr = Frame::new(req.tile, sane_px_per_mm(req.px_per_mm));
+    let units_per_mm = fr.units_per_mm;
     let mut b = Builder {
         lib,
         s: &req.settings,
@@ -801,6 +806,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         sections: Vec::new(),
         seq: 0,
         lit_texts: HashSet::new(),
+        lc_reach: lc_reach_mm(lib) * units_per_mm,
     };
     // One entry per raster ring: its chart's scale and the ring.
     let raster: Vec<(u32, Vec<P>)> = req
@@ -975,27 +981,25 @@ impl Builder<'_> {
     fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
         let near = self.fr.bounds(BUFFER);
-        let reach = (LIGHT_REACH_MM * self.fr.units_per_mm).max(BUFFER);
+        let reach = (LIGHT_REACH_MM * self.fr.units_per_mm)
+            .max(BUFFER + self.lc_reach)
+            .max(BUFFER);
         let wide = self.fr.bounds(reach);
         let cell_key = (section as u64) << 32;
         for f in cell.features_in(&wide) {
-            // Arcs reach far from their light; everything else must be near.
-            if f.class != "LIGHTS" && !f.bounds.intersects(&near) {
-                continue;
-            }
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
-            self.feature(f, &ctx, section, owner, covered);
+            self.feature(f, &ctx, section, owner, covered, &near);
         }
     }
 
     /// The reader's strokes of `f` in world units, with each one's QUAPOS:
     /// all parts in one phase, once per world copy that reaches the tile.
-    fn stroke_paths(&self, f: &Feature) -> Vec<(Option<u8>, Vec<P>)> {
+    fn stroke_paths(&self, f: &Feature, margin: f64) -> Vec<(Option<u8>, Vec<P>)> {
         let parts: Vec<&dhruva_s57::StrokePart> = f.strokes.iter().flatten().collect();
         let points: Vec<&[LatLon]> = parts.iter().map(|p| p.points.as_slice()).collect();
         self.fr
-            .world_copies(&points, WRAP_MARGIN)
+            .world_copies(&points, margin)
             .into_iter()
             .flat_map(|copy| {
                 copy.into_iter()
@@ -1013,11 +1017,15 @@ impl Builder<'_> {
         section: usize,
         owner: u64,
         covered: &[Cover],
+        near: &Bounds,
     ) {
+        // Arcs reach far from their light and a complex line's repeats
+        // from their line (below); everything else must be near.
+        let in_reach = f.class == "LIGHTS" || f.bounds.intersects(near);
         let (lookup, instructions) = match shown(f, self.lib, self.s, ctx, self.scale) {
             None => return,
             Some(Shown::Soundings { priority }) => {
-                if let Geometry::Soundings(soundings) = &f.geometry {
+                if in_reach && let Geometry::Soundings(soundings) = &f.geometry {
                     self.soundings(f, soundings, priority, section, covered);
                 }
                 return;
@@ -1027,12 +1035,23 @@ impl Builder<'_> {
                 instructions,
             }) => (lookup, instructions),
         };
-        let shape = Shape::new(f, &self.fr);
+        let has_lc = instructions
+            .iter()
+            .any(|(i, _)| matches!(i, Instruction::ComplexLine { .. }));
+        if !in_reach && !has_lc {
+            return;
+        }
+        let margin = if has_lc {
+            WRAP_MARGIN + self.lc_reach
+        } else {
+            WRAP_MARGIN
+        };
+        let shape = Shape::new(f, &self.fr, margin);
         let anchor = shape.anchor();
         // The reader's strokes (edges without cell-limit and masked ones,
         // split by QUAPOS), else the geometry.
         let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) =
-            self.stroke_paths(f).into_iter().unzip();
+            self.stroke_paths(f, margin).into_iter().unzip();
         // Edges with QUAPOS: the line instructions are portrayed once per
         // QUAPOS value, after the rest.
         let by_quapos = stroke_quapos.iter().any(Option::is_some);
@@ -2081,6 +2100,28 @@ fn text_px(body_pt: f32, px_per_mm: f64) -> f64 {
     pt * MM_PER_PT * px_per_mm
 }
 
+/// The largest distance, in millimetres, of any point of any line style's
+/// drawing from its pivot: how far a complex-line repeat can reach from
+/// the line it is placed on.
+fn lc_reach_mm(lib: &Library) -> f64 {
+    lib.line_styles()
+        .flat_map(|d| {
+            let pivot = d.pivot;
+            d.drawing
+                .strokes
+                .iter()
+                .flat_map(|k| k.points.iter())
+                .chain(d.drawing.fills.iter().flat_map(|f| f.ring.iter()))
+                .map(move |q| {
+                    (f64::from(q[0]) - f64::from(pivot[0]))
+                        .hypot(f64::from(q[1]) - f64::from(pivot[1]))
+                })
+        })
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max)
+        / 100.0
+}
+
 /// Distance evaluations Douglas-Peucker may spend per point of a path
 /// (plus [`DP_EVALS_BASE`]). A real line needs a few per point; a hostile
 /// sawtooth would need N squared.
@@ -2217,7 +2258,7 @@ mod tests {
             (-1.0, 1.0),
             (-1.0, -1.0),
         ]);
-        assert_eq!(rings_of(&Shape::new(&f, &fr)), 1);
+        assert_eq!(rings_of(&Shape::new(&f, &fr, WRAP_MARGIN)), 1);
     }
 
     #[test]
@@ -2230,7 +2271,7 @@ mod tests {
             (-17.0, -179.0),
             (-17.0, 179.0),
         ]);
-        assert_eq!(rings_of(&Shape::new(&f, &fr)), 2);
+        assert_eq!(rings_of(&Shape::new(&f, &fr, WRAP_MARGIN)), 2);
     }
 
     #[test]
@@ -2335,6 +2376,7 @@ mod tests {
             sections: Vec::new(),
             seq: 0,
             lit_texts: HashSet::new(),
+            lc_reach: 0.0,
         };
         b.sections.push(Section::default());
         b
@@ -2782,7 +2824,7 @@ mod tests {
             [1030.0, 1030.0],
             [1020.0, 1030.0],
         ];
-        assert_eq!(draw(&[outer.clone()]), 1);
+        assert_eq!(draw(std::slice::from_ref(&outer)), 1);
         assert_eq!(draw(&[outer, hole]), 0);
     }
 

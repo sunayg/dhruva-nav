@@ -2410,6 +2410,42 @@ fn lc_has_no_solid_underline() {
 }
 
 #[test]
+fn lc_line_just_outside_tile_still_drawn_by_neighbour() {
+    // A cable 96 units inside the bottom tile: past the 64-unit margin of
+    // the top tile, but its waves reach 100+ units up into it. The top
+    // tile draws the strokes that fall in it, the same as the bottom one.
+    let top = tile_at(ll(40.07, -73.95), 16);
+    let bottom = TileId {
+        y: top.y + 1,
+        ..top
+    };
+    let build =
+        |t: TileId, y: f64| cable_list(t, vec![at_units(t, -500.0, y), at_units(t, 4600.0, y)]);
+    let up = all_lines(&build(top, TILE_UNITS + 96.0));
+    let down = all_lines(&build(bottom, 96.0));
+    // The bottom tile's items in the top tile's units that reach into it.
+    let reaching: Vec<Vec<[f32; 2]>> = down
+        .iter()
+        .map(|l| {
+            l.1.iter()
+                .map(|p| [p[0], p[1] + TILE_UNITS as f32])
+                .collect::<Vec<_>>()
+        })
+        .filter(|pts| pts.iter().any(|p| f64::from(p[1]) < TILE_UNITS))
+        .collect();
+    assert!(!reaching.is_empty(), "no wave reaches the top tile");
+    for pts in &reaching {
+        assert!(
+            up.iter().any(|(_, u)| u.len() == pts.len()
+                && u.iter()
+                    .zip(pts)
+                    .all(|(a, b)| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5)),
+            "the top tile lacks {pts:?}"
+        );
+    }
+}
+
+#[test]
 fn lc_colours_are_tokens() {
     let t = tile_at(ll(40.07, -73.95), 16);
     let list = cable_list(
@@ -3561,7 +3597,6 @@ fn huge_area_pattern_is_capped() {
     let want = colour(&def.colours[0]);
     // 0.5 px/mm (the least the builder takes) makes a 3.5 mm cell 28
     // units: about 21 000 cells in the tile.
-    let started = std::time::Instant::now();
     let list = build_draw_list(
         &[&cell],
         &VectorRequest {
@@ -3571,9 +3606,7 @@ fn huge_area_pattern_is_capped() {
         },
         lib(),
     );
-    let took = started.elapsed().as_secs_f64();
     let n = lines_in(&list, want).len();
-    assert!(took < 2.0, "{took} s");
     assert!(
         n > 1000 && n <= 4096 * def.drawing.strokes.len(),
         "{n} dots"

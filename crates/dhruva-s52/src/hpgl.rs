@@ -207,10 +207,9 @@ impl Parser<'_> {
             }
             "PD" => {
                 if args.is_empty() {
-                    // Deliberate departure from s52plib.cpp:12265-12268: the dot is
-                    // one point, not a 1-unit line; no shipped HPGL needs the difference.
-                    // A dot (s52plib.cpp:12265-12267): one point, drawn 1 px
-                    // long by the painter.
+                    // A dot (s52plib.cpp:12265-12268): one point, drawn 1 px
+                    // long by the builder. A deliberate departure: OpenCPN
+                    // draws a 1-unit line; no shipped HPGL needs the difference.
                     self.finish_stroke();
                     self.stroke = Some(vec![self.pos]);
                     self.points += 1;

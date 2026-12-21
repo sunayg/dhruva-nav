@@ -96,6 +96,10 @@ pub struct S57Cell {
     /// `bounds` is the full-width band. It covers nothing for quilting and
     /// masking, but its objects are drawn and picked in the band.
     pub covers_nothing: bool,
+    /// The box round the cell's data. `west` may be greater than `east`:
+    /// the box then crosses 180°. A cell that `covers_nothing` has the
+    /// full width, −180 to 180, within the latitudes of its data. Features
+    /// 180° of longitude or wider are dropped when the cell is read.
     pub bounds: Bounds,
     pub features: Vec<Feature>,
     /// Update files that were not applied, and why.
@@ -384,6 +388,8 @@ impl S57Cell {
             too_wide = true;
         }
         let mut covers_nothing = too_wide;
+        // Why, for the warning.
+        let mut why = "coverage is 180° wide or more";
         let mut bounds = match coverage_bounds {
             Some(b) => b,
             None => {
@@ -394,13 +400,16 @@ impl S57Cell {
                     .ok_or_else(|| corrupt("cell has no features"))?;
                 // No coverage and features all round the world: the cell
                 // covers nothing either.
-                covers_nothing |= b.lon_span_deg() >= MAX_SPAN_DEG;
+                if b.lon_span_deg() >= MAX_SPAN_DEG {
+                    covers_nothing = true;
+                    why = "there is no coverage and the features span 180° or more";
+                }
                 b
             }
         };
         if covers_nothing {
             let (south, north) = wide_lat.unwrap_or((bounds.south, bounds.north));
-            log::warn!("{name}: coverage is 180° wide or more; the cell covers nothing");
+            log::warn!("{name}: {why}; the cell covers nothing");
             bounds = Bounds {
                 south,
                 west: -180.0,
