@@ -426,7 +426,9 @@ impl From<ChartInfo> for ChartInfoDto {
                 ChartKind::Bsb => ChartKindDto::Bsb,
                 ChartKind::MbTiles => ChartKindDto::MbTiles,
                 ChartKind::Basemap => ChartKindDto::Basemap,
-                ChartKind::Enc => ChartKindDto::Enc,
+                // A CM93 set is a vector chart; it gets its own DTO kind when
+                // the catalog and the app list it (a later task).
+                ChartKind::Enc | ChartKind::Cm93 => ChartKindDto::Enc,
             },
             south: c.bounds.south,
             west: c.bounds.west,

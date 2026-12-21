@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
 dhruva-s57 = { path = "../dhruva-s57" }
+dhruva-cm93 = { path = "../dhruva-cm93" }
+log.workspace = true
 tiny-skia.workspace = true
 thiserror.workspace = true
 lru.workspace = true

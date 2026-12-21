@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cm93::Cm93Set;
 use crate::enc::EncChart;
 use crate::error::ChartError;
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId};
@@ -16,6 +17,8 @@ pub enum ChartKind {
     Basemap,
     /// S-57 ENC base cell, drawn from draw lists, not into raster tiles.
     Enc,
+    /// A CM93 set: drawn from draw lists, under every other chart.
+    Cm93,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +75,11 @@ pub trait ChartSource: Send + Sync {
     /// draw nothing in [`ChartSource::render_into`]; they are drawn from
     /// draw lists.
     fn as_vector(&self) -> Option<&EncChart> {
+        None
+    }
+
+    /// The CM93 set behind this source, if it is one.
+    fn as_cm93(&self) -> Option<&Cm93Set> {
         None
     }
 

@@ -14,7 +14,9 @@ use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartKind, ChartSource};
-use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets};
+use dhruva_core::{
+    ColourMode, LatLon, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets,
+};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -202,7 +204,7 @@ impl TileRenderer {
                 Clip::None
             } else {
                 if mask_for.as_ref().is_none_or(|(n, _)| *n != over.len()) {
-                    mask_for = Some((over.len(), coverage_clip(tile, over)));
+                    mask_for = Some((over.len(), coverage_clip_of(tile, over)));
                 }
                 mask_for.as_ref().map_or(Clip::None, |(_, c)| c.clone())
             };
@@ -303,22 +305,35 @@ enum Clip {
 /// The part of `tile` the coverage of `charts` covers. Each chart's rings
 /// are filled together, even-odd (a ring inside a ring is a hole); charts
 /// are joined as a union, never even-odd across charts.
-fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
+fn coverage_clip_of(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
+    let rings: Vec<Vec<Vec<LatLon>>> = charts.iter().map(|c| c.coverage()).collect();
+    let refs: Vec<&[Vec<LatLon>]> = rings.iter().map(Vec::as_slice).collect();
+    coverage_clip(tile, &refs)
+}
+
+/// Whether the union of `coverages` (one set of rings per chart, each read
+/// even-odd) covers the whole of `tile`.
+pub(crate) fn tile_fully_covered(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> bool {
+    matches!(coverage_clip(tile, coverages), Clip::Full)
+}
+
+/// The part of `tile` the coverages cover; see [`coverage_clip_of`].
+fn coverage_clip(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> Clip {
     let Some(mut mask) = tiny_skia::Mask::new(256, 256) else {
         return Clip::None;
     };
     let (ox, oy) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
     let world = 256.0 * (1u64 << tile.z) as f64;
-    for c in charts {
+    for rings in coverages {
         let mut pb = tiny_skia::PathBuilder::new();
-        for ring in c.coverage() {
+        for ring in rings.iter() {
             let Some(first) = ring.first() else {
                 continue;
             };
             // Unwrapped from its first point, a ring across 180 degrees
             // keeps its shape; one 180 degrees wide or more has no sound
             // reading and covers nothing.
-            let unwrapped = unwrap_lons(&ring, first.lon);
+            let unwrapped = unwrap_lons(ring, first.lon);
             let xs = unwrapped.iter().map(|p| lonlat_to_world_px(*p, tile.z).0);
             let (min_x, max_x) =
                 xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
@@ -533,12 +548,12 @@ mod tests {
             (-16.5, 0.0, "None"),
         ] {
             let t = tile_at(ll(lat, lon), 2);
-            assert_eq!(kind(&coverage_clip(t, &charts)), want, "at {lat},{lon}");
+            assert_eq!(kind(&coverage_clip_of(t, &charts)), want, "at {lat},{lon}");
         }
         // The same at a deeper zoom.
         for lon in [179.95, -179.95] {
             let t = tile_at(ll(-16.5, lon), 8);
-            assert_eq!(kind(&coverage_clip(t, &charts)), "Part", "z8 at {lon}");
+            assert_eq!(kind(&coverage_clip_of(t, &charts)), "Part", "z8 at {lon}");
         }
     }
 
@@ -547,7 +562,7 @@ mod tests {
         // A cell that covers nothing reports no rings.
         let c = fake(vec![]);
         let t = tile_at(ll(-16.5, 179.95), 2);
-        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+        assert_eq!(kind(&coverage_clip_of(t, &[&c])), "None");
     }
 
     #[test]
@@ -562,6 +577,6 @@ mod tests {
             ll(-16.0, 0.0),
         ]]);
         let t = tile_at(ll(-16.5, 50.0), 2);
-        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+        assert_eq!(kind(&coverage_clip_of(t, &[&c])), "None");
     }
 }
