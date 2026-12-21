@@ -27,7 +27,7 @@ String clockText(int ms, int offsetMs) {
       '${t.minute.toString().padLeft(2, '0')}';
 }
 
-String _deg(double d) => '${(d % 360).round().toString().padLeft(3, '0')}°T';
+String _deg(double d) => '${(d.round() % 360).toString().padLeft(3, '0')}°T';
 
 String _offsetText(int offsetMs) {
   final mins = offsetMs ~/ 60000;
@@ -118,19 +118,22 @@ class TideBeside extends StatelessWidget {
   Widget build(BuildContext context) {
     final id = stationId;
     return Expanded(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: child),
-          if (id != null)
-            TideSidePanel(
-              key: ValueKey(id),
-              api: api,
-              prefs: prefs,
-              stationId: id,
-              onClose: onClose,
-            ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, box) => Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: child),
+            if (id != null)
+              TideSidePanel(
+                key: ValueKey(id),
+                availableWidth: box.maxWidth,
+                api: api,
+                prefs: prefs,
+                stationId: id,
+                onClose: onClose,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -141,12 +144,15 @@ class TideBeside extends StatelessWidget {
 class TideSidePanel extends StatelessWidget {
   const TideSidePanel({
     super.key,
+    this.availableWidth = double.infinity,
     required this.api,
     required this.prefs,
     required this.stationId,
     required this.onClose,
   });
 
+  /// The width the chart and the panel share; the panel takes at most 60%.
+  final double availableWidth;
   final EngineApi api;
   final TidePrefsController prefs;
   final String stationId;
@@ -157,7 +163,10 @@ class TideSidePanel extends StatelessWidget {
     final colors = Theme.of(context).extension<DhruvaColors>()!;
     return SizedBox(
       key: const Key('tideSidePanel'),
-      width: DhruvaSizes.of(context).tidePanelWidth,
+      width: math.min(
+        DhruvaSizes.of(context).tidePanelWidth,
+        0.6 * availableWidth,
+      ),
       child: Material(
         color: colors.panel,
         child: TidePanel(
@@ -243,12 +252,36 @@ class _TidePanelState extends State<TidePanel> {
     _y = shifted.year;
     _m = shifted.month;
     _d = shifted.day;
+    if (_zone != TideTimeZone.station) return;
+    // The station's date can differ from the device's by a day: take the
+    // station day (from the engine) that holds now.
+    final nowMs = now.millisecondsSinceEpoch;
+    for (final by in [0, -1, 1]) {
+      final day = DateTime.utc(shifted.year, shifted.month, shifted.day + by);
+      try {
+        final r = widget.api.tideStationDay(
+          widget.stationId,
+          day.year,
+          day.month,
+          day.day,
+        );
+        if (r.startMs <= nowMs && nowMs < r.endMs) {
+          _y = day.year;
+          _m = day.month;
+          _d = day.day;
+          return;
+        }
+      } catch (_) {
+        return; // keep the device date; the load shows the error
+      }
+    }
   }
 
   void _prefsChanged() {
     final z = widget.prefs.value.zone;
     if (z != _zone) {
       _zone = z;
+      _setToday();
       _load();
     } else {
       setState(() {});
@@ -380,7 +413,7 @@ class _TidePanelState extends State<TidePanel> {
         );
 
     final events = <Widget>[];
-    if (p != null && _error == null) {
+    if (p != null && _error == null && !_loading) {
       for (final e in p.events) {
         final off = _offsetMs(e.tMs, p, e.stationOffsetS);
         final label = switch (e.kind) {
@@ -408,7 +441,8 @@ class _TidePanelState extends State<TidePanel> {
     }
 
     Widget graphOrMessage() {
-      if (_loading && p == null) {
+      if (_loading) {
+        // Never the old curve under the new date.
         return SizedBox(
           height: sizes.tideGraphHeight,
           child: const Center(child: CircularProgressIndicator()),
@@ -442,7 +476,20 @@ class _TidePanelState extends State<TidePanel> {
             zeroLine: isCurrent,
             colors: colors,
             axisColor: theme.colorScheme.onSurface,
-            offsetMsAt: (ms) => _offsetMs(ms, p),
+            offsetMsAt: (ms) {
+              // Station time: the offset of the nearest event, so a day that
+              // changes summer time labels right.
+              int? near;
+              var best = double.infinity;
+              for (final e in p.events) {
+                final dist = (e.tMs - ms).abs().toDouble();
+                if (dist < best) {
+                  best = dist;
+                  near = e.stationOffsetS;
+                }
+              }
+              return _offsetMs(ms, p, near);
+            },
           ),
         ),
       );

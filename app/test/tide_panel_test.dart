@@ -4,6 +4,7 @@
 // text, source and disclaimer, tap floors, both sizes, Day/Dusk/Night, as
 // Linux too, and on the chart (side panel in Compact, sheet in Comfortable).
 
+import 'dart:async';
 import 'dart:ui' show PictureRecorder;
 
 import 'package:dhruva/app.dart';
@@ -90,6 +91,27 @@ bool nightOk(Color c) {
   final g = c.g * 255;
   final b = c.b * 255;
   return g <= r * 0.2 + 1 && b <= r * 0.2 + 1;
+}
+
+/// Station is UTC-8: its day D runs 08:00 UTC on D to 08:00 UTC on D+1.
+class _StationDayApi extends FakeEngineApi {
+  @override
+  TideDayDto tideStationDay(String id, int year, int month, int day) {
+    tideCalls.add('day $id $year-$month-$day');
+    final s = DateTime.utc(year, month, day, 8).millisecondsSinceEpoch;
+    return TideDayDto(startMs: s, endMs: s + 24 * _hour);
+  }
+}
+
+class _PendingApi extends FakeEngineApi {
+  Completer<TidePredictionDto>? hold;
+
+  @override
+  Future<TidePredictionDto> tidePrediction(String id, int from, int to) {
+    final h = hold;
+    if (h != null) return h.future;
+    return super.tidePrediction(id, from, to);
+  }
 }
 
 void main() {
@@ -270,6 +292,78 @@ void main() {
       final from = DateTime(2026, 12, 21).millisecondsSinceEpoch;
       final to = DateTime(2026, 12, 22).millisecondsSinceEpoch;
       expect(api.tidePredictionQueries.last, ('builtin:xtide#7', from, to));
+    });
+  });
+
+  group('fixes', () {
+    testWidgets('station_zone_opens_on_the_stations_date', (tester) async {
+      // Station is UTC-8: its 21 Dec starts 08:00 UTC, so at 06:00 UTC on
+      // the 21st the station is still on the 20th (device is on the 21st).
+      final a = _StationDayApi();
+      api.close();
+      api = a;
+      api.tidePredictionResult = prediction();
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.station);
+      await pumpPanel(tester);
+      final from = DateTime.utc(2026, 12, 20, 8).millisecondsSinceEpoch;
+      expect(api.tidePredictionQueries.last.$2, from);
+      expect(find.textContaining('20 Dec 2026'), findsOneWidget);
+      // Switching zone back and forth re-picks today.
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('21 Dec 2026'), findsOneWidget);
+    });
+
+    testWidgets('old_curve_is_gone_while_a_new_day_loads', (tester) async {
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
+      final slow = _PendingApi();
+      api.close();
+      api = slow;
+      api.tidePredictionResult = prediction();
+      await pumpPanel(tester);
+      slow.hold = Completer<TidePredictionDto>();
+      await tester.tap(find.byKey(const Key('tideNextDay')));
+      await tester.pump();
+      expect(find.byKey(const Key('tideGraph')), findsNothing);
+      expect(find.textContaining('High  '), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      slow.hold!.complete(prediction());
+      await tester.pump();
+      expect(find.byKey(const Key('tideGraph')), findsOneWidget);
+    });
+
+    testWidgets('bearing_never_prints_360', (tester) async {
+      api.tidePredictionResult = prediction(bearing: 359.7);
+      await pumpPanel(tester);
+      expect(find.textContaining('000°T'), findsOneWidget);
+      expect(find.textContaining('360'), findsNothing);
+    });
+
+    testWidgets('narrow_chart_keeps_most_of_the_width', (tester) async {
+      tester.view.physicalSize = const Size(500, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day, density: UiDensity.compact),
+          home: Scaffold(
+            body: Column(
+              children: [
+                TideBeside(
+                  api: api,
+                  prefs: prefs,
+                  stationId: 'builtin:xtide#7',
+                  onClose: () {},
+                  child: const SizedBox.expand(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.getSize(find.byKey(const Key('tideSidePanel'))).width, 300);
     });
   });
 
