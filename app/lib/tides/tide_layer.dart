@@ -127,18 +127,25 @@ class _TideMarker extends StatelessWidget {
               painter: TideMarkerPainter(station: s, colors: colors),
             ),
           ),
-          if (isCurrent && showSpeed && !s.slack && s.directionDeg != null)
+          if (isCurrent &&
+              showSpeed &&
+              !s.slack &&
+              s.directionDeg != null &&
+              s.value.isFinite)
             Positioned(
               top: DhruvaSizes.of(context).tideMarker,
-              child: Text(
-                '${s.value.abs().toStringAsFixed(1)} kn',
-                key: Key('tide_speed_${s.info.id}'),
-                maxLines: 1,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: colors.currentMarker,
-                  fontWeight: FontWeight.w700,
-                  backgroundColor: Theme.of(context).colorScheme.surface
-                      .withAlpha(0xB0),
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Text(
+                  '${s.value.abs().toStringAsFixed(1)} kn',
+                  key: Key('tide_speed_${s.info.id}'),
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: colors.currentMarker,
+                    fontWeight: FontWeight.w700,
+                    backgroundColor: colors.panel,
+                  ),
                 ),
               ),
             ),
@@ -159,13 +166,26 @@ class TideMarkerPainter extends CustomPainter {
 
   bool get _isCurrent => station.info.kind == TideStationKindDto.current;
 
-  /// Every colour this painter uses (for the Night check).
-  List<Color> get colours => _isCurrent
-      ? [colors.currentMarker, colors.tideMarkerOutline]
-      : [colors.tideMarker, colors.tideMarkerOutline];
+  Color get _fill => _isCurrent ? colors.currentMarker : colors.tideMarker;
+  Color get _outline => colors.tideMarkerOutline;
+
+  /// Every colour this painter uses: paint() takes its colours from the
+  /// same two getters (for the Night check).
+  List<Color> get colours => [_fill, _outline];
+
+  /// A current is drawn as a dot at slack or when direction or speed is
+  /// missing or not a number.
+  bool get drawsDot {
+    final dir = station.directionDeg;
+    return station.slack || dir == null || dir.isNaN || station.value.isNaN;
+  }
+
+  /// A level fraction safe to draw: NaN is empty, the rest clamped.
+  static double safeLevel(double raw) => raw.isNaN ? 0.0 : raw.clamp(0.0, 1.0);
 
   /// Arrow length as a fraction of the half box: log scale, capped.
   static double arrowFraction(double speedKn) {
+    if (speedKn.isNaN) return 0.35;
     final f = math.log(1 + speedKn.abs()) / math.log(1 + 5);
     return f.clamp(0.35, 1.0);
   }
@@ -175,7 +195,7 @@ class TideMarkerPainter extends CustomPainter {
     final c = size.center(Offset.zero);
     final unit = size.shortestSide;
     final outline = Paint()
-      ..color = colors.tideMarkerOutline
+      ..color = _outline
       ..style = PaintingStyle.stroke
       ..strokeWidth = unit * 0.14
       ..strokeJoin = StrokeJoin.round
@@ -188,12 +208,12 @@ class TideMarkerPainter extends CustomPainter {
   }
 
   void _paintTide(Canvas canvas, Offset c, double unit, Paint outline) {
-    final fill = Paint()..color = colors.tideMarker;
+    final fill = Paint()..color = _fill;
     final w = unit * 0.28;
     final h = unit * 0.62;
     final bar = Rect.fromCenter(center: c, width: w, height: h);
     canvas.drawRect(bar, outline);
-    final level = station.levelFraction.clamp(0.0, 1.0);
+    final level = safeLevel(station.levelFraction);
     canvas.drawRect(
       Rect.fromLTRB(bar.left, bar.bottom - h * level, bar.right, bar.bottom),
       fill,
@@ -201,7 +221,7 @@ class TideMarkerPainter extends CustomPainter {
     canvas.drawRect(
       bar,
       Paint()
-        ..color = colors.tideMarker
+        ..color = _fill
         ..style = PaintingStyle.stroke
         ..strokeWidth = unit * 0.05,
     );
@@ -220,9 +240,9 @@ class TideMarkerPainter extends CustomPainter {
 
   void _paintCurrent(Canvas canvas, Offset c, double unit, Paint outline) {
     final dir = station.directionDeg;
-    if (station.slack || dir == null) {
+    if (drawsDot || dir == null) {
       canvas.drawCircle(c, unit * 0.14, outline);
-      canvas.drawCircle(c, unit * 0.14, Paint()..color = colors.currentMarker);
+      canvas.drawCircle(c, unit * 0.14, Paint()..color = _fill);
       return;
     }
     final a = dir * math.pi / 180;
@@ -249,7 +269,7 @@ class TideMarkerPainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
-        ..color = colors.currentMarker
+        ..color = _fill
         ..style = PaintingStyle.stroke
         ..strokeWidth = unit * 0.08
         ..strokeCap = StrokeCap.round,

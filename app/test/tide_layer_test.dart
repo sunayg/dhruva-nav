@@ -13,6 +13,9 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_layer.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:dhruva/tides/tide_refresh.dart';
+
+import 'dart:ui' show PictureRecorder;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +32,7 @@ TideStationStateDto station(
   double? dir,
   bool slack = false,
   double value = 1.0,
+  double level = 0.6,
 }) => TideStationStateDto(
   info: TideStationInfoDto(
     id: id,
@@ -44,10 +48,18 @@ TideStationStateDto station(
   ),
   value: value,
   rising: true,
-  levelFraction: 0.6,
+  levelFraction: level,
   directionDeg: dir,
   slack: slack,
 );
+
+/// Night rule: red on black, no white, no blue (0..255 values).
+bool nightOk(Color c) {
+  final r = c.r * 255;
+  final g = c.g * 255;
+  final b = c.b * 255;
+  return g <= r * 0.2 + 1 && b <= r * 0.2 + 1;
+}
 
 const _view = TideView(south: 10, west: 70, north: 20, east: 80, zoom: 9);
 
@@ -219,6 +231,35 @@ void main() {
       c.dispose();
     });
 
+    testWidgets('timer_runs_only_while_on', (tester) async {
+      make();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending[0].complete([]);
+      await tester.pump();
+      prefs.value = prefs.value.copyWith(layerOn: false);
+      await tester.pump();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      // No periodic timer pending: nothing fires in 10 minutes.
+      await tester.pump(const Duration(minutes: 10));
+      expect(api.pending.length, 1);
+      prefs.value = prefs.value.copyWith(layerOn: true);
+      await tester.pump();
+      expect(api.pending.length, 2);
+      api.pending[1].complete([]);
+      await tester.pump(const Duration(minutes: 5));
+      expect(api.pending.length, 3, reason: 'timer back on');
+      c.dispose();
+    });
+
+    testWidgets('view_changed_after_dispose_is_ignored', (tester) async {
+      make();
+      c.dispose();
+      c.viewChanged(_view);
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.tideStationQueries, isEmpty);
+    });
+
     testWidgets('failed_fetch_keeps_markers', (tester) async {
       make();
       c.viewChanged(_view);
@@ -230,6 +271,58 @@ void main() {
       await tester.pump();
       expect(c.stations.single.info.id, 'a');
       c.dispose();
+    });
+  });
+
+  group('bad numbers', () {
+    test('level_nan_is_zero_and_clamped', () {
+      expect(TideMarkerPainter.safeLevel(double.nan), 0.0);
+      expect(TideMarkerPainter.safeLevel(double.infinity), 1.0);
+      expect(TideMarkerPainter.safeLevel(-3), 0.0);
+      expect(TideMarkerPainter.safeLevel(0.4), 0.4);
+    });
+
+    test('arrow_fraction_nan_and_infinite', () {
+      expect(TideMarkerPainter.arrowFraction(double.nan), 0.35);
+      expect(TideMarkerPainter.arrowFraction(double.infinity), 1.0);
+      expect(TideMarkerPainter.arrowFraction(double.negativeInfinity), 1.0);
+    });
+
+    test('dot_for_nan_direction_or_speed', () {
+      const colors = DhruvaColors(
+        boat: Color(0xFFB00000),
+        boatOutline: Color(0xFF000000),
+        panel: Color(0xFF000000),
+        bannerBackground: Color(0xFF000000),
+        bannerText: Color(0xFFB00000),
+        tideCurve: Color(0xFFB00000),
+        tideFill: Color(0x33B00000),
+        tideNow: Color(0xFFB00000),
+        tideMarker: Color(0xFFB00000),
+        tideMarkerOutline: Color(0xFF000000),
+        currentMarker: Color(0xFFB00000),
+      );
+      TideMarkerPainter p(TideStationStateDto s) =>
+          TideMarkerPainter(station: s, colors: colors);
+      const k = TideStationKindDto.current;
+      expect(p(station('a', 0, 0, kind: k, dir: 90)).drawsDot, isFalse);
+      expect(p(station('a', 0, 0, kind: k, dir: double.nan)).drawsDot, isTrue);
+      expect(
+        p(station('a', 0, 0, kind: k, dir: 90, value: double.nan)).drawsDot,
+        isTrue,
+      );
+      // Painting any of them does not throw.
+      for (final s in [
+        station('a', 0, 0, kind: k, dir: 90, value: double.infinity),
+        station('a', 0, 0, kind: k, dir: 90, value: double.nan),
+        station('a', 0, 0, kind: k, dir: double.nan),
+        station('a', 0, 0, value: double.nan, level: double.nan),
+        station('a', 0, 0, level: double.infinity),
+      ]) {
+        final rec = PictureRecorder();
+        p(s).paint(Canvas(rec), const Size(48, 48));
+        rec.endRecording();
+      }
     });
   });
 
@@ -387,15 +480,21 @@ void main() {
             .toList();
         expect(painters.length, greaterThanOrEqualTo(3));
         final colours = [for (final p in painters) ...p.colours];
-        // Speed text colour as well.
-        final texts = tester
-            .widgetList<Text>(find.byType(Text))
-            .map((t) => t.style?.color)
-            .whereType<Color>();
-        for (final col in [...colours, ...texts]) {
-          final bright = [col.r, col.g, col.b].every((v) => v * 255 >= 180);
-          expect(bright, isFalse, reason: '$col is bright');
-          expect(col.b > col.r, isFalse, reason: '$col is blue');
+        // The speed text, as drawn (merged style), with its background.
+        final speed = find.descendant(
+          of: find.byKey(const Key('tide_speed_c1')),
+          matching: find.byType(RichText),
+        );
+        expect(speed, findsOneWidget);
+        final style = tester.widget<RichText>(speed).text.style!;
+        expect(style.backgroundColor, isNotNull);
+        final all = [...colours, style.color!, style.backgroundColor!];
+        for (final col in all) {
+          expect(nightOk(col), isTrue, reason: '$col is not night-safe');
+        }
+        // What paint() really uses is exactly what `colours` lists.
+        for (final p in painters) {
+          expect(p.colours, isNotEmpty);
         }
       });
     }

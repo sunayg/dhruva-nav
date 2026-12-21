@@ -72,7 +72,7 @@ class TideStationsController extends ChangeNotifier {
   }) : _now = now ?? DateTime.now {
     prefs.addListener(_onPrefs);
     _wasOn = prefs.value.layerOn;
-    _periodic = Timer.periodic(tideRefreshEvery, (_) => refreshNow());
+    if (_wasOn) _startTimer();
   }
 
   final EngineApi api;
@@ -102,7 +102,17 @@ class TideStationsController extends ChangeNotifier {
 
   /// The map moved: the new view counts at once (an older reply is dropped)
   /// and the fetch follows when the map has been still for 300 ms.
+  void _startTimer() {
+    _periodic ??= Timer.periodic(tideRefreshEvery, (_) => refreshNow());
+  }
+
+  void _stopTimer() {
+    _periodic?.cancel();
+    _periodic = null;
+  }
+
   void viewChanged(TideView view) {
+    if (_disposed) return;
     _view = view;
     _generation++;
     _debounce?.cancel();
@@ -117,8 +127,10 @@ class TideStationsController extends ChangeNotifier {
     if (on == _wasOn) return;
     _wasOn = on;
     if (on) {
+      _startTimer();
       _request();
     } else {
+      _stopTimer();
       _generation++;
       _stations = const [];
       notifyListeners();
