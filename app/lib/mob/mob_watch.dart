@@ -103,6 +103,9 @@ class MobWatch extends ChangeNotifier {
   bool get active => state.active;
   bool get sounding => state.sounding;
 
+  /// The MOB strip shows: a MOB is active and the screen is shrunk.
+  bool get stripShown => state.active && !showFullScreen;
+
   /// Why the background service could not start.
   String? get serviceError => hub.serviceError;
   String? get notificationWarning => hub.notificationWarning;
@@ -412,6 +415,14 @@ class MobWatch extends ChangeNotifier {
   /// The MOB screen shrinks to the strip.
   void showChart() {
     showFullScreen = false;
+    _syncLockScreen();
+    _notify();
+  }
+
+  /// The MOB screen comes back (from the strip).
+  void showScreen() {
+    if (!state.active) return;
+    showFullScreen = true;
     _syncLockScreen();
     _notify();
   }

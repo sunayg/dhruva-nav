@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_button.dart';
+import '../mob/mob_strip.dart';
+import '../mob/mob_watch.dart';
+import '../settings/ui_prefs.dart';
+import '../theme.dart';
 import '../widgets/simulator_banner.dart';
 import 'anchor_watch.dart';
 
@@ -15,18 +21,31 @@ class AlarmOverlay extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
+    this.mob,
+    this.bearings,
   });
 
   final AnchorWatch watch;
   final EngineApi api;
   final ColourModeDto mode;
 
+  /// When given, the alarm screen carries a MOB hold button and the MOB
+  /// strip, so a MOB can be marked and seen with this screen up.
+  final MobWatch? mob;
+  final ValueListenable<BearingMode>? bearings;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: watch,
     builder: (context, _) {
       if (!watch.showAlarmScreen) return const SizedBox.shrink();
-      return _AlarmScreen(watch: watch, api: api, mode: mode);
+      return _AlarmScreen(
+        watch: watch,
+        api: api,
+        mode: mode,
+        mob: mob,
+        bearings: bearings,
+      );
     },
   );
 }
@@ -36,11 +55,15 @@ class _AlarmScreen extends StatelessWidget {
     required this.watch,
     required this.api,
     required this.mode,
+    this.mob,
+    this.bearings,
   });
 
   final AnchorWatch watch;
   final EngineApi api;
   final ColourModeDto mode;
+  final MobWatch? mob;
+  final ValueListenable<BearingMode>? bearings;
 
   @override
   Widget build(BuildContext context) {
@@ -172,6 +195,13 @@ class _AlarmScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (simulating) const SimulatorBanner(),
+            // A MOB shrunk to its strip stays in view over this screen.
+            if (mob case final m?)
+              SafeArea(
+                top: !simulating,
+                bottom: false,
+                child: MobStrip(mob: m, bearings: bearings),
+              ),
             Expanded(
               child: SafeArea(
                 top: !simulating,
@@ -187,6 +217,38 @@ class _AlarmScreen extends StatelessWidget {
                 ),
               ),
             ),
+            // Away from Stop, so a hold on Stop can never mark a MOB. The
+            // MOB screen then comes up above this one.
+            if (mob case final m?)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Man overboard? Hold the button for 1 s.',
+                          style: TextStyle(
+                            color: fg,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: fg,
+                            width: DhruvaSizes.of(context).noteBorder,
+                          ),
+                        ),
+                        child: MobButton(onPressed: m.press, tooltip: false),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         ),
       ),

@@ -26,6 +26,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.warning,
     required this.mob,
     required this.onMob,
+    required this.alarmBackground,
+    required this.alarmText,
+    required this.alarmButtonBackground,
+    required this.alarmButtonText,
   });
 
   /// Boat icon fill and outline.
@@ -47,6 +51,13 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color mob;
   final Color onMob;
 
+  /// The full-screen MOB alarm: its ground and text, and its buttons. Day
+  /// and dusk are light on red; Night is red on black, with no white.
+  final Color alarmBackground;
+  final Color alarmText;
+  final Color alarmButtonBackground;
+  final Color alarmButtonText;
+
   @override
   DhruvaColors copyWith() => this;
 
@@ -66,6 +77,14 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       warning: Color.lerp(warning, other.warning, t)!,
       mob: Color.lerp(mob, other.mob, t)!,
       onMob: Color.lerp(onMob, other.onMob, t)!,
+      alarmBackground: Color.lerp(alarmBackground, other.alarmBackground, t)!,
+      alarmText: Color.lerp(alarmText, other.alarmText, t)!,
+      alarmButtonBackground: Color.lerp(
+        alarmButtonBackground,
+        other.alarmButtonBackground,
+        t,
+      )!,
+      alarmButtonText: Color.lerp(alarmButtonText, other.alarmButtonText, t)!,
     );
   }
 }
@@ -104,6 +123,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.alarmButton,
+    required this.mobNumeral,
+    required this.mobArrow,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -135,6 +157,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    alarmButton: 56,
+    mobNumeral: 64,
+    mobArrow: 200,
   );
 
   static const compact = DhruvaSizes._(
@@ -166,6 +191,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    alarmButton: 56,
+    mobNumeral: 48,
+    mobArrow: 140,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -242,6 +270,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
 
+  /// The main button of an alarm screen (MOB Silence): 56 in both sizes.
+  final double alarmButton;
+
+  /// The bearing, distance and elapsed numbers on the MOB screen.
+  final double mobNumeral;
+
+  /// The MOB screen's arrow to the target: its width and height.
+  final double mobArrow;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 
@@ -290,6 +327,10 @@ abstract final class DhruvaTheme {
         warning: Color(0xFF8A5300),
         mob: Color(0xFFC62828),
         onMob: Color(0xFFFFFFFF),
+        alarmBackground: Color(0xFFB00000),
+        alarmText: Color(0xFFFFFFFF),
+        alarmButtonBackground: Color(0xFFFFFFFF),
+        alarmButtonText: Color(0xFFB00000),
       ),
     ),
     ColourModeDto.dusk => _build(
@@ -309,6 +350,10 @@ abstract final class DhruvaTheme {
         warning: Color(0xFFFFB300),
         mob: Color(0xFFB71C1C),
         onMob: Color(0xFFE0C48A),
+        alarmBackground: Color(0xFF8E1010),
+        alarmText: Color(0xFFE0C48A),
+        alarmButtonBackground: Color(0xFFE0C48A),
+        alarmButtonText: Color(0xFF8E1010),
       ),
     ),
     ColourModeDto.night => _build(
@@ -328,6 +373,10 @@ abstract final class DhruvaTheme {
         warning: Color(0xFFFF0000),
         mob: nightRed,
         onMob: _black,
+        alarmBackground: _black,
+        alarmText: Color(0xFFFF2020),
+        alarmButtonBackground: _black,
+        alarmButtonText: Color(0xFFFF2020),
       ),
     ),
   };

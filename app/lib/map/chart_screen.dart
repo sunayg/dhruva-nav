@@ -21,6 +21,8 @@ import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tracks/tracks_screen.dart';
 import '../mob/mob_button.dart';
+import '../mob/mob_strip.dart';
+import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart';
@@ -459,6 +461,73 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!_try(() => widget.api.saveWaypoint(mark))) return;
     _reloadMarks();
     _say('${mark.name} dropped');
+  }
+
+  /// A MOB mark's sheet: where it is, and "Move mark here" (to the boat's
+  /// position now, from the same fix as the numbers), which asks first.
+  void _openMobMark(MobMarkDto mark) {
+    if (_edit != null) return;
+    final boat = widget.mob.state.guidance?.boat;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
+              ),
+              child: Text(
+                'MOB ${mark.number}',
+                style: Theme.of(sheet).textTheme.headlineSmall,
+              ),
+            ),
+            if (mark.pos case final pos?)
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
+                ),
+                child: Text(
+                  mobPositionText(pos),
+                  style: Theme.of(sheet).textTheme.titleMedium,
+                ),
+              ),
+            ListTile(
+              key: Key('mobMoveHere_${mark.id}'),
+              leading: const Icon(Icons.pin_drop),
+              title: const Text('Move mark here'),
+              subtitle: Text(
+                boat == null
+                    ? 'No boat position yet'
+                    : "Moves it to the boat's position",
+              ),
+              enabled: boat != null,
+              onTap: boat == null
+                  ? null
+                  : () {
+                      Navigator.of(sheet).pop();
+                      _moveMobMark(mark, boat);
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _moveMobMark(MobMarkDto mark, LatLonDto to) async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Move MOB ${mark.number} here?',
+      body:
+          "The mark moves to the boat's position. Its old position is kept "
+          'in its history.',
+      confirmLabel: 'Move',
+    );
+    if (!ok || !mounted) return;
+    if (widget.mob.moveMark(mark.id, to) case final why?) _say(why);
   }
 
   void _openMark(WaypointDto mark) {
@@ -935,6 +1004,11 @@ class _ChartScreenState extends State<ChartScreen> {
                       S52RestoreStrip(onOpen: _openSettings),
                     if (widget.mob.error case final why?)
                       MobErrorStrip(why: why),
+                    if (widget.mob.stripShown)
+                      MobStrip(
+                        mob: widget.mob,
+                        bearings: widget.bearingsListenable,
+                      ),
                     if (widget.watch.monitorLost)
                       Material(
                         color: Theme.of(context).colorScheme.primary,
@@ -1013,6 +1087,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               nextIndex: _follow?.nextIndex,
                             ),
                           MarksLayer(marks: _marks, onTap: _openMark),
+                          MobLayer(mob: widget.mob, onTapMark: _openMobMark),
                           if (widget.watch.config case final cfg?)
                             ...anchorLayers(
                               context,

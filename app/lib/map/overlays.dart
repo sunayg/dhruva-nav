@@ -10,6 +10,9 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../mob/mob_symbol.dart';
+import '../mob/mob_text.dart' show mobTarget;
+import '../mob/mob_watch.dart';
 import '../theme.dart';
 
 LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
@@ -283,4 +286,78 @@ List<Widget> anchorLayers(
       ],
     ),
   ];
+}
+
+/// The MOB marks, each with a ring, and a line from the boat to the target.
+/// Both come from the engine's MOB state, so the line and the numbers never
+/// mix a device fix with a simulator fix. A pending mark has no position and
+/// is not drawn (its last known position is never drawn as the mark).
+class MobLayer extends StatelessWidget {
+  const MobLayer({super.key, required this.mob, required this.onTapMark});
+
+  final MobWatch mob;
+  final void Function(MobMarkDto mark) onTapMark;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: mob,
+    builder: (context, _) {
+      final s = mob.state;
+      if (!s.active) return const SizedBox.shrink();
+      final colors = Theme.of(context).extension<DhruvaColors>()!;
+      final sizes = DhruvaSizes.of(context);
+      final target = mobTarget(s);
+      final boat = s.guidance?.boat;
+      final targetPos = target?.pos;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (boat != null && targetPos != null)
+            PolylineLayer(
+              key: const Key('mobLine'),
+              polylines: [
+                Polyline(
+                  points: [toLatLng(boat), toLatLng(targetPos)],
+                  color: colors.mob,
+                  strokeWidth: sizes.noteBorder * 2,
+                ),
+              ],
+            ),
+          MarkerLayer(
+            markers: [
+              for (final m in s.marks)
+                if (m.pos case final pos?)
+                  Marker(
+                    point: toLatLng(pos),
+                    width: sizes.mobButton,
+                    height: sizes.mobButton,
+                    child: GestureDetector(
+                      key: Key('mobMark_${m.id}'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onTapMark(m),
+                      child: Container(
+                        key: Key('mobRing_${m.id}'),
+                        padding: EdgeInsets.all(sizes.mobButton * 0.2),
+                        decoration: BoxDecoration(
+                          color: colors.panel,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colors.mob,
+                            width: m.id == target?.id
+                                ? sizes.noteBorder * 2
+                                : sizes.noteBorder,
+                          ),
+                        ),
+                        child: CustomPaint(
+                          painter: MobSymbolPainter(colors.mob),
+                        ),
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
 }

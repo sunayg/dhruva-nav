@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The full-screen man-overboard screen, over every page, as the anchor
+/// alarm screen is. It is red on black at night (no white) and light on red
+/// by day. Silence is full size; Clear MOB is small, away from it, and needs
+/// a hold and a confirm.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../settings/ui_prefs.dart';
+import '../theme.dart';
+import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+import '../widgets/simulator_banner.dart';
+import 'hold_detector.dart';
+import 'mob_symbol.dart';
+import 'mob_text.dart';
+import 'mob_watch.dart';
+
+/// The MOB screen above every page, and the question that follows a clear.
+/// Place it in the app's `builder`, after the anchor alarm overlay, so MOB
+/// comes first.
+class MobOverlay extends StatefulWidget {
+  const MobOverlay({super.key, required this.mob, this.bearings});
+
+  final MobWatch mob;
+  final ValueListenable<BearingMode>? bearings;
+
+  @override
+  State<MobOverlay> createState() => _MobOverlayState();
+}
+
+class _MobOverlayState extends State<MobOverlay> {
+  /// What the last clear said, until the crew has answered it.
+  MobClearReportDto? _report;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.mob,
+    builder: (context, _) {
+      if (widget.mob.active && widget.mob.showFullScreen) {
+        // Its own Navigator: the confirm dialog needs one, and the app's
+        // Navigator is below this overlay.
+        return HeroControllerScope.none(
+          child: Navigator(
+            onGenerateRoute: (_) => PageRouteBuilder<void>(
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+              pageBuilder: (_, _, _) => MobScreen(
+                mob: widget.mob,
+                bearings: widget.bearings,
+                onCleared: (r) => setState(() => _report = r),
+              ),
+            ),
+          ),
+        );
+      }
+      final report = _report;
+      if (report != null &&
+          (report.resumeRouteName != null || report.skipped.isNotEmpty)) {
+        return _ClearedPanel(
+          mob: widget.mob,
+          report: report,
+          onDone: () => setState(() => _report = null),
+        );
+      }
+      return const SizedBox.shrink();
+    },
+  );
+}
+
+/// The colours of an alarm screen, from the theme.
+class _Look {
+  _Look(BuildContext context)
+    : colors = Theme.of(context).extension<DhruvaColors>()!,
+      sizes = DhruvaSizes.of(context),
+      text = Theme.of(context).textTheme;
+
+  final DhruvaColors colors;
+  final DhruvaSizes sizes;
+  final TextTheme text;
+
+  Color get bg => colors.alarmBackground;
+  Color get fg => colors.alarmText;
+
+  TextStyle get title =>
+      text.headlineMedium!.copyWith(color: fg, fontWeight: FontWeight.w900);
+  TextStyle get body => text.titleLarge!.copyWith(color: fg);
+  TextStyle get notice =>
+      text.titleLarge!.copyWith(color: fg, fontWeight: FontWeight.w900);
+  TextStyle get label => text.titleMedium!.copyWith(color: fg);
+  TextStyle get number => TextStyle(
+    color: fg,
+    fontSize: sizes.mobNumeral,
+    fontWeight: FontWeight.w900,
+    height: 1.1,
+  );
+
+  ButtonStyle button(double height) => FilledButton.styleFrom(
+    backgroundColor: colors.alarmButtonBackground,
+    foregroundColor: colors.alarmButtonText,
+    minimumSize: Size(sizes.buttonMinWidth, height),
+    side: BorderSide(color: colors.alarmButtonText, width: sizes.noteBorder),
+    textStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w900),
+  );
+}
+
+/// The frame all MOB screens share: banner, border, a scrolling body.
+class _Frame extends StatelessWidget {
+  const _Frame({
+    super.key,
+    required this.api,
+    required this.children,
+    this.pinned,
+  });
+
+  final EngineApi api;
+  final List<Widget> children;
+
+  /// Kept at the foot of the screen, never scrolled out of reach.
+  final Widget? pinned;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = _Look(context);
+    return Material(
+      color: look.bg,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: api.simulating,
+        builder: (context, simulating, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (simulating) const SimulatorBanner(),
+            Expanded(
+              child: SafeArea(
+                top: !simulating,
+                child: Container(
+                  margin: EdgeInsets.all(look.sizes.gapSmall),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: look.fg,
+                      width: look.sizes.noteBorder * 2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: ListView(
+                          padding: EdgeInsets.all(look.sizes.gapLarge * 1.5),
+                          children: children,
+                        ),
+                      ),
+                      if (pinned case final p?)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            look.sizes.gapLarge * 1.5,
+                            0,
+                            look.sizes.gapLarge * 1.5,
+                            look.sizes.gapLarge * 1.5,
+                          ),
+                          child: p,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class MobScreen extends StatefulWidget {
+  const MobScreen({
+    super.key,
+    required this.mob,
+    this.bearings,
+    required this.onCleared,
+  });
+
+  final MobWatch mob;
+  final ValueListenable<BearingMode>? bearings;
+
+  /// Told the result of a clear that worked.
+  final void Function(MobClearReportDto report) onCleared;
+
+  @override
+  State<MobScreen> createState() => _MobScreenState();
+}
+
+class _MobScreenState extends State<MobScreen> {
+  Future<void> _askClear() async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Clear MOB?',
+      body: 'The marks are kept as waypoints.',
+      confirmLabel: 'Clear',
+    );
+    if (!ok || !mounted) return;
+    final report = await widget.mob.clear();
+    if (report != null) widget.onCleared(report);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.mob, ?widget.bearings]),
+    builder: (context, _) => _content(context),
+  );
+
+  Widget _content(BuildContext context) {
+    final look = _Look(context);
+    final mob = widget.mob;
+    final s = mob.state;
+    final target = mobTarget(s);
+    final g = s.guidance;
+    final mode = widget.bearings?.value ?? BearingMode.trueOnly;
+    final arrow = mobArrow(g);
+    final shown = mobShownPosition(target);
+    final gap = SizedBox(height: look.sizes.gapLarge);
+
+    Widget figure(String label, List<String> lines) => Padding(
+      padding: EdgeInsets.only(right: look.sizes.gapLarge * 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: look.label),
+          for (final l in lines) Text(l, style: look.number),
+        ],
+      ),
+    );
+
+    // Silence and Chart are always in reach, however short the screen.
+    final pinned = Row(
+      children: [
+        Expanded(
+          flex: 2,
+          child: SizedBox(
+            height: look.sizes.alarmButton,
+            child: FilledButton(
+              key: const Key('mobSilenceButton'),
+              style: look.button(look.sizes.alarmButton),
+              onPressed: mob.silence,
+              child: const Text('Silence'),
+            ),
+          ),
+        ),
+        SizedBox(width: look.sizes.gapLarge),
+        Expanded(
+          child: SizedBox(
+            height: look.sizes.alarmButton,
+            child: FilledButton(
+              key: const Key('mobChartButton'),
+              style: look.button(look.sizes.alarmButton),
+              onPressed: mob.showChart,
+              child: const Text('Chart'),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return _Frame(
+      key: const Key('mobScreen'),
+      api: mob.api,
+      pinned: pinned,
+      children: [
+        Text(mobReason(s), style: look.title),
+        SizedBox(height: look.sizes.gapSmall),
+        Text('Marks where they went in — allow for drift', style: look.body),
+        gap,
+        for (final n in mobNotices(mob))
+          Padding(
+            padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
+            child: Text(n, style: look.notice),
+          ),
+        if (mob.error case final e?)
+          Padding(
+            padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
+            child: Text(
+              e,
+              key: const Key('mobScreenError'),
+              style: look.notice,
+            ),
+          ),
+        if (arrow != null) ...[
+          Center(child: MobArrow(angleDeg: arrow.angleDeg)),
+          if (arrow.northUp) Center(child: Text('North up', style: look.label)),
+          gap,
+        ],
+        Wrap(
+          children: [
+            figure('Bearing', g == null ? ['—'] : mobBearingLines(g, mode)),
+            figure('Distance', [
+              g == null ? '—' : mobDistanceText(g.distanceNm),
+            ]),
+            figure('Elapsed', [mobElapsedText(s.elapsedS)]),
+          ],
+        ),
+        if (shown != null) ...[
+          gap,
+          Text(mobPositionText(shown), style: look.body),
+        ],
+        if (s.marks.length > 1 && target != null) ...[
+          gap,
+          Text('Target: MOB ${target.number}', style: look.body),
+          SizedBox(height: look.sizes.gapSmall),
+          Wrap(
+            spacing: look.sizes.gap,
+            runSpacing: look.sizes.gap,
+            children: [
+              for (final m in s.marks)
+                OutlinedButton(
+                  key: Key('mobTarget_${m.id}'),
+                  style: look
+                      .button(look.sizes.smallButton)
+                      .copyWith(
+                        backgroundColor: WidgetStatePropertyAll(
+                          m.id == target.id ? look.fg : look.bg,
+                        ),
+                        foregroundColor: WidgetStatePropertyAll(
+                          m.id == target.id ? look.bg : look.fg,
+                        ),
+                        side: WidgetStatePropertyAll(
+                          BorderSide(
+                            color: look.fg,
+                            width: look.sizes.noteBorder,
+                          ),
+                        ),
+                      ),
+                  onPressed: () => mob.setTarget(m.id),
+                  child: Text('MOB ${m.number}'),
+                ),
+            ],
+          ),
+        ],
+        // Far from Silence: a stray tap or a long hold cannot reach it.
+        SizedBox(height: look.sizes.gapLarge * 4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _ClearButton(look: look, onHold: _askClear),
+        ),
+      ],
+    );
+  }
+}
+
+/// Clear MOB: small, filled by a 1 s hold; a dialog follows.
+class _ClearButton extends StatelessWidget {
+  const _ClearButton({required this.look, required this.onHold});
+
+  final _Look look;
+  final VoidCallback onHold;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Clear MOB: hold 1 s',
+    onLongPress: onHold,
+    excludeSemantics: true,
+    child: HoldDetector(
+      onHold: onHold,
+      builder: (context, ring) => AnimatedBuilder(
+        animation: ring,
+        builder: (context, _) => Container(
+          key: const Key('mobClearButton'),
+          constraints: BoxConstraints(
+            minWidth: look.sizes.buttonMinWidth * 2,
+            minHeight: look.sizes.smallButton,
+          ),
+          padding: EdgeInsets.symmetric(horizontal: look.sizes.gapLarge),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            border: Border.all(color: look.fg, width: look.sizes.noteBorder),
+            gradient: LinearGradient(
+              colors: [look.fg.withValues(alpha: 0.4), look.bg],
+              stops: [ring.value, ring.value],
+            ),
+          ),
+          child: Text(
+            'Clear MOB — hold 1 s',
+            style: look.text.titleMedium!.copyWith(color: look.fg),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// After a clear that worked: say what was not saved, and offer the route
+/// back. It stays until answered, so a route is never dropped by accident.
+class _ClearedPanel extends StatefulWidget {
+  const _ClearedPanel({
+    required this.mob,
+    required this.report,
+    required this.onDone,
+  });
+
+  final MobWatch mob;
+  final MobClearReportDto report;
+  final VoidCallback onDone;
+
+  @override
+  State<_ClearedPanel> createState() => _ClearedPanelState();
+}
+
+class _ClearedPanelState extends State<_ClearedPanel> {
+  String? _error;
+
+  void _answer(void Function() call, String what) {
+    try {
+      call();
+    } catch (e) {
+      setState(() => _error = 'Could not $what: ${errorText(e)}');
+      return;
+    }
+    widget.onDone();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = _Look(context);
+    final api = widget.mob.api;
+    final route = widget.report.resumeRouteName;
+    final skipped = widget.report.skipped;
+    Widget button(Key key, String label, VoidCallback onPressed) => Padding(
+      padding: EdgeInsets.only(top: look.sizes.gapLarge),
+      child: SizedBox(
+        height: look.sizes.alarmButton,
+        child: FilledButton(
+          key: key,
+          style: look.button(look.sizes.alarmButton),
+          onPressed: onPressed,
+          child: Text(label),
+        ),
+      ),
+    );
+    return _Frame(
+      key: const Key('mobClearedPanel'),
+      api: api,
+      children: [
+        Text('MOB cleared', style: look.title),
+        if (skipped.isNotEmpty)
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text(
+              'MOB ${skipped.join(', ')} had no position and was not saved.',
+              style: look.notice,
+            ),
+          ),
+        if (route != null) ...[
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text('Resume route $route?', style: look.title),
+          ),
+          if (_error != null)
+            Padding(
+              padding: EdgeInsets.only(top: look.sizes.gapLarge),
+              child: Text(_error!, style: look.notice),
+            ),
+          button(
+            const Key('resumeRouteButton'),
+            'Resume',
+            () => _answer(api.resumeSuspendedRoute, 'resume the route'),
+          ),
+          button(
+            const Key('notNowButton'),
+            'Not now',
+            () => _answer(api.discardSuspendedRoute, 'drop the route'),
+          ),
+        ] else
+          button(const Key('mobClearedOk'), 'OK', widget.onDone),
+      ],
+    );
+  }
+}
+
+/// The big arrow to the target.
+class MobArrow extends StatelessWidget {
+  const MobArrow({super.key, required this.angleDeg});
+
+  /// Clockwise from straight up, in degrees.
+  final double angleDeg;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = _Look(context);
+    final size = look.sizes.mobArrow;
+    return Semantics(
+      label: 'Arrow to the mark',
+      child: SizedBox(
+        key: const Key('mobArrow'),
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: MobArrowPainter(
+            color: look.fg,
+            outline: look.bg,
+            angleDeg: angleDeg,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class MobArrowPainter extends CustomPainter {
+  const MobArrowPainter({
+    required this.color,
+    required this.outline,
+    required this.angleDeg,
+  });
+
+  final Color color;
+  final Color outline;
+  final double angleDeg;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.shortestSide / 2;
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(angleDeg * math.pi / 180);
+    // Head and a short tail, pointing up.
+    final path = Path()
+      ..moveTo(0, -r)
+      ..lineTo(r * 0.62, -r * 0.1)
+      ..lineTo(r * 0.22, -r * 0.1)
+      ..lineTo(r * 0.22, r * 0.9)
+      ..lineTo(-r * 0.22, r * 0.9)
+      ..lineTo(-r * 0.22, -r * 0.1)
+      ..lineTo(-r * 0.62, -r * 0.1)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = outline
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = r * 0.04
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(MobArrowPainter o) =>
+      o.color != color || o.outline != outline || o.angleDeg != angleDeg;
+}
+
+/// The man-overboard symbol in the screen's colour, for the strip.
+class MobMark extends StatelessWidget {
+  const MobMark({super.key, required this.color, required this.size});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: size,
+    height: size,
+    child: CustomPaint(painter: MobSymbolPainter(color)),
+  );
+}

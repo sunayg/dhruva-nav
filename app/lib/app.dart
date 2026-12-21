@@ -14,6 +14,7 @@ import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
 import 'map/chart_screen.dart';
+import 'mob/mob_screen.dart';
 import 'mob/mob_watch.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
@@ -168,7 +169,17 @@ class _DhruvaAppState extends State<DhruvaApp> {
       children: [
         ?child,
         Positioned.fill(
-          child: AlarmOverlay(watch: _watch, api: widget.api, mode: _mode),
+          child: AlarmOverlay(
+            watch: _watch,
+            api: widget.api,
+            mode: _mode,
+            mob: _mob,
+            bearings: _bearingsNotifier,
+          ),
+        ),
+        // Above the anchor alarm screen: MOB comes first.
+        Positioned.fill(
+          child: MobOverlay(mob: _mob, bearings: _bearingsNotifier),
         ),
       ],
     ),

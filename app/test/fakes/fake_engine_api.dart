@@ -691,10 +691,16 @@ class FakeEngineApi extends EngineApi {
     simulatorNote: false,
   );
   final mobCalls = <String>[];
+
+  /// The position of the last [moveMobMark] call.
+  LatLonDto? movedMobTo;
   Object? clearMobError;
 
   /// When set, [markMob] throws it (the engine cannot really fail here).
   Object? markMobError;
+
+  /// When set, [moveMobMark] throws it.
+  Object? moveMobMarkError;
   String? mobRestoreErrorText;
 
   /// One engine tick: `tickSeq` moves on by one, and `elapsedS` by one while
@@ -836,6 +842,9 @@ class FakeEngineApi extends EngineApi {
   @override
   void moveMobMark(String id, LatLonDto to) {
     mobCalls.add('moveMobMark');
+    movedMobTo = to;
+    final fail = moveMobMarkError;
+    if (fail != null) throw fail;
     _knownMark(id);
     emitMob(
       MobStateDto(

@@ -264,6 +264,122 @@ void main() {
     });
   }
 
+  // The MOB screen and strip, in both sizes and as Linux.
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets(
+        'mob_screen_and_strip_${size.name}_${linux ? 'linux' : 'android'}',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = linux
+              ? TargetPlatform.linux
+              : TargetPlatform.android;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          tester.view.physicalSize = const Size(800, 1200);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              initialSize: size,
+              alarmService: FakeAlarmService(),
+              alarmPlayer: FakeAlarmPlayer(),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          const pos = LatLonDto(lat: 18.92, lon: 72.83);
+          api.emitMob(
+            const MobStateDto(
+              active: true,
+              marks: [
+                MobMarkDto(
+                  id: 'a',
+                  number: 1,
+                  pressedAtMs: 1,
+                  pos: pos,
+                  simulated: false,
+                ),
+                MobMarkDto(
+                  id: 'b',
+                  number: 2,
+                  pressedAtMs: 2,
+                  pos: pos,
+                  simulated: false,
+                ),
+              ],
+              targetId: 'b',
+              guidance: MobGuidanceDto(
+                distanceNm: 0.3,
+                bearingDeg: 200,
+                bearingMagDeg: 204,
+                boat: LatLonDto(lat: 18.9, lon: 72.8),
+              ),
+              causes: [
+                MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
+              ],
+              sounding: true,
+              elapsedS: 65,
+              tickSeq: 1,
+              restored: false,
+              simulatorNote: false,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          final sizes = size == UiSize.compact
+              ? DhruvaSizes.compact
+              : DhruvaSizes.comfortable;
+          final screen = find.byKey(const Key('mobScreen'));
+          expect(screen, findsOneWidget);
+          expect(DhruvaSizes.of(tester.element(screen)), sizes);
+          // Silence is 56 high in both sizes; every button meets the floor.
+          expect(
+            tester.getSize(find.byKey(const Key('mobSilenceButton'))).height,
+            56,
+          );
+          final floor = size == UiSize.compact ? 40.0 : 48.0;
+          for (final e
+              in find
+                  .descendant(
+                    of: screen,
+                    matching: find.byType(ButtonStyleButton),
+                  )
+                  .evaluate()) {
+            final r = tester.getSize(find.byElementPredicate((x) => x == e));
+            expect(
+              r.height,
+              greaterThanOrEqualTo(floor),
+              reason: '${e.widget}',
+            );
+            expect(r.width, greaterThanOrEqualTo(floor), reason: '${e.widget}');
+          }
+          final clear = tester.getSize(find.byKey(const Key('mobClearButton')));
+          expect(clear.height, greaterThanOrEqualTo(floor));
+          expect(
+            tester.widget<Text>(find.text('01:05')).style!.fontSize,
+            greaterThanOrEqualTo(40),
+          );
+          // The strip, after Chart.
+          await tester.tap(find.byKey(const Key('mobChartButton')));
+          await tester.pump(const Duration(milliseconds: 100));
+          final strip = find.byKey(const Key('mobStrip'));
+          expect(strip, findsOneWidget);
+          expect(
+            tester.getSize(strip).height,
+            greaterThanOrEqualTo(sizes.stripMin),
+          );
+          expect(
+            tester
+                .widget<Text>(
+                  find.descendant(of: strip, matching: find.text('01:05')),
+                )
+                .style!
+                .fontSize,
+            greaterThanOrEqualTo(40),
+          );
+        },
+      );
+    }
+  }
+
   // Final review: desktop platforms default to VisualDensity.compact,
   // which took another 8 px off every Compact button on Linux.
   testWidgets('compact_targets_are_at_least_40_on_linux', (tester) async {
