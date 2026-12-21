@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Sample and test plugins. Its own workspace, not part of the root one.
+# Build with `scripts/build-plugins.sh` (target `wasm32-wasip2`).
+[workspace]
+resolver = "3"
+members = ["range-rings", "bad/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[workspace.dependencies]
+dhruva-plugin-sdk = { path = "../crates/dhruva-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = "debuginfo"

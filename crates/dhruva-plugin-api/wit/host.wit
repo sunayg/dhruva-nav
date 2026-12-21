@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// What the host gives a plugin (the plugin calls these). The engine
+// enforces every permission and limit; a call that breaks one returns
+// `host-error`. Each interface mirrors a `Request` of the protocol.
+
+/// Log lines, tagged with the plugin id. No permission.
+@since(version = 0.1.0)
+interface log {
+    use types.{log-line};
+    log: func(line: log-line);
+}
+
+/// The plugin's own settings. No permission.
+@since(version = 0.1.0)
+interface settings {
+    /// The current settings object as JSON.
+    get: func() -> string;
+}
+
+/// Position. Permission `position`.
+@since(version = 0.1.0)
+interface nav {
+    use types.{fix-data, host-error};
+    /// The latest fix, or none when there is no position.
+    latest-fix: func() -> result<option<fix-data>, host-error>;
+}
+
+/// Saved routes. Permission `routes-read`.
+@since(version = 0.1.0)
+interface routes {
+    use types.{route-summary, route-data, host-error};
+    list-routes: func() -> result<list<route-summary>, host-error>;
+    read-route: func(id: string) -> result<option<route-data>, host-error>;
+}
+
+/// Vector layers (spec §9.2). No permission.
+@since(version = 0.1.0)
+interface layers {
+    use types.{layer-data, host-error};
+    /// Replaces the whole layer. Replaced at most once a second.
+    set-layer: func(data: layer-data) -> result<_, host-error>;
+    remove-layer: func(layer: string) -> result<_, host-error>;
+}
+
+/// Panels (spec §9.7). No permission.
+@since(version = 0.1.0)
+interface ui {
+    use types.{ui-tree, host-error};
+    set-panel: func(panel: string, tree: ui-tree) -> result<_, host-error>;
+    /// Replaces one node (and its subtree) by the node's id.
+    update-node: func(panel: string, node: ui-tree) -> result<_, host-error>;
+}
+
+/// Notices (spec §9.6). Permission `notices`.
+@since(version = 0.1.0)
+interface notices {
+    use types.{notice, host-error};
+    raise: func(n: notice) -> result<_, host-error>;
+}
+
+/// Drafts a person approves (spec §9.5). Permission `propose`.
+@since(version = 0.1.0)
+interface drafts {
+    use types.{draft-proposal, host-error};
+    /// Returns the id the engine gave the draft.
+    propose: func(p: draft-proposal) -> result<string, host-error>;
+}
+
+/// Files the user picks. Permission `files`.
+@since(version = 0.1.0)
+interface files {
+    use types.{host-error};
+
+    /// A read-only handle to the one file the user picked.
+    resource picked-file {
+        name: func() -> string;
+        size-bytes: func() -> u64;
+        read: func(offset: u64, len: u64) -> result<list<u8>, host-error>;
+    }
+
+    /// Asks the user to pick a file. Returns none if the user cancels.
+    pick-file: func(title: string, extensions: list<string>) -> result<option<picked-file>, host-error>;
+}
+
+/// HTTP through the engine's broker, only to the hosts in the manifest
+/// (spec §10.2). Permission `network`.
+@since(version = 0.1.0)
+interface net {
+    use types.{fetch-request, fetch-response, host-error};
+    fetch: func(req: fetch-request) -> result<fetch-response, host-error>;
+}
+
+/// Long jobs (spec §6.3). No permission.
+@since(version = 0.1.0)
+interface jobs {
+    use types.{host-error};
+    progress: func(job: u64, fraction: option<f32>, text: string) -> result<_, host-error>;
+    /// True once the person (or the engine) cancelled the job.
+    is-cancelled: func(job: u64) -> bool;
+}

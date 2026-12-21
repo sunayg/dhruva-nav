@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// The Dhruva plugin API, version 0.x.
+//
+// 0.x until the end of stage 5, then frozen as 1.0.0 (spec §7.1). The
+// types mirror the engine-host protocol in `dhruva-plugin-protocol`
+// (`msg.rs`): same names in kebab-case, same fields, same cases.
+//
+// Stage 5 and 6 parts are reserved in `reserved.wit` as `@unstable`. They
+// are not part of the world yet.
+package dhruva:plugin@0.1.0;
+
+world plugin {
+    // Files in the plugin's own data folder come from WASI 0.2 (the
+    // `wasm32-wasip2` target imports `wasi:filesystem` by itself). There is
+    // no Dhruva interface for it.
+    import log;
+    import settings;
+    import nav;
+    import routes;
+    import layers;
+    import ui;
+    import notices;
+    import drafts;
+    import files;
+    import net;
+    import jobs;
+
+    export guest;
+}

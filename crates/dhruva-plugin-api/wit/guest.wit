@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+/// What a plugin exports (the host calls these). Calls run one at a time
+/// per plugin, with deadlines (spec §6.3).
+@since(version = 0.1.0)
+interface guest {
+    use types.{init-context, offers, event, ui-action, arg, value};
+
+    /// Called once after load. Returns what the plugin offers.
+    init: func(ctx: init-context) -> result<offers, string>;
+
+    on-event: func(e: event);
+
+    /// A button, toggle, field or slider in one of the plugin's panels.
+    on-ui: func(panel: string, node: string, action: ui-action);
+
+    run-command: func(name: string, args: list<arg>) -> result<value, string>;
+
+    /// A long job. It should check `jobs.is-cancelled` now and then.
+    run-job: func(job: u64, name: string, args: list<arg>) -> result<value, string>;
+}

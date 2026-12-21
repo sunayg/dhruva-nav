@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// Reserved for stages 5 and 6 (spec §7.5, §12). Nothing here is in the
+// `plugin` world and nothing is built in stage 4. The host does not offer
+// these and a plugin cannot import them. Signatures may change before 1.0.
+
+/// Fields: gridded data such as wind and waves (spec §7.5, §9.3).
+/// Permission `fields-read` to read other plugins' fields. Stage 5.
+@unstable(feature = fields)
+interface fields {
+    @unstable(feature = fields)
+    use types.{lat-lon, host-error};
+
+    @unstable(feature = fields)
+    record bbox {
+        south-deg: f64,
+        west-deg: f64,
+        north-deg: f64,
+        east-deg: f64,
+    }
+
+    @unstable(feature = fields)
+    /// Scalar, or a vector field as u (towards east) and v (towards north)
+    /// in m/s.
+    enum field-shape {
+        scalar,
+        vector-uv,
+    }
+
+    @unstable(feature = fields)
+    /// Fixed now so GRIB and routing agree. All times are UTC. NaN means
+    /// "no data".
+    record field-meta {
+        id: string,
+        quantity: string,
+        shape: field-shape,
+        /// Model run time and the valid time of each step.
+        run-time-ms: s64,
+        valid-times-ms: list<s64>,
+        /// The publishing plugin and the model name.
+        publisher: string,
+        source: string,
+    }
+
+    @unstable(feature = fields)
+    record grid {
+        bbox: bbox,
+        columns: u32,
+        rows: u32,
+        /// Row-major, `columns * rows` values (twice that for vectors:
+        /// u, then v).
+        values: list<f32>,
+    }
+
+    list-fields: func() -> result<list<field-meta>, host-error>;
+    publish: func(meta: field-meta, data: list<grid>) -> result<_, host-error>;
+
+    /// Samples in batches: one value per point.
+    sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
+
+    /// Copies a grid into the plugin once, so a routing run samples it in
+    /// its own memory.
+    read-grid: func(field-id: string, area: bbox, from-ms: s64, to-ms: s64) -> result<list<grid>, host-error>;
+}
+
+/// Land and depth checks along segments, in batches (spec §7.5).
+/// Permission `chart-query`. Stage 5.
+@unstable(feature = chart-query)
+interface chart-query {
+    @unstable(feature = chart-query)
+    use types.{lat-lon, host-error};
+
+    @unstable(feature = chart-query)
+    record segment {
+        %from: lat-lon,
+        to: lat-lon,
+    }
+
+    @unstable(feature = chart-query)
+    /// `unknown` means no vector chart with depths there. It is never
+    /// reported as `clear`; the plugin must show it to the user.
+    enum segment-class {
+        land,
+        shallow,
+        clear,
+        unknown,
+    }
+
+    @unstable(feature = chart-query)
+    record land-mask-area {
+        south-deg: f64,
+        west-deg: f64,
+        north-deg: f64,
+        east-deg: f64,
+    }
+
+    @unstable(feature = chart-query)
+    record land-grid {
+        area: land-mask-area,
+        cell-deg: f64,
+        columns: u32,
+        rows: u32,
+        /// One bit per cell, row-major, 1 = land.
+        bits: list<u8>,
+    }
+
+    /// At most 10,000 segments a call.
+    check-segments: func(segments: list<segment>, min-depth-m: f64) -> result<list<segment-class>, host-error>;
+
+    /// A coarse land grid the plugin can keep for fast first checks.
+    land-mask: func(area: land-mask-area, cell-deg: f64) -> result<land-grid, host-error>;
+}
+
+/// Chart time events (the time bar, stage 5). A new interface, so the
+/// stage 4 `event` variant does not change.
+@unstable(feature = chart-time)
+interface time-events {
+    @unstable(feature = chart-time)
+    variant time-event {
+        /// The chart time the person chose, in UTC, or none for "now".
+        chart-time-changed(option<s64>),
+        /// A field this plugin read was dropped by its publisher.
+        field-dropped(string),
+    }
+}
+
+/// Draft kinds for stage 6 (activate a route, arm the anchor). They are
+/// always drafts: a person says yes before anything changes.
+@unstable(feature = stage6-drafts)
+interface drafts-later {
+    @unstable(feature = stage6-drafts)
+    use types.{lat-lon, host-error};
+
+    @unstable(feature = stage6-drafts)
+    variant later-draft {
+        activate-route(string),
+        arm-anchor(arm-anchor-draft),
+    }
+
+    @unstable(feature = stage6-drafts)
+    record arm-anchor-draft {
+        at: lat-lon,
+        radius-m: f64,
+    }
+
+    propose: func(draft: later-draft, note: option<string>) -> result<string, host-error>;
+}
