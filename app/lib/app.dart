@@ -13,6 +13,7 @@ import 'alarm/alarm_hub.dart';
 import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
 import 'engine/engine_api.dart';
+import 'gpx/gpx_actions.dart';
 import 'map/chart_screen.dart';
 import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
@@ -40,7 +41,16 @@ class DhruvaApp extends StatefulWidget {
     this.initialBearings = BearingMode.trueOnly,
     this.uiPrefsStore,
     this.tidePrefs,
+    this.gpxFiles,
+    this.openedGpx,
   });
+
+  /// The files GPX needs (picker, cache); the real ones when null.
+  final GpxFiles? gpxFiles;
+
+  /// Paths of GPX files opened from outside ("Open with"), already copied
+  /// to the cache. Each opens the import preview.
+  final Stream<String>? openedGpx;
 
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;
@@ -276,6 +286,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
       mapController: widget.mapController,
       gpsOff: widget.gpsOff,
       tidePrefs: widget.tidePrefs,
+      gpxFiles: widget.gpxFiles,
+      openedGpx: widget.openedGpx,
     ),
   );
 }

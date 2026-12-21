@@ -13,6 +13,7 @@ import '../anchor/anchor_sheet.dart';
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
+import '../gpx/gpx_actions.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/settings_screen.dart';
@@ -26,6 +27,7 @@ import '../tides/tide_refresh.dart';
 import '../tides/tides_layer_switch.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
+import '../marks/marks_screen.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
@@ -66,7 +68,15 @@ class ChartScreen extends StatefulWidget {
     this.mapController,
     this.gpsOff,
     this.tidePrefs,
+    this.gpxFiles,
+    this.openedGpx,
   });
+
+  /// The files GPX needs (picker, cache); the real ones when null.
+  final GpxFiles? gpxFiles;
+
+  /// GPX files opened from outside, already copied to the cache.
+  final Stream<String>? openedGpx;
 
   final EngineApi api;
 
@@ -120,6 +130,8 @@ class _ChartScreenState extends State<ChartScreen> {
     () => _chartsGeneration,
   );
   StreamSubscription<EngineEventDto>? _sub;
+  StreamSubscription<String>? _openedSub;
+  late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
   bool _mapReady = false;
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
@@ -183,6 +195,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // come in order, so the newest state always wins. The anchor watch
     // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
+    _openedSub = widget.openedGpx?.listen(_importOpened);
     _readState();
     _applySystemUi();
     HardwareKeyboard.instance.addHandler(_onKey);
@@ -372,6 +385,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _sub?.cancel();
+    _openedSub?.cancel();
     _tides.dispose();
     _hover.dispose();
     _edit?.dispose();
@@ -425,6 +439,10 @@ class _ChartScreenState extends State<ChartScreen> {
           _readGroups();
           _readS52RestoreError();
         });
+      case EngineEventKind.dataChanged:
+        // Marks, routes or tracks changed (an import). The charts are not
+        // redrawn: the generation stays as it is.
+        _reloadMarks();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
     }
@@ -875,6 +893,7 @@ class _ChartScreenState extends State<ChartScreen> {
           child: ListView(
             shrinkWrap: true,
             children: [
+              item(Icons.place, 'Marks', _openMarks),
               item(Icons.route, 'Routes', _openRoutes),
               item(Icons.add_location_alt, 'New route', _startEdit),
               item(Icons.timeline, 'Tracks', _openTracks),
@@ -926,10 +945,61 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// A GPX file another app opened with Dhruva: the same preview.
+  void _importOpened(String path) {
+    if (!mounted) return;
+    importGpx(
+      context,
+      api: widget.api,
+      files: _gpx,
+      path: path,
+      onShow: _showBounds,
+    );
+  }
+
+  void _openMarks() {
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (page) => MarksScreen(
+              api: widget.api,
+              files: _gpx,
+              onShowBounds: _showBounds,
+            ),
+          ),
+        )
+        .then((_) {
+          // Marks may have been deleted there (the engine sends no event).
+          if (mounted) _reloadMarks();
+        });
+  }
+
+  /// Zoom the chart to the box of an import. The pages are closed first.
+  /// A box over the date line is fitted around longitude 0 and moved
+  /// back, so the way round stays the short one.
+  void _showBounds(BoundsDto b) {
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (!_mapReady) return;
+    final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
+    final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
+    final fit = CameraFit.bounds(
+      bounds: LatLngBounds(
+        LatLng(b.south, -span / 2),
+        LatLng(b.north, span / 2),
+      ),
+      padding: EdgeInsets.all(DhruvaSizes.of(context).tile),
+      maxZoom: 16,
+    ).fit(_map.camera);
+    setState(() => _following = false);
+    _map.move(LatLng(fit.center.latitude, centreLon), fit.zoom);
+  }
+
   void _openRoutes() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (page) => RoutesScreen(
+          files: _gpx,
+          onShowBounds: _showBounds,
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
@@ -959,6 +1029,8 @@ class _ChartScreenState extends State<ChartScreen> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (page) => TracksScreen(
+          files: _gpx,
+          onShowBounds: _showBounds,
           api: widget.api,
           shownId: _shownTrack?.id,
           onShow: (track) {

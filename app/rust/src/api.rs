@@ -797,6 +797,140 @@ impl From<TrackSummary> for TrackSummaryDto {
     }
 }
 
+// GPX.
+
+#[derive(Debug, Clone)]
+pub struct PreviewItemDto {
+    pub index: u32,
+    pub name: String,
+    pub points: u32,
+    pub skip_reason: Option<String>,
+}
+
+impl From<dhruva_engine::PreviewItem> for PreviewItemDto {
+    fn from(i: dhruva_engine::PreviewItem) -> Self {
+        PreviewItemDto {
+            index: u32::try_from(i.index).unwrap_or(u32::MAX),
+            name: i.name,
+            points: u32::try_from(i.points).unwrap_or(u32::MAX),
+            skip_reason: i.skip_reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GpxPreviewDto {
+    pub file_name: String,
+    pub waypoints: Vec<PreviewItemDto>,
+    pub routes: Vec<PreviewItemDto>,
+    pub tracks: Vec<PreviewItemDto>,
+    pub problems: Vec<String>,
+    pub truncated: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GpxSelectionDto {
+    pub waypoints: Vec<u32>,
+    pub routes: Vec<u32>,
+    pub tracks: Vec<u32>,
+}
+
+impl From<GpxSelectionDto> for dhruva_engine::GpxSelection {
+    fn from(s: GpxSelectionDto) -> Self {
+        let idx = |v: Vec<u32>| v.into_iter().map(|i| i as usize).collect();
+        dhruva_engine::GpxSelection {
+            waypoints: idx(s.waypoints),
+            routes: idx(s.routes),
+            tracks: idx(s.tracks),
+        }
+    }
+}
+
+impl From<dhruva_engine::GpxPreview> for GpxPreviewDto {
+    fn from(p: dhruva_engine::GpxPreview) -> Self {
+        let items = |v: Vec<dhruva_engine::PreviewItem>| v.into_iter().map(Into::into).collect();
+        GpxPreviewDto {
+            file_name: p.file_name,
+            waypoints: items(p.waypoints),
+            routes: items(p.routes),
+            tracks: items(p.tracks),
+            problems: p.problems,
+            truncated: p.truncated,
+        }
+    }
+}
+
+/// A box on the globe; `west > east` crosses 180 degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundsDto {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
+impl From<dhruva_core::Bounds> for BoundsDto {
+    fn from(b: dhruva_core::Bounds) -> Self {
+        BoundsDto {
+            south: b.south,
+            west: b.west,
+            north: b.north,
+            east: b.east,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GpxImportReportDto {
+    pub waypoints: u32,
+    pub routes: u32,
+    pub tracks: u32,
+    pub skipped: Vec<String>,
+    pub bounds: Option<BoundsDto>,
+    pub truncated: Option<String>,
+}
+
+impl From<dhruva_engine::GpxImportReport> for GpxImportReportDto {
+    fn from(r: dhruva_engine::GpxImportReport) -> Self {
+        let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        GpxImportReportDto {
+            waypoints: n(r.waypoints),
+            routes: n(r.routes),
+            tracks: n(r.tracks),
+            skipped: r.skipped,
+            bounds: r.bounds.map(Into::into),
+            truncated: r.truncated,
+        }
+    }
+}
+
+/// What to export. `None` means all of that kind.
+#[derive(Debug, Clone)]
+pub struct ExportSelectionDto {
+    pub waypoints: Option<Vec<String>>,
+    pub routes: Option<Vec<String>>,
+    pub tracks: Option<Vec<String>>,
+}
+
+impl TryFrom<ExportSelectionDto> for dhruva_engine::ExportSelection {
+    type Error = BridgeError;
+    fn try_from(s: ExportSelectionDto) -> Result<Self, BridgeError> {
+        let ids = |v: Option<Vec<String>>| {
+            v.map(|v| {
+                v.iter()
+                    .map(|id| parse_id(id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+        };
+        Ok(dhruva_engine::ExportSelection {
+            waypoints: ids(s.waypoints)?,
+            routes: ids(s.routes)?,
+            tracks: ids(s.tracks)?,
+        })
+    }
+}
+
 // Man overboard.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1003,6 +1137,9 @@ pub enum EngineEventKind {
     Mob,
     /// The tide library finished a (re)load.
     TidesChanged,
+    /// Marks, routes or tracks changed (a GPX import). Charts are not
+    /// redrawn for it.
+    DataChanged,
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
@@ -1055,7 +1192,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.kind = EngineEventKind::Mob;
                 d.mob = Some(s.into());
             }
-            EngineEvent::ChartsChanged | EngineEvent::DataChanged => {}
+            EngineEvent::ChartsChanged => {}
+            EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
         }
         d
@@ -1573,6 +1711,43 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn activate_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
+    }
+
+    // GPX. All four calls are async: they read or write whole files and
+    // run on the bridge's worker threads, never the UI thread. Paths, not
+    // bytes.
+
+    /// What the file holds, with duplicates flagged. A whole-file error is
+    /// `BadFile`, and the message names the file.
+    pub fn gpx_preview(&self, path: String) -> Result<GpxPreviewDto, BridgeError> {
+        Ok(self.engine.gpx_preview(&PathBuf::from(path))?.into())
+    }
+
+    /// Import the selected items (see `GpxSelectionDto`). Sends `DataChanged`.
+    pub fn gpx_import(
+        &self,
+        path: String,
+        sel: GpxSelectionDto,
+    ) -> Result<GpxImportReportDto, BridgeError> {
+        Ok(self
+            .engine
+            .gpx_import(&PathBuf::from(path), &sel.into())?
+            .into())
+    }
+
+    /// How many track points an export of `sel` would hold.
+    pub fn gpx_export_point_count(&self, sel: ExportSelectionDto) -> Result<u32, BridgeError> {
+        let n = self.engine.gpx_export_point_count(&sel.try_into()?)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
+    /// were left out because their position could not be written.
+    pub fn gpx_export(&self, sel: ExportSelectionDto, path: String) -> Result<u32, BridgeError> {
+        let n = self
+            .engine
+            .gpx_export(&sel.try_into()?, &PathBuf::from(path))?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     // Man overboard. Every call is sync: the press is never queued behind a
@@ -2560,6 +2735,37 @@ mod tests {
         // And a charts event is still a charts event.
         let d = EngineEventDto::from(EngineEvent::ChartsChanged);
         assert_eq!(d.kind, EngineEventKind::ChartsChanged);
+    }
+
+    #[test]
+    fn data_changed_has_its_own_event_kind() {
+        let d = EngineEventDto::from(EngineEvent::DataChanged);
+        assert_eq!(d.kind, EngineEventKind::DataChanged);
+        assert!(d.fix.is_none() && d.anchor.is_none() && d.follow.is_none());
+    }
+
+    #[test]
+    fn gpx_preview_item_keeps_its_skip_reason() {
+        let item = dhruva_engine::PreviewItem {
+            index: 3,
+            name: "Dock".into(),
+            points: 1,
+            skip_reason: Some("already in Dhruva".into()),
+        };
+        let d = PreviewItemDto::from(item);
+        assert_eq!(d.index, 3);
+        assert_eq!(d.skip_reason.as_deref(), Some("already in Dhruva"));
+    }
+
+    #[test]
+    fn gpx_selection_converts_indexes() {
+        let sel = dhruva_engine::GpxSelection::from(GpxSelectionDto {
+            waypoints: vec![0, 2],
+            routes: vec![],
+            tracks: vec![1],
+        });
+        assert_eq!(sel.waypoints, vec![0, 2]);
+        assert_eq!(sel.tracks, vec![1]);
     }
 
     #[test]

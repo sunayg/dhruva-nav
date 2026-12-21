@@ -55,6 +55,31 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- "Open with Dhruva" for GPX files from email, chat or a file
+                 manager (design 2.6). Most apps give application/gpx+xml.
+                 Some give application/octet-stream, so those are matched
+                 by a name ending in .gpx (pathPattern has no "optional
+                 part", hence the variants for names with more dots). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/gpx+xml"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:host="*"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:pathPattern=".*\\.gpx"/>
+                <data android:pathPattern=".*\\..*\\.gpx"/>
+                <data android:pathPattern=".*\\..*\\..*\\.gpx"/>
+            </intent-filter>
         </activity>
         <!-- flutter_foreground_task's service; the name must not change.
              Keeps the app process and GPS alive while the anchor is armed. -->

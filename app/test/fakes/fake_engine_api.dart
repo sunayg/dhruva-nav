@@ -965,6 +965,69 @@ class FakeEngineApi extends EngineApi {
     tracks.remove(id);
   }
 
+  // GPX. Set the results; the calls are recorded.
+
+  /// What [gpxPreview] returns, and what it throws instead when set.
+  GpxPreviewDto? gpxPreviewResult;
+  Object? gpxPreviewError;
+  final gpxPreviewPaths = <String>[];
+
+  /// What [gpxImport] returns (or throws), every call, and a hook to
+  /// change the fake's data like the engine does. A completer in
+  /// [gpxImportGate] holds the import until it completes.
+  GpxImportReportDto gpxImportResult = const GpxImportReportDto(
+    waypoints: 0,
+    routes: 0,
+    tracks: 0,
+    skipped: [],
+  );
+  Object? gpxImportError;
+  Completer<void>? gpxImportGate;
+  void Function()? onGpxImport;
+  final gpxImports = <(String, GpxSelectionDto)>[];
+
+  /// What [gpxExportPointCount] says, what [gpxExport] returns (the points
+  /// left out), and every call.
+  int gpxPointCount = 0;
+  int gpxExportSkipped = 0;
+  Object? gpxExportError;
+  final gpxExports = <(ExportSelectionDto, String)>[];
+  final gpxCountQueries = <ExportSelectionDto>[];
+
+  @override
+  Future<GpxPreviewDto> gpxPreview(String path) async {
+    gpxPreviewPaths.add(path);
+    if (gpxPreviewError != null) throw gpxPreviewError!;
+    return gpxPreviewResult ??
+        (throw const BridgeError(kind: BridgeErrorKind.badFile, message: ''));
+  }
+
+  @override
+  Future<GpxImportReportDto> gpxImport(String path, GpxSelectionDto sel) async {
+    gpxImports.add((path, sel));
+    await gpxImportGate?.future;
+    if (gpxImportError != null) throw gpxImportError!;
+    onGpxImport?.call();
+    final r = gpxImportResult;
+    if (r.waypoints + r.routes + r.tracks > 0) {
+      emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+    }
+    return r;
+  }
+
+  @override
+  Future<int> gpxExportPointCount(ExportSelectionDto sel) async {
+    gpxCountQueries.add(sel);
+    return gpxPointCount;
+  }
+
+  @override
+  Future<int> gpxExport(ExportSelectionDto sel, String path) async {
+    gpxExports.add((sel, path));
+    if (gpxExportError != null) throw gpxExportError!;
+    return gpxExportSkipped;
+  }
+
   // Tides. Set the results; the calls are recorded.
   List<TideSourceDto> tideSourceList = [];
   List<TideStationStateDto> tideStates = [];

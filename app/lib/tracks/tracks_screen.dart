@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../gpx/gpx_actions.dart';
 import '../engine/ids.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
@@ -17,7 +20,15 @@ class TracksScreen extends StatefulWidget {
     required this.onShow,
     required this.onHide,
     required this.onDeleted,
+    this.files,
+    this.onShowBounds,
   });
+
+  /// The files GPX needs; the real ones when null.
+  final GpxFiles? files;
+
+  /// Show the imported items on the chart.
+  final ValueChanged<BoundsDto>? onShowBounds;
 
   final EngineApi api;
 
@@ -35,12 +46,33 @@ class _TracksScreenState extends State<TracksScreen> {
   List<TrackSummaryDto> _tracks = const [];
   String? _error;
 
+  StreamSubscription<EngineEventDto>? _sub;
+  late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
+
   @override
   void initState() {
     super.initState();
-    // An unreadable list is told on the page, never a red screen.
+    // Subscribe first, then read: a change in between arrives as an event.
+    // An import adds tracks while this page is open.
+    _sub = widget.api.events().listen((e) {
+      if (e.kind == EngineEventKind.dataChanged && mounted) {
+        setState(_read);
+      }
+    });
+    _read();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  /// An unreadable list is told on the page, never a red screen.
+  void _read() {
     try {
       _tracks = widget.api.listTracks();
+      _error = null;
     } catch (e) {
       _error = 'Could not read the tracks: ${errorText(e)}';
     }
@@ -74,6 +106,23 @@ class _TracksScreenState extends State<TracksScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: GpxButtons(
+                api: widget.api,
+                files: _files,
+                onShowBounds: widget.onShowBounds,
+                exportName: 'tracks',
+                export: const ExportSelectionDto(
+                  waypoints: [],
+                  routes: [],
+                  tracks: null,
+                ),
+              ),
+            ),
+          ),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.all(16),
@@ -125,6 +174,25 @@ class _TracksScreenState extends State<TracksScreen> {
                                 child: Text(
                                   shown ? 'Hide on chart' : 'Show on chart',
                                 ),
+                              ),
+                              OutlinedButton(
+                                key: Key('export_${t.id}'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
+                                ),
+                                onPressed: () => exportGpx(
+                                  context,
+                                  api: widget.api,
+                                  files: _files,
+                                  sel: ExportSelectionDto(
+                                    waypoints: const [],
+                                    routes: const [],
+                                    tracks: [t.id],
+                                  ),
+                                  fileName: gpxExportName(t.name),
+                                ),
+                                child: const Text('Export'),
                               ),
                               OutlinedButton(
                                 key: Key('delete_${t.id}'),

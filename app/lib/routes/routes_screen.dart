@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../gpx/gpx_actions.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
@@ -23,7 +26,15 @@ class RoutesScreen extends StatefulWidget {
     required this.onStopFollowing,
     required this.onRouteDeleted,
     this.bearings,
+    this.files,
+    this.onShowBounds,
   });
+
+  /// The files GPX needs; the real ones when null.
+  final GpxFiles? files;
+
+  /// Show the imported items on the chart.
+  final ValueChanged<BoundsDto>? onShowBounds;
 
   /// True, magnetic or both for the leg bearings; True when null.
   final ValueListenable<BearingMode>? bearings;
@@ -108,12 +119,33 @@ class _RoutesScreenState extends State<RoutesScreen> {
     );
   }
 
+  StreamSubscription<EngineEventDto>? _sub;
+  late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
+
   @override
   void initState() {
     super.initState();
-    // An unreadable list is told on the page, never a red screen.
+    // Subscribe first, then read: a change in between arrives as an event.
+    // An import adds routes while this page is open.
+    _sub = widget.api.events().listen((e) {
+      if (e.kind == EngineEventKind.dataChanged && mounted) {
+        setState(_read);
+      }
+    });
+    _read();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  /// An unreadable list is told on the page, never a red screen.
+  void _read() {
     try {
       _routes = widget.api.listRoutes();
+      _error = null;
     } catch (e) {
       _error = 'Could not read the routes: ${errorText(e)}';
     }
@@ -180,6 +212,23 @@ class _RoutesScreenState extends State<RoutesScreen> {
                   ),
                 ],
               ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: GpxButtons(
+                api: widget.api,
+                files: _files,
+                onShowBounds: widget.onShowBounds,
+                exportName: 'routes',
+                export: const ExportSelectionDto(
+                  waypoints: [],
+                  routes: null,
+                  tracks: [],
+                ),
+              ),
             ),
           ),
           if (_error != null)
@@ -265,6 +314,25 @@ class _RoutesScreenState extends State<RoutesScreen> {
                                       widget.onEdit(widget.api.getRoute(r.id)),
                                 ),
                                 child: const Text('Edit'),
+                              ),
+                              OutlinedButton(
+                                key: Key('export_${r.id}'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: DhruvaSizes.of(context)
+                                      .rowButton,
+                                ),
+                                onPressed: () => exportGpx(
+                                  context,
+                                  api: widget.api,
+                                  files: _files,
+                                  sel: ExportSelectionDto(
+                                    waypoints: const [],
+                                    routes: [r.id],
+                                    tracks: const [],
+                                  ),
+                                  fileName: gpxExportName(r.name),
+                                ),
+                                child: const Text('Export'),
                               ),
                               OutlinedButton(
                                 key: Key('delete_${r.id}'),

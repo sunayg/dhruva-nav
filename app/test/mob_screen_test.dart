@@ -27,6 +27,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'fakes/fake_gpx_files.dart';
 
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).
 enum _Run { comfortable, compact, linux }
@@ -232,6 +233,7 @@ void main() {
     await tester.pumpWidget(
       DhruvaApp(
         api: api,
+        gpxFiles: FakeGpxFiles(),
         alarmService: service,
         alarmPlayer: player,
         initialMode: mode,
@@ -1047,6 +1049,31 @@ void main() {
           await tester.tap(find.text('Settings'));
           await tester.pumpAndSettle();
           expect(button, findsOneWidget, reason: 'pushed page');
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+          // The Marks page, and the GPX import sheet over it.
+          api.gpxPreviewResult = const GpxPreviewDto(
+            fileName: 'trip.gpx',
+            waypoints: [PreviewItemDto(index: 0, name: 'A', points: 1)],
+            routes: [],
+            tracks: [],
+            problems: [],
+          );
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Marks'));
+          await tester.pumpAndSettle();
+          expect(button, findsOneWidget, reason: 'Marks page');
+          await tester.tap(find.byKey(const Key('importGpxButton')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('gpxImportSheet')),
+            findsOneWidget,
+            reason: 'the import sheet is up',
+          );
+          expect(button, findsOneWidget, reason: 'GPX import sheet');
+          await tester.tap(find.byKey(const Key('cancelImportButton')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('backButton')));
           await tester.pumpAndSettle();
           await raise(tester, _state());

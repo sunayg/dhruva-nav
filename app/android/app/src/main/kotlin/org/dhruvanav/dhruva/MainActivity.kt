@@ -3,13 +3,17 @@
 package org.dhruvanav.dhruva
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -23,9 +27,43 @@ class MainActivity : FlutterActivity() {
         private var overLockScreen = false
     }
 
+    /** A GPX file another app opened with Dhruva, until Dart takes it. */
+    private var openedUri: Uri? = null
+    private var openFileChannel: MethodChannel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyLockScreen()
+        openedUri = viewedUri(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        viewedUri(intent)?.let {
+            openedUri = it
+            openFileChannel?.invokeMethod("opened", null)
+        }
+    }
+
+    private fun viewedUri(intent: Intent?): Uri? =
+        if (intent?.action == Intent.ACTION_VIEW) intent.data else null
+
+    /**
+     * Copy the opened file into cache/gpx-import (the engine reads paths,
+     * not content URIs). Dart's cache folder is the same one.
+     */
+    private fun copyToCache(uri: Uri): String {
+        var name: String? = null
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) name = it.getString(0)
+        }
+        val safe = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
+            .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "opened.gpx"
+        val dir = File(cacheDir, "gpx-import").apply { mkdirs() }
+        val out = File(dir, safe)
+        val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("no stream")
+        input.use { i -> out.outputStream().use { i.copyTo(it) } }
+        return out.path
     }
 
     /**
@@ -46,6 +84,33 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Used by lib/gpx/gpx_actions.dart (OpenedGpx): "take" copies the
+        // file opened with Dhruva to the cache and gives its path (null if
+        // none). "opened" tells Dart a new file arrived while it runs.
+        val openFile = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "org.dhruvanav.dhruva/open_file",
+        )
+        openFileChannel = openFile
+        openFile.setMethodCallHandler { call, result ->
+            if (call.method != "take") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val uri = openedUri
+            openedUri = null
+            if (uri == null) {
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            Thread {
+                val path = try { copyToCache(uri) } catch (e: Exception) { null }
+                runOnUiThread {
+                    if (path != null) result.success(path)
+                    else result.error("open_file", "Could not read the file", null)
+                }
+            }.start()
+        }
         // Used by lib/anchor/alarm_service.dart: the anchor alarm plays on
         // the alarm stream at full volume, puts the volume back after Stop,
         // and shows over the lock screen only while it is up.

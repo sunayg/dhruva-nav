@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import 'mark_symbols.dart';
 import '../mob/mob_symbol.dart';
 import '../mob/mob_text.dart' show mobTarget;
 import '../mob/mob_watch.dart';
@@ -159,7 +160,7 @@ class MarksLayer extends StatelessWidget {
               onTap: () => onTap(m),
               child: Column(
                 children: [
-                  Icon(Icons.place, size: 44, color: scheme.primary),
+                  MarkSymbolIcon(sym: m.sym, size: 44, color: scheme.primary),
                   Text(
                     m.name,
                     maxLines: 1,

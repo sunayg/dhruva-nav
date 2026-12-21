@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -72,6 +72,26 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   RouteDto getRoute({required String id});
 
   TrackDto getTrack({required String id});
+
+  /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
+  /// were left out because their position could not be written.
+  Future<int> gpxExport({
+    required ExportSelectionDto sel,
+    required String path,
+  });
+
+  /// How many track points an export of `sel` would hold.
+  Future<int> gpxExportPointCount({required ExportSelectionDto sel});
+
+  /// Import the selected items (see `GpxSelectionDto`). Sends `DataChanged`.
+  Future<GpxImportReportDto> gpxImport({
+    required String path,
+    required GpxSelectionDto sel,
+  });
+
+  /// What the file holds, with duplicates flagged. A whole-file error is
+  /// `BadFile`, and the message names the file.
+  Future<GpxPreviewDto> gpxPreview({required String path});
 
   /// Whether the group (all charts for `None`) has a visible chart
   /// covering the point; an unknown id covers nothing.
@@ -345,6 +365,35 @@ class AnchorStateDto {
 }
 
 enum AnchorStateKind { disarmed, watching, dragging, gpsLost, poorAccuracy }
+
+/// A box on the globe; `west > east` crosses 180 degrees.
+class BoundsDto {
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+
+  const BoundsDto({
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+  });
+
+  @override
+  int get hashCode =>
+      south.hashCode ^ west.hashCode ^ north.hashCode ^ east.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BoundsDto &&
+          runtimeType == other.runtimeType &&
+          south == other.south &&
+          west == other.west &&
+          north == other.north &&
+          east == other.east;
+}
 
 class BridgeError implements FrbException {
   final BridgeErrorKind kind;
@@ -633,6 +682,31 @@ enum EngineEventKind {
 
   /// The tide library finished a (re)load.
   tidesChanged,
+
+  /// Marks, routes or tracks changed (a GPX import). Charts are not
+  /// redrawn for it.
+  dataChanged,
+}
+
+/// What to export. `None` means all of that kind.
+class ExportSelectionDto {
+  final List<String>? waypoints;
+  final List<String>? routes;
+  final List<String>? tracks;
+
+  const ExportSelectionDto({this.waypoints, this.routes, this.tracks});
+
+  @override
+  int get hashCode => waypoints.hashCode ^ routes.hashCode ^ tracks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExportSelectionDto &&
+          runtimeType == other.runtimeType &&
+          waypoints == other.waypoints &&
+          routes == other.routes &&
+          tracks == other.tracks;
 }
 
 enum FixSourceDto { device, simulator }
@@ -691,6 +765,108 @@ class FollowStatusDto {
           finished == other.finished &&
           btwMagDeg == other.btwMagDeg &&
           var_ == other.var_;
+}
+
+class GpxImportReportDto {
+  final int waypoints;
+  final int routes;
+  final int tracks;
+  final List<String> skipped;
+  final BoundsDto? bounds;
+  final String? truncated;
+
+  const GpxImportReportDto({
+    required this.waypoints,
+    required this.routes,
+    required this.tracks,
+    required this.skipped,
+    this.bounds,
+    this.truncated,
+  });
+
+  @override
+  int get hashCode =>
+      waypoints.hashCode ^
+      routes.hashCode ^
+      tracks.hashCode ^
+      skipped.hashCode ^
+      bounds.hashCode ^
+      truncated.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GpxImportReportDto &&
+          runtimeType == other.runtimeType &&
+          waypoints == other.waypoints &&
+          routes == other.routes &&
+          tracks == other.tracks &&
+          skipped == other.skipped &&
+          bounds == other.bounds &&
+          truncated == other.truncated;
+}
+
+class GpxPreviewDto {
+  final String fileName;
+  final List<PreviewItemDto> waypoints;
+  final List<PreviewItemDto> routes;
+  final List<PreviewItemDto> tracks;
+  final List<String> problems;
+  final String? truncated;
+
+  const GpxPreviewDto({
+    required this.fileName,
+    required this.waypoints,
+    required this.routes,
+    required this.tracks,
+    required this.problems,
+    this.truncated,
+  });
+
+  @override
+  int get hashCode =>
+      fileName.hashCode ^
+      waypoints.hashCode ^
+      routes.hashCode ^
+      tracks.hashCode ^
+      problems.hashCode ^
+      truncated.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GpxPreviewDto &&
+          runtimeType == other.runtimeType &&
+          fileName == other.fileName &&
+          waypoints == other.waypoints &&
+          routes == other.routes &&
+          tracks == other.tracks &&
+          problems == other.problems &&
+          truncated == other.truncated;
+}
+
+class GpxSelectionDto {
+  final Uint32List waypoints;
+  final Uint32List routes;
+  final Uint32List tracks;
+
+  const GpxSelectionDto({
+    required this.waypoints,
+    required this.routes,
+    required this.tracks,
+  });
+
+  @override
+  int get hashCode => waypoints.hashCode ^ routes.hashCode ^ tracks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GpxSelectionDto &&
+          runtimeType == other.runtimeType &&
+          waypoints == other.waypoints &&
+          routes == other.routes &&
+          tracks == other.tracks;
 }
 
 class GroupElementDto {
@@ -1099,6 +1275,34 @@ class PositionFixDto {
           accuracyM == other.accuracyM &&
           timeMs == other.timeMs &&
           source == other.source;
+}
+
+class PreviewItemDto {
+  final int index;
+  final String name;
+  final int points;
+  final String? skipReason;
+
+  const PreviewItemDto({
+    required this.index,
+    required this.name,
+    required this.points,
+    this.skipReason,
+  });
+
+  @override
+  int get hashCode =>
+      index.hashCode ^ name.hashCode ^ points.hashCode ^ skipReason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PreviewItemDto &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          name == other.name &&
+          points == other.points &&
+          skipReason == other.skipReason;
 }
 
 /// Distance in nautical miles and initial true bearing (0 to 360 degrees)

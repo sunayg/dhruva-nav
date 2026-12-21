@@ -69,6 +69,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  BoundsDto dco_decode_bounds_dto(dynamic raw);
+
+  @protected
   AnchorConfigDto dco_decode_box_autoadd_anchor_config_dto(dynamic raw);
 
   @protected
@@ -78,16 +81,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
+  BoundsDto dco_decode_box_autoadd_bounds_dto(dynamic raw);
+
+  @protected
   CellSummaryDto dco_decode_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
   ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
 
   @protected
+  ExportSelectionDto dco_decode_box_autoadd_export_selection_dto(dynamic raw);
+
+  @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
 
   @protected
   FollowStatusDto dco_decode_box_autoadd_follow_status_dto(dynamic raw);
+
+  @protected
+  GpxSelectionDto dco_decode_box_autoadd_gpx_selection_dto(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -159,6 +171,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   EngineEventKind dco_decode_engine_event_kind(dynamic raw);
 
   @protected
+  ExportSelectionDto dco_decode_export_selection_dto(dynamic raw);
+
+  @protected
   double dco_decode_f_32(dynamic raw);
 
   @protected
@@ -169,6 +184,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
+
+  @protected
+  GpxImportReportDto dco_decode_gpx_import_report_dto(dynamic raw);
+
+  @protected
+  GpxPreviewDto dco_decode_gpx_preview_dto(dynamic raw);
+
+  @protected
+  GpxSelectionDto dco_decode_gpx_selection_dto(dynamic raw);
 
   @protected
   GroupElementDto dco_decode_group_element_dto(dynamic raw);
@@ -214,6 +238,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ObjectAttributeDto> dco_decode_list_object_attribute_dto(dynamic raw);
+
+  @protected
+  List<PreviewItemDto> dco_decode_list_preview_item_dto(dynamic raw);
 
   @protected
   Float64List dco_decode_list_prim_f_64_strict(dynamic raw);
@@ -294,6 +321,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
+  BoundsDto? dco_decode_opt_box_autoadd_bounds_dto(dynamic raw);
+
+  @protected
   CellSummaryDto? dco_decode_opt_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
@@ -327,10 +357,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto? dco_decode_opt_box_autoadd_variation_dto(dynamic raw);
 
   @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
   PositionFixDto dco_decode_position_fix_dto(dynamic raw);
+
+  @protected
+  PreviewItemDto dco_decode_preview_item_dto(dynamic raw);
 
   @protected
   RangeBearingDto dco_decode_range_bearing_dto(dynamic raw);
@@ -446,6 +482,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  BoundsDto sse_decode_bounds_dto(SseDeserializer deserializer);
+
+  @protected
   AnchorConfigDto sse_decode_box_autoadd_anchor_config_dto(
     SseDeserializer deserializer,
   );
@@ -459,6 +498,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  BoundsDto sse_decode_box_autoadd_bounds_dto(SseDeserializer deserializer);
+
+  @protected
   CellSummaryDto sse_decode_box_autoadd_cell_summary_dto(
     SseDeserializer deserializer,
   );
@@ -469,10 +511,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExportSelectionDto sse_decode_box_autoadd_export_selection_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
   FollowStatusDto sse_decode_box_autoadd_follow_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GpxSelectionDto sse_decode_box_autoadd_gpx_selection_dto(
     SseDeserializer deserializer,
   );
 
@@ -560,6 +612,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   EngineEventKind sse_decode_engine_event_kind(SseDeserializer deserializer);
 
   @protected
+  ExportSelectionDto sse_decode_export_selection_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double sse_decode_f_32(SseDeserializer deserializer);
 
   @protected
@@ -570,6 +627,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
+
+  @protected
+  GpxImportReportDto sse_decode_gpx_import_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GpxPreviewDto sse_decode_gpx_preview_dto(SseDeserializer deserializer);
+
+  @protected
+  GpxSelectionDto sse_decode_gpx_selection_dto(SseDeserializer deserializer);
 
   @protected
   GroupElementDto sse_decode_group_element_dto(SseDeserializer deserializer);
@@ -625,6 +693,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ObjectAttributeDto> sse_decode_list_object_attribute_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PreviewItemDto> sse_decode_list_preview_item_dto(
     SseDeserializer deserializer,
   );
 
@@ -729,6 +802,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  BoundsDto? sse_decode_opt_box_autoadd_bounds_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CellSummaryDto? sse_decode_opt_box_autoadd_cell_summary_dto(
     SseDeserializer deserializer,
   );
@@ -778,10 +856,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   PositionFixDto sse_decode_position_fix_dto(SseDeserializer deserializer);
+
+  @protected
+  PreviewItemDto sse_decode_preview_item_dto(SseDeserializer deserializer);
 
   @protected
   RangeBearingDto sse_decode_range_bearing_dto(SseDeserializer deserializer);
@@ -921,6 +1005,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_bounds_dto(BoundsDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_anchor_config_dto(
     AnchorConfigDto self,
     SseSerializer serializer,
@@ -936,6 +1023,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_bounds_dto(
+    BoundsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_cell_summary_dto(
     CellSummaryDto self,
     SseSerializer serializer,
@@ -948,11 +1041,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_export_selection_dto(
+    ExportSelectionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_follow_status_dto(
     FollowStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_gpx_selection_dto(
+    GpxSelectionDto self,
     SseSerializer serializer,
   );
 
@@ -1074,6 +1179,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_export_selection_dto(
+    ExportSelectionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
 
   @protected
@@ -1085,6 +1196,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_follow_status_dto(
     FollowStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gpx_import_report_dto(
+    GpxImportReportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gpx_preview_dto(GpxPreviewDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_gpx_selection_dto(
+    GpxSelectionDto self,
     SseSerializer serializer,
   );
 
@@ -1157,6 +1283,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_object_attribute_dto(
     List<ObjectAttributeDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_preview_item_dto(
+    List<PreviewItemDto> self,
     SseSerializer serializer,
   );
 
@@ -1290,6 +1422,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_bounds_dto(
+    BoundsDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_cell_summary_dto(
     CellSummaryDto? self,
     SseSerializer serializer,
@@ -1350,6 +1488,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
     SseSerializer serializer,
@@ -1358,6 +1499,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_position_fix_dto(
     PositionFixDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_preview_item_dto(
+    PreviewItemDto self,
     SseSerializer serializer,
   );
 

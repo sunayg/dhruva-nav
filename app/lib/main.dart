@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
+import 'gpx/gpx_actions.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
@@ -77,6 +78,7 @@ typedef _Started = ({
   ({UiSize size, bool instrumentsFolded, BearingMode bearings}) ui,
   UiPrefsStore uiStore,
   TidePrefsController tidePrefs,
+  Stream<String> openedGpx,
 });
 
 Future<_Started> _openEngine() async {
@@ -99,6 +101,14 @@ Future<_Started> _openEngine() async {
       ),
     );
   }
+  // Copies of GPX files left in the cache by a crash or a kill go first,
+  // in the background; a file opened from outside is looked for after that.
+  final opened = OpenedGpx();
+  opened.start(
+    getTemporaryDirectory().then(clearGpxCache).catchError((Object e) {
+      debugPrint('Dhruva: GPX cache not cleared: $e');
+    }),
+  );
   final gps = DeviceGps(api);
   unawaited(gps.start());
   // Read before the first frame, so a launch at night never flashes Day.
@@ -117,6 +127,7 @@ Future<_Started> _openEngine() async {
     ui: ui,
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
+    openedGpx: opened.paths,
   );
 }
 
@@ -147,6 +158,7 @@ class _BootAppState extends State<BootApp> {
           initialBearings: started.ui.bearings,
           uiPrefsStore: started.uiStore,
           tidePrefs: started.tidePrefs,
+          openedGpx: started.openedGpx,
         );
       }
       return MaterialApp(

@@ -185,6 +185,25 @@ abstract class EngineApi {
   List<TrackSummaryDto> listTracks();
   void deleteTrack(String id);
 
+  // GPX. All four calls are async: they read or write whole files. Paths,
+  // not bytes. An unusable file is a [BridgeError] of kind `badFile`
+  // whose message names it.
+
+  /// What the file holds, with duplicates flagged (`skipReason`).
+  Future<GpxPreviewDto> gpxPreview(String path);
+
+  /// Import the items of [sel] (indexes from the preview). The engine
+  /// sends `dataChanged` when something was imported.
+  Future<GpxImportReportDto> gpxImport(String path, GpxSelectionDto sel);
+
+  /// How many track points an export of [sel] holds (the app warns above
+  /// 2,000,000, which Dhruva itself reads).
+  Future<int> gpxExportPointCount(ExportSelectionDto sel);
+
+  /// Write [sel] as GPX 1.1 to [path]. Returns how many marks or points
+  /// were left out because their position could not be written.
+  Future<int> gpxExport(ExportSelectionDto sel, String path);
+
   // Tides.
 
   /// The tide data sources: the user's files first, then the built-in
@@ -473,6 +492,19 @@ class BridgeEngineApi extends EngineApi {
   List<TrackSummaryDto> listTracks() => _engine.listTracks();
   @override
   void deleteTrack(String id) => _engine.deleteTrack(id: id);
+
+  @override
+  Future<GpxPreviewDto> gpxPreview(String path) =>
+      _engine.gpxPreview(path: path);
+  @override
+  Future<GpxImportReportDto> gpxImport(String path, GpxSelectionDto sel) =>
+      _engine.gpxImport(path: path, sel: sel);
+  @override
+  Future<int> gpxExportPointCount(ExportSelectionDto sel) =>
+      _engine.gpxExportPointCount(sel: sel);
+  @override
+  Future<int> gpxExport(ExportSelectionDto sel, String path) =>
+      _engine.gpxExport(sel: sel, path: path);
 
   @override
   List<TideSourceDto> tideSources() => _engine.tideSources();
