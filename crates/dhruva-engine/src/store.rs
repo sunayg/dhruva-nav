@@ -102,6 +102,7 @@ ALTER TABLE tracks ADD COLUMN import_id TEXT;
 CREATE INDEX idx_waypoints_import ON waypoints (import_id);
 CREATE INDEX idx_routes_import ON routes (import_id);
 CREATE INDEX idx_tracks_import ON tracks (import_id);
+CREATE INDEX idx_waypoints_pos ON waypoints (lat, lon);
 ";
 
 fn bad(what: &str, e: impl std::fmt::Display) -> EngineError {

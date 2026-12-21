@@ -157,6 +157,13 @@ fn cap_name(s: String) -> String {
     }
 }
 
+/// The names of the visible marks near a position (`?1`..`?4`: lat and lon
+/// bounds). The `+` keeps the planner off the `import_id` index, so it uses
+/// `idx_waypoints_pos`. Public for the test that checks its query plan.
+#[doc(hidden)]
+pub const MOVED_MARK_SCAN_SQL: &str = "SELECT name FROM waypoints WHERE +import_id IS NULL
+         AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4";
+
 /// What to do with a mark whose id may be known (§2.5 "Duplicates").
 #[derive(Debug, PartialEq, Eq)]
 enum MarkMatch {
@@ -168,10 +175,16 @@ enum MarkMatch {
     NewId,
     /// A known id elsewhere with the same name: new id and `-Dup-` name.
     NewIdDup,
+    /// Only from `mark_lookup`: the id is known at another place, so the
+    /// slower `mark_scan` must say whether a copy is there. It carries the
+    /// stored name.
+    NeedScan(String),
 }
 
-/// Decide for a mark. Reads only, outside any write transaction. `own` is
-/// the id of the running import: its hidden rows count, other hidden rows
+/// Decide for a mark, in two steps for the import: `mark_lookup` is one
+/// indexed read; when it answers `NeedScan` the caller commits any open
+/// write transaction before `mark_scan`, which searches by position. `own`
+/// is the id of the running import: its hidden rows count, other hidden rows
 /// (a crash's leftovers, waiting for the cleanup) never match.
 fn mark_match(
     conn: &Connection,
@@ -180,6 +193,13 @@ fn mark_match(
     pos: LatLon,
     own: Option<&str>,
 ) -> Result<MarkMatch> {
+    match mark_lookup(conn, id, pos, own)? {
+        MarkMatch::NeedScan(ename) => mark_scan(conn, name, pos, &ename),
+        m => Ok(m),
+    }
+}
+
+fn mark_lookup(conn: &Connection, id: Uuid, pos: LatLon, own: Option<&str>) -> Result<MarkMatch> {
     let existing = conn
         .prepare_cached("SELECT lat, lon, name, import_id FROM waypoints WHERE id = ?1")?
         .query_row([id.to_string()], |r| {
@@ -202,13 +222,14 @@ fn mark_match(
     if same_pos(epos, pos) {
         return Ok(MarkMatch::Skip);
     }
+    Ok(MarkMatch::NeedScan(ename))
+}
+
+fn mark_scan(conn: &Connection, name: &str, pos: LatLon, ename: &str) -> Result<MarkMatch> {
     // A copy an earlier import made of this very mark: visible, at the
     // file's position, with its name or its `-Dup-` name.
     let dup_prefix = format!("{name}-Dup-");
-    let mut stmt = conn.prepare_cached(
-        "SELECT name FROM waypoints WHERE import_id IS NULL
-         AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4",
-    )?;
+    let mut stmt = conn.prepare_cached(MOVED_MARK_SCAN_SQL)?;
     let names = stmt.query_map(
         params![
             pos.lat - 1e-6,
@@ -301,25 +322,34 @@ struct Signature {
 
 /// The visible track `key` (not one still being imported), or `None`.
 fn track_signature(conn: &Connection, key: &str) -> Result<Option<Signature>> {
-    let visible = conn
+    let stored = conn
         .query_row(
-            "SELECT 1 FROM tracks WHERE id = ?1 AND import_id IS NULL",
+            "SELECT points FROM tracks WHERE id = ?1 AND import_id IS NULL",
             [key],
-            |_| Ok(()),
+            |r| r.get::<_, Option<i64>>(0),
         )
         .optional()?;
-    if visible.is_none() {
+    let Some(stored) = stored else {
         return Ok(None);
-    }
-    let mut count = 0usize;
-    for table in ["track_points", "track_points2"] {
-        let n: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM {table} WHERE track_id = ?1"),
-            [key],
-            |r| r.get(0),
-        )?;
-        count += n as usize;
-    }
+    };
+    // `tracks.points` is kept up to date by every append and by the backfill.
+    // Only a row not filled in yet is counted (a slow read: the caller must
+    // not hold a write transaction).
+    let count = match stored {
+        Some(n) => n.max(0) as usize,
+        None => {
+            let mut count = 0usize;
+            for table in ["track_points", "track_points2"] {
+                let n: i64 = conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE track_id = ?1"),
+                    [key],
+                    |r| r.get(0),
+                )?;
+                count += n as usize;
+            }
+            count
+        }
+    };
     let end = |tables: [&str; 2], order: &str| -> Result<Option<LatLon>> {
         for table in tables {
             let p = conn
@@ -383,13 +413,13 @@ struct PreviewSink {
 
 impl GpxSink for PreviewSink {
     fn waypoint(&mut self, index: usize, p: GpxPoint) -> std::result::Result<(), SinkStop> {
-        let name = cap_name(display_name(p.name.as_deref(), "Mark", index));
+        let name = display_name(p.name.as_deref(), "Mark", index);
         self.marks
             .push((index, name, id_for(p.guid.as_deref()), p.pos));
         Ok(())
     }
     fn route(&mut self, index: usize, r: GpxRoute) -> std::result::Result<(), SinkStop> {
-        let name = cap_name(display_name(r.name.as_deref(), "Route", index));
+        let name = display_name(r.name.as_deref(), "Route", index);
         let ends = r
             .points
             .first()
@@ -407,7 +437,7 @@ impl GpxSink for PreviewSink {
     fn track_start(&mut self, index: usize, t: GpxTrackHead) -> std::result::Result<(), SinkStop> {
         self.tracks.push(TrackInfo {
             index,
-            name: cap_name(display_name(t.name.as_deref(), "Track", index)),
+            name: display_name(t.name.as_deref(), "Track", index),
             id: id_for(t.guid.as_deref()),
             count: 0,
             first: None,
@@ -451,7 +481,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
             let skip = mark_match(aux.conn(), *id, mark_name, *pos, None)? == MarkMatch::Skip;
             waypoints.push(PreviewItem {
                 index: *index,
-                name: mark_name.clone(),
+                name: cap_name(mark_name.clone()),
                 points: 1,
                 skip_reason: skip.then(|| ALREADY.into()),
             });
@@ -476,7 +506,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
             };
             routes.push(PreviewItem {
                 index: *index,
-                name: route_name.clone(),
+                name: cap_name(route_name.clone()),
                 points: *points,
                 skip_reason,
             });
@@ -499,7 +529,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
             };
             tracks.push(PreviewItem {
                 index: t.index,
-                name: t.name.clone(),
+                name: cap_name(t.name.clone()),
                 points: t.count,
                 skip_reason: duplicate,
             });
@@ -695,14 +725,14 @@ impl ImportSink<'_> {
         }
         let name = display_name(p.name.as_deref(), "Mark", index);
         let wanted = id_for(p.guid.as_deref());
-        // The lookups run outside any write transaction.
-        let (mut id, name) = match mark_match(
-            self.store.conn(),
-            wanted,
-            &name,
-            p.pos,
-            Some(&self.import_id),
-        )? {
+        // The id lookup is one indexed read. The position search is not
+        // quick, so a transaction still open is committed before it.
+        let mut found = mark_lookup(self.store.conn(), wanted, p.pos, Some(&self.import_id))?;
+        if let MarkMatch::NeedScan(ename) = found {
+            self.commit()?;
+            found = mark_scan(self.store.conn(), &name, p.pos, &ename)?;
+        }
+        let (mut id, name) = match found {
             MarkMatch::Skip => {
                 self.skip(format!("mark \"{name}\": {ALREADY}"));
                 return Ok(());
@@ -710,6 +740,7 @@ impl ImportSink<'_> {
             MarkMatch::Insert => (wanted, name),
             MarkMatch::NewId => (Uuid::new_v4(), name),
             MarkMatch::NewIdDup => (Uuid::new_v4(), format!("{name}-Dup-{}", self.today)),
+            MarkMatch::NeedScan(_) => unreachable!("the scan has been done"),
         };
         let note = non_empty(p.desc).or(non_empty(p.cmt));
         let sym = non_empty(p.sym);
@@ -760,6 +791,9 @@ impl ImportSink<'_> {
             return Ok(());
         }
         let wanted = id_for(r.guid.as_deref());
+        // The comparison reads a stored route; do it outside a write
+        // transaction (routes are few, so closing one costs little).
+        self.commit()?;
         let (first, last) = (r.points[0].pos, r.points[r.points.len() - 1].pos);
         let mut id = match route_match(self.store.conn(), wanted, r.points.len(), first, last)? {
             RouteMatch::Skip => {
@@ -816,6 +850,9 @@ impl ImportSink<'_> {
             return Ok(());
         }
         let wanted = id_for(t.guid.as_deref());
+        // The comparison reads a stored track; do it outside a write
+        // transaction (tracks are few, so closing one costs little).
+        self.commit()?;
         let tag = self
             .store
             .conn()
@@ -839,7 +876,6 @@ impl ImportSink<'_> {
         };
         let name = display_name(t.name.as_deref(), "Track", index);
         let mut id = id;
-        // The comparison above ran outside any write transaction.
         self.begin()?;
         for attempt in 0..2 {
             let r = self

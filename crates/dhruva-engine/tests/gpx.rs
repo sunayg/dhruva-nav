@@ -850,7 +850,16 @@ fn wait_for_rows(e: &Engine, rows: usize, imp: &std::thread::JoinHandle<()>) {
     }
 }
 
+/// The 100k-row timing tests measure the machine as well as the code, so
+/// they never run beside each other.
+static TIMING: Mutex<()> = Mutex::new(());
+
+fn one_timing_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    TIMING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn timing_scenario(points: usize) {
+    let _one = one_timing_test_at_a_time();
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     let file = dir.path().join("big.gpx");
@@ -938,6 +947,7 @@ fn import_does_not_delay_ticks_2m() {
 
 #[test]
 fn mob_pressed_during_import_sounds_at_once() {
+    let _one = one_timing_test_at_a_time();
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     let e = Arc::new(open(config(dir.path(), &clock)));
@@ -1022,12 +1032,24 @@ fn mob_pressed_during_import_sounds_at_once() {
 /// A file of `n` marks with fixed guids (so a second import finds them),
 /// then, if `track_points > 0`, one track.
 fn write_marks_file(path: &Path, n: usize, track_points: usize) {
+    write_marks_at(path, n, track_points, 0.0, None);
+}
+
+/// Like `write_marks_file`, with the marks `shift` degrees north of where
+/// they were, and the track (if any) with the guid `track_guid`.
+fn write_marks_at(
+    path: &Path,
+    n: usize,
+    track_points: usize,
+    shift: f64,
+    track_guid: Option<Uuid>,
+) {
     let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
     let mut w = GpxWriter::new(f, "test").unwrap();
     for i in 0..n {
         w.waypoint(&GpxPoint {
             pos: LatLon {
-                lat: 10.0 + (i / 1000) as f64 * 1e-3,
+                lat: 10.0 + shift + (i / 1000) as f64 * 1e-3,
                 lon: 70.0 + (i % 1000) as f64 * 1e-4,
             },
             name: Some(format!("M{i}")),
@@ -1042,7 +1064,7 @@ fn write_marks_file(path: &Path, n: usize, track_points: usize) {
     if track_points > 0 {
         w.begin_track(&GpxTrackHead {
             name: Some("Big".into()),
-            guid: None,
+            guid: track_guid.map(|g| g.to_string()),
         })
         .unwrap();
         for i in 0..track_points {
@@ -1068,7 +1090,14 @@ fn lock_probe(
         c.busy_timeout(std::time::Duration::ZERO).unwrap();
         let (mut got, mut longest) = (0usize, std::time::Duration::ZERO);
         let mut busy_since: Option<Instant> = None;
+        let mut last_try = Instant::now();
         while !done.load(Ordering::Relaxed) {
+            // A gap between two tries (the probe was not scheduled) is not
+            // time the lock was held.
+            if last_try.elapsed() > std::time::Duration::from_millis(50) {
+                busy_since = None;
+            }
+            last_try = Instant::now();
             if c.execute_batch("BEGIN IMMEDIATE").is_ok() {
                 c.execute_batch("ROLLBACK").unwrap();
                 got += 1;
@@ -1091,6 +1120,7 @@ fn lock_probe(
 /// anchor arm, a MOB press and a fix, each under a second, and the write
 /// lock never refused for a stretch near the MOB save's 250 ms.
 fn watched_import(e: &Arc<Engine>, db: &Path, file: &Path, sel: GpxSelection, wait_calls: usize) {
+    let _one = one_timing_test_at_a_time();
     let here = LatLon {
         lat: 15.4,
         lon: 73.8,
@@ -1250,4 +1280,110 @@ fn import_id_columns_are_indexed() {
             .unwrap();
         assert!(n >= 1, "{table} has no import_id index");
     }
+}
+
+/// `n` marks as `write_marks_file` makes them, saved straight into the store.
+fn store_marks(db: &Path, n: usize, name_of: impl Fn(usize) -> String) {
+    let mut c = rusqlite::Connection::open(db).unwrap();
+    let tx = c.transaction().unwrap();
+    {
+        let mut ins = tx
+            .prepare("INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, ?3, ?4)")
+            .unwrap();
+        for i in 0..n {
+            ins.execute(rusqlite::params![
+                Uuid::from_u128(i as u128 + 1).to_string(),
+                name_of(i),
+                10.0 + (i / 1000) as f64 * 1e-3,
+                70.0 + (i % 1000) as f64 * 1e-4
+            ])
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn selected_marks_then_known_big_track_does_not_delay_ticks() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let db = db_in(&dir);
+    // A stored track of a million points, which the file's track names.
+    let stored = Uuid::new_v4();
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute(
+            "INSERT INTO tracks (id, name, started, length_nm, points)
+             VALUES (?1, 'Stored', '2026-01-01T00:00:00Z', 1.0, 1000000)",
+            [stored.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000000)
+             INSERT INTO track_points2 (track_id, lat, lon, segment)
+             SELECT ?1, 10.0 + i * 1e-7, 70.0, 0 FROM c",
+            [stored.to_string()],
+        )
+        .unwrap();
+    }
+    let file = dir.path().join("marks_known_track.gpx");
+    write_marks_at(&file, 30_000, 3, 0.0, Some(stored));
+    let sel = GpxSelection {
+        waypoints: (0..30_000).collect(),
+        tracks: vec![0],
+        ..Default::default()
+    };
+    watched_import(&e, &db, &file, sel, 5_000);
+    // Same id, other points: it came in as a copy.
+    assert_eq!(e.list_tracks().unwrap().len(), 2 + 1);
+    assert_eq!(e.list_waypoints().unwrap().len(), 30_000);
+}
+
+#[test]
+fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
+    let (dir, _clock, e) = setup();
+    let db = db_path(&dir);
+    store_marks(&db, 100_000, |i| format!("M{i}"));
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let plan: Vec<String> = c
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                dhruva_engine::gpx::MOVED_MARK_SCAN_SQL
+            ))
+            .unwrap()
+            .query_map([1.0, 2.0, 3.0, 4.0], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            plan.iter().any(|p| p.contains("idx_waypoints_pos")),
+            "{plan:?}"
+        );
+    }
+    // The same 1,000 guids, each now 0.5 degrees north: all moved marks.
+    let file = dir.path().join("moved.gpx");
+    write_marks_at(&file, 1_000, 0, 0.5, None);
+    let t = Instant::now();
+    let p = e.gpx_preview(&file).unwrap();
+    assert!(t.elapsed().as_secs_f64() < 1.0, "{:?}", t.elapsed());
+    assert_eq!(p.waypoints.len(), 1_000);
+    assert!(p.waypoints.iter().all(|w| w.skip_reason.is_none()));
+}
+
+#[test]
+fn preview_and_import_judge_a_long_named_moved_mark_alike() {
+    let (dir, _clock, e) = setup();
+    let long = "x".repeat(300);
+    let gid = Uuid::new_v4();
+    let f1 = write_gpx(dir.path(), "l1.gpx", &wpt(&long, 15.0, 73.0, Some(gid)));
+    e.gpx_import(&f1, &sel_all(&e, &f1)).unwrap();
+    // Moved: a copy named "<long>-Dup-<date>" is made.
+    let f2 = write_gpx(dir.path(), "l2.gpx", &wpt(&long, 15.01, 73.0, Some(gid)));
+    assert_eq!(e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap().waypoints, 1);
+    // The preview says what the import will do: nothing.
+    let p = e.gpx_preview(&f2).unwrap();
+    assert!(p.waypoints[0].skip_reason.is_some(), "{p:?}");
+    assert_eq!(p.waypoints[0].name.chars().count(), 200);
+    assert_eq!(e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap().waypoints, 0);
 }
