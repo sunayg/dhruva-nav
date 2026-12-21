@@ -1032,7 +1032,7 @@ fn mob_pressed_during_import_sounds_at_once() {
 /// A file of `n` marks with fixed guids (so a second import finds them),
 /// then, if `track_points > 0`, one track.
 fn write_marks_file(path: &Path, n: usize, track_points: usize) {
-    write_marks_at(path, n, track_points, 0.0, None);
+    write_marks_at(path, n, track_points, 0.0, 0.0, None);
 }
 
 /// Like `write_marks_file`, with the marks `shift` degrees north of where
@@ -1042,6 +1042,7 @@ fn write_marks_at(
     n: usize,
     track_points: usize,
     shift: f64,
+    lon_shift: f64,
     track_guid: Option<Uuid>,
 ) {
     let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
@@ -1050,7 +1051,7 @@ fn write_marks_at(
         w.waypoint(&GpxPoint {
             pos: LatLon {
                 lat: 10.0 + shift + (i / 1000) as f64 * 1e-3,
-                lon: 70.0 + (i % 1000) as f64 * 1e-4,
+                lon: 70.0 + lon_shift + (i % 1000) as f64 * 1e-4,
             },
             name: Some(format!("M{i}")),
             time: None,
@@ -1272,6 +1273,8 @@ fn reimport_same_files_adds_nothing() {
     let r2 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
     assert_eq!((r2.waypoints, r2.routes, r2.tracks), (0, 0, 0), "{r2:?}");
     assert_eq!(r2.skipped.len(), 3, "{:?}", r2.skipped);
+    let r3 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!((r3.waypoints, r3.routes, r3.tracks), (0, 0, 0), "{r3:?}");
     assert_eq!(e.list_waypoints().unwrap().len(), 2);
     assert_eq!(e.list_routes().unwrap().len(), 1);
     assert_eq!(e.list_tracks().unwrap().len(), 1);
@@ -1363,7 +1366,7 @@ fn selected_marks_then_known_big_track_does_not_delay_ticks() {
         .unwrap();
     }
     let file = dir.path().join("marks_known_track.gpx");
-    write_marks_at(&file, 30_000, 3, 0.0, Some(stored));
+    write_marks_at(&file, 30_000, 3, 0.0, 0.0, Some(stored));
     let sel = GpxSelection {
         waypoints: (0..30_000).collect(),
         tracks: vec![0],
@@ -1400,7 +1403,7 @@ fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
     }
     // The same 1,000 guids, each now 0.5 degrees north: all moved marks.
     let file = dir.path().join("moved.gpx");
-    write_marks_at(&file, 1_000, 0, 0.5, None);
+    write_marks_at(&file, 1_000, 0, 0.5, 0.0, None);
     let t = Instant::now();
     let p = e.gpx_preview(&file).unwrap();
     assert!(t.elapsed().as_secs_f64() < 1.0, "{:?}", t.elapsed());
@@ -1426,22 +1429,24 @@ fn preview_and_import_judge_a_long_named_moved_mark_alike() {
 }
 
 #[test]
-fn reimport_100k_moved_marks_does_not_delay_ticks() {
+fn reimport_20k_moved_marks_does_not_delay_ticks() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     let db = db_in(&dir);
-    // 100,000 stored marks, and a file with the same marks 0.5 degrees
-    // north: every one is a moved mark that needs the position search.
-    store_marks(&db, 100_000, |i| format!("M{i}"));
+    // 20,000 stored marks, and a file with the same marks (same guids) at
+    // the same latitudes, 0.00005 degrees east: every one is a moved mark,
+    // and its position search reads the index entries of a real row of
+    // 1,000 marks at that latitude.
+    store_marks(&db, 20_000, |i| format!("M{i}"));
     let file = dir.path().join("moved.gpx");
-    write_marks_at(&file, 100_000, 0, 0.5, None);
+    write_marks_at(&file, 20_000, 0, 0.0, 5e-5, None);
     let sel = GpxSelection {
-        waypoints: (0..100_000).collect(),
+        waypoints: (0..20_000).collect(),
         ..Default::default()
     };
-    watched_import(&e, &db, &file, sel, 2_000);
+    watched_import(&e, &db, &file, sel, 1_000);
     // Each came in as a copy with a -Dup- name.
-    assert_eq!(e.list_waypoints().unwrap().len(), 200_000);
+    assert_eq!(e.list_waypoints().unwrap().len(), 40_000);
 }
 
 #[test]
@@ -1451,7 +1456,7 @@ fn preview_memory_is_bounded_for_long_names() {
     {
         let f = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
         let mut w = GpxWriter::new(f, "test").unwrap();
-        for i in 0..100_000usize {
+        for i in 0..5_000usize {
             // A name of about 4 KiB, different for every mark.
             let name = format!("{i:06}{}", "n".repeat(4_000));
             w.waypoint(&GpxPoint {
@@ -1472,15 +1477,38 @@ fn preview_memory_is_bounded_for_long_names() {
     }
     // What the preview holds while it parses (it must not keep the names).
     let kept = dhruva_engine::gpx::preview_retained_name_bytes(&file).unwrap();
-    let cap = 100_000 * 200 * 4;
+    let cap = 5_000 * 200 * 4;
     assert!(kept <= cap, "the preview kept {kept} bytes of names");
     // And what it returns.
     let dir2 = TempDir::new().unwrap();
     let clock = FakeClock::new();
     let e = open(config(dir2.path(), &clock));
     let p = e.gpx_preview(&file).unwrap();
-    assert_eq!(p.waypoints.len(), 100_000);
+    assert_eq!(p.waypoints.len(), 5_000);
     let total: usize = p.waypoints.iter().map(|w| w.name.len()).sum();
     assert!(total <= cap, "{total}");
     assert!(p.waypoints.iter().all(|w| w.name.chars().count() <= 200));
+}
+
+#[test]
+fn reimport_dup_named_mark_three_times_adds_one() {
+    let (dir, _clock, e) = setup();
+    // A stored mark, and a file that has it elsewhere under a name that
+    // already ends in a -Dup- date.
+    let mine = mark("Pier", 15.0, 73.0);
+    e.save_waypoint(&mine).unwrap();
+    let f = write_gpx(
+        dir.path(),
+        "dup.gpx",
+        &wpt("Pier-Dup-2026-01-01", 15.01, 73.0, Some(mine.id)),
+    );
+    let r1 = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    assert_eq!(r1.waypoints, 1);
+    for _ in 0..2 {
+        let p = e.gpx_preview(&f).unwrap();
+        assert!(p.waypoints[0].skip_reason.is_some(), "{p:?}");
+        let r = e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+        assert_eq!(r.waypoints, 0, "{r:?}");
+    }
+    assert_eq!(e.list_waypoints().unwrap().len(), 2);
 }

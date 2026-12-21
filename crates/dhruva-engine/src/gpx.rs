@@ -293,7 +293,10 @@ fn mark_scan(conn: &Connection, key: NameKey, pos: LatLon, ename: &str) -> Resul
     )?;
     for n in names {
         let n = n?;
-        if NameKey::of_stored(&n).base == key.base {
+        // The file's name with a -Dup- date added, or exactly the file's
+        // name (which may itself end in a -Dup- date).
+        let stored = NameKey::of_stored(&n);
+        if stored.base == key.base || stored.full == key.full {
             return Ok(MarkMatch::Skip);
         }
     }
@@ -529,9 +532,9 @@ const PREVIEW_BATCH: usize = 500;
 pub fn preview_retained_name_bytes(path: &Path) -> Result<usize> {
     let mut sink = PreviewSink::default();
     read_file(path, &Limits::default(), &mut sink).map_err(|e| from_gpx(&file_name(path), e))?;
-    Ok(sink.marks.iter().map(|m| m.1.len()).sum::<usize>()
-        + sink.routes.iter().map(|r| r.name.len()).sum::<usize>()
-        + sink.tracks.iter().map(|t| t.name.len()).sum::<usize>())
+    Ok(sink.marks.iter().map(|m| m.1.capacity()).sum::<usize>()
+        + sink.routes.iter().map(|r| r.name.capacity()).sum::<usize>()
+        + sink.tracks.iter().map(|t| t.name.capacity()).sum::<usize>())
 }
 
 pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
