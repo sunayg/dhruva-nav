@@ -201,7 +201,7 @@ class _AlarmScreen extends StatelessWidget {
                             const Key('stopAlarmButton'),
                             'Stop alarm',
                             watch.stopAlarm,
-                            height: 96,
+                            height: isShortScreen(context) ? 56 : 96,
                           ),
                         ),
                     ],

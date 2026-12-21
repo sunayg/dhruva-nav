@@ -1954,9 +1954,13 @@ void main() {
         expectButtonOverlapsNothing(tester, 'anchor alarm screen');
       });
 
-      testWidgets('strip_urgent_lines_come_first_and_stay_visible', (
-        tester,
-      ) async {
+      /// Every urgent line on, with a failed press, a lost monitor, a sound
+      /// error, an unsaved MOB, a lost GPS and a lost saved state.
+      Future<void> everyUrgentLine(
+        WidgetTester tester,
+        Size view, {
+        bool pageMayOverflow = false,
+      }) async {
         player.failPlay = StateError('no audio device');
         await pumpApp(tester, run, bearings: BearingMode.both, view: view);
         api.mobRestoreErrorText = 'the saved MOB is unreadable';
@@ -1988,10 +1992,19 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(chart);
         await tester.pump(const Duration(milliseconds: 100));
-        expect(tester.takeException(), isNull);
+        final overflow = tester.takeException();
+        if (!pageMayOverflow) expect(overflow, isNull);
+      }
+
+      /// Every urgent line and the numbers are wholly inside the strip and
+      /// the screen, the urgent lines above the numbers.
+      void expectSafetyLinesVisible(WidgetTester tester, Size view) {
         final box = tester.getRect(strip);
         final label = tester.getRect(inStrip(find.text('MOB 2')));
-        for (final (what, f) in [
+        final figures = tester.getRect(
+          find.byKey(const Key('mobStripFigures')),
+        );
+        final lines = <(String, Finder)>[
           ('press error', find.byKey(const Key('mobError'))),
           (
             'monitor lost',
@@ -2013,99 +2026,120 @@ void main() {
             'gps lost',
             inStrip(find.text('GPS LOST — numbers are from the last fix')),
           ),
-        ]) {
+        ];
+        for (final (what, f) in lines) {
           expect(f, findsOneWidget, reason: what);
           final r = tester.getRect(f);
-          // The numbers stay put; the notices below them scroll when there
-          // are too many for the strip. Each is in the strip's scroll area,
-          // and the first one is seen without scrolling.
           expect(
-            find.descendant(
-              of: find.descendant(of: strip, matching: find.byType(Scrollable)),
-              matching: f,
-            ),
-            findsOneWidget,
-            reason: '$what is not in the strip\'s scroll area',
+            r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
+            isTrue,
+            reason: '$what $r is not wholly inside the strip $box',
           );
-          if (what == 'press error') {
-            expect(
-              r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
-              isTrue,
-              reason: '$what $r is not wholly inside the strip $box',
-            );
-          }
-          // The numbers row stays on top; the notices follow it.
-          expect(r.top, greaterThanOrEqualTo(label.top - 0.01), reason: what);
+          expect(r.bottom, lessThanOrEqualTo(label.top + 0.01), reason: what);
         }
-      });
+        for (final (what, r) in [('label', label), ('figures', figures)]) {
+          expect(
+            r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
+            isTrue,
+            reason: 'the $what $r is not wholly inside the strip $box',
+          );
+        }
+        expect(
+          box.bottom,
+          lessThanOrEqualTo(view.height),
+          reason: 'the strip $box does not fit the screen $view',
+        );
+      }
 
-      testWidgets('strip_numbers_stay_visible_with_every_urgent_line_on', (
+      testWidgets('strip_urgent_lines_come_first_and_stay_visible', (
         tester,
       ) async {
-        player.failPlay = StateError('no audio device');
-        await pumpApp(
-          tester,
-          run,
-          bearings: BearingMode.both,
-          view: const Size(360, 640),
+        await everyUrgentLine(tester, view);
+        expectSafetyLinesVisible(tester, view);
+      });
+
+      testWidgets('strip_safety_lines_and_numbers_fit_at_320x480', (
+        tester,
+      ) async {
+        const small = Size(320, 480);
+        // The chart page's own monitor-lost strip needs room too; at this
+        // size both cannot fit (see the skipped test below), so only the
+        // MOB strip is checked here.
+        await everyUrgentLine(tester, small, pageMayOverflow: true);
+        expectSafetyLinesVisible(tester, small);
+      });
+
+      /// The anchor watch on, the simulator on and every MOB line on, on a
+      /// small screen: each strip is painted whole and inside the screen.
+      Future<void> allStripsUp(WidgetTester tester, Size small) async {
+        api.boat = true;
+        api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+        api.anchor = const AnchorStateDto(
+          kind: AnchorStateKind.watching,
+          isAlarm: false,
+          distanceM: 5,
+          bearingDeg: 0,
         );
-        api.mobRestoreErrorText = 'the saved MOB is unreadable';
-        await raise(
-          tester,
-          _state(
-            saveError: 'disk full',
-            restored: true,
-            simulatorNote: true,
-            marks: [
-              _mark(1, simulated: true, filledLateS: 120),
-              _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 360),
-            ],
-            targetId: 'm2',
-            guidance: _guidance(),
-            causes: const [
-              MobCauseDto(kind: MobCauseKind.stateLost, acknowledged: false),
-              MobCauseDto(kind: MobCauseKind.poorAccuracy, acknowledged: false),
-              MobCauseDto(
-                kind: MobCauseKind.gpsLost,
-                acknowledged: false,
-                sinceMs: 1,
-              ),
-            ],
+        await everyUrgentLine(tester, small, pageMayOverflow: true);
+        api.setSimulator(
+          const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      // The smallest supported screen with every strip on is 360 x 640
+      // (portrait). Measured in the test font, Comfortable / Compact, in px:
+      // MOB strip 273 / 260, SIMULATOR banner 23 / 23, monitor-lost 72 / 72,
+      // anchor strip 59 / 59, instrument strip 164 / 81, anchor Stop 56 / 56
+      // (its floor). The chart page keeps 28 px (Comfortable) or 124 px
+      // (Compact), and the MOB button stays hit-testable.
+      testWidgets('every_strip_fits_together_at_360x640', (tester) async {
+        const phone = Size(360, 640);
+        await allStripsUp(tester, phone);
+        api.emitAnchor(
+          const AnchorStateDto(
+            kind: AnchorStateKind.dragging,
+            isAlarm: true,
+            distanceM: 87,
           ),
         );
-        await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
-        api.markMobError = StateError('engine gone');
-        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
         await tester.pump(const Duration(milliseconds: 100));
-        await tester.tap(chart);
+        // The anchor events end too: the monitor-lost strip joins the rest.
+        unawaited(api.close());
         await tester.pump(const Duration(milliseconds: 100));
         expect(tester.takeException(), isNull);
-        final box = tester.getRect(strip);
-        final figures = tester.getRect(
-          find.byKey(const Key('mobStripFigures')),
+        expectSafetyLinesVisible(tester, phone);
+        final screenBox = Offset.zero & phone;
+        final monitorLost = find.byKey(const Key('monitorLost'));
+        for (final (what, f) in [
+          ('simulator', find.text('SIMULATOR — not real GPS')),
+          ('anchor strip', find.byKey(const Key('anchorStrip'))),
+          ('stop', find.byKey(const Key('stopAlarmButton'))),
+          ('monitor lost', monitorLost),
+        ]) {
+          expect(f, findsWidgets, reason: what);
+          final r = tester.getRect(f.first);
+          expect(
+            screenBox.contains(r.topLeft) &&
+                screenBox.contains(r.bottomRight - const Offset(0.1, 0.1)),
+            isTrue,
+            reason: '$what $r is not inside the screen $phone',
+          );
+        }
+        expect(
+          tester.getSize(find.byKey(const Key('stopAlarmButton'))).height,
+          greaterThanOrEqualTo(56),
         );
         expect(
-          figures.top >= box.top - 0.01 && figures.bottom <= box.bottom + 0.01,
-          isTrue,
-          reason: 'the numbers $figures are not wholly inside the strip $box',
+          find.byKey(const Key('mobButton')).hitTestable(),
+          findsOneWidget,
         );
-        // Only the notices scroll: the strip has a scroll area, and it
-        // does not hold the numbers.
-        expect(
-          find.descendant(
-            of: find.byKey(const Key('mobStripFigures')),
-            matching: find.byType(Scrollable),
-          ),
-          findsNothing,
-        );
-        expect(
-          find.descendant(
-            of: find.byType(Scrollable),
-            matching: find.byKey(const Key('mobStripFigures')),
-          ),
-          findsNothing,
-          reason: 'the numbers are outside the scrolling part',
-        );
+      });
+
+      testWidgets('strip_numbers_stay_visible_at_360x640', (tester) async {
+        const phone = Size(360, 640);
+        await everyUrgentLine(tester, phone);
+        expectSafetyLinesVisible(tester, phone);
       });
 
       testWidgets('clear_is_far_from_silence_when_scrolled_to_the_end', (

@@ -57,16 +57,20 @@ class MobStrip extends StatelessWidget {
     final target = mobTarget(s);
     final g = s.guidance;
     final mode = bearings?.value ?? BearingMode.trueOnly;
+    // A short screen: the numbers sit at their 40 px floor so they share a
+    // row with the label.
+    final squeezed = isShortScreen(context);
     final number = TextStyle(
       color: fg,
-      fontSize: sizes.numeral,
+      fontSize: squeezed ? math.min(sizes.numeral, 40) : sizes.numeral,
       fontWeight: FontWeight.w900,
       height: 1.1,
     );
-    final notice = theme.textTheme.titleSmall!.copyWith(
-      color: fg,
-      fontWeight: FontWeight.w900,
-    );
+    // A short screen (a small phone, a split window): the safety lines use
+    // a smaller type and tighter gaps, so they all fit above the numbers.
+    final notice =
+        (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
+            .copyWith(color: fg, fontWeight: FontWeight.w900);
     final bearing = g == null
         ? '—'
         : switch (mode) {
@@ -78,121 +82,123 @@ class MobStrip extends StatelessWidget {
     return Material(
       key: const Key('mobStrip'),
       color: colors.alarmBackground,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: math.min(
-            sizes.mobStripMaxHeight,
-            MediaQuery.sizeOf(context).height * 0.5,
+      child: InkWell(
+        onTap: mob.showScreen,
+        child: Container(
+          constraints: BoxConstraints(minHeight: sizes.stripMin),
+          padding: EdgeInsets.symmetric(
+            horizontal: squeezed ? 6 : sizes.gap,
+            vertical: squeezed ? 2 : sizes.gapSmall,
           ),
-        ),
-        child: InkWell(
-          onTap: mob.showScreen,
-          child: Container(
-            constraints: BoxConstraints(minHeight: sizes.stripMin),
-            padding: EdgeInsets.symmetric(
-              horizontal: sizes.gap,
-              vertical: sizes.gapSmall,
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: fg, width: sizes.noteBorder),
             ),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: fg, width: sizes.noteBorder),
-              ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // The numbers never scroll away: they stay at the top,
-                // outside the scrolling part.
-                Wrap(
-                  spacing: sizes.instrumentSpacing,
-                  runSpacing: sizes.gapSmall,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        MobMark(color: fg, size: sizes.icon * 1.5),
-                        SizedBox(width: sizes.gapSmall),
-                        Text(
-                          target == null ? 'MOB' : 'MOB ${target.number}',
-                          style: theme.textTheme.titleMedium!.copyWith(
-                            color: fg,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ],
-                    ),
-                    // Dimmed while GPS is lost: the last fix, not now.
-                    Opacity(
-                      key: const Key('mobStripFigures'),
-                      opacity: mobGpsLost(s) ? mobDimOpacity : 1,
-                      child: Wrap(
-                        spacing: sizes.instrumentSpacing,
-                        runSpacing: sizes.gapSmall,
-                        children: [
-                          Text(bearing, style: number),
-                          Text(
-                            g == null ? '—' : mobDistanceText(g.distanceNm),
-                            style: number,
-                          ),
-                          Text(mobElapsedText(s.elapsedS), style: number),
-                        ],
-                      ),
-                    ),
-                  ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // The safety lines are never scrolled or folded: the error,
+              // then every urgent notice, then the numbers. If they do not
+              // fit under the cap, the strip grows (the floor wins).
+              if (error != null) MobErrorStrip(why: error!, compact: squeezed),
+              for (final l in urgent)
+                Padding(
+                  padding: EdgeInsets.only(
+                    bottom: squeezed ? 2 : sizes.gapSmall,
+                  ),
+                  child: Text(l, style: notice),
                 ),
-                // Only the notice lines scroll, when there are many.
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              Wrap(
+                spacing: sizes.instrumentSpacing,
+                runSpacing: sizes.gapSmall,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      MobMark(color: fg, size: sizes.icon * 1.5),
+                      SizedBox(width: sizes.gapSmall),
+                      Text(
+                        target == null ? 'MOB' : 'MOB ${target.number}',
+                        style: theme.textTheme.titleMedium!.copyWith(
+                          color: fg,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                  // Dimmed while GPS is lost: the last fix, not now.
+                  Opacity(
+                    key: const Key('mobStripFigures'),
+                    opacity: mobGpsLost(s) ? mobDimOpacity : 1,
+                    child: Wrap(
+                      spacing: sizes.instrumentSpacing,
+                      runSpacing: sizes.gapSmall,
                       children: [
-                        if (error != null)
-                          Padding(
-                            padding: EdgeInsets.only(top: sizes.gapSmall),
-                            child: MobErrorStrip(why: error!),
-                          ),
-                        for (final l in urgent)
-                          Padding(
-                            padding: EdgeInsets.only(top: sizes.gapSmall),
-                            child: Text(l, style: notice),
-                          ),
-                        if (target != null &&
-                            mobNeedsPlacing(s) &&
-                            onPlaceByHand != null)
-                          Padding(
-                            padding: EdgeInsets.only(top: sizes.gapSmall),
-                            child: OutlinedButton(
-                              key: const Key('mobStripPlaceButton'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: fg,
-                                side: BorderSide(
-                                  color: fg,
-                                  width: sizes.noteBorder,
-                                ),
-                                minimumSize: sizes.rowButton,
-                              ),
-                              onPressed: () => onPlaceByHand!(target.id),
-                              child: const Text('Place mark by hand'),
-                            ),
-                          ),
-                        if (lines.isNotEmpty)
-                          Padding(
-                            padding: EdgeInsets.only(top: sizes.gapSmall),
-                            child: Wrap(
-                              spacing: sizes.instrumentSpacing,
-                              children: [
-                                for (final l in lines) Text(l, style: notice),
-                              ],
-                            ),
-                          ),
+                        Text(bearing, style: number),
+                        Text(
+                          g == null ? '—' : mobDistanceText(g.distanceNm),
+                          style: number,
+                        ),
+                        Text(mobElapsedText(s.elapsedS), style: number),
                       ],
                     ),
                   ),
+                ],
+              ),
+              // Only the place button and the other notes scroll. On a short
+              // screen that part is small, so the safety lines above keep
+              // their room.
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: squeezed
+                      ? sizes.squeezedButton
+                      : math.min(
+                              sizes.mobStripMaxHeight,
+                              MediaQuery.sizeOf(context).height * 0.5,
+                            ) /
+                            2,
                 ),
-              ],
-            ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (target != null &&
+                          mobNeedsPlacing(s) &&
+                          onPlaceByHand != null)
+                        Padding(
+                          padding: EdgeInsets.only(top: sizes.gapSmall),
+                          child: OutlinedButton(
+                            key: const Key('mobStripPlaceButton'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: fg,
+                              side: BorderSide(
+                                color: fg,
+                                width: sizes.noteBorder,
+                              ),
+                              minimumSize: sizes.rowButton,
+                            ),
+                            onPressed: () => onPlaceByHand!(target.id),
+                            child: const Text('Place mark by hand'),
+                          ),
+                        ),
+                      if (lines.isNotEmpty)
+                        Padding(
+                          padding: EdgeInsets.only(top: sizes.gapSmall),
+                          child: Wrap(
+                            spacing: sizes.instrumentSpacing,
+                            children: [
+                              for (final l in lines) Text(l, style: notice),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -203,9 +209,12 @@ class MobStrip extends StatelessWidget {
 /// A MOB press (or silence, clear) that failed, told across the top of the
 /// chart until the next one works. Never folds and never hides.
 class MobErrorStrip extends StatelessWidget {
-  const MobErrorStrip({super.key, required this.why});
+  const MobErrorStrip({super.key, required this.why, this.compact = false});
 
   final String why;
+
+  /// A short screen: no minimum height, tighter padding, smaller type.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -216,16 +225,20 @@ class MobErrorStrip extends StatelessWidget {
       color: scheme.primary,
       child: Container(
         constraints: BoxConstraints(
-          minHeight: DhruvaSizes.of(context).bannerMin,
+          minHeight: compact ? 0 : DhruvaSizes.of(context).bannerMin,
         ),
-        padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
+        padding: EdgeInsets.all(compact ? 4 : DhruvaSizes.of(context).gap),
         alignment: Alignment.centerLeft,
         child: Text(
           why,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: scheme.onPrimary,
-            fontWeight: FontWeight.w900,
-          ),
+          style:
+              (compact
+                      ? theme.textTheme.titleSmall
+                      : theme.textTheme.titleMedium)
+                  ?.copyWith(
+                    color: scheme.onPrimary,
+                    fontWeight: FontWeight.w900,
+                  ),
         ),
       ),
     );

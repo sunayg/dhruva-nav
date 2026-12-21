@@ -662,3 +662,11 @@ abstract final class DhruvaTheme {
     );
   }
 }
+
+/// Below this screen height every safety strip uses compact type and gaps,
+/// so they all fit with room left for the chart.
+const double shortScreenBelow = 720;
+
+/// Whether the screen is short (see [shortScreenBelow]).
+bool isShortScreen(BuildContext context) =>
+    MediaQuery.sizeOf(context).height < shortScreenBelow;

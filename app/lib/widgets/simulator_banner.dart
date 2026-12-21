@@ -14,13 +14,17 @@ class SimulatorBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<DhruvaColors>()!;
+    final short = isShortScreen(context);
     return Material(
       color: colors.bannerBackground,
       child: SafeArea(
         bottom: false,
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+          padding: EdgeInsets.symmetric(
+            vertical: short ? 3 : 8,
+            horizontal: 12,
+          ),
           decoration: BoxDecoration(
             border: Border(
               bottom: BorderSide(color: colors.bannerText, width: 3),
@@ -31,7 +35,7 @@ class SimulatorBanner extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(
               color: colors.bannerText,
-              fontSize: 24,
+              fontSize: short ? 16 : 24,
               fontWeight: FontWeight.w900,
               letterSpacing: 1,
             ),

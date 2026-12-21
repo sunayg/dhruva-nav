@@ -1117,17 +1117,26 @@ class _ChartScreenState extends State<ChartScreen> {
                       Material(
                         color: Theme.of(context).colorScheme.primary,
                         child: Padding(
-                          padding: const EdgeInsets.all(12),
+                          padding: EdgeInsets.all(
+                            isShortScreen(context) ? 6 : 12,
+                          ),
                           child: Text(
                             monitorLostText,
                             key: const Key('monitorLost'),
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onPrimary,
-                                  fontWeight: FontWeight.w900,
-                                ),
+                            style:
+                                (isShortScreen(context)
+                                        ? Theme.of(context)
+                                              .textTheme
+                                              .titleMedium
+                                        : Theme.of(context)
+                                              .textTheme
+                                              .titleLarge)
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
+                                      fontWeight: FontWeight.w900,
+                                    ),
                           ),
                         ),
                       ),
@@ -1417,9 +1426,14 @@ class GpsOffBanner extends StatelessWidget {
       color: scheme.surface,
       child: Container(
         constraints: BoxConstraints(
-          minHeight: DhruvaSizes.of(context).bannerMin,
+          minHeight: isShortScreen(context)
+              ? 0
+              : DhruvaSizes.of(context).bannerMin,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: isShortScreen(context) ? 4 : 8,
+        ),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
         ),
@@ -1457,6 +1471,7 @@ class AnchorStrip extends StatelessWidget {
     final scheme = theme.colorScheme;
     final alarm = watch.state.isAlarm;
     final problem = watch.serviceError;
+    final short = isShortScreen(context);
     return Material(
       color: alarm ? scheme.primary : scheme.surface,
       child: InkWell(
@@ -1464,9 +1479,12 @@ class AnchorStrip extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: BoxConstraints(
-            minHeight: DhruvaSizes.of(context).stripMin,
+            minHeight: short ? 0 : DhruvaSizes.of(context).stripMin,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: short ? 4 : 8,
+          ),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
           ),
@@ -1479,10 +1497,14 @@ class AnchorStrip extends StatelessWidget {
                   problem == null
                       ? watch.statusText
                       : '${watch.statusText}\n$problem',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    color: alarm ? scheme.onPrimary : null,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style:
+                      (short
+                              ? theme.textTheme.titleMedium
+                              : theme.textTheme.titleLarge)
+                          ?.copyWith(
+                            color: alarm ? scheme.onPrimary : null,
+                            fontWeight: FontWeight.w800,
+                          ),
                 ),
               ),
             ],
