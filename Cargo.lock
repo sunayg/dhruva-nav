@@ -420,7 +420,9 @@ dependencies = [
  "dhruva-core",
  "dhruva-engine",
  "dhruva-s52",
+ "dhruva-tides",
  "flutter_rust_bridge",
+ "tempfile",
  "uuid",
 ]
 

@@ -324,7 +324,7 @@ fn prediction_with_distance() {
     let err = e.tide_prediction(&id, far, far + Duration::hours(24));
     assert_eq!(
         err.unwrap_err().to_string(),
-        "invalid input: No prediction for 2200 in this data"
+        "No prediction for 2200 in this data"
     );
 }
 

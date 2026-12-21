@@ -21,6 +21,10 @@ pub enum EngineError {
     /// No position fix is available.
     #[error("no position fix")]
     NoFix,
+    /// A tide or current request failed. The text is meant to be shown to
+    /// the user as it is.
+    #[error("{0}")]
+    Tide(String),
 }
 
 impl From<rusqlite::Error> for EngineError {

@@ -358,6 +358,7 @@ class AnchorWatch extends ChangeNotifier {
         if (changed) notifyListeners();
       case EngineEventKind.follow:
       case EngineEventKind.chartsChanged:
+      case EngineEventKind.tidesChanged:
         break;
     }
   }

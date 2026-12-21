@@ -145,6 +145,42 @@ abstract class EngineApi {
   TrackDto getTrack(String id);
   List<TrackSummaryDto> listTracks();
   void deleteTrack(String id);
+
+  // Tides.
+
+  /// The tide data sources: the user's files first, then the built-in
+  /// ones. A source being (re)loaded has `loading` set.
+  List<TideSourceDto> tideSources();
+
+  /// Copy tide files (TCD, or IDX with its HARMONIC file) into the data
+  /// folder and load them. Async: it copies files. The first failure is
+  /// thrown after the other files were handled.
+  Future<void> addTideFiles(List<String> paths);
+  void removeTideSource(String key);
+  void moveTideSource(String key, bool up);
+  void setBuiltinTidesEnabled(String key, bool on);
+
+  /// Stations in the box with their state at [atMs] (UTC ms), at most
+  /// [max]. Async (ruling 9): never on the UI thread. A box with
+  /// `west > east` crosses 180 degrees.
+  Future<List<TideStationStateDto>> tideStationsIn(
+    double south,
+    double west,
+    double north,
+    double east,
+    int atMs,
+    int max,
+  );
+
+  /// The curve (a point every 10 minutes) and events of a station from
+  /// [fromMs] to [toMs] (UTC ms). Async (ruling 9). A failure is a
+  /// [BridgeError] whose message is the engine's text, e.g.
+  /// "No prediction for 2200 in this data" (ruling 14). `pointsMs` is
+  /// the bridge's strict Int64List: read the times through `.inner`.
+  Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs);
+
+  /// The UTC start and end of a calendar day in the station's own zone.
+  TideDayDto tideStationDay(String id, int year, int month, int day);
 }
 
 /// [EngineApi] over the real engine through flutter_rust_bridge.
@@ -356,4 +392,65 @@ class BridgeEngineApi extends EngineApi {
   List<TrackSummaryDto> listTracks() => _engine.listTracks();
   @override
   void deleteTrack(String id) => _engine.deleteTrack(id: id);
+
+  @override
+  List<TideSourceDto> tideSources() => _engine.tideSources();
+  @override
+  Future<void> addTideFiles(List<String> paths) =>
+      _engine.addTideFiles(paths: paths);
+  @override
+  void removeTideSource(String key) => _engine.removeTideSource(key: key);
+  @override
+  void moveTideSource(String key, bool up) =>
+      _engine.moveTideSource(key: key, up: up);
+  @override
+  void setBuiltinTidesEnabled(String key, bool on) =>
+      _engine.setBuiltinTidesEnabled(key: key, on_: on);
+
+  /// The bridge sends `max` as an i32 and keeps only the low 32 bits, so
+  /// check the range here.
+  @override
+  Future<List<TideStationStateDto>> tideStationsIn(
+    double south,
+    double west,
+    double north,
+    double east,
+    int atMs,
+    int max,
+  ) {
+    if (max < 0 || max > 0x7fffffff) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'bad station count $max',
+      );
+    }
+    return _engine.tideStationsIn(
+      south: south,
+      west: west,
+      north: north,
+      east: east,
+      atMs: atMs,
+      max: max,
+    );
+  }
+
+  @override
+  Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs) =>
+      _engine.tidePrediction(id: id, fromMsUtc: fromMs, toMsUtc: toMs);
+
+  @override
+  TideDayDto tideStationDay(String id, int year, int month, int day) {
+    if (year < -0x80000000 ||
+        year > 0x7fffffff ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'bad date $year-$month-$day',
+      );
+    }
+    return _engine.tideStationDay(id: id, year: year, month: month, day: day);
+  }
 }

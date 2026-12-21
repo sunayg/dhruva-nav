@@ -355,6 +355,9 @@ class _ChartScreenState extends State<ChartScreen> {
           _readGroups();
           _readS52RestoreError();
         });
+      case EngineEventKind.tidesChanged:
+        // Not the chart layers: the tide markers follow this event.
+        break;
     }
   }
 

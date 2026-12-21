@@ -279,7 +279,7 @@ fn load_all(dir: &Path, cfg: &Config, closed: &AtomicBool) -> (TideLibrary, Vec<
 fn tide_err(e: TideError) -> EngineError {
     match e {
         TideError::NotFound(_) => EngineError::NotFound,
-        e => EngineError::InvalidInput(e.to_string()),
+        e => EngineError::Tide(e.to_string()),
     }
 }
 
@@ -477,9 +477,8 @@ impl Tides {
         let _edit = lock(&self.edit);
         let mut cfg = read_config(settings);
         let dir = self.user_dir();
-        fs::create_dir_all(&dir).map_err(|e| {
-            EngineError::InvalidInput(format!("cannot create {}: {e}", dir.display()))
-        })?;
+        fs::create_dir_all(&dir)
+            .map_err(|e| EngineError::Tide(format!("cannot create {}: {e}", dir.display())))?;
         // The HARMONIC file of each picked IDX, from the same pick.
         let mut harmonic_of: Vec<Option<&Path>> = vec![None; paths.len()];
         let mut is_companion = vec![false; paths.len()];
@@ -595,7 +594,7 @@ impl Tides {
         let _edit = lock(&self.edit);
         let mut cfg = read_config(settings);
         if builtin_files().iter().any(|(k, ..)| *k == key) {
-            return Err(EngineError::InvalidInput(
+            return Err(EngineError::Tide(
                 "built-in tide data cannot be removed".into(),
             ));
         }
@@ -667,7 +666,7 @@ impl Tides {
     ) -> Result<()> {
         let _edit = lock(&self.edit);
         if !builtin_files().iter().any(|(k, ..)| *k == key) {
-            return Err(EngineError::InvalidInput(format!(
+            return Err(EngineError::Tide(format!(
                 "{key} is not a built-in tide source"
             )));
         }
@@ -691,12 +690,12 @@ impl Tides {
 /// True when it was written, false when it held that content already.
 fn fill(comp: &Path, picked: &Path) -> Result<bool> {
     let bytes = fs::read(picked)
-        .map_err(|e| EngineError::InvalidInput(format!("cannot read {}: {e}", picked.display())))?;
+        .map_err(|e| EngineError::Tide(format!("cannot read {}: {e}", picked.display())))?;
     if same_bytes(comp, &bytes) {
         return Ok(false);
     }
     write_file(comp, &bytes)
-        .map_err(|e| EngineError::InvalidInput(format!("cannot write {}: {e}", comp.display())))?;
+        .map_err(|e| EngineError::Tide(format!("cannot write {}: {e}", comp.display())))?;
     Ok(true)
 }
 
@@ -711,8 +710,7 @@ fn copy_in(
     listed: &[PathBuf],
 ) -> Result<Option<String>> {
     let read = |p: &Path| {
-        fs::read(p)
-            .map_err(|e| EngineError::InvalidInput(format!("cannot read {}: {e}", p.display())))
+        fs::read(p).map_err(|e| EngineError::Tide(format!("cannot read {}: {e}", p.display())))
     };
     let bytes = read(src)?;
     if listed.iter().any(|l| same_bytes(l, &bytes)) {
@@ -749,7 +747,7 @@ fn copy_in(
     let target = dir.join(&idx_name);
     let write = |p: &Path, b: &[u8]| {
         write_file(p, b)
-            .map_err(|e| EngineError::InvalidInput(format!("cannot write {}: {e}", p.display())))
+            .map_err(|e| EngineError::Tide(format!("cannot write {}: {e}", p.display())))
     };
     let mut harmonic_copy = None;
     if let Some(h) = &harmonic {

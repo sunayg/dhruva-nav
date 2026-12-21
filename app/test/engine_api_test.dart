@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/vector/draw_list.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    as frb;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/fake_engine_api.dart';
@@ -223,4 +225,113 @@ void main() {
   test('new ids differ', () {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));
   });
+
+  // Tides. (`group` is the chart-group helper above.)
+  {
+    const info = TideStationInfoDto(
+      id: 'builtin:xtide#7',
+      name: 'Test station',
+      kind: TideStationKindDto.tide,
+      isReference: true,
+      lat: 37.8,
+      lon: -122.4,
+      zone: 'America/Los_Angeles',
+      zoneKnown: true,
+      sourceName: 'XTide',
+      dataSource: 'NOAA via XTide',
+    );
+
+    test(
+      'tides: the fake records added files and returns what is set',
+      () async {
+        api.tideSourceList = [
+          const TideSourceDto(
+            key: 'builtin:xtide',
+            name: 'XTide',
+            builtin: true,
+            enabled: true,
+            loading: false,
+            stations: 3,
+            warnings: [],
+          ),
+        ];
+        expect(api.tideSources().single.key, 'builtin:xtide');
+        await api.addTideFiles(['/a/b.tcd', '/c/d.idx']);
+        expect(api.addedTideFiles, [
+          ['/a/b.tcd', '/c/d.idx'],
+        ]);
+        api.removeTideSource('x');
+        api.moveTideSource('y', true);
+        api.setBuiltinTidesEnabled('builtin:ticon', false);
+        expect(api.tideCalls, [
+          'remove x',
+          'move y up',
+          'builtin builtin:ticon off',
+        ]);
+      },
+    );
+
+    test('tides: predictions and station lists come from the fake', () async {
+      final state = TideStationStateDto(
+        info: info,
+        value: 1.2,
+        rising: true,
+        levelFraction: 0.5,
+        slack: false,
+      );
+      api.tideStates = [state];
+      final got = await api.tideStationsIn(37, -123, 38, -122, 1000, 300);
+      expect(got.single.info.id, 'builtin:xtide#7');
+      expect(api.tideStationQueries.single, (
+        37.0,
+        -123.0,
+        38.0,
+        -122.0,
+        1000,
+        300,
+      ));
+
+      api.tidePredictionResult = TidePredictionDto(
+        info: info,
+        pointsMs: frb.Int64List.fromList([0, 600000]),
+        values: Float64List.fromList([1.0, 1.5]),
+        events: const [],
+        stationOffsetS: -28800,
+      );
+      final p = await api.tidePrediction('builtin:xtide#7', 0, 600000);
+      expect(p.pointsMs.inner, [0, 600000]);
+      expect(p.distanceNm, isNull);
+      expect(api.tidePredictionQueries.single, ('builtin:xtide#7', 0, 600000));
+    });
+
+    test('tides: prediction errors keep the engine text', () async {
+      api.tidePredictionError = const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'No prediction for 2200 in this data',
+      );
+      expect(
+        api.tidePrediction('builtin:xtide#7', 0, 1),
+        throwsA(
+          isA<BridgeError>().having(
+            (e) => e.message,
+            'message',
+            'No prediction for 2200 in this data',
+          ),
+        ),
+      );
+    });
+
+    test('tides: a station day is a pair of UTC times', () {
+      api.tideDay = const TideDayDto(startMs: 100, endMs: 90000100);
+      final d = api.tideStationDay('builtin:xtide#7', 2026, 12, 20);
+      expect(d.endMs - d.startMs, 90000000);
+      expect(api.tideCalls.last, 'day builtin:xtide#7 2026-12-20');
+    });
+
+    test('tides: TidesChanged is its own event kind', () async {
+      api.emit(const EngineEventDto(kind: EngineEventKind.tidesChanged));
+      await Future<void>.delayed(Duration.zero);
+      expect(kinds, [EngineEventKind.tidesChanged]);
+    });
+  }
 }

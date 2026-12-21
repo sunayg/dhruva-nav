@@ -1809,7 +1809,7 @@ impl Engine {
             .station_day(id, date.year(), date.month(), date.day())?;
         let utc = |s: i64| {
             DateTime::from_timestamp(s, 0)
-                .ok_or_else(|| EngineError::InvalidInput("day out of range".into()))
+                .ok_or_else(|| EngineError::Tide("day out of range".into()))
         };
         Ok((utc(a)?, utc(b)?))
     }

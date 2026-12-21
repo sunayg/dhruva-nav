@@ -53,6 +53,8 @@ impl From<EngineError> for BridgeError {
             EngineError::NotBoatGps => BridgeErrorKind::NotBoatGps,
             EngineError::InvalidInput(_) => BridgeErrorKind::InvalidInput,
             EngineError::NoFix => BridgeErrorKind::NoFix,
+            // A tide error is shown to the user as the engine wrote it.
+            EngineError::Tide(_) => BridgeErrorKind::InvalidInput,
         };
         BridgeError {
             kind,
@@ -688,6 +690,8 @@ pub enum EngineEventKind {
     /// `follow` is `None` when no route is followed (or no usable fix yet).
     Follow,
     ChartsChanged,
+    /// The tide library finished a (re)load.
+    TidesChanged,
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
@@ -722,8 +726,7 @@ impl From<EngineEvent> for EngineEventDto {
                 d.follow = s.map(Into::into);
             }
             EngineEvent::ChartsChanged => {}
-            // Task 10 gives tides their own event kind.
-            EngineEvent::TidesChanged => {}
+            EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
         }
         d
     }
@@ -1230,6 +1233,280 @@ impl DhruvaEngine {
     }
 }
 
+// Tides.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TideStationKindDto {
+    Tide,
+    Current,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TideEventKindDto {
+    High,
+    Low,
+    Slack,
+    MaxFlood,
+    MaxEbb,
+}
+
+impl From<dhruva_tides::EventKind> for TideEventKindDto {
+    fn from(k: dhruva_tides::EventKind) -> Self {
+        use dhruva_tides::EventKind as K;
+        match k {
+            K::High => TideEventKindDto::High,
+            K::Low => TideEventKindDto::Low,
+            K::Slack => TideEventKindDto::Slack,
+            K::MaxFlood => TideEventKindDto::MaxFlood,
+            K::MaxEbb => TideEventKindDto::MaxEbb,
+        }
+    }
+}
+
+/// A source of tide data (a built-in file or one the user added).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideSourceDto {
+    pub key: String,
+    pub name: String,
+    pub builtin: bool,
+    pub enabled: bool,
+    pub loading: bool,
+    pub stations: u32,
+    pub error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+impl From<dhruva_engine::TideSourceInfo> for TideSourceDto {
+    fn from(s: dhruva_engine::TideSourceInfo) -> Self {
+        TideSourceDto {
+            key: s.key,
+            name: s.name,
+            builtin: s.builtin,
+            enabled: s.enabled,
+            loading: s.loading,
+            stations: u32::try_from(s.stations).unwrap_or(u32::MAX),
+            error: s.error,
+            warnings: s.warnings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideStationInfoDto {
+    pub id: String,
+    pub name: String,
+    pub kind: TideStationKindDto,
+    pub is_reference: bool,
+    pub lat: f64,
+    pub lon: f64,
+    /// IANA zone name of the station.
+    pub zone: String,
+    pub zone_known: bool,
+    pub source_name: String,
+    pub data_source: String,
+    pub reference_name: Option<String>,
+    pub flood_dir_deg: Option<f64>,
+    pub ebb_dir_deg: Option<f64>,
+}
+
+impl From<dhruva_tides::StationInfo> for TideStationInfoDto {
+    fn from(i: dhruva_tides::StationInfo) -> Self {
+        TideStationInfoDto {
+            id: i.id.0,
+            name: i.name,
+            kind: match i.kind {
+                dhruva_tides::StationKind::Tide => TideStationKindDto::Tide,
+                dhruva_tides::StationKind::Current => TideStationKindDto::Current,
+            },
+            is_reference: i.is_reference,
+            lat: i.pos.lat,
+            lon: i.pos.lon,
+            zone: i.zone,
+            zone_known: i.zone_known,
+            source_name: i.source_name,
+            data_source: i.data_source,
+            reference_name: i.reference_name,
+            flood_dir_deg: i.flood_dir_deg,
+            ebb_dir_deg: i.ebb_dir_deg,
+        }
+    }
+}
+
+/// A station and its state at one time. `value` is metres (tide) or knots
+/// (current).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideStationStateDto {
+    pub info: TideStationInfoDto,
+    pub value: f64,
+    pub rising: bool,
+    pub level_fraction: f64,
+    pub direction_deg: Option<f64>,
+    pub slack: bool,
+}
+
+impl From<dhruva_tides::StationState> for TideStationStateDto {
+    fn from(s: dhruva_tides::StationState) -> Self {
+        TideStationStateDto {
+            info: s.info.into(),
+            value: s.value,
+            rising: s.rising,
+            level_fraction: s.level_fraction,
+            direction_deg: s.direction_deg,
+            slack: s.slack,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideEventDto {
+    pub t_ms: i64,
+    pub kind: TideEventKindDto,
+    pub value: f64,
+    /// The station zone's offset from UTC at this event, in seconds.
+    pub station_offset_s: i32,
+}
+
+/// The curve (a point every 10 minutes) and events of a station.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TidePredictionDto {
+    pub info: TideStationInfoDto,
+    pub points_ms: Vec<i64>,
+    pub values: Vec<f64>,
+    pub events: Vec<TideEventDto>,
+    /// The station zone's offset from UTC at the start, in seconds.
+    pub station_offset_s: i32,
+    /// From the last fix, if there is one.
+    pub distance_nm: Option<f64>,
+    pub bearing_deg: Option<f64>,
+}
+
+impl TidePredictionDto {
+    fn from_engine(p: dhruva_tides::Prediction, away: Option<(f64, f64)>) -> Self {
+        let events = p
+            .events
+            .iter()
+            .enumerate()
+            .map(|(i, e)| TideEventDto {
+                t_ms: e.t_s.saturating_mul(1000),
+                kind: e.kind.into(),
+                value: e.value,
+                station_offset_s: p.event_offsets_s.get(i).copied().unwrap_or(p.utc_offset_s),
+            })
+            .collect();
+        TidePredictionDto {
+            points_ms: p.points.iter().map(|x| x.0.saturating_mul(1000)).collect(),
+            values: p.points.iter().map(|x| x.1).collect(),
+            events,
+            station_offset_s: p.utc_offset_s,
+            distance_nm: away.map(|a| a.0),
+            bearing_deg: away.map(|a| a.1),
+            info: p.info.into(),
+        }
+    }
+}
+
+/// A calendar day of a station, as UTC times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TideDayDto {
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+impl DhruvaEngine {
+    /// The sources, user files first, then the built-in ones.
+    #[frb(sync)]
+    pub fn tide_sources(&self) -> Vec<TideSourceDto> {
+        self.engine
+            .tide_sources()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Copy tide files into the data folder and load them. Async: it
+    /// copies files.
+    pub fn add_tide_files(&self, paths: Vec<String>) -> Result<(), BridgeError> {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        Ok(self.engine.add_tide_files(&paths)?)
+    }
+
+    #[frb(sync)]
+    pub fn remove_tide_source(&self, key: String) -> Result<(), BridgeError> {
+        Ok(self.engine.remove_tide_source(&key)?)
+    }
+
+    #[frb(sync)]
+    pub fn move_tide_source(&self, key: String, up: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.move_tide_source(&key, up)?)
+    }
+
+    #[frb(sync)]
+    pub fn set_builtin_tides_enabled(&self, key: String, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_builtin_tides_enabled(&key, on)?)
+    }
+
+    /// Stations in the box with their state at `at_ms`, at most `max`.
+    /// Async (ruling 9): 300 stations take about 0.4 s.
+    pub fn tide_stations_in(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        at_ms: i64,
+        max: i32,
+    ) -> Result<Vec<TideStationStateDto>, BridgeError> {
+        let max = usize::try_from(max).map_err(|_| invalid(format!("bad station count {max}")))?;
+        let bounds = dhruva_core::Bounds {
+            south,
+            west,
+            north,
+            east,
+        };
+        Ok(self
+            .engine
+            .tide_stations_in(bounds, from_ms(at_ms)?, max)
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The curve and events of a station. Async (ruling 9). A failure
+    /// carries the engine's text (ruling 14).
+    pub fn tide_prediction(
+        &self,
+        id: String,
+        from_ms_utc: i64,
+        to_ms_utc: i64,
+    ) -> Result<TidePredictionDto, BridgeError> {
+        let (p, away) =
+            self.engine
+                .tide_prediction(&id, from_ms(from_ms_utc)?, from_ms(to_ms_utc)?)?;
+        Ok(TidePredictionDto::from_engine(p, away))
+    }
+
+    /// The UTC start and end of a calendar day in the station's zone.
+    #[frb(sync)]
+    pub fn tide_station_day(
+        &self,
+        id: String,
+        year: i32,
+        month: i32,
+        day: i32,
+    ) -> Result<TideDayDto, BridgeError> {
+        let date = u32::try_from(month)
+            .ok()
+            .zip(u32::try_from(day).ok())
+            .and_then(|(m, d)| chrono::NaiveDate::from_ymd_opt(year, m, d))
+            .ok_or_else(|| invalid(format!("bad date {year}-{month}-{day}")))?;
+        let (a, b) = self.engine.tide_station_day(&id, date)?;
+        Ok(TideDayDto {
+            start_ms: a.timestamp_millis(),
+            end_ms: b.timestamp_millis(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1387,5 +1664,146 @@ mod tests {
         let (a, b) = (new_chart_group_id(), new_chart_group_id());
         assert_ne!(a, b);
         assert!(Uuid::parse_str(&a).is_ok());
+    }
+
+    // Tides.
+
+    fn tide_info(flood: Option<f64>) -> dhruva_tides::StationInfo {
+        dhruva_tides::StationInfo {
+            id: dhruva_tides::StationId("builtin:xtide#1".into()),
+            name: "Test".into(),
+            kind: dhruva_tides::StationKind::Current,
+            is_reference: false,
+            pos: LatLon { lat: 1.0, lon: 2.0 },
+            zone: "UTC".into(),
+            zone_known: true,
+            source_name: "src".into(),
+            data_source: "data".into(),
+            reference_name: Some("Ref".into()),
+            flood_dir_deg: flood,
+            ebb_dir_deg: None,
+        }
+    }
+
+    #[test]
+    fn tides_changed_has_its_own_event_kind() {
+        let d = EngineEventDto::from(EngineEvent::TidesChanged);
+        assert_eq!(d.kind, EngineEventKind::TidesChanged);
+        assert!(d.fix.is_none() && d.anchor.is_none() && d.follow.is_none());
+        // And a charts event is still a charts event.
+        let d = EngineEventDto::from(EngineEvent::ChartsChanged);
+        assert_eq!(d.kind, EngineEventKind::ChartsChanged);
+    }
+
+    #[test]
+    fn tide_event_kinds_convert() {
+        use dhruva_tides::EventKind as K;
+        let pairs = [
+            (K::High, TideEventKindDto::High),
+            (K::Low, TideEventKindDto::Low),
+            (K::Slack, TideEventKindDto::Slack),
+            (K::MaxFlood, TideEventKindDto::MaxFlood),
+            (K::MaxEbb, TideEventKindDto::MaxEbb),
+        ];
+        for (k, want) in pairs {
+            assert_eq!(TideEventKindDto::from(k), want);
+        }
+    }
+
+    #[test]
+    fn tide_station_optional_directions() {
+        let d = TideStationInfoDto::from(tide_info(Some(45.0)));
+        assert_eq!(d.kind, TideStationKindDto::Current);
+        assert_eq!(d.flood_dir_deg, Some(45.0));
+        assert_eq!(d.ebb_dir_deg, None);
+        assert_eq!(d.reference_name.as_deref(), Some("Ref"));
+        assert_eq!((d.lat, d.lon), (1.0, 2.0));
+        assert_eq!(d.id, "builtin:xtide#1");
+        let d = TideStationInfoDto::from(tide_info(None));
+        assert_eq!(d.flood_dir_deg, None);
+    }
+
+    #[test]
+    fn tide_prediction_converts_times_to_ms() {
+        let p = dhruva_tides::Prediction {
+            info: tide_info(None),
+            points: vec![(100, 1.5), (700, 2.5)],
+            events: vec![dhruva_tides::Event {
+                t_s: 400,
+                kind: dhruva_tides::EventKind::High,
+                value: 3.0,
+            }],
+            utc_offset_s: -3600,
+            event_offsets_s: vec![-7200],
+        };
+        let d = TidePredictionDto::from_engine(p, Some((2.5, 90.0)));
+        assert_eq!(d.points_ms, vec![100_000, 700_000]);
+        assert_eq!(d.values, vec![1.5, 2.5]);
+        assert_eq!(d.events.len(), 1);
+        assert_eq!(d.events[0].t_ms, 400_000);
+        assert_eq!(d.events[0].station_offset_s, -7200);
+        assert_eq!(d.events[0].kind, TideEventKindDto::High);
+        assert_eq!(d.station_offset_s, -3600);
+        assert_eq!((d.distance_nm, d.bearing_deg), (Some(2.5), Some(90.0)));
+        let p = dhruva_tides::Prediction {
+            info: tide_info(None),
+            points: vec![],
+            events: vec![],
+            utc_offset_s: 0,
+            event_offsets_s: vec![],
+        };
+        let d = TidePredictionDto::from_engine(p, None);
+        assert_eq!((d.distance_nm, d.bearing_deg), (None, None));
+    }
+
+    #[test]
+    fn tide_error_text_is_the_engine_text() {
+        let e = BridgeError::from(EngineError::Tide(
+            "No prediction for 2200 in this data".into(),
+        ));
+        assert_eq!(e.message, "No prediction for 2200 in this data");
+    }
+
+    #[test]
+    fn prediction_error_for_a_year_outside_the_data_is_exact() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let eng =
+            DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![]).unwrap();
+        assert!(
+            eng.engine
+                .wait_for_tides(std::time::Duration::from_secs(120))
+        );
+        let sources = eng.tide_sources();
+        assert!(
+            sources
+                .iter()
+                .any(|s| s.key == "builtin:xtide" && !s.loading)
+        );
+        let id = eng
+            .tide_stations_in(37.4, -122.7, 38.0, -122.2, 1_766_232_000_000, 300)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.info.name.starts_with("San Francisco,"))
+            .expect("San Francisco")
+            .info
+            .id;
+        let far = 7_258_118_400_000; // 2200-01-01
+        let err = eng
+            .tide_prediction(id.clone(), far, far + 86_400_000)
+            .unwrap_err();
+        assert_eq!(err.message, "No prediction for 2200 in this data");
+        // A good year works and has events.
+        let ok = eng
+            .tide_prediction(
+                id.clone(),
+                1_766_232_000_000,
+                1_766_232_000_000 + 86_400_000,
+            )
+            .unwrap();
+        assert!(!ok.points_ms.is_empty() && !ok.events.is_empty());
+        let day = eng.tide_station_day(id.clone(), 2026, 12, 20).unwrap();
+        assert_eq!(day.end_ms - day.start_ms, 86_400_000);
+        assert!(eng.tide_station_day(id, 2026, 13, 1).is_err());
+        assert!(eng.tide_stations_in(0.0, 0.0, 1.0, 1.0, 0, -1).is_err());
     }
 }

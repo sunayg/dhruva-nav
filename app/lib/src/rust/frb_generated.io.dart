@@ -199,6 +199,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ObjectAttributeDto> dco_decode_list_object_attribute_dto(dynamic raw);
 
   @protected
+  Float64List dco_decode_list_prim_f_64_strict(dynamic raw);
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -206,6 +212,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<S52SymbolDto> dco_decode_list_s_52_symbol_dto(dynamic raw);
+
+  @protected
+  List<TideEventDto> dco_decode_list_tide_event_dto(dynamic raw);
+
+  @protected
+  List<TideSourceDto> dco_decode_list_tide_source_dto(dynamic raw);
+
+  @protected
+  List<TideStationStateDto> dco_decode_list_tide_station_state_dto(dynamic raw);
 
   @protected
   List<TrackPointDto> dco_decode_list_track_point_dto(dynamic raw);
@@ -278,6 +293,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SimConfigDto dco_decode_sim_config_dto(dynamic raw);
+
+  @protected
+  TideDayDto dco_decode_tide_day_dto(dynamic raw);
+
+  @protected
+  TideEventDto dco_decode_tide_event_dto(dynamic raw);
+
+  @protected
+  TideEventKindDto dco_decode_tide_event_kind_dto(dynamic raw);
+
+  @protected
+  TidePredictionDto dco_decode_tide_prediction_dto(dynamic raw);
+
+  @protected
+  TideSourceDto dco_decode_tide_source_dto(dynamic raw);
+
+  @protected
+  TideStationInfoDto dco_decode_tide_station_info_dto(dynamic raw);
+
+  @protected
+  TideStationKindDto dco_decode_tide_station_kind_dto(dynamic raw);
+
+  @protected
+  TideStationStateDto dco_decode_tide_station_state_dto(dynamic raw);
 
   @protected
   TrackDto dco_decode_track_dto(dynamic raw);
@@ -510,6 +549,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Float64List sse_decode_list_prim_f_64_strict(SseDeserializer deserializer);
+
+  @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -519,6 +564,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<S52SymbolDto> sse_decode_list_s_52_symbol_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<TideEventDto> sse_decode_list_tide_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<TideSourceDto> sse_decode_list_tide_source_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<TideStationStateDto> sse_decode_list_tide_station_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -613,6 +673,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SimConfigDto sse_decode_sim_config_dto(SseDeserializer deserializer);
+
+  @protected
+  TideDayDto sse_decode_tide_day_dto(SseDeserializer deserializer);
+
+  @protected
+  TideEventDto sse_decode_tide_event_dto(SseDeserializer deserializer);
+
+  @protected
+  TideEventKindDto sse_decode_tide_event_kind_dto(SseDeserializer deserializer);
+
+  @protected
+  TidePredictionDto sse_decode_tide_prediction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TideSourceDto sse_decode_tide_source_dto(SseDeserializer deserializer);
+
+  @protected
+  TideStationInfoDto sse_decode_tide_station_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TideStationKindDto sse_decode_tide_station_kind_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TideStationStateDto sse_decode_tide_station_state_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   TrackDto sse_decode_track_dto(SseDeserializer deserializer);
@@ -909,6 +1001,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_f_64_strict(
+    Float64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -923,6 +1027,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_s_52_symbol_dto(
     List<S52SymbolDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_tide_event_dto(
+    List<TideEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_tide_source_dto(
+    List<TideSourceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_tide_station_state_dto(
+    List<TideStationStateDto> self,
     SseSerializer serializer,
   );
 
@@ -1045,6 +1167,45 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sim_config_dto(SimConfigDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tide_day_dto(TideDayDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tide_event_dto(TideEventDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tide_event_kind_dto(
+    TideEventKindDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_tide_prediction_dto(
+    TidePredictionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_tide_source_dto(TideSourceDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tide_station_info_dto(
+    TideStationInfoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_tide_station_kind_dto(
+    TideStationKindDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_tide_station_state_dto(
+    TideStationStateDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_track_dto(TrackDto self, SseSerializer serializer);
