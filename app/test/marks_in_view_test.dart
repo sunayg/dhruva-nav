@@ -504,8 +504,11 @@ void main() {
       await openMenuItem(tester, 'Tracks');
       await tester.tap(find.byKey(const Key('delete_t1')));
       await tester.pumpAndSettle();
+      // The call returns control at once: the UI isolate is never held.
+      final held = Stopwatch()..start();
       await tester.tap(find.byKey(const Key('confirmDeleteButton')));
       await tester.pump(const Duration(milliseconds: 100));
+      expect(held.elapsedMilliseconds, lessThan(1000));
       expect(api.deletedTracks, ['t1']);
       expect(api.deleteTrackGate!.isCompleted, isFalse);
       await holdMob(tester);
@@ -519,8 +522,10 @@ void main() {
       api.getTrackGate = Completer<void>();
       await pumpApp(tester);
       await openMenuItem(tester, 'Tracks');
+      final held = Stopwatch()..start();
       await tester.tap(find.byKey(const Key('show_t1')));
       await tester.pump(const Duration(milliseconds: 100));
+      expect(held.elapsedMilliseconds, lessThan(1000));
       expect(api.getTrackGate!.isCompleted, isFalse);
       await holdMob(tester);
       expect(api.mobCalls, contains('markMob'));
