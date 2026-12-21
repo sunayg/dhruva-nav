@@ -15,3 +15,4 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
+      - run: scripts/check-plugin-licences.sh
