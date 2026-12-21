@@ -272,6 +272,8 @@ flag:
   ruling during the build): in the header of every page and pop-up sheet, on the MOB
   screen (for a second mark, away from Silence) and on the anchor alarm screen. Each
   sits in its screen's own layout, so it never covers another control.
+- Pop-up dialogs do not get the button (user decision, 2026-12-21): the user
+  closes the dialog first. Ctrl+Space and Pause still work on desktop.
 - A 1-second press-and-hold (decision 1) with a filling ring.
 - Desktop: Ctrl+Space (decision 1), bound at the app root so it works while a text field
   or sheet has focus. Ctrl+Space is also the default input-method switch for fcitx and
