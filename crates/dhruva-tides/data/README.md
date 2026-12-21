@@ -26,12 +26,14 @@ file and updating this README.
 ## `ticon/ticon-europe-global.tcd`
 
 - OpenCPN's world tide file built from TICON (DGFI-TUM). 1690 records.
+  OpenCPN compiled the TCD file; Dhruva ships it unchanged.
 - From OpenCPN `master` at commit
   `6994b84716637769cdb9b2640cb3fffcefb07a63`, `data/tcdata/`; identical to
   the file in the OpenCPN 5.14.2 Debian/Ubuntu package
   (`/usr/share/opencpn/tcdata/`).
 - sha256: `8d2e07bb9c0c57e2d46053aad21d8f66806ce2602e32f6b82c544cb43f8a06a4`.
-- Licence: CC BY-SA 4.0, DGFI-TUM (Deutsches Geodätisches
+- Licence: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/),
+  DGFI-TUM (Deutsches Geodätisches
   Forschungsinstitut der Technischen Universität München), as Debian's
   copyright file for OpenCPN lists it. TICON-4 itself is CC BY 4.0
   (https://www.seanoe.org/data/00980/109129/).

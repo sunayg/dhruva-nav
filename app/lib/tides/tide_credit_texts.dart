@@ -38,3 +38,6 @@ const xtideLiability = <String>[
 /// the data is "as is" and NOS takes no liability.
 const xtideNos =
     'NOS provides its data "as is", and is not liable for any use of it.';
+
+/// The licence of the TICON constants file.
+const ticonLicenceUrl = 'https://creativecommons.org/licenses/by-sa/4.0/';

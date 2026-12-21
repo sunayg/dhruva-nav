@@ -409,6 +409,20 @@ void main() {
       expect(text(), contains('NOT FOR NAVIGATION'));
       expect(text(), contains('In no event will David Flater be liable'));
     });
+
+    testWidgets('ticon_shows_licence_url_and_who_compiled_it', (tester) async {
+      await pumpScreen(tester, home: TideCreditsScreen(api: api));
+      expect(
+        find.textContaining('https://creativecommons.org/licenses/by-sa/4.0/'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'compiled by OpenCPN and Dhruva ships it unchanged',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 
   group('Settings entry', () {

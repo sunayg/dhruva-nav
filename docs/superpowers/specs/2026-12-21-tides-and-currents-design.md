@@ -226,8 +226,9 @@ predictor. `dhruva-engine` holds the loaded sets and exposes them through
   `DhruvaSizes`.
 - **Tides layer switch:** a "Tides" toggle in the chart layers control, on
   by default so a new user sees the feature. **(my call)**
-- **Tap a station → graph.** Comfortable: a bottom sheet that can be
-  dragged to full height. Compact: a side panel next to the chart.
+- **Tap a station → graph.** Comfortable: a bottom sheet that stops
+  at the same height as the app's other sheets (60%), so it never covers
+  the safety strips. Compact: a side panel next to the chart.
   Contents:
   - name, type, distance and bearing from the boat;
   - the curve for the chosen day, a line for now, high and low marks

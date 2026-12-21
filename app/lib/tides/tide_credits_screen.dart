@@ -46,7 +46,11 @@ class TideCreditsScreen extends StatelessWidget {
           para(
             'Tide constants from TICON, DGFI-TUM (Deutsches Geodätisches '
             'Forschungsinstitut der Technischen Universität München), '
-            'licence CC BY-SA 4.0.',
+            'licence CC BY-SA 4.0 ($ticonLicenceUrl).',
+          ),
+          para(
+            'The TICON tide file was compiled by OpenCPN and Dhruva ships it '
+            'unchanged.',
           ),
           para(
             'TICON is built from sea level records, some of them for '
