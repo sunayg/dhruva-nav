@@ -578,7 +578,6 @@ struct RecordCtx {
 
 const REFERENCE_STATION: u32 = 1;
 const SUBORDINATE_STATION: u32 = 2;
-const NO_DIRECTION: u32 = 361;
 /// libtcd MONOLOGUE_LENGTH: no string in a record is longer.
 const MAX_STRING: usize = 10_000;
 
@@ -619,10 +618,11 @@ impl Rd<'_> {
     }
     fn direction(&mut self, bits: u32) -> Result<Option<f64>, TideError> {
         let d = self.u(bits)?;
-        Ok(if d < 360 && d != NO_DIRECTION {
-            Some(f64::from(d))
-        } else {
-            None
+        // 360 is north, as the IDX reader takes it; 361 means "none".
+        Ok(match d {
+            0..=359 => Some(f64::from(d)),
+            360 => Some(0.0),
+            _ => None,
         })
     }
 }
@@ -975,5 +975,32 @@ impl TcdFile {
             ));
         }
         parse_record(&self.path, &self.ctx, record, &buf).map(|(_, c)| c)
+    }
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    /// Read a 9-bit direction field holding `v` (bits most significant first).
+    fn dir(v: u32) -> Option<f64> {
+        let packed = v << 7; // 9 bits at the top of 16
+        let bytes = [(packed >> 8) as u8, (packed & 0xff) as u8];
+        let mut rd = Rd {
+            r: BitReader::new(&bytes, 0),
+            file: Path::new("t.tcd"),
+            record: 0,
+        };
+        rd.direction(9).unwrap()
+    }
+
+    #[test]
+    fn direction_360_is_north() {
+        assert_eq!(dir(360), Some(0.0));
+        assert_eq!(dir(0), Some(0.0));
+        assert_eq!(dir(359), Some(359.0));
+        // 361 is "no direction"; anything else out of range is none.
+        assert_eq!(dir(361), None);
+        assert_eq!(dir(400), None);
     }
 }
