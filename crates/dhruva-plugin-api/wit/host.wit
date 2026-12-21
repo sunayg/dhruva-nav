@@ -14,7 +14,10 @@ interface log {
 /// The plugin's own settings. No permission.
 @since(version = 0.1.0)
 interface settings {
-    /// The current settings object as JSON.
+    /// The current settings object as JSON. The host keeps a copy from the
+    /// settings it was loaded with and from every `settings-changed` event
+    /// (the engine sends that event to every plugin, whatever its `wants`),
+    /// and answers from that copy.
     get: func() -> string;
 }
 
@@ -37,15 +40,16 @@ interface routes {
     list-routes: func() -> result<list<route-summary>, host-error>;
     read-route: func(id: string) -> result<option<route-data>, host-error>;
 
-    /// Marks inside a box, nearest the box centre first. At most 300; a
-    /// larger `max` is clamped by the engine.
+    /// Marks inside a box, nearest the box centre first. At most 300: the
+    /// host clamps a larger `max` to 300.
     read-marks-in-box: func(area: geo-box, max: u16) -> result<list<mark-data>, host-error>;
     /// One mark by id.
     read-mark: func(id: string) -> result<option<mark-data>, host-error>;
-    /// One page of the track list. `page-size` is at most 100.
+    /// One page of the track list. `page-size` is at most 100: a larger one
+    /// is refused by the host with `invalid-input` and never sent.
     list-tracks: func(page: u32, page-size: u16) -> result<track-page, host-error>;
     /// Part of a track, between the times (UTC, either may be none),
-    /// thinned to `max-points` (at most 10,000).
+    /// thinned to `max-points` (at most 10,000: a larger value is clamped).
     read-track: func(id: string, from-utc-ms: option<s64>, to-utc-ms: option<s64>, max-points: u32) -> result<track-data, host-error>;
     /// The active route (if any), its points and the follow status.
     read-active: func(max-points: u32) -> result<active-state, host-error>;
@@ -55,7 +59,9 @@ interface routes {
 @since(version = 0.1.0)
 interface layers {
     use types.{layer-data, host-error};
-    /// Replaces the whole layer. Replaced at most once a second.
+    /// Replaces the whole layer. Replaced at most once a second. Layer data
+    /// over the limits (features, points per feature, size) is refused by the
+    /// host with `too-large` or `invalid-input` and never sent.
     set-layer: func(data: layer-data) -> result<_, host-error>;
     remove-layer: func(layer: string) -> result<_, host-error>;
 }
@@ -64,6 +70,8 @@ interface layers {
 @since(version = 0.1.0)
 interface ui {
     use types.{ui-tree, host-error};
+    /// A tree over the limits (nodes, depth, size) is refused by the host
+    /// with `too-large` and never sent.
     set-panel: func(panel: string, tree: ui-tree) -> result<_, host-error>;
     /// Replaces one node (and its subtree) by the node's id.
     update-node: func(panel: string, node: ui-tree) -> result<_, host-error>;

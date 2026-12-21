@@ -6,7 +6,10 @@
 interface guest {
     use types.{init-context, offers, event, ui-action, arg, value};
 
-    /// Called once after load. Returns what the plugin offers.
+    /// Called once after load. Returns what the plugin offers. Host calls
+    /// made during `init` (a layer, a panel) are held by the engine and
+    /// checked against the offers when `init` returns, so a plugin may draw
+    /// in `init`.
     init: func(ctx: init-context) -> result<offers, string>;
 
     on-event: func(e: event);

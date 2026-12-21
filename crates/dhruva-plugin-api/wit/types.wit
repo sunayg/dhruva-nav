@@ -84,7 +84,9 @@ interface types {
         night,
     }
 
-    /// Which events a plugin wants (`offers.wants`).
+    /// Which events a plugin wants (`offers.wants`). `settings-changed` is
+    /// the exception: the engine sends it to every plugin, wanted or not
+    /// (the host uses it to keep `settings.get` right).
     enum event-kind {
         fix,
         active-route,
