@@ -737,6 +737,7 @@ class FakeEngineApi extends EngineApi {
     pressedAtMs: 0,
     pos: fix?.pos,
     placedByHand: false,
+    movedByHand: false,
     simulated: false,
   );
 
@@ -860,6 +861,7 @@ class FakeEngineApi extends EngineApi {
                 pos: to,
                 filledLateS: m.pos == null ? null : m.filledLateS,
                 placedByHand: m.placedByHand || m.pos == null,
+                movedByHand: m.movedByHand || m.pos != null,
                 simulated: m.simulated,
                 accuracyM: m.accuracyM,
                 lastKnown: m.lastKnown,

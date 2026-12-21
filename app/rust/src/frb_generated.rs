@@ -4232,6 +4232,7 @@ impl SseDecode for crate::api::MobMarkDto {
         let mut var_pos = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
         let mut var_filledLateS = <Option<i64>>::sse_decode(deserializer);
         let mut var_placedByHand = <bool>::sse_decode(deserializer);
+        let mut var_movedByHand = <bool>::sse_decode(deserializer);
         let mut var_simulated = <bool>::sse_decode(deserializer);
         let mut var_accuracyM = <Option<f64>>::sse_decode(deserializer);
         let mut var_lastKnown = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
@@ -4243,6 +4244,7 @@ impl SseDecode for crate::api::MobMarkDto {
             pos: var_pos,
             filled_late_s: var_filledLateS,
             placed_by_hand: var_placedByHand,
+            moved_by_hand: var_movedByHand,
             simulated: var_simulated,
             accuracy_m: var_accuracyM,
             last_known: var_lastKnown,
@@ -5356,6 +5358,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobMarkDto {
             self.pos.into_into_dart().into_dart(),
             self.filled_late_s.into_into_dart().into_dart(),
             self.placed_by_hand.into_into_dart().into_dart(),
+            self.moved_by_hand.into_into_dart().into_dart(),
             self.simulated.into_into_dart().into_dart(),
             self.accuracy_m.into_into_dart().into_dart(),
             self.last_known.into_into_dart().into_dart(),
@@ -6267,6 +6270,7 @@ impl SseEncode for crate::api::MobMarkDto {
         <Option<crate::api::LatLonDto>>::sse_encode(self.pos, serializer);
         <Option<i64>>::sse_encode(self.filled_late_s, serializer);
         <bool>::sse_encode(self.placed_by_hand, serializer);
+        <bool>::sse_encode(self.moved_by_hand, serializer);
         <bool>::sse_encode(self.simulated, serializer);
         <Option<f64>>::sse_encode(self.accuracy_m, serializer);
         <Option<crate::api::LatLonDto>>::sse_encode(self.last_known, serializer);

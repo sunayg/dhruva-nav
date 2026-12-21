@@ -808,6 +808,10 @@ class MobMarkDto {
   /// The user placed this mark by hand (it was pending). It has no
   /// "filled late" delay.
   final bool placedByHand;
+
+  /// The mark was moved after it had a position (its history is not
+  /// empty). It has no "filled late" delay either.
+  final bool movedByHand;
   final bool simulated;
   final double? accuracyM;
   final LatLonDto? lastKnown;
@@ -822,6 +826,7 @@ class MobMarkDto {
     this.pos,
     this.filledLateS,
     required this.placedByHand,
+    required this.movedByHand,
     required this.simulated,
     this.accuracyM,
     this.lastKnown,
@@ -836,6 +841,7 @@ class MobMarkDto {
       pos.hashCode ^
       filledLateS.hashCode ^
       placedByHand.hashCode ^
+      movedByHand.hashCode ^
       simulated.hashCode ^
       accuracyM.hashCode ^
       lastKnown.hashCode ^
@@ -852,6 +858,7 @@ class MobMarkDto {
           pos == other.pos &&
           filledLateS == other.filledLateS &&
           placedByHand == other.placedByHand &&
+          movedByHand == other.movedByHand &&
           simulated == other.simulated &&
           accuracyM == other.accuracyM &&
           lastKnown == other.lastKnown &&

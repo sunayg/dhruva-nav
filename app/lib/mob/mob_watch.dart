@@ -30,7 +30,8 @@ const mobSilenceLimit = Duration(seconds: 10);
 const resoundMobAfter = Duration(minutes: 2);
 
 const mobMonitorLostText =
-    'MOB NOT MONITORED — the engine stopped updating. Restart Dhruva.';
+    "MOB NOT MONITORED — Dhruva's engine stopped sending updates. "
+    'Restart Dhruva.';
 
 /// Told when stopping the sound failed.
 const mobSoundMayBeOnText = 'Sound may still be on — tap Silence again.';
@@ -373,7 +374,7 @@ class MobWatch extends ChangeNotifier {
       }
     } catch (e) {
       if (!_soundOn) return;
-      soundError = 'MOB SOUND FAILED ($e). Stay on watch.';
+      soundError = 'THE MOB ALARM SOUND FAILED ($e). Stay on watch.';
       _notify();
     }
   }

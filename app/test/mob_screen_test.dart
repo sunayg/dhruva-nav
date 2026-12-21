@@ -39,6 +39,7 @@ MobMarkDto _mark(
   int? filledLateS,
   bool simulated = false,
   bool placedByHand = false,
+  bool movedByHand = false,
   LatLonDto? lastKnown,
   int? lastKnownAgeS,
   int pressedAtMs = 1766000000000,
@@ -49,6 +50,7 @@ MobMarkDto _mark(
   pos: pos,
   filledLateS: filledLateS,
   placedByHand: placedByHand,
+  movedByHand: movedByHand,
   simulated: simulated,
   lastKnown: lastKnown,
   lastKnownAgeS: lastKnownAgeS,
@@ -597,7 +599,7 @@ void main() {
               ],
             ),
           );
-          const text = mobStateLostText;
+          const text = 'MOB STATE LOST ON RESTART — mark again if still needed';
           expect(inScreen(find.text(text)), findsOneWidget);
           expect(
             inScreen(find.text('MAN OVERBOARD — SAVED POSITION LOST')),
@@ -635,6 +637,15 @@ void main() {
             _state(restored: true, marks: [_mark(1, placedByHand: true)]),
           );
           expect(inScreen(find.text('Placed by hand')), findsOneWidget);
+          expect(find.textContaining('after the press'), findsNothing);
+        });
+
+        testWidgets('moved_mark_says_moved_not_marked_late', (tester) async {
+          await app(tester);
+          // Filled by a late fix, then moved by hand: the engine says
+          // moved and gives no late-fill time.
+          await raise(tester, _state(marks: [_mark(1, movedByHand: true)]));
+          expect(inScreen(find.text('Moved by hand')), findsOneWidget);
           expect(find.textContaining('after the press'), findsNothing);
         });
 
@@ -724,10 +735,24 @@ void main() {
           await app(tester);
           await raise(tester, _state());
           await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
-          expect(inScreen(find.text(mobMonitorLostText)), findsOneWidget);
+          expect(
+            inScreen(
+              find.text(
+                "MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.",
+              ),
+            ),
+            findsOneWidget,
+          );
           await tester.tap(chart);
           await tester.pump(const Duration(milliseconds: 100));
-          expect(inStrip(find.text(mobMonitorLostText)), findsOneWidget);
+          expect(
+            inStrip(
+              find.text(
+                "MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.",
+              ),
+            ),
+            findsOneWidget,
+          );
         });
 
         testWidgets('sound_error_text_shown', (tester) async {
@@ -736,13 +761,13 @@ void main() {
           await raise(tester, _state());
           await tester.pump(const Duration(milliseconds: 100));
           expect(
-            inScreen(find.textContaining('MOB SOUND FAILED')),
+            inScreen(find.textContaining('THE MOB ALARM SOUND FAILED')),
             findsOneWidget,
           );
           await tester.tap(chart);
           await tester.pump(const Duration(milliseconds: 100));
           expect(
-            inStrip(find.textContaining('MOB SOUND FAILED')),
+            inStrip(find.textContaining('THE MOB ALARM SOUND FAILED')),
             findsOneWidget,
           );
         });
@@ -1242,7 +1267,10 @@ void main() {
             ),
           );
           expect(inScreen(find.text('Position pending')), findsOneWidget);
-          expect(inScreen(find.text(mobNoPositionText)), findsNothing);
+          expect(
+            inScreen(find.text('No position — place the mark by hand')),
+            findsNothing,
+          );
           await raise(
             tester,
             _state(
@@ -1253,7 +1281,10 @@ void main() {
               tickSeq: 2,
             ),
           );
-          expect(inScreen(find.text(mobNoPositionText)), findsOneWidget);
+          expect(
+            inScreen(find.text('No position — place the mark by hand')),
+            findsOneWidget,
+          );
           expect(inScreen(find.text('Position pending')), findsNothing);
         });
 
@@ -1854,14 +1885,29 @@ void main() {
         final label = tester.getRect(inStrip(find.text('MOB 2')));
         for (final (what, f) in [
           ('press error', find.byKey(const Key('mobError'))),
-          ('monitor lost', inStrip(find.text(mobMonitorLostText))),
-          ('sound error', inStrip(find.textContaining('MOB SOUND FAILED'))),
-          ('not saved', inStrip(find.text(mobSavedErrorText))),
-          ('gps lost', inStrip(find.text(mobGpsLostText))),
+          (
+            'monitor lost',
+            inStrip(
+              find.text(
+                "MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.",
+              ),
+            ),
+          ),
+          (
+            'sound error',
+            inStrip(find.textContaining('THE MOB ALARM SOUND FAILED')),
+          ),
+          (
+            'not saved',
+            inStrip(find.text('MOB NOT SAVED — will be lost if Dhruva closes')),
+          ),
+          (
+            'gps lost',
+            inStrip(find.text('GPS LOST — numbers are from the last fix')),
+          ),
         ]) {
           expect(f, findsOneWidget, reason: what);
           final r = tester.getRect(f);
-          debugPrint('R $what $r box $box');
           expect(
             r.top >= box.top - 0.01 && r.bottom <= box.bottom + 0.01,
             isTrue,

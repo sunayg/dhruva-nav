@@ -7,11 +7,16 @@ import '../theme.dart';
 
 /// A modal bottom sheet with the MOB hold button in its header, so man
 /// overboard is never out of reach. Every sheet in the app goes through here.
+/// A body that does not scroll gets a scroll view (see [bodyScrolls]).
 Future<T?> showDhruvaSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool isScrollControlled = false,
   BoxConstraints? constraints,
+
+  /// The body scrolls by itself (a list). When false, the body is put in a
+  /// scroll view, so the header can never push it off a short screen.
+  bool bodyScrolls = false,
 }) => showModalBottomSheet<T>(
   context: context,
   showDragHandle: true,
@@ -32,7 +37,11 @@ Future<T?> showDhruvaSheet<T>({
             child: MobHeaderButton(),
           ),
         ),
-      Flexible(child: builder(sheet)),
+      Flexible(
+        child: bodyScrolls
+            ? builder(sheet)
+            : SingleChildScrollView(child: builder(sheet)),
+      ),
     ],
   ),
 );

@@ -101,6 +101,7 @@ Future<String?> showGroupSheet(
   required String? active,
 }) {
   return showDhruvaSheet<String>(
+    bodyScrolls: true,
     context: context,
     isScrollControlled: true,
     builder: (sheet) {

@@ -18,6 +18,7 @@ Future<void> showChartObjectsSheet(BuildContext context, ObjectsAtDto found) {
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
   return showDhruvaSheet<void>(
+    bodyScrolls: true,
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: maxHeight),

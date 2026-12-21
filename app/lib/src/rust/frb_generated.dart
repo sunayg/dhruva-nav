@@ -3327,8 +3327,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobMarkDto dco_decode_mob_mark_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return MobMarkDto(
       id: dco_decode_String(arr[0]),
       number: dco_decode_u_32(arr[1]),
@@ -3336,10 +3336,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pos: dco_decode_opt_box_autoadd_lat_lon_dto(arr[3]),
       filledLateS: dco_decode_opt_box_autoadd_i_64(arr[4]),
       placedByHand: dco_decode_bool(arr[5]),
-      simulated: dco_decode_bool(arr[6]),
-      accuracyM: dco_decode_opt_box_autoadd_f_64(arr[7]),
-      lastKnown: dco_decode_opt_box_autoadd_lat_lon_dto(arr[8]),
-      lastKnownAgeS: dco_decode_opt_box_autoadd_i_64(arr[9]),
+      movedByHand: dco_decode_bool(arr[6]),
+      simulated: dco_decode_bool(arr[7]),
+      accuracyM: dco_decode_opt_box_autoadd_f_64(arr[8]),
+      lastKnown: dco_decode_opt_box_autoadd_lat_lon_dto(arr[9]),
+      lastKnownAgeS: dco_decode_opt_box_autoadd_i_64(arr[10]),
     );
   }
 
@@ -4446,6 +4447,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_pos = sse_decode_opt_box_autoadd_lat_lon_dto(deserializer);
     var var_filledLateS = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_placedByHand = sse_decode_bool(deserializer);
+    var var_movedByHand = sse_decode_bool(deserializer);
     var var_simulated = sse_decode_bool(deserializer);
     var var_accuracyM = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_lastKnown = sse_decode_opt_box_autoadd_lat_lon_dto(deserializer);
@@ -4457,6 +4459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pos: var_pos,
       filledLateS: var_filledLateS,
       placedByHand: var_placedByHand,
+      movedByHand: var_movedByHand,
       simulated: var_simulated,
       accuracyM: var_accuracyM,
       lastKnown: var_lastKnown,
@@ -5655,6 +5658,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_lat_lon_dto(self.pos, serializer);
     sse_encode_opt_box_autoadd_i_64(self.filledLateS, serializer);
     sse_encode_bool(self.placedByHand, serializer);
+    sse_encode_bool(self.movedByHand, serializer);
     sse_encode_bool(self.simulated, serializer);
     sse_encode_opt_box_autoadd_f_64(self.accuracyM, serializer);
     sse_encode_opt_box_autoadd_lat_lon_dto(self.lastKnown, serializer);

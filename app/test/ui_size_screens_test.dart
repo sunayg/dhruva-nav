@@ -297,6 +297,7 @@ void main() {
                   pressedAtMs: 1,
                   pos: pos,
                   placedByHand: false,
+                  movedByHand: false,
                   simulated: false,
                 ),
                 MobMarkDto(
@@ -305,6 +306,7 @@ void main() {
                   pressedAtMs: 2,
                   pos: pos,
                   placedByHand: false,
+                  movedByHand: false,
                   simulated: false,
                 ),
               ],

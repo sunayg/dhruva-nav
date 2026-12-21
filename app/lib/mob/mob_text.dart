@@ -12,13 +12,15 @@ import '../widgets/position_text.dart';
 import 'mob_watch.dart';
 
 const mobSavedErrorText = 'MOB NOT SAVED — will be lost if Dhruva closes';
-const mobStateLostText = 'MOB STATE LOST — mark again if still needed';
+const mobStateLostText =
+    'MOB STATE LOST ON RESTART — mark again if still needed';
 const mobSimulatorText = 'SIMULATOR ON — MOB uses the device GPS';
 const mobRestoredText = 'Restored after restart';
 const mobSimulatedText = 'SIMULATED';
 const mobPendingText = 'Position pending';
 const mobWaitingForGpsText = 'Waiting for GPS';
 const mobPlacedByHandText = 'Placed by hand';
+const mobMovedByHandText = 'Moved by hand';
 const mobGpsLostText = 'GPS LOST — numbers are from the last fix';
 const mobPoorAccuracyText = 'POOR GPS ACCURACY — numbers may be wrong';
 const mobNoPositionText = 'No position — place the mark by hand';
@@ -149,6 +151,8 @@ List<String> mobOtherNotices(MobWatch mob) {
       mobWaitingForGpsText,
     if (placed)
       mobPlacedByHandText
+    else if (target != null && target.movedByHand)
+      mobMovedByHandText
     else if (target != null && (target.filledLateS ?? 0) > 0)
       'Marked ${_lateMinutes(target.filledLateS!)} min after the press',
   ];

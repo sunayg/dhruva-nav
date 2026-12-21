@@ -827,6 +827,9 @@ pub struct MobMarkDto {
     /// The user placed this mark by hand (it was pending). It has no
     /// "filled late" delay.
     pub placed_by_hand: bool,
+    /// The mark was moved after it had a position (its history is not
+    /// empty). It has no "filled late" delay either.
+    pub moved_by_hand: bool,
     pub simulated: bool,
     pub accuracy_m: Option<f64>,
     pub last_known: Option<LatLonDto>,
@@ -895,10 +898,11 @@ impl From<MobMark> for MobMarkDto {
     fn from(m: MobMark) -> Self {
         // Whole seconds, on the receive clock, as the clear note counts them.
         let placed_by_hand = m.origin == dhruva_engine::MarkOrigin::Placed;
+        let moved_by_hand = !m.history.is_empty();
         let filled_late_s = m
             .filled_at
             .map(|f| (f - m.pressed_at).num_seconds())
-            .filter(|s| *s > 0 && !placed_by_hand);
+            .filter(|s| *s > 0 && !placed_by_hand && !moved_by_hand);
         MobMarkDto {
             id: m.id.to_string(),
             number: m.number,
@@ -906,6 +910,7 @@ impl From<MobMark> for MobMarkDto {
             pos: m.pos.map(Into::into),
             filled_late_s,
             placed_by_hand,
+            moved_by_hand,
             simulated: m.source == Some(FixSource::Simulator),
             accuracy_m: m.accuracy_m,
             last_known_age_s: m
@@ -1874,6 +1879,19 @@ mod tests {
         assert_eq!(d.marks[0].filled_late_s, None);
         let d = dto_of(active(vec![mark(1)], vec![]));
         assert!(!d.marks[0].placed_by_hand);
+    }
+
+    #[test]
+    fn moved_mark_reports_moved_and_no_late_fill() {
+        let mut m = mark(1);
+        m.filled_at = Some(t(120));
+        m.history = vec![pt(50.0, -1.5)];
+        let d = dto_of(active(vec![m], vec![]));
+        assert!(d.marks[0].moved_by_hand);
+        assert!(!d.marks[0].placed_by_hand);
+        assert_eq!(d.marks[0].filled_late_s, None);
+        let d = dto_of(active(vec![mark(1)], vec![]));
+        assert!(!d.marks[0].moved_by_hand);
     }
 
     #[test]

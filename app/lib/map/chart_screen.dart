@@ -469,6 +469,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _openMobMark(MobMarkDto mark) {
     if (_edit != null) return;
     showDhruvaSheet<void>(
+      bodyScrolls: true,
       context: context,
       builder: (sheet) => SafeArea(
         child: ListView(
@@ -540,6 +541,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _openMark(WaypointDto mark) {
     if (_edit != null) return;
     showDhruvaSheet<void>(
+      bodyScrolls: true,
       context: context,
       builder: (sheet) => SafeArea(
         child: ListView(
@@ -835,6 +837,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _openMenu() {
     final recording = _isRecording();
     showDhruvaSheet<void>(
+      bodyScrolls: true,
       context: context,
       isScrollControlled: true,
       builder: (sheet) {
