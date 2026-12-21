@@ -91,7 +91,7 @@ class _MagneticSectionState extends State<MagneticSection> {
         _typing = false;
         _varError = null;
       });
-    } on BridgeError catch (e) {
+    } catch (e) {
       setState(() => _varError = errorText(e));
     }
   }
@@ -115,7 +115,7 @@ class _MagneticSectionState extends State<MagneticSection> {
         _varError = null;
         _manual.text = _formatManual(v);
       });
-    } on BridgeError catch (e) {
+    } catch (e) {
       setState(() => _varError = errorText(e));
     }
   }
@@ -160,6 +160,7 @@ class _MagneticSectionState extends State<MagneticSection> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
     final heading = theme.textTheme.headlineSmall?.copyWith(
       fontWeight: FontWeight.w800,
     );
@@ -170,9 +171,9 @@ class _MagneticSectionState extends State<MagneticSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('Display', style: heading),
-        const SizedBox(height: 8),
+        SizedBox(height: sizes.gapSmall),
         Text('Bearings', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
+        SizedBox(height: sizes.gapSmall),
         ValueListenableBuilder<BearingMode>(
           valueListenable: widget.bearings,
           builder: (context, current, _) => _choice<BearingMode>(
@@ -187,14 +188,14 @@ class _MagneticSectionState extends State<MagneticSection> {
             onChanged: widget.onBearingsChanged,
           ),
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: sizes.gapLarge),
         Text(
           _manualValue != null
               ? 'Variation: Manual'
               : 'Variation: Automatic (WMM)',
           style: theme.textTheme.titleLarge,
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: sizes.gapSmall),
         _choice<bool>(
           current: _isManual,
           values: const [false, true],
@@ -204,7 +205,7 @@ class _MagneticSectionState extends State<MagneticSection> {
           onChanged: (manual) => manual ? _useManual() : _useAutomatic(),
         ),
         if (_isManual) ...[
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gapSmall),
           Row(
             children: [
               Expanded(
@@ -219,9 +220,9 @@ class _MagneticSectionState extends State<MagneticSection> {
                   onSubmitted: (_) => _setManual(),
                 ),
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: sizes.gap),
               SizedBox(
-                height: DhruvaSizes.of(context).button,
+                height: sizes.button,
                 child: FilledButton(
                   key: const Key('manualVarSet'),
                   onPressed: _setManual,
@@ -234,11 +235,12 @@ class _MagneticSectionState extends State<MagneticSection> {
         if (_varError != null)
           _note(
             theme,
+            sizes,
             _varError!,
             key: const Key('manualVarError'),
             color: warning,
           ),
-        const SizedBox(height: 16),
+        SizedBox(height: sizes.gapLarge),
         Text(
           '${_model.name}, valid to ${validToText(_model.validToYear)}',
           key: const Key('modelLine'),
@@ -249,6 +251,7 @@ class _MagneticSectionState extends State<MagneticSection> {
         if (_model.fileError != null)
           _note(
             theme,
+            sizes,
             _model.fileError!,
             key: const Key('modelFileError'),
             color: warning,
@@ -256,16 +259,17 @@ class _MagneticSectionState extends State<MagneticSection> {
         if (_modelError != null)
           _note(
             theme,
+            sizes,
             _modelError!,
             key: const Key('modelError'),
             color: warning,
           ),
-        const SizedBox(height: 8),
+        SizedBox(height: sizes.gapSmall),
         Row(
           children: [
             Expanded(
               child: SizedBox(
-                height: DhruvaSizes.of(context).button,
+                height: sizes.button,
                 child: OutlinedButton(
                   key: const Key('loadModelFile'),
                   onPressed: _busy ? null : _loadFile,
@@ -277,10 +281,10 @@ class _MagneticSectionState extends State<MagneticSection> {
               ),
             ),
             if (_model.fromFile) ...[
-              const SizedBox(width: 12),
+              SizedBox(width: sizes.gap),
               Expanded(
                 child: SizedBox(
-                  height: DhruvaSizes.of(context).button,
+                  height: sizes.button,
                   child: OutlinedButton(
                     key: const Key('removeModelFile'),
                     onPressed: _busy ? null : _removeFile,
@@ -300,15 +304,16 @@ class _MagneticSectionState extends State<MagneticSection> {
 
   Widget _note(
     ThemeData theme,
+    DhruvaSizes sizes,
     String text, {
     required Key key,
     required Color color,
   }) => Container(
     key: key,
-    margin: const EdgeInsets.symmetric(vertical: 8),
-    padding: const EdgeInsets.all(12),
+    margin: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+    padding: EdgeInsets.all(sizes.gap),
     decoration: BoxDecoration(
-      border: Border.all(color: color, width: 3),
+      border: Border.all(color: color, width: sizes.noteBorder),
       borderRadius: BorderRadius.circular(8),
     ),
     child: Text(text, style: theme.textTheme.titleMedium),
@@ -325,7 +330,7 @@ class _MagneticSectionState extends State<MagneticSection> {
   }) => Row(
     children: [
       for (final v in values) ...[
-        if (v != values.first) const SizedBox(width: 12),
+        if (v != values.first) SizedBox(width: DhruvaSizes.of(context).gap),
         Expanded(
           child: SizedBox(
             height: DhruvaSizes.of(context).button,

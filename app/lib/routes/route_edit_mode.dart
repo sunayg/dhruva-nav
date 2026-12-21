@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../map/overlays.dart';
+import '../settings/ui_prefs.dart';
 import '../theme.dart';
+import '../widgets/bearing_text.dart';
 
 /// The route being built or edited on the chart. Route points are copies
 /// of positions with ids of their own, never links to marks.
@@ -130,11 +132,38 @@ class RouteEditBar extends StatelessWidget {
   const RouteEditBar({
     super.key,
     required this.edit,
+    required this.api,
     required this.onDone,
     required this.onCancel,
+    this.bearings = BearingMode.trueOnly,
   });
 
   final RouteEdit edit;
+  final EngineApi api;
+
+  /// True, magnetic or both, for the leg bearing.
+  final BearingMode bearings;
+
+  /// The bearing of the last leg, or null with fewer than 2 points. The
+  /// magnetic value uses the variation at the leg's start point, worked out
+  /// by the engine; null there (blackout) shows as "—°M".
+  String? legText() {
+    final pts = edit.points;
+    if (pts.length < 2) return null;
+    final a = pts[pts.length - 2].pos;
+    final b = pts.last.pos;
+    final t = trueBearingDeg(a, b);
+    double? m;
+    if (bearings != BearingMode.trueOnly) {
+      try {
+        m = api.magneticBearing(a.lat, a.lon, t);
+      } catch (_) {
+        m = null;
+      }
+    }
+    return 'Leg ${pts.length - 1}: ${bearingLabel(t, m, bearings)}';
+  }
+
   final VoidCallback onDone;
   final VoidCallback onCancel;
 
@@ -147,7 +176,7 @@ class RouteEditBar extends StatelessWidget {
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
             child: Row(
               children: [
                 OutlinedButton(
@@ -159,12 +188,24 @@ class RouteEditBar extends StatelessWidget {
                   child: const Text('Cancel'),
                 ),
                 Expanded(
-                  child: Text(
-                    edit.points.isEmpty
-                        ? 'Tap the chart to add points'
-                        : '${edit.points.length} points',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        edit.points.isEmpty
+                            ? 'Tap the chart to add points'
+                            : '${edit.points.length} points',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      if (legText() case final leg?)
+                        Text(
+                          leg,
+                          key: const Key('legBearing'),
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                    ],
                   ),
                 ),
                 FilledButton(

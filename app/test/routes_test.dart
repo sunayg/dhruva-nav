@@ -2,6 +2,7 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -380,6 +381,55 @@ void main() {
       expect(find.byKey(const Key('backButton')), findsOneWidget);
     });
   }
+
+  testWidgets('leg_bearing_uses_the_variation_at_the_leg_start', (
+    tester,
+  ) async {
+    // A different variation at each place: the leg's start must be asked.
+    api.magVarAt = (lat, lon) => lon < 72.83 ? 10 : -20;
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(api: api, initialBearings: BearingMode.both),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await openMenuItem(tester, 'New route');
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c + const Offset(-150, 0)); // west of 72.83
+    await tapChart(tester, c + const Offset(150, 0));
+    final pts = <LatLonDto>[];
+    // Read the points back through the second call's arguments.
+    expect(api.magneticBearingCalls, hasLength(greaterThanOrEqualTo(1)));
+    final call = api.magneticBearingCalls.last;
+    pts.add(LatLonDto(lat: call.$1, lon: call.$2));
+    expect(pts.single.lon, lessThan(72.83)); // the first point, not the last
+    final shown = tester.widget<Text>(find.byKey(const Key('legBearing')));
+    // East: true about 90, magnetic = true + 10 at the start point.
+    final t = call.$3;
+    expect(t, closeTo(90, 5));
+    expect(shown.data, contains('${(t + 10).round()}°M'));
+    expect(shown.data, contains('${t.round()}°T'));
+  });
+
+  testWidgets('leg_bearing_is_dash_in_blackout', (tester) async {
+    api.magZone = MagZoneDto.blackout;
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(api: api, initialBearings: BearingMode.magnetic),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await openMenuItem(tester, 'New route');
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c + const Offset(-150, 0));
+    await tapChart(tester, c + const Offset(150, 0));
+    expect(
+      tester.widget<Text>(find.byKey(const Key('legBearing'))).data,
+      contains('—°M'),
+    );
+  });
 }
 
 const _storeError = BridgeError(

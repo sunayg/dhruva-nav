@@ -281,7 +281,15 @@ void main() {
       await show(tester, manual);
       await tester.tap(manual);
       await tester.pump();
-      for (final bad in ['', 'abc', '3.5 N', '1e2 E', '200 E', '3..5 W']) {
+      for (final bad in [
+        '',
+        'abc',
+        '3.5 N',
+        '1e2 E',
+        '200 E',
+        '3..5 W',
+        '-3.5 W',
+      ]) {
         await tester.enterText(find.byKey(const Key('manualVarField')), bad);
         await tester.tap(find.byKey(const Key('manualVarSet')));
         await tester.pump();
@@ -311,6 +319,34 @@ void main() {
         find.text('variation must be a number from -180 to 180'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('unexpected_error_on_set_is_shown_not_thrown', (tester) async {
+      api.failSetManualVar = StateError('boom');
+      await pump(tester);
+      final manual = find.byKey(const Key('variation_manual'));
+      await show(tester, manual);
+      await tester.tap(manual);
+      await tester.pump();
+      await tester.enterText(find.byKey(const Key('manualVarField')), '3 E');
+      await tester.tap(find.byKey(const Key('manualVarSet')));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('manualVarError')), findsOneWidget);
+    });
+
+    testWidgets('unexpected_error_on_automatic_is_shown_not_thrown', (
+      tester,
+    ) async {
+      api.manual = 2;
+      api.failSetManualVar = StateError('boom');
+      await pump(tester);
+      final auto = find.byKey(const Key('variation_auto'));
+      await show(tester, auto);
+      await tester.tap(auto);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('manualVarError')), findsOneWidget);
     });
 
     testWidgets('automatic_clears_the_manual_value', (tester) async {

@@ -91,6 +91,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
+    required this.gapSmall,
+    required this.gap,
+    required this.gapLarge,
+    required this.noteBorder,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -117,6 +121,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
+    gapSmall: 8,
+    gap: 12,
+    gapLarge: 16,
+    noteBorder: 3,
   );
 
   static const compact = DhruvaSizes._(
@@ -143,6 +151,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
+    gapSmall: 4,
+    gap: 8,
+    gapLarge: 12,
+    noteBorder: 2,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -207,6 +219,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
+
+  /// Spacing between and around controls: small, normal, large.
+  final double gapSmall;
+  final double gap;
+  final double gapLarge;
+
+  /// The width of the border round a note or caution box.
+  final double noteBorder;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

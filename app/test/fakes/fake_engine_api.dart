@@ -38,8 +38,15 @@ class FakeEngineApi extends EngineApi {
     _events.add(e);
   }
 
-  void emitFix(PositionFixDto f) =>
-      emit(EngineEventDto(kind: EngineEventKind.fix, fix: f));
+  void emitFix(PositionFixDto f, {VariationDto? var_, double? cogMagDeg}) =>
+      emit(
+        EngineEventDto(
+          kind: EngineEventKind.fix,
+          fix: f,
+          var_: var_,
+          cogMagDeg: cogMagDeg,
+        ),
+      );
 
   /// End the event stream. A second call does nothing (its future would
   /// wait on a fake clock that has stopped).
@@ -400,9 +407,15 @@ class FakeEngineApi extends EngineApi {
   /// replaces it.
   double magVar = -1.2;
   MagZoneDto magZone = MagZoneDto.normal;
+
+  /// Gives a different variation per place, when set (else [magVar]).
+  double Function(double lat, double lon)? magVarAt;
+
+  /// Every magneticBearing call as (lat, lon, trueDeg).
+  final magneticBearingCalls = <(double, double, double)>[];
   double? manual;
   final manualVarSet = <double?>[];
-  BridgeError? failSetManualVar;
+  Object? failSetManualVar;
   ModelInfoDto modelInfo = const ModelInfoDto(
     name: 'WMM-2025',
     epoch: 2025.0,
@@ -415,7 +428,7 @@ class FakeEngineApi extends EngineApi {
   BridgeError? failLoadModel;
   @override
   VariationDto variationAt(double lat, double lon) => VariationDto(
-    varDeg: manual ?? magVar,
+    varDeg: manual ?? magVarAt?.call(lat, lon) ?? magVar,
     annualChangeDeg: manual == null ? 0.1 : 0,
     zone: manual == null ? magZone : MagZoneDto.normal,
     uncertaintyDeg: manual == null ? 0.5 : 0,
@@ -424,6 +437,14 @@ class FakeEngineApi extends EngineApi {
     dateSuspect: false,
     modelName: manual == null ? modelInfo.name : 'Manual',
   );
+  @override
+  double? magneticBearing(double lat, double lon, double trueDeg) {
+    magneticBearingCalls.add((lat, lon, trueDeg));
+    final v = variationAt(lat, lon);
+    if (v.zone == MagZoneDto.blackout && !v.manual) return null;
+    return (trueDeg + v.varDeg) % 360;
+  }
+
   @override
   ModelInfoDto magneticModel() => modelInfo;
   @override

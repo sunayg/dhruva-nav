@@ -1183,11 +1183,31 @@ impl DhruvaEngine {
 
     // Boat GPS.
 
+    #[frb(sync)]
+    pub fn boat_gps(&self) -> Option<bool> {
+        self.engine.boat_gps()
+    }
+
+    #[frb(sync)]
+    pub fn set_boat_gps(&self, v: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_boat_gps(v)?)
+    }
+
     // Magnetic variation.
 
     #[frb(sync)]
     pub fn variation_at(&self, lat: f64, lon: f64) -> VariationDto {
         self.engine.variation_at(LatLon { lat, lon }).into()
+    }
+
+    /// A true bearing at a place as a magnetic one, worked out with the
+    /// variation there. `None` in the blackout zone (unless the variation is
+    /// manual): no magnetic value is shown there.
+    #[frb(sync)]
+    pub fn magnetic_bearing(&self, lat: f64, lon: f64, true_deg: f64) -> Option<f64> {
+        self.engine
+            .variation_at(LatLon { lat, lon })
+            .to_magnetic(true_deg)
     }
 
     #[frb(sync)]
@@ -1226,16 +1246,6 @@ impl DhruvaEngine {
             Some(var_deg) => VariationSource::Manual { var_deg },
         };
         Ok(self.engine.set_variation_source(s)?)
-    }
-
-    #[frb(sync)]
-    pub fn boat_gps(&self) -> Option<bool> {
-        self.engine.boat_gps()
-    }
-
-    #[frb(sync)]
-    pub fn set_boat_gps(&self, v: bool) -> Result<(), BridgeError> {
-        Ok(self.engine.set_boat_gps(v)?)
     }
 
     // Anchor watch.
@@ -1479,6 +1489,29 @@ mod tests {
         let d = EngineEventDto::from(EngineEvent::Fix { fix, var: None });
         assert_eq!(d.cog_mag_deg, None);
         assert!(d.var.is_none());
+    }
+
+    fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dhruva-api-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![]).unwrap();
+        (e, dir)
+    }
+
+    #[test]
+    fn magnetic_bearing_follows_the_variation_and_blackout() {
+        let (e, dir) = open_test_engine();
+        let v = e.variation_at(50.0, 0.0).var_deg;
+        let m = e.magnetic_bearing(50.0, 0.0, 10.0).unwrap();
+        assert!((m - (10.0 + v).rem_euclid(360.0)).abs() < 1e-9);
+        // Near the north magnetic pole there is no magnetic bearing.
+        assert_eq!(e.variation_at(85.8, 139.0).zone, MagZoneDto::Blackout);
+        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), None);
+        // A manual value is shown even there.
+        e.set_manual_variation(Some(3.0)).unwrap();
+        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), Some(13.0));
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

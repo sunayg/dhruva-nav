@@ -84,6 +84,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Use a `WMM.COF` the user picked. A bad file is `BadFile`.
   Future<ModelInfoDto> loadMagneticModel({required String path});
 
+  /// A true bearing at a place as a magnetic one, worked out with the
+  /// variation there. `None` in the blackout zone (unless the variation is
+  /// manual): no magnetic value is shown there.
+  double? magneticBearing({
+    required double lat,
+    required double lon,
+    required double trueDeg,
+  });
+
   ModelInfoDto magneticModel();
 
   /// `None`: automatic (from the model).

@@ -120,6 +120,11 @@ abstract class EngineApi {
 
   // Magnetic variation.
   VariationDto variationAt(double lat, double lon);
+
+  /// A true bearing at a place as a magnetic one (worked out in the engine
+  /// with the variation there). Null in the blackout zone, unless the
+  /// variation is manual.
+  double? magneticBearing(double lat, double lon, double trueDeg);
   ModelInfoDto magneticModel();
 
   /// Use a `WMM.COF` the user picked. A bad file throws a [BridgeError] of
@@ -329,6 +334,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   VariationDto variationAt(double lat, double lon) =>
       _engine.variationAt(lat: lat, lon: lon);
+  @override
+  double? magneticBearing(double lat, double lon, double trueDeg) =>
+      _engine.magneticBearing(lat: lat, lon: lon, trueDeg: trueDeg);
   @override
   ModelInfoDto magneticModel() => _engine.magneticModel();
   @override

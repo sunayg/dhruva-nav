@@ -3,7 +3,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../settings/ui_prefs.dart';
 import '../theme.dart';
+import 'bearing_text.dart';
 
 /// Big numbers along the bottom of the chart: SOG and COG always, and
 /// DTW / BTW / XTE while a route is followed. In Compact the user can fold
@@ -15,10 +17,29 @@ class InstrumentStrip extends StatelessWidget {
     this.follow,
     this.folded = false,
     this.onFoldChanged,
+    this.bearings = BearingMode.trueOnly,
+    this.cogMagDeg,
+    this.variation,
+    this.model,
+    this.onPositionTap,
   });
 
   final PositionFixDto? fix;
   final FollowStatusDto? follow;
+
+  /// True, magnetic or both. Every bearing label says °T or °M.
+  final BearingMode bearings;
+
+  /// The course as a magnetic bearing and the variation at the boat, from
+  /// the engine's fix event. Null when there is none (blackout).
+  final double? cogMagDeg;
+  final VariationDto? variation;
+
+  /// For the dates in the out-of-date note.
+  final ModelInfoDto? model;
+
+  /// Tap on the position cell.
+  final VoidCallback? onPositionTap;
 
   /// Folded to a thin bar (Compact only), and the way to fold or unfold it.
   final bool folded;
@@ -30,10 +51,11 @@ class InstrumentStrip extends StatelessWidget {
 
   static String sog(double? kn) => kn == null ? '--.-' : kn.toStringAsFixed(1);
 
+  /// Whole degrees, no unit mark (the label has °T or °M).
   static String bearing(double? deg) {
-    if (deg == null) return '---°';
+    if (deg == null) return '---';
     final d = deg.round() % 360;
-    return '${d.toString().padLeft(3, '0')}°';
+    return '${d < 0 ? d + 360 : d}';
   }
 
   static String distance(double nm) =>
@@ -53,20 +75,23 @@ class InstrumentStrip extends StatelessWidget {
       );
     }
     final cells = <Widget>[
+      if (fix != null) _PositionCell(fix: fix!, onTap: onPositionTap),
       _Cell(
         label: 'SOG',
         value: sog(fix?.sogKn),
         unit: 'kn',
         valueKey: const Key('sogValue'),
       ),
-      _Cell(
-        label: 'COG',
-        value: bearing(fix?.cogDeg),
-        valueKey: const Key('cogValue'),
+      _bearingCell(
+        sizes,
+        'COG',
+        'cog',
+        fix?.cogDeg,
+        fix?.cogDeg == null ? null : cogMagDeg,
       ),
       if (following) ...[
         _Cell(label: 'DTW', value: distance(f.dtwNm), unit: 'nm'),
-        _Cell(label: 'BTW', value: bearing(f.btwDeg)),
+        _bearingCell(sizes, 'BTW', 'btw', f.btwDeg, f.btwMagDeg),
         _Cell(
           label: 'XTE',
           value: distance(f.xteNm.abs()),
@@ -74,43 +99,104 @@ class InstrumentStrip extends StatelessWidget {
         ),
       ],
     ];
+    final note = bearings == BearingMode.trueOnly
+        ? null
+        : _note(variation ?? f?.var_);
+    final body = sizes.isCompact
+        ? Row(
+            children: [
+              Expanded(child: _wrap(cells, sizes)),
+              IconButton(
+                key: const Key('instrumentsFoldButton'),
+                tooltip: 'Hide instruments',
+                constraints: BoxConstraints.tightFor(
+                  width: sizes.button,
+                  height: sizes.button,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () => onFoldChanged?.call(true),
+                icon: const Icon(Icons.expand_more),
+              ),
+            ],
+          )
+        : _wrap(cells, sizes);
     return Material(
       color: colors.panel,
       child: SafeArea(
         top: false,
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: 12,
+            horizontal: sizes.gap,
             vertical: sizes.instrumentPadV,
           ),
-          child: sizes.isCompact
-              ? Row(
-                  children: [
-                    Expanded(child: _wrap(cells, sizes)),
-                    IconButton(
-                      key: const Key('instrumentsFoldButton'),
-                      tooltip: 'Hide instruments',
-                      constraints: BoxConstraints.tightFor(
-                        width: sizes.button,
-                        height: sizes.button,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: () => onFoldChanged?.call(true),
-                      icon: const Icon(Icons.expand_more),
-                    ),
-                  ],
-                )
-              : _wrap(cells, sizes),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              body,
+              if (note != null)
+                Text(
+                  note,
+                  key: const Key('magneticNote'),
+                  style: TextStyle(
+                    color: colors.warning,
+                    fontSize: sizes.instrumentLabel,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  String? _note(VariationDto? v) =>
+      v == null ? null : magneticNote(v, model: model);
+
+  /// A bearing cell in the chosen mode. Compact keeps one big number and
+  /// puts the other value in the label; Comfortable stacks two numbers.
+  Widget _bearingCell(
+    DhruvaSizes sizes,
+    String name,
+    String key,
+    double? trueDeg,
+    double? magDeg,
+  ) {
+    final t = bearing(trueDeg);
+    final m = trueDeg == null || magDeg == null ? '—' : bearing(magDeg);
+    final valueKey = Key('${key}Value');
+    return switch (bearings) {
+      BearingMode.trueOnly => _Cell(
+        label: '$name °T',
+        value: t,
+        valueKey: valueKey,
+      ),
+      BearingMode.magnetic => _Cell(
+        label: '$name °M',
+        value: m,
+        valueKey: valueKey,
+      ),
+      BearingMode.both when sizes.isCompact => _Cell(
+        label: '$name °T · $m°M',
+        value: t,
+        valueKey: valueKey,
+      ),
+      BearingMode.both => _Cell(
+        label: name,
+        value: '$t°T',
+        extraValue: '$m°M',
+        valueKey: valueKey,
+        extraKey: Key('${key}ValueMag'),
+      ),
+    };
   }
 }
 
 Widget _wrap(List<Widget> cells, DhruvaSizes sizes) => Wrap(
   alignment: WrapAlignment.spaceEvenly,
   spacing: sizes.instrumentSpacing,
-  runSpacing: 4,
+  runSpacing: sizes.gapSmall / 2,
   children: cells,
 );
 
@@ -147,7 +233,7 @@ class _FoldedBar extends StatelessWidget {
                 children: [
                   const Icon(Icons.expand_less),
                   if (following) ...[
-                    const SizedBox(width: 8),
+                    SizedBox(width: sizes.gapSmall),
                     Text(
                       'Following route',
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -171,12 +257,18 @@ class _Cell extends StatelessWidget {
     required this.value,
     this.unit,
     this.valueKey,
+    this.extraValue,
+    this.extraKey,
   });
 
   final String label;
   final String value;
   final String? unit;
   final Key? valueKey;
+
+  /// A second numeral under the first (the magnetic bearing).
+  final String? extraValue;
+  final Key? extraKey;
 
   @override
   Widget build(BuildContext context) {
@@ -192,6 +284,17 @@ class _Cell extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: small),
+        if (extraValue != null)
+          Text(
+            extraValue!,
+            key: extraKey,
+            style: TextStyle(
+              color: color,
+              fontSize: sizes.numeral,
+              fontWeight: FontWeight.bold,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         Row(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -208,12 +311,63 @@ class _Cell extends StatelessWidget {
               ),
             ),
             if (unit != null) ...[
-              const SizedBox(width: 4),
+              SizedBox(width: sizes.gapSmall / 2),
               Text(unit!, style: small),
             ],
           ],
         ),
       ],
+    );
+  }
+}
+
+/// The boat's position as a cell; tap for the position panel.
+class _PositionCell extends StatelessWidget {
+  const _PositionCell({required this.fix, this.onTap});
+
+  final PositionFixDto fix;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final color = theme.colorScheme.onSurface;
+    return InkWell(
+      key: const Key('positionCell'),
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: sizes.button,
+          minWidth: sizes.button,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'POS',
+              style: TextStyle(
+                color: color,
+                fontSize: sizes.instrumentLabel,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            Text(
+              formatLat(fix.pos.lat),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            Text(
+              formatLon(fix.pos.lon),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

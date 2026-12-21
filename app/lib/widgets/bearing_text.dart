@@ -4,6 +4,8 @@
 /// is; a magnetic one only when the engine could work one out.
 library;
 
+import 'package:latlong2/latlong.dart' show Distance, LatLng, LengthUnit;
+
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 
@@ -25,12 +27,49 @@ String bearingLabel(double trueDeg, double? magDeg, BearingMode mode) {
   };
 }
 
+/// Distance in nautical miles and initial true bearing (0 to 360) from [a]
+/// to [b], for read-outs only. No alarm or route logic uses these.
+double rangeNm(LatLonDto a, LatLonDto b) =>
+    const Distance().as(
+      LengthUnit.Meter,
+      LatLng(a.lat, a.lon),
+      LatLng(b.lat, b.lon),
+    ) /
+    1852;
+
+double trueBearingDeg(LatLonDto a, LatLonDto b) {
+  final d = const Distance().bearing(
+    LatLng(a.lat, a.lon),
+    LatLng(b.lat, b.lon),
+  );
+  return (d % 360 + 360) % 360;
+}
+
 /// Variation as degrees and minutes with E or W: "1°12′ W".
 String formatVariation(double varDeg) {
   final minutes = (varDeg.abs() * 60).round();
   final mm = (minutes % 60).toString().padLeft(2, '0');
   return '${minutes ~/ 60}°$mm′ ${varDeg < 0 ? 'W' : 'E'}';
 }
+
+String _dm(double v, String pos, String neg, int degDigits) {
+  final minutes = (v.abs() * 60 * 100).round() / 100;
+  var d = minutes ~/ 60;
+  var m = minutes - d * 60;
+  if (m >= 59.995) {
+    d += 1;
+    m = 0;
+  }
+  final dd = d.toString().padLeft(degDigits, '0');
+  final mm = m.toStringAsFixed(2).padLeft(5, '0');
+  return "$dd°$mm′ ${v < 0 ? neg : pos}";
+}
+
+/// Latitude as degrees and minutes: "18°55.20′ N".
+String formatLat(double lat) => _dm(lat, 'N', 'S', 2);
+
+/// Longitude as degrees and minutes: "072°49.80′ E".
+String formatLon(double lon) => _dm(lon, 'E', 'W', 3);
 
 const _months = [
   'Jan',

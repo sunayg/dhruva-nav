@@ -4,6 +4,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,6 +27,11 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
     bool folded = false,
     FollowStatusDto? follow,
+    PositionFixDto? fix,
+    BearingMode bearings = BearingMode.trueOnly,
+    double? cogMagDeg,
+    VariationDto? variation,
+    VoidCallback? onPositionTap,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -34,7 +40,12 @@ void main() {
           body: Align(
             alignment: Alignment.bottomCenter,
             child: InstrumentStrip(
+              fix: fix,
               follow: follow,
+              bearings: bearings,
+              cogMagDeg: cogMagDeg,
+              variation: variation,
+              onPositionTap: onPositionTap,
               folded: folded,
               onFoldChanged: folds.add,
             ),
@@ -104,4 +115,194 @@ void main() {
       expect(style?.color, isNot(white));
     }
   });
+
+  // Magnetic values: every label says T or M; Comfortable stacks two
+  // numbers, Compact keeps one big number and puts the other in the label.
+  const fix = PositionFixDto(
+    pos: LatLonDto(lat: 18.92, lon: 72.83),
+    sogKn: 5,
+    cogDeg: 247,
+    timeMs: 0,
+    source: FixSourceDto.device,
+  );
+  VariationDto var_({
+    MagZoneDto zone = MagZoneDto.normal,
+    bool expired = false,
+    bool manual = false,
+  }) => VariationDto(
+    varDeg: 4,
+    annualChangeDeg: 0.1,
+    zone: zone,
+    uncertaintyDeg: 0.5,
+    manual: manual,
+    expired: expired,
+    dateSuspect: false,
+    modelName: 'WMM-2025',
+  );
+  double size(WidgetTester tester, String key) =>
+      tester.widget<Text>(find.byKey(Key(key))).style!.fontSize!;
+
+  void platform(bool linux) {
+    if (!linux) return;
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+  }
+
+  for (final linux in [false, true]) {
+    final where = linux ? 'linux' : 'default';
+    testWidgets('comfortable_both_stacks_T_and_M_$where', (tester) async {
+      platform(linux);
+      await pumpStrip(
+        tester,
+        density: UiDensity.comfortable,
+        fix: fix,
+        bearings: BearingMode.both,
+        cogMagDeg: 251,
+        variation: var_(),
+      );
+      expect(find.text('247°T'), findsOneWidget);
+      expect(find.text('251°M'), findsOneWidget);
+      expect(size(tester, 'cogValue'), greaterThanOrEqualTo(40));
+      expect(size(tester, 'cogValueMag'), greaterThanOrEqualTo(40));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('compact_both_puts_M_in_the_label_$where', (tester) async {
+      platform(linux);
+      await pumpStrip(
+        tester,
+        fix: fix,
+        bearings: BearingMode.both,
+        cogMagDeg: 251,
+        variation: var_(),
+      );
+      expect(find.text('247'), findsOneWidget);
+      expect(find.text('COG °T · 251°M'), findsOneWidget);
+      expect(size(tester, 'cogValue'), greaterThanOrEqualTo(40));
+    });
+
+    for (final d in UiDensity.values) {
+      testWidgets('true_and_magnetic_labels_${d.name}_$where', (tester) async {
+        platform(linux);
+        await pumpStrip(tester, density: d, fix: fix, variation: var_());
+        expect(find.text('COG °T'), findsOneWidget);
+        expect(find.byKey(const Key('magneticNote')), findsNothing);
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: fix,
+          bearings: BearingMode.magnetic,
+          cogMagDeg: 251,
+          variation: var_(),
+        );
+        expect(find.text('COG °M'), findsOneWidget);
+        expect(find.text('251'), findsOneWidget);
+      });
+
+      testWidgets('blackout_shows_dash_and_note_${d.name}_$where', (
+        tester,
+      ) async {
+        platform(linux);
+        final blackout = var_(zone: MagZoneDto.blackout);
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: fix,
+          bearings: BearingMode.magnetic,
+          variation: blackout,
+          follow: following,
+        );
+        expect(
+          tester.widget<Text>(find.byKey(const Key('cogValue'))).data,
+          '—',
+        );
+        expect(
+          tester.widget<Text>(find.byKey(const Key('btwValue'))).data,
+          '—',
+        );
+        expect(
+          find.text('Compass unreliable near the magnetic pole'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('btw_follows_the_bearings_choice_${d.name}_$where', (
+        tester,
+      ) async {
+        platform(linux);
+        const f = FollowStatusDto(
+          nextIndex: 1,
+          nextName: 'WP2',
+          dtwNm: 1.5,
+          btwDeg: 90,
+          btwMagDeg: 94,
+          xteNm: 0.1,
+          finished: false,
+        );
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: fix,
+          follow: f,
+          bearings: BearingMode.magnetic,
+          variation: var_(),
+        );
+        expect(find.text('BTW °M'), findsOneWidget);
+        expect(find.text('94'), findsOneWidget);
+      });
+
+      testWidgets('expired_model_note_is_warning_coloured_${d.name}_$where', (
+        tester,
+      ) async {
+        platform(linux);
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: fix,
+          bearings: BearingMode.magnetic,
+          cogMagDeg: 251,
+          variation: var_(expired: true),
+        );
+        final note = tester.widget<Text>(find.byKey(const Key('magneticNote')));
+        expect(note.data, contains('out of date'));
+        final warning = Theme.of(
+          tester.element(find.byKey(const Key('magneticNote'))),
+        ).extension<DhruvaColors>()!.warning;
+        expect(note.style!.color, warning);
+      });
+
+      testWidgets('night_has_no_white_${d.name}_$where', (tester) async {
+        platform(linux);
+        await pumpStrip(
+          tester,
+          density: d,
+          mode: ColourModeDto.night,
+          fix: fix,
+          bearings: BearingMode.both,
+          cogMagDeg: 251,
+          variation: var_(expired: true),
+        );
+        const white = Color(0xFFFFFFFF);
+        for (final e in find.byType(RichText).evaluate()) {
+          expect((e.widget as RichText).text.style?.color, isNot(white));
+        }
+        for (final k in ['cogValue', 'magneticNote']) {
+          expect(
+            tester.widget<Text>(find.byKey(Key(k))).style!.color,
+            isNot(white),
+          );
+        }
+      });
+    }
+
+    testWidgets('position_cell_is_a_tap_target_$where', (tester) async {
+      platform(linux);
+      var taps = 0;
+      await pumpStrip(tester, fix: fix, onPositionTap: () => taps++);
+      final cell = find.byKey(const Key('positionCell'));
+      expect(tester.getSize(cell).height, greaterThanOrEqualTo(40));
+      await tester.tap(cell);
+      expect(taps, 1);
+    });
+  }
 }

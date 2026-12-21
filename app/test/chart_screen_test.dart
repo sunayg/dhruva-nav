@@ -4,6 +4,8 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/map_buttons.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -49,7 +51,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('6.2'), findsOneWidget);
-    expect(find.text('045°'), findsOneWidget);
+    expect(find.text('45'), findsOneWidget);
+    expect(find.text('COG °T'), findsOneWidget);
   });
 
   testWidgets('night_mode_uses_red_on_black', (tester) async {
@@ -238,5 +241,100 @@ void main() {
             .evaluate()) {
       expect((e.widget as Material).color, isNot(white));
     }
+  });
+
+  // Magnetic values on the chart screen, in both sizes, also as Linux.
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      final where = '${size.name}_${linux ? 'linux' : 'default'}';
+
+      Future<void> pumpMag(
+        WidgetTester tester, {
+        BearingMode bearings = BearingMode.trueOnly,
+      }) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(api: api, initialSize: size, initialBearings: bearings),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      testWidgets('position_cell_opens_panel_with_var_and_model_$where', (
+        tester,
+      ) async {
+        await pumpMag(tester);
+        api.emitFix(fixAt(18.92, 72.83));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('positionCell')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('positionPanel')), findsOneWidget);
+        expect(find.text('Var 1°12′ W'), findsOneWidget);
+        expect(find.text('WMM-2025'), findsOneWidget);
+      });
+
+      testWidgets('strip_uses_engine_magnetic_course_$where', (tester) async {
+        await pumpMag(tester, bearings: BearingMode.magnetic);
+        api.emitFix(fixAt(18.92, 72.83, cog: 45), cogMagDeg: 44);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('COG °M'), findsOneWidget);
+        expect(find.text('44'), findsOneWidget);
+      });
+
+      testWidgets('mark_sheet_shows_var_at_the_mark_$where', (tester) async {
+        api.fix = fixAt(18.92, 72.83);
+        api.waypoints.add(
+          WaypointDto(
+            id: 'm1',
+            name: 'Mark 1',
+            pos: const LatLonDto(lat: 18.92, lon: 72.83),
+          ),
+        );
+        api.magVar = 2.5;
+        await pumpMag(tester);
+        await tester.tap(find.byKey(const Key('mark_m1')));
+        await tester.pumpAndSettle();
+        expect(find.text('Var 2°30′ E'), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('pointer_readout_shows_range_bearing_and_var_on_linux', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    api.fix = fixAt(18.92, 72.83);
+    await tester.pumpWidget(DhruvaApp(api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    final readout = find.byKey(const Key('pointerReadout'));
+    expect(readout, findsNothing);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(
+      tester.getCenter(find.byType(FlutterMap)) + const Offset(100, -100),
+    );
+    await tester.pump();
+    expect(readout, findsOneWidget);
+    final text = tester.widget<Text>(
+      find.descendant(of: readout, matching: find.byType(Text)),
+    );
+    expect(text.data, contains(' nm'));
+    expect(text.data, contains('°T'));
+    expect(text.data, contains('Var 1°12′ W'));
+
+    await mouse.moveTo(const Offset(-10, -10));
+    await tester.pump();
+    expect(readout, findsNothing);
   });
 }
