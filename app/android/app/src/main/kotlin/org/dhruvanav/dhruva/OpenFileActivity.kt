@@ -22,12 +22,16 @@ class OpenFileActivity : Activity() {
             view != null &&
             view.action == Intent.ACTION_VIEW &&
             view.data != null &&
+            view.data?.scheme == "content" &&
             (view.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         if (fresh) {
             // A fresh intent: only what names the file is copied. The
             // sender's own flags (MULTIPLE_TASK, NEW_DOCUMENT, CLEAR_TASK)
             // must not decide how the app's task is started.
+            val token = java.util.UUID.randomUUID().toString()
+            MainActivity.handOverToken = token
             val forward = Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_HAND_OVER, token)
                 action = view.action
                 setDataAndType(view.data, view.type)
                 clipData = view.clipData

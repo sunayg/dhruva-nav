@@ -73,7 +73,6 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="content"/>
-                <data android:scheme="file"/>
                 <data android:mimeType="application/gpx+xml"/>
             </intent-filter>
             <!-- Best effort only: some apps give application/octet-stream,
@@ -86,7 +85,6 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="content"/>
-                <data android:scheme="file"/>
                 <data android:host="*"/>
                 <data android:mimeType="application/octet-stream"/>
                 <data android:pathPattern=".*\\.gpx"/>

@@ -27,6 +27,18 @@ class MainActivity : FlutterActivity() {
          * activity created by the alarm's full-screen intent applies it too.
          */
         private var overLockScreen = false
+
+        /** Waits for a copy to open, at most this long. */
+        private const val OPEN_TIMEOUT_S = 30L
+
+        /**
+         * Set in this process by [OpenFileActivity] just before it hands a
+         * file over, and used up by the first VIEW that carries it. Another
+         * app cannot know it, so a VIEW sent straight to this exported
+         * activity is ignored.
+         */
+        @Volatile var handOverToken: String? = null
+        const val EXTRA_HAND_OVER = "org.dhruvanav.dhruva.HAND_OVER"
     }
 
     /**
@@ -115,8 +127,25 @@ class MainActivity : FlutterActivity() {
         p
     }
 
-    private fun viewedUri(intent: Intent?): Uri? =
-        if (intent?.action == Intent.ACTION_VIEW) intent.data else null
+    /**
+     * The file of a VIEW that [OpenFileActivity] handed over: a `content`
+     * URI only (never `file`), with the one-time hand-over token.
+     */
+    private fun viewedUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val token = intent.getStringExtra(EXTRA_HAND_OVER)
+        val expected = handOverToken
+        if (token == null || token != expected) return null
+        handOverToken = null
+        val uri = intent.data ?: return null
+        return if (uri.scheme == "content") uri else null
+    }
+
+    override fun onDestroy() {
+        // A file nobody took: let go of its descriptor.
+        takePending()?.close()
+        super.onDestroy()
+    }
 
     /** A copy is refused above this (1 GiB), in Dart too. */
     private val copyLimit = 1L shl 30
@@ -143,7 +172,10 @@ class MainActivity : FlutterActivity() {
      * failure. Throws a [CopyFailed] that carries the file name.
      */
     private fun copyToCache(p: Pending): String {
-        p.opened.await()
+        if (!p.opened.await(OPEN_TIMEOUT_S, java.util.concurrent.TimeUnit.SECONDS)) {
+            p.close()
+            throw CopyFailed(safeName(p.name), "the app that shared it did not answer in time")
+        }
         val safe = safeName(p.name)
         try {
             p.error?.let { throw it }
