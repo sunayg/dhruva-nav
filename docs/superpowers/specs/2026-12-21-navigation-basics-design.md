@@ -564,7 +564,13 @@ UUIDv4.
 - Writing is streamed to a file (Linux: the chosen path; Android: a cache file handed
   to the share or save sheet). (Built, 2026-12-22: the engine writes a temp file in the
   cache. The app streams it (Android), or copies it to `<path>.part` and renames it
-  over the chosen path (Linux). A failed copy leaves the chosen file as it was.)
+  over the chosen path (Linux). The part file has a unique name
+  (`<path>.<random>.part`), so a user's own `.part` file is never touched. A failed copy
+  removes the part file; an overwritten chosen file is then already empty, because the
+  save dialog creates it empty.)
+- (Built, 2026-12-22) The engine reads the marks for an export in pages of 1,000 by id,
+  taking the second connection for one page at a time, so memory stays small however
+  many marks there are (a test holds the peak under 12 MB for 100,000 marks).
 - An export of more than 2,000,000 track points warns that Dhruva itself would refuse
   the file, and offers to export track by track.
 - The app saves it with the system file dialog (Linux) or the share/save sheet (Android).
@@ -631,6 +637,14 @@ UUIDv4.
   - The Marks page loads 100 at a time with a name search done in SQL. Routes page the
     same way, as summaries with no points; a route's points load when it is opened.
   - Export of "all marks" streams from the engine, not through Dart.
+- The followed route is painted and tapped above the marks and their clusters (built,
+  2026-12-22). Route points are never marks, so the engine does not pin them.
+- Short screens (user decision, 2026-12-22): below 720 px of screen height every safety
+  strip (MOB, anchor, monitor lost, GPS off, SIMULATOR) uses compact type and gaps, and
+  the anchor Stop is its 56 px floor. The MOB strip's error, urgent lines and numbers
+  never scroll. The smallest supported screen with every strip on is 360 × 640 portrait
+  (user decision, 2026-12-22). Known limit: a phone in landscape (about 640 × 360)
+  cannot fit every strip; a side-column layout is a separate issue.
 - Clusters, user decision (2026-12-22): above 300 marks in view, the chart shows clusters,
   computed in the engine on a grid of screen cells (the cell size comes from the theme).
   A cell with one mark stays a mark. Marks of the followed route and MOB marks are never

@@ -21,7 +21,6 @@
 //!   were written deletes this import's rows at once.
 
 use crate::error::EngineError;
-use crate::model::Waypoint;
 use crate::store::{DELETE_CHUNK, DELETE_YIELD, Store, format_time, parse_time};
 use chrono::{DateTime, Utc};
 use dhruva_core::{Bounds, LatLon, distance_nm};
@@ -1378,6 +1377,9 @@ pub(crate) fn export(aux: &Mutex<Store>, sel: &ExportSelection, path: &Path) -> 
     Ok(skipped)
 }
 
+/// Marks read per page by the export.
+const EXPORT_MARK_PAGE: usize = 1000;
+
 /// Stream the selection into `file`; returns the number of items left out
 /// and the flushed file.
 fn write_export(
@@ -1392,23 +1394,35 @@ fn write_export(
         GpxWriter::new(std::io::BufWriter::with_capacity(64 * 1024, file), &creator).map_err(io)?;
     let mut skipped = 0usize;
 
-    let marks: Vec<Waypoint> = lock(aux).list_waypoints()?;
+    // The marks in pages of 1,000 by id, taking `aux` for one page at a
+    // time: the memory held stays small and the engine is never kept
+    // waiting for the whole table.
     let want = wanted(&sel.waypoints);
-    for m in marks.into_iter().filter(|m| wants(&want, m.id)) {
-        let Some(pos) = clean_pos(m.pos) else {
-            skipped += 1;
-            continue;
-        };
-        w.waypoint(&GpxPoint {
-            pos,
-            name: Some(m.name),
-            time: m.created,
-            sym: m.sym,
-            desc: m.note,
-            cmt: None,
-            guid: Some(m.id.to_string()),
-        })
-        .map_err(io)?;
+    let mut last: Option<String> = None;
+    loop {
+        let page = lock(aux).waypoints_after(last.as_deref(), EXPORT_MARK_PAGE)?;
+        let Some(end) = page.last() else { break };
+        last = Some(end.id.to_string());
+        let full = page.len() == EXPORT_MARK_PAGE;
+        for m in page.into_iter().filter(|m| wants(&want, m.id)) {
+            let Some(pos) = clean_pos(m.pos) else {
+                skipped += 1;
+                continue;
+            };
+            w.waypoint(&GpxPoint {
+                pos,
+                name: Some(m.name),
+                time: m.created,
+                sym: m.sym,
+                desc: m.note,
+                cmt: None,
+                guid: Some(m.id.to_string()),
+            })
+            .map_err(io)?;
+        }
+        if !full {
+            break;
+        }
     }
 
     let want = wanted(&sel.routes);

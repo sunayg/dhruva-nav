@@ -468,6 +468,27 @@ impl Store {
         upsert_waypoint(&self.conn, w)
     }
 
+    /// Up to `limit` marks with an id above `after`, in id order (the key of
+    /// a page-by-page read, such as the export's).
+    pub fn waypoints_after(&self, after: Option<&str>, limit: usize) -> Result<Vec<Waypoint>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name, lat, lon, sym, note, created FROM waypoints
+             WHERE import_id IS NULL AND id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                after.unwrap_or(""),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            waypoint_row,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?.into_waypoint()?);
+        }
+        Ok(out)
+    }
+
     pub fn list_waypoints(&self) -> Result<Vec<Waypoint>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, lat, lon, sym, note, created FROM waypoints
