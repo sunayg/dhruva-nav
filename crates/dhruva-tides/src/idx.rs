@@ -134,6 +134,7 @@ fn norm_lon(lon: f64) -> f64 {
 
 /// A station block of the HARMONIC file, constants left in the file.
 struct Block {
+    name: String,
     units: Units,
     datum: f64,
     meridian_s: i32,
@@ -267,7 +268,16 @@ fn read_harmonic(path: &Path, bytes: &[u8]) -> Result<(Harmonic, Vec<TideError>)
         ));
     }
     let equilibrium = read_table(path, &mut cur, n_csts, n_epochs, "the equilibrium table")?;
-    cur.next_token(); // "*END*" sanity token, not checked (as OpenCPN)
+    match cur.next_token() {
+        Some(t) if t.starts_with(b"*END*") => {}
+        _ => {
+            return Err(fail(
+                path,
+                cur.line,
+                "expected *END* after the equilibrium table",
+            ));
+        }
+    }
     cur.end_tokens();
     let n_nodes = count_line(path, &mut cur, "number of node years", max)?;
     if n_csts.saturating_mul(n_nodes) > max {
@@ -363,6 +373,7 @@ fn read_harmonic(path: &Path, bytes: &[u8]) -> Result<(Harmonic, Vec<TideError>)
                 .or_default()
                 .push(list.len());
             list.push(Block {
+                name: name.clone(),
                 units,
                 datum,
                 meridian_s,
@@ -640,6 +651,7 @@ impl IdxFile {
                     ebb_dir_deg: None,
                     data_source: source.clone(),
                     station_id: record.to_string(),
+                    listed: true,
                     detail: StationDetail::Reference {
                         datum_offset: b.datum,
                         meridian_s: b.meridian_s,
@@ -681,18 +693,15 @@ impl IdxFile {
                 ebb_dir_deg: sl.ebb,
                 data_source: source.clone(),
                 station_id: record.to_string(),
+                listed: true,
                 detail: StationDetail::Subordinate(sl.offsets),
             });
         }
         if let Some(ln) = xref_line {
             errs.push(fail(idx, ln, "XREF section has no *END*"));
         }
-        // Reference stations are also found by the name of their block.
-        for st in &stations {
-            if matches!(st.detail, StationDetail::Reference { .. }) {
-                ref_names.entry(st.name.to_lowercase()).or_default();
-            }
-        }
+        // Hidden references, by block index.
+        let mut hidden: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for (record, ref_name, current, tz) in pending {
             let key = ref_name.to_lowercase();
             let found = lookup(&ref_names, &key, |i| {
@@ -701,7 +710,48 @@ impl IdxFile {
                         && (s.kind == StationKind::Current) == current
                 })
             });
-            let r = found.and_then(|i| stations.get(i).map(|s| (i, s.zone.clone(), s.units)));
+            let mut r = found.and_then(|i| stations.get(i).map(|s| (i, s.zone.clone(), s.units)));
+            if r.is_none() {
+                // The reference has a HARMONIC block but no IDX line (as
+                // OpenCPN, which looks in the HARMONIC file): keep it as a
+                // hidden reference station, placed at the first subordinate.
+                let bi = lookup(&h.blocks, &key, |i| {
+                    h.list
+                        .get(i)
+                        .is_some_and(|b| b.units.is_current() == current)
+                });
+                let blk = bi.and_then(|i| h.list.get(i).map(|b| (i, b)));
+                let pos = stations.get(record).map(|s| s.pos);
+                if let (Some((bi, b)), Some(pos)) = (blk, pos) {
+                    let idx_of = *hidden.entry(bi).or_insert_with(|| {
+                        let n = stations.len();
+                        spans.push(Some((b.span.0 as u64, b.span.1 as u64)));
+                        stations.push(StationRecord {
+                            record: n,
+                            name: b.name.clone(),
+                            pos,
+                            zone: b.zone.clone(),
+                            kind: if b.units.is_current() {
+                                StationKind::Current
+                            } else {
+                                StationKind::Tide
+                            },
+                            units: b.units,
+                            flood_dir_deg: None,
+                            ebb_dir_deg: None,
+                            data_source: source.clone(),
+                            station_id: n.to_string(),
+                            listed: false,
+                            detail: StationDetail::Reference {
+                                datum_offset: b.datum,
+                                meridian_s: b.meridian_s,
+                            },
+                        });
+                        n
+                    });
+                    r = Some((idx_of, b.zone.clone(), b.units));
+                }
+            }
             if let Some(st) = stations.get_mut(record) {
                 if let Some((i, zone, units)) = r {
                     st.zone = zone;

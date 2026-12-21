@@ -126,7 +126,7 @@ mod tests {
         let buf = [0b1010_1100, 0b0101_0000];
         let mut r = BitReader::new(&buf, 0);
         assert_eq!(r.unsigned(3).unwrap(), 0b101);
-        assert_eq!(r.unsigned(7).unwrap(), 0b0110_001);
+        assert_eq!(r.unsigned(7).unwrap(), 0b011_0001);
         assert_eq!(r.pos(), 10);
         let mut r = BitReader::new(&buf, 6);
         assert_eq!(r.unsigned(4).unwrap(), 0b0001);
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn cstring_without_nul_is_error() {
-        let buf = [b'a', b'b', b'c'];
+        let buf = *b"abc";
         assert_eq!(
             BitReader::new(&buf, 0).cstring(10),
             Err(BitsError::RunsPastEnd)

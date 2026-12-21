@@ -842,6 +842,7 @@ fn parse_record(
         ebb_dir_deg: ebb,
         data_source,
         station_id,
+        listed: true,
         detail,
     };
     Ok((station, constants))

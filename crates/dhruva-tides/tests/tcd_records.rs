@@ -264,8 +264,6 @@ fn fuzz_style_truncations() {
 
 #[test]
 fn missing_file_is_io_error() {
-    let e = TcdFile::open(Path::new("/nonexistent/x.tcd"))
-        .err()
-        .expect("error");
+    let e = TcdFile::open(Path::new("/nonexistent/x.tcd")).expect_err("error");
     assert!(matches!(e, TideError::Io { .. }));
 }

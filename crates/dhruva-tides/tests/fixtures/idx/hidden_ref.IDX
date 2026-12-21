@@ -1,0 +1,9 @@
+# Invented test data. The reference of "Hidden Ref Sub" is commented out.
+TTst:Hd:: 1.0 2.0 0:0 Shown Harbour
+#TTst:Hd:: 3.0 4.0 0:0 Unlisted Harbour
+tTst:Hd:: 3.5 4.5 0:0 Hidden Ref Sub
+&5 1 0 5 1 0 9 1 Unlisted Harbour
+tTst:Hd:: 3.6 4.6 0:0 Second Sub
+&6 1 0 6 1 0 10 1 unlisted harbour
+tTst:Hd:: 9.0 9.0 0:0 Lost Sub
+&0 1 0 0 1 0 11 1 Nowhere At All

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Tide and current prediction from XTide TCD files (and, later, HARMONIC/IDX
-//! files). Pure Rust, offline. Readers never panic on file bytes.
+//! Tide and current prediction from XTide TCD files and HARMONIC/IDX files.
+//! Pure Rust, offline. Readers never panic on file bytes.
 
 mod bits;
 mod error;

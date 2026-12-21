@@ -180,6 +180,53 @@ fn feet_and_knots2_units() {
 }
 
 #[test]
+fn hidden_reference_from_harmonic_block() {
+    let (f, errs) = open_idx("hidden_ref.IDX");
+    assert!(errs.is_empty(), "{errs:?}");
+    let names: Vec<(&str, bool)> = f
+        .stations()
+        .iter()
+        .map(|s| (s.name.as_str(), s.listed))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Shown Harbour", true),
+            ("Hidden Ref Sub", true),
+            ("Second Sub", true),
+            ("Lost Sub", true),
+            ("Unlisted Harbour", false)
+        ]
+    );
+    let hidden = &f.stations()[4];
+    assert_eq!(hidden.record, 4);
+    assert_eq!(hidden.zone, "Europe/Athens");
+    assert_eq!(hidden.pos.lon, 3.5, "placed at the first subordinate");
+    assert_eq!(hidden.pos.lat, 4.5);
+    assert_eq!(hidden.flood_dir_deg, None);
+    assert!(matches!(
+        hidden.detail,
+        StationDetail::Reference {
+            datum_offset: 2.0,
+            meridian_s: 7200
+        }
+    ));
+    assert_eq!(f.constants(4).unwrap().amplitude, [0.9, 0.4, 0.2]);
+    for name in ["Hidden Ref Sub", "Second Sub"] {
+        let StationDetail::Subordinate(o) = &by_name(&f, name).detail else {
+            panic!()
+        };
+        assert_eq!(o.reference, 4, "{name}");
+        assert_eq!(by_name(&f, name).zone, "Europe/Athens");
+    }
+    let StationDetail::Subordinate(o) = &by_name(&f, "Lost Sub").detail else {
+        panic!()
+    };
+    assert_eq!(o.reference, usize::MAX);
+    assert!(f.stations().iter().take(4).all(|s| s.listed));
+}
+
+#[test]
 fn bad_line_reported_rest_load() {
     let (f, errs) = open_idx("bad_line.IDX");
     assert_eq!(errs.len(), 1, "{errs:?}");
@@ -463,6 +510,9 @@ fn harmonics_no_us_loads() {
         .filter(|s| matches!(&s.detail, StationDetail::Subordinate(o) if o.reference == usize::MAX))
         .count();
     eprintln!("{missing} subordinates without a reference");
+    assert!(missing <= 10, "{missing} subordinates without a reference");
+    let hidden = f.stations().iter().filter(|s| !s.listed).count();
+    eprintln!("{hidden} hidden references");
     let currents = f
         .stations()
         .iter()

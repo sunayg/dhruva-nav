@@ -60,6 +60,9 @@ pub struct StationRecord {
     pub ebb_dir_deg: Option<f64>,
     pub data_source: String,
     pub station_id: String,
+    /// False for a reference kept only so subordinates can use it; not shown
+    /// or listed.
+    pub listed: bool,
     pub detail: StationDetail,
 }
 
