@@ -477,3 +477,67 @@ fn dropped_engine_does_not_recreate_the_data_folder() {
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn picking_the_pair_again_fixes_a_broken_idx() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let alone = dir.path().join("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    std::fs::copy(fixtures().join("small.IDX"), alone.join("small.IDX")).unwrap();
+    e.add_tide_files(&[alone.join("small.IDX")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert!(e.tide_sources()[0].error.is_some());
+    e.add_tide_files(&[alone.join("small.IDX"), fixtures().join("small")])
+        .unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let s = e.tide_sources();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s[0].error.is_none(), "{:?}", s[0]);
+    assert!(s[0].stations > 0);
+}
+
+#[test]
+fn pairing_prefers_the_idx_own_folder() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    // Two different pairs, both named x.IDX and x.
+    std::fs::copy(fixtures().join("small.IDX"), a.join("x.IDX")).unwrap();
+    std::fs::copy(fixtures().join("small"), a.join("x")).unwrap();
+    std::fs::copy(fixtures().join("feet_knots2.IDX"), b.join("x.IDX")).unwrap();
+    std::fs::copy(fixtures().join("feet_knots2"), b.join("x")).unwrap();
+    // The first pair is picked after the second, so order cannot decide.
+    e.add_tide_files(&[b.join("x"), a.join("x.IDX"), a.join("x"), b.join("x.IDX")])
+        .unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let s = e.tide_sources();
+    assert_eq!(s.len(), 4, "{s:?}");
+    assert!(s[0].error.is_none() && s[1].error.is_none(), "{s:?}");
+    let user = dir.path().join("data/user-tides");
+    let same =
+        |n: &str, from: &Path| std::fs::read(user.join(n)).unwrap() == std::fs::read(from).unwrap();
+    assert!(same("x.IDX", &a.join("x.IDX")) && same("x", &a.join("x")));
+    assert!(same("x-1.IDX", &b.join("x.IDX")) && same("x-1", &b.join("x")));
+}
+
+#[test]
+fn a_different_harmonic_file_replaces_the_copy() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    e.add_tide_files(&[fixtures().join("small.IDX")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let copy = dir.path().join("data/user-tides/small");
+    let mut other = std::fs::read(fixtures().join("small")).unwrap();
+    other.extend_from_slice(b"\n# changed\n");
+    let picked = dir.path().join("other/small");
+    std::fs::create_dir_all(picked.parent().unwrap()).unwrap();
+    std::fs::write(&picked, &other).unwrap();
+    e.add_tide_files(std::slice::from_ref(&picked)).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert_eq!(std::fs::read(&copy).unwrap(), other);
+    assert_eq!(e.tide_sources().len(), 3);
+}

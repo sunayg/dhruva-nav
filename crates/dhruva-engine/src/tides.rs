@@ -485,10 +485,15 @@ impl Tides {
         let mut is_companion = vec![false; paths.len()];
         for (i, p) in paths.iter().enumerate().filter(|(_, p)| is_idx(p)) {
             let want = p.file_stem();
+            // The pick in the IDX's own folder first, then any other.
+            let fits = |(j, q): &(usize, &PathBuf)| {
+                *j != i && !is_idx(q) && !is_companion[*j] && q.file_name() == want
+            };
             let found = paths
                 .iter()
                 .enumerate()
-                .find(|(j, q)| *j != i && !is_idx(q) && q.file_name() == want);
+                .find(|c| fits(c) && c.1.parent() == p.parent())
+                .or_else(|| paths.iter().enumerate().find(|c| fits(c)));
             if let Some((j, q)) = found {
                 harmonic_of[i] = Some(q);
                 is_companion[j] = true;
@@ -502,6 +507,12 @@ impl Tides {
                 continue;
             }
             let r = if is_idx(p) {
+                // An IDX that is listed already: its picked HARMONIC file
+                // completes it.
+                if let Some(wrote) = self.refill_listed(p, harmonic_of[i], &cfg, &dir)? {
+                    completed |= wrote;
+                    continue;
+                }
                 let listed: Vec<PathBuf> = cfg.user.iter().map(|n| dir.join(n)).collect();
                 copy_in(p, harmonic_of[i], &dir, &listed)
             } else {
@@ -534,27 +545,45 @@ impl Tides {
         first_err.map_or(Ok(()), Err)
     }
 
-    /// A picked non-IDX file that is the missing HARMONIC file of a listed
-    /// IDX becomes that file. `Some(true)`: written; `Some(false)`: it is
-    /// there already; `None`: not a companion of any listed IDX.
+    /// A picked non-IDX file that is the HARMONIC file of a listed IDX
+    /// becomes that file (replacing a copy with other content). `Some(true)`:
+    /// written; `Some(false)`: the same file is there; `None`: not a
+    /// companion of any listed IDX.
     fn complete_listed(&self, p: &Path, cfg: &Config, dir: &Path) -> Result<Option<bool>> {
         for name in cfg.user.iter().filter(|n| is_idx(Path::new(n))) {
             let comp = dir.join(name).with_extension("");
-            if comp.file_name() != p.file_name() {
-                continue;
+            if comp.file_name() == p.file_name() {
+                return fill(&comp, p).map(Some);
             }
-            let bytes = fs::read(p).map_err(|e| {
-                EngineError::InvalidInput(format!("cannot read {}: {e}", p.display()))
-            })?;
-            if comp.exists() {
-                return Ok(Some(false));
-            }
-            write_file(&comp, &bytes).map_err(|e| {
-                EngineError::InvalidInput(format!("cannot write {}: {e}", comp.display()))
-            })?;
-            return Ok(Some(true));
         }
         Ok(None)
+    }
+
+    /// A picked IDX with the content of a listed one: its picked (or
+    /// neighbouring) HARMONIC file goes to that source. `None`: the IDX is
+    /// not listed, or there is no HARMONIC file to use.
+    fn refill_listed(
+        &self,
+        idx: &Path,
+        picked: Option<&Path>,
+        cfg: &Config,
+        dir: &Path,
+    ) -> Result<Option<bool>> {
+        let Ok(bytes) = fs::read(idx) else {
+            return Ok(None); // copy_in reports the read error
+        };
+        let Some(name) = cfg
+            .user
+            .iter()
+            .find(|n| is_idx(Path::new(n)) && same_bytes(&dir.join(n), &bytes))
+        else {
+            return Ok(None);
+        };
+        let beside = companion(idx).filter(|h| h.is_file());
+        let Some(h) = picked.map(Path::to_path_buf).or(beside) else {
+            return Ok(None);
+        };
+        fill(&dir.join(name).with_extension(""), &h).map(Some)
     }
 
     pub(crate) fn remove(
@@ -590,7 +619,7 @@ impl Tides {
         doomed.extend(companion(&own));
         let mut err = None;
         for f in doomed {
-            if keep.contains(&f) {
+            if f.parent() != Some(dir.as_path()) || keep.contains(&f) {
                 continue;
             }
             match fs::remove_file(&f) {
@@ -656,6 +685,19 @@ impl Tides {
         self.reload(cfg, notify);
         Ok(())
     }
+}
+
+/// Make `comp` hold the content of `picked`: written beside, then renamed.
+/// True when it was written, false when it held that content already.
+fn fill(comp: &Path, picked: &Path) -> Result<bool> {
+    let bytes = fs::read(picked)
+        .map_err(|e| EngineError::InvalidInput(format!("cannot read {}: {e}", picked.display())))?;
+    if same_bytes(comp, &bytes) {
+        return Ok(false);
+    }
+    write_file(comp, &bytes)
+        .map_err(|e| EngineError::InvalidInput(format!("cannot write {}: {e}", comp.display())))?;
+    Ok(true)
 }
 
 /// Copy one picked file (and its HARMONIC file, for an IDX) into `dir`;
