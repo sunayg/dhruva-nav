@@ -28,9 +28,9 @@ Read §6, §7, §8, §9, §10, §12–§16 of the spec before any task.
 
 ## Global Constraints
 
-- The engine process never links or loads Wasmtime. Only `dhruva-plugin-host` does. (spec §6.1)
+- The engine process never links or loads Wasmtime. Only `dhruva-plugin-host` does. (spec §6.1) Two exceptions, both behind the cargo feature `in-process-host` of `dhruva-engine`: the test-only `InProcessLauncher` (dev-dependency use), and fallback C on Android if Task 1 fails. Release builds without fallback C never enable the feature.
 - No alarm, chart, MOB or route-following path calls, waits on, or locks for anything plugin-related. Plugin work never takes the engine's `core` lock while the host is involved. (spec §3, §6.7)
-- Licences: `dhruva-plugin-api`, `dhruva-plugin-sdk`, `dhruva-plugin-protocol`, `dhruva-plugin-host` and the Android host's native library are `Apache-2.0 OR MIT`, contain no GPL or OpenCPN code, and depend on no GPL crate. Everything else stays GPL-3.0-or-later. (decision 7, §11.6)
+- Licences: these paths are `Apache-2.0 OR MIT` and contain no GPL or OpenCPN code: `crates/dhruva-plugin-{api,sdk,protocol,host}` (and the Android host library built from the host crate), `plugins/` (sample and test plugins), `docs/plugins/` (the author guide), and `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt` (it runs in the host process). The four crates depend on no GPL, LGPL or AGPL crate. Everything else, including `PluginHostShim.kt` (app process), stays GPL-3.0-or-later. (decision 7, §11.6)
 - Plugins install as `.wasm` components only, compiled on the device; never accept `.cwasm`. (§6.3)
 - Bounds, copied from spec §6.6: store memory 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android; host process ≤ sum of caps + 256 MiB and ≤ ½ RAM (Linux) / ¼ RAM (Android); engine-side plugin data 128 MiB Linux / 64 MiB Android; data folder 64 MiB default, ≤ 1 GiB; layer 32 MiB, 200,000 features, 10,000 points per feature, replaced ≤ 1/s; plugin draw-list cache 16 MiB (8 MiB Android); panel 2,000 nodes, 256 KiB, depth 16, ≤ 10 updates/s to the app; settings schema 64 KiB, 200 fields; event queue 64 per plugin; drafts 20 per source, 24 h; notices 1/min/plugin; network 4 at once, 30 s connect; host→engine calls 100/s per plugin.
 - Deadlines: `init` 10 s first run after install/update, else 5 s; quick calls 2 s from start of execution; jobs none (cancel flag, epoch trap 5 s after cancel). Epoch tick 10 ms. Heartbeat every 2 s, dead after 10 s in foreground. Strikes: 3 in 10 min turns a plugin off; 5 unclear host deaths in 10 min turn all off; back-off 1 s, 5 s, 30 s, then 5 min; a quiet hour resets. (§6.3, §6.4)
@@ -40,24 +40,50 @@ Read §6, §7, §8, §9, §10, §12–§16 of the spec before any task.
 - UI text is plain short English. Units in names (`_nm`, `_kn`, `_deg`, `_m`).
 - Rust: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`. Flutter in `app/`: `flutter analyze`, `dart format`, `flutter test -j 1`. Never edit generated bridge files by hand (`flutter_rust_bridge_codegen generate` in `app/`).
 - No local Android builds beyond what a task says; heavy commands run as `flock /tmp/dhruva-build.lock nice -n 10 …` with `CARGO_BUILD_JOBS=4`. Android checks run in CI.
-- Every new source file starts with its SPDX header: `GPL-3.0-or-later`, or `Apache-2.0 OR MIT` in the four permissive crates and the plugin SDK examples.
+- Every new source file starts with its SPDX header: `GPL-3.0-or-later`, or `Apache-2.0 OR MIT` in the permissive paths listed above.
 - Stage scope (spec §12): build only what §12 lists for stage 4. Fields, chart time, the time bar, chart queries, time-based layers, and the activate-route / arm-anchor draft kinds are reserved as `@unstable` WIT only.
 
 ## Merge order with other open branches
 
 Tasks marked **⚠ shared files** edit files that these open branches also
-change. Merge those branches first, then rebase this one:
+change. The list comes from intersecting each task's files with
+`git diff --name-only main...<branch>` plus the files each branch's plan
+names (2026-12-21):
 
-| Branch | Shared files |
+- **nav** = `claude/navigation-basics-9b945c` (stage 3, built);
+- **sheet** = `claude/auto-chart-groups-63ca0a` ("what shows on the chart", part built; its app part, including the new `app/lib/map/chart_sheet.dart`, is still to come);
+- **cm93** = `claude/cm93-design-b9b5f5` (plan only; it will add a crate, so it also touches `Cargo.lock`).
+
+| Task | Shared files (branches) |
 |---|---|
-| `claude/navigation-basics-9b945c` (stage 3) | `CLAUDE.md`, `Cargo.lock`, `crates/dhruva-engine/src/{engine.rs,lib.rs,store.rs}`, `crates/dhruva-engine/tests/engine.rs`, `app/rust/src/api.rs` (+ generated), `app/lib/engine/engine_api.dart`, `app/test/fakes/fake_engine_api.dart`, `app/lib/map/chart_screen.dart`, `app/lib/map/overlays.dart`, `app/lib/theme.dart`, `app/lib/settings/settings_screen.dart`, `app/test/engine_api_test.dart`, `app/test/ui_size_theme_test.dart` |
-| `claude/auto-chart-groups-63ca0a` ("what shows on the chart") | `crates/dhruva-engine/src/engine.rs`, `crates/dhruva-engine/tests/engine.rs`, `app/rust/src/api.rs` (+ generated), `app/lib/engine/engine_api.dart`, `app/test/fakes/fake_engine_api.dart`, `app/lib/map/chart_screen.dart`, `app/lib/map/chart_sheet.dart` (new there; Task 17 adds rows to it), `app/lib/theme.dart`, `app/lib/main.dart` |
-| `claude/cm93-design-b9b5f5` (CM93, plan only so far) | Root `Cargo.toml` (members), `Cargo.lock`, `CLAUDE.md`, `crates/dhruva-engine/{Cargo.toml,src/engine.rs}`, `app/rust/src/api.rs` (+ generated), `app/lib/engine/engine_api.dart`, `app/test/fakes/fake_engine_api.dart`, `app/lib/map/chart_screen.dart` |
+| 1 | none on this branch (the spike lives on its own branch) |
+| 2 | `CLAUDE.md` (nav, sheet, cm93), root `Cargo.toml` (nav, cm93), `Cargo.lock` (nav, cm93) |
+| 3 | none |
+| 4 | root `Cargo.toml` (nav, cm93) |
+| 5 | `Cargo.lock` (nav, cm93) |
+| 6 | `crates/dhruva-engine/src/lib.rs` (nav), `crates/dhruva-engine/Cargo.toml` (cm93), `Cargo.lock` |
+| 7 | `crates/dhruva-engine/src/engine.rs` (nav, sheet, cm93), `crates/dhruva-engine/Cargo.toml` (cm93) |
+| 8 | `crates/dhruva-engine/Cargo.toml` (cm93), `Cargo.lock` |
+| 9 | `crates/dhruva-engine/Cargo.toml` (cm93), `Cargo.lock` |
+| 10, 11 | none (new files under `crates/dhruva-engine/src/plugins/`) |
+| 12 | `crates/dhruva-engine/src/lib.rs` (nav) |
+| 13 | `crates/dhruva-engine/Cargo.toml` (cm93), `Cargo.lock` |
+| 14 | none (`crates/dhruva-s52/src/paint.rs` and `lib.rs` are not changed by those branches) |
+| 15 | `app/rust/src/api.rs` + generated `app/lib/src/rust/*` (nav, sheet, cm93), `app/lib/engine/engine_api.dart` (nav, sheet, cm93), `app/test/fakes/fake_engine_api.dart` (nav, sheet, cm93), `app/test/engine_api_test.dart` (nav, sheet), `app/rust/Cargo.toml` (nav) |
+| 16 | `app/lib/settings/settings_screen.dart` (nav), `app/lib/theme.dart` (nav, sheet) |
+| 17 | `app/lib/map/chart_screen.dart` (nav, sheet, cm93), `app/lib/map/chart_sheet.dart` (sheet; created there) |
+| 18 | `app/lib/map/chart_screen.dart` (nav, sheet, cm93), `app/lib/map/overlays.dart` (nav) |
+| 19 | `app/android/app/src/main/AndroidManifest.xml` (nav), `app/rust/src/api.rs` + generated (nav, sheet, cm93). Not shared: `build.gradle.kts`, `app/linux/CMakeLists.txt`, `.github/workflows/*` |
+| 20 | none |
 
-Tasks 1–6 and 8–9 touch only new crates (plus root `Cargo.toml`/`Cargo.lock`
-and `CLAUDE.md` in Task 2) and can start before those merges. Task 17 needs
-the "what shows on the chart" branch merged (its `chart_sheet.dart` holds
-the Overlays part).
+Order: Tasks 1–5 only touch new crates plus root `Cargo.toml`, `Cargo.lock`
+and `CLAUDE.md` (small, line-level conflicts; regenerate `Cargo.lock`
+rather than merge it) and can be built now. Merge **nav** and the built
+part of **sheet** into `main` and rebase before Task 6, because Tasks 6–9
+and 12–13 change the engine crate. Task 17 needs **sheet**'s app part
+merged (it adds rows to `chart_sheet.dart`). **cm93** touches the same
+engine and bridge files; whichever of cm93 and this branch merges second
+rebases.
 
 ## Review Focus
 
@@ -133,23 +159,26 @@ git commit -m "Plugins: Android host spike report" -- docs/superpowers/plans/202
 
 **Files:**
 - Create: `crates/dhruva-plugin-{api,sdk,protocol,host}/Cargo.toml` and `src/lib.rs` (empty modules), each crate's `LICENSE-APACHE` and `LICENSE-MIT` (standard texts), `crates/dhruva-plugin-host/src/main.rs` (prints usage, exits 2)
-- Create: `scripts/check-plugin-licences.sh` — runs `cargo metadata --format-version 1` and fails if any crate in the dependency tree of `dhruva-plugin-host` or `dhruva-plugin-protocol` has a licence expression that is not satisfiable without GPL/LGPL/AGPL/MPL, or is any `dhruva-*` crate other than the four permissive ones
+- Create: `scripts/check-plugin-licences.sh` — runs `cargo metadata --format-version 1` and fails if any crate in the dependency tree of `dhruva-plugin-host` or `dhruva-plugin-protocol` has a licence expression that cannot be satisfied without a GPL, LGPL or AGPL licence (MPL-2.0 and permissive licences pass), or is any `dhruva-*` crate other than the four permissive ones
 - Create: `CONTRIBUTING.md` (or modify if present) — one paragraph: contributions to the four crates are accepted under "Apache-2.0 OR MIT"
 - Modify: root `Cargo.toml` (members), `.github/workflows/rust.yml` (run the script), `CLAUDE.md`
 
 - [ ] **Step 1: Write the failing check.** Add the script and a CI step `- run: scripts/check-plugin-licences.sh`. Run it locally before the crates exist: expect "crate dhruva-plugin-host not found" and exit 1.
-- [ ] **Step 2: Add the crates.** Each `Cargo.toml` sets `license = "Apache-2.0 OR MIT"` (not `license.workspace`). `dhruva-plugin-sdk` is **not** a root workspace member (it builds for `wasm32-wasip2`; it is a path dependency of `plugins/`). Host depends on `wasmtime = { version = "48", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation", "cache"] }` and `dhruva-plugin-protocol`.
+- [ ] **Step 2: Add the crates.** Each `Cargo.toml` sets `license = "Apache-2.0 OR MIT"` (not `license.workspace`). `dhruva-plugin-sdk` is **not** a root workspace member (it builds for `wasm32-wasip2`; it is a path dependency of `plugins/`). Host depends on `wasmtime = { version = "48", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation"] }` (no `cache`: the engine keeps compiled bytes, the host has no files of its own) and `dhruva-plugin-protocol`. Run the licence script against exactly this feature set and record its output in the commit body.
 - [ ] **Step 3: Edit CLAUDE.md.** Under "Code and tests", replace the licence line with:
 
 ```markdown
 - Licence GPL-3.0-or-later. Every source file starts with an SPDX header
-  (`SPDX-License-Identifier: GPL-3.0-or-later`). Two exceptions, decided
-  2026-12-21 (plugin design §11): `crates/dhruva-plugin-api`,
-  `crates/dhruva-plugin-sdk`, `crates/dhruva-plugin-protocol` and
-  `crates/dhruva-plugin-host` (and the Android host library built from it)
-  are `Apache-2.0 OR MIT`; they hold no GPL or OpenCPN code and depend on
-  no GPL crate (`scripts/check-plugin-licences.sh`). OpenCPN code (GPLv2+)
-  may be ported elsewhere; keep its notice and any Apache-2.0 notices.
+  (`SPDX-License-Identifier: GPL-3.0-or-later`). Exception, decided
+  2026-12-21 (plugin design §11): these are `Apache-2.0 OR MIT` and hold
+  no GPL or OpenCPN code: `crates/dhruva-plugin-api`,
+  `crates/dhruva-plugin-sdk`, `crates/dhruva-plugin-protocol`,
+  `crates/dhruva-plugin-host` (and the Android host library built from
+  it), `plugins/`, `docs/plugins/`, and
+  `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt`.
+  The four crates depend on no GPL, LGPL or AGPL crate
+  (`scripts/check-plugin-licences.sh`). OpenCPN code (GPLv2+) may be
+  ported elsewhere; keep its notice and any Apache-2.0 notices.
 ```
 
 Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture" list, one line each.
@@ -166,14 +195,15 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 **Interfaces — Produces:**
 - `pub const PROTOCOL_VERSION: u16 = 1; pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;`
 - `pub struct PluginId(pub String)` (reverse-DNS, ≤ 128 bytes); `pub struct CallId(pub u64)`; `pub struct ReqId(pub u64)`
-- `pub enum ToHost { Hello { version: u16 }, Load { plugin: PluginId, wasm: Vec<u8>, compiled: Option<Vec<u8>>, limits: Limits, first_run: bool, settings_json: String, permissions: Vec<Permission>, data_dir_fd: Option<i32> }, Unload { plugin: PluginId }, Call { id: CallId, plugin: PluginId, call: Call }, Reply { req: ReqId, result: Result<Reply, HostError> }, Cancel { plugin: PluginId, job: u64 }, Pause, Resume, Ping { n: u64 }, Shutdown }`
+- `pub enum ToHost { Hello { version: u16 }, Load { plugin: PluginId, wasm: Vec<u8>, compiled: Option<Vec<u8>>, limits: Limits, first_run: bool, settings_json: String, permissions: Vec<Permission>, data_dir: Option<FdIndex> }, Unload { plugin: PluginId }, Call { id: CallId, plugin: PluginId, call: Call }, Reply { req: ReqId, result: Result<Reply, HostError> }, Cancel { plugin: PluginId, job: u64 }, Pause, Resume, Ping { n: u64 }, Shutdown }`
 - `pub enum FromHost { Hello { version: u16 }, Loaded { plugin: PluginId, offers: Offers, compiled: Option<Vec<u8>> }, LoadFailed { plugin: PluginId, text: String }, CallDone { id: CallId, result: Result<CallOutput, String> }, Fault { plugin: PluginId, kind: FaultKind, text: String }, Request { plugin: PluginId, req: ReqId, request: Request }, Pong { n: u64 } }`
 - `pub enum FaultKind { Trap, Deadline, OutOfMemory, StackOverflow }`
 - `pub struct Limits { memory_bytes: u64, init_ms: u32, quick_ms: u32 }`
 - `pub enum Call { Init, Event(Event), Ui { panel: String, node: String, action: UiAction }, Command { name: String, args: Vec<(String, Value)> }, Job { job: u64, name: String, args: Vec<(String, Value)> } }`
 - `pub enum Request { Log(LogLine), SetLayer(LayerData), RemoveLayer(String), SetPanel { panel: String, tree: UiNode }, UpdateNode { panel: String, node: UiNode }, Notice(Notice), Propose(DraftProposal), ReadFix, ReadRoutes, ReadRoute(String), Fetch(FetchRequest), PickFile { title: String, extensions: Vec<String> }, Progress { job: u64, fraction: Option<f32>, text: String } }`
 - Data types `Event`, `Value`, `UiNode`, `UiAction`, `LayerData`, `Feature`, `Notice`, `DraftProposal`, `FetchRequest`, `Reply`, `Offers`, `Permission`, `HostError` mirror the WIT of Task 4 one-to-one (same names in `snake_case`; `UiNode` is `{ id: String, kind: UiKind, children: Vec<UiNode> }`).
-- `pub fn write_frame<W: Write, M: Serialize>(w: &mut W, m: &M) -> Result<(), FrameError>`; `pub fn read_frame<R: Read, M: DeserializeOwned>(r: &mut R) -> Result<M, FrameError>`; `pub enum FrameError { Io(io::Error), TooLarge(u32), Truncated, Decode(String) }`
+- `pub fn write_frame<W: Write, M: Serialize>(w: &mut W, m: &M) -> Result<(), FrameError>`; `pub fn read_frame<R: Read, M: DeserializeOwned>(r: &mut R) -> Result<M, FrameError>`; `pub enum FrameError { Io(io::Error), TooLarge(u32), Truncated, Decode(String), TooManyFds(usize), UnexpectedFds }`
+- File handles: a message never carries a raw fd number. Fields that pass a handle are `FdIndex(pub u8)`, an index into the frame's ancillary list. `pub fn write_frame_with_fds<M: Serialize>(s: &UnixStream, m: &M, fds: &[BorrowedFd]) -> Result<(), FrameError>` sends the whole frame with `sendmsg` and `SCM_RIGHTS` (via `rustix`, Apache-2.0/MIT); `pub fn read_frame_with_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<(M, Vec<OwnedFd>), FrameError>` uses `recvmsg` with `MSG_CMSG_CLOEXEC`. At most `MAX_FDS_PER_FRAME = 4`. Every received fd is an `OwnedFd`, so any the message does not use is closed when dropped. `Load.data_dir` and `Reply::File(FdIndex)` carry handles; Task 10 (data folder) and Task 13 (picked files) use these functions.
 - `pub fn tree_depth(n: &UiNode) -> usize` — iterative (no recursion), stops counting past 17.
 
 - [ ] **Step 1: Failing tests** in `tests/frame.rs`:
@@ -181,6 +211,9 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
   - `refuses_length_over_cap_before_allocating` — a 4-byte prefix of `MAX_FRAME_BYTES + 1` gives `TooLarge(16_777_217)` and reads no more bytes.
   - `truncated_frame_is_an_error` — prefix 100, 10 bytes follow, EOF → `Truncated`.
   - `garbage_is_decode_error` — 20 random bytes under a valid prefix → `Decode(_)`.
+  - `passed_fd_is_readable_on_far_side` — write a temp file, send its fd with a `Load`, read the same bytes from the received `OwnedFd`.
+  - `extra_fds_are_closed` — send 3 fds with a message that uses 1; the other 2 are closed after the receiver drops them (check with `fcntl(F_GETFD)` failing on their numbers).
+  - `more_than_four_fds_refused` — `TooManyFds(5)`.
   - `deep_tree_depth_is_iterative` — a 100,000-level `UiNode` chain built in a loop gives `tree_depth == 17` without stack overflow (run on a thread with 64 KiB stack).
 - [ ] **Step 2:** `cargo test -p dhruva-plugin-protocol` — FAIL (missing items).
 - [ ] **Step 3: Implement.** Length prefix is `u32` little-endian; `read_frame` checks it against the cap, then `read_exact` into a `Vec` of that length, then `postcard::from_bytes`. `postcard` and `serde` only (both MIT/Apache).
@@ -219,7 +252,7 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 **Interfaces:**
 - Consumes: Task 3 types; Task 4 `target/plugins/*.wasm`.
-- Produces: `pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit>`; `pub struct HostConfig { workers: usize /* default cores-1, min 1 */, epoch_tick: Duration /* 10 ms */, compile_cache: bool }`. Binary: `dhruva-plugin-host --fd 3` sets nice 10 (`libc::setpriority`) then calls `run`.
+- Produces: `pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit>`; `pub struct HostConfig { workers: usize /* default max(2, cores - 1) */, epoch_tick: Duration /* 10 ms */ }`. One worker is always kept for quick calls, so jobs run on `workers - 1` (at least 1).. Binary: `dhruva-plugin-host --fd 3` sets nice 10 (`libc::setpriority`) then calls `run`.
 
 - [ ] **Step 1: Failing tests** in `tests/host.rs` (each loads a plugin with `ToHost::Load`, `Limits { memory_bytes: 128 MiB, init_ms: 5000, quick_ms: 2000 }`):
   - `hello_reports_protocol_version` — `Hello { version: 1 }` back.
@@ -230,8 +263,8 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
   - `memory_cap_traps_the_plugin_only` — `memory-hog` → `Fault { kind: OutOfMemory }` or `LoadFailed`; host still answers `Ping`.
   - `stack_overflow_is_a_fault` — `Fault { kind: StackOverflow }`.
   - `trap_in_init_is_load_failed`.
-  - `ping_answered_while_all_workers_busy` — with `workers = 1`, one `spin-job` running, `Ping` gets `Pong` in < 100 ms.
-  - `quick_worker_kept_free_from_jobs` — with 2 workers and 2 jobs queued, a quick call still runs within its 2 s.
+  - `ping_answered_while_all_workers_busy` — with `workers = 2`, one `spin-job` running and one `spin-quick` call running, `Ping` gets `Pong` in < 100 ms.
+  - `quick_worker_kept_free_from_jobs` — with `workers = 2` and 2 jobs queued (one runs, one waits), a quick call still runs within its 2 s.
   - `undecodable_frame_ends_host_cleanly` — garbage in → `run` returns `Err(HostExit::Protocol)`.
 - [ ] **Step 2:** `cargo test -p dhruva-plugin-host` — FAIL.
 - [ ] **Step 3: Implement.** One `wasmtime::Engine` with `Config::epoch_interruption(true)`, `cranelift_opt_level(Speed)`, `max_wasm_stack(1 MiB)`, `async_support(false)`; worker threads spawned with stack 8 MiB. One `Store<PluginState>` per plugin, `StoreLimitsBuilder::memory_size(limits.memory_bytes)`; `store.set_epoch_deadline(ms / 10)` before each call, counted when the call starts on its worker. A ticker thread calls `engine.increment_epoch()` every 10 ms. A heartbeat thread owns `Ping`→`Pong`. One reader thread decodes frames; one writer thread with a bounded channel (capacity 256) sends frames. Host imports from the plugin become `FromHost::Request`, answered by `ToHost::Reply` (the calling worker blocks on a per-request one-shot channel with the call's own deadline). Map traps: `Trap::Interrupt`→`Deadline`, `Trap::StackOverflow`→`StackOverflow`, memory-limit errors→`OutOfMemory`, others→`Trap`. Compile with `Component::new`; return `component.serialize()` bytes; reload with `unsafe { Component::deserialize(&engine, bytes) }` (bytes, never a file mapping).
@@ -240,11 +273,11 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 6: Plugin store (`plugins.sqlite`)
+### Task 6: Plugin store (`plugins.sqlite`) ⚠ shared files (engine `lib.rs`, engine `Cargo.toml`)
 
 **Files:**
 - Create: `crates/dhruva-engine/src/plugins/{mod.rs,store.rs}`, `crates/dhruva-engine/tests/plugin_store.rs`
-- Modify: `crates/dhruva-engine/src/lib.rs` (`mod plugins;` and re-exports) ⚠ shared files (`lib.rs`), `crates/dhruva-engine/Cargo.toml` (dep on `dhruva-plugin-protocol`)
+- Modify: `crates/dhruva-engine/src/lib.rs` (`mod plugins;` and re-exports), `crates/dhruva-engine/Cargo.toml` (dep on `dhruva-plugin-protocol`)
 
 **Interfaces — Produces:**
 - `pub struct PluginStore` — opens `<data_dir>/plugins.sqlite` on its own `rusqlite::Connection` behind its own `Mutex` (never `core`).
@@ -257,10 +290,11 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 7: Supervisor, launcher and untrusted-message checks ⚠ shared files (`engine.rs`)
+### Task 7: Supervisor, launcher and untrusted-message checks ⚠ shared files (`engine.rs`, engine `Cargo.toml`)
 
 **Files:**
 - Create: `crates/dhruva-engine/src/plugins/{supervisor.rs,launcher.rs,validate.rs,engine_api.rs}`, `crates/dhruva-engine/tests/plugin_supervisor.rs`, `crates/dhruva-engine/tests/support/fake_host.rs`
+- Modify: `crates/dhruva-engine/Cargo.toml` (optional dep `dhruva-plugin-host` behind feature `in-process-host`; enabled in `[dev-dependencies]` for tests)
 - Modify: `crates/dhruva-engine/src/engine.rs` — only: a field `plugins: Option<Arc<PluginManager>>` in `Inner`, built at the end of `Engine::open` from new `EngineConfig` fields, shut down in `Drop for Inner`; `EngineEvent::Plugins(PluginEvent)` variant.
 
 **Interfaces:**
@@ -294,9 +328,10 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 8: Package checks and signatures
+### Task 8: Package checks and signatures ⚠ shared files (engine `Cargo.toml`)
 
 **Files:**
+- Modify: `crates/dhruva-engine/Cargo.toml` (`zip`, `sha2`, `ed25519-dalek`, `toml`, `semver`, `psl`)
 - Create: `crates/dhruva-engine/src/plugins/package.rs`, `crates/dhruva-engine/tests/plugin_package.rs`, `crates/dhruva-engine/tests/fixtures/plugins/` (made by a test helper, not committed binaries), `scripts/pack-plugin.sh` (builds a `.dhruvaplugin` from a directory; signs with `minisign -E` when `-k key` is given)
 
 **Interfaces — Produces:**
@@ -312,10 +347,10 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 9: Install, update, remove, compile cache
+### Task 9: Install, update, remove, compile cache ⚠ shared files (engine `Cargo.toml`)
 
 **Files:**
-- Modify: `crates/dhruva-engine/src/plugins/{mod.rs,engine_api.rs}`
+- Modify: `crates/dhruva-engine/src/plugins/{mod.rs,engine_api.rs}`, `crates/dhruva-engine/Cargo.toml` (`hmac`, `getrandom`)
 - Create: `crates/dhruva-engine/tests/plugin_install.rs`
 
 **Interfaces — Produces** (`impl Engine`, in `plugins/engine_api.rs`):
@@ -323,7 +358,7 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 - `pub fn plugin_install(&self, token: u64, turn_on: bool) -> Result<()>` — copies the package to `<data>/plugins/<id>/package.dhruvaplugin`, creates the data folder `<data>/plugins/<id>/data`, asks the host to compile, stores the compiled bytes in `<data>/plugins/<id>/compiled.bin` with an HMAC-SHA256 over (bytes, sha256, wasmtime version, CPU triple) keyed by `<data>/plugins/cache.key` (32 random bytes, created once, mode 0600).
 - `pub fn plugin_remove(&self, id: &str) -> Result<()>`; `pub fn plugin_set_on(&self, id: &str, on: bool) -> Result<()>`; `pub fn plugins(&self) -> Vec<PluginInfo>`; `pub fn plugins_set_master(&self, on: bool)`; `pub fn plugin_revoke(&self, id: &str, p: Permission, revoked: bool) -> Result<()>`; `pub fn plugins_clear_compiled(&self)`.
 - `PluginInfo { id, name, version, author, licence, signed: bool, key_fingerprint: Option<String> /* 8 hex groups of 4 */, state: PluginState, permissions: Vec<(Permission, String, bool /*granted*/ )>, memory_bytes, storage_used_bytes, storage_bytes, built_in: bool, host: HostKind, notices_muted: bool }`
-- Built-in plugins: a list compiled into the app (stage 4: none shipped; `range-rings` is a sample, not built in). `built_in` packages are verified against the project key constant `PROJECT_KEY: [u8; 32]` (generated in this task, public key committed; the secret is held by the maintainer, not in the repo).
+- Built-in plugins: none in stage 4 (`range-rings` is a sample, not built in). `PluginInfo.built_in` is always `false` for now. No project signing key is made in this plan: who holds it is the user's decision, to be taken when the first built-in plugin ships (stage 5).
 
 - [ ] **Step 1: Failing tests** (with `InProcessLauncher`, `range-rings.wasm` packed by `scripts/pack-plugin.sh` in a test helper):
   - `install_then_running_offers_layer`
@@ -372,11 +407,11 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 12: Drafts queue
+### Task 12: Drafts queue ⚠ shared files (engine `lib.rs`)
 
 **Files:**
 - Create: `crates/dhruva-engine/src/drafts.rs`, `crates/dhruva-engine/tests/drafts.rs`
-- Modify: `crates/dhruva-engine/src/lib.rs` ⚠ shared files
+- Modify: `crates/dhruva-engine/src/lib.rs`
 
 **Interfaces — Produces:**
 - `pub enum DraftSource { Plugin(String) }` (stage 6 adds `Ai(String)`).
@@ -391,7 +426,7 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 
 ---
 
-### Task 13: Network broker, user-picked files and jobs
+### Task 13: Network broker, user-picked files and jobs ⚠ shared files (engine `Cargo.toml`)
 
 **Files:**
 - Create: `crates/dhruva-engine/src/plugins/{net.rs,files.rs}`, `crates/dhruva-engine/tests/plugin_net.rs`
@@ -402,7 +437,7 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 - `pub trait Resolver: Send + Sync { fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<IpAddr>>; }` with the system resolver as default; `EngineConfig.test_resolver` (doc-hidden) for tests.
 - `net::address_allowed(ip: IpAddr) -> bool` — false for loopback, unspecified, link-local, RFC 1918, `fc00::/7`, `100.64.0.0/10`, multicast, broadcast, documentation ranges, IPv4-mapped forms of these.
 - Rules: HTTPS only unless the manifest host rule says `http`; connect to the checked IP (pinned); each redirect re-checked (host list + address), ≤ 5; no cookies, no env proxy; connect timeout 30 s, whole request 10 min for files; 4 at once per plugin; file downloads go to `<data>/plugins/<id>/data/<name>.part` then renamed; counted against the folder quota; the master "Plugins may use the internet" switch and the per-plugin `Network` revoke are checked at start and between chunks.
-- Files: `PickFile` → `PluginEvent::PickFile { plugin, req, title, extensions }` to the app; `pub fn plugin_file_picked(&self, req: u64, path: Option<PathBuf>)` (Linux) / `plugin_file_picked_fd(req, fd)` (Android) — the engine opens read-only and passes the handle, or `Reply::Cancelled`.
+- Files: `PickFile` → `PluginEvent::PickFile { plugin, req, title, extensions }` to the app; `pub fn plugin_file_picked(&self, req: u64, path: Option<PathBuf>)` (Linux) / `plugin_file_picked_fd(req, fd)` (Android) — the engine opens it read-only and answers `Reply::File(FdIndex)` with the handle in the frame (`write_frame_with_fds`), or `Reply::Cancelled`.
 - Jobs: `Progress` requests become a `Progress` node update in the plugin's panel; `pub fn plugin_cancel_job(&self, id: &str, job: u64)`.
 
 - [ ] **Step 1: Failing tests** (a local HTTPS test server on 127.0.0.1 with a self-signed cert trusted only by the test config, reached via `test_resolver` mapping `tiles.example.org` → 127.0.0.1 **and** a test-only allow of that one address):
@@ -416,7 +451,7 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 **Files:**
 - Create: `crates/dhruva-engine/src/plugins/layers.rs`, `crates/dhruva-engine/tests/plugin_layers.rs`
 - Modify: `crates/dhruva-s52/src/paint.rs` — add `pub fn paint_with_palette(list: &DrawList, palette: &[[u8; 4]], lib: &Library, mode: ColourMode, px_per_mm: f32, canvas: &mut Pixmap)`; `paint` becomes a call to it with the library's table. Add `pub fn plugin_palette(mode: ColourMode) -> Vec<[u8; 4]>` in a new `crates/dhruva-s52/src/plugin_palette.rs` (indices = `ColourRole` order: primary, secondary, muted, good, caution, danger, ramp0…ramp9).
-- Modify: `crates/dhruva-engine/src/engine.rs` — `render_tile_with_vectors` also paints the plugin layers that are on, above the chart list, with `paint_with_palette` ⚠ shared files.
+- Do not change `render_tile_with_vectors`: the chart path never waits on plugin work. Add instead, in `plugins/engine_api.rs`, `pub fn render_tile_with_plugin_layers(&self, z: u8, x: u32, y: u32, mode: ColourMode, px_per_mm: f32) -> Result<Vec<u8>>`, which calls `render_tile_with_vectors` and then paints the plugin layers that are on, above it, with `paint_with_palette` (headless use and tests only).
 
 **Interfaces — Produces:**
 - `pub fn plugin_layers(&self) -> Vec<PluginLayerInfo>` (`{ plugin, layer, name, on, opacity, stopped: bool }`); `pub fn plugin_layer_tile(&self, plugin: &str, layer: &str, z: u8, x: u32, y: u32, px_per_mm: f32) -> Result<Option<Arc<Vec<u8>>>>` (a `DDL2` draw list whose colour ids index `plugin_palette`); `pub fn plugin_palette(&self, mode: ColourMode) -> Vec<u8>`; `pub fn set_plugin_layer(&self, plugin: &str, layer: &str, on: bool, opacity: f32) -> Result<()>` (opacity 0.1..=1.0).
@@ -427,12 +462,12 @@ Also add `crates/dhruva-plugin-*` and `plugins/` to the "Layout and architecture
 - Tiling runs on an engine plugin worker pool of 2 threads with a 500 ms budget per tile; over budget → `Ok(None)` and a log line.
 - Symbols: `PluginSymbol` expanded to `Line`/`Triangles` items at 6 mm (arrow, barb, dot, cross, flag, boat); `S52(id)` passed as `Symbol` items.
 
-- [ ] **Step 1: Failing tests:** `layer_tiles_contain_features_in_that_tile_only`, `huge_layer_is_refused_and_struck` (`bad/huge-layer`), `area_alpha_capped_day_and_night`, `user_opacity_applied`, `night_palette_has_no_white_or_blue`, `layer_update_never_touches_chart_cache` (vector-tile cache entry count and hit for a chart tile unchanged after 100 layer updates), `layer_updates_limited_to_one_per_second`, `headless_tile_includes_plugin_layer` (`render_tile_with_vectors` pixel under a ring is the `primary` colour), `stopped_plugin_layer_kept_and_marked`, `turned_off_plugin_layer_removed`, `tile_over_budget_returns_none`.
+- [ ] **Step 1: Failing tests:** `layer_tiles_contain_features_in_that_tile_only`, `huge_layer_is_refused_and_struck` (`bad/huge-layer`), `area_alpha_capped_day_and_night`, `user_opacity_applied`, `night_palette_has_no_white_or_blue`, `layer_update_never_touches_chart_cache` (vector-tile cache entry count and hit for a chart tile unchanged after 100 layer updates), `layer_updates_limited_to_one_per_second`, `headless_tile_includes_plugin_layer` (`render_tile_with_plugin_layers` pixel under a ring is the `primary` colour; `render_tile_with_vectors` output unchanged), `stopped_plugin_layer_kept_and_marked`, `turned_off_plugin_layer_removed`, `tile_over_budget_returns_none`.
 - [ ] **Step 2–4.** **Step 5: Commit** `Plugins: vector layers drawn by the engine`.
 
 ---
 
-### Task 15: Bridge, EngineApi and FakeEngineApi ⚠ shared files (`api.rs` + generated, `engine_api.dart`, `fake_engine_api.dart`, `engine_api_test.dart`)
+### Task 15: Bridge, EngineApi and FakeEngineApi ⚠ shared files (`api.rs` + generated, `engine_api.dart`, `fake_engine_api.dart`, `engine_api_test.dart`, `app/rust/Cargo.toml`)
 
 **Files:**
 - Modify: `app/rust/src/api.rs` (DTOs and `DhruvaEngine` methods mirroring Tasks 9–14), generated files via codegen, `app/lib/engine/engine_api.dart`, `app/test/fakes/fake_engine_api.dart`, `app/test/engine_api_test.dart`
@@ -507,12 +542,12 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 
 ---
 
-### Task 19: Ship the host on Linux and Android ⚠ shared files (`AndroidManifest.xml`, `build.gradle.kts`, `app/linux/CMakeLists.txt`, CI workflows)
+### Task 19: Ship the host on Linux and Android ⚠ shared files (`AndroidManifest.xml`, `api.rs` + generated)
 
 **Files:**
 - Modify: `app/linux/CMakeLists.txt` — build `-p dhruva-plugin-host --bin dhruva-plugin-host` and install it to the bundle's `lib/` next to `libdhruva_bridge.so`
 - Modify: `app/android/app/build.gradle.kts` — the cargo-ndk task also builds `-p dhruva-plugin-host --lib` (`libdhruva_plugin_host.so`) with `RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384`
-- Create: `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/{PluginHostService.kt,PluginHostShim.kt}` (licence `Apache-2.0 OR MIT`, they run in the host process), and a host-process-safe `Application` per Task 1's finding
+- Create: `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt` (`Apache-2.0 OR MIT`: it runs in the host process) and `PluginHostShim.kt` (GPL: it runs in the app process), and a host-process-safe `Application` per Task 1's finding
 - Modify: `app/android/app/src/main/AndroidManifest.xml` — two services, `:pluginhost` and `:pluginhost2`, both `isolatedProcess="true" exported="false"`
 - Modify: `crates/dhruva-plugin-host/src/lib.rs` — `#[no_mangle] extern "system" fn Java_org_dhruvanav_dhruva_plugins_PluginHostService_runHost(env, class, fd: jint)` (the `jni` crate is MIT/Apache)
 - Modify: `app/rust/src/api.rs` — an `AndroidLauncher` (`HostLauncher`) calling `PluginHostShim.launch(kind): Int` / `kill(kind)` / `exitReason(kind)` through the shim chosen in Task 1
