@@ -107,6 +107,8 @@ pub(crate) struct Tides {
     dir: PathBuf,
     /// The engine is gone: a running load stops writing and swapping.
     closed: AtomicBool,
+    /// Test hook: no tide library; `reload` does nothing.
+    off: AtomicBool,
     lib: RwLock<Arc<TideLibrary>>,
     state: Mutex<State>,
     changed: Condvar,
@@ -311,6 +313,7 @@ impl Tides {
         Tides {
             dir: data_dir,
             closed: AtomicBool::new(false),
+            off: AtomicBool::new(false),
             lib: RwLock::new(Arc::new(TideLibrary::load(&[]).0)),
             state: Mutex::new(State {
                 sources: Vec::new(),
@@ -329,6 +332,11 @@ impl Tides {
         self.closed.store(true, Ordering::Relaxed);
     }
 
+    /// Switch the tide library off for good: no load ever starts.
+    pub(crate) fn disable(&self) {
+        self.off.store(true, Ordering::Relaxed);
+    }
+
     fn user_dir(&self) -> PathBuf {
         self.dir.join(USER_DIR)
     }
@@ -342,6 +350,9 @@ impl Tides {
     /// Ask for a load of `cfg`. Returns at once; `loading` is set before
     /// this returns.
     fn reload(self: &Arc<Self>, cfg: Config, notify: Notify) {
+        if self.off.load(Ordering::Relaxed) {
+            return;
+        }
         let mut st = lock(&self.state);
         st.sources = plan(&cfg, &st.sources);
         st.latest = Some(cfg);

@@ -24,6 +24,7 @@ fn config(dir: &Path) -> EngineConfig {
         clock: Some(Arc::new(now)),
         no_tick_thread: true,
         prepared_cache_bytes: None,
+        no_tides: false,
     }
 }
 
@@ -605,4 +606,35 @@ fn a_huge_harmonic_cannot_replace_a_listed_one() {
     let err = e.add_tide_files(&[h]).unwrap_err().to_string();
     assert!(err.contains("too large"), "{err}");
     assert_eq!(user_files(dir.path()), before);
+}
+
+#[test]
+fn no_tides_starts_no_load_and_sends_no_event() {
+    let dir = TempDir::new().unwrap();
+    let e = Engine::open(EngineConfig {
+        no_tides: true,
+        ..config(dir.path())
+    })
+    .unwrap();
+    let rx = e.subscribe();
+    assert!(e.tide_sources().is_empty());
+    assert!(e.wait_for_tides(StdDuration::from_millis(50)));
+    assert!(e.tide_stations_in(sf_bay(), now(), 300).is_empty());
+    // Nothing is written either, and a later change does not start a load.
+    assert!(!dir.path().join("data/builtin-tides").exists());
+    e.add_tide_files(&[fixtures().join("small.IDX")]).unwrap();
+    assert!(!wait_event_for(&rx, StdDuration::from_secs(2)));
+    assert!(e.tide_sources().is_empty());
+}
+
+fn wait_event_for(rx: &Receiver<EngineEvent>, t: StdDuration) -> bool {
+    let end = std::time::Instant::now() + t;
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(EngineEvent::TidesChanged) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }

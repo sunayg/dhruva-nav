@@ -46,6 +46,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         clock: Some(Arc::new(move || c.now())),
         no_tick_thread: true,
         prepared_cache_bytes: None,
+        no_tides: true,
     }
 }
 

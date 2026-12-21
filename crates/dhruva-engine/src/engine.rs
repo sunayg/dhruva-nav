@@ -201,6 +201,10 @@ pub struct EngineConfig {
     /// tile.
     #[doc(hidden)]
     pub prepared_cache_bytes: Option<usize>,
+    /// Test hook: no tide library. No load thread starts, tide queries are
+    /// empty and no `TidesChanged` is sent.
+    #[doc(hidden)]
+    pub no_tides: bool,
 }
 
 impl EngineConfig {
@@ -211,6 +215,7 @@ impl EngineConfig {
             clock: None,
             no_tick_thread: false,
             prepared_cache_bytes: None,
+            no_tides: false,
         }
     }
 }
@@ -819,6 +824,9 @@ impl Engine {
             let mut c = lock(&inner.charts);
             c.errors.push((PathBuf::new(), msg));
             c.first_scan_done = true;
+        }
+        if cfg.no_tides {
+            inner.tides.disable();
         }
         inner
             .tides
