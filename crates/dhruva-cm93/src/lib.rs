@@ -6,6 +6,7 @@ mod decode;
 mod dict;
 mod error;
 mod file;
+mod parse;
 
 pub use decode::decode_in_place;
 #[doc(hidden)]
@@ -13,3 +14,5 @@ pub use decode::{DECODE, ENCODE, encode_in_place};
 pub use dict::{AttrType, Dictionary};
 pub use error::Cm93Error;
 pub use file::{MAX_CELL_BYTES, read_cell_file};
+#[doc(hidden)]
+pub use parse::{Header, RawCell, RawObject, parse};
