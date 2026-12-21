@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
@@ -57,8 +58,9 @@ pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Config {
-    /// Paths of the user's copies, in priority order.
-    user: Vec<PathBuf>,
+    /// File names of the user's copies in `user-tides/`, in priority
+    /// order. A name, not a path, so the data folder can move.
+    user: Vec<String>,
     /// Keys of the built-in sources that are switched off.
     builtin_off: Vec<String>,
 }
@@ -79,7 +81,10 @@ fn read_list<T: serde::de::DeserializeOwned>(s: &dyn Settings, key: &str, what: 
 
 fn read_config(s: &dyn Settings) -> Config {
     Config {
-        user: read_list(s, KEY_FILES, "tide files"),
+        user: read_list::<String>(s, KEY_FILES, "tide files")
+            .iter()
+            .map(|p| file_name(Path::new(p)))
+            .collect(),
         builtin_off: read_list(s, KEY_BUILTIN_OFF, "tide switches"),
     }
 }
@@ -100,6 +105,8 @@ struct State {
 
 pub(crate) struct Tides {
     dir: PathBuf,
+    /// The engine is gone: a running load stops writing and swapping.
+    closed: AtomicBool,
     lib: RwLock<Arc<TideLibrary>>,
     state: Mutex<State>,
     changed: Condvar,
@@ -114,10 +121,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn file_name(p: &Path) -> String {
     p.file_name()
         .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into())
-}
-
-fn key_of(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
 }
 
 fn placeholder(key: String, name: String, builtin: bool, enabled: bool) -> TideSourceInfo {
@@ -138,12 +141,12 @@ fn placeholder(key: String, name: String, builtin: bool, enabled: bool) -> TideS
 fn plan(cfg: &Config, old: &[TideSourceInfo]) -> Vec<TideSourceInfo> {
     let mut out = Vec::new();
     for p in &cfg.user {
-        let key = key_of(p);
+        let key = p.clone();
         out.push(
             old.iter()
                 .find(|i| i.key == key)
                 .cloned()
-                .unwrap_or_else(|| placeholder(key, file_name(p), false, true)),
+                .unwrap_or_else(|| placeholder(key, p.clone(), false, true)),
         );
     }
     for (key, name, _, _) in builtin_files() {
@@ -162,9 +165,14 @@ fn plan(cfg: &Config, old: &[TideSourceInfo]) -> Vec<TideSourceInfo> {
 /// Write `bytes` to `path` unless it holds them already: beside, then
 /// rename, so a kill mid-write leaves the old file or none.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // A name no other writer uses, so a load that outlives its engine
+    // cannot clash with the next one.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".{}-{n}.tmp", std::process::id());
     let tmp = match path.file_name() {
-        Some(n) => path.with_file_name(format!("{}.tmp", n.to_string_lossy())),
-        None => path.with_extension("tmp"),
+        Some(f) => path.with_file_name(format!("{}{suffix}", f.to_string_lossy())),
+        None => path.with_extension(suffix.trim_start_matches('.')),
     };
     let r = (|| {
         let mut f = fs::File::create(&tmp)?;
@@ -187,14 +195,25 @@ fn ensure_builtin(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_file(path, bytes)
 }
 
+/// Make one folder, never its parents: a data folder that was removed (the
+/// engine is gone) is not brought back.
+fn make_dir(p: &Path) -> std::io::Result<()> {
+    match fs::create_dir(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && p.is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Write the built-in files that are switched on and load every source.
-fn load_all(dir: &Path, cfg: &Config) -> (TideLibrary, Vec<TideSourceInfo>) {
+/// Nothing is written once `closed` is set.
+fn load_all(dir: &Path, cfg: &Config, closed: &AtomicBool) -> (TideLibrary, Vec<TideSourceInfo>) {
     let builtin_dir = dir.join(BUILTIN_DIR);
     let dir_error = if builtin_files()
         .iter()
         .any(|(k, ..)| !cfg.builtin_off.iter().any(|o| o == k))
     {
-        fs::create_dir_all(&builtin_dir)
+        make_dir(&builtin_dir)
             .err()
             .map(|e| format!("cannot write {}: {e}", builtin_dir.display()))
     } else {
@@ -208,9 +227,9 @@ fn load_all(dir: &Path, cfg: &Config) -> (TideLibrary, Vec<TideSourceInfo>) {
     let mut skipped: Vec<Option<String>> = Vec::new();
     for p in &cfg.user {
         specs.push(SourceSpec {
-            key: key_of(p),
-            name: file_name(p),
-            path: p.clone(),
+            key: p.clone(),
+            name: p.clone(),
+            path: dir.join(USER_DIR).join(p),
         });
         skipped.push(None);
     }
@@ -222,6 +241,7 @@ fn load_all(dir: &Path, cfg: &Config) -> (TideLibrary, Vec<TideSourceInfo>) {
         let path = builtin_dir.join(file);
         let written = match &dir_error {
             Some(e) => Err(e.clone()),
+            None if closed.load(Ordering::Relaxed) => Err("engine closed".into()),
             None => ensure_builtin(&path, bytes)
                 .map_err(|e| format!("cannot write {}: {e}", path.display())),
         };
@@ -281,6 +301,7 @@ impl Tides {
     pub(crate) fn new(data_dir: PathBuf) -> Tides {
         Tides {
             dir: data_dir,
+            closed: AtomicBool::new(false),
             lib: RwLock::new(Arc::new(TideLibrary::load(&[]).0)),
             state: Mutex::new(State {
                 sources: Vec::new(),
@@ -291,6 +312,12 @@ impl Tides {
             changed: Condvar::new(),
             edit: Mutex::new(()),
         }
+    }
+
+    /// Called when the engine is dropped. The load thread is not joined
+    /// (a drop must stay quick); it stops at its next step.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
     }
 
     fn user_dir(&self) -> PathBuf {
@@ -333,6 +360,9 @@ impl Tides {
 
     fn load_loop(&self, notify: Notify) {
         loop {
+            if self.closed.load(Ordering::Relaxed) {
+                return;
+            }
             let Some(cfg) = lock(&self.state).latest.take() else {
                 let mut st = lock(&self.state);
                 st.running = false;
@@ -340,7 +370,7 @@ impl Tides {
                 self.changed.notify_all();
                 return;
             };
-            let loaded = catch_unwind(AssertUnwindSafe(|| load_all(&self.dir, &cfg)));
+            let loaded = catch_unwind(AssertUnwindSafe(|| load_all(&self.dir, &cfg, &self.closed)));
             let (lib, infos) = loaded.unwrap_or_else(|_| {
                 let mut infos = plan(&cfg, &[]);
                 for i in &mut infos {
@@ -350,6 +380,9 @@ impl Tides {
                 }
                 (TideLibrary::load(&[]).0, infos)
             });
+            if self.closed.load(Ordering::Relaxed) {
+                return;
+            }
             let more = {
                 let mut st = lock(&self.state);
                 *self.lib.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(lib);
@@ -431,8 +464,10 @@ impl Tides {
     }
 
     /// Copy the files into `user-tides/` and load them. Files already in the
-    /// list (same content) are not added again. The first failure is
-    /// returned after the other files were handled.
+    /// list (same content) are not added again. An IDX takes the HARMONIC
+    /// file picked with it (found by name, in any folder) or the one beside
+    /// it; a HARMONIC file picked later completes a listed IDX. The first
+    /// failure is returned after the other files were handled.
     pub(crate) fn add_files(
         self: &Arc<Self>,
         paths: &[PathBuf],
@@ -445,14 +480,44 @@ impl Tides {
         fs::create_dir_all(&dir).map_err(|e| {
             EngineError::InvalidInput(format!("cannot create {}: {e}", dir.display()))
         })?;
+        // The HARMONIC file of each picked IDX, from the same pick.
+        let mut harmonic_of: Vec<Option<&Path>> = vec![None; paths.len()];
+        let mut is_companion = vec![false; paths.len()];
+        for (i, p) in paths.iter().enumerate().filter(|(_, p)| is_idx(p)) {
+            let want = p.file_stem();
+            let found = paths
+                .iter()
+                .enumerate()
+                .find(|(j, q)| *j != i && !is_idx(q) && q.file_name() == want);
+            if let Some((j, q)) = found {
+                harmonic_of[i] = Some(q);
+                is_companion[j] = true;
+            }
+        }
         let mut first_err = None;
         let before = cfg.user.len();
-        for p in paths {
-            // The HARMONIC file picked with its IDX is copied with it.
-            if paths.iter().any(|q| companion(q).as_deref() == Some(p)) {
+        let mut completed = false;
+        for (i, p) in paths.iter().enumerate() {
+            if is_companion[i] {
                 continue;
             }
-            match copy_in(p, &dir, &cfg.user) {
+            let r = if is_idx(p) {
+                let listed: Vec<PathBuf> = cfg.user.iter().map(|n| dir.join(n)).collect();
+                copy_in(p, harmonic_of[i], &dir, &listed)
+            } else {
+                match self.complete_listed(p, &cfg, &dir) {
+                    Ok(Some(wrote)) => {
+                        completed |= wrote;
+                        continue;
+                    }
+                    Ok(None) => {
+                        let listed: Vec<PathBuf> = cfg.user.iter().map(|n| dir.join(n)).collect();
+                        copy_in(p, None, &dir, &listed)
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            match r {
                 Ok(Some(copy)) => cfg.user.push(copy),
                 Ok(None) => {}
                 Err(e) => {
@@ -462,9 +527,34 @@ impl Tides {
         }
         if cfg.user.len() != before {
             save(settings, KEY_FILES, &cfg.user)?;
+        }
+        if cfg.user.len() != before || completed {
             self.reload(cfg, notify);
         }
         first_err.map_or(Ok(()), Err)
+    }
+
+    /// A picked non-IDX file that is the missing HARMONIC file of a listed
+    /// IDX becomes that file. `Some(true)`: written; `Some(false)`: it is
+    /// there already; `None`: not a companion of any listed IDX.
+    fn complete_listed(&self, p: &Path, cfg: &Config, dir: &Path) -> Result<Option<bool>> {
+        for name in cfg.user.iter().filter(|n| is_idx(Path::new(n))) {
+            let comp = dir.join(name).with_extension("");
+            if comp.file_name() != p.file_name() {
+                continue;
+            }
+            let bytes = fs::read(p).map_err(|e| {
+                EngineError::InvalidInput(format!("cannot read {}: {e}", p.display()))
+            })?;
+            if comp.exists() {
+                return Ok(Some(false));
+            }
+            write_file(&comp, &bytes).map_err(|e| {
+                EngineError::InvalidInput(format!("cannot write {}: {e}", comp.display()))
+            })?;
+            return Ok(Some(true));
+        }
+        Ok(None)
     }
 
     pub(crate) fn remove(
@@ -480,28 +570,37 @@ impl Tides {
                 "built-in tide data cannot be removed".into(),
             ));
         }
-        let Some(n) = cfg.user.iter().position(|p| key_of(p) == key) else {
+        let Some(n) = cfg.user.iter().position(|p| p == key) else {
             return Err(EngineError::NotFound);
         };
         let gone = cfg.user.remove(n);
         save(settings, KEY_FILES, &cfg.user)?;
-        self.reload(cfg, notify);
-        // Only our own copies are deleted.
+        // Only our own copies are deleted, and not one that another listed
+        // source uses (as its file or as its HARMONIC file).
         let dir = self.user_dir();
-        let mut doomed = vec![gone.clone()];
-        doomed.extend(companion(&gone));
+        let mut keep: Vec<PathBuf> = Vec::new();
+        for o in &cfg.user {
+            let o = dir.join(o);
+            keep.extend(companion(&o));
+            keep.push(o);
+        }
+        self.reload(cfg, notify);
+        let own = dir.join(&gone);
+        let mut doomed = vec![own.clone()];
+        doomed.extend(companion(&own));
         let mut err = None;
         for f in doomed {
-            if f.parent() == Some(dir.as_path()) {
-                match fs::remove_file(&f) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        err.get_or_insert(EngineError::Store(format!(
-                            "cannot delete {}: {e}",
-                            f.display()
-                        )));
-                    }
+            if keep.contains(&f) {
+                continue;
+            }
+            match fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    err.get_or_insert(EngineError::Store(format!(
+                        "cannot delete {}: {e}",
+                        f.display()
+                    )));
                 }
             }
         }
@@ -517,7 +616,7 @@ impl Tides {
     ) -> Result<()> {
         let _edit = lock(&self.edit);
         let mut cfg = read_config(settings);
-        let Some(n) = cfg.user.iter().position(|p| key_of(p) == key) else {
+        let Some(n) = cfg.user.iter().position(|p| p == key) else {
             return Err(EngineError::NotFound);
         };
         let m = if up { n.checked_sub(1) } else { Some(n + 1) };
@@ -559,9 +658,16 @@ impl Tides {
     }
 }
 
-/// Copy one picked file (and its HARMONIC file, for an IDX) into `dir`.
-/// `None`: a file with the same content is listed already.
-fn copy_in(src: &Path, dir: &Path, listed: &[PathBuf]) -> Result<Option<PathBuf>> {
+/// Copy one picked file (and its HARMONIC file, for an IDX) into `dir`;
+/// returns the name of the copy. `None`: a file with the same content is
+/// listed already. `harmonic`: the HARMONIC file picked with it, if any
+/// (else the one beside it is used).
+fn copy_in(
+    src: &Path,
+    harmonic: Option<&Path>,
+    dir: &Path,
+    listed: &[PathBuf],
+) -> Result<Option<String>> {
     let read = |p: &Path| {
         fs::read(p)
             .map_err(|e| EngineError::InvalidInput(format!("cannot read {}: {e}", p.display())))
@@ -570,9 +676,10 @@ fn copy_in(src: &Path, dir: &Path, listed: &[PathBuf]) -> Result<Option<PathBuf>
     if listed.iter().any(|l| same_bytes(l, &bytes)) {
         return Ok(None);
     }
-    let harmonic = match companion(src) {
-        Some(h) if h.is_file() => Some(read(&h)?),
-        _ => None,
+    let beside = companion(src).filter(|h| h.is_file());
+    let harmonic = match harmonic.map(Path::to_path_buf).or(beside) {
+        Some(h) => Some(read(&h)?),
+        None => None,
     };
     let stem = src
         .file_stem()
@@ -581,7 +688,7 @@ fn copy_in(src: &Path, dir: &Path, listed: &[PathBuf]) -> Result<Option<PathBuf>
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    let taken = |name: &str| dir.join(name).exists() || dir.join(format!("{name}.tmp")).exists();
+    let taken = |name: &str| dir.join(name).exists();
     let is_idx_src = is_idx(src);
     // A name not used yet; an IDX and its HARMONIC file share the stem.
     let mut n = 0;
@@ -614,5 +721,45 @@ fn copy_in(src: &Path, dir: &Path, listed: &[PathBuf]) -> Result<Option<PathBuf>
         }
         return Err(e);
     }
-    Ok(Some(target))
+    Ok(Some(idx_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn make_dir_does_not_recreate_parents() {
+        let t = tempfile::tempdir().unwrap();
+        let gone = t.path().join("data").join("builtin-tides");
+        assert!(make_dir(&gone).is_err());
+        assert!(!t.path().join("data").exists());
+        let ok = t.path().join("one");
+        make_dir(&ok).unwrap();
+        make_dir(&ok).unwrap();
+        // A file in the way is an error.
+        let f = t.path().join("file");
+        fs::write(&f, b"x").unwrap();
+        assert!(make_dir(&f).is_err());
+    }
+
+    #[test]
+    fn closed_load_writes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let closed = AtomicBool::new(true);
+        let (_, infos) = load_all(t.path(), &Config::default(), &closed);
+        assert_eq!(infos.len(), 2);
+        assert!(infos.iter().all(|i| i.error.is_some()));
+        let files = fs::read_dir(t.path().join(BUILTIN_DIR)).map_or(0, |d| d.count());
+        assert_eq!(files, 0);
+    }
+
+    #[test]
+    fn temp_names_are_unique() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a");
+        write_file(&p, b"1").unwrap();
+        write_file(&p, b"2").unwrap();
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+    }
 }

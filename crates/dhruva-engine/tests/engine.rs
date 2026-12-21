@@ -76,7 +76,25 @@ fn fix_at(pos: LatLon, clock: &FakeClock) -> PositionFix {
 }
 
 fn drain(rx: &Receiver<EngineEvent>) -> Vec<EngineEvent> {
-    rx.try_iter().collect()
+    rx.try_iter()
+        .filter(|e| *e != EngineEvent::TidesChanged)
+        .collect()
+}
+
+/// The next event that is not `TidesChanged` (the tide library may load at
+/// any time after open).
+fn recv_event(
+    rx: &Receiver<EngineEvent>,
+    timeout: std::time::Duration,
+) -> Result<EngineEvent, std::sync::mpsc::RecvTimeoutError> {
+    let end = std::time::Instant::now() + timeout;
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left)? {
+            EngineEvent::TidesChanged => {}
+            ev => return Ok(ev),
+        }
+    }
 }
 
 #[test]
@@ -568,7 +586,7 @@ fn tick_thread_runs_and_drop_does_not_hang() {
         cog_deg: 0.0,
     }));
     // The tick thread produces a simulator fix about once a second.
-    let ev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let ev = recv_event(&rx, std::time::Duration::from_secs(5)).unwrap();
     assert!(matches!(ev, EngineEvent::Fix(_)));
     let t = std::time::Instant::now();
     drop(e);
@@ -921,9 +939,7 @@ fn open_does_not_wait_for_the_chart_scan() {
 
     let events = e.subscribe();
     release_fifo(&fifo);
-    let ev = events
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
     assert_eq!(ev, EngineEvent::ChartsChanged);
     let errors = e.chart_errors();
     assert!(errors.iter().any(|(p, _)| p == &fifo), "{errors:?}");

@@ -347,3 +347,133 @@ fn tides_changed_event_sent() {
     assert!(e.wait_for_tides(WAIT));
     assert_eq!(e.tide_sources().len(), 3);
 }
+
+#[test]
+fn idx_and_harmonic_from_different_folders_in_one_pick() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::copy(fixtures().join("small.IDX"), a.join("small.IDX")).unwrap();
+    std::fs::copy(fixtures().join("small"), b.join("small")).unwrap();
+    e.add_tide_files(&[a.join("small.IDX"), b.join("small")])
+        .unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let s = e.tide_sources();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s[0].error.is_none(), "{:?}", s[0]);
+    assert!(s[0].stations > 0);
+}
+
+#[test]
+fn harmonic_added_after_idx_completes_it_and_remove_cleans_up() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let user = dir.path().join("data/user-tides");
+    // The IDX alone: copied to a folder with no HARMONIC file beside it.
+    let alone = dir.path().join("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    std::fs::copy(fixtures().join("small.IDX"), alone.join("small.IDX")).unwrap();
+    e.add_tide_files(&[alone.join("small.IDX")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let err = e.tide_sources()[0].error.clone().expect("no HARMONIC yet");
+    assert!(err.contains("HARMONIC file not found"), "{err}");
+    e.add_tide_files(&[fixtures().join("small")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let s = e.tide_sources();
+    assert_eq!(s.len(), 3, "the HARMONIC file is not a source: {s:?}");
+    assert!(s[0].error.is_none(), "{:?}", s[0]);
+    assert!(s[0].stations > 0);
+    let key = s[0].key.clone();
+    e.remove_tide_source(&key).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert!(!user.join("small.IDX").exists());
+    assert!(!user.join("small").exists());
+}
+
+#[test]
+fn remove_keeps_a_file_another_source_uses() {
+    let dir = TempDir::new().unwrap();
+    drop(open(dir.path()));
+    let user = dir.path().join("data/user-tides");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::copy(fixtures().join("small.IDX"), user.join("small.IDX")).unwrap();
+    std::fs::copy(fixtures().join("small"), user.join("small")).unwrap();
+    let st = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
+    st.set_setting("tide_files", r#"["small.IDX","small"]"#)
+        .unwrap();
+    drop(st);
+    let e = open(dir.path());
+    e.remove_tide_source("small.IDX").unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert!(!user.join("small.IDX").exists());
+    assert!(user.join("small").exists(), "still listed as a source");
+}
+
+#[test]
+fn remove_leaves_the_original_and_same_names_are_both_kept() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let one = a.join("same.tcd");
+    let two = b.join("same.tcd");
+    std::fs::write(&one, ticon_bytes()).unwrap();
+    // A different file with the same name: one more byte at the end.
+    let mut more = ticon_bytes().to_vec();
+    more.push(0);
+    std::fs::write(&two, &more).unwrap();
+    e.add_tide_files(std::slice::from_ref(&one)).unwrap();
+    e.add_tide_files(std::slice::from_ref(&two)).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let s = e.tide_sources();
+    assert_eq!(s.len(), 4);
+    let user = dir.path().join("data/user-tides");
+    assert!(user.join("same.tcd").is_file());
+    assert!(user.join("same-1.tcd").is_file());
+    assert!(s[0].error.is_none() && s[1].error.is_none(), "{s:?}");
+    assert_ne!(s[0].key, s[1].key);
+    let key = s[0].key.clone();
+    e.remove_tide_source(&key).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert!(one.is_file() && two.is_file(), "originals stay");
+}
+
+#[test]
+fn keys_do_not_hold_the_data_folder() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    e.add_tide_files(&[fixtures().join("small.IDX")]).unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    assert_eq!(e.tide_sources()[0].key, "small.IDX");
+    drop(e);
+    // Move the data folder: the source still loads.
+    let moved = dir.path().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::rename(dir.path().join("data"), moved.join("data")).unwrap();
+    let e = open(&moved);
+    assert!(
+        e.tide_sources()[0].error.is_none(),
+        "{:?}",
+        e.tide_sources()[0]
+    );
+}
+
+#[test]
+fn dropped_engine_does_not_recreate_the_data_folder() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    drop(Engine::open(config(dir.path())).unwrap());
+    std::fs::remove_dir_all(&data).unwrap();
+    // The load thread may still be running; it must not write its folders
+    // again (the chart scan makes its own, so only these are checked).
+    for _ in 0..1000 {
+        assert!(!data.join("builtin-tides").exists(), "recreated");
+        assert!(!data.join("user-tides").exists(), "recreated");
+        std::thread::yield_now();
+    }
+}

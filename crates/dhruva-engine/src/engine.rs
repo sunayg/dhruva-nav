@@ -1821,3 +1821,10 @@ impl Engine {
         self.inner.tides.wait(timeout)
     }
 }
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // A tide load still running stops writing; it is not joined.
+        self.tides.close();
+    }
+}
