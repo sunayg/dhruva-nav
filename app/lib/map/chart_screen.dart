@@ -20,6 +20,7 @@ import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tides/tide_layer.dart';
+import '../tides/tide_panel.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../tides/tides_layer_switch.dart';
@@ -105,6 +106,7 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _mapReady = false;
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
+  String? _tidePanelId; // the station in the Compact side panel
   late final TideStationsController _tides = TideStationsController(
     api: widget.api,
     prefs: _tidePrefs,
@@ -863,7 +865,11 @@ class _ChartScreenState extends State<ChartScreen> {
                   ],
                 ),
               ),
-              Expanded(
+              TideBeside(
+                api: widget.api,
+                prefs: _tidePrefs,
+                stationId: _tidePanelId,
+                onClose: () => setState(() => _tidePanelId = null),
                 child: Stack(
                   children: [
                     FlutterMap(
@@ -910,7 +916,16 @@ class _ChartScreenState extends State<ChartScreen> {
                             route: _activeRoute!,
                             nextIndex: _follow?.nextIndex,
                           ),
-                        TideStationsLayer(controller: _tides, onTap: (_) {}),
+                        TideStationsLayer(
+                          controller: _tides,
+                          onTap: (id) => showTidePanel(
+                            context,
+                            api: widget.api,
+                            prefs: _tidePrefs,
+                            id: id,
+                            openSide: (id) => setState(() => _tidePanelId = id),
+                          ),
+                        ),
                         MarksLayer(marks: _marks, onTap: _openMark),
                         if (widget.watch.config case final cfg?)
                           ...anchorLayers(
