@@ -116,20 +116,35 @@ impl Range {
 pub struct Quilt {
     settings: QuiltSettings,
     ranges: HashMap<PathBuf, Range>,
+    /// CM93 sets that may be drawn (not hidden, in the group). They have no
+    /// range: a set fills the whole tile under every other chart.
+    cm93: HashSet<PathBuf>,
 }
 
 impl Quilt {
     /// `active`: the charts that may be drawn (base maps are always drawn
-    /// and need not be listed). Charts not in it are never drawn, nor are
+    /// and need not be listed; CM93 sets are drawn under every other chart
+    /// and never change another chart's range). Charts not in it are never drawn, nor are
     /// those outside `settings.group` or in `settings.hidden`; such charts
     /// are dropped before any range is worked out, so they affect no other.
     pub fn new(active: &[Arc<dyn ChartSource>], settings: QuiltSettings) -> Quilt {
-        let charts: Vec<&ChartInfo> = active
+        let shown: Vec<&ChartInfo> = active
             .iter()
             .map(|c| c.info())
             .filter(|i| i.kind != ChartKind::Basemap)
             .filter(|i| !settings.hidden.contains(&i.path))
             .filter(|i| settings.group.as_ref().is_none_or(|g| in_group(&i.path, g)))
+            .collect();
+        // CM93 sets are not quilt charts: they never limit or cut another
+        // chart's range, and are never a reference chart.
+        let cm93: HashSet<PathBuf> = shown
+            .iter()
+            .filter(|i| i.kind == ChartKind::Cm93)
+            .map(|i| i.path.clone())
+            .collect();
+        let charts: Vec<&ChartInfo> = shown
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Cm93)
             .collect();
         let modf = 16f64
             .powf(f64::from(settings.detail) / 5.0)
@@ -217,7 +232,11 @@ impl Quilt {
                 (charts[i].path.clone(), r)
             })
             .collect();
-        Quilt { settings, ranges }
+        Quilt {
+            settings,
+            ranges,
+            cm93,
+        }
     }
 
     /// Whether the quilt has any chart (base maps are not counted).
@@ -230,7 +249,7 @@ impl Quilt {
     }
 
     /// The charts to draw at zoom `z`, coarse (largest scale) first, base
-    /// maps ahead of everything. `candidates` are the charts that cover the
+    /// maps ahead of everything, then CM93 sets. `candidates` are the charts that cover the
     /// tile and can draw at `z` (`min_draw_zoom`).
     pub fn select(&self, candidates: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         let v = view_scale(z);
@@ -279,6 +298,13 @@ impl Quilt {
             .cloned()
             .collect();
         maps.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
+        // CM93 sets come right after the base maps: under every other chart.
+        maps.extend(
+            candidates
+                .iter()
+                .filter(|c| c.info().kind == ChartKind::Cm93 && self.cm93.contains(&c.info().path))
+                .cloned(),
+        );
         out.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
         maps.extend(out);
         maps

@@ -422,3 +422,17 @@ fn overlay_packs_are_picked_on_their_own() {
     let ov = decode(&r.render_overlay_png(T3, ColourMode::Day).unwrap().unwrap());
     assert_eq!(at(&ov, 100, 100), BLUE);
 }
+
+#[test]
+fn renderer_reports_its_detail() {
+    let mut cat = Catalog::default();
+    cat.add(kap(RED));
+    let r = TileRenderer::new(
+        Arc::new(cat),
+        QuiltSettings {
+            detail: 3,
+            ..QuiltSettings::default()
+        },
+    );
+    assert_eq!(r.detail(), 3);
+}

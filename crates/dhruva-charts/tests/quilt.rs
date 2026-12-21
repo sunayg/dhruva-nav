@@ -457,3 +457,115 @@ fn equal_scale_packs_choose_by_group() {
         assert_eq!(got, vec![keep.to_string()], "not {other}");
     }
 }
+
+// CM93 sets: under every other chart, never a reference chart.
+
+/// A CM93 set in `dir/name` (an empty folder: opening reads no cell).
+fn cm93(dir: &tempfile::TempDir, name: &str) -> Arc<dyn ChartSource> {
+    let root = dir.path().join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict");
+    let cache = dhruva_charts::PreparedCache::new(dir.path().join("prep"), 1 << 20);
+    Arc::new(dhruva_charts::Cm93Set::open(&root, &dict, &cache).unwrap())
+}
+
+fn paths(v: &[Arc<dyn ChartSource>]) -> Vec<PathBuf> {
+    v.iter().map(|c| c.info().path.clone()).collect()
+}
+
+#[test]
+fn quilt_ranges_same_with_and_without_cm93() {
+    let d = tempfile::tempdir().unwrap();
+    let base = vec![
+        basemap("base"),
+        bsb(20_000),
+        bsb(100_000),
+        bsb(1_000_000),
+        pack(8_000, 3, 100),
+    ];
+    let mut with = base.clone();
+    with.push(cm93(&d, "set"));
+    for detail in [-5, 0, 5] {
+        for z in 0..=20u8 {
+            let a = quilt(&base, detail).select(&drawable(&base, z), z);
+            let b = quilt(&with, detail).select(&drawable(&with, z), z);
+            let b: Vec<_> = b
+                .into_iter()
+                .filter(|c| c.info().kind != ChartKind::Cm93)
+                .collect();
+            assert_eq!(paths(&a), paths(&b), "z{z} detail {detail}");
+        }
+    }
+}
+
+#[test]
+fn cm93_selected_after_basemaps() {
+    let d = tempfile::tempdir().unwrap();
+    let all = vec![
+        bsb(20_000),
+        cm93(&d, "set"),
+        basemap("base"),
+        pack(8_000, 3, 100),
+    ];
+    for z in [3u8, 8, 14] {
+        let got = quilt(&all, 0).select(&drawable(&all, z), z);
+        let kinds: Vec<ChartKind> = got.iter().map(|c| c.info().kind).collect();
+        assert_eq!(kinds[0], ChartKind::Basemap, "z{z}");
+        assert_eq!(kinds[1], ChartKind::Cm93, "z{z}: {kinds:?}");
+        assert_eq!(
+            kinds.iter().filter(|k| **k == ChartKind::Cm93).count(),
+            1,
+            "z{z}"
+        );
+    }
+}
+
+#[test]
+fn cm93_alone_is_selected_and_never_a_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let all = vec![cm93(&d, "set")];
+    let got = quilt(&all, 0).select(&drawable(&all, 5), 5);
+    assert_eq!(got.len(), 1);
+    // A set is not a quilt chart: it does not count as one.
+    assert!(!quilt(&all, 0).has_charts());
+}
+
+#[test]
+fn hidden_cm93_not_selected() {
+    let d = tempfile::tempdir().unwrap();
+    let set = cm93(&d, "set");
+    let all = vec![bsb(20_000), set.clone()];
+    let q = Quilt::new(
+        &all,
+        QuiltSettings {
+            hidden: HashSet::from([set.info().path.clone()]),
+            ..QuiltSettings::default()
+        },
+    );
+    let got = q.select(&drawable(&all, 10), 10);
+    assert!(got.iter().all(|c| c.info().kind != ChartKind::Cm93));
+}
+
+#[test]
+fn cm93_outside_group_not_selected() {
+    let d = tempfile::tempdir().unwrap();
+    let inside = cm93(&d, "inside");
+    let outside = cm93(&d, "outside");
+    let all = vec![inside.clone(), outside.clone()];
+    let q = Quilt::new(
+        &all,
+        QuiltSettings {
+            group: Some(ChartGroup {
+                id: "g".into(),
+                name: "g".into(),
+                elements: vec![GroupElement {
+                    path: inside.info().path.clone(),
+                    excluded: vec![],
+                }],
+            }),
+            ..QuiltSettings::default()
+        },
+    );
+    let got = q.select(&drawable(&all, 10), 10);
+    assert_eq!(paths(&got), vec![inside.info().path.clone()]);
+}

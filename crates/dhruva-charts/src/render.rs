@@ -17,6 +17,7 @@ use crate::source::{ChartKind, ChartSource};
 use dhruva_core::{
     ColourMode, LatLon, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets,
 };
+use dhruva_s57::PACK_OVER_CM93_RANK;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -38,6 +39,11 @@ type OverlayCache = LruCache<(TileId, ColourMode), Option<Arc<Vec<u8>>>>;
 /// Tile packs (MBTiles): drawn above the base map, under every KAP.
 fn is_pack(c: &Arc<dyn ChartSource>) -> bool {
     c.info().kind == ChartKind::MbTiles
+}
+
+/// ENCs and CM93 sets: drawn from draw lists, not into the raster tile.
+fn is_vector(c: &Arc<dyn ChartSource>) -> bool {
+    c.as_vector().is_some() || c.as_cm93().is_some()
 }
 
 fn check_tile(tile: TileId) -> Result<(), ChartError> {
@@ -110,41 +116,57 @@ impl TileRenderer {
         }
     }
 
+    /// The quilt's detail setting (chart zoom modifier).
+    pub fn detail(&self) -> i8 {
+        self.quilt.settings().detail
+    }
+
     /// How many times a chart failed to draw into a tile (the tile was still
     /// produced from the other charts).
     pub fn chart_failures(&self) -> u64 {
         self.chart_failures.load(Ordering::Relaxed)
     }
 
-    /// The vector charts `tile` draws, coarse to fine, and where raster
-    /// charts win over some of them (the draw list's `clip_out`): the
-    /// coverage and scale of each selected KAP strictly more detailed than
-    /// the coarsest of them. Tile packs and base maps never cut vector
-    /// charts. The builder cuts only the cells coarser than each raster.
-    /// Both are empty when no ENC is selected.
+    /// The vector charts `tile` draws (ENCs and CM93 sets), coarse to fine,
+    /// and where raster charts win over some of them (the draw list's
+    /// `clip_out`; the builder cuts only the cells coarser than each clip's
+    /// scale). Both empty when no ENC and no CM93 set is selected.
+    ///
+    /// Layers, top to bottom: overlay packs (a tile of their own), ENCs and
+    /// KAPs, base-layer tile packs, CM93, the base map. So:
+    /// - each selected KAP strictly more detailed than the coarsest vector
+    ///   chart cuts it (with a CM93 set that is every KAP: CM93 ranks under
+    ///   all, and the builder leaves any ENC finer than the KAP alone);
+    /// - base-layer packs cut CM93 only, never an ENC (ruling R22), by
+    ///   clipping at `PACK_OVER_CM93_RANK`; with no CM93 set none cuts;
+    /// - overlay packs are not in this quilt: they never cut anything;
+    /// - base maps never cut.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
-        let cells: Vec<Arc<dyn ChartSource>> = charts
-            .iter()
-            .filter(|c| c.as_vector().is_some())
-            .cloned()
-            .collect();
+        let cells: Vec<Arc<dyn ChartSource>> =
+            charts.iter().filter(|c| is_vector(c)).cloned().collect();
         let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
             return (Vec::new(), Vec::new());
         };
+        let has_cm93 = cells.iter().any(|c| c.as_cm93().is_some());
         let clip_out = charts
             .iter()
-            // Tile packs and base maps are an underlay (ruling R22): a pack's
-            // bounds say little of where it has tiles, so it never cuts the
-            // vector layer, which draws over it.
-            .filter(|c| {
-                c.as_vector().is_none()
-                    && !matches!(c.info().kind, ChartKind::Basemap | ChartKind::MbTiles)
-                    && c.info().scale < coarsest
-            })
-            .map(|c| RasterClip {
-                scale: c.info().scale,
-                rings: c.coverage(),
+            .filter_map(|c| {
+                if is_vector(c) || c.info().kind == ChartKind::Basemap {
+                    return None;
+                }
+                if is_pack(c) {
+                    // A pack's bounds say little of where it has tiles, so
+                    // it never cuts an ENC (ruling R22); it cuts CM93 only.
+                    return has_cm93.then(|| RasterClip {
+                        scale: PACK_OVER_CM93_RANK,
+                        rings: c.coverage(),
+                    });
+                }
+                (c.info().scale < coarsest).then(|| RasterClip {
+                    scale: c.info().scale,
+                    rings: c.coverage(),
+                })
             })
             .collect();
         (cells, clip_out)
@@ -187,7 +209,7 @@ impl TileRenderer {
             }
         };
         let mut raster: Vec<&Arc<dyn ChartSource>> =
-            charts.iter().filter(|c| c.as_vector().is_none()).collect();
+            charts.iter().filter(|c| !is_vector(c)).collect();
         raster.sort_by_key(|c| rank(c));
         for chart in raster {
             // Packs never clip anything and are never clipped: they sit under

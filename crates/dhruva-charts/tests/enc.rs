@@ -975,3 +975,180 @@ fn loader_panic_is_error_named() {
     };
     assert!(err.to_string().contains("W.000"), "{err}");
 }
+
+// CM93 under every chart: what cuts it.
+
+/// An empty CM93 set in `dir/cm93set` (opening reads no cell).
+fn cm93_set(dir: &Path) -> Arc<dyn ChartSource> {
+    let root = dir.join("cm93set");
+    fs::create_dir_all(&root).unwrap();
+    let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict");
+    let cache = dhruva_charts::PreparedCache::new(dir.join("cm93prep"), 1 << 20);
+    Arc::new(dhruva_charts::Cm93Set::open(&root, &dict, &cache).unwrap())
+}
+
+/// A renderer over `charts` plus, when `with_cm93`, a CM93 set.
+fn renderer_with(charts: &Path, with_cm93: bool, set_dir: &Path) -> TileRenderer {
+    let rep = scan(charts);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let mut cat = rep.catalog;
+    if with_cm93 {
+        cat.add(cm93_set(set_dir));
+    }
+    TileRenderer::new(Arc::new(cat), QuiltSettings::default())
+}
+
+fn kinds(cells: &[Arc<dyn ChartSource>]) -> Vec<ChartKind> {
+    cells.iter().map(|c| c.info().kind).collect()
+}
+
+#[test]
+fn pack_in_clip_out_only_with_cm93() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    enc(&charts.join("cell.000"), "CELL", 20_000);
+    sparse_pack(&charts.join("sparse.mbtiles"));
+    let (tile, _) = edge_tile();
+
+    let r = renderer_with(&charts, false, d.path());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(kinds(&cells), [ChartKind::Enc]);
+    assert!(clip_out.is_empty(), "no CM93: no pack cuts: {clip_out:?}");
+
+    let r = renderer_with(&charts, true, d.path());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(kinds(&cells), [ChartKind::Cm93, ChartKind::Enc]);
+    assert_eq!(clip_out.len(), 1, "{clip_out:?}");
+    assert_eq!(clip_out[0].scale, dhruva_s57::PACK_OVER_CM93_RANK);
+    // Rank: the pack cuts CM93 but sits under the ENC.
+    assert!(clip_out[0].scale > 20_000 && clip_out[0].scale < dhruva_s57::CM93_RANK);
+}
+
+#[test]
+fn cm93_alone_with_a_pack_and_a_kap() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    let (tile, _) = edge_tile();
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&charts.join("k.kap"), kap_b, [0, 0, 255], 20_000);
+    sparse_pack(&charts.join("sparse.mbtiles"));
+    let r = renderer_with(&charts, true, d.path());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(kinds(&cells), [ChartKind::Cm93]);
+    let mut scales: Vec<u32> = clip_out.iter().map(|c| c.scale).collect();
+    scales.sort_unstable();
+    assert_eq!(scales, [20_000, dhruva_s57::PACK_OVER_CM93_RANK]);
+    // Without the set there is no vector layer at all.
+    let r = renderer_with(&charts, false, d.path());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert!(cells.is_empty() && clip_out.is_empty());
+}
+
+#[test]
+fn kap_coarser_than_every_enc_cuts_cm93() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    let (tile, _) = edge_tile();
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    solid_kap(&charts.join("coarse.kap"), kap_b, [0, 0, 255], 50_000);
+    enc(&charts.join("cell.000"), "CELL", 20_000);
+
+    let r = renderer_with(&charts, false, d.path());
+    let (_, clip_out) = r.vector_cells_for(tile);
+    assert!(clip_out.is_empty(), "coarser than the ENC: no cut");
+
+    let r = renderer_with(&charts, true, d.path());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(kinds(&cells), [ChartKind::Cm93, ChartKind::Enc]);
+    // The KAP cuts CM93; the builder cuts only cells coarser than 1:50 000,
+    // so the finer ENC is untouched.
+    assert_eq!(clip_out.len(), 1, "{clip_out:?}");
+    assert_eq!(clip_out[0].scale, 50_000);
+}
+
+#[test]
+fn overlay_pack_does_not_cut_cm93() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    enc(&charts.join("cell.000"), "CELL", 20_000);
+    let db = rusqlite::Connection::open(charts.join("over.mbtiles")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+         INSERT INTO metadata VALUES ('type', 'overlay');",
+    )
+    .unwrap();
+    drop(db);
+    let (tile, _) = edge_tile();
+    let r = renderer_with(&charts, true, d.path());
+    assert!(r.has_overlay_packs());
+    let (cells, clip_out) = r.vector_cells_for(tile);
+    assert_eq!(kinds(&cells), [ChartKind::Cm93, ChartKind::Enc]);
+    assert!(clip_out.is_empty(), "{clip_out:?}");
+}
+
+#[test]
+fn raster_tile_identical_with_cm93() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    let (tile, _) = edge_tile();
+    let tb = tile_bounds(tile);
+    let kap_b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: (tb.west + tb.east) / 2.0,
+    };
+    solid_kap(&charts.join("k.kap"), kap_b, [0, 0, 255], 30_000);
+    enc(&charts.join("cell.000"), "CELL", 20_000);
+    sparse_pack(&charts.join("sparse.mbtiles"));
+    for mode in [ColourMode::Day, ColourMode::Night] {
+        let a = renderer_with(&charts, false, d.path())
+            .render_png(tile, mode)
+            .unwrap();
+        let b = renderer_with(&charts, true, d.path())
+            .render_png(tile, mode)
+            .unwrap();
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn hidden_cm93_is_not_a_vector_cell() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    enc(&charts.join("cell.000"), "CELL", 20_000);
+    sparse_pack(&charts.join("sparse.mbtiles"));
+    let rep = scan(&charts);
+    let mut cat = rep.catalog;
+    let set = cm93_set(d.path());
+    cat.add(set.clone());
+    let r = TileRenderer::new(
+        Arc::new(cat),
+        QuiltSettings {
+            hidden: std::collections::HashSet::from([set.info().path.clone()]),
+            ..QuiltSettings::default()
+        },
+    );
+    let (cells, clip_out) = r.vector_cells_for(edge_tile().0);
+    assert_eq!(kinds(&cells), [ChartKind::Enc]);
+    assert!(clip_out.is_empty());
+}
