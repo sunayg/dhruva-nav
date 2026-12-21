@@ -23,7 +23,7 @@ class TideCreditsScreen extends StatelessWidget {
     );
     final body = sizes.rowDetail(theme.textTheme);
     Widget para(String text) => Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: EdgeInsets.only(top: sizes.gap),
       child: Text(text, style: body),
     );
     return DhruvaPage(
@@ -31,7 +31,7 @@ class TideCreditsScreen extends StatelessWidget {
       title: 'Tide data credits',
       child: ListView(
         key: const Key('tideCredits'),
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(sizes.pagePad),
         children: [
           Text('XTide (built in)', style: heading),
           para(
@@ -40,7 +40,8 @@ class TideCreditsScreen extends StatelessWidget {
           ),
           para(xtideOrigin),
           for (final p in xtideLiability) para(p),
-          const SizedBox(height: 24),
+          para(xtideNos),
+          SizedBox(height: sizes.sectionGap),
           Text('TICON (built in)', style: heading),
           para(
             'Tide constants from TICON, DGFI-TUM (Deutsches Geodätisches '

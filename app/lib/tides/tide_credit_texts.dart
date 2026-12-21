@@ -33,3 +33,8 @@ const xtideLiability = <String>[
       'exemplary damages or lost profit resulting from any use, misuse, or '
       'redistribution of these data.',
 ];
+
+/// Plain words for the third part of the same file (the NOS disclaimer):
+/// the data is "as is" and NOS takes no liability.
+const xtideNos =
+    'NOS provides its data "as is", and is not liable for any use of it.';

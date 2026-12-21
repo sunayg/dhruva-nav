@@ -7,12 +7,17 @@
 
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_credits_screen.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:dhruva/tides/tide_settings_screen.dart';
+
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -41,6 +46,19 @@ TideSourceDto src(
   error: error,
   warnings: warnings,
 );
+
+/// An engine whose `addTideFiles` finishes when the test says so.
+class SlowAddApi extends FakeEngineApi {
+  final adds = <Completer<void>>[];
+
+  @override
+  Future<void> addTideFiles(List<String> paths) {
+    addedTideFiles.add(List.of(paths));
+    final c = Completer<void>();
+    adds.add(c);
+    return c.future;
+  }
+}
 
 final xtide = src('builtin:xtide', 'XTide', builtin: true, stations: 3000);
 final ticon = src(
@@ -514,4 +532,231 @@ void main() {
       }
     }
   }
+
+  group('round 1', () {
+    testWidgets('credits_has_nos_as_is_line', (tester) async {
+      await pumpScreen(tester, home: TideCreditsScreen(api: api));
+      expect(
+        find.textContaining(
+          'NOS provides its data "as is", and is not liable for any use of it.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('reload_clears_old_error', (tester) async {
+      api.addTideError = const BridgeError(
+        kind: BridgeErrorKind.store,
+        message: 'Cannot write to /data/user-tides',
+      );
+      platform.pickedFiles = ['/x/a.tcd'];
+      await pumpScreen(tester);
+      await tapKey(tester, 'tideAddFiles');
+      expect(find.text('Cannot write to /data/user-tides'), findsOneWidget);
+      api.addTideError = null;
+      api.emit(const EngineEventDto(kind: EngineEventKind.tidesChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Cannot write to /data/user-tides'), findsNothing);
+    });
+
+    testWidgets('builtin_switch_disabled_while_busy', (tester) async {
+      final slow = SlowAddApi();
+      addTearDown(slow.close);
+      slow.tideSourceList = [xtide, ticon];
+      platform.pickedFiles = ['/x/a.tcd'];
+      await pumpScreen(
+        tester,
+        home: TideSettingsScreen(api: slow, prefs: prefs, platform: platform),
+      );
+      Switch sw() => tester.widget<Switch>(
+        find.byKey(const Key('tideBuiltinSwitch_builtin:xtide')),
+      );
+      expect(sw().onChanged, isNotNull);
+      await tapKey(tester, 'tideAddFiles');
+      expect(slow.adds, hasLength(1));
+      expect(sw().onChanged, isNull, reason: 'busy');
+      slow.adds.single.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sw().onChanged, isNotNull);
+    });
+
+    test('files_picked_but_none_has_a_path_is_picker_unavailable', () async {
+      final p = DefaultSettingsPlatform(
+        isAndroid: false,
+        filesPicker: () async => [null, null],
+      );
+      await expectLater(p.pickFiles(), throwsA(isA<PickerUnavailable>()));
+    });
+
+    test('some_paths_are_returned_cancel_is_null', () async {
+      final some = DefaultSettingsPlatform(
+        isAndroid: false,
+        filesPicker: () async => ['/a', null, '/b'],
+      );
+      expect(await some.pickFiles(), ['/a', '/b']);
+      final none = DefaultSettingsPlatform(
+        isAndroid: false,
+        filesPicker: () async => [],
+      );
+      expect(await none.pickFiles(), isNull);
+    });
+
+    testWidgets('settings_button_is_not_a_duplicate_heading', (tester) async {
+      final watch = AnchorWatch(
+        api: api,
+        service: FakeAlarmService(),
+        player: FakeAlarmPlayer(),
+      )..start();
+      addTearDown(watch.dispose);
+      await pumpScreen(
+        tester,
+        home: SettingsScreen(
+          api: api,
+          watch: watch,
+          mode: ValueNotifier(ColourModeDto.day),
+          onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
+          mapCentre: () => const LatLng(10, 70),
+          platform: platform,
+          tidePrefs: prefs,
+        ),
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('tideDataTile')),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Tide data'), findsOneWidget);
+      expect(find.text('Tide data sets and units'), findsOneWidget);
+    });
+
+    test('no_literal_sizes_in_new_tide_screens', () {
+      final literal = RegExp(r'\b\d+(\.\d+)?\b');
+      final token = RegExp(
+        r'EdgeInsets|SizedBox|height:|width:|spacing:|runSpacing:|circular|'
+        r'minHeight|minWidth|fontSize',
+      );
+      for (final f in [
+        'lib/tides/tide_settings_screen.dart',
+        'lib/tides/tide_credits_screen.dart',
+      ]) {
+        final lines = File(f).readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final l = lines[i];
+          if (l.trimLeft().startsWith('//')) continue;
+          if (token.hasMatch(l) && literal.hasMatch(l)) {
+            fail('$f:${i + 1}: literal size: $l');
+          }
+        }
+      }
+    });
+
+    for (final linux in [false, true]) {
+      for (final density in UiDensity.values) {
+        final name = '${density.name}${linux ? '_on_linux' : ''}';
+        final sizes = DhruvaSizes.forDensity(density);
+
+        void asLinux() {
+          if (!linux) return;
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+
+        testWidgets('paddings_come_from_theme_settings_$name', (tester) async {
+          asLinux();
+          api.tideSourceList = [
+            src('builtin:xtide', 'XTide', builtin: true, enabled: false),
+          ];
+          await pumpScreen(tester, density: density);
+          final list = tester.widget<ListView>(find.byType(ListView).first);
+          expect(list.padding, EdgeInsets.all(sizes.pagePad));
+          final notice = tester.widget<Container>(
+            find.byKey(const Key('tideNoData')),
+          );
+          expect(notice.padding, EdgeInsets.all(sizes.noticePad));
+          final deco = notice.decoration! as BoxDecoration;
+          expect((deco.border! as Border).top.width, sizes.noticeBorder);
+          expect(deco.borderRadius, BorderRadius.circular(sizes.noticeRadius));
+          for (final w in tester.widgetList<Wrap>(find.byType(Wrap))) {
+            expect(w.spacing, sizes.gap);
+            expect(w.runSpacing, sizes.gap);
+          }
+          // Row padding.
+          final rowPads = tester
+              .widgetList<Padding>(find.byType(Padding))
+              .where(
+                (p) =>
+                    p.padding == EdgeInsets.symmetric(vertical: sizes.rowPadV),
+              );
+          expect(rowPads, isNotEmpty);
+        });
+
+        testWidgets('paddings_come_from_theme_credits_$name', (tester) async {
+          asLinux();
+          await pumpScreen(
+            tester,
+            density: density,
+            home: TideCreditsScreen(api: api),
+          );
+          final list = tester.widget<ListView>(
+            find.byKey(const Key('tideCredits')),
+          );
+          expect(list.padding, EdgeInsets.all(sizes.pagePad));
+          final paras = tester
+              .widgetList<Padding>(find.byType(Padding))
+              .where((p) => p.padding == EdgeInsets.only(top: sizes.gap));
+          expect(paras, isNotEmpty);
+        });
+      }
+    }
+
+    for (final linux in [false, true]) {
+      testWidgets('night_switch_and_icon_colours${linux ? '_on_linux' : ''}', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        await pumpScreen(tester, mode: ColourModeDto.night);
+        final ctx = tester.element(find.byType(Switch).first);
+        final cs = Theme.of(ctx).colorScheme;
+        // The colours a Switch takes from the theme.
+        for (final c in [
+          cs.primary,
+          cs.onPrimary,
+          cs.outline,
+          cs.surfaceContainerHighest,
+          cs.onSurface,
+          cs.surface,
+          cs.error,
+        ]) {
+          expect(nightOk(c), isTrue, reason: '$c');
+        }
+        final sw = Theme.of(ctx).switchTheme;
+        for (final states in [
+          <WidgetState>{},
+          {WidgetState.selected},
+          {WidgetState.disabled},
+        ]) {
+          for (final c in [
+            sw.thumbColor?.resolve(states),
+            sw.trackColor?.resolve(states),
+            sw.trackOutlineColor?.resolve(states),
+          ]) {
+            if (c != null) expect(nightOk(c), isTrue, reason: '$c $states');
+          }
+        }
+        final icons = find.byType(Icon).evaluate();
+        expect(icons, isNotEmpty);
+        for (final e in icons) {
+          final icon = e.widget as Icon;
+          final c = icon.color ?? IconTheme.of(e).color;
+          expect(c, isNotNull);
+          expect(nightOk(c!), isTrue, reason: '$c ${icon.icon}');
+        }
+      });
+    }
+  });
 }

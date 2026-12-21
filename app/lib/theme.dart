@@ -114,6 +114,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.tideGraphHeight,
     required this.tideEventText,
     required this.tidePanelWidth,
+    required this.pagePad,
+    required this.gap,
+    required this.sectionGap,
+    required this.noticePad,
+    required this.noticeBorder,
+    required this.noticeRadius,
+    required this.rowPadV,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -144,6 +151,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideGraphHeight: 220,
     tideEventText: 22,
     tidePanelWidth: 420,
+    pagePad: 16,
+    gap: 8,
+    sectionGap: 24,
+    noticePad: 16,
+    noticeBorder: 3,
+    noticeRadius: 8,
+    rowPadV: 4,
   );
 
   static const compact = DhruvaSizes._(
@@ -174,6 +188,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideGraphHeight: 160,
     tideEventText: 16,
     tidePanelWidth: 360,
+    pagePad: 12,
+    gap: 6,
+    sectionGap: 16,
+    noticePad: 12,
+    noticeBorder: 2,
+    noticeRadius: 6,
+    rowPadV: 2,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -245,6 +266,17 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideGraphHeight;
   final double tideEventText;
   final double tidePanelWidth;
+
+  /// Settings-style pages (Tide data): the page's padding, the gap between
+  /// items, the gap between sections, and a notice box's padding, border
+  /// and corner radius; the vertical padding of a list row.
+  final double pagePad;
+  final double gap;
+  final double sectionGap;
+  final double noticePad;
+  final double noticeBorder;
+  final double noticeRadius;
+  final double rowPadV;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

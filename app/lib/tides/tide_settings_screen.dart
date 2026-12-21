@@ -65,6 +65,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   void _load() {
     try {
       _sources = _api.tideSources();
+      _error = null;
     } catch (e) {
       _error = errorText(e);
     }
@@ -72,14 +73,17 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
 
   /// Run an engine call; show its error, then read the list again.
   Future<void> _run(FutureOr<void> Function() call) async {
+    String? failed;
     try {
       await call();
-      _error = null;
     } catch (e) {
-      _error = errorText(e);
+      failed = errorText(e);
     }
     if (!mounted) return;
-    setState(_load);
+    setState(() {
+      _load();
+      if (failed != null) _error = failed;
+    });
   }
 
   Future<void> _addFiles() async {
@@ -146,18 +150,19 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
       api: _api,
       title: 'Tide data',
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(sizes.pagePad),
         children: [
           Text('Data sets', style: heading),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gap),
           if (!anyOn)
             _notice(
               theme,
+              sizes,
               'No tide data: every set is off and no files are added',
               const Key('tideNoData'),
             ),
           for (final s in _sources) _row(theme, sizes, s, users),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gap),
           SizedBox(
             height: sizes.button,
             child: FilledButton.icon(
@@ -177,7 +182,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
               ),
             ),
           if (_typing) ...[
-            const SizedBox(height: 8),
+            SizedBox(height: sizes.gap),
             TextField(
               key: const Key('tidePathField'),
               controller: _path,
@@ -188,7 +193,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
               ),
               onSubmitted: (_) => _addTyped(),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: sizes.gap),
             SizedBox(
               height: sizes.button,
               child: OutlinedButton(
@@ -198,10 +203,11 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
               ),
             ),
           ],
-          if (_error != null) _notice(theme, _error!, const Key('tideError')),
-          const SizedBox(height: 24),
+          if (_error != null)
+            _notice(theme, sizes, _error!, const Key('tideError')),
+          SizedBox(height: sizes.sectionGap),
           Text('Height unit', style: heading),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gap),
           ValueListenableBuilder<TidePrefs>(
             valueListenable: widget.prefs,
             builder: (context, p, _) => Column(
@@ -226,9 +232,9 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
                         widget.prefs.value = p.copyWith(unit: HeightUnit.feet),
                   ),
                 ]),
-                const SizedBox(height: 24),
+                SizedBox(height: sizes.sectionGap),
                 Text('Time zone of the times', style: heading),
-                const SizedBox(height: 8),
+                SizedBox(height: sizes.gap),
                 _choices(sizes, [
                   _choice(
                     sizes,
@@ -260,7 +266,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 24),
+          SizedBox(height: sizes.sectionGap),
           SizedBox(
             height: sizes.button,
             child: OutlinedButton.icon(
@@ -280,7 +286,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   }
 
   Widget _choices(DhruvaSizes sizes, List<Widget> children) =>
-      Wrap(spacing: 8, runSpacing: 8, children: children);
+      Wrap(spacing: sizes.gap, runSpacing: sizes.gap, children: children);
 
   Widget _choice(
     DhruvaSizes sizes,
@@ -312,17 +318,21 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
           );
   }
 
-  Widget _notice(ThemeData theme, String text, Key key) => Container(
-    key: key,
-    width: double.infinity,
-    margin: const EdgeInsets.symmetric(vertical: 8),
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      border: Border.all(color: theme.colorScheme.primary, width: 3),
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: Text(text, style: theme.textTheme.titleMedium),
-  );
+  Widget _notice(ThemeData theme, DhruvaSizes sizes, String text, Key key) =>
+      Container(
+        key: key,
+        width: double.infinity,
+        margin: EdgeInsets.symmetric(vertical: sizes.gap),
+        padding: EdgeInsets.all(sizes.noticePad),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: theme.colorScheme.primary,
+            width: sizes.noticeBorder,
+          ),
+          borderRadius: BorderRadius.circular(sizes.noticeRadius),
+        ),
+        child: Text(text, style: theme.textTheme.titleMedium),
+      );
 
   Widget _row(
     ThemeData theme,
@@ -351,7 +361,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     return ConstrainedBox(
       constraints: BoxConstraints(minHeight: sizes.tile),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: EdgeInsets.symmetric(vertical: sizes.rowPadV),
         child: Row(
           children: [
             Expanded(
@@ -384,8 +394,10 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
                 child: Switch(
                   key: Key('tideBuiltinSwitch_${s.key}'),
                   value: s.enabled,
-                  onChanged: (on) =>
-                      _run(() => _api.setBuiltinTidesEnabled(s.key, on)),
+                  onChanged: _busy
+                      ? null
+                      : (on) =>
+                            _run(() => _api.setBuiltinTidesEnabled(s.key, on)),
                 ),
               )
             else ...[

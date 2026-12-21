@@ -455,7 +455,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _pageButton(
             key: const Key('tideDataTile'),
             icon: Icons.waves,
-            label: 'Tide data',
+            label: 'Tide data sets and units',
             onPressed: () => _open(
               () => TideSettingsScreen(
                 api: _api,

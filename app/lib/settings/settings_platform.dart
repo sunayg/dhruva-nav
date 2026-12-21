@@ -48,6 +48,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     Future<bool> Function(Permission)? isGranted,
     Future<bool> Function(Permission)? request,
     this._picker,
+    this._filesPicker,
   }) : _android = isAndroid ?? Platform.isAndroid,
        _sdkInt = sdkInt ?? _deviceSdk,
        _isGranted = isGranted ?? ((p) => p.isGranted),
@@ -55,6 +56,9 @@ class DefaultSettingsPlatform implements SettingsPlatform {
 
   final bool _android;
   final Future<String?> Function()? _picker;
+
+  /// The picked paths (null where a file has none); for tests.
+  final Future<List<String?>> Function()? _filesPicker;
   final Future<int> Function() _sdkInt;
   final Future<bool> Function(Permission) _isGranted;
   final Future<bool> Function(Permission) _request;
@@ -83,25 +87,30 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   Future<List<String>?> pickFiles() async {
     // Any failure means "no picker here", as for pickDirectory.
     try {
-      final files = await _filesPick();
-      return files == null || files.isEmpty ? null : files;
+      final paths = await (_filesPicker ?? _filesPick)();
+      if (paths.isEmpty) return null; // cancelled
+      final real = [for (final p in paths) ?p];
+      // Files were picked but none has a path (a content:// URI, say):
+      // the screen then asks for a typed path.
+      if (real.isEmpty) {
+        throw const PickerUnavailable('picked files have no path');
+      }
+      return real;
+    } on PickerUnavailable {
+      rethrow;
     } catch (e) {
       throw PickerUnavailable('$e');
     }
   }
 
-  /// Several files, as real paths (null if cancelled). Tide files have
-  /// no one extension (a HARMONIC file has none), so any type is allowed.
-  static Future<List<String>?> _filesPick() async {
+  /// Several files, as real paths (a file with none gives null). Tide
+  /// files have no one extension (a HARMONIC file has none), so any type.
+  static Future<List<String?>> _filesPick() async {
     final picked = await FilePicker.pickFiles(
       dialogTitle: 'Tide files',
       type: FileType.any,
     );
-    final paths = [
-      for (final f in picked)
-        if (f.path != null) f.path!,
-    ];
-    return paths.isEmpty ? null : paths;
+    return [for (final f in picked) f.path];
   }
 
   Future<String?> _filePick() async {
