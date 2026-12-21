@@ -99,7 +99,8 @@ each prediction comes from.
 - **Newer XTide release than OpenCPN's** (2025-12-28 against 2021-01-10).
   The station counts and datums in this doc and the notes were measured on
   OpenCPN's 2021 file; the 2025 file must be checked the same way before
-  it ships.
+  it ships. Checked 2026-12-21 (notes §2.2): fit to ship. Unlike the 2021
+  file, it has no station with a non-zero meridian.
   **(my call)** Later releases are picked up the same way, by replacing the
   file.
 - **Shipped like the Natural Earth base map:** embedded in the engine and
@@ -286,6 +287,9 @@ Written first, as CLAUDE.md asks.
   - one reference (harmonic) current station with a non-zero meridian:
     max flood, max ebb and slack times and speeds. This catches a wrong
     meridian, which the two tide stations above (meridian 0) would not.
+    The 2025 file has no non-zero meridian (notes §2.2), so the meridian
+    is tested on the same station taken from the 2021 file (meridian
+    −0800), committed as a small HARMONIC/IDX fixture.
 - **Tolerances (my call, to tighten once measured):** heights within
   0.05 m, high/low and slack times within 3 minutes, current speeds within
   0.1 kn. XTide's constants and NOAA's differ slightly, so exact agreement

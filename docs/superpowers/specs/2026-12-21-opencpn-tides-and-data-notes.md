@@ -135,6 +135,40 @@ Marked "unverified" where we read the code but did not run it.
   - Where the TICON file's LAT values came from (TICON-4's datum
     information or a computation by OpenCPN) is not confirmed.
 
+### 2.2 The 2025 XTide file (checked before shipping)
+
+Checked 2026-12-21 the same way as §2.1 (a dev-only script reading every
+record by libtcd's layout), on `harmonics-dwf-20251228-free.tcd`
+(sha256 `33f97cb7…b6a2`), against the 2021 file:
+
+| | 2021 file | 2025 file |
+|---|---|---|
+| Records | 8184 | 8064 |
+| Reference tide stations | 1105 | 1293 |
+| Reference current stations | 2626 | 2792 |
+| Subordinate tide / current | 2486 / 1967 | 2056 / 1923 |
+| Tide datums (reference) | 1055 MLLW, 50 approx. MLLW | 1242 MLLW, 51 approx. MLLW |
+| Current datums | "Unknown" | "Unknown" |
+| Units | tides feet, currents knots | tides feet, currents knots |
+| Knots² stations | none | none |
+| Tide stations with datum offset 0 | 0 | 0 |
+| Current stations with no flood/ebb direction | 589 | 631 |
+| Subordinate with a bad reference | 0 | 0 |
+| Years in the tables | 1700–2100 | 1700–2100 |
+| **Current stations with non-zero meridian** | **all 2626 (−0400 to −1000)** | **none** |
+
+- All reference stations' source is "CO-OPS Metadata API".
+- **Change that matters for tests:** in the 2025 file every station has
+  meridian (`zone_offset`) 0; the current constants are now referred to
+  UTC. So the shipped data cannot catch a wrong meridian sign. The meridian
+  test uses one current station taken from the 2021 file (Golden Gate
+  Bridge 0.88 nmi NE, depth 21 ft, `SFB1202_17`, meridian −0800), and the
+  2021 file itself in a test that runs when `DHRUVA_TEST_TIDES` points at
+  it.
+- Conclusion: the 2025 file is fit to ship; on chart datums like the 2021
+  file. OpenCPN's TICON file: 1690 records (1682 reference, 8 subordinate),
+  all metres, all meridian 0, no current stations.
+
 ## 3. How OpenCPN shows them
 
 - Tides and currents each have an on/off switch (`chcanv.cpp:13006-13014`).
