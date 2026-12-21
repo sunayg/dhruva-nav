@@ -1294,6 +1294,191 @@ mod groups {
         assert_eq!(e.hidden_charts(), vec![chart]);
     }
 
+    // Automatic groups.
+
+    fn auto_id(p: &Path) -> String {
+        dhruva_charts::auto_groups::auto_group_id(p)
+    }
+
+    #[test]
+    fn auto_groups_listed_after_scan() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let gs = e.list_auto_chart_groups();
+        let ids: Vec<_> = gs.iter().map(|g| g.id.clone()).collect();
+        assert_eq!(
+            ids,
+            [auto_id(&f.charts), auto_id(&f.a), auto_id(&f.b)],
+            "{gs:?}"
+        );
+        assert_eq!(gs[1].name, "a");
+        assert!(e.auto_chart_groups_on());
+        // Hand-made groups stay hand-made only.
+        assert!(e.list_chart_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_group_active_survives_restart_and_is_named_before_scan() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+            assert_eq!(centre_pixel(&e), RED);
+            e.set_active_chart_group(Some(&auto_id(&f.b))).unwrap();
+            assert_eq!(centre_pixel(&e), GREEN);
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        // A file whose open blocks keeps the first scan from ending.
+        let fifo = f.charts.join("slow.kap");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cfg = config(f.dir.path(), &f.clock);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Engine::open(cfg));
+        });
+        let e = match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(e) => e.unwrap(),
+            Err(_) => {
+                release_fifo(&fifo);
+                panic!("Engine::open waited for the chart scan");
+            }
+        };
+        // Before the scan ends: the group is there, named by its folder.
+        assert!(e.charts().is_empty());
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        let events = e.subscribe();
+        release_fifo(&fifo);
+        let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(ev, EngineEvent::ChartsChanged);
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(centre_pixel(&e), RED);
+    }
+
+    #[test]
+    fn save_and_delete_refuse_auto_ids() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let id = auto_id(&f.a);
+        assert!(matches!(
+            e.save_chart_group(&group(&id, "Mine", &f.a)),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            e.delete_chart_group(&id),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(e.list_chart_groups().unwrap().is_empty());
+        // An auto id that is not listed cannot be made active.
+        assert!(matches!(
+            e.set_active_chart_group(Some(&auto_id(&f.dir.path().join("nope")))),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert_eq!(e.active_chart_group(), None);
+    }
+
+    #[test]
+    fn switch_off_while_active_falls_back_to_all() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+            let rx = e.subscribe();
+            e.set_auto_chart_groups_on(false).unwrap();
+            assert!(!e.auto_chart_groups_on());
+            assert_eq!(e.active_chart_group(), None);
+            assert!(e.list_auto_chart_groups().is_empty());
+            assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+            assert!(matches!(
+                e.set_active_chart_group(Some(&id)),
+                Err(EngineError::InvalidInput(_))
+            ));
+        }
+        // Off and All charts survive a restart.
+        let e = open_fx(&f);
+        assert!(!e.auto_chart_groups_on());
+        assert_eq!(e.active_chart_group(), None);
+        assert!(e.list_auto_chart_groups().is_empty());
+        e.set_auto_chart_groups_on(true).unwrap();
+        assert_eq!(e.list_auto_chart_groups().len(), 3);
+        e.set_active_chart_group(Some(&id)).unwrap();
+    }
+
+    #[test]
+    fn saved_auto_id_ignored_while_switch_off() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
+        }
+        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('chart_groups_auto', 'false')
+             ON CONFLICT(key) DO UPDATE SET value = 'false'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let e = open_fx(&f);
+        assert!(!e.auto_chart_groups_on());
+        assert_eq!(e.active_chart_group(), None);
+    }
+
+    #[test]
+    fn copy_with_taken_name_gets_2() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let id = auto_id(&f.a);
+        let c1 = e.copy_auto_chart_group(&id).unwrap();
+        assert_eq!(c1.name, "a");
+        assert!(!dhruva_charts::auto_groups::is_auto(&c1.id));
+        assert_eq!(c1.elements.len(), 1);
+        assert_eq!(c1.elements[0].path, f.a);
+        // Case is ignored.
+        let c2 = e.copy_auto_chart_group(&id).unwrap();
+        assert_eq!(c2.name, "a 2");
+        let c3 = e.copy_auto_chart_group(&id).unwrap();
+        assert_eq!(c3.name, "a 3");
+        assert_ne!(c1.id, c2.id);
+        let names: Vec<_> = e
+            .list_chart_groups()
+            .unwrap()
+            .into_iter()
+            .map(|g| g.name)
+            .collect();
+        assert_eq!(names, ["a", "a 2", "a 3"]);
+        e.save_chart_group(&group("gx", "B", &f.b)).unwrap();
+        assert_eq!(e.copy_auto_chart_group(&auto_id(&f.b)).unwrap().name, "b 2");
+        assert!(matches!(
+            e.copy_auto_chart_group("ga"),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            e.copy_auto_chart_group(&auto_id(&f.dir.path().join("nope"))),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn group_covers_works_with_auto_ids() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let at = LatLon { lat: 0.0, lon: 0.0 };
+        assert!(e.group_covers(Some(&auto_id(&f.a)), at));
+        assert!(e.group_covers(Some(&auto_id(&f.charts)), at));
+        assert!(!e.group_covers(Some(&auto_id(&f.dir.path().join("nope"))), at));
+        e.set_chart_hidden(&f.a.join("pack.mbtiles"), true).unwrap();
+        assert!(!e.group_covers(Some(&auto_id(&f.a)), at));
+        assert!(e.group_covers(Some(&auto_id(&f.b)), at));
+    }
+
     #[test]
     fn hidden_chart_persists_and_is_not_drawn() {
         let f = fixture();

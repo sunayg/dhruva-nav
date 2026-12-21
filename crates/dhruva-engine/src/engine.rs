@@ -81,6 +81,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
+use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
@@ -192,6 +193,8 @@ const KEY_ANCHOR: &str = "anchor";
 const KEY_BOAT_GPS: &str = "boat_gps";
 const KEY_CHART_DIRS: &str = "chart_dirs";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
+/// "true" / "false": automatic groups per chart folder (missing: on).
+const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
 const KEY_DETAIL: &str = "chart_detail";
 const KEY_HIDDEN: &str = "hidden_charts";
 /// S-52 display settings, as JSON.
@@ -406,6 +409,11 @@ struct Charts {
     detail: i8,
     /// The active group (`None`: all charts), as last saved.
     group: Option<ChartGroup>,
+    /// The automatic groups switch (saved as `chart_groups_auto`).
+    auto_on: bool,
+    /// One group per chart folder, rebuilt on each install; empty while
+    /// `auto_on` is off.
+    auto: Vec<ChartGroup>,
     hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped), its event has
     /// been sent and its prepared cells pruned.
@@ -484,7 +492,24 @@ impl Charts {
         self.errors = errors;
         self.failed_cells.clear();
         self.scanned = true;
+        self.rebuild_auto();
         self.rebuild();
+    }
+
+    /// Work out the automatic groups from the chart folders and the
+    /// catalog.
+    fn rebuild_auto(&mut self) {
+        self.auto = if self.auto_on {
+            let dirs: Vec<PathBuf> = self
+                .dirs
+                .iter()
+                .filter(|d| !d.as_os_str().is_empty())
+                .cloned()
+                .collect();
+            dhruva_charts::auto_groups::auto_groups(&dirs, &self.catalog.charts())
+        } else {
+            Vec::new()
+        };
     }
 }
 
@@ -927,8 +952,28 @@ impl Engine {
                 }),
             None => HashSet::new(),
         };
-        // A stored active group that no longer exists is no group.
+        let auto_on = store.get_setting(KEY_GROUPS_AUTO)?.as_deref() != Some("false");
+        // A stored active group that no longer exists is no group. An
+        // automatic one is built from its folder, so it holds before the
+        // first scan ends; with the switch off it is no group.
         let group = match store.get_setting(KEY_GROUP_ACTIVE)? {
+            Some(id) if auto_group_ids::is_auto(&id) => {
+                if auto_on {
+                    auto_group_ids::auto_group_folder(&id).map(|folder| ChartGroup {
+                        name: folder
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+                        id,
+                        elements: vec![GroupElement {
+                            path: folder,
+                            excluded: Vec::new(),
+                        }],
+                    })
+                } else {
+                    None
+                }
+            }
             Some(id) => store.get_chart_group(&id).unwrap_or_else(|e| {
                 eprintln!("dhruva: stored chart group {id} is unreadable: {e}");
                 None
@@ -1040,6 +1085,8 @@ impl Engine {
                 scanned: false,
                 detail,
                 group,
+                auto_on,
+                auto: Vec::new(),
                 hidden,
                 first_scan_done: false,
                 s52,
@@ -1505,12 +1552,91 @@ impl Engine {
         lock(&self.inner.core).store.list_chart_groups()
     }
 
+    /// Automatic groups, one per chart folder (empty while the switch is
+    /// off). They change with each scan.
+    pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
+        lock(&self.inner.charts).auto.clone()
+    }
+
+    /// Whether automatic groups are made (default on).
+    pub fn auto_chart_groups_on(&self) -> bool {
+        lock(&self.inner.charts).auto_on
+    }
+
+    /// Switch automatic groups on or off, saved. Turning them off while
+    /// one is active makes all charts active.
+    pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<()> {
+        let core = lock(&self.inner.core);
+        let drop_active = !on
+            && lock(&self.inner.charts)
+                .group
+                .as_ref()
+                .is_some_and(|g| auto_group_ids::is_auto(&g.id));
+        if drop_active {
+            // First, so a failure leaves the switch as it was.
+            core.store.delete_setting(KEY_GROUP_ACTIVE)?;
+        }
+        core.store
+            .set_setting(KEY_GROUPS_AUTO, if on { "true" } else { "false" })?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.auto_on = on;
+            c.rebuild_auto();
+            if drop_active {
+                c.group = None;
+                c.rebuild();
+            }
+        }
+        if drop_active {
+            self.inner.emit(EngineEvent::ChartsChanged);
+        }
+        Ok(())
+    }
+
+    /// Save a hand-made copy of automatic group `id`. Its name is the
+    /// automatic one, or "{name} 2", "{name} 3" … when taken (ignoring
+    /// case). Unknown or hand-made ids are `InvalidInput`.
+    pub fn copy_auto_chart_group(&self, id: &str) -> Result<ChartGroup> {
+        let auto = lock(&self.inner.charts)
+            .auto
+            .iter()
+            .find(|g| g.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                EngineError::InvalidInput(format!("no automatic chart group with id {id:?}"))
+            })?;
+        let taken: Vec<String> = self
+            .list_chart_groups()?
+            .into_iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let mut name = auto.name.clone();
+        let mut n = 2;
+        while taken.contains(&name.trim().to_lowercase()) {
+            name = format!("{} {n}", auto.name);
+            n += 1;
+        }
+        let copy = ChartGroup {
+            id: Uuid::new_v4().to_string(),
+            name,
+            elements: auto.elements,
+        };
+        self.save_chart_group(&copy)?;
+        Ok(normalise_group(&copy))
+    }
+
     /// Insert or update a group by id (a new one goes last). Its paths are
     /// stored in the form of chart paths: lexically normalised (no trailing
     /// slash or `.`), file system untouched. A blank name, or one another
     /// group already has (ignoring case), is `InvalidInput`. Saving the
     /// active group changes what is drawn.
     pub fn save_chart_group(&self, g: &ChartGroup) -> Result<()> {
+        if auto_group_ids::is_auto(&g.id) {
+            return Err(EngineError::InvalidInput(format!(
+                "{:?} is an automatic group id",
+                g.id
+            )));
+        }
         let g = normalise_group(g);
         let mut core = lock(&self.inner.core);
         core.store.save_chart_group(&g)?;
@@ -1532,6 +1658,11 @@ impl Engine {
 
     /// Deleting the active group makes all charts active.
     pub fn delete_chart_group(&self, id: &str) -> Result<()> {
+        if auto_group_ids::is_auto(id) {
+            return Err(EngineError::InvalidInput(format!(
+                "{id:?} is an automatic group id"
+            )));
+        }
         let core = lock(&self.inner.core);
         let was_active = lock(&self.inner.charts)
             .group
@@ -1564,6 +1695,15 @@ impl Engine {
     pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
         let core = lock(&self.inner.core);
         let group = match id {
+            Some(id) if auto_group_ids::is_auto(id) => lock(&self.inner.charts)
+                .auto
+                .iter()
+                .find(|g| g.id == id)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    EngineError::InvalidInput(format!("no chart group with id {id:?}"))
+                })?,
             Some(id) => Some(core.store.get_chart_group(id)?.ok_or_else(|| {
                 EngineError::InvalidInput(format!("no chart group with id {id:?}"))
             })?),
@@ -1640,6 +1780,12 @@ impl Engine {
     /// id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
+            Some(id) if auto_group_ids::is_auto(id) => {
+                match lock(&self.inner.charts).auto.iter().find(|g| g.id == id) {
+                    Some(g) => Some(g.clone()),
+                    None => return false,
+                }
+            }
             Some(id) => match lock(&self.inner.core).store.get_chart_group(id) {
                 Ok(Some(g)) => Some(g),
                 _ => return false,
