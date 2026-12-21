@@ -520,6 +520,13 @@ quilting, from the tap-for-details sheet.
   every object; else lines and areas by the centre of their raw box,
   points by the point, soundings one by one; first area holding it wins;
   none, no offset. A whole line or area moves by one offset.
+- **The list of areas is built first.** Dhruva reads the whole cell for
+  its `M_COVR` areas before it assigns any object to one. OpenCPN builds
+  the list as it reads, so an object stored before a later `M_COVR` sees
+  fewer areas there. Dhruva's result does not depend on file order.
+  *(my call; a deliberate difference from OpenCPN)*
+- An `M_COVR` whose outline is not a closed ring of 4 or more points gives
+  no data area.
 - **The area's coverage ring moves with it** (OpenCPN leaves it in
   place). Otherwise a moved area's data would be cut by its own unmoved
   coverage. Where two moved areas part, a coarser level shows in the gap;

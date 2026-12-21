@@ -27,8 +27,9 @@
 //! An offset is ground metres east and north. It becomes Mercator metres
 //! (`/ cos(mid_lat)`, `OnOffSetSet`, 6565-6572) and is *added* to the CM93
 //! Mercator position before the inverse to lat/lon, in the same space as
-//! `Transform` (OpenCPN subtracts its X, which points west). The chart's own
-//! WGS 84 shift is reported, never applied.
+//! `Transform`. OpenCPN subtracts both X and Y (`cm93.cpp:2921-2922`), so
+//! its positive X and Y move the chart west and south; Dhruva's offsets are
+//! east and north. The chart's own WGS 84 shift is reported, never applied.
 
 use crate::level::{Level, cell_origin};
 use crate::mapping::{attributes, coverage_date, map_feature};
