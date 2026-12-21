@@ -121,6 +121,10 @@ abstract class EngineApi {
   // Magnetic variation.
   VariationDto variationAt(double lat, double lon);
 
+  /// Range (nm) and initial true bearing between two places, worked out in
+  /// the engine (Earth radius 3440.065 nm).
+  RangeBearingDto rangeBearing(LatLonDto from, LatLonDto to);
+
   /// A true bearing at a place as a magnetic one (worked out in the engine
   /// with the variation there). Null in the blackout zone, unless the
   /// variation is manual.
@@ -334,6 +338,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   VariationDto variationAt(double lat, double lon) =>
       _engine.variationAt(lat: lat, lon: lon);
+  @override
+  RangeBearingDto rangeBearing(LatLonDto from, LatLonDto to) =>
+      _engine.rangeBearing(from: from, to: to);
   @override
   double? magneticBearing(double lat, double lon, double trueDeg) =>
       _engine.magneticBearing(lat: lat, lon: lon, trueDeg: trueDeg);

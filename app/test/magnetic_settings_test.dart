@@ -40,9 +40,12 @@ void main() {
       expect(bearingLabel(247, 251, BearingMode.both), '247°T / 251°M');
     });
     test('wraps_and_rounds', () {
-      expect(bearingLabel(359.6, null, BearingMode.trueOnly), '0°T');
-      expect(bearingLabel(-10, 725, BearingMode.both), '350°T / 5°M');
-      expect(bearingLabel(360, 0, BearingMode.magnetic), '0°M');
+      expect(bearingLabel(359.6, null, BearingMode.trueOnly), '000°T');
+      expect(bearingLabel(-10, 725, BearingMode.both), '350°T / 005°M');
+      expect(bearingLabel(360, 0, BearingMode.magnetic), '000°M');
+    });
+    test('three_digits', () {
+      expect(bearingLabel(45, 5, BearingMode.both), '045°T / 005°M');
     });
     test('null_magnetic', () {
       expect(bearingLabel(247, null, BearingMode.magnetic), '—°M');

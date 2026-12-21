@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -411,6 +412,9 @@ class FakeEngineApi extends EngineApi {
   /// Gives a different variation per place, when set (else [magVar]).
   double Function(double lat, double lon)? magVarAt;
 
+  /// Every rangeBearing call as (from, to).
+  final rangeBearingCalls = <(LatLonDto, LatLonDto)>[];
+
   /// Every magneticBearing call as (lat, lon, trueDeg).
   final magneticBearingCalls = <(double, double, double)>[];
   double? manual;
@@ -437,6 +441,23 @@ class FakeEngineApi extends EngineApi {
     dateSuspect: false,
     modelName: manual == null ? modelInfo.name : 'Manual',
   );
+  @override
+  RangeBearingDto rangeBearing(LatLonDto from, LatLonDto to) {
+    rangeBearingCalls.add((from, to));
+    final p1 = from.lat * math.pi / 180, p2 = to.lat * math.pi / 180;
+    final dl = (to.lon - from.lon) * math.pi / 180;
+    final h =
+        math.pow(math.sin((p2 - p1) / 2), 2) +
+        math.cos(p1) * math.cos(p2) * math.pow(math.sin(dl / 2), 2);
+    final nm = 2 * 3440.065 * math.asin(math.sqrt(h.clamp(0, 1).toDouble()));
+    final y = math.sin(dl) * math.cos(p2);
+    final x =
+        math.cos(p1) * math.sin(p2) -
+        math.sin(p1) * math.cos(p2) * math.cos(dl);
+    final deg = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+    return RangeBearingDto(distanceNm: nm, bearingDeg: deg);
+  }
+
   @override
   double? magneticBearing(double lat, double lon, double trueDeg) {
     magneticBearingCalls.add((lat, lon, trueDeg));

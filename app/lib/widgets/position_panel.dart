@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import 'bearing_text.dart';
+import 'position_text.dart';
 
 /// The boat's position with the magnetic variation there and the model it
 /// comes from. Shown in a sheet when the position cell is tapped.

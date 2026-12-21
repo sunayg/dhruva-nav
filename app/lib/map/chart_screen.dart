@@ -818,6 +818,7 @@ class _ChartScreenState extends State<ChartScreen> {
       MaterialPageRoute<void>(
         builder: (page) => RoutesScreen(
           api: widget.api,
+          bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
           onActivate: (route) {
             setState(() => _activeRoute = route);
@@ -1250,7 +1251,7 @@ class AnchorStrip extends StatelessWidget {
 }
 
 /// Desktop pointer readout: range and bearing from the boat to the pointer,
-/// and the variation there. Only built while a mouse hovers over the chart.
+/// and the variation at the boat. Only built while a mouse hovers over the chart.
 class _PointerReadout extends StatelessWidget {
   const _PointerReadout({
     required this.api,
@@ -1269,22 +1270,21 @@ class _PointerReadout extends StatelessWidget {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     final mode = bearings?.value ?? BearingMode.trueOnly;
-    final t = trueBearingDeg(boat, at);
-    double? m;
-    double? varDeg;
+    String text;
     try {
-      // The magnetic bearing uses the variation at its start, the boat.
-      if (mode != BearingMode.trueOnly) {
-        m = api.magneticBearing(boat.lat, boat.lon, t);
-      }
-      varDeg = api.variationAt(at.lat, at.lon).varDeg;
+      // Everything is the engine's, and the magnetic bearing and the Var
+      // both use the variation at the boat, so the two agree.
+      final rb = api.rangeBearing(boat, at);
+      final m = mode == BearingMode.trueOnly
+          ? null
+          : api.magneticBearing(boat.lat, boat.lon, rb.bearingDeg);
+      final v = api.variationAt(boat.lat, boat.lon).varDeg;
+      text =
+          '${InstrumentStrip.distance(rb.distanceNm)} nm · '
+          '${bearingLabel(rb.bearingDeg, m, mode)} · Var ${formatVariation(v)}';
     } catch (_) {
-      // Show what is known.
+      text = 'No reading';
     }
-    final text =
-        '${InstrumentStrip.distance(rangeNm(boat, at))} nm · '
-        '${bearingLabel(t, m, mode)}'
-        '${varDeg == null ? '' : ' · Var ${formatVariation(varDeg)}'}';
     return Material(
       key: const Key('pointerReadout'),
       color: theme.scaffoldBackgroundColor,

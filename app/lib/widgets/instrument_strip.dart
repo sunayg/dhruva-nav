@@ -6,6 +6,7 @@ import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import 'bearing_text.dart';
+import 'position_text.dart';
 
 /// Big numbers along the bottom of the chart: SOG and COG always, and
 /// DTW / BTW / XTE while a route is followed. In Compact the user can fold
@@ -51,11 +52,11 @@ class InstrumentStrip extends StatelessWidget {
 
   static String sog(double? kn) => kn == null ? '--.-' : kn.toStringAsFixed(1);
 
-  /// Whole degrees, no unit mark (the label has °T or °M).
+  /// Whole degrees, three digits, no unit mark (the label has °T or °M).
   static String bearing(double? deg) {
     if (deg == null) return '---';
     final d = deg.round() % 360;
-    return '${d < 0 ? d + 360 : d}';
+    return (d < 0 ? d + 360 : d).toString().padLeft(3, '0');
   }
 
   static String distance(double nm) =>
@@ -284,17 +285,6 @@ class _Cell extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: small),
-        if (extraValue != null)
-          Text(
-            extraValue!,
-            key: extraKey,
-            style: TextStyle(
-              color: color,
-              fontSize: sizes.numeral,
-              fontWeight: FontWeight.bold,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
         Row(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -316,6 +306,17 @@ class _Cell extends StatelessWidget {
             ],
           ],
         ),
+        if (extraValue != null)
+          Text(
+            extraValue!,
+            key: extraKey,
+            style: TextStyle(
+              color: color,
+              fontSize: sizes.numeral,
+              fontWeight: FontWeight.bold,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
       ],
     );
   }

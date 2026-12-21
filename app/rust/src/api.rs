@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
-use dhruva_core::{ColourMode, LatLon, MagZone};
+use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
     EngineEvent, FixSource, FollowStatus, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt,
@@ -154,6 +154,14 @@ impl From<PositionFix> for PositionFixDto {
             },
         }
     }
+}
+
+/// Distance in nautical miles and initial true bearing (0 to 360 degrees)
+/// between two places.
+#[derive(Debug, Clone, Copy)]
+pub struct RangeBearingDto {
+    pub distance_nm: f64,
+    pub bearing_deg: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1200,6 +1208,16 @@ impl DhruvaEngine {
         self.engine.variation_at(LatLon { lat, lon }).into()
     }
 
+    /// Range and true bearing from `from` to `to`, for read-outs.
+    #[frb(sync)]
+    pub fn range_bearing(&self, from: LatLonDto, to: LatLonDto) -> RangeBearingDto {
+        let (a, b) = (LatLon::from(from), LatLon::from(to));
+        RangeBearingDto {
+            distance_nm: distance_nm(a, b),
+            bearing_deg: bearing_deg(a, b),
+        }
+    }
+
     /// A true bearing at a place as a magnetic one, worked out with the
     /// variation there. `None` in the blackout zone (unless the variation is
     /// manual): no magnetic value is shown there.
@@ -1496,6 +1514,27 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![]).unwrap();
         (e, dir)
+    }
+
+    #[test]
+    fn range_bearing_uses_the_project_earth() {
+        let (e, dir) = open_test_engine();
+        let a = LatLonDto { lat: 0.0, lon: 0.0 };
+        let b = LatLonDto { lat: 1.0, lon: 0.0 };
+        let r = e.range_bearing(a, b);
+        // One degree of latitude on a 3440.065 nm earth.
+        assert!((r.distance_nm - 3440.065 * 1f64.to_radians()).abs() < 1e-6);
+        assert!(r.bearing_deg.abs() < 1e-9 || (r.bearing_deg - 360.0).abs() < 1e-9);
+        let r = e.range_bearing(
+            a,
+            LatLonDto {
+                lat: 0.0,
+                lon: -1.0,
+            },
+        );
+        assert!((r.bearing_deg - 270.0).abs() < 1e-9);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

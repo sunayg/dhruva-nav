@@ -10,7 +10,7 @@ import '../engine/ids.dart';
 import '../map/overlays.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/bearing_text.dart';
+import 'leg_text.dart';
 
 /// The route being built or edited on the chart. Route points are copies
 /// of positions with ids of their own, never links to marks.
@@ -152,16 +152,11 @@ class RouteEditBar extends StatelessWidget {
     if (pts.length < 2) return null;
     final a = pts[pts.length - 2].pos;
     final b = pts.last.pos;
-    final t = trueBearingDeg(a, b);
-    double? m;
-    if (bearings != BearingMode.trueOnly) {
-      try {
-        m = api.magneticBearing(a.lat, a.lon, t);
-      } catch (_) {
-        m = null;
-      }
+    try {
+      return 'Leg ${pts.length - 1}: ${legInfo(api, a, b, bearings).label}';
+    } catch (_) {
+      return null;
     }
-    return 'Leg ${pts.length - 1}: ${bearingLabel(t, m, bearings)}';
   }
 
   final VoidCallback onDone;

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../settings/ui_prefs.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
+import 'leg_text.dart';
 
 /// Saved routes: name, length, points, and Activate / Edit / Delete.
 /// Activating or editing returns to the chart through the callbacks.
@@ -19,7 +22,11 @@ class RoutesScreen extends StatefulWidget {
     required this.onNew,
     required this.onStopFollowing,
     required this.onRouteDeleted,
+    this.bearings,
   });
+
+  /// True, magnetic or both for the leg bearings; True when null.
+  final ValueListenable<BearingMode>? bearings;
 
   final EngineApi api;
 
@@ -38,6 +45,68 @@ class RoutesScreen extends StatefulWidget {
 class _RoutesScreenState extends State<RoutesScreen> {
   List<RouteSummaryDto> _routes = const [];
   String? _error;
+
+  final _trueOnly = ValueNotifier(BearingMode.trueOnly);
+
+  /// The route whose legs are shown, and its points.
+  String? _open;
+  RouteDto? _openRoute;
+
+  void _toggle(String id) {
+    if (_open == id) {
+      setState(() => _open = null);
+      return;
+    }
+    try {
+      final route = widget.api.getRoute(id);
+      setState(() {
+        _open = id;
+        _openRoute = route;
+        _error = null;
+      });
+    } catch (e) {
+      setState(() => _error = 'Could not read the route: ${errorText(e)}');
+    }
+  }
+
+  Widget _legs(TextTheme text) {
+    final pts = _openRoute?.points ?? const <WaypointDto>[];
+    if (pts.length < 2) {
+      return Text('No legs', key: const Key('noLegs'), style: text.titleMedium);
+    }
+    return ValueListenableBuilder<BearingMode>(
+      valueListenable: widget.bearings ?? _trueOnly,
+      builder: (context, mode, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i + 1 < pts.length; i++)
+            Builder(
+              builder: (context) {
+                String line;
+                try {
+                  final leg = legInfo(
+                    widget.api,
+                    pts[i].pos,
+                    pts[i + 1].pos,
+                    mode,
+                  );
+                  line =
+                      'Leg ${i + 1}: ${leg.label} · '
+                      '${InstrumentStrip.distance(leg.distanceNm)} nm';
+                } catch (_) {
+                  line = 'Leg ${i + 1}: no reading';
+                }
+                return Text(
+                  line,
+                  key: Key('leg_${_open}_$i'),
+                  style: text.titleMedium,
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -130,14 +199,44 @@ class _RoutesScreenState extends State<RoutesScreen> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(r.name, style: text.titleLarge),
+                          InkWell(
+                            key: Key('routeRow_${r.id}'),
+                            onTap: () => _toggle(r.id),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minHeight: DhruvaSizes.of(context).button,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        r.name,
+                                        style: text.titleLarge,
+                                      ),
+                                    ),
+                                    Icon(
+                                      _open == r.id
+                                          ? Icons.expand_less
+                                          : Icons.expand_more,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                           Text(
                             '${InstrumentStrip.distance(r.lengthNm)} nm · '
                             '${r.points} points'
                             '${r.id == widget.activeId ? ' · ACTIVE' : ''}',
                             style: text.titleMedium,
                           ),
-                          const SizedBox(height: 8),
+                          if (_open == r.id) ...[
+                            SizedBox(height: DhruvaSizes.of(context).gapSmall),
+                            _legs(text),
+                          ],
+                          SizedBox(height: DhruvaSizes.of(context).gapSmall),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,

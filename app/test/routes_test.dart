@@ -3,6 +3,7 @@
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -382,54 +383,113 @@ void main() {
     });
   }
 
-  testWidgets('leg_bearing_uses_the_variation_at_the_leg_start', (
-    tester,
-  ) async {
-    // A different variation at each place: the leg's start must be asked.
-    api.magVarAt = (lat, lon) => lon < 72.83 ? 10 : -20;
-    tester.view.physicalSize = const Size(800, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      DhruvaApp(api: api, initialBearings: BearingMode.both),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    await openMenuItem(tester, 'New route');
-    final c = tester.getCenter(find.byType(FlutterMap));
-    await tapChart(tester, c + const Offset(-150, 0)); // west of 72.83
-    await tapChart(tester, c + const Offset(150, 0));
-    final pts = <LatLonDto>[];
-    // Read the points back through the second call's arguments.
-    expect(api.magneticBearingCalls, hasLength(greaterThanOrEqualTo(1)));
-    final call = api.magneticBearingCalls.last;
-    pts.add(LatLonDto(lat: call.$1, lon: call.$2));
-    expect(pts.single.lon, lessThan(72.83)); // the first point, not the last
-    final shown = tester.widget<Text>(find.byKey(const Key('legBearing')));
-    // East: true about 90, magnetic = true + 10 at the start point.
-    final t = call.$3;
-    expect(t, closeTo(90, 5));
-    expect(shown.data, contains('${(t + 10).round()}°M'));
-    expect(shown.data, contains('${t.round()}°T'));
-  });
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      final where = '${size.name}_${linux ? 'linux' : 'default'}';
 
-  testWidgets('leg_bearing_is_dash_in_blackout', (tester) async {
-    api.magZone = MagZoneDto.blackout;
-    tester.view.physicalSize = const Size(800, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      DhruvaApp(api: api, initialBearings: BearingMode.magnetic),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    await openMenuItem(tester, 'New route');
-    final c = tester.getCenter(find.byType(FlutterMap));
-    await tapChart(tester, c + const Offset(-150, 0));
-    await tapChart(tester, c + const Offset(150, 0));
-    expect(
-      tester.widget<Text>(find.byKey(const Key('legBearing'))).data,
-      contains('—°M'),
-    );
-  });
+      Future<void> pumpLegs(WidgetTester tester, BearingMode bearings) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(800, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(api: api, initialSize: size, initialBearings: bearings),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      testWidgets('leg_bearing_uses_the_variation_at_the_leg_start_$where', (
+        tester,
+      ) async {
+        // A different variation at each place: the leg's start must be asked.
+        api.magVarAt = (lat, lon) => lon < 72.83 ? 10 : -20;
+        await pumpLegs(tester, BearingMode.both);
+        await openMenuItem(tester, 'New route');
+        final c = tester.getCenter(find.byType(FlutterMap));
+        await tapChart(tester, c + const Offset(-150, 0)); // west of 72.83
+        await tapChart(tester, c + const Offset(150, 0));
+        final rb = api.rangeBearingCalls.last;
+        final start = rb.$1;
+        expect(start.lon, lessThan(72.83)); // the first point, not the last
+        final call = api.magneticBearingCalls.last;
+        expect(call.$2, start.lon);
+        final t = api.rangeBearing(rb.$1, rb.$2).bearingDeg;
+        expect(t, closeTo(90, 5));
+        final shown = tester.widget<Text>(find.byKey(const Key('legBearing')));
+        expect(shown.data, contains('${(t + 10).round()}°M'));
+        expect(shown.data, contains('${t.round()}°T'));
+      });
+
+      testWidgets('leg_bearing_is_dash_in_blackout_$where', (tester) async {
+        api.magZone = MagZoneDto.blackout;
+        await pumpLegs(tester, BearingMode.magnetic);
+        await openMenuItem(tester, 'New route');
+        final c = tester.getCenter(find.byType(FlutterMap));
+        await tapChart(tester, c + const Offset(-150, 0));
+        await tapChart(tester, c + const Offset(150, 0));
+        expect(
+          tester.widget<Text>(find.byKey(const Key('legBearing'))).data,
+          contains('—°M'),
+        );
+      });
+
+      testWidgets('routes_list_shows_each_leg_$where', (tester) async {
+        // Variation differs by start point: leg 1 starts west, leg 2 east.
+        api.magVarAt = (lat, lon) => lon < 72.83 ? 10 : -20;
+        api.routes['r1'] = RouteDto(
+          id: 'r1',
+          name: 'Test route',
+          points: [
+            wp('a', 'A', 18.92, 72.80),
+            wp('b', 'B', 18.92, 72.90),
+            wp('c', 'C', 18.99, 72.90),
+          ],
+        );
+        await pumpLegs(tester, BearingMode.both);
+        await openMenuItem(tester, 'Routes');
+        expect(find.byKey(const Key('leg_r1_0')), findsNothing);
+        await tester.tap(find.byKey(const Key('routeRow_r1')));
+        await tester.pump();
+        final one = tester
+            .widget<Text>(find.byKey(const Key('leg_r1_0')))
+            .data!;
+        final two = tester
+            .widget<Text>(find.byKey(const Key('leg_r1_1')))
+            .data!;
+        expect(one, matches(r'^Leg 1: \d{3}°T / \d{3}°M · \d+\.\d+ nm$'));
+        // Leg 1 starts west (+10), leg 2 starts east (-20).
+        final m1 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(one)!;
+        expect((int.parse(m1.group(2)!) - int.parse(m1.group(1)!)) % 360, 10);
+        final m2 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(two)!;
+        expect((int.parse(m2.group(2)!) - int.parse(m2.group(1)!)) % 360, 340);
+        expect(two, startsWith('Leg 2: 000°T'));
+        // Folds again.
+        await tester.tap(find.byKey(const Key('routeRow_r1')));
+        await tester.pump();
+        expect(find.byKey(const Key('leg_r1_0')), findsNothing);
+      });
+
+      testWidgets('routes_list_leg_blackout_is_dash_$where', (tester) async {
+        api.magZone = MagZoneDto.blackout;
+        api.routes['r1'] = RouteDto(
+          id: 'r1',
+          name: 'Test route',
+          points: [wp('a', 'A', 18.92, 72.80), wp('b', 'B', 18.92, 72.90)],
+        );
+        await pumpLegs(tester, BearingMode.magnetic);
+        await openMenuItem(tester, 'Routes');
+        await tester.tap(find.byKey(const Key('routeRow_r1')));
+        await tester.pump();
+        expect(
+          tester.widget<Text>(find.byKey(const Key('leg_r1_0'))).data,
+          contains('—°M'),
+        );
+      });
+    }
+  }
 }
 
 const _storeError = BridgeError(

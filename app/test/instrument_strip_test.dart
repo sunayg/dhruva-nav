@@ -164,6 +164,11 @@ void main() {
       expect(find.text('251°M'), findsOneWidget);
       expect(size(tester, 'cogValue'), greaterThanOrEqualTo(40));
       expect(size(tester, 'cogValueMag'), greaterThanOrEqualTo(40));
+      // True on top, magnetic under it.
+      expect(
+        tester.getTopLeft(find.text('247°T')).dy,
+        lessThan(tester.getTopLeft(find.text('251°M')).dy),
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -248,7 +253,7 @@ void main() {
           variation: var_(),
         );
         expect(find.text('BTW °M'), findsOneWidget);
-        expect(find.text('94'), findsOneWidget);
+        expect(find.text('094'), findsOneWidget);
       });
 
       testWidgets('expired_model_note_is_warning_coloured_${d.name}_$where', (
@@ -294,6 +299,25 @@ void main() {
         }
       });
     }
+
+    testWidgets('bearings_have_three_digits_$where', (tester) async {
+      platform(linux);
+      await pumpStrip(
+        tester,
+        fix: const PositionFixDto(
+          pos: LatLonDto(lat: 18.92, lon: 72.83),
+          sogKn: 5,
+          cogDeg: 45,
+          timeMs: 0,
+          source: FixSourceDto.device,
+        ),
+        bearings: BearingMode.both,
+        cogMagDeg: 5,
+        variation: var_(),
+      );
+      expect(find.text('045'), findsOneWidget);
+      expect(find.text('COG °T · 005°M'), findsOneWidget);
+    });
 
     testWidgets('position_cell_is_a_tap_target_$where', (tester) async {
       platform(linux);
