@@ -185,7 +185,10 @@ fn packed(
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let v = r.unsigned(bits).map_err(err)?;
-        out.push((i64::from(v) + offset) as f64 / scale);
+        let sum = i64::from(v).checked_add(offset).ok_or_else(|| {
+            TideError::format(file, Place::Header, format!("{what} offset out of range"))
+        })?;
+        out.push(sum as f64 / scale);
     }
     *pos = end;
     Ok(out)
@@ -332,6 +335,28 @@ pub(crate) fn read_header(
     let n_years = nonneg("NUMBER OF YEARS")?;
     let first_year = i32::try_from(get("START YEAR")?)
         .map_err(|_| TideError::format(file, Place::Header, "[START YEAR] out of range"))?;
+    if n_years == 0
+        || i32::try_from(n_years)
+            .ok()
+            .and_then(|n| first_year.checked_add(n - 1))
+            .is_none()
+    {
+        return Err(TideError::format(
+            file,
+            Place::Header,
+            format!("[START YEAR] {first_year} and [NUMBER OF YEARS] {n_years} are out of range"),
+        ));
+    }
+    if names.len() != n_const {
+        return Err(TideError::format(
+            file,
+            Place::Header,
+            format!(
+                "{} constituent names found, header says {n_const}",
+                names.len()
+            ),
+        ));
+    }
     let bits = |k: &str| -> Result<u32, TideError> {
         u32::try_from(get(k)?)
             .ok()
@@ -396,6 +421,13 @@ pub(crate) fn read_header(
             .map(|c| c.iter().map(|&v| v as f32).collect())
             .collect()
     };
+    if speeds.len() != n_const || eq.len() != per_year || nf.len() != per_year {
+        return Err(TideError::format(
+            file,
+            Place::Header,
+            "constituent tables have different lengths",
+        ));
+    }
     let constituents = names
         .into_iter()
         .zip(speeds)

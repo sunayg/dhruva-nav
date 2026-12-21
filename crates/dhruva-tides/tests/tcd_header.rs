@@ -96,3 +96,61 @@ fn not_tcd_is_error() {
     assert!(!is_tcd(b"hello"));
     assert_format_error("hello.tcd", b"hello");
 }
+
+/// Copy of the XTide file with one `[KEY] = value` of the ASCII header replaced.
+/// The header is re-padded with NULs to its original size.
+fn patched(key: &str, value: &str) -> Vec<u8> {
+    let (_, bytes) = data("xtide/harmonics-dwf-20251228-free.tcd");
+    let header_size = header_value(&bytes, "HEADER SIZE") as usize;
+    let text = String::from_utf8_lossy(&bytes[..header_size]).into_owned();
+    let tag = format!("[{key}] = ");
+    let mut out = String::new();
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with(&tag) {
+            out.push_str(&format!("{tag}{value}\n"));
+            done = true;
+        } else if line.starts_with("[END OF ASCII HEADER DATA]") {
+            out.push_str(line);
+            break;
+        } else {
+            out.push_str(line);
+        }
+    }
+    assert!(done, "key {key} not found");
+    let mut v = out.into_bytes();
+    assert!(v.len() <= header_size);
+    v.resize(header_size, 0);
+    v.extend_from_slice(&bytes[header_size..]);
+    v
+}
+
+#[test]
+fn patched_copy_without_change_still_reads() {
+    let t = read_tables(Path::new("p.tcd"), &patched("START YEAR", "1700")).expect("reads");
+    assert_eq!(t.years(), 1700..=2100);
+}
+
+#[test]
+fn huge_offset_is_error_not_overflow() {
+    for key in ["SPEED OFFSET", "EQUILIBRIUM OFFSET", "NODE OFFSET"] {
+        assert_format_error("off.tcd", &patched(key, &i64::MAX.to_string()));
+    }
+}
+
+#[test]
+fn start_year_overflow_is_error() {
+    assert_format_error("y.tcd", &patched("START YEAR", &i32::MAX.to_string()));
+    assert_format_error("y.tcd", &patched("START YEAR", "99999999999"));
+}
+
+#[test]
+fn year_count_out_of_range_is_error() {
+    assert_format_error("n.tcd", &patched("NUMBER OF YEARS", "99999999999"));
+    assert_format_error("n.tcd", &patched("NUMBER OF YEARS", "0"));
+}
+
+#[test]
+fn constituent_size_zero_is_error_not_dropped() {
+    assert_format_error("c.tcd", &patched("CONSTITUENT SIZE", "0"));
+}

@@ -21,8 +21,10 @@ pub struct Tables {
 
 impl Tables {
     pub fn years(&self) -> RangeInclusive<i32> {
-        let n = self.equilibrium_deg.first().map_or(0, Vec::len) as i32;
-        self.first_year..=self.first_year + n - 1
+        let n = self.equilibrium_deg.first().map_or(0, Vec::len);
+        let n = i32::try_from(n).unwrap_or(i32::MAX);
+        let last = self.first_year.saturating_add(n).saturating_sub(1);
+        self.first_year..=last
     }
 
     fn lookup(&self, table: &[Vec<f32>], c: usize, year: i32) -> Result<f64, TideError> {
