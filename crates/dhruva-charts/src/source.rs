@@ -52,11 +52,6 @@ pub trait ChartSource: Send + Sync {
         false
     }
 
-    /// Size of the source's file in bytes, if known.
-    fn file_bytes(&self) -> Option<u64> {
-        None
-    }
-
     /// Scale (1:N) of the source's coarsest level. Tile packs holding
     /// several zoom levels report their coarsest one; a single-scale chart
     /// reports its own scale.

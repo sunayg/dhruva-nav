@@ -1032,30 +1032,10 @@ mod groups {
         }
     }
 
-    /// The centre pixel of the pack layer; transparent when no pack is picked.
     fn centre_pixel(e: &Engine) -> [u8; 4] {
-        let Some(png) = e.render_pack_tile(0, 0, 0, ColourMode::Day).unwrap() else {
-            return [0; 4];
-        };
+        let png = e.render_tile(0, 0, 0, ColourMode::Day).unwrap();
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         img.get_pixel(128, 128).0
-    }
-
-    #[test]
-    fn pack_layer_is_none_with_no_pack_in_view() {
-        let f = fixture();
-        let e = open_fx(&f);
-        // Packs cover the centre: a layer.
-        assert!(
-            e.render_pack_tile(0, 0, 0, ColourMode::Day)
-                .unwrap()
-                .is_some()
-        );
-        // A group on a missing folder picks no pack.
-        let missing = f.dir.path().join("gone");
-        e.save_chart_group(&group("gm", "Gone", &missing)).unwrap();
-        e.set_active_chart_group(Some("gm")).unwrap();
-        assert_eq!(e.render_pack_tile(0, 0, 0, ColourMode::Day).unwrap(), None);
     }
 
     /// Two equal-scale packs over the same area: A is red, B is green.
@@ -1946,6 +1926,64 @@ mod vectors {
                 .unwrap(),
         );
         assert_eq!(raster, with);
+    }
+
+    /// A one-tile MBTiles pack holding a single solid tile of `colour`.
+    fn write_pack(path: &Path, t: TileId, colour: [u8; 4]) {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE metadata (name TEXT, value TEXT);
+             CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+        )
+        .unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(256, 256, image::Rgba(colour))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        db.execute(
+            "INSERT INTO tiles VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![t.z, t.x, (1u32 << t.z) - 1 - t.y, png.into_inner()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn enc_hides_pack_in_headless_render() {
+        const PACK: [u8; 4] = [255, 0, 255, 255];
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let render = |e: &Engine| {
+            decode(
+                &e.render_tile_with_vectors(t.z, t.x, t.y, ColourMode::Day, LOGICAL_PX_PER_MM)
+                    .unwrap(),
+            )
+        };
+        // Without the pack: the ENC drawing, and the tile under it.
+        let before = render(&e);
+        let under = decode(&e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap());
+        let enc_px: Vec<(u32, u32)> = before
+            .enumerate_pixels()
+            .filter(|(x, y, p)| under.get_pixel(*x, *y) != *p)
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(enc_px.len() > 1000, "the cell drew only {}", enc_px.len());
+        // Add the pack and rescan.
+        write_pack(&f.charts.join("sat.mbtiles"), t, PACK);
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let after = render(&e);
+        // The pack is in the tile under the vectors (not drawn over them) ...
+        let under = decode(&e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap());
+        assert!(
+            under.pixels().any(|p| p.0 == PACK),
+            "the pack is not in the raster tile"
+        );
+        // ... so where the cell has data, the pixel is the ENC's.
+        for &(x, y) in &enc_px {
+            assert_eq!(after.get_pixel(x, y), before.get_pixel(x, y), "({x},{y})");
+        }
+        assert!(enc_px.iter().all(|&(x, y)| after.get_pixel(x, y).0 != PACK));
     }
 
     #[test]

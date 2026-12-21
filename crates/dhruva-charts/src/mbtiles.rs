@@ -48,8 +48,6 @@ pub struct MbTilesChart {
     path: PathBuf,
     /// Metadata `type` is `overlay` (any case).
     overlay: bool,
-    /// File length when opened.
-    bytes: Option<u64>,
 }
 
 impl Drop for MbTilesChart {
@@ -183,7 +181,6 @@ impl MbTilesChart {
             overlay: meta
                 .get("type")
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("overlay")),
-            bytes: std::fs::metadata(path).ok().map(|m| m.len()),
         })
     }
 
@@ -504,10 +501,6 @@ impl ChartSource for MbTilesChart {
 
     fn is_overlay_pack(&self) -> bool {
         self.overlay
-    }
-
-    fn file_bytes(&self) -> Option<u64> {
-        self.bytes
     }
 
     fn coarsest_scale(&self) -> u32 {

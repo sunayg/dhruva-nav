@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tile packs draw in a layer of their own, over the charts.
+//! Tile packs draw in the chart tile: over the base map, under every KAP.
 
 use dhruva_charts::quilt::QuiltSettings;
 use dhruva_charts::{
@@ -16,7 +16,6 @@ use tempfile::TempDir;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
-const GREEN: [u8; 4] = [0, 255, 0, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 fn png(c: [u8; 4]) -> Vec<u8> {
@@ -59,6 +58,8 @@ fn pack(
 struct Kap {
     info: ChartInfo,
     colour: [u8; 4],
+    /// Fill only the left half of the tile (x < 128).
+    west_half: bool,
 }
 
 impl ChartSource for Kap {
@@ -72,7 +73,15 @@ impl ChartSource for Kap {
         canvas: &mut tiny_skia::Pixmap,
     ) -> Result<(), ChartError> {
         let c = self.colour;
-        canvas.fill(tiny_skia::Color::from_rgba8(c[0], c[1], c[2], c[3]));
+        let colour = tiny_skia::Color::from_rgba8(c[0], c[1], c[2], c[3]);
+        if self.west_half {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(colour);
+            let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, 128.0, 256.0).expect("rect");
+            canvas.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+        } else {
+            canvas.fill(colour);
+        }
         Ok(())
     }
 }
@@ -92,6 +101,7 @@ fn kap(colour: [u8; 4]) -> Arc<dyn ChartSource> {
             scale: 70_000_000,
         },
         colour,
+        west_half: false,
     })
 }
 
@@ -113,36 +123,82 @@ fn at(img: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
 
 const T3: TileId = TileId { z: 3, x: 0, y: 0 };
 
+/// A KAP stand-in covering only the west half of the world.
+fn west_kap(colour: [u8; 4]) -> Arc<dyn ChartSource> {
+    Arc::new(Kap {
+        info: ChartInfo {
+            path: PathBuf::from("half.kap"),
+            name: "half".into(),
+            kind: ChartKind::Bsb,
+            bounds: Bounds {
+                south: -80.0,
+                west: -180.0,
+                north: 80.0,
+                east: 0.0,
+            },
+            scale: 70_000_000,
+        },
+        colour,
+        west_half: true,
+    })
+}
+
 #[test]
-fn packs_not_in_chart_layer() {
+fn kap_hides_coarser_pack() {
     let d = TempDir::new().unwrap();
-    let r = renderer(vec![kap(GREEN), pack(&d, "red", None, &[(3, 0, 0, RED)])]);
+    // The pack is zoom 2 (coarser than the zoom-3 tile).
+    let r = renderer(vec![kap(RED), pack(&d, "blue", None, &[(2, 0, 0, BLUE)])]);
     let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
-    assert!(
-        img.pixels().all(|p| p.0 != RED),
-        "a pack pixel in the chart layer"
-    );
-    assert_eq!(at(&img, 10, 10), GREEN);
+    assert_eq!(at(&img, 100, 100), RED);
+    assert!(img.pixels().all(|p| p.0 != BLUE), "pack showed over a KAP");
 }
 
 #[test]
-fn pack_layer_transparent_where_pack_has_no_data() {
+fn kap_hides_finer_pack() {
     let d = TempDir::new().unwrap();
-    // Only the top-left quarter of the world has tiles (zoom 1).
-    let r = renderer(vec![pack(&d, "q", None, &[(1, 0, 0, RED)])]);
-    let layer = r
-        .render_pack_png(TileId { z: 0, x: 0, y: 0 }, ColourMode::Day)
-        .unwrap()
-        .expect("the pack is selected");
-    let img = decode(&layer);
-    assert_eq!(at(&img, 10, 10), RED);
-    assert_eq!(at(&img, 250, 250)[3], 0);
+    // The pack is zoom 4 (finer than the zoom-3 tile): it used to draw over
+    // a coarser KAP.
+    let r = renderer(vec![
+        kap(RED),
+        pack(
+            &d,
+            "blue",
+            None,
+            &[
+                (4, 0, 0, BLUE),
+                (4, 1, 0, BLUE),
+                (4, 0, 1, BLUE),
+                (4, 1, 1, BLUE),
+            ],
+        ),
+    ]);
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 100, 100), RED);
+    assert!(img.pixels().all(|p| p.0 != BLUE), "pack showed over a KAP");
 }
 
 #[test]
-fn pack_layer_none_without_packs() {
-    let r = renderer(vec![kap(GREEN)]);
-    assert!(r.render_pack_png(T3, ColourMode::Day).unwrap().is_none());
+fn pack_shows_where_no_kap_has_data() {
+    let d = TempDir::new().unwrap();
+    // Zoom 1, tile x=0 is the west half, x=1 the east half. The KAP covers
+    // the west half only; the pack covers both.
+    let t = TileId { z: 0, x: 0, y: 0 };
+    let r = renderer(vec![
+        west_kap(RED),
+        pack(&d, "blue", None, &[(1, 0, 0, BLUE), (1, 1, 0, BLUE)]),
+    ]);
+    let img = decode(&r.render_png(t, ColourMode::Day).unwrap());
+    // Tile 0/0/0: west half is left of x = 128.
+    assert_eq!(at(&img, 10, 10), RED);
+    assert_eq!(at(&img, 250, 10), BLUE);
+}
+
+#[test]
+fn pack_draws_over_the_base_map() {
+    let d = TempDir::new().unwrap();
+    let r = renderer(vec![pack(&d, "blue", None, &[(3, 0, 0, BLUE)])]);
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 100, 100), BLUE);
 }
 
 #[test]
@@ -153,7 +209,7 @@ fn overlay_pack_drawn_after_finer_base_pack() {
         pack(&d, "base", None, &[(3, 0, 0, RED)]),
         pack(&d, "over", Some("overlay"), &[(2, 0, 0, BLUE)]),
     ]);
-    let img = decode(&r.render_pack_png(T3, ColourMode::Day).unwrap().unwrap());
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
     assert_eq!(at(&img, 100, 100), BLUE);
 }
 
@@ -164,7 +220,7 @@ fn finer_pack_on_top_within_a_pass() {
         pack(&d, "fine", None, &[(3, 0, 0, RED)]),
         pack(&d, "coarse", None, &[(2, 0, 0, BLUE)]),
     ]);
-    let img = decode(&r.render_pack_png(T3, ColourMode::Day).unwrap().unwrap());
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
     assert_eq!(at(&img, 100, 100), RED);
     // The same with the packs added the other way round.
     let d2 = TempDir::new().unwrap();
@@ -172,7 +228,7 @@ fn finer_pack_on_top_within_a_pass() {
         pack(&d2, "coarse", None, &[(2, 0, 0, BLUE)]),
         pack(&d2, "fine", None, &[(3, 0, 0, RED)]),
     ]);
-    let img = decode(&r.render_pack_png(T3, ColourMode::Day).unwrap().unwrap());
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
     assert_eq!(at(&img, 100, 100), RED);
 }
 
@@ -185,27 +241,9 @@ fn night_pack_never_white() {
         (ColourMode::Dusk, 204),
         (ColourMode::Night, 77),
     ] {
-        let img = decode(&r.render_pack_png(T3, mode).unwrap().unwrap());
+        let img = decode(&r.render_png(T3, mode).unwrap());
         let max = img.pixels().flat_map(|p| p.0[..3].to_vec()).max().unwrap();
         assert_eq!(max, want, "{mode:?}");
         assert_eq!(at(&img, 5, 5)[3], 255);
     }
-}
-
-#[test]
-fn pack_layer_is_cached() {
-    let d = TempDir::new().unwrap();
-    let r = renderer(vec![pack(&d, "w", None, &[(3, 0, 0, RED)])]);
-    let a = r.render_pack_png(T3, ColourMode::Day).unwrap().unwrap();
-    let b = r.render_pack_png(T3, ColourMode::Day).unwrap().unwrap();
-    assert!(Arc::ptr_eq(&a, &b), "second request redrew the layer");
-}
-
-#[test]
-fn pack_tile_out_of_range_is_an_error() {
-    let r = renderer(vec![]);
-    assert!(
-        r.render_pack_png(TileId { z: 2, x: 4, y: 0 }, ColourMode::Day)
-            .is_err()
-    );
 }

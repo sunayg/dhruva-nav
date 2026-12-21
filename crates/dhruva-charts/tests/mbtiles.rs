@@ -726,8 +726,8 @@ fn tile_with_a_damaged_child_is_cached() {
     cat.add(Arc::new(MbTilesChart::open(&p).unwrap()));
     let r = TileRenderer::new(Arc::new(cat), QuiltSettings::default());
     let tile = TileId { z: 0, x: 0, y: 0 };
-    let a = r.render_pack_png(tile, ColourMode::Day).unwrap().unwrap();
-    let b = r.render_pack_png(tile, ColourMode::Day).unwrap().unwrap();
+    let a = r.render_png(tile, ColourMode::Day).unwrap();
+    let b = r.render_png(tile, ColourMode::Day).unwrap();
     assert!(Arc::ptr_eq(&a, &b), "second request redrew the tile");
     assert_eq!(r.chart_failures(), 1);
 }
@@ -753,19 +753,4 @@ fn overlay_type_read_from_metadata() {
     let dir = TempDir::new().unwrap();
     let p = make(&dir, &[], &[(2, 0, 0, tile)]);
     assert!(!MbTilesChart::open(&p).unwrap().is_overlay_pack());
-}
-
-#[test]
-fn file_bytes_is_file_length() {
-    let dir = TempDir::new().unwrap();
-    let p = make(
-        &dir,
-        &[],
-        &[(2, 0, 0, encode(&solid([1, 2, 3, 255]), ImageFormat::Png))],
-    );
-    let chart = MbTilesChart::open(&p).unwrap();
-    assert_eq!(
-        chart.file_bytes(),
-        Some(std::fs::metadata(&p).unwrap().len())
-    );
 }
