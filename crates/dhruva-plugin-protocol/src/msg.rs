@@ -201,6 +201,37 @@ pub enum Request {
     ReadFix,
     ReadRoutes,
     ReadRoute(String),
+    /// Marks inside a box, nearest the box centre first. `max` above
+    /// [`MAX_MARKS_IN_BOX`] is clamped by the engine. Answer: `Reply::Marks`.
+    ReadMarksInBox {
+        south_deg: f64,
+        west_deg: f64,
+        north_deg: f64,
+        east_deg: f64,
+        max: u16,
+    },
+    /// One mark by id. Answer: `Reply::Mark`.
+    ReadMark(String),
+    /// One page of the track list. Answer: `Reply::Tracks`.
+    ReadTracks {
+        page: u32,
+        #[serde(deserialize_with = "capped_u16::<_, MAX_TRACKS_PAGE>")]
+        page_size: u16,
+    },
+    /// Part of a track, thinned to at most `max_points` (the engine also
+    /// caps it at [`MAX_READ_POINTS`]). Answer: `Reply::Track`.
+    ReadTrack {
+        id: String,
+        from_utc_ms: Option<i64>,
+        to_utc_ms: Option<i64>,
+        max_points: u32,
+    },
+    /// The active route and follow status. Answer: `Reply::Active`.
+    ReadActive {
+        max_points: u32,
+    },
+    /// Magnetic variation at a point. Answer: `Reply::Variation`.
+    ReadVariation(LatLon),
     Fetch(FetchRequest),
     PickFile {
         title: String,
@@ -222,6 +253,25 @@ pub enum Reply {
     Fix(Option<FixData>),
     Routes(#[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED>")] Vec<RouteSummary>),
     Route(Option<RouteData>),
+    Marks(#[serde(deserialize_with = "capped_vec::<_, _, MAX_MARKS_IN_BOX>")] Vec<MarkData>),
+    Mark(Option<MarkData>),
+    Tracks {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_TRACKS_PAGE>")]
+        items: Vec<TrackInfo>,
+        /// All tracks, not only this page.
+        total: u32,
+    },
+    Track(#[serde(deserialize_with = "read_track")] TrackData),
+    Active {
+        route: Option<ActiveRoute>,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_READ_POINTS>")]
+        points: Vec<LatLon>,
+        follow: Option<FollowStatus>,
+    },
+    /// Positive east, negative west.
+    Variation {
+        deg_east: f64,
+    },
     /// A draft was queued; the id is the engine's.
     Proposed {
         draft: String,
@@ -376,6 +426,8 @@ pub struct RouteData {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarkData {
+    /// The engine's id. Empty in a mark a plugin proposes.
+    pub id: String,
     pub name: String,
     pub at: LatLon,
 }
@@ -386,6 +438,52 @@ pub struct TrackData {
     /// `(utc_ms, position)`
     #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROUTE_POINTS>")]
     pub points: Vec<(i64, LatLon)>,
+}
+
+/// One row of the track list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackInfo {
+    pub id: String,
+    pub name: String,
+    pub points: u32,
+    pub length_nm: f64,
+}
+
+/// The active route in `Reply::Active` (not the same as [`RouteSummary`]: it
+/// has the number of legs).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveRoute {
+    pub id: String,
+    pub name: String,
+    pub legs: u32,
+    pub length_nm: f64,
+}
+
+/// Where the boat is on the active route.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FollowStatus {
+    pub leg: u32,
+    pub to_wp: String,
+    pub dist_nm: f64,
+    pub brg_deg: f64,
+    pub xte_nm: f64,
+}
+
+/// A track read back: same wire form as [`TrackData`], but at most
+/// [`MAX_READ_POINTS`] points.
+#[derive(Deserialize)]
+struct ReadTrackWire {
+    name: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_READ_POINTS>")]
+    points: Vec<(i64, LatLon)>,
+}
+
+fn read_track<'de, D: Deserializer<'de>>(d: D) -> Result<TrackData, D::Error> {
+    let w = ReadTrackWire::deserialize(d)?;
+    Ok(TrackData {
+        name: w.name,
+        points: w.points,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

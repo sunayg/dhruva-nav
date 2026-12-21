@@ -45,6 +45,13 @@ pub const MAX_FEATURE_POINTS: usize = 10_000;
 pub const MAX_ROUTE_POINTS: usize = 100_000;
 /// Saved routes listed, marks proposed at once (choice).
 pub const MAX_LISTED: usize = 10_000;
+/// Marks one read returns (nearest the box centre first). The engine clamps
+/// a larger `max` in the request to this.
+pub const MAX_MARKS_IN_BOX: usize = 300;
+/// Tracks per page of the track list (also the largest `page_size`).
+pub const MAX_TRACKS_PAGE: usize = 100;
+/// Points one track read or the active-route read returns.
+pub const MAX_READ_POINTS: usize = 10_000;
 /// Headers in a fetch request (§10.2 plan: ≤ 20).
 pub const MAX_REQUEST_HEADERS: usize = 20;
 /// Headers in a fetch response (choice).
@@ -192,6 +199,17 @@ where
     T: Deserialize<'de>,
 {
     Capped::<T, MAX>::deserialize(d).map(|c| c.0)
+}
+
+/// `deserialize_with` for a `u16` of at most `MAX`.
+pub(crate) fn capped_u16<'de, D: Deserializer<'de>, const MAX: usize>(
+    d: D,
+) -> Result<u16, D::Error> {
+    let v = u16::deserialize(d)?;
+    if usize::from(v) > MAX {
+        return Err(D::Error::custom(format!("more than {MAX}")));
+    }
+    Ok(v)
 }
 
 /// `deserialize_with` for table rows: at most `ROWS` rows of `COLS` cells.

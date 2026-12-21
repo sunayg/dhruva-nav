@@ -16,7 +16,7 @@ const SETTINGS_SCHEMA: &str = r#"{
     "mark_name": {
       "type": "string",
       "title": "Mark name",
-      "description": "Name of the saved mark to draw the rings around."
+      "description": "Name or id of the saved mark to draw the rings around. Empty means the boat."
     },
     "ring_step_nm": {
       "type": "number",
@@ -72,7 +72,6 @@ impl Settings {
 #[derive(Default)]
 struct State {
     settings: Settings,
-    active_route: Option<String>,
 }
 
 thread_local! {
@@ -86,48 +85,58 @@ fn warn(text: String) {
     });
 }
 
-fn first_point(route: Option<RouteData>) -> Option<Pos> {
-    route?.points.first().map(|p| Pos {
-        lat_deg: p.lat_deg,
-        lon_deg: p.lon_deg,
-    })
+fn pos_of(m: &MarkData) -> Pos {
+    Pos {
+        lat_deg: m.at.lat_deg,
+        lon_deg: m.at.lon_deg,
+    }
 }
 
-/// The first point of the route with this id, if the host gives one.
-fn start_of(id: &str) -> Option<Pos> {
-    first_point(routes::read_route(id).ok()?)
-}
+/// Half the side of the box searched for marks around the boat, in degrees.
+const SEARCH_HALF_DEG: f64 = 0.5;
+/// Most marks one read returns.
+const MAX_MARKS: u16 = 300;
 
-/// Where the rings go: the saved mark with the set name, else the start of
-/// the active route, else the boat. Also says what it used, for the panel.
-fn find_centre(s: &Settings, active_route: Option<&str>) -> Option<(Pos, String)> {
+/// Where the rings go. `mark_name` may be a mark id (read by id) or a mark
+/// name (looked up among the marks near the boat). If there is no such
+/// mark, the boat. Also says what it used, for the panel.
+fn find_centre(s: &Settings) -> Option<(Pos, String)> {
     if !s.mark_name.is_empty() {
-        match routes::list_routes() {
-            Ok(list) => {
-                let mark = list
-                    .iter()
-                    .find(|r| r.name == s.mark_name)
-                    .and_then(|r| start_of(&r.id));
-                if let Some(p) = mark {
-                    return Some((p, format!("Mark {}", s.mark_name)));
-                }
-            }
-            Err(e) => warn(format!("Cannot read saved marks: {e:?}")),
+        match routes::read_mark(&s.mark_name) {
+            Ok(Some(m)) => return Some((pos_of(&m), format!("Mark {}", m.name))),
+            Ok(None) => {}
+            Err(e) => warn(format!("Cannot read the mark: {e:?}")),
         }
     }
-    if let Some(p) = active_route.and_then(start_of) {
-        return Some((p, "Start of the active route".to_string()));
+    let fix = match nav::latest_fix() {
+        Ok(Some(fix)) => Some(fix),
+        _ => None,
+    };
+    if let (Some(fix), false) = (&fix, s.mark_name.is_empty()) {
+        let area = GeoBox {
+            south_deg: fix.at.lat_deg - SEARCH_HALF_DEG,
+            west_deg: fix.at.lon_deg - SEARCH_HALF_DEG,
+            north_deg: fix.at.lat_deg + SEARCH_HALF_DEG,
+            east_deg: fix.at.lon_deg + SEARCH_HALF_DEG,
+        };
+        match routes::read_marks_in_box(area, MAX_MARKS) {
+            Ok(marks) => {
+                if let Some(m) = marks.iter().find(|m| m.name == s.mark_name) {
+                    return Some((pos_of(m), format!("Mark {}", m.name)));
+                }
+            }
+            Err(e) => warn(format!("Cannot read marks: {e:?}")),
+        }
     }
-    match nav::latest_fix() {
-        Ok(Some(fix)) => Some((
+    fix.map(|fix| {
+        (
             Pos {
                 lat_deg: fix.at.lat_deg,
                 lon_deg: fix.at.lon_deg,
             },
             "Boat position".to_string(),
-        )),
-        _ => None,
-    }
+        )
+    })
 }
 
 /// "1", "0.5", "2.5": no trailing zeros.
@@ -198,11 +207,8 @@ fn panel_tree(s: &Settings, centre_text: &str) -> UiTree {
 
 /// Reads the centre, publishes the layer and updates the panel.
 fn redraw() {
-    let (settings, active) = STATE.with(|st| {
-        let st = st.borrow();
-        (st.settings.clone(), st.active_route.clone())
-    });
-    let found = find_centre(&settings, active.as_deref());
+    let settings = STATE.with(|st| st.borrow().settings.clone());
+    let found = find_centre(&settings);
     let (features, centre_text) = match &found {
         Some((centre, text)) => (
             (1..=settings.rings)
@@ -228,7 +234,7 @@ struct RangeRings;
 impl Guest for RangeRings {
     fn init(ctx: InitContext) -> Result<Offers, String> {
         STATE.with(|st| st.borrow_mut().settings = Settings::parse(&ctx.settings_json));
-        Ok(Offers {
+        let offers = Offers {
             layers: vec![LayerInfo {
                 id: LAYER.to_string(),
                 name: "Range rings".to_string(),
@@ -245,21 +251,17 @@ impl Guest for RangeRings {
                 takes_position: false,
             }],
             settings_schema: Some(SETTINGS_SCHEMA.to_string()),
-            wants: vec![EventKind::SettingsChanged, EventKind::ActiveRoute],
-        })
+            wants: vec![EventKind::SettingsChanged],
+        };
+        // Best effort: a refusal is only logged.
+        redraw();
+        Ok(offers)
     }
 
     fn on_event(e: Event) {
-        match e {
-            Event::SettingsChanged(json) => {
-                STATE.with(|st| st.borrow_mut().settings = Settings::parse(&json));
-                redraw();
-            }
-            Event::ActiveRoute(id) => {
-                STATE.with(|st| st.borrow_mut().active_route = id);
-                redraw();
-            }
-            _ => {}
+        if let Event::SettingsChanged(json) = e {
+            STATE.with(|st| st.borrow_mut().settings = Settings::parse(&json));
+            redraw();
         }
     }
 

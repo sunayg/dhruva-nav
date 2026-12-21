@@ -242,6 +242,61 @@ fn run_cases(only: Option<String>) -> Vec<String> {
         )
     );
     case!(
+        "marks",
+        K::To,
+        craft(
+            &reply(Reply::Marks(vec![])),
+            0,
+            &MarkData {
+                id: s(),
+                name: s(),
+                at: pt()
+            }
+        )
+    );
+    case!(
+        "tracks_page",
+        K::To,
+        craft(
+            &reply(Reply::Tracks {
+                items: vec![],
+                total: 0
+            }),
+            1,
+            &TrackInfo {
+                id: s(),
+                name: s(),
+                points: 0,
+                length_nm: 0.0
+            }
+        )
+    );
+    case!(
+        "track_points",
+        K::To,
+        craft(
+            &reply(Reply::Track(TrackData {
+                name: s(),
+                points: vec![]
+            })),
+            0,
+            &(0i64, pt())
+        )
+    );
+    case!(
+        "active_points",
+        K::To,
+        craft(
+            &reply(Reply::Active {
+                route: None,
+                points: vec![],
+                follow: None
+            }),
+            1,
+            &pt()
+        )
+    );
+    case!(
         "route_points",
         K::To,
         craft(&reply(Reply::Route(Some(route(vec![])))), 0, &pt())
@@ -363,6 +418,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
             &draft(ProposedData::NewMarks(vec![])),
             1,
             &MarkData {
+                id: s(),
                 name: s(),
                 at: pt()
             }
@@ -555,6 +611,65 @@ fn stated_limits_hold() {
         MAX_FETCHED_BODY,
         "fetched body",
     );
+    let mark = || MarkData {
+        id: s(),
+        name: s(),
+        at: pt(),
+    };
+    limit_pair(
+        |n| reply(Reply::Marks(vec![mark(); n])),
+        MAX_MARKS_IN_BOX,
+        "marks in a box",
+    );
+    limit_pair(
+        |n| {
+            reply(Reply::Tracks {
+                items: vec![
+                    TrackInfo {
+                        id: s(),
+                        name: s(),
+                        points: 0,
+                        length_nm: 0.0
+                    };
+                    n
+                ],
+                total: 0,
+            })
+        },
+        MAX_TRACKS_PAGE,
+        "tracks per page",
+    );
+    limit_pair(
+        |n| {
+            reply(Reply::Track(TrackData {
+                name: s(),
+                points: vec![(0, pt()); n],
+            }))
+        },
+        MAX_READ_POINTS,
+        "track points read",
+    );
+    limit_pair(
+        |n| {
+            reply(Reply::Active {
+                route: None,
+                points: vec![pt(); n],
+                follow: None,
+            })
+        },
+        MAX_READ_POINTS,
+        "active route points",
+    );
+    limit_pair(
+        |n| {
+            request(Request::ReadTracks {
+                page: 0,
+                page_size: n as u16,
+            })
+        },
+        MAX_TRACKS_PAGE,
+        "tracks page size",
+    );
     limit_pair(
         |n| LayerData {
             layer: s(),
@@ -665,6 +780,15 @@ fn legit_messages_at_the_limits_are_not_refused() {
     assert!(back::<FromHost>(&m).is_ok(), "200,000 minimal features");
     let m = reply(Reply::Route(Some(route(vec![pt(); MAX_ROUTE_POINTS]))));
     assert!(back::<ToHost>(&m).is_ok(), "100,000 route points");
+    let m = reply(Reply::Marks(vec![
+        MarkData {
+            id: s(),
+            name: s(),
+            at: pt()
+        };
+        MAX_MARKS_IN_BOX
+    ]));
+    assert!(back::<ToHost>(&m).is_ok(), "300 marks");
     // A table at its limits: a cell is 1-2 wire bytes but 24 bytes in memory
     // (the worst ratio of any valid message).
     for cell in ["", "x"] {
