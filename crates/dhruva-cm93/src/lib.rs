@@ -8,6 +8,7 @@ mod dict;
 mod error;
 mod file;
 mod level;
+mod mapping;
 mod parse;
 
 pub use build::{Cm93Cell, ReadContext, read_cell};
@@ -18,5 +19,7 @@ pub use dict::{AttrType, Dictionary};
 pub use error::Cm93Error;
 pub use file::{MAX_CELL_BYTES, read_cell_file};
 pub use level::{Level, cell_index, cell_origin, cell_rel_path, cells_meeting, level_for_zoom};
+#[doc(hidden)]
+pub use mapping::{attributes, coverage_date, map_feature};
 #[doc(hidden)]
 pub use parse::{Header, RawCell, RawObject, parse};

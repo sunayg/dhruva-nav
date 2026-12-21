@@ -25,6 +25,7 @@
 //! them), then the features.
 
 use crate::level::{Level, cell_origin};
+use crate::mapping::{attributes, coverage_date, map_feature};
 use crate::parse::{RawCell, RawObject, parse};
 use crate::{Cm93Error, Dictionary};
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
@@ -53,12 +54,6 @@ pub struct ReadContext<'a> {
 #[derive(Debug, Clone)]
 pub struct Cm93Cell {
     pub cell: S57Cell,
-}
-
-/// Whether a CM93 class is a coverage class. Task 6's class mapping takes
-/// this over.
-fn is_coverage_class(name: &str) -> bool {
-    name == "M_COVR" || name == "_m_sor"
 }
 
 /// File units to lat/lon (`Transform`, 2913-2927, without the WGS 84 shift).
@@ -253,7 +248,13 @@ fn outer_ring(cell: &RawCell, tf: &Transform, obj: &RawObject) -> Option<Vec<Lat
     Some(wind(ring.into_iter().map(|p| tf.apply(p)).collect(), true))
 }
 
-fn build_feature(cell: &RawCell, tf: &Transform, obj: &RawObject, class: &str) -> Option<Feature> {
+fn build_feature(
+    cell: &RawCell,
+    tf: &Transform,
+    obj: &RawObject,
+    class: String,
+    attrs: BTreeMap<String, String>,
+) -> Option<Feature> {
     let (prim, geometry, all): (Prim, Geometry, Vec<LatLon>) = match obj.kind() {
         1 => {
             let p = tf.apply(*cell.points2d.get(usize::from(obj.point?))?);
@@ -304,9 +305,9 @@ fn build_feature(cell: &RawCell, tf: &Transform, obj: &RawObject, class: &str) -
         _ => return None,
     };
     Some(Feature {
-        class: class.to_string(),
+        class,
         prim,
-        attrs: BTreeMap::new(),
+        attrs,
         geometry,
         bounds: bounds_of(&all)?,
         scamin: None,
@@ -411,14 +412,35 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
         east,
     };
 
-    // Classes by object; unknown classes are dropped.
-    let class_of = |o: &RawObject| ctx.dict.class(o.class);
-
-    // Pass 1: coverage areas.
-    let mut outers: Vec<Vec<LatLon>> = Vec::new();
+    // Final S-57 class and attributes of each object; an object whose
+    // class is not in the dictionary is dropped. A bad attribute block
+    // makes the cell bad.
+    let mut mapped: Vec<Option<(String, BTreeMap<String, String>)>> =
+        Vec::with_capacity(raw.objects.len());
     for o in &raw.objects {
+        let Some(name) = ctx.dict.class(o.class) else {
+            mapped.push(None);
+            continue;
+        };
+        let mut attrs = attributes(o.n_attrs, &o.attrs, ctx.dict)?;
+        let class = map_feature(name, o.kind(), &mut attrs);
+        mapped.push(Some((class, attrs)));
+    }
+
+    // Pass 1: coverage areas (and the cell's edition, from their date).
+    let mut outers: Vec<Vec<LatLon>> = Vec::new();
+    let mut date: Option<(u32, String)> = None;
+    for (o, m) in raw.objects.iter().zip(&mapped) {
+        let Some((class, attrs)) = m else { continue };
+        if class != "M_COVR" {
+            continue;
+        }
+        if let Some(d) = coverage_date(attrs)
+            && date.as_ref().is_none_or(|best| d.1 > best.1)
+        {
+            date = Some(d);
+        }
         if o.kind() == 4
-            && class_of(o).is_some_and(is_coverage_class)
             && let Some(r) = outer_ring(&raw, &tf, o)
         {
             outers.push(r);
@@ -427,9 +449,9 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
 
     // Pass 2: features.
     let mut features = Vec::with_capacity(raw.objects.len());
-    for o in &raw.objects {
-        let Some(class) = class_of(o) else { continue };
-        if let Some(f) = build_feature(&raw, &tf, o, class) {
+    for (o, m) in raw.objects.iter().zip(mapped) {
+        let Some((class, attrs)) = m else { continue };
+        if let Some(f) = build_feature(&raw, &tf, o, class, attrs) {
             features.push(f);
         }
     }
@@ -443,9 +465,9 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
     Ok(Cm93Cell {
         cell: S57Cell {
             name: format!("{}{:08}{}", ctx.level.letter(), ctx.cell_index, ctx.subcell),
-            edition: 0,
+            edition: date.as_ref().map_or(0, |d| d.0),
             update: 0,
-            issue_date: String::new(),
+            issue_date: date.map(|d| d.1).unwrap_or_default(),
             compilation_scale: 0,
             coverage,
             covers_nothing: false,

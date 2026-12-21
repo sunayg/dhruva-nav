@@ -129,6 +129,21 @@ impl Dictionary {
         }
     }
 
+    /// A dictionary from lists, for tests of code that reads a `Dictionary`.
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        classes: &[(u16, &str)],
+        attrs: &[(u16, &str, AttrType)],
+    ) -> Dictionary {
+        Dictionary {
+            classes: classes.iter().map(|&(n, s)| (n, s.to_string())).collect(),
+            attrs: attrs
+                .iter()
+                .map(|&(n, s, t)| (n, (s.to_string(), t)))
+                .collect(),
+        }
+    }
+
     /// The S-57-style acronym of a class number.
     pub fn class(&self, n: u16) -> Option<&str> {
         self.classes.get(&n).map(String::as_str)
