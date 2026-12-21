@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod auto_groups;
 pub mod basemap_gshhs;
 pub mod basemap_shp;
 pub mod bsb;
