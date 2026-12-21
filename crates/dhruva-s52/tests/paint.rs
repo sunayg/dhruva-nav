@@ -786,14 +786,42 @@ fn sample() -> DrawList {
     }
 }
 
+/// Pixels that look white: alpha of at least 32 (an anti-aliased fringe
+/// below that adds under 13% to the screen, and its colour is lost to
+/// rounding: premultiplied (1, 1, 1, 1) demultiplies to 255) and every
+/// straight channel at 180 or more. Opaque white and half-transparent
+/// white both count; a dark colour at any alpha does not.
 fn white_pixels(c: &Pixmap) -> usize {
     c.pixels()
         .iter()
         .filter(|p| {
             let p = p.demultiply();
-            p.alpha() > 0 && p.red() >= 180 && p.green() >= 180 && p.blue() >= 180
+            p.alpha() >= 32 && p.red() >= 180 && p.green() >= 180 && p.blue() >= 180
         })
         .count()
+}
+
+/// Sets one premultiplied pixel.
+fn set(c: &mut Pixmap, x: usize, y: usize, rgba: [u8; 4]) {
+    let i = (y * 256 + x) * 4;
+    c.data_mut()[i..i + 4].copy_from_slice(&rgba);
+}
+
+#[test]
+fn night_dark_edge_pixels_are_not_white() {
+    // Anti-aliased fringes of dark Night colours: alpha 1 to 8 with
+    // premultiplied channels of 1 (what tiny-skia leaves), and a real
+    // dark pixel. None is white.
+    let mut c = canvas();
+    for a in 1..=8u8 {
+        set(&mut c, usize::from(a), 0, [1, 1, 1, a]);
+    }
+    set(&mut c, 20, 0, [52, 18, 52, 255]);
+    assert_eq!(white_pixels(&c), 0);
+    // Real white is counted: opaque, and semi-transparent over black.
+    set(&mut c, 30, 0, [255, 255, 255, 255]);
+    set(&mut c, 31, 0, [128, 128, 128, 128]);
+    assert_eq!(white_pixels(&c), 2);
 }
 
 #[test]
@@ -1184,17 +1212,6 @@ fn pixels_of(c: &Pixmap, rgb: [u8; 4]) -> usize {
         .count()
 }
 
-/// Pixels with every channel at 180 or more as they look on the app's
-/// black background (premultiplied values are the pixel over black).
-/// `white_pixels` demultiplies, which turns an anti-aliased fringe of
-/// alpha 1/255 and colour 1 into (255, 255, 255); on screen it is black.
-fn bright_on_black(c: &Pixmap) -> usize {
-    c.pixels()
-        .iter()
-        .filter(|p| p.red() >= 180 && p.green() >= 180 && p.blue() >= 180)
-        .count()
-}
-
 /// One z15 tile with a submarine cable (CBLSUB06, a complex line), a
 /// dredged area (DRGARE, whose edge is a complex line) and a foul area
 /// (OBSTRN CATOBS 6, the FOULAR01 bitmap pattern), painted in each mode.
@@ -1284,7 +1301,7 @@ fn hpgl_lines_and_patterns_paint_in_every_mode() {
     }
     // Night is S-52 red on black: no white anywhere.
     let night = &images[2].1;
-    assert_eq!(bright_on_black(night), 0, "white in the Night tile");
+    assert_eq!(white_pixels(night), 0, "white in the Night tile");
     // The three modes differ from one another.
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         assert_ne!(
