@@ -1,7 +1,8 @@
 # Navigation basics (stage 3): design
 
 Date: 2026-12-21.
-Status: draft for approval. Written while the user was away; nothing is built yet.
+Status: open questions answered by the user 2026-12-21 (passed on by the coordinator
+session). An independent review comes next; nothing is built yet.
 Builds on: `2026-12-19-dhruva-nav-design.md`, §8 stage 3.
 Research, with sources: `2026-12-21-navigation-basics-research-notes.md`.
 
@@ -9,40 +10,23 @@ This covers three features: **man overboard (MOB)**, **GPX import and export**, 
 **magnetic variation**.
 
 Decisions marked **(my call)** were made by the designer without the user and can be
-changed at review. Everything else follows from CLAUDE.md, the main design, or the code
-as it stands.
+changed at review. Everything else follows from CLAUDE.md, the main design, the code
+as it stands, or the user's answers below.
 
-## Open questions for the user
+## Decided by the user (2026-12-21)
 
-1. **How MOB starts: one tap or a short hold?**
-   - The main design says "one tap". OpenCPN starts MOB on a single key or button press.
-   - Commercial plotters ask for a hold: Garmin 1 s, the Raymarine remote 2 s, B&G 3 s.
-   - US Sailing tells the navigator to "push it and hold it for the required time".
-   - Cruisers Forum users report pressing OpenCPN's MOB by accident (research §1.1–1.3).
-   - *My view:* **hold for 1 second on touch screens**, with a ring that fills while you
-     hold. Keep **Ctrl+Space as a single press on desktop**, where a two-key chord is
-     already deliberate and matches OpenCPN. Do you want a hold, and if so, how long?
-2. **May any device mark MOB, or only the Boat GPS?**
-   - The anchor alarm refuses every device but the Boat GPS. A drifting deck phone would
-     cause false drag alarms.
-   - MOB is different. The person who sees the fall marks it on whatever device is in
-     their hand, and a refusal would be the worst possible answer.
-   - *My view:* **any device may mark MOB, and the engine never refuses the press.**
-   - Today every device runs its own engine. Once clients connect to the Boat GPS engine,
-     a client's MOB press goes to that engine. The mark then uses the client's own fix if
-     it is fresh, and the boat's fix if not.
-   - Agree?
-3. **Should Dhruva show bearings true or magnetic out of the box?**
-   - *My view:* **default true.** This matches charts, OpenCPN, and every bearing the
-     engine computes. Magnetic is one setting away, with "Both" as an option.
-   - Small-boat sailors who steer by a hand-bearing compass may prefer magnetic as the
-     default.
-4. **Should MOB start a track?**
-   - The French OpenCPN MOB guide advises recording a track during a MOB.
-   - *My view:* **yes.** If no track is recording, MOB starts one named
-     "MOB 2026-12-21 14:03Z", which helps the search pattern and any later report. It is
-     an ordinary track afterwards.
-   - Say no if you would rather tracks only start by hand.
+1. **MOB starts with a 1-second hold on touch screens**, with a ring that fills while you
+   hold. On desktop, a single press of **Ctrl+Space** (a two-key chord is already
+   deliberate, and it matches OpenCPN). This replaces "one tap" in main design §8.
+   - Why: Garmin, Raymarine and B&G all ask for a 1–3 s hold, US Sailing says "push it
+     and hold it", and OpenCPN users report pressing MOB by accident (research §1.1–1.3).
+2. **Any device may mark MOB, and the engine never refuses the press.** This is unlike the
+   anchor alarm, which accepts only the Boat GPS. Today every device runs its own engine.
+   Once clients connect to the Boat GPS engine, a client's press goes to that engine; the
+   mark uses the client's own fix if it is fresh, and the boat's fix if not.
+3. **Bearings show True by default.** Magnetic and Both are settings.
+4. **If no track is recording, MOB starts one**, named "MOB 2026-12-21 14:03Z". It is an
+   ordinary track afterwards.
 
 ---
 
@@ -202,7 +186,7 @@ gives:
   so the positions are kept for the log (my call);
 - after the clear, a route that was active before the MOB is offered again (below).
 
-**Track:** see open question 4. If on, `mark_mob` starts a track when none is recording.
+**Track** (decision 4): `mark_mob` starts a track when none is recording.
 
 **Interaction with other features:**
 - **Active route.**
@@ -216,7 +200,7 @@ gives:
   - With both alarms up, the alarm screen shows MOB first. Silencing MOB leaves the
     anchor alarm screen if the anchor is still in alarm, and its Stop still disarms the
     anchor as today.
-- **Boat GPS rule:** see open question 2. Today MOB needs no Boat GPS.
+- **Boat GPS rule** (decision 2): MOB needs no Boat GPS.
 - **AI and MCP (stage 6):** read only. No tool to mark, silence, move or clear. Marking
   from AI is ruled out too: a false MOB at sea is dangerous.
 
@@ -228,7 +212,7 @@ gives:
 - Sizes come from `DhruvaSizes`; add `mobButton` for both densities: at least 48 px
   Comfortable and 40 px Compact.
 - It never folds into a menu.
-- Press-and-hold (open question 1) with a filling ring.
+- A 1-second press-and-hold (decision 1) with a filling ring.
 - Desktop: Ctrl+Space.
 
 **MOB screen.**
@@ -489,7 +473,7 @@ magnetic too, worked out offline from the World Magnetic Model.
 ### 3.2 Goals
 
 - **A WMM in the engine.** Variation (declination) at any position and date, offline.
-- **Display:** Bearings **True / Magnetic / Both** (open question 3).
+- **Display:** Bearings **True / Magnetic / Both** (decision 3: True by default).
   - It applies to COG, bearing to waypoint, route leg bearings, the cursor's range and
     bearing, and the MOB bearing.
   - Magnetic values are marked °M and true °T whenever "Both" is on or the setting is
@@ -582,7 +566,7 @@ magnetic too, worked out offline from the World Magnetic Model.
 - `Fix` events and `FollowStatus` carry `var_deg` at the boat, so magnetic values are
   computed in Rust. The `api.rs` DTOs add the `*_mag_deg` fields; Dart only shows them.
 
-**Naming rule** (my call; add to CLAUDE.md "Units and names" when approved):
+**Naming rule** (my call, approved with the design; to be added to CLAUDE.md "Units and names"):
 - `_deg` stays **degrees true**.
 - Magnetic bearings end in `_mag_deg`.
 - Variation is `var_deg`, east positive.

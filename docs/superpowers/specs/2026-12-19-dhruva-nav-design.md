@@ -184,8 +184,9 @@ Each stage ends in something usable on land.
    tide and current stations from harmonic files (5.5).
 3. **Navigation basics** (added 2026-12-20, from a comparison with OpenCPN's core). The
    everyday tools a sailor coming from OpenCPN misses first:
-   - **Man overboard:** one tap marks the spot, starts an alarm and routes back to it.
-     Engine-side, like the anchor alarm, and works offline.
+   - **Man overboard:** a 1 s hold (Ctrl+Space on desktop) marks the spot, starts an
+     alarm and routes back to it. Engine-side, like the anchor alarm, and works offline.
+     (Changed from "one tap" 2026-12-21; see `2026-12-21-navigation-basics-design.md`.)
    - **GPX import and export** of marks, routes and tracks, so they can be shared with other
      apps and boats.
    - **Magnetic variation:** a world magnetic model (WMM) in the engine; bearings and courses
