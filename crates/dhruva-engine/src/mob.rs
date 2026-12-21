@@ -172,6 +172,10 @@ impl MobWatch {
         self.active
     }
 
+    pub(crate) fn has_marks(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
     /// Marks still waiting for a position.
     pub(crate) fn pending_count(&self) -> usize {
         self.marks.iter().filter(|m| m.pos.is_none()).count()

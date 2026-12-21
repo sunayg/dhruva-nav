@@ -809,26 +809,44 @@ impl Store {
         Ok(id)
     }
 
-    /// Save all `marks` (insert or update by id) and delete setting `key`
-    /// in one IMMEDIATE transaction: either both happen or neither.
-    pub fn clear_mob(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {
+    /// Save all `marks` (insert or update by id), write `extra` (a setting key
+    /// and value) if given, and delete setting `key`, in one IMMEDIATE
+    /// transaction: all happen or none.
+    pub fn clear_mob(
+        &mut self,
+        marks: &[Waypoint],
+        key: &str,
+        extra: Option<(&str, &str)>,
+    ) -> Result<()> {
         // Under the engine's `core` lock: wait for a busy file only as
         // long as the MOB save does. A busy failure rolls back and leaves
         // the setting where it was.
         self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
-        let result = self.clear_mob_tx(marks, key);
+        let result = self.clear_mob_tx(marks, key, extra);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
         }
         result
     }
 
-    fn clear_mob_tx(&mut self, marks: &[Waypoint], key: &str) -> Result<()> {
+    fn clear_mob_tx(
+        &mut self,
+        marks: &[Waypoint],
+        key: &str,
+        extra: Option<(&str, &str)>,
+    ) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for m in marks {
             upsert_waypoint(&tx, m)?;
+        }
+        if let Some((k, v)) = extra {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = ?2",
+                params![k, v],
+            )?;
         }
         tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         tx.commit()?;
@@ -1218,7 +1236,7 @@ mod tests {
         s.conn.busy_timeout(BUSY_TIMEOUT).unwrap();
         let other = lock_from_another_connection(&path);
         let t = std::time::Instant::now();
-        assert!(s.clear_mob(&marks, "mob").is_err());
+        assert!(s.clear_mob(&marks, "mob", None).is_err());
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
         other.execute_batch("ROLLBACK").unwrap();
         let ms: i64 = s
@@ -1236,18 +1254,41 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;",
             )
             .unwrap();
-        assert!(s.clear_mob(&marks, "mob").is_err());
+        assert!(s.clear_mob(&marks, "mob", None).is_err());
         assert!(s.list_waypoints().unwrap().is_empty());
         assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
         s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
 
         // Without trouble both marks are in and the setting is gone.
-        s.clear_mob(&marks, "mob").unwrap();
+        s.clear_mob(&marks, "mob", None).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
         assert_eq!(s.get_setting("mob").unwrap(), None);
         // Again: upsert by id, still two.
-        s.clear_mob(&marks, "mob").unwrap();
+        s.clear_mob(&marks, "mob", None).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clear_mob_writes_the_extra_setting_in_the_same_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("dhruva.db")).unwrap();
+        s.set_setting("mob", "junk").unwrap();
+        let marks = [wp("MOB", 1.0, 2.0)];
+        // The extra write is refused: nothing else changes either.
+        s.conn
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = 'copy'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(s.clear_mob(&marks, "mob", Some(("copy", "junk"))).is_err());
+        assert!(s.list_waypoints().unwrap().is_empty());
+        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("junk"));
+        s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+        s.clear_mob(&marks, "mob", Some(("copy", "junk"))).unwrap();
+        assert_eq!(s.get_setting("copy").unwrap().as_deref(), Some("junk"));
+        assert_eq!(s.get_setting("mob").unwrap(), None);
+        assert_eq!(s.list_waypoints().unwrap().len(), 1);
     }
 
     #[test]

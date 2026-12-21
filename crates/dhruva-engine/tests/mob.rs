@@ -845,6 +845,12 @@ fn restore_with_bad_target_id_sounds_state_lost() {
             serde_json::Value::String(s) => s,
             other => other.to_string(),
         };
+        // Each case starts without an older copy (one that differs would be
+        // kept, not overwritten).
+        rusqlite::Connection::open(db_path(&dir))
+            .unwrap()
+            .execute("DELETE FROM settings WHERE key LIKE 'mob_unreadable%'", [])
+            .unwrap();
         write_setting(&dir, "mob", &text);
         let e2 = open(config(dir.path(), &clock));
         let a = active(e2.mob_state());
@@ -1182,12 +1188,279 @@ fn clear_resets_save_error_and_retry() {
     assert!(active(e.mob_state()).save_error.is_some());
     unlock(lock);
     e.clear_mob().unwrap();
-    // The next MOB starts clean: no stale error, and its first save is not
-    // held back by the old retry time.
+    // After the clear and before any press, ticks past 10 s write nothing.
+    write_setting(&dir, "mob", "sentinel");
+    tick_for(&e, &clock, 12);
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("sentinel"));
+    // The next MOB starts clean: no stale error, not "restored".
+    let rx = e.subscribe();
     e.mark_mob();
     let a = active(e.mob_state());
     assert_eq!(a.save_error, None);
-    assert!(a.marks.len() == 1 && !a.restored);
-    assert!(read_setting(&dir, "mob").is_some());
-    let _ = clock;
+    assert!(!a.restored);
+    assert!(
+        drain(&rx).iter().all(|ev| !matches!(
+            ev,
+            EngineEvent::Mob(MobState::Active(a)) if a.save_error.is_some()
+        )),
+        "a stale save error was sent"
+    );
+    assert_ne!(read_setting(&dir, "mob").as_deref(), Some("sentinel"));
+}
+
+fn junk_then_open(dir: &TempDir, clock: &FakeClock, e: Engine, junk: &str) -> Engine {
+    drop(e);
+    write_setting(dir, "mob", junk);
+    open(config(dir.path(), clock))
+}
+
+/// Make the copy of an unreadable MOB fail (or work again).
+fn refuse_copy(dir: &TempDir, on: bool) {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    if on {
+        c.execute_batch(
+            "CREATE TRIGGER refuse_copy BEFORE INSERT ON settings
+             WHEN NEW.key = 'mob_unreadable'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    } else {
+        c.execute_batch("DROP TRIGGER refuse_copy").unwrap();
+    }
+}
+
+#[test]
+fn press_after_state_lost_is_saved_and_restored() {
+    let (dir, clock, e) = setup();
+    let e = junk_then_open(&dir, &clock, e, "{ junk");
+    e.push_fix(fix_at(dev(), &clock));
+    let id = active(e.mark_mob()).marks[0].id;
+    assert_eq!(active(e.mob_state()).save_error, None);
+    assert_eq!(saved_json(&dir)["marks"].as_array().unwrap().len(), 1);
+    // Restart twice: the new marks come back and StateLost does not.
+    let mut e = e;
+    for _ in 0..2 {
+        e = restart(&dir, &clock, e);
+        let a = active(e.mob_state());
+        assert_eq!(a.marks.len(), 1);
+        assert_eq!(a.marks[0].id, id);
+        assert_eq!(is_state_lost(&a), None, "StateLost came back");
+        assert!(a.restored);
+        assert_eq!(e.mob_restore_error(), None);
+    }
+    // The old JSON is kept.
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable").as_deref(),
+        Some("{ junk")
+    );
+}
+
+#[test]
+fn state_lost_silence_without_marks_keeps_junk() {
+    let (dir, clock, e) = setup();
+    let e = junk_then_open(&dir, &clock, e, "{ junk");
+    e.silence_mob();
+    assert!(!active(e.mob_state()).sounding);
+    assert_eq!(active(e.mob_state()).save_error, None);
+    tick_for(&e, &clock, 12);
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    let e = restart(&dir, &clock, e);
+    let a = active(e.mob_state());
+    assert_eq!(is_state_lost(&a), Some(false), "StateLost sounds again");
+    assert!(a.sounding);
+}
+
+#[test]
+fn failed_unreadable_copy_keeps_original_and_warns() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    write_setting(&dir, "mob", "{ junk");
+    refuse_copy(&dir, true);
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert!(a.sounding);
+    assert_eq!(is_state_lost(&a), Some(false));
+    let err = e.mob_restore_error().expect("restore error");
+    assert!(err.contains("copy could not be kept"), "{err}");
+    // A press cannot be saved: the junk is the only copy.
+    e.push_fix(fix_at(dev(), &clock));
+    let a = active(e.mark_mob());
+    assert!(a.sounding);
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    assert_eq!(read_setting(&dir, "mob_unreadable"), None);
+    // The copy works again; the tick retries it at +10 s, then saves.
+    refuse_copy(&dir, false);
+    tick_for(&e, &clock, 9);
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    tick_for(&e, &clock, 1);
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable").as_deref(),
+        Some("{ junk")
+    );
+    assert_eq!(saved_json(&dir)["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(active(e.mob_state()).save_error, None);
+}
+
+#[test]
+fn clear_after_failed_copy_keeps_unreadable_json() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    write_setting(&dir, "mob", "{ junk");
+    refuse_copy(&dir, true);
+    let e = open(config(dir.path(), &clock));
+    // The copy cannot be written in the clear's transaction either: the
+    // clear fails and changes nothing.
+    assert!(e.clear_mob().is_err());
+    assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    refuse_copy(&dir, false);
+    // Straight away, before any tick: the copy goes in with the clear.
+    e.clear_mob().unwrap();
+    assert_eq!(read_setting(&dir, "mob"), None);
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable").as_deref(),
+        Some("{ junk")
+    );
+    assert_eq!(e.mob_state(), MobState::Inactive);
+}
+
+#[test]
+fn restore_does_not_overwrite_different_mob_unreadable() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    write_setting(&dir, "mob_unreadable", "OLD");
+    write_setting(&dir, "mob", "{ junk");
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
+    let err = e.mob_restore_error().expect("restore error");
+    assert!(err.contains("mob_unreadable"), "{err}");
+    // The new junk is kept apart, so a press can still be saved.
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable_2").as_deref(),
+        Some("{ junk")
+    );
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    assert_eq!(saved_json(&dir)["marks"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn restored_mob_starts_a_track_when_none_records() {
+    let (dir, clock, e) = setup();
+    e.inject_mob_track_failure();
+    e.mark_mob();
+    assert_eq!(e.recording_track(), None);
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), None);
+    clock.advance(10);
+    e.tick();
+    let id = e.recording_track().expect("a track records");
+    assert!(e.get_track(id).unwrap().name.starts_with("MOB "));
+}
+
+#[test]
+fn locked_file_tick_event_first_and_waits_do_not_stack() {
+    let (dir, clock, e) = setup();
+    let lock = lock_db(&dir);
+    let t = Instant::now();
+    e.mark_mob(); // the save and the track start both meet the lock
+    assert!(t.elapsed().as_millis() < 400, "press waited twice");
+    let rx = e.subscribe();
+    clock.advance(10);
+    let t = Instant::now();
+    e.tick(); // save retry and track retry are both due
+    assert!(t.elapsed().as_millis() < 400, "tick waited twice");
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Active(_)))),
+        "no Mob event"
+    );
+    // The track is tried on the next tick instead (the save waits 10 s).
+    clock.advance(1);
+    let t = Instant::now();
+    e.tick();
+    assert!(t.elapsed().as_millis() < 400);
+    unlock(lock);
+}
+
+#[test]
+fn failed_save_on_a_fill_sets_save_error() {
+    let (dir, clock, e) = setup();
+    e.mark_mob(); // pending, saved
+    assert_eq!(active(e.mob_state()).save_error, None);
+    let lock = lock_db(&dir);
+    clock.advance(5);
+    let rx = e.subscribe();
+    e.push_fix(fix_at(dev(), &clock));
+    let evs = drain(&rx);
+    let a = active(e.mob_state());
+    assert_eq!(a.marks[0].pos, Some(dev()));
+    assert!(a.save_error.is_some());
+    // The fill event came first, without the error.
+    let first = evs.iter().find_map(|ev| match ev {
+        EngineEvent::Mob(MobState::Active(a)) => Some(a),
+        _ => None,
+    });
+    assert_eq!(first.expect("event").save_error, None);
+    unlock(lock);
+    clock.advance(10);
+    e.tick();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    assert_eq!(saved_json(&dir)["marks"][0]["pos"]["lat"], dev().lat);
+}
+
+#[test]
+fn resume_after_the_route_was_deleted_is_not_found() {
+    let (_d, _c, e) = setup();
+    let route = saved_route(&e);
+    e.activate_route(route).unwrap();
+    e.mark_mob();
+    e.delete_route(route).unwrap();
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.resume_route, None);
+    assert!(matches!(
+        e.resume_suspended_route(),
+        Err(EngineError::NotFound)
+    ));
+}
+
+#[test]
+fn restore_rejects_positions_out_of_range() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let good = saved_json(&dir);
+    let cases: Vec<(&str, Vec<&str>, serde_json::Value)> = vec![
+        ("pos lat", vec!["pos", "lat"], serde_json::json!(123.0)),
+        ("pos lon", vec!["pos", "lon"], serde_json::json!(-200.0)),
+        (
+            "last_known lat",
+            vec!["last_known"],
+            serde_json::json!({"pos": {"lat": 91.0, "lon": 0.0}, "received_at": "2026-12-20T02:00:00Z"}),
+        ),
+        (
+            "history lon",
+            vec!["history"],
+            serde_json::json!([{"lat": 0.0, "lon": 181.0}]),
+        ),
+    ];
+    let mut e = Some(e);
+    for (name, path, value) in cases {
+        drop(e.take());
+        let mut j = good.clone();
+        let mut node = &mut j["marks"][0];
+        for k in &path[..path.len() - 1] {
+            node = &mut node[*k];
+        }
+        node[path[path.len() - 1]] = value;
+        write_setting(&dir, "mob", &j.to_string());
+        let e2 = open(config(dir.path(), &clock));
+        let a = active(e2.mob_state());
+        assert_eq!(is_state_lost(&a), Some(false), "{name}: StateLost");
+        assert!(a.marks.is_empty(), "{name}");
+        e = Some(e2);
+    }
 }

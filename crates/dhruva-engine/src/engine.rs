@@ -336,11 +336,19 @@ struct Core {
     mob_next_save_retry: Option<DateTime<Utc>>,
     /// The MOB was restored from a readable saved setting.
     mob_restored: bool,
-    /// The saved MOB was unreadable: the `mob` setting is left alone until
-    /// the user clears.
+    /// The saved MOB was unreadable and the `mob` setting still holds that
+    /// JSON: it is only replaced once the copy exists and there is a mark to
+    /// save, or by a clear.
     mob_state_lost: bool,
     /// Why the saved MOB could not be restored on open.
     mob_restore_error: Option<String>,
+    /// The unreadable JSON still held by the `mob` setting (state lost).
+    mob_unreadable_json: Option<String>,
+    /// The setting that holds (or will hold) a copy of that JSON.
+    mob_unreadable_key: String,
+    /// The copy has been written. Until then `mob` is never overwritten:
+    /// it holds the only copy.
+    mob_unreadable_copied: bool,
 }
 
 impl Core {
@@ -842,7 +850,7 @@ impl Engine {
             }
         }
 
-        let (mob, mob_restored, mob_state_lost, mob_restore_error) = restore_mob(&store, now)?;
+        let restored = restore_mob(&store, now)?;
 
         let recording = match store.get_setting(KEY_RECORDING)? {
             Some(s) => match Uuid::parse_str(&s) {
@@ -855,6 +863,9 @@ impl Engine {
             },
             None => None,
         };
+
+        // A restored MOB with no track starts one (retried like a press's).
+        let mob_track_pending = restored.watch.is_active() && recording.is_none();
 
         let dirs = match store.get_setting(KEY_CHART_DIRS)? {
             Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json).unwrap_or_else(|e| {
@@ -966,19 +977,22 @@ impl Engine {
                 follower: None,
                 follow_status: None,
                 recording,
-                mob,
                 mob_sent: MobState::Inactive,
                 mob_sim_latched_out: false,
                 device_since_sim_start: false,
                 suspended: None,
                 mob_var: None,
-                mob_track_pending: false,
                 mob_next_track_retry: None,
                 mob_save_error: None,
                 mob_next_save_retry: None,
-                mob_restored,
-                mob_state_lost,
-                mob_restore_error,
+                mob_restored: restored.restored,
+                mob_state_lost: restored.state_lost,
+                mob_restore_error: restored.error,
+                mob_unreadable_json: restored.junk,
+                mob_unreadable_key: restored.copy_key,
+                mob_unreadable_copied: restored.copied,
+                mob_track_pending,
+                mob: restored.watch,
             }),
             aux: Mutex::new(aux),
             model: RwLock::new(model),
@@ -1792,6 +1806,10 @@ impl Engine {
             core.follow_status = None;
             self.inner.emit(EngineEvent::Follow(None));
         }
+        // A route the MOB suspended is no longer there to resume.
+        if core.suspended.as_ref().is_some_and(|f| f.route_id() == id) {
+            core.suspended = None;
+        }
         Ok(())
     }
 
@@ -1880,9 +1898,14 @@ impl Engine {
         // A failed save is sent again with its error and retried by the
         // tick; a failed track start is retried by the next MOB-path fix
         // or tick.
-        self.inner.save_mob(&mut core, now);
+        let save_failed = self.inner.save_mob(&mut core, now);
         self.inner.send_mob(&mut core, now, false);
-        self.inner.try_start_mob_track(&mut core, now);
+        if save_failed {
+            // The file is busy: not a second wait for it now.
+            self.inner.defer_mob_track(&mut core, now);
+        } else {
+            self.inner.try_start_mob_track(&mut core, now);
+        }
         // The event above is the state the press made; the track is not part
         // of it, so it is returned as sent.
         state
@@ -1968,7 +1991,18 @@ impl Engine {
                 created: Some(m.pressed_at),
             });
         }
-        core.store.clear_mob(&waypoints, KEY_MOB)?;
+        // With no copy of an unreadable MOB yet, it goes in with the clear.
+        let extra = match (&core.mob_unreadable_json, core.mob_state_lost) {
+            (Some(json), true) if !core.mob_unreadable_copied => {
+                Some((core.mob_unreadable_key.clone(), json.clone()))
+            }
+            _ => None,
+        };
+        core.store.clear_mob(
+            &waypoints,
+            KEY_MOB,
+            extra.as_ref().map(|(k, v)| (k.as_str(), v.as_str())),
+        )?;
         report.resume_route = core
             .suspended
             .as_ref()
@@ -1983,6 +2017,8 @@ impl Engine {
         core.mob_restored = false;
         core.mob_state_lost = false;
         core.mob_restore_error = None;
+        core.mob_unreadable_json = None;
+        core.mob_unreadable_copied = false;
         self.inner.send_mob(&mut core, now, true);
         Ok(report)
     }
@@ -2277,15 +2313,22 @@ impl Inner {
         self.maybe_inject_panic(TickStage::Mob);
         core.rebase(now);
         core.mob.on_tick(now);
-        if core.mob_save_error.is_some() && core.mob_next_save_retry.is_none_or(|t| now >= t) {
-            self.save_mob(&mut core, now);
-        }
-        if core.mob_track_pending {
-            self.try_start_mob_track(&mut core, now);
-        }
-        // Every tick while active, for the elapsed time.
+        // The event comes first, every tick while active (for the elapsed
+        // time), before any store write.
         let force = core.mob.is_active();
         self.send_mob(&mut core, now, force);
+        let retry_due = (core.mob_save_error.is_some()
+            || (core.mob_state_lost && !core.mob_unreadable_copied))
+            && core.mob_next_save_retry.is_none_or(|t| now >= t);
+        let mut save_failed = false;
+        if retry_due {
+            save_failed = self.save_mob(&mut core, now);
+            self.send_mob(&mut core, now, false);
+        }
+        // Never a second wait for a busy file in the same tick.
+        if core.mob_track_pending && !save_failed {
+            self.try_start_mob_track(&mut core, now);
+        }
     }
 
     fn handle_fix(
@@ -2320,20 +2363,27 @@ impl Inner {
             if !simulated || !core.mob_sim_latched_out {
                 let pending_before = core.mob.pending_count();
                 core.mob.on_fix(&fix, now);
-                // A pending mark was filled: save it (only then).
-                if core.mob.pending_count() != pending_before {
-                    self.save_mob(core, now);
+                let filled = core.mob.pending_count() != pending_before;
+                let usable = usable_for_nav(&fix);
+                if usable && let Some(v) = var.clone() {
+                    core.mob_var = Some((fix.pos, v));
                 }
-                if usable_for_nav(&fix) {
-                    if let Some(v) = var.clone() {
-                        core.mob_var = Some((fix.pos, v));
-                    }
+                // The event first, then the store writes.
+                self.send_mob(core, now, false);
+                // A pending mark was filled: save it (only then).
+                let mut save_failed = false;
+                if filled {
+                    save_failed = self.save_mob(core, now);
+                    self.send_mob(core, now, false);
+                }
+                // A busy file is not waited for again: the track point is
+                // dropped and the track start waits for its retry.
+                if usable && !save_failed {
                     if core.mob_track_pending {
                         self.try_start_mob_track(core, now);
                     }
                     record_track_point(core, &fix);
                 }
-                self.send_mob(core, now, false);
             }
         }
 
@@ -2398,13 +2448,47 @@ impl Inner {
     }
 
     /// Save the MOB (the `mob` setting) with a short wait for a busy file.
-    /// A failure sets `save_error` and the time of the next retry by the
-    /// tick; a success clears the error. Not while the saved MOB was
-    /// unreadable: that setting is left alone until the user clears. The
-    /// caller sends the state afterwards.
-    fn save_mob(&self, core: &mut Core, now: DateTime<Utc>) {
-        if !core.mob.is_active() || core.mob_state_lost {
-            return;
+    /// A failure sets `save_error` (when there is a mark to lose) and the
+    /// time of the next retry by the tick; a success clears the error.
+    /// Returns true when a write failed.
+    ///
+    /// While the `mob` setting still holds an unreadable JSON, it is never
+    /// replaced before a copy of it exists. With a copy, a save with no mark
+    /// writes nothing (a restart then sounds StateLost again); with at least
+    /// one mark it saves normally, and a later restart restores that MOB.
+    /// The caller sends the state afterwards.
+    fn save_mob(&self, core: &mut Core, now: DateTime<Utc>) -> bool {
+        if !core.mob.is_active() {
+            return false;
+        }
+        let has_marks = core.mob.has_marks();
+        if core.mob_state_lost
+            && !core.mob_unreadable_copied
+            && let Some(json) = core.mob_unreadable_json.clone()
+        {
+            let key = core.mob_unreadable_key.clone();
+            match core.store.set_setting_quick(&key, &json) {
+                Ok(()) => core.mob_unreadable_copied = true,
+                Err(e) => {
+                    // `mob` holds the only copy: do not touch it.
+                    core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
+                    if has_marks {
+                        if core.mob_save_error.is_none() {
+                            eprintln!(
+                                "dhruva: could not keep the unreadable MOB (will retry): {e}"
+                            );
+                        }
+                        core.mob_save_error =
+                            Some(format!("the unreadable MOB copy could not be kept ({e})"));
+                    }
+                    return true;
+                }
+            }
+        }
+        if core.mob_state_lost && !has_marks {
+            core.mob_save_error = None;
+            core.mob_next_save_retry = None;
+            return false;
         }
         let result = serde_json::to_string(&core.mob.saved())
             .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))
@@ -2413,6 +2497,8 @@ impl Inner {
             Ok(()) => {
                 core.mob_save_error = None;
                 core.mob_next_save_retry = None;
+                core.mob_state_lost = false;
+                false
             }
             Err(e) => {
                 if core.mob_save_error.is_none() {
@@ -2420,7 +2506,16 @@ impl Inner {
                 }
                 core.mob_save_error = Some(e.to_string());
                 core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
+                true
             }
+        }
+    }
+
+    /// The store was just found busy: leave the track start to a later try.
+    fn defer_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
+        if core.recording.is_none() && core.mob.is_active() {
+            core.mob_track_pending = true;
+            core.mob_next_track_retry = Some(now + MOB_SAVE_RETRY);
         }
     }
 
@@ -2494,6 +2589,10 @@ impl Inner {
     }
 }
 
+fn valid_pos(p: LatLon) -> bool {
+    finite_pos(p) && p.lat.abs() <= 90.0 && p.lon.abs() <= 180.0
+}
+
 /// Is the saved MOB one that `MobWatch::restore` can use safely? Anything
 /// else is treated as unreadable.
 fn saved_mob_is_usable(s: &SavedMob) -> bool {
@@ -2503,41 +2602,98 @@ fn saved_mob_is_usable(s: &SavedMob) -> bool {
         && ids.len() == s.marks.len()
         && s.target.is_none_or(|t| ids.contains(&t))
         && s.marks.iter().all(|m| {
-            m.pos.is_none_or(finite_pos)
-                && m.history.iter().all(|p| finite_pos(*p))
-                && m.last_known.as_ref().is_none_or(|lk| finite_pos(lk.pos))
+            m.pos.is_none_or(valid_pos)
+                && m.history.iter().all(|p| valid_pos(*p))
+                && m.last_known.as_ref().is_none_or(|lk| valid_pos(lk.pos))
         })
 }
 
-/// Read the saved MOB on open. Returns the watch, whether it was restored,
-/// whether the state was lost, and the restore error. An unreadable setting
-/// is copied to `mob_unreadable` before anything else is written, and the
-/// watch then sounds `StateLost`: never silence.
-fn restore_mob(
-    store: &Store,
-    now: DateTime<Utc>,
-) -> Result<(MobWatch, bool, bool, Option<String>)> {
-    let Some(json) = store.get_setting(KEY_MOB)? else {
-        return Ok((MobWatch::new(), false, false, None));
-    };
-    match serde_json::from_str::<SavedMob>(&json) {
-        Ok(saved) if saved_mob_is_usable(&saved) => {
-            Ok((MobWatch::restore(saved, now), true, false, None))
-        }
-        other => {
-            let why = match other {
-                Err(e) => format!("unreadable ({e})"),
-                Ok(_) => "not usable".to_string(),
-            };
-            eprintln!("dhruva: stored MOB is {why}: {json}");
-            let mut msg = MOB_STATE_LOST_TEXT.to_string();
-            if let Err(e) = store.set_setting(KEY_MOB_UNREADABLE, &json) {
-                eprintln!("dhruva: could not keep a copy of the unreadable MOB: {e}");
-                msg.push_str(&format!(" (the unreadable copy could not be kept: {e})"));
-            }
-            Ok((MobWatch::state_lost(now), false, true, Some(msg)))
+/// What `open` found for the MOB.
+struct MobRestore {
+    watch: MobWatch,
+    restored: bool,
+    state_lost: bool,
+    error: Option<String>,
+    /// The unreadable JSON, while the `mob` setting still holds it.
+    junk: Option<String>,
+    /// The setting that holds its copy.
+    copy_key: String,
+    copied: bool,
+}
+
+/// Where a copy of unreadable JSON `json` goes: `mob_unreadable`, unless it
+/// holds something else (that is never overwritten), then the first free
+/// `mob_unreadable_N`. The bool is true when the copy is already there.
+fn unreadable_copy_key(store: &Store, json: &str) -> Result<(String, bool)> {
+    let mut key = KEY_MOB_UNREADABLE.to_string();
+    for n in 2..100 {
+        match store.get_setting(&key)? {
+            None => return Ok((key, false)),
+            Some(old) if old == json => return Ok((key, true)),
+            Some(_) => key = format!("{KEY_MOB_UNREADABLE}_{n}"),
         }
     }
+    Err(EngineError::Store("too many unreadable MOB copies".into()))
+}
+
+/// Read the saved MOB on open. An unreadable (or unusable) setting is copied
+/// to `mob_unreadable` before anything else is written, and the watch then
+/// sounds `StateLost`: never silence. The `mob` setting itself is not
+/// touched.
+fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
+    let ok = |watch, restored| MobRestore {
+        watch,
+        restored,
+        state_lost: false,
+        error: None,
+        junk: None,
+        copy_key: KEY_MOB_UNREADABLE.to_string(),
+        copied: true,
+    };
+    let Some(json) = store.get_setting(KEY_MOB)? else {
+        return Ok(ok(MobWatch::new(), false));
+    };
+    let why = match serde_json::from_str::<SavedMob>(&json) {
+        Ok(saved) if saved_mob_is_usable(&saved) => {
+            return Ok(ok(MobWatch::restore(saved, now), true));
+        }
+        Ok(_) => "not usable".to_string(),
+        Err(e) => format!("unreadable ({e})"),
+    };
+    eprintln!("dhruva: stored MOB is {why}: {json}");
+    let mut msg = MOB_STATE_LOST_TEXT.to_string();
+    let copy = unreadable_copy_key(store, &json).and_then(|(key, there)| {
+        if !there {
+            store.set_setting(&key, &json)?;
+        }
+        Ok(key)
+    });
+    let (copy_key, copied) = match copy {
+        Ok(key) => {
+            if key != KEY_MOB_UNREADABLE {
+                let note = format!(
+                    "an older copy in {KEY_MOB_UNREADABLE} was not overwritten; this one is in {key}"
+                );
+                eprintln!("dhruva: {note}");
+                msg.push_str(&format!(" ({note})"));
+            }
+            (key, true)
+        }
+        Err(e) => {
+            eprintln!("dhruva: could not keep a copy of the unreadable MOB: {e}");
+            msg.push_str(&format!(" (the unreadable copy could not be kept: {e})"));
+            (KEY_MOB_UNREADABLE.to_string(), false)
+        }
+    };
+    Ok(MobRestore {
+        watch: MobWatch::state_lost(now),
+        restored: false,
+        state_lost: true,
+        error: Some(msg),
+        junk: Some(json),
+        copy_key,
+        copied,
+    })
 }
 
 fn record_track_point(core: &mut Core, fix: &PositionFix) {
