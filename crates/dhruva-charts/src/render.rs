@@ -195,8 +195,8 @@ fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
             // Unwrapped from its first point, a ring across 180 degrees
             // keeps its shape; one 180 degrees wide or more has no sound
             // reading and covers nothing.
-            let ring = unwrap_lons(&ring, first.lon);
-            let xs = ring.iter().map(|p| lonlat_to_world_px(*p, tile.z).0);
+            let unwrapped = unwrap_lons(&ring, first.lon);
+            let xs = unwrapped.iter().map(|p| lonlat_to_world_px(*p, tile.z).0);
             let (min_x, max_x) =
                 xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             if !(min_x.is_finite() && max_x.is_finite()) || max_x - min_x >= world / 2.0 {
@@ -210,7 +210,7 @@ fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
                 ox - MASK_MARGIN_PX,
                 ox + 256.0 + MASK_MARGIN_PX,
             ) {
-                let pts: Vec<(f64, f64)> = ring
+                let pts: Vec<(f64, f64)> = unwrapped
                     .iter()
                     .map(|p| {
                         let (x, y) = lonlat_to_world_px(*p, tile.z);

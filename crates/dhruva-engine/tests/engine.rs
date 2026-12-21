@@ -2099,6 +2099,39 @@ mod vectors {
         assert!(west.objects.iter().any(|o| o.class == "DEPARE"), "{west:?}");
         assert_eq!(name(&east), name(&west));
         assert_eq!(east.objects, west.objects);
+        for lon in [540.03, -539.97] {
+            let far = objects(&e, -16.95, lon, 14.0);
+            assert_eq!(name(&far), name(&west), "lon {lon}: {far:?}");
+            assert_eq!(far.objects, west.objects, "lon {lon}");
+        }
+    }
+
+    #[test]
+    fn objects_at_whole_turn_away_finds_west_cell() {
+        // A cell wholly west of 180 deg (-179.9 .. -179.8). Longitude 540.15
+        // is the same place, but unnormalised it falls in the last tile
+        // column, east of 180, where this cell is not.
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        std::fs::create_dir_all(&charts).unwrap();
+        write_cell(
+            &charts.join("DH5TEST1.000"),
+            CellSpec {
+                shift_deg: (-57.0, -105.9),
+                ..CellSpec::default()
+            },
+        );
+        let e = open(config(dir.path(), &clock));
+        let errs = e.set_chart_dirs(vec![charts]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let home = objects(&e, -16.95, -179.85, 14.0);
+        assert!(home.cell.is_some(), "{home:?}");
+        for lon in [540.15, -539.85] {
+            let far = objects(&e, -16.95, lon, 14.0);
+            assert_eq!(far.cell, home.cell, "lon {lon}");
+            assert_eq!(far.objects, home.objects, "lon {lon}");
+        }
     }
 
     #[test]
