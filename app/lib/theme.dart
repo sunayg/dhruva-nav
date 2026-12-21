@@ -163,6 +163,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.noticeRadius,
     required this.rowPadV,
     required this.squeezedButton,
+    required this.tapFloor,
     required this.squeezedGap,
     required this.clusterBadge,
     required this.clusterCellPx,
@@ -212,6 +213,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     noticeRadius: 8,
     rowPadV: 4,
     squeezedButton: 48,
+    tapFloor: 48,
     squeezedGap: 8,
     clusterBadge: 56,
     clusterCellPx: 64,
@@ -261,6 +263,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     noticeRadius: 6,
     rowPadV: 2,
     squeezedButton: 40,
+    tapFloor: 40,
     squeezedGap: 6,
     clusterBadge: 44,
     clusterCellPx: 52,
@@ -373,6 +376,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The map buttons when the screen is too short for one column: the
   /// button size and the gap between them.
   final double squeezedButton;
+
+  /// The smallest height of anything tappable, whatever the type size.
+  final double tapFloor;
   final double squeezedGap;
 
   /// A cluster of marks on the chart: the badge's diameter (also its tap

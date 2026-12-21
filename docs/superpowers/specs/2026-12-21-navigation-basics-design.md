@@ -570,7 +570,8 @@ UUIDv4.
   save dialog creates it empty.)
 - (Built, 2026-12-22) The engine reads the marks for an export in pages of 1,000 by id,
   taking the second connection for one page at a time, so memory stays small however
-  many marks there are (a test holds the peak under 12 MB for 100,000 marks).
+  many marks there are (a test holds the peak under 12 MB for 100,000 marks). The pages
+  run in id order (not rowid order), so the order of marks in an exported file is by id.
 - An export of more than 2,000,000 track points warns that Dhruva itself would refuse
   the file, and offers to export track by track.
 - The app saves it with the system file dialog (Linux) or the share/save sheet (Android).
@@ -647,8 +648,8 @@ UUIDv4.
   cannot fit every strip; a side-column layout is a separate issue.
 - Clusters, user decision (2026-12-22): above 300 marks in view, the chart shows clusters,
   computed in the engine on a grid of screen cells (the cell size comes from the theme).
-  A cell with one mark stays a mark. Marks of the followed route and MOB marks are never
-  clustered. Tapping a cluster zooms to fit it. OpenCPN draws every mark with no cap and
+  A cell with one mark stays a mark. MOB marks are never clustered, and the followed
+  route is drawn above the marks and their clusters. Tapping a cluster zooms to fit it. OpenCPN draws every mark with no cap and
   handles clutter with each mark's ScaMin; Dhruva clusters instead. Per-mark ScaMin is not
   in this PR (tracked as an issue).
 

@@ -156,7 +156,8 @@ abstract class EngineApi {
 
   /// What the chart draws for the marks in a box: every mark up to 300,
   /// clusters above that, grouped on cells [cellPx] wide at [zoom]. MOB
-  /// marks and the followed route's marks are never clustered. `west > east`
+  /// marks are never clustered; the chart draws the followed route above
+  /// the marks and their clusters. `west > east`
   /// means the box crosses 180°. There is no call for the whole list: the
   /// chart loads what is in view and the Marks page pages and searches in
   /// the engine.

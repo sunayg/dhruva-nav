@@ -148,13 +148,34 @@ class MobStrip extends StatelessWidget {
                   ),
                 ],
               ),
-              // Only the place button and the other notes scroll. On a short
-              // screen that part is small, so the safety lines above keep
-              // their room.
+              // "Place mark by hand" is a safety action (GPS lost): it is fixed
+              // under the numbers, whole, and never smaller than the tap floor.
+              if (target != null && mobNeedsPlacing(s) && onPlaceByHand != null)
+                Padding(
+                  padding: EdgeInsets.only(top: squeezed ? 2 : sizes.gapSmall),
+                  child: OutlinedButton(
+                    key: const Key('mobStripPlaceButton'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: fg,
+                      side: BorderSide(color: fg, width: sizes.noteBorder),
+                      minimumSize: Size(
+                        sizes.rowButton.width,
+                        math.max(sizes.rowButton.height, sizes.tapFloor),
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      // Linux's compact density must not take 8 px off the floor.
+                      visualDensity: VisualDensity.standard,
+                    ),
+                    onPressed: () => onPlaceByHand!(target.id),
+                    child: const Text('Place mark by hand'),
+                  ),
+                ),
+              // Only the other notes scroll. On a short screen that part is
+              // small, so the safety lines above keep their room.
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: squeezed
-                      ? sizes.squeezedButton
+                      ? 24
                       : math.min(
                               sizes.mobStripMaxHeight,
                               MediaQuery.sizeOf(context).height * 0.5,
@@ -165,28 +186,11 @@ class MobStrip extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (target != null &&
-                          mobNeedsPlacing(s) &&
-                          onPlaceByHand != null)
-                        Padding(
-                          padding: EdgeInsets.only(top: sizes.gapSmall),
-                          child: OutlinedButton(
-                            key: const Key('mobStripPlaceButton'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: fg,
-                              side: BorderSide(
-                                color: fg,
-                                width: sizes.noteBorder,
-                              ),
-                              minimumSize: sizes.rowButton,
-                            ),
-                            onPressed: () => onPlaceByHand!(target.id),
-                            child: const Text('Place mark by hand'),
-                          ),
-                        ),
                       if (lines.isNotEmpty)
                         Padding(
-                          padding: EdgeInsets.only(top: sizes.gapSmall),
+                          padding: EdgeInsets.only(
+                            top: squeezed ? 2 : sizes.gapSmall,
+                          ),
                           child: Wrap(
                             spacing: sizes.instrumentSpacing,
                             children: [

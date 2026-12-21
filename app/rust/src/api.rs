@@ -1743,7 +1743,8 @@ impl DhruvaEngine {
     /// What the chart draws for the marks in a box (south, west, north, east
     /// in degrees; `west > east` crosses 180°): every mark up to 300, and
     /// above that clusters on a grid of cells `cell_px` wide at `zoom`.
-    /// MOB marks and the marks of the followed route are never clustered.
+    /// MOB marks are never clustered; the app draws the followed route above
+    /// the marks and their clusters.
     /// Async: it reads the file.
     pub fn marks_in_view(
         &self,

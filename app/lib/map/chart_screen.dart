@@ -1482,7 +1482,10 @@ class AnchorStrip extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: BoxConstraints(
-            minHeight: short ? 0 : DhruvaSizes.of(context).stripMin,
+            // Compact type never shrinks a tap target.
+            minHeight: short
+                ? DhruvaSizes.of(context).tapFloor
+                : DhruvaSizes.of(context).stripMin,
           ),
           padding: EdgeInsets.symmetric(
             horizontal: 16,
