@@ -47,9 +47,10 @@ review. **(pending)** waits for the user's answer.
 
 ## 1. What routing delivers
 
-A sailor can:
+A skipper, **under sail or under power** (§5.2), can:
 1. pick a start (the boat, a mark or a point), an end, a departure time
-   and their boat's polar;
+   and their boat (a sail polar, or a power boat's cruise speed and wave
+   table);
 2. press Compute and watch isochrones grow on the chart, with progress
    and Cancel, on a budget Android tablet as well as a laptop, offline;
 3. read the result (arrival time, the route, wind and waves along it, and
@@ -60,7 +61,8 @@ A sailor can:
 
 Not in 1.0 (each is its own later decision, §3.4): climatology,
 departure-time optimisation, several routes compared side by side,
-re-routing on a timer, ensembles, comfort routes, the newer engines.
+re-routing on a timer, ensembles, motion-comfort models and
+minimum-fuel routing for power boats, the newer engines.
 
 ## 2. Where the work lives
 
@@ -212,9 +214,14 @@ Plugins cannot call each other (stage 4 §7.3), and should not: the engine's
   `fields.read-grid(field, area, from, to)`. It then samples them in its
   own memory, with the same interpolation the reference uses (bilinear in
   space, linear in time; vectors as u and v).
-- **What it reads:** wind (required); current (when "Use currents" is on);
-  significant wave height (when max swell is set below its default). Gust,
-  pressure and rain are not used for routing.
+- **What it reads:** wind (required under sail; under power, for the wind
+  limit and the table); current (when "Use currents" is on, the default
+  under power); significant wave height (when max swell is set below its
+  default, and always under power) and mean wave direction (under power).
+  Gust, pressure and rain are not used for routing.
+- **No waves in the forecast** (a wind-only GRIB): under power the run
+  still goes, the wave table is not applied, and the result says "No wave
+  forecast: speed not reduced for waves, wave limits not checked".
 - **Which forecast:** when more than one dataset covers the area
   (two models, or a download and an opened file), the routing panel shows
   a choice, as stage 4 §7.5 asks ("no silent winner"). Default: the newest
@@ -260,7 +267,9 @@ does not depend on `org.dhruva.weather` by name.
 
 ---
 
-## 5. Boats and polars
+## 5. Boats: sail and power
+
+### 5.1 Sailboats and polars
 
 - **Read:** the classic polar text format (header `TWA/TWS`, `TWA\TWS` or
   `TWA`; space, `;`, `,` or tab; `.gz` and `.bz2`) and boat XML
@@ -281,6 +290,69 @@ does not depend on `org.dhruva.weather` by name.
   software) without linking anywhere, and the routing repo ships only the
   test polars it wrote itself. Asking the polar collection's authors for a
   licence is a later, optional step.
+
+### 5.2 Power boats
+
+**From the user (2026-12-23):** routing is not only for sail. A power boat
+is routed on the same isochrone engine; only the boat's speed model and
+some limits differ (decided by the user, 2026-12-23: a **basic power
+mode in 1.0**). Other routers do the same: PredictWind's power routing
+asks for an economic speed, RPM and fuel burn and uses "wave polars" for
+the boat's motion ([PredictWind: power routing set-up](https://help.predictwind.com/en/articles/8594114-powerboat-routing-set-up-use));
+qtVlm uses a wave polar that raises or lowers speed by wave height and the
+angle of the waves to the heading ([David Burch on qtVlm routing](https://davidburchnavigation.blogspot.com/2021/02/qtVlm-routing.html));
+TimeZero's routing takes wave height and direction into account and has
+an engine speed ([TimeZero routing options](https://userguide.mytimezero.com/tz-navigator/Options_Routing.htm)).
+
+A **power boat profile** (my calls on the shape):
+- **Cruise speed** (kn, through the water in flat water) and **fuel burn
+  at that speed** (L/h).
+- **Wave table** (optional): a factor on the cruise speed by significant
+  wave height (rows, m) and the angle between the heading and the
+  direction the waves come from (columns, 0° head seas to 180° following),
+  in the same text layout as a sail polar, so the same reader serves
+  (`Hs\ANGLE` header). Between rows and columns it is interpolated
+  bilinearly; beyond the last row the boat may not go (it counts as over
+  the limit). **Without a table the speed is not reduced for waves** and
+  the panel says so: Dhruva does not invent a speed-loss model for a
+  boat it does not know (my call).
+- **Wind table** (optional): the same, by true wind speed and the angle
+  of the wind to the heading, for boats that slow in a head wind.
+- **Limits** (constraints, as the sail ones): max significant wave
+  height; max wave height in head seas (within 45° of the bow) and in
+  beam seas (45°–135°); max true wind. Defaults: none set; the panel asks
+  for them on first use, with "Hs 2.5 m" pre-filled as a common comfort
+  limit for small craft (my call, to be set by the user).
+- **Fuel:** tank size and reserve (L). The result shows the fuel used,
+  as hours under way × burn (the burn per hour is taken as fixed, even
+  when waves slow the boat; my call) and **warns when the route
+  needs more than the tank minus the reserve**: "This route needs 410 L;
+  you have 380 L above your reserve." The warning is planning advice,
+  never an alarm.
+- **Headings** all round, every 10° (36 a point; 5° near hazards, §3.3);
+  there is no tacking or jibing, so the tack, jibe and sail-change
+  penalties, the TWA fan and the up- and downwind efficiencies do not
+  apply. Currents are on by default: at 6 to 8 kn they matter.
+- The same safety check (§6), adaptive step (§3.3), draft route (§8) and
+  limits on memory and time (§7) apply. A planing hull's speed in waves is
+  exactly what the wave table is for.
+
+**Sail with an engine** stays as in the classic plugin: under sail, the
+motor runs when the polar speed falls below a threshold (§3.2).
+
+**Testing:** a power profile with no tables is a sail polar with the
+same speed at every angle and wind, so the classic reference covers the
+core (a golden scenario with a "flat" polar at 7 kn, headings 0–180 by
+10). The wave and wind tables, the limits and the fuel sum have their own
+tests with answers worked out by hand (§9.4).
+
+Later (not in 1.0): **minimum-fuel routing** (choosing the throttle as
+well as the heading, one more dimension in the search); **motion
+comfort** from a vessel model (roll, vertical acceleration and slamming,
+as PredictWind's comfort routing does
+([PredictWind: comfort routing](https://help.predictwind.com/en/articles/15582091-power-routing-comfort-routing))),
+which needs boat data most owners do not have; speed and fuel by RPM
+curves.
 
 ---
 
@@ -484,7 +556,9 @@ The routing panel (stage 4 widgets; both sizes):
   last points of a saved route (the route itself is not followed, as in
   the classic plugin).
 - **Departure**: date and time, default now.
-- **Boat**: the chosen polar or boat file, with Open… and the polar view.
+- **Boat**: sail (the chosen polar or boat file, with Open… and the polar
+  view) or power (the power profile, §5.2, with its tables shown as
+  charts).
 - **Weather**: the wind (and current, wave) dataset in use, with model,
   run and age; a choice when several cover the area (§4.1).
 - **Settings** (a settings page, stage 4 §9.7): the constraints,
@@ -508,6 +582,7 @@ The routing panel (stage 4 widgets; both sizes):
 ### 8.3 The result in the panel
 
 - **Summary**: departure, arrival, passage time, distance, average speed,
+  fuel used and left above the reserve (power),
   and the worst wind and waves met ("Max 27 kn true wind, 2.8 m waves").
 - **Table** per step: time, position, course, speed, TWS, TWA, waves.
   Numbers are passed with their quantity, so the app shows them in the
@@ -614,6 +689,11 @@ arrival time is distance over speed, within 0.1%; with a polar that cannot
 point higher than 45°, a dead-upwind leg tacks and is √2 longer.
 
 ### 9.4 What has no reference
+
+- **Power boats** (§5.2): a wave table that halves speed above 2 m makes
+  the route skirt a band of 3 m seas when the detour is shorter than the
+  slow way through; a head-sea limit is never broken; fuel used equals
+  time × burn; the reserve warning shows at the right amount.
 
 - **The step that follows the water** (§3.3), with the fake
   `chart-query`: a channel 0.3 nm wide that a fixed 1 h step cannot
@@ -740,7 +820,7 @@ file is enough).
 |---|---|---|---|
 | G4 | **Time-based layers.** Stage 4 §9.2 says features may carry a time range; `feature` has none. Isochrones and the boat-on-route need it. | A new `set-timed-layer` function in a new interface, taking a new record (feature plus `from-ms`, `to-ms`); the engine shows the features at the chart time and adds their times to the time bar's steps. | In 1.0 (additive; main repo, stage 5) |
 | G17 | **`chart-query` shape before it leaves `@unstable`.** The reserved interface (stage 4 `reserved.wit`) cannot express what §6 needs, and once frozen its records and enums can't change. | (a) `check-segments` takes an options record: `min-depth-m` and `clearance-m`; (b) it returns, per segment, the class **and the first point where it failed** (`option<lat-lon>`), so the final check can say where; (c) `land-mask` becomes a **safety mask**: it takes `min-depth-m` and returns two bits a cell: `open`, `land`, `check` (a land-only mask still needs a depth check for every segment); (d) a `safety-depth-m()` call returning the chart's S-52 safety depth, so the route check and the safety contour agree; (e) the rules written in the WIT docs: worst class wins; chart datum; base-map-only water is `unknown` and its land gets at least a 2 nm clearance; the finest chart covering each part decides; at most 10,000 segments a call and a cap on mask cells (4 million) a call. | **Before the freeze** |
-| G18 | **Typed results in panels.** `ui-table` cells are strings, so a plugin must format speeds, positions and times itself, without knowing the user's units, position format or time zone; `ui-chart` has no unit for its y axis; there is no quantity for a time of day (ETA) or a short duration (tack penalty in seconds). | A `data-table` case in `ui-kind` whose cells are `number(f64, quantity)`, `time(utc-ms)`, `position(lat-lon)` or `text`; a `data-chart` case with a quantity for the y axis; `quantity` cases `time-utc` and `duration-min`. These are new cases in Task 21's enums, so they belong in Task 21. | **Before the freeze** |
+| G18 | **Typed results in panels.** `ui-table` cells are strings, so a plugin must format speeds, positions and times itself, without knowing the user's units, position format or time zone; `ui-chart` has no unit for its y axis; there is no quantity for a time of day (ETA) or a short duration (tack penalty in seconds). | A `data-table` case in `ui-kind` whose cells are `number(f64, quantity)`, `time(utc-ms)`, `position(lat-lon)` or `text`; a `data-chart` case with a quantity for the y axis; `quantity` cases `time-utc`, `duration-min`, `volume-l` and `flow-l-h` (fuel, §5.2). These are new cases in Task 21's enums, so they belong in Task 21. | **Before the freeze** |
 | G20 | **A "field replaced" event.** The reserved `time-event` variant has `chart-time-changed`, `chart-time-now` and `field-dropped`; Task 21 adds `fields-changed` to `event-kind` but no event says a field was replaced by a newer run. | A `field-replaced(string)` case in `time-event` (and in the protocol), sent to plugins that read that field. | **Before the freeze** (a variant case; add it to Task 21) |
 | G7 | **Route drafts with a time per point.** `route-data` is a name and points; a weather route has an ETA at each point. | A new draft function in a new interface with a richer record (points with name, note, ETA). Until then the ETAs stay in the plugin's result and the draft note. | After 1.0 |
 | G11 | **One job on several instances** (departure-time optimisation, several routes at once), named in stage 4 §6.3 but not designed. | Host side; a `jobs.fan-out` call later. | After 1.0 |
@@ -770,6 +850,7 @@ So the plan can split it (beside weather §8):
 
 | Case | What happens |
 |---|---|
+| Power route needs more fuel than tank minus reserve | Warned in the result and the draft note, with the amounts; the route is still shown (planning advice, not an alarm) |
 | No wind field covers the start | "Routing needs a wind forecast for this area." with a button that opens the weather panel |
 | Forecast ends before the end | The route stops at the last step; the panel says how far short |
 | No route found (land or limits block every heading) | "No route found: every heading is blocked at step 7 (land 60%, max wind 40%)", from the per-reason counts the classic engine keeps |
@@ -792,6 +873,11 @@ Asked one at a time.
 2. **Finer land where only raster charts exist** (§6.3). **Decided
    2026-12-23:** no new land data in 1.0; the world map with a 2 nm berth
    and a warning. A finer-land download is a later decision.
+
+3. **Power-boat routing** (§5.2). **Decided 2026-12-23:** a basic power
+   mode in 1.0 (cruise speed and burn, wave and wind tables, wave and
+   wind limits, headings all round, fuel estimate with a reserve
+   warning); minimum-fuel routing and motion-comfort models later.
 
 Raised by the user on 2026-12-23 and designed in: the time step follows
 the water (§3.3), and the land check uses the finest chart on the device
