@@ -2535,6 +2535,23 @@ mod tests {
     use dhruva_engine::{CauseState, MobActive};
 
     #[test]
+    fn chart_info_dto_maps_cm93_kind() {
+        let info = ChartInfo {
+            path: "/charts/cm93".into(),
+            name: "CM93: cm93".into(),
+            kind: ChartKind::Cm93,
+            bounds: dhruva_core::Bounds {
+                south: -80.0,
+                west: -180.0,
+                north: 80.0,
+                east: 180.0,
+            },
+            scale: u32::MAX - 1,
+        };
+        assert_eq!(ChartInfoDto::from(info).kind, ChartKindDto::Cm93);
+    }
+
+    #[test]
     fn adjusted_areas_only_for_cm93() {
         for k in [
             ChartKind::Bsb,

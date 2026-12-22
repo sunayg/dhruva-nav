@@ -93,6 +93,13 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
     ChartKindDto.cm93 => 'CM93 (not official)',
   };
 
+  /// The name; a CM93 set with adjusted areas says how many.
+  static String _title(ChartInfoDto c) {
+    final n = c.adjustedAreas;
+    if (c.kind != ChartKindDto.cm93 || n <= 0) return c.name;
+    return '${c.name} — ${n == 1 ? '1 area' : '$n areas'} adjusted';
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
@@ -157,13 +164,15 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              e.chart.name,
+                              _title(e.chart),
                               style: sizes.rowTitle(text),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                             Text(
-                              '${_kind(e.chart.kind)} · 1:${e.chart.scale}',
+                              e.chart.kind == ChartKindDto.cm93
+                                  ? _kind(e.chart.kind)
+                                  : '${_kind(e.chart.kind)} · 1:${e.chart.scale}',
                               style: sizes.rowDetail(text),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
