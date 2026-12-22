@@ -14,7 +14,7 @@ lock=(flock /tmp/dhruva-build.lock)
 if [ "${DHRUVA_BUILD_LOCK_HELD:-}" = 1 ]; then
   lock=()
 fi
-"${lock[@]}" nice -n 10 env CARGO_BUILD_JOBS=4 \
+"${lock[@]}" nice -n 10 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
   cargo build --release --target wasm32-wasip2 --manifest-path plugins/Cargo.toml
 
 out=target/plugins

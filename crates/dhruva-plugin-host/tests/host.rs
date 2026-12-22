@@ -637,55 +637,203 @@ fn unload_while_sleeping_frees_the_slot() {
 
 #[test]
 fn tcp_connect_is_refused() {
+    // A listener that really is there: only the host's refusal can stop the
+    // plugin from connecting to it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
     let mut h = Harness::start();
     h.load("org.test.tcp", "tcp-connect").expect("loads");
-    h.call(1, "org.test.tcp", go());
+    h.call(
+        1,
+        "org.test.tcp",
+        Call::Command {
+            name: "go".into(),
+            args: vec![("addr".into(), Value::Text(addr))],
+        },
+    );
     match h.wait_done(1, S(10)).expect("done") {
         Ok(CallOutput::Value(Value::Text(t))) => assert!(t.starts_with("refused"), "{t}"),
         other => panic!("{other:?}"),
     }
 }
 
+// ---------------------------------------------------------------- files
+
+fn open_path(path: &str) -> Call {
+    Call::Command {
+        name: "go".into(),
+        args: vec![("path".into(), Value::Text(path.into()))],
+    }
+}
+
+fn text_of(r: Result<CallOutput, String>) -> String {
+    match r {
+        Ok(CallOutput::Value(Value::Text(t))) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn file_open_is_refused_without_a_data_folder() {
+    let mut h = Harness::start();
+    h.load("org.test.fs", "fs-open").expect("loads");
+    for (n, path) in [(1, "/x"), (2, "/etc/passwd"), (3, "/proc/self/environ")] {
+        h.call(n, "org.test.fs", open_path(path));
+        let t = text_of(h.wait_done(n, S(10)).expect("done"));
+        assert!(t.starts_with("error"), "{path}: {t}");
+    }
+}
+
+#[test]
+fn data_folder_is_the_whole_file_system() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), b"hello").unwrap();
+    let f = std::fs::File::open(dir.path()).unwrap();
+    let mut h = Harness::start();
+    let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
+    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
+    r.expect("loads");
+    h.call(1, "org.test.fs", open_path("/x"));
+    assert_eq!(text_of(h.wait_done(1, S(10)).expect("done")), "read 5");
+    // It cannot leave the folder.
+    for (n, path) in [(2, "/../etc/passwd"), (3, "/etc/passwd")] {
+        h.call(n, "org.test.fs", open_path(path));
+        let t = text_of(h.wait_done(n, S(10)).expect("done"));
+        assert!(t.starts_with("error"), "{path}: {t}");
+    }
+}
+
+/// A file call that blocks in the host (a pipe nobody writes to; a hung
+/// network drive would do the same) must still end at the call's deadline.
+#[test]
+#[ignore = "known gap: a file call blocked in the host is not interrupted (see task-5 report)"]
+fn blocked_file_read_is_a_deadline_fault() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe");
+    let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let f = std::fs::File::open(dir.path()).unwrap();
+    let mut h = Harness::start();
+    let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
+    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
+    r.expect("loads");
+    let start = Instant::now();
+    h.call(1, "org.test.fs", open_path("/pipe"));
+    let fault = h.wait_fault("org.test.fs", S(5));
+    // Let the stuck read go, so the test can end.
+    let _release = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    let (kind, text, at) = fault.expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline, "{text}");
+    assert!(at.duration_since(start) < Duration::from_millis(2500));
+}
+
 // ---------------------------------------------------------------- a peer that does not read
 
 #[test]
 fn shutdown_ends_run_with_a_peer_that_never_reads() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_tiny_buffers();
     h.load("org.test.spin", "spin-quick").expect("loads");
-    h.stall();
-    // `Loaded` carries the compiled bytes: bigger than the socket buffer, so
-    // the writer is stuck in its write.
-    h.send(&ToHost::Load {
-        plugin: pid("org.test.big"),
-        wasm: plugin_wasm("range-rings"),
-        compiled: None,
-        limits: limits(),
-        first_run: false,
-        settings_json: "{}".into(),
-        permissions: vec![],
-        data_dir: None,
-    });
-    std::thread::sleep(Duration::from_millis(1500));
+    // The writer is stuck in a write; a plugin is also running.
+    stick_the_writer(&h, 60);
     h.send(&ToHost::Shutdown);
     let r = h.finish(S(5)).expect("run returned");
     assert!(r.is_ok(), "{r:?}");
 }
 
+/// Make the host's writer stick in a write: the engine stops reading, and
+/// the host (with a tiny socket buffer) answers some calls to nobody. Few
+/// enough (60) that the outbox does not fill, so the reader still reads; or
+/// so many (600) that it does fill and the reader waits for room.
+fn stick_the_writer(h: &Harness, calls: u64) {
+    h.stall();
+    // From a thread: with the host's reader waiting, a long run of calls
+    // fills the socket and this write would block the test. It ends when the
+    // socket closes.
+    let w = h.writer();
+    std::thread::spawn(move || {
+        for i in 0..calls {
+            let m = ToHost::Call {
+                id: CallId(i),
+                plugin: pid("org.test.nobody"),
+                call: event_paused(),
+            };
+            let mut g = w.lock().unwrap_or_else(|e| e.into_inner());
+            if write_frame(&mut *g, &m).is_err() {
+                return;
+            }
+        }
+    });
+    std::thread::sleep(S(1));
+}
+
+/// The engine's way to notice a host that is stuck: no `Pong`. While the
+/// outbox is full and the engine does not read, the reader (which answers
+/// unknown plugins itself) and the heartbeat both wait for room, so the host
+/// stays silent; it answers again as soon as the engine reads.
+#[test]
+fn host_is_silent_while_the_outbox_is_full_and_answers_after() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const TOTAL: usize = 60_000;
+    let mut h = Harness::start();
+    h.ping_pong(1, S(2)).expect("answers while healthy");
+    h.stall();
+    let sent = std::sync::Arc::new(AtomicUsize::new(0));
+    let (w, n) = (h.writer(), sent.clone());
+    let flood = std::thread::spawn(move || {
+        for i in 0..TOTAL {
+            let m = ToHost::Call {
+                id: CallId(i as u64),
+                plugin: pid("org.test.nobody"),
+                call: event_paused(),
+            };
+            let mut g = w.lock().unwrap_or_else(|e| e.into_inner());
+            if write_frame(&mut *g, &m).is_err() {
+                return;
+            }
+            n.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut g = w.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write_frame(&mut *g, &ToHost::Ping { n: 99 });
+    });
+    // The host stops reading: the flood sticks before the end.
+    std::thread::sleep(Duration::from_millis(1500));
+    let (a, b) = (sent.load(Ordering::SeqCst), {
+        std::thread::sleep(Duration::from_millis(500));
+        sent.load(Ordering::SeqCst)
+    });
+    assert!(
+        a < TOTAL && a == b,
+        "the host should be stuck: {a} then {b}"
+    );
+    assert!(
+        h.wait_for(Duration::from_millis(500), |m| match m {
+            FromHost::Pong { n: 99 } => Some(()),
+            _ => None,
+        })
+        .is_err(),
+        "no Pong while stuck"
+    );
+    // The engine reads again: the host catches up and answers.
+    h.unstall();
+    h.wait_for(S(20), |m| match m {
+        FromHost::Pong { n: 99 } => Some(()),
+        _ => None,
+    })
+    .expect("Pong after the engine reads");
+    flood.join().unwrap();
+}
+
 #[test]
 fn closed_socket_ends_run_with_a_peer_that_never_reads() {
-    let mut h = Harness::start();
-    h.stall();
-    h.send(&ToHost::Load {
-        plugin: pid("org.test.big"),
-        wasm: plugin_wasm("range-rings"),
-        compiled: None,
-        limits: limits(),
-        first_run: false,
-        settings_json: "{}".into(),
-        permissions: vec![],
-        data_dir: None,
-    });
-    std::thread::sleep(Duration::from_millis(1500));
+    let mut h = Harness::start_tiny_buffers();
+    stick_the_writer(&h, 600);
     h.close();
     let r = h.finish(S(5)).expect("run returned");
     assert!(r.is_ok(), "{r:?}");

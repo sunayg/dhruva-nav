@@ -100,6 +100,13 @@ pub fn ticker_loop(
 
 /// Read and dispatch messages until the engine says `Shutdown`, closes the
 /// socket (both are `Ok`), or sends something the host cannot use.
+///
+/// This thread answers some messages itself (`CallDone` for an unknown
+/// plugin, a refused load), so with a full outbox (an engine that does not
+/// read) it waits for room. That is meant: the engine's heartbeat covers it.
+/// A host that does not answer `Ping` with `Pong` in time is stuck, and the
+/// engine restarts it. (Test:
+/// `host_is_silent_while_the_outbox_is_full_and_answers_after`.)
 pub fn reader_loop(
     conn: &UnixStream,
     rt: &Arc<Runtime>,

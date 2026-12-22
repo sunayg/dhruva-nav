@@ -36,3 +36,4 @@ For the host's tests. Each does one thing, and nothing else.
 | `deep-panel` | sets a panel 10,000 levels deep | `run-command("go")` |
 | `sleep-quick` | sleeps 60 s (a WASI poll, in host code) | `on-event` |
 | `tcp-connect` | tries a TCP connection; the host must refuse | `run-command("go")` |
+| `fs-open` | opens the file named by `path` and reads it; refused without a data folder | `run-command("go")` |

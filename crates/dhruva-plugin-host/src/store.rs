@@ -415,16 +415,25 @@ mod tests {
         let (out, _rx) = Outbox::with_capacity(closing.clone(), 1);
         assert!(out.send(FromHost::Pong { n: 1 }));
         // Full now, and nobody reads. The sender's own check ends the wait.
-        let start = Instant::now();
-        let r = out.send_while(FromHost::Pong { n: 2 }, || {
-            if start.elapsed() > Duration::from_millis(100) {
-                Err("deadline")
-            } else {
-                Ok(())
-            }
+        // Run it on a thread: a hang must fail the test, not hold the build.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out2 = out.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let r = out2.send_while(FromHost::Pong { n: 2 }, || {
+                if start.elapsed() > Duration::from_millis(100) {
+                    Err("deadline")
+                } else {
+                    Ok(())
+                }
+            });
+            let _ = tx.send((r, start.elapsed()));
         });
+        let (r, took) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("send_while hung on a full outbox past its check");
         assert_eq!(r, Err("deadline"));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(took < Duration::from_secs(1));
         // And so does the host closing.
         closing.store(true, Ordering::SeqCst);
         assert!(!out.send(FromHost::Pong { n: 3 }));

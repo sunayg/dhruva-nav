@@ -124,8 +124,40 @@ impl Harness {
         )
     }
 
+    /// A host whose socket holds only a few frames, so that an engine that
+    /// does not read blocks its writer after a handful of messages.
+    pub fn start_tiny_buffers() -> Harness {
+        Harness::start_inner(
+            HostConfig {
+                workers: 3,
+                ..HostConfig::default()
+            },
+            default_responder(),
+            true,
+        )
+    }
+
     pub fn start_with(cfg: HostConfig, responder: Responder) -> Harness {
+        Harness::start_inner(cfg, responder, false)
+    }
+
+    fn start_inner(cfg: HostConfig, responder: Responder, tiny: bool) -> Harness {
         let (engine_end, host_end) = UnixStream::pair().expect("socketpair");
+        if tiny {
+            use std::os::fd::AsRawFd;
+            let n: libc::c_int = 4608;
+            // SAFETY: a valid socket and a pointer to a c_int of that size.
+            let rc = unsafe {
+                libc::setsockopt(
+                    host_end.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&raw const n).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0, "SO_SNDBUF");
+        }
         let (done_tx, done) = mpsc::channel();
         let host = std::thread::spawn(move || {
             let r = run(host_end, cfg);
@@ -178,6 +210,11 @@ impl Harness {
     pub fn unstall(&self) {
         self.stalled
             .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The engine's write half, for a thread that floods the host.
+    pub fn writer(&self) -> Arc<Mutex<UnixStream>> {
+        self.write.clone()
     }
 
     pub fn send(&self, m: &ToHost) {
