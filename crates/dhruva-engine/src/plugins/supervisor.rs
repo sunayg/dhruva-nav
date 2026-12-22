@@ -721,6 +721,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     let net_test = hooks.net;
+    let project_keys = hooks.project_keys;
     let mut status = PluginsStatus::default();
     let mut store = None;
     match &launcher {
@@ -766,6 +767,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         fetches: Arc::new(net::FetchPool::default()),
         disk_low: AtomicBool::new(false),
         net_test,
+        project_keys,
     });
     {
         let s = shared.clone();

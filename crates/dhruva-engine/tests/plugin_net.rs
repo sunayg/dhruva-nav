@@ -230,6 +230,7 @@ impl Rig {
             time: Some(PluginTime::test()),
             code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
             net: Some(net),
+            ..Default::default()
         };
         let engine = common::open(cfg);
         Rig {
@@ -1947,6 +1948,119 @@ fn a_reply_that_stops_coming_ends_after_the_idle_time() {
     assert!(r.fetch(&host, A, &url(&s, "/ok")).is_ok());
     assert_eq!(r.state(A), Some(PluginState::Running));
     assert_eq!(r.strikes(A), 0);
+    let _ = go_tx.send(());
+}
+
+/// A server that sends `chunks` pieces of 100 bytes, `gap` apart, so a
+/// reply takes about `chunks * gap` and never goes quiet for long.
+fn trickle(chunks: usize, gap: Duration) -> Handler {
+    Arc::new(move |_req, w| {
+        let _ = w.write_all(
+            format!(
+                "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                chunks * 100
+            )
+            .as_bytes(),
+        );
+        for _ in 0..chunks {
+            if w.write_all(&[7u8; 100]).and_then(|_| w.flush()).is_err() {
+                return;
+            }
+            std::thread::sleep(gap);
+        }
+    })
+}
+
+#[test]
+fn the_limits_are_those_of_the_spec() {
+    use dhruva_engine::plugins::net::{FILE_TIMEOUT, IDLE_TIMEOUT, MEMORY_TIMEOUT};
+    assert_eq!(IDLE_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(FILE_TIMEOUT, Duration::from_secs(60 * 60));
+    assert_eq!(MEMORY_TIMEOUT, Duration::from_secs(2 * 60));
+}
+
+#[test]
+fn slow_download_continues_past_ten_minutes() {
+    // The in-memory limit is shrunk to 300 ms and the file limit to 10 s;
+    // the same slow reply (about 800 ms, never quiet for long) ends in
+    // memory and goes on to the end in a file. In the app the same gap
+    // is 2 minutes against 60 minutes: a download is not cut at the old
+    // 10 minutes.
+    let s = Server::https(&[HOST], trickle(8, Duration::from_millis(100)));
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.memory_timeout = Some(Duration::from_millis(300));
+        n.file_timeout = Some(Duration::from_secs(10));
+        n.idle_timeout = Some(Duration::from_secs(5));
+    });
+    let host = r.up(&[A], &[]);
+    let res = r.fetch(&host, A, &url(&s, "/slow"));
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    let res = r.ask(
+        &host,
+        A,
+        Request::Fetch(to_file(&url(&s, "/slow"), "map.bin")),
+    );
+    assert!(res.is_ok(), "{res:?}");
+    assert_eq!(
+        std::fs::metadata(r.data_dir(A).join("map.bin"))
+            .unwrap()
+            .len(),
+        800
+    );
+}
+
+#[test]
+fn download_ends_at_the_overall_limit() {
+    // Bytes keep coming (so the idle rule never fires) but the whole takes
+    // longer than the file limit (60 minutes in the app, 400 ms here).
+    let s = Server::https(&[HOST], trickle(40, Duration::from_millis(50)));
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.file_timeout = Some(Duration::from_millis(400));
+        n.idle_timeout = Some(Duration::from_secs(5));
+    });
+    let host = r.up(&[A], &[]);
+    let res = r.ask(
+        &host,
+        A,
+        Request::Fetch(to_file(&url(&s, "/long"), "map.bin")),
+    );
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    // The partial file is gone and the slot is free.
+    assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
+    wait_until("the slot is free", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn stall_still_ends_after_30_s() {
+    // With the long file limit in force, a download that goes quiet is
+    // ended by the idle rule (30 s in the app, 300 ms here), not held for
+    // the hour.
+    let (go_tx, go_rx) = channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let h: Handler = Arc::new(move |_req, w| {
+        let _ =
+            w.write_all(b"HTTP/1.1 200 X\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n");
+        let _ = w.write_all(&[9u8; 1000]);
+        let _ = w.flush();
+        let _ = go_rx.lock().unwrap().recv_timeout(WAIT);
+    });
+    let s = Server::https(&[HOST], h);
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.file_timeout = Some(Duration::from_secs(120));
+        n.idle_timeout = Some(Duration::from_millis(300));
+    });
+    let host = r.up(&[A], &[]);
+    let res = r.ask(
+        &host,
+        A,
+        Request::Fetch(to_file(&url(&s, "/stall"), "map.bin")),
+    );
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
     let _ = go_tx.send(());
 }
 

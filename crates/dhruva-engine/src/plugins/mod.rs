@@ -253,6 +253,9 @@ pub struct PluginHooks {
     /// The network broker's test settings (a resolver, one address let
     /// through, a certificate trusted).
     pub net: Option<net::NetTest>,
+    /// Project keys instead of the ones the app ships (none are shipped
+    /// yet; tests make their own).
+    pub project_keys: Option<package::ProjectKeys>,
 }
 
 /// Tells the engine's subscribers about a plugin event.
@@ -373,6 +376,8 @@ pub(crate) struct Shared {
     pub disk_low: AtomicBool,
     /// Test settings of the broker.
     pub net_test: Option<net::NetTest>,
+    /// The project keys that may sign reserved ids.
+    pub project_keys: Option<package::ProjectKeys>,
 }
 
 /// A person's action in a panel: panel, node, what they did.

@@ -108,6 +108,17 @@ fn pkg_err(e: package::PackageError) -> EngineError {
     bad_file(e.to_string())
 }
 
+/// [`verify`] with the project keys this manager uses.
+fn verify_for(
+    m: &PluginManager,
+    pkg: &package::Package,
+) -> std::result::Result<Signature, package::PackageError> {
+    match &m.shared.project_keys {
+        Some(k) => package::verify_with(pkg, k),
+        None => verify(pkg),
+    }
+}
+
 fn files(m: &PluginManager) -> Result<(&Arc<PluginStore>, &Arc<PackageCode>)> {
     match (m.store(), m.shared.files.as_ref()) {
         (Some(s), Some(f)) => Ok((s, f)),
@@ -157,7 +168,7 @@ fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<O
 pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
     let (store, code) = files(m)?;
     let pkg = open_package_file(path).map_err(pkg_err)?;
-    let signature = verify(&pkg).map_err(pkg_err)?;
+    let signature = verify_for(m, &pkg).map_err(pkg_err)?;
     let trust = package::trust(store, &pkg.manifest, &signature)?;
     let (file_sha256, file_len) =
         sha256_file(path).map_err(|e| bad_file(format!("cannot read the package: {e}")))?;
@@ -315,7 +326,7 @@ pub(crate) fn install(
         undo(&dir);
         pkg_err(e)
     })?;
-    let sig = verify(&pkg).map_err(|e| {
+    let sig = verify_for(m, &pkg).map_err(|e| {
         undo(&dir);
         pkg_err(e)
     })?;

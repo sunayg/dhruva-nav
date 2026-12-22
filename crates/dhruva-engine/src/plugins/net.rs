@@ -18,7 +18,8 @@
 //!   `http://` is always refused.
 //! - No cookies, no proxy from the environment. Time-outs: 30 s with no
 //!   bytes ends a request; one deadline covers the whole of it, redirects
-//!   included.
+//!   included: 2 minutes for an answer kept in memory, 60 minutes for a
+//!   download to a file.
 //! - Whatever goes wrong while connecting says only "could not connect" to
 //!   the plugin; the detail goes to the engine's log.
 //! - Reply bodies in memory are capped at [`MEMORY_BODY_MAX`]; bigger things
@@ -66,7 +67,11 @@ const FULL_CHECK_EVERY: u32 = 32;
 /// included.
 pub const MEMORY_TIMEOUT: Duration = Duration::from_secs(120);
 /// The whole of a request whose answer goes to a file, redirects included.
-pub const FILE_TIMEOUT: Duration = Duration::from_secs(600);
+///
+/// 60 minutes: a big chart or data file on a slow link (a marina's wifi, a
+/// phone at the edge of coverage) keeps coming as long as bytes keep
+/// coming ([`IDLE_TIMEOUT`] ends one that stalls).
+pub const FILE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Bytes of reply headers sent to the plugin, names and values together.
 pub const REPLY_HEADER_BYTES: usize = 32 * 1024;
 /// One reply header may be this long (name and value).
@@ -208,8 +213,14 @@ pub struct NetTest {
     pub interfaces: Option<Vec<(IpAddr, u8)>>,
     /// The time with no bytes at all that ends a request (30 s in the app).
     pub idle_timeout: Option<Duration>,
-    /// The overall time of a request, redirects included.
+    /// The overall time of a request, redirects included, whatever it
+    /// does with the answer.
     pub total_timeout: Option<Duration>,
+    /// The overall time of a request whose answer is kept in memory (2
+    /// minutes in the app). `total_timeout` wins if both are set.
+    pub memory_timeout: Option<Duration>,
+    /// The overall time of a download to a file (60 minutes in the app).
+    pub file_timeout: Option<Duration>,
     /// Called with the file name of a download once the folder has been
     /// measured and before anything is held for it.
     pub after_scan: Option<ScanHook>,
@@ -681,7 +692,13 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One deadline for all of it, redirects included.
     let total = test
-        .and_then(|t| t.total_timeout)
+        .and_then(|t| {
+            t.total_timeout.or(if used_by_fetch {
+                t.file_timeout
+            } else {
+                t.memory_timeout
+            })
+        })
         .unwrap_or(if used_by_fetch {
             FILE_TIMEOUT
         } else {

@@ -230,7 +230,10 @@ routes_read = "Reads the mark you name in the settings."
 Rules the installer checks:
 
 - `id`: reverse-DNS, lower case (`org.example.name`). `org.dhruva.*` and the
-  names of built-in plugins belong to the project and are refused.
+  names of built-in plugins belong to the project. A package that uses
+  one installs only when it is signed by one of the project's own keys
+  (shipped inside Dhruva; a key can be revoked). Any other signer, or no
+  signature, is refused: "This name is kept for Dhruva's own plugins."
 - `name` up to 60 characters; `author` up to 100; `description` up to 1000.
 - `version` and `api` are semver.
 - `licence` is an SPDX expression, or `LicenseRef-Proprietary`.
@@ -366,7 +369,7 @@ is a plan and not a per-plugin check yet. Plan for them.
 | Events waiting | 64 per plugin |
 | Drafts waiting | 20 per source; gone after 24 hours |
 | Notices | 1 a minute shown per plugin; more are folded into a count |
-| Network | 4 requests at once, 30 s to connect; downloads count against the data folder |
+| Network | 4 requests at once, 30 s to connect; 30 s with no bytes ends a request; a reply kept in memory takes 2 minutes at most, a download to a file 60 minutes; downloads count against the data folder |
 | Calls to the engine | 100 a second per plugin |
 | Plugin code | 12 MiB |
 

@@ -199,7 +199,10 @@ pub enum PackageError {
     HashMismatch(String),
     #[error("plugin.toml is not valid: {0}")]
     BadManifest(String),
-    #[error("the plugin id or name is reserved: {0}")]
+    /// An id or name kept for the project's own plugins, and the package is
+    /// not signed by one of the project keys (the field is for logs and
+    /// tests; the text is the same for every case).
+    #[error("This name is kept for Dhruva's own plugins.")]
     ReservedId(String),
     #[error("Needs a newer Dhruva (plugin API {0})")]
     ApiTooNew(Version),
@@ -209,7 +212,8 @@ pub enum PackageError {
     NotAPluginWasm,
 }
 
-/// A package that passed every check except the signature.
+/// A package that passed every check except the signature and the
+/// reserved-name rule (both are [`verify`]'s).
 #[derive(Debug)]
 pub struct Package {
     pub manifest: Manifest,
@@ -508,14 +512,8 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
     let manifest_bytes = read(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
     let manifest = parse_manifest(&manifest_bytes)?;
 
-    if manifest.id.starts_with("org.dhruva.") || is_reserved_name(&manifest.name) {
-        let what = if manifest.id.starts_with("org.dhruva.") {
-            manifest.id.clone()
-        } else {
-            manifest.name.clone()
-        };
-        return Err(PackageError::ReservedId(what));
-    }
+    // Reserved ids and names are decided by `verify`: they are allowed only
+    // with a project signature, which is checked there.
 
     // Which files must exist, which may.
     let mut wanted: Vec<&str> = manifest.files.keys().map(|k| k.as_str()).collect();
@@ -841,7 +839,117 @@ pub enum Signature {
 /// signature that does not match: `BadSignature` (never "unsigned").
 /// Handles the `Ed` and prehashed `ED` (BLAKE2b-512) algorithms and checks
 /// the signature over the trusted comment too.
+///
+/// A package with a reserved id (`org.dhruva.*`) or the name of a built-in
+/// plugin is accepted only when the valid signature is by one of the
+/// project keys the app ships ([`ProjectKeys::shipped`]); any other signer,
+/// a revoked project key, or no signature is [`PackageError::ReservedId`].
 pub fn verify(pkg: &Package) -> Result<Signature, PackageError> {
+    verify_with(pkg, ProjectKeys::shipped())
+}
+
+/// [`verify`] with a given list of project keys (tests).
+pub fn verify_with(pkg: &Package, keys: &ProjectKeys) -> Result<Signature, PackageError> {
+    let sig = check_signature(pkg)?;
+    let m = &pkg.manifest;
+    let reserved_id = m.id.starts_with("org.dhruva.");
+    if reserved_id || is_reserved_name(&m.name) {
+        let by_project = matches!(sig, Signature::Signed { key } if keys.is_active(&key));
+        if !by_project {
+            return Err(PackageError::ReservedId(if reserved_id {
+                m.id.clone()
+            } else {
+                m.name.clone()
+            }));
+        }
+    }
+    Ok(sig)
+}
+
+/// The signing keys of the project (public halves only). A package with a
+/// reserved id installs only when a valid signature by an active one of
+/// these is on it.
+///
+/// The app ships the keys in `assets/plugin-keys/` (see the README there):
+/// `*.pub` files are active keys, `*.pub.revoked` files are revoked ones.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectKeys {
+    /// Ed25519 public key, and whether it is revoked.
+    keys: Vec<([u8; 32], bool)>,
+    /// Shipped files that are not a minisign public key (skipped).
+    unreadable: usize,
+}
+
+impl ProjectKeys {
+    /// No keys: nothing reserved can be installed.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Add a key (tests, and [`shipped`](Self::shipped)).
+    pub fn with_key(mut self, key: [u8; 32], revoked: bool) -> Self {
+        self.keys.push((key, revoked));
+        self
+    }
+
+    /// The keys built into this app.
+    pub fn shipped() -> &'static ProjectKeys {
+        static SHIPPED: std::sync::OnceLock<ProjectKeys> = std::sync::OnceLock::new();
+        SHIPPED.get_or_init(|| {
+            let mut k = ProjectKeys::none();
+            for (text, revoked) in SHIPPED_PROJECT_KEYS {
+                match parse_public_key(text.as_bytes()) {
+                    Some((_, key)) => k.keys.push((key, *revoked)),
+                    None => k.unreadable += 1,
+                }
+            }
+            k
+        })
+    }
+
+    /// Shipped key files that could not be read. Always 0 in a good build
+    /// (a test checks it).
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
+    /// Is this key a project key that is not revoked? A key listed both
+    /// ways counts as revoked.
+    pub fn is_active(&self, key: &[u8; 32]) -> bool {
+        let mut found = false;
+        for (k, revoked) in &self.keys {
+            if k == key {
+                if *revoked {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+}
+
+// `SHIPPED_PROJECT_KEYS: &[(&str, bool)]`, written by build.rs from
+// `assets/plugin-keys/`.
+include!(concat!(env!("OUT_DIR"), "/project_keys.rs"));
+
+/// Read a minisign public key file: the key id and the Ed25519 key.
+fn parse_public_key(file: &[u8]) -> Option<([u8; 8], [u8; 32])> {
+    let text = std::str::from_utf8(file).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut lines = text.lines().map(|l| l.trim_end_matches('\r'));
+    let mut first = lines.next()?;
+    if first.starts_with("untrusted comment:") {
+        first = lines.next()?;
+    }
+    let pk = b64.decode(first.trim()).ok()?;
+    if pk.len() != 42 || &pk[..2] != b"Ed" {
+        return None;
+    }
+    Some((pk[2..10].try_into().ok()?, pk[10..42].try_into().ok()?))
+}
+
+fn check_signature(pkg: &Package) -> Result<Signature, PackageError> {
     let (sig, pubf) = match (&pkg.signature, &pkg.public_key) {
         (None, None) => return Ok(Signature::Unsigned),
         (Some(s), Some(p)) => (s, p),
@@ -849,25 +957,11 @@ pub fn verify(pkg: &Package) -> Result<Signature, PackageError> {
     };
     let b64 = base64::engine::general_purpose::STANDARD;
     let sig_text = std::str::from_utf8(sig).map_err(|_| PackageError::BadSignature)?;
-    let pub_text = std::str::from_utf8(pubf).map_err(|_| PackageError::BadSignature)?;
 
     // Public key file: [untrusted comment line], then base64 of
     // "Ed" + 8-byte key id + 32-byte key.
-    let mut pl = pub_text.lines().map(|l| l.trim_end_matches('\r'));
-    let mut first = pl.next().ok_or(PackageError::BadSignature)?;
-    if first.starts_with("untrusted comment:") {
-        first = pl.next().ok_or(PackageError::BadSignature)?;
-    }
-    let pk = b64
-        .decode(first.trim())
-        .map_err(|_| PackageError::BadSignature)?;
-    if pk.len() != 42 || &pk[..2] != b"Ed" {
-        return Err(PackageError::BadSignature);
-    }
-    let key_id = &pk[2..10];
-    let key_bytes: [u8; 32] = pk[10..42]
-        .try_into()
-        .map_err(|_| PackageError::BadSignature)?;
+    let (key_id, key_bytes) = parse_public_key(pubf).ok_or(PackageError::BadSignature)?;
+    let key_id = &key_id[..];
     let vk = VerifyingKey::from_bytes(&key_bytes).map_err(|_| PackageError::BadSignature)?;
 
     // Signature file: comment, base64(alg + key id + 64-byte signature),

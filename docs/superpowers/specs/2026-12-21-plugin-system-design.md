@@ -672,7 +672,13 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
     too big: N MiB, limit 12 MiB"), no paths that escape it, no links, no duplicate names, and no
     file that the manifest does not list;
   - the manifest parses, and its id is not reserved: `org.dhruva.*` ids
-    and the names of built-in plugins belong to the project;
+    and the names of built-in plugins belong to the project. Such a
+    package installs from a file only when its (valid) signature is by one
+    of the project keys the app ships (public keys in
+    `crates/dhruva-engine/assets/plugin-keys/`, compiled in; a key can be
+    marked revoked). Any other signer, a revoked key, or no signature is
+    refused with "This name is kept for Dhruva's own plugins." The check is
+    made with the signature, in `verify`;
   - every sha256 matches; the API version is supported; the signature
     (§8.3);
   - then the **host** compiles the component (the engine never does, §6.3).
@@ -969,7 +975,8 @@ allows it for plugins, under these rules:
   again, at most 5 redirects. No cookies are kept, no proxy is taken from
   the environment, and every request has time-outs: 30 s with no bytes at
   all ends it, and one overall deadline (2 min for a reply kept in memory,
-  10 min for a download) covers the whole request, redirects included.
+  60 min for a download to a file, so a slow link can finish; the
+  30 s rule still ends one that stalls) covers the whole request, redirects included.
 - A **"Plugins may use the internet"** switch in Settings → Plugins, on by
   default, turns all plugin network off (my call). Each plugin's network
   permission can also be turned off on its own.

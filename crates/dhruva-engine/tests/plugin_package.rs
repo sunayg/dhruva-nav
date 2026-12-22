@@ -8,8 +8,8 @@ use std::io::{Cursor, Write};
 use base64::Engine as _;
 use blake2::{Blake2b512, Digest};
 use dhruva_engine::plugins::package::{
-    HostRule, PackageError, Signature, Trust, host_kind, is_gpl_compatible, open_package, trust,
-    verify,
+    HostRule, PackageError, ProjectKeys, Signature, Trust, host_kind, is_gpl_compatible,
+    open_package, trust, verify, verify_with,
 };
 use dhruva_engine::{HostKind, InstallSource, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::Permission;
@@ -470,39 +470,123 @@ fn wrong_sha256() {
     );
 }
 
+/// A package for a reserved id, signed by `sk` (or not signed).
+fn reserved_pkg(id: &str, name: &str, sk: Option<&SigningKey>) -> Vec<u8> {
+    let m = manifest(id, name, "1.0.0", "0.1.0", &[("plugin.wasm", COMPONENT)]);
+    match sk {
+        None => pkg_with_manifest(&m),
+        Some(sk) => {
+            let (sig, pubf) = minisign(sk, m.as_bytes(), false);
+            zip_of(&[
+                ("plugin.toml", m.as_bytes()),
+                ("plugin.wasm", COMPONENT),
+                ("plugin.toml.minisig", sig.as_bytes()),
+                ("plugin.toml.pub", pubf.as_bytes()),
+            ])
+        }
+    }
+}
+
+const KEPT: &str = "This name is kept for Dhruva's own plugins.";
+
 #[test]
 fn reserved_id() {
-    let m = manifest(
-        "org.dhruva.x",
-        "X",
-        "1.0.0",
-        "0.1.0",
-        &[("plugin.wasm", COMPONENT)],
-    );
-    assert_eq!(
-        open_package(&pkg_with_manifest(&m)).unwrap_err(),
-        PackageError::ReservedId("org.dhruva.x".into())
-    );
+    // Opening a package no longer decides: the signature does (`verify`).
+    let z = reserved_pkg("org.dhruva.x", "X", None);
+    let p = open_package(&z).unwrap();
+    let err = verify(&p).unwrap_err();
+    assert_eq!(err, PackageError::ReservedId("org.dhruva.x".into()));
+    assert_eq!(err.to_string(), KEPT);
 }
 
 #[test]
 fn reserved_name() {
     for name in ["Weather routing", "weather  ROUTING", " Weather "] {
-        let m = manifest(
-            "org.example.x",
-            name,
-            "1.0.0",
-            "0.1.0",
-            &[("plugin.wasm", COMPONENT)],
-        );
+        let z = reserved_pkg("org.example.x", name, None);
+        let p = open_package(&z).unwrap();
         assert!(
-            matches!(
-                open_package(&pkg_with_manifest(&m)),
-                Err(PackageError::ReservedId(_))
-            ),
+            matches!(verify(&p), Err(PackageError::ReservedId(_))),
             "{name}"
         );
     }
+}
+
+#[test]
+fn reserved_id_signed_by_project_key_installs() {
+    let project = key(40);
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
+    for (id, name) in [
+        ("org.dhruva.weather", "Grib weather"),
+        ("org.dhruva.routing", "Weather routing"),
+    ] {
+        let z = reserved_pkg(id, name, Some(&project));
+        let p = open_package(&z).unwrap();
+        assert_eq!(
+            verify_with(&p, &keys).unwrap(),
+            Signature::Signed {
+                key: project.verifying_key().to_bytes()
+            },
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn reserved_id_other_key_refused() {
+    let project = key(40);
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
+    // Signed by someone else, and not signed at all.
+    for sk in [Some(key(41)), None] {
+        let z = reserved_pkg("org.dhruva.weather", "Grib weather", sk.as_ref());
+        let p = open_package(&z).unwrap();
+        let err = verify_with(&p, &keys).unwrap_err();
+        assert_eq!(err.to_string(), KEPT);
+        assert!(matches!(err, PackageError::ReservedId(_)));
+    }
+    // The keys the app ships (none yet) let nobody in.
+    let z = reserved_pkg("org.dhruva.weather", "Grib weather", Some(&project));
+    let p = open_package(&z).unwrap();
+    assert!(matches!(verify(&p), Err(PackageError::ReservedId(_))));
+}
+
+#[test]
+fn reserved_id_revoked_key_refused() {
+    let project = key(40);
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), true);
+    let z = reserved_pkg("org.dhruva.weather", "Grib weather", Some(&project));
+    let p = open_package(&z).unwrap();
+    let err = verify_with(&p, &keys).unwrap_err();
+    assert_eq!(err.to_string(), KEPT, "same copy as any other signer");
+    assert!(matches!(err, PackageError::ReservedId(_)));
+    // The same key listed twice, once revoked: still refused.
+    let keys = ProjectKeys::none()
+        .with_key(project.verifying_key().to_bytes(), false)
+        .with_key(project.verifying_key().to_bytes(), true);
+    assert!(verify_with(&p, &keys).is_err());
+}
+
+#[test]
+fn project_keys_do_not_change_other_ids() {
+    let project = key(40);
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
+    let z = signed("org.example.x", "1.0.0", &key(3), false);
+    let p = open_package(&z).unwrap();
+    assert!(matches!(
+        verify_with(&p, &keys).unwrap(),
+        Signature::Signed { .. }
+    ));
+    let z = good("org.example.x", "1.0.0");
+    assert_eq!(
+        verify_with(&open_package(&z).unwrap(), &keys).unwrap(),
+        Signature::Unsigned
+    );
+}
+
+#[test]
+fn shipped_project_keys_all_parse() {
+    // Every file in assets/plugin-keys must be a minisign public key.
+    let k = ProjectKeys::shipped();
+    assert_eq!(k.unreadable(), 0);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use common::FakeClock;
 use dhruva_engine::plugins::HostLauncher;
-use dhruva_engine::plugins::package::{HostRule, Signature, Trust};
+use dhruva_engine::plugins::package::{HostRule, ProjectKeys, Signature, Trust};
 use dhruva_engine::plugins::{InProcessLauncher, PluginHooks, PluginState, PluginTime};
 use dhruva_engine::{Engine, HostKind, PluginStore};
 use dhruva_plugin_protocol::*;
@@ -85,6 +85,12 @@ impl Rig {
     }
 
     fn start(dir: TempDir) -> Rig {
+        Self::start_with(dir, None)
+    }
+
+    /// With a project key list instead of the shipped one (the project has
+    /// no key in the repo; tests make their own).
+    fn start_with(dir: TempDir, project_keys: Option<ProjectKeys>) -> Rig {
         let clock = FakeClock::new();
         let time = PluginTime::test();
         let (launcher, hosts) = FakeLauncher::new();
@@ -93,6 +99,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: None,
+            project_keys,
             ..Default::default()
         };
         let engine = common::open(cfg);
@@ -438,6 +445,43 @@ fn different_key_update_needs_trust_flag() {
     let st = PluginStore::open(&r.data()).unwrap();
     assert_eq!(st.get(ID).unwrap().unwrap().version, "2.0.0");
     assert_eq!(st.trusted_key(ID), Some(k2.verifying_key().to_bytes()));
+}
+
+#[test]
+fn reserved_id_installs_only_with_a_project_key() {
+    let project = pkg::key(50);
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
+    let r = Rig::start_with(scratch(), Some(keys));
+    let id = "org.dhruva.weather";
+    // Unsigned and signed by another key: refused at inspect.
+    for sk in [None, Some(pkg::key(51))] {
+        let b = pkg::package(id, "1.0.0", &wasm_v(1), "", sk.as_ref());
+        let p = r.file("r.dhruvaplugin", &b);
+        let e = r.engine.plugin_inspect(&p).unwrap_err();
+        assert!(
+            e.to_string().contains("kept for Dhruva's own plugins"),
+            "{e}"
+        );
+    }
+    assert!(
+        PluginStore::open(&r.data())
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .is_none()
+    );
+    // Signed by the project key: installs, and the key is the trusted one.
+    let b = pkg::package(id, "1.0.0", &wasm_v(1), "", Some(&project));
+    let o = r.inspect("ok.dhruvaplugin", &b);
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    let st = PluginStore::open(&r.data()).unwrap();
+    assert_eq!(st.get(id).unwrap().unwrap().version, "1.0.0");
+    // A revoked project key: refused like any other signer.
+    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), true);
+    let r2 = Rig::start_with(scratch(), Some(keys));
+    let b = pkg::package(id, "1.0.0", &wasm_v(1), "", Some(&project));
+    let p = r2.file("rev.dhruvaplugin", &b);
+    assert!(r2.engine.plugin_inspect(&p).is_err());
 }
 
 #[test]
