@@ -93,27 +93,44 @@ came back as one 580 KB GRIB2 file.
 
 ### 3.2 Sources in the first release
 
-(pending: the user's choice, §10 question 1)
+Decided by the user (2026-12-22): **keep the first release simple: NOAA,
+and ECMWF from grib.bosun.io.** The user does not want a sailor
+mid-passage to depend on one volunteer's server, so:
 
-Recommended:
-- **grib.bosun.io as the main source**, for every model it serves,
-  currents included. One request per download, cut to area and length,
-  CCSDS packing. Host: `grib.bosun.io`. **Before release, the project
-  writes to its operator** (as the server asks), says what Dhruva will
-  send and how often, and gets an OK. If the operator says no, the plugin
-  ships with NOMADS only.
-- **NOAA NOMADS (GFS and GFS-Wave) as a second path**, used for GFS and
-  waves when grib.bosun.io is down or answers "outdated". Host:
-  `nomads.ncep.noaa.gov`.
-- **Default model:** ECMWF IFS 0.25° through grib.bosun.io (my call:
-  widely held to be the better global model, and what OpenCPN offers
-  first); GFS one tap away.
-- Later, as plugin updates: the regional fixed-file sources (MET.NO,
-  HARMONIE, BSH, Baltic), each with its host shown again at install
-  (stage 4 §8.3).
+- **NOAA NOMADS is the default and the dependable path** (my call on the
+  default, from the user's concern): GFS 0.25° (wind, gust, pressure, rain,
+  air temperature) and GFS-Wave 0.25° (waves), from NOAA's own servers.
+  Host: `nomads.ncep.noaa.gov`.
+- **ECMWF IFS 0.25° from grib.bosun.io, labelled as a community server**:
+  "ECMWF via grib.bosun.io (community server, best effort)". Only the
+  ECMWF models are used from it in the first release. Host:
+  `grib.bosun.io`. **Before release, the project writes to its operator**
+  (as the server asks) and gets an OK; without it, the first release
+  ships NOAA only.
+- **When grib.bosun.io fails** (no answer, an error, or the model marked
+  "outdated"), the panel says so plainly and offers GFS from NOAA in one
+  tap. The forecast already on the device stays on the chart, with its
+  age shown (§5.4). A failed download never deletes a forecast.
+- **Currents** come only from GRIB files the user opens (§5.4).
+
+Later, each its own decision (not in the first release):
+- **User-added servers**: servers described by a small source file
+  (URL pattern with the area, model and length, the models, the licence)
+  that a user imports or types in, each approved by the user on a screen
+  like the install screen. Needs a stage 4 addition: a plugin asking the
+  user to allow one more host (gap G16). Publishing the "cut on request"
+  format would let clubs or the project run more servers.
+- **Saildocs by e-mail**: the plugin writes the request for the user to
+  send from their own mail (works over Iridium and Sailmail); the reply's
+  GRIB file is opened as any other. Which models Saildocs offers today is
+  to be checked.
+- **More models from grib.bosun.io** (ICON, GDPS, ARPEGE, RTOFS and SMOC
+  currents), regional fixed files (MET.NO, HARMONIE, BSH, Baltic), and
+  ECMWF direct from `data.ecmwf.int` for fast links.
 
 Every field shows its source and licence in its Overlays row and in the
-panel ("ECMWF IFS, CC BY 4.0"), as the licences ask.
+panel ("GFS, NOAA"; "ECMWF IFS, CC BY 4.0, via grib.bosun.io"), as the
+licences ask.
 
 ### 3.3 Being a good client
 
@@ -362,6 +379,7 @@ Whether the freeze is at app 1.0 or at the end of stage 5 is **pending**
 | G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
 | G14 | **Downloads on slow links.** The broker ends any download after 10 minutes; one grib.bosun.io file can take 30 minutes on a satellite phone (§5.4). | weather | Broker rule for downloads to a file: end only after 30 s with no bytes, or 60 minutes in all. Engine policy, no WIT change. | Can wait (engine only); wanted before the weather release |
 | G15 | **Field store budget.** Stage 4 §6.6 leaves the store's budget to stage 5. | both | 256 MiB on disk in app cache, 64 MiB in RAM on Linux; 128 MiB on disk, 32 MiB in RAM on Android; per plugin at most half (my call). | Stage 5 (engine) |
+| G16 | **Servers the user adds.** A plugin may reach only the hosts in its manifest. User-added weather servers need the user to allow one more host at run time. | weather (later) | A `net.request-host(host, reason)` call: the engine shows a screen like the install screen, stores the yes per plugin, and the user can take it back in Settings → Plugins. HTTPS and address rules unchanged. | Can wait (additive); not in the first weather release |
 
 Routing's gaps (G2 permissions, G4 time-based layers, G7 timed route
 drafts, G11 parallel jobs, G12 setting chart time, and `chart-query`)
@@ -492,11 +510,10 @@ before or beside the plugin repos:
 Asked one at a time through the coordinator; answers are written in here
 as they come.
 
-1. **Which sources** to offer, and which is the default (§3.2).
-   (pending; first recommendation withdrawn after the user pointed to
-   OpenCPN's cut ECMWF downloads. Now recommended: grib.bosun.io as the
-   main source, with the operator's OK first; NOMADS as the second path;
-   ECMWF IFS as the default model)
+1. **Which sources** to offer (§3.2). **Decided 2026-12-22:** NOAA
+   (default) and ECMWF from grib.bosun.io, labelled as a community
+   server, with NOAA offered when it fails. User-added servers and
+   Saildocs e-mail requests come later.
 2. **What shows on the chart** in the first version (§5.2). (to ask)
 3. **How big a download may be** by default (§5.4). (to ask)
 4. **Bundled or installed:** is the weather plugin bundled with the app
