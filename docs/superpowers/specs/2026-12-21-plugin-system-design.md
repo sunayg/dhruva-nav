@@ -596,11 +596,17 @@ no strike) until that interface is released:
   grid, 2 bits a cell (`open`, `land`, `check`, `open-uncharted`; at most 4
   million cells a call; an area with west above east wraps across 180°),
   the plugin keeps in its own memory so open water needs no call. It only
-  filters; it is never more optimistic than `check-segments` (a segment
-  wholly in `open` cells checks `clear`: a cell is `open` only if its
-  whole clearance-grown area is proven clear by vector charts and no
-  base-map-only land lies within max(2 nm, `clearance-m`) of it), and its cells along a segment are
-  found along the same great circle. **`chart-query.safety-depth-m()`**
+  filters; it is never more optimistic than `check-segments`. The cell
+  values are defined by it: `open` means every segment wholly in the
+  cell would check `clear` (its clearance-grown area proven clear by
+  vector charts with depths, each place judged by the finest chart
+  covering it, and no base-map-only land within max(2 nm, `clearance-m`));
+  `open-uncharted` means every such segment would check `unknown`, never
+  `land` or `shallow`; if in doubt a cell is `check`. Its cells along a
+  segment are found along the same great circle. The stage 5 service
+  must pass a property test over random charts (ENC edges, base-map-only
+  coasts, islets smaller than a cell, boxes across 180°, several depths
+  and clearances) showing this. **`chart-query.safety-depth-m()`**
   gives the chart's S-52 safety depth, so a route check and the safety
   contour on screen agree.
 - **`fields`**: a field has a fixed quantity (an enum with units, wave
