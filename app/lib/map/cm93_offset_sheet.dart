@@ -27,7 +27,8 @@ Future<void> showCm93OffsetSheet(
   void Function(PersistentBottomSheetController)? onOpened,
 }) {
   // Set false the moment the sheet closes: an outline answer that comes
-  // later (the sheet is still leaving the screen) is dropped.
+  // later (the sheet is still leaving the screen) is dropped. A sheet that
+  // another has replaced is not open either, even before it is closed.
   var open = true;
   final token = _current = Object();
   late final PersistentBottomSheetController controller;
@@ -37,7 +38,7 @@ Future<void> showCm93OffsetSheet(
       api: api,
       area: area,
       outline: outline,
-      isOpen: () => open,
+      isOpen: () => open && identical(_current, token),
       onClose: () => controller.close(),
     ),
   );

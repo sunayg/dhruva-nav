@@ -294,6 +294,65 @@ void main() {
           expect(outline.value, isNull);
         });
 
+        testWidgets('old_sheet_answer_never_sets_new_outline_$name', (
+          tester,
+        ) async {
+          asLinux();
+          tester.view.physicalSize = view;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          final held = _HeldApi();
+          addTearDown(held.close);
+          late BuildContext ctx;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) {
+                    ctx = context;
+                    return const SizedBox.expand();
+                  },
+                ),
+              ),
+            ),
+          );
+          // Area A's first outline answer is held.
+          final aAnswer = Completer<List<LatLonDto>?>();
+          held.hold = aAnswer;
+          unawaited(showCm93OffsetSheet(ctx, held, _area, outline));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(outline.value, isNull);
+          final aIsOpen = tester
+              .widget<Cm93OffsetSheet>(find.byType(Cm93OffsetSheet))
+              .isOpen;
+          expect(aIsOpen(), isTrue);
+          // Area B's sheet replaces it and draws its own outline.
+          held.hold = null;
+          const areaB = Cm93AreaDto(
+            key: 'set|D 2',
+            label: 'D 2',
+            scale: 100000,
+            year: 2015,
+            eastM: 500,
+            northM: 500,
+          );
+          unawaited(showCm93OffsetSheet(ctx, held, areaB, outline));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          final bOutline = outline.value;
+          expect(bOutline, isNotNull);
+          expect(held.cm93OutlineCalls.last, ('set|D 2', 500.0, 500.0));
+          // A's sheet no longer counts as open, so its answer is dropped.
+          expect(aIsOpen(), isFalse);
+          aAnswer.complete([const LatLonDto(lat: 1, lon: 1)]);
+          await tester.pump();
+          expect(outline.value, same(bOutline));
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(outline.value, same(bOutline));
+        });
+
         testWidgets('save_error_keeps_sheet_open_$name', (tester) async {
           asLinux();
           api.cm93OffsetError = 'disk full';
