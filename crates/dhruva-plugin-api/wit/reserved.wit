@@ -21,27 +21,45 @@
 ///
 /// **Longitudes and the antimeridian.** Longitudes are -180 to 180 and
 /// `west-deg < east-deg` always; a grid never wraps. Data that crosses
-/// 180° is published as two fields, `part` 0 (the side with the smaller
-/// longitudes, ending at 180) and `part` 1 (the side starting at -180), with the same
-/// `dataset`, `quantity` and `level`. The engine joins parts when it draws or samples. `read-grid`
-/// takes an area that does not wrap either; a reader whose area crosses
-/// 180° makes two calls. A point at 180 and one at -180 are the same
-/// place.
+/// 180° is published as two fields with the same `dataset`, `quantity` and
+/// `level`: `part` 0, the western side, which ends at `east-deg` 180, and
+/// `part` 1, the eastern side, which starts at `west-deg` -180. The engine
+/// joins the parts when it draws or samples. A global grid is published
+/// with its first column repeated at the end (`west-deg` -180 and
+/// `east-deg` 180, the column at 180 a copy of the one at -180), so there
+/// is no empty strip at the seam; the engine does not wrap a grid by
+/// itself. `read-grid` takes an area that does not wrap either; a reader
+/// whose area crosses 180° makes two calls. A point at 180 and one at -180
+/// are the same place.
 ///
 /// **Who publishes.** The plugin never says who it is: the engine stamps
 /// the publisher on every field, and a plugin cannot publish as another.
 ///
+/// **Bad numbers.** Any non-finite number (NaN, infinity) in a box, a
+/// point or a time, a latitude outside -90 to 90, a longitude outside -180
+/// to 180, a box with south above north or west not below east, or a
+/// grid whose `values` length does not match its `columns` and `rows`, is
+/// `invalid-input`, and nothing is stored. (NaN *inside* `values` is
+/// fine: it means "no data".)
+///
 /// **Limits** (an over-limit call returns `too-large` or `invalid-input`;
 /// nothing is stored): at most 64 fields a plugin; at most 4,000,000 points
-/// in a grid; at most 240 time steps a field; at most 128 MiB of grid data
-/// a plugin in the store (64 MiB on Android); at most 10,000 points and 16
-/// fields in one `sample`. All grids of one field have the same area,
-/// `columns` and `rows`, one grid per entry of `valid-times-ms`, in order.
+/// in a grid; at most 241 time steps a field (hourly for 10 days); at most
+/// 128 MiB of grid data a plugin in the field store's disk budget (64 MiB on
+/// Android; the RAM budget is smaller and set by the engine); at most
+/// 10,000 points and 16 fields in one `sample`. All grids of one field have
+/// the same area, `columns` and `rows`, one grid per entry of
+/// `valid-times-ms`, in order.
 ///
-/// **Big calls.** The guest always makes one call. A call whose
-/// message would pass `MAX_HOST_MSG_BODY` (about 1.9 MiB) is split into
-/// parts by the host and put together again by the engine, and a big reply
-/// comes back the same way. Only the limits above bound a call.
+/// **Big calls.** A field can be about 16 MB. The plugin passes the whole
+/// field in one call and never cuts it up. A call whose message would pass
+/// `MAX_HOST_MSG_BODY` (about 1.9 MiB) is split into parts by the host and
+/// put together again by the engine, and a big reply comes back the same
+/// way. Only the limits above bound a call.
+///
+/// **A closed list.** `field-quantity` is fixed at 1.0. A later quantity
+/// (visibility, humidity, sea ice) comes as a new `@since` interface, not as
+/// a new case.
 @unstable(feature = fields)
 interface fields {
     @unstable(feature = fields)
@@ -119,6 +137,10 @@ interface fields {
         height-m(f64),
         /// A pressure level, hPa (for example 500).
         level-hpa(f64),
+        /// An ordered partition of a wave spectrum, as GRIB level type
+        /// 241 gives it: 1 for the first swell, 2 for the second, 3 for
+        /// the third. Used with the `swell-*` quantities.
+        sequence(u8),
     }
 
     @unstable(feature = fields)
@@ -145,8 +167,8 @@ interface fields {
     /// What `list-fields` returns for a field: its metadata and what the
     /// engine added.
     record field-info {
-        /// Made by the engine; stable until the field is removed or
-        /// replaced.
+        /// Made by the engine; stable until the field is removed. It stays
+        /// the same when the field is replaced.
         id: string,
         /// Stamped by the engine: the plugin id that published it.
         publisher: string,
@@ -154,6 +176,18 @@ interface fields {
         area: bbox,
         columns: u32,
         rows: u32,
+    }
+
+    @unstable(feature = fields)
+    /// What `read-grid` returns: the grids with their times, so a `replace`
+    /// between `list-fields` and `read-grid` cannot pair grids with the
+    /// wrong times.
+    record grid-set {
+        run-time-ms: s64,
+        /// The valid time of each grid, ascending, one per grid.
+        valid-times-ms: list<s64>,
+        /// All with the same area, `columns` and `rows`.
+        grids: list<grid>,
     }
 
     @unstable(feature = fields)
@@ -176,7 +210,10 @@ interface fields {
     publish: func(meta: field-meta, data: list<grid>) -> result<string, host-error>;
 
     /// Replaces the data of a field the plugin published, keeping its id.
-    /// Plugins that read it get a `field-replaced` time event.
+    /// `meta` must have the same identity (`dataset`, `quantity`, `level`,
+    /// `part`) as the field, or the call is `invalid-input`; run time,
+    /// valid times and source may change. Plugins that read it get a
+    /// `field-replaced` time event.
     replace: func(field-id: string, meta: field-meta, data: list<grid>) -> result<_, host-error>;
 
     /// Removes a field the plugin published. Readers get `field-dropped`.
@@ -192,29 +229,51 @@ interface fields {
     /// no data (outside the area or the time range).
     sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
 
-    /// Copies the grids of a field that fall in `area` and between
-    /// `from-ms` and `to-ms` (inclusive) into the plugin once, so a
-    /// routing run samples them in its own memory. Each grid is cut to the
-    /// source points inside `area`.
-    read-grid: func(field-id: string, area: bbox, from-ms: s64, to-ms: s64) -> result<list<grid>, host-error>;
+    /// Copies the grids of a field into the plugin once, so a routing run
+    /// samples them in its own memory. It returns the grids that cover
+    /// `from-ms` to `to-ms` *and* the step at or before `from-ms` and the
+    /// step at or after `to-ms` (where they exist), so a time inside the
+    /// range can be interpolated at both ends. Each grid is cut to the
+    /// source points inside `area` plus one more point beyond each edge
+    /// (where it exists), so sampling near an edge of `area` works and the
+    /// grid is never smaller than 2 by 2. The times come back with the
+    /// grids.
+    read-grid: func(field-id: string, area: bbox, from-ms: s64, to-ms: s64) -> result<grid-set, host-error>;
 }
 
 /// Land and depth checks along segments, in batches (spec §7.5).
 /// Permission `chart-query`. Stage 5.
 ///
+/// Shapes are fixed here for 1.0 (spec §7.1).
+///
 /// **Rules for every call here:**
-/// - The worst class wins along a segment: `land`, then `shallow`, then
+/// - **One answer per segment**, in the order asked: the result list has
+///   exactly as many entries as `segments`, or the call fails.
+/// - **The worst class wins** along a segment: `land`, then `shallow`, then
 ///   `unknown`, then `clear`.
+/// - **Great circles.** Each segment runs along the great circle between
+///   its two points, as a route does (a straight lat/lon line can be about
+///   2.5 nm off on a 200 nm leg at 60°N). The service checks the whole
+///   path, sampled finely enough that no land or danger between samples is
+///   missed. A segment of zero length (`from` equal to `to`) is checked as
+///   that one point.
 /// - Depths are chart depths (chart datum). The tide is not added; this
 ///   errs on the safe side.
-/// - Land is checked against the finest vector chart on the device that
-///   covers each part, with its exact shapes (not a grid).
-/// - A coast covered only by the built-in base map is coarse: it gets a
-///   clearance of at least 2 nm (or `clearance-m` if that is more). A
-///   segment that comes within that of base-map land is `land`; one that
-///   stays off it is `unknown` (the base map has no depths), never
-///   `clear`.
-/// - Every point is latitude -90 to 90, longitude -180 to 180.
+/// - **The finest chart decides.** Land is checked against the finest
+///   vector chart on the device that covers each part (an ENC, then CM93),
+///   with its exact shapes, not a grid.
+/// - **Only the built-in base map** (where no finer chart covers): its
+///   coast is coarse, so it gets a clearance of at least
+///   `max(2 nm, clearance-m)`. A segment that comes within that of base-map
+///   land is `land`; one that stays off it is `unknown` (the base map has
+///   no depths), never `clear`. A segment outside every chart is `unknown`,
+///   or `land` under this rule, never `clear`.
+/// - **Within `clearance-m` of land** in a vector chart is `land`.
+/// - **Bad numbers.** A non-finite number (NaN, infinity), a latitude
+///   outside -90 to 90, a longitude outside -180 to 180, a negative
+///   `min-depth-m` or `clearance-m`, a `cell-deg` that is not above 0, or a
+///   mask area with south not below north, is `invalid-input`. Nothing is
+///   computed.
 /// - At most 10,000 segments a call to `check-segments` and at most
 ///   4,000,000 cells a call to `safety-mask`; more is `too-large`.
 /// - Only the charts on this device are checked: an old edition, a missing
@@ -225,11 +284,9 @@ interface chart-query {
     use types.{lat-lon, host-error};
 
     @unstable(feature = chart-query)
-    /// A leg from `from` to `to`. It runs along the **great circle**
-    /// between the two points, not along a straight line on the chart (on
-    /// a 200 nm leg at 60°N the two paths differ by about 2.5 nm). A
-    /// segment across the antimeridian is fine. Endpoints that are exactly
-    /// opposite are `invalid-input`.
+    /// A leg from `from` to `to`, along the great circle between them
+    /// (see the rules above). A segment across the antimeridian is fine.
+    /// Endpoints that are exactly opposite are `invalid-input`.
     record segment {
         %from: lat-lon,
         to: lat-lon,
@@ -239,7 +296,8 @@ interface chart-query {
     /// How close to a danger the check keeps, and how deep the water must
     /// be.
     record check-options {
-        /// Water shallower than this (m, chart datum) is `shallow`.
+        /// Water shallower than this (m, chart datum) is `shallow`. 0 or
+        /// more.
         min-depth-m: f64,
         /// Distance kept from land and from dangers shallower than
         /// `min-depth-m`, in metres. 0 or more.
@@ -259,15 +317,23 @@ interface chart-query {
 
     @unstable(feature = chart-query)
     record segment-result {
+        /// The worst class along the segment.
         class: segment-class,
         /// For `land`, `shallow` and `unknown`: the first point, going
-        /// from `from` along the great circle, where the segment fails
-        /// (where land is met or too-shallow water starts, or where the
-        /// chart has no depths). `none` for `clear`.
+        /// from the segment's `from` end along the great circle, where
+        /// the *reported* (worst) class begins. (So on a leg that has an
+        /// unknown stretch and then land, it is where the land starts.)
+        /// `none` for `clear`.
         first-fail: option<lat-lon>,
+        /// True when no finer chart than the built-in base map covered
+        /// any part of the segment (so the plugin can say "coast from the
+        /// world map only: keep well off").
+        base-map-only: bool,
     }
 
     @unstable(feature = chart-query)
+    /// A box. `west-deg` above `east-deg` means the box wraps across
+    /// 180° (for example west 170, east -170 is 20° wide).
     record mask-area {
         south-deg: f64,
         west-deg: f64,
@@ -276,44 +342,62 @@ interface chart-query {
     }
 
     @unstable(feature = chart-query)
-    /// The value of one safety-mask cell (2 bits). 3 is never used.
+    /// The value of one safety-mask cell (2 bits).
     enum mask-cell {
-        /// All water, all charted, deeper than the asked depth, clear of
-        /// dangers by the clearance: a segment inside open cells needs no
-        /// call to `check-segments`.
+        /// The whole cell, grown by `clearance-m`, is proven clear at
+        /// `min-depth-m` by vector charts that cover it all: water, deep
+        /// enough, no danger. A segment lying wholly in `open` cells
+        /// checks `clear` with the same options.
         open,
-        /// Land (or inside the clearance of it).
+        /// Land, or within the clearance of land.
         land,
-        /// Anything else: shallow, a danger, no depth data, base-map
-        /// coast. Needs the exact check.
+        /// Anything else: shallow, a danger or islet (even one smaller than
+        /// the cell), a cell the charts cover only in part, a base-map
+        /// coast, and the padding cells past the area's south and east
+        /// edges. Needs the exact check.
         check,
+        /// Water with no chart depths, farther than `max(2 nm,
+        /// clearance-m)` from base-map land. A segment that touches it is
+        /// still sent to `check-segments`, which answers `unknown`; the
+        /// mask only tells the caller that there is no land to avoid.
+        open-uncharted,
     }
 
     @unstable(feature = chart-query)
-    /// A coarse grid for fast first checks. The mask only says where no
-    /// check is needed; it never decides that a segment is clear or hits
-    /// land: a segment that touches a `land` or `check` cell goes to
-    /// `check-segments`.
+    /// A coarse grid for fast first checks. The mask only filters; it never
+    /// decides that a segment is clear or hits land. The cells a segment
+    /// touches are the cells along its great circle (not along a straight
+    /// lat/lon line), plus every cell the segment's start and end lie in. A
+    /// segment whose cells are all `open` needs no call; any other goes to
+    /// `check-segments`. The mask is never more optimistic than
+    /// `check-segments`: a segment lying wholly in `open` cells checks
+    /// `clear` with the same options.
     record safety-grid {
+        /// The area asked for (not widened).
         area: mask-area,
         cell-deg: f64,
+        /// `ceil(width / cell-deg)`, with the width counted across 180°
+        /// when the area wraps.
         columns: u32,
+        /// `ceil(height / cell-deg)`.
         rows: u32,
         /// 2 bits a cell (see `mask-cell`), row-major, row 0 the
-        /// northernmost, column 0 the westernmost, 4 cells a byte with
-        /// the first cell in the lowest 2 bits. `ceil(columns * rows / 4)`
-        /// bytes. A cell is `open` only if every point of it is open.
+        /// northernmost, column 0 the westernmost (`west-deg`), cell
+        /// (row, column) covering `cell-deg` south and east of its north-
+        /// west corner. 4 cells a byte with the first cell in the lowest 2
+        /// bits. `ceil(columns * rows / 4)` bytes. Cells that stick out past
+        /// the south or east edge because of the rounding up are `check`.
         cells: list<u8>,
     }
 
-    /// Checks up to 10,000 segments, one result each, in order.
+    /// Checks up to 10,000 segments. Exactly one result per segment, in
+    /// request order.
     check-segments: func(segments: list<segment>, options: check-options) -> result<list<segment-result>, host-error>;
 
-    /// A safety mask over `area` (west < east, no antimeridian crossing;
-    /// make two calls for that) with square cells of `cell-deg`. `columns`
-    /// and `rows` are the area's width and height over `cell-deg`, rounded
-    /// up. Cells over 4,000,000 are `too-large`. Takes the same options
-    /// as `check-segments`, so `open` agrees with the check.
+    /// A safety mask over `area` with square cells of `cell-deg`. A wrapping
+    /// area (west above east) is one call. More than 4,000,000 cells is
+    /// `too-large`. Takes the same options as `check-segments`, so `open`
+    /// agrees with the check.
     safety-mask: func(area: mask-area, cell-deg: f64, options: check-options) -> result<safety-grid, host-error>;
 
     /// The chart's S-52 safety depth in metres, as the user set it, so a

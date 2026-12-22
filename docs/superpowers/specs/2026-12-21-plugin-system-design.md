@@ -565,34 +565,50 @@ A plugin that imports an `@unstable` interface is refused at load (stopped,
 no strike) until that interface is released:
 
 - **`chart-query.check-segments(list<segment>, check-options)`**
-  (`check-options` = `min-depth-m` and `clearance-m`): for each segment,
-  one of **land**, **shallow** (crosses water shallower than the given
-  depth, or within the clearance of a danger shallower than it),
-  **unknown** (no vector chart with depths there, for example raster
-  charts only) or **clear**, and with it `first-fail`, the first point
-  where the segment fails. Unknown is never reported as clear; the plugin
-  must show it to the user. The worst class wins: land, shallow, unknown,
-  clear. Depths are chart datum, tide not added. Land uses the finest
-  vector chart on the device that covers each part, with its exact shapes.
-  A coast covered only by the base map gets a clearance of at least 2 nm
-  and the result `unknown`, never `clear`. **Each segment runs along the
-  great circle between its two points**, as a route does (a straight
-  lat/lon line can be about 2.5 nm off on a 200 nm leg at 60°N); the
-  service checks along that path, sampled finely enough that no land
-  between samples is missed. Computed by the engine on its plugin worker
-  pool with a cap per call (10,000 segments) and a CPU budget per second.
-  Batched, because routing checks thousands of segments per step. Weather
-  routing's "route safety check against chart depths" (main design §8
-  stage 5) uses it.
+  (`check-options` = `min-depth-m` and `clearance-m`): exactly one result
+  per segment, in order: one of **land**, **shallow** (crosses water
+  shallower than the given depth, or within the clearance of a danger
+  shallower than it), **unknown** (no vector chart with depths there, for
+  example raster charts only) or **clear**, with `first-fail` (the first
+  point, from the segment's start, where the reported class begins) and
+  `base-map-only` (no finer chart covered any part). Unknown is never
+  reported as clear; the plugin must show it to the user. The worst class
+  wins: land, shallow, unknown, clear. Depths are chart datum, tide not
+  added. Land uses the finest vector chart on the device that covers each
+  part, with its exact shapes. Where only the base map covers, its coast
+  gets a clearance of at least max(2 nm, `clearance-m`): within it the
+  result is `land`, outside it `unknown`, never `clear`. **Each segment runs
+  along the great circle between its two points**, as a route does (a
+  straight lat/lon line can be about 2.5 nm off on a 200 nm leg at 60°N);
+  the service checks the whole path, sampled finely enough that no land
+  between samples is missed. Non-finite or out-of-range numbers are
+  `invalid-input`. Computed by the engine on its plugin worker pool with a
+  cap per call (10,000 segments) and a CPU budget per second. Batched,
+  because routing checks thousands of segments per step. Weather routing's
+  "route safety check against chart depths" (main design §8 stage 5) uses
+  it.
 - **`chart-query.safety-mask(area, cell-deg, check-options)`**: a coarse
-  grid, 2 bits a cell (`open`, `land`, `check`, at most 4 million cells a
-  call), the plugin can keep in its own memory so open water needs no
-  call. It only filters; it never decides a segment hits land.
-  **`chart-query.safety-depth-m()`** gives the chart's S-52 safety depth,
-  so a route check and the safety contour on screen agree.
-- **`fields.sample(field-ids, points, time)`** in batches, and
-  **`fields.read-grid(field-id, bbox, time-range)`**, which copies a grid
-  into the plugin once so a routing run samples it in its own memory.
+  grid, 2 bits a cell (`open`, `land`, `check`, `open-uncharted`; at most 4
+  million cells a call; an area with west above east wraps across 180°),
+  the plugin keeps in its own memory so open water needs no call. It only
+  filters; it is never more optimistic than `check-segments` (a segment
+  wholly in `open` cells checks `clear`), and its cells along a segment are
+  found along the same great circle. **`chart-query.safety-depth-m()`**
+  gives the chart's S-52 safety depth, so a route check and the safety
+  contour on screen agree.
+- **`fields`**: a field has a fixed quantity (an enum with units, wave
+  directions as the direction they come from, degrees true), a level
+  (surface, `height-m`, `level-hpa`, or a swell `sequence`), a dataset id,
+  a part (0 or 1, for data across 180°) and the run and valid times. The
+  engine stamps the publisher and makes the field id; a plugin can
+  `publish`, `replace` (same id, same identity), `remove` and
+  `remove-dataset`. Grids are regular lat/lon point grids, -180 to 180,
+  never wrapping; limits are stated in the WIT docs. A plugin passes a
+  whole field in one call and the host splits it under `MAX_HOST_MSG_BODY`.
+  `sample(field-ids, points, time)` gives bilinear/linear values;
+  `read-grid(field-id, area, from, to)` copies the grids with their valid
+  times, including the step at or before `from` and one point beyond each
+  edge of `area`.
 - **Field metadata** (fixed now so GRIB and routing agree): model run time
   and valid time of each step, all UTC; vector fields as u (towards east)
   and v (towards north) in m/s; NaN means "no data"; the publishing plugin

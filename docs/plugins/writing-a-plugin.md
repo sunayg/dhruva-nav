@@ -185,16 +185,22 @@ load** ("does not fit the host"; stopped, no strike) until the interface is
 released. Their shapes are fixed in `reserved.wit`; read the comments there.
 The main limits:
 
-- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 240 time
+- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
-  are -180 to 180; data across the antimeridian goes in as two parts. The
-  engine says who published a field, not the plugin. You make one call; the
-  host splits a big one for you.
+  are -180 to 180 and a grid never wraps; data across the antimeridian goes
+  in as two parts. The engine says who published a field, not the plugin.
+  You make one call with the whole field; the host splits a big one for
+  you. `read-grid` returns the grids with their times, the step before the
+  start time and one point beyond each edge.
 - `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
   cells a `safety-mask` call. Each leg is checked along the **great
-  circle** between its two ends, not a straight line on the chart. Worst
-  answer wins (land, shallow, unknown, clear); depths are chart depths with
-  no tide; `unknown` is never `clear`.
+  circle** between its two ends, the whole path, finely enough that no land
+  between samples is missed. Exactly one answer per leg, in order. Worst
+  answer wins (land, shallow, unknown, clear); depths are chart depths
+  with no tide; `unknown` is never `clear`. Land only in the world map
+  gets a 2 nm berth. A wholly `open` mask path checks `clear`.
+- In both: a number that is NaN, infinite or out of range is
+  `invalid-input`.
 
 ## The manifest, `plugin.toml`
 
