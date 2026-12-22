@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
+import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'anchor_watch.dart';
 
@@ -183,10 +184,19 @@ class _AlarmScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      // On a short screen the lines may run below the fold
+                      // (Close among them): the cue says there is more.
                       Expanded(
-                        child: ListView(
-                          padding: const EdgeInsets.all(24),
-                          children: children,
+                        child: ScrollWithCue(
+                          background: fg,
+                          foreground: bg,
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: children,
+                            ),
+                          ),
                         ),
                       ),
                       // Stop is pinned: on a short screen it never scrolls

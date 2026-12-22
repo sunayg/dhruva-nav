@@ -790,22 +790,18 @@ void main() {
           }
           final screen = find.byKey(const Key('alarmScreen'));
           final close = find.byKey(const Key('closeAlarmButton'));
-          // As a user would: scroll the alarm text until Close shows.
-          final list = find.descendant(
+          // Close sits below the fold here: a cue must say so, and
+          // tapping it scrolls on until Close shows whole.
+          final cue = find.descendant(
             of: screen,
-            matching: find.byType(Scrollable),
+            matching: find.byKey(const Key('moreBelowCue')),
           );
-          if (list.evaluate().isNotEmpty) {
-            await tester.scrollUntilVisible(
-              close,
-              60,
-              scrollable: list.first,
-              maxScrolls: 20,
-            );
-            // Then on, until all of it shows.
-            await tester.drag(list.first, const Offset(0, -400));
+          expect(cue, findsOneWidget, reason: 'Close is below: say so');
+          for (var i = 0; i < 10 && cue.evaluate().isNotEmpty; i++) {
+            await tester.tap(cue);
             await tester.pumpAndSettle();
           }
+          expect(cue, findsNothing, reason: 'all of it shows now');
           expect(close, findsOneWidget);
           final r = tester.getRect(close);
           final s = tester.getRect(screen);
