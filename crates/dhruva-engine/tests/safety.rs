@@ -187,8 +187,13 @@ fn safety_write_failure_keeps_old_rules() {
     arm(&e, &clock);
     let before = safety_value(&dir, "anchor");
     e.fail_safety_writes(true);
+    // A failed Boat GPS save keeps the old answer.
+    assert!(e.set_boat_gps(false).is_err());
+    assert_eq!(e.boat_gps(), Some(true));
+    assert_eq!(safety_value(&dir, "boat_gps").as_deref(), Some("true"));
     // A failed arm leaves the watch as it was.
     assert!(e.arm_anchor(None, 80.0).is_err());
+    assert_eq!(e.anchor_config().unwrap().radius_m, 50.0);
     assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
     assert_eq!(safety_value(&dir, "anchor"), before);
     // A failed disarm leaves it armed.
@@ -332,4 +337,75 @@ fn second_engine_sees_disarm() {
     assert_eq!(safety_value(&dir, "anchor"), None);
     let c = open(config(dir.path(), &clock));
     assert!(matches!(c.anchor_state(), AnchorState::Disarmed));
+}
+
+#[test]
+fn failed_clear_of_a_restored_mob_keeps_the_backup_file() {
+    let older = mob_json_after(1);
+    let newer = mob_json_after(2);
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), None, Some(&older));
+    drop(open(config(dir.path(), &clock)));
+    // The safety file refuses the `mob` key at the next open, so the
+    // restored MOB (newer, from the backup file) is only in memory.
+    let c = Connection::open(safety_path(&dir)).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER refuse_mob BEFORE INSERT ON state WHEN NEW.key = 'mob'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    std::fs::write(sidecar(&dir), &newer).unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).marks.len(), 2);
+    // The clear cannot save it first: it fails and leaves the file alone.
+    assert!(e.clear_mob().is_err());
+    assert!(sidecar(&dir).exists(), "the only copy stays");
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    // A kill now must bring back the newer MOB.
+    drop(e);
+    c.execute_batch("DROP TRIGGER refuse_mob").unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).marks.len(), 2, "newer marks are back");
+}
+
+#[test]
+fn unreadable_copy_and_new_mob_land_together_or_not_at_all() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    let junk = "{not json";
+    let c = Connection::open(safety_path(&dir)).unwrap();
+    c.execute("INSERT INTO state (key, value) VALUES ('mob', ?1)", [junk])
+        .unwrap();
+    // The copy fails at open; then only the new MOB's write is refused.
+    c.execute_batch(
+        "CREATE TRIGGER no_copy BEFORE INSERT ON state WHEN NEW.key LIKE 'mob_unreadable%'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;
+         CREATE TRIGGER no_mob BEFORE INSERT ON state WHEN NEW.key = 'mob'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert!(e.mob_restore_error().is_some());
+    c.execute_batch("DROP TRIGGER no_copy").unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.mark_mob();
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable"),
+        None,
+        "the copy did not land alone"
+    );
+    assert_eq!(safety_value(&dir, "mob").as_deref(), Some(junk));
+    // A kill now: the junk is still there, so the restart sounds StateLost.
+    // Without the refusal both land at the retry.
+    c.execute_batch("DROP TRIGGER no_mob").unwrap();
+    clock.advance(10);
+    e.tick();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    assert_eq!(safety_value(&dir, "mob_unreadable").as_deref(), Some(junk));
+    assert_ne!(safety_value(&dir, "mob").as_deref(), Some(junk));
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).marks.len(), 1, "the new MOB is back");
 }
