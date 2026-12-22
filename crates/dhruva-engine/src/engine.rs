@@ -533,8 +533,10 @@ impl Charts {
     }
 
     /// Whether the scan could not see folder `folder`: a folder it could
-    /// not read is at, above or below it, or the platform limits reading
-    /// and nothing of it was found.
+    /// not read is at, above or below it, or the platform limits reading,
+    /// the folder is a chart folder (or under one) and nothing of it was
+    /// found. Only asked of a group that has no charts left: a folder that
+    /// can never be read below one that has charts does not count.
     fn folder_unreadable(&self, folder: &Path, unreadable: &[PathBuf]) -> bool {
         let folder = normalise(folder);
         unreadable
@@ -542,6 +544,10 @@ impl Charts {
             .map(|u| normalise(u))
             .any(|u| folder.starts_with(&u) || u.starts_with(&folder))
             || (self.storage_limited
+                && self
+                    .dirs
+                    .iter()
+                    .any(|d| !d.as_os_str().is_empty() && folder.starts_with(normalise(d)))
                 && !self
                     .catalog
                     .charts()
@@ -572,13 +578,13 @@ impl Charts {
             let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
                 return extra;
             };
-            if self.folder_unreadable(&folder, unreadable) {
+            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+                // Still has charts: stays, whatever is unreadable below it.
+                self.group = Some(g.clone());
+            } else if self.folder_unreadable(&folder, unreadable) {
                 self.group = None;
                 self.pending_auto = Some(id);
                 self.notice = Some(GroupNotice::Unreadable { name });
-            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
-                // Still there: use the freshly built group.
-                self.group = Some(g.clone());
             } else {
                 self.group = None;
                 self.pending_auto = None;

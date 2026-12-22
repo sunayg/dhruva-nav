@@ -1564,11 +1564,13 @@ mod groups {
             return;
         }
         let f = fixture();
-        // The group of the parent folder; the unreadable one is below it.
+        // The group of the parent folder; every chart under it sits in a
+        // subfolder that cannot be read, so the group has nothing left.
         let id = auto_id(&f.charts);
         let e = open_fx(&f);
         e.set_active_chart_group(Some(&id)).unwrap();
-        let _lock = Locked::new(&f.b);
+        let _lock_a = Locked::new(&f.a);
+        let _lock_b = Locked::new(&f.b);
         e.set_chart_dirs(vec![f.charts.clone()]);
         assert_eq!(
             e.take_group_notice(),
@@ -1578,6 +1580,110 @@ mod groups {
         );
         assert_eq!(e.active_chart_group(), None);
         assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_does_not_drop_group_with_charts() {
+        if running_as_root() {
+            eprintln!("skipped: root can read a folder of mode 0o000");
+            return;
+        }
+        let f = fixture();
+        let id = auto_id(&f.charts);
+        let e = open_fx(&f);
+        e.set_active_chart_group(Some(&id)).unwrap();
+        // A folder that can never be read (lost+found on a card) below a
+        // folder that still has charts.
+        let _lock = Locked::new(&f.b);
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(!errs.is_empty());
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(e.take_group_notice(), None);
+        assert_eq!(centre_pixel(&e), RED);
+    }
+
+    #[test]
+    fn pick_clears_pending_auto() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.save_chart_group(&group("gh", "Hand", &f.b)).unwrap();
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        // The folder shows no chart while storage is limited: Unreadable.
+        let pack_a = f.a.join("pack.mbtiles");
+        let kept = f.dir.path().join("kept.mbtiles");
+        std::fs::rename(&pack_a, &kept).unwrap();
+        let mut cfg = config(f.dir.path(), &f.clock);
+        cfg.storage_limited = true;
+        let e = open(cfg);
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Unreadable { name: "a".into() })
+        );
+        assert_eq!(e.active_chart_group(), None);
+        // The user picks a hand group; then the folder is readable again.
+        e.set_active_chart_group(Some("gh")).unwrap();
+        std::fs::rename(&kept, &pack_a).unwrap();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
+        assert_eq!(e.take_group_notice(), None);
+        assert_eq!(stored_active(&f).as_deref(), Some("gh"));
+        // And All charts is a pick too.
+        e.set_active_chart_group(None).unwrap();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f), None);
+    }
+
+    #[test]
+    fn missing_chart_folder_at_open_is_unreadable() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open(config(f.dir.path(), &f.clock));
+            assert!(e.set_chart_dirs(vec![f.a.clone(), f.b.clone()]).is_empty());
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        // The chart folder itself is not there (a card not mounted).
+        let away = f.dir.path().join("away");
+        std::fs::rename(&f.a, &away).unwrap();
+        let e = open(config(f.dir.path(), &f.clock));
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Unreadable { name: "a".into() })
+        );
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
+        // Mounted again, with charts: the group is back.
+        std::fs::rename(&away, &f.a).unwrap();
+        e.set_chart_dirs(vec![f.a.clone(), f.b.clone()]);
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(centre_pixel(&e), RED);
+    }
+
+    #[test]
+    fn storage_limited_ignores_folders_outside_the_chart_dirs() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        // Chart folders are now only `b`: `a` is not one, so it is gone,
+        // not unreadable, whatever the platform limits.
+        let mut cfg = config(f.dir.path(), &f.clock);
+        cfg.storage_limited = true;
+        cfg.chart_dirs = vec![f.b.clone()];
+        let e = open(cfg);
+        assert!(e.set_chart_dirs(vec![f.b.clone()]).is_empty());
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Gone { name: "a".into() })
+        );
+        assert_eq!(stored_active(&f), None);
     }
 
     #[test]

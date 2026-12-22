@@ -303,10 +303,13 @@ My calls:
     no error and holds no chart, or it is a subfolder now cut by the
     more-than-10 rule. Switch to All charts, save that, send
     `ChartsChanged`. The app says "Group KAP is gone: showing all charts".
-  - **Not readable just now**: a folder could not be read at, above or
-    below the group's folder (a card not mounted, a folder with no read
-    permission). Also, on Android, any empty result while all-files
-    access is not granted. Show All charts but keep the saved id. The app
+  - **Not readable just now**: the group would be gone (it has no chart
+    in the scan) and a folder could not be read at, above or below the
+    group's folder (a card not mounted, a folder with no read
+    permission). Also, on Android, an empty result for a chart folder (or
+    one under it) while all-files access is not granted. A group that
+    still has charts stays active, whatever cannot be read below it (for
+    example `lost+found`). Show All charts but keep the saved id. The app
     says "Group KAP can't be read: showing all charts". When a later scan
     reads it, the group comes back.
   - Either way the chart is never blank because of a group.
@@ -517,7 +520,9 @@ store.
 |---|---|
 | Chart folder missing or unreadable | Its scan error shows as today; it makes no group; others still do. |
 | Active auto group's folder removed, or empty | Switch to All charts, saved, with a message. |
-| Active auto group's folder unreadable just now | Show All charts, keep the saved choice, with a message; it comes back when readable. |
+| Active auto group's folder unreadable just now (counts only when the group would otherwise be gone) | Show All charts, keep the saved choice, with a message; it comes back when readable. |
+| A card not yet mounted below a readable chart folder | Its folder is simply absent: Gone, with the notice. (A chart folder that is itself missing is Unreadable.) |
+| A folder that can never be read below a folder with charts | The group stays active. |
 | Saving the fallback fails | All charts still shows; the error shows with the chart errors. |
 | Folder renamed | New group, new id; the old one is gone (as above). |
 | More than 10 subfolders with charts | Only the chart folder's own group. |
