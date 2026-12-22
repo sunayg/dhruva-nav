@@ -61,6 +61,7 @@ fn plug(id: &str) -> InstalledPlugin {
 
 const A: &str = "org.a";
 const B: &str = "org.b";
+const C: &str = "org.c";
 const RING: &str = "ring";
 
 fn offers_layers(layers: &[(&str, &str)]) -> Offers {
@@ -660,7 +661,9 @@ fn tile_over_budget_returns_none() {
     )
     .unwrap();
     let (x, y, _, _) = tile_at(10.0, 10.0, 6);
-    r.engine.plugin_set_tile_budget_ms(0);
+    // A real budget, spent inside the tile: 2,000 features at 0.5 ms.
+    r.engine.plugin_set_tile_budget_ms(100);
+    r.engine.plugin_set_tile_feature_delay_us(500);
     let sink: Arc<Mutex<Vec<String>>> = Arc::default();
     let s = sink.clone();
     r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
@@ -672,6 +675,7 @@ fn tile_over_budget_returns_none() {
         "over budget is no list, not an error"
     );
     // The answer is not kept: with time to spare, the same tile is drawn.
+    r.engine.plugin_set_tile_feature_delay_us(0);
     r.engine.plugin_set_tile_budget_ms(500);
     assert!(r.tile(A, RING, 6, x, y).is_some());
     // The engine and the plugin go on as before.
@@ -1120,4 +1124,242 @@ fn layer_the_plugin_did_not_offer_is_an_error_only() {
         Err(HostError::InvalidInput(_))
     ));
     assert_eq!(r.strikes(A), 0);
+}
+
+// ------------------------------------------------------------ fix round 1
+
+/// A star polygon {n/m}: every point joins the one m steps on, so the
+/// ring crosses itself about n x m times.
+fn star(n: usize, m: usize, lat: f64, lon: f64, r: f64) -> Feature {
+    let points = (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * ((k * m) % n) as f64 / n as f64;
+            pt(lat + r * a.sin(), lon + r * a.cos())
+        })
+        .collect();
+    Feature {
+        geometry: Geometry::Polygon {
+            points,
+            width_mm: 0.3,
+            style: LineStyle::Solid,
+            fill_alpha: 255,
+        },
+        ..dot(lat, lon)
+    }
+}
+
+#[test]
+fn self_crossing_star_tile_stays_in_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star(10_000, 4999, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let start = Instant::now();
+    let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
+    // The bound: 10 s, twenty times the 500 ms budget. With the fix a tile
+    // is ms of clipping and simplifying even in a debug build; without it
+    // lyon runs for minutes and the call gives up after budget + 2 s, so
+    // 10 s can only be met by not filling.
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        triangles(&l).is_empty(),
+        "too complex to fill: outline only"
+    );
+    assert!(!lines(&l).is_empty());
+    assert!(r.engine.plugin_layer_fills_skipped() >= 1, "counted");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn a_thousand_vertex_star_is_filled_or_skipped_in_time() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star(1000, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let start = Instant::now();
+    let _ = r.engine.plugin_layer_tile(A, RING, 5, x, y, PPM).unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn tile_output_is_capped() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 400 zig-zag lines of 1,000 points, all inside one tile: over 3 MB of
+    // list, though the layer itself is well under the cap.
+    let zig = |k: usize| {
+        let pts = (0..1000)
+            .map(|i| {
+                pt(
+                    8.0 + (k % 10) as f64 * 0.1 + (i % 2) as f64 * 0.05,
+                    8.0 + i as f64 * 0.005,
+                )
+            })
+            .collect();
+        line(pts, 0.3)
+    };
+    let big: Vec<_> = (0..400).map(zig).collect();
+    for (k, chunk) in big.chunks(40).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 10).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let (x, y, _, _) = tile_at(10.0, 10.0, 4);
+    assert_eq!(
+        r.engine.plugin_layer_tile(A, RING, 4, x, y, PPM).unwrap(),
+        None
+    );
+    assert!(
+        sink.lock().unwrap().iter().any(|l| l.contains("too large")),
+        "{:?}",
+        sink.lock().unwrap()
+    );
+    // A layer with few features in the same place still draws.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, dots(100, 10.0)).unwrap();
+    assert!(r.tile(A, RING, 4, x, y).is_some());
+}
+
+#[test]
+fn slow_tile_stops_at_the_budget_inside_the_feature_loop() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, dots(3000, 10.0)).unwrap();
+    // 3,000 features at 1 ms is 3 s of work; the budget is 100 ms.
+    r.engine.plugin_set_tile_feature_delay_us(1000);
+    r.engine.plugin_set_tile_budget_ms(100);
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    let start = Instant::now();
+    assert_eq!(
+        r.engine.plugin_layer_tile(A, RING, 6, x, y, PPM).unwrap(),
+        None
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "gave up at {:?}, not after all the work",
+        start.elapsed()
+    );
+    r.engine.plugin_set_tile_feature_delay_us(0);
+    r.engine.plugin_set_tile_budget_ms(500);
+    assert!(r.tile(A, RING, 6, x, y).is_some());
+}
+
+#[test]
+fn the_index_is_counted_in_the_layer_and_the_cap() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // Two points 8 x 8 degrees apart: about 50 zoom-8 buckets each.
+    let wide = |i: usize| line(vec![pt(0.0, i as f64 * 1e-6), pt(8.0, 10.0)], 0.3);
+    let n = 1000;
+    let feats = || (0..n).map(wide).collect::<Vec<_>>();
+    r.set_layer(&h, A, RING, feats()).unwrap();
+    let bytes = r.engine.plugin_layer_stats(A, RING).unwrap().bytes;
+    // Each feature is about 150 bytes without its index, and at least 40
+    // index entries of 8 bytes more with it.
+    assert!(bytes >= n * 450, "{bytes} bytes for {n} lines");
+    // A cap that fits the features alone refuses the layer.
+    r.advance_ms(1000);
+    r.engine.plugin_set_data_cap(bytes - bytes / 3);
+    assert!(matches!(
+        r.set_layer(&h, A, RING, feats()),
+        Err(HostError::Unavailable(_))
+    ));
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn set_layer_and_a_parted_layer_during_init_both_apply() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.hosts.recv_timeout(WAIT).expect("a host");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .unwrap();
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    r.set_layer(&h, A, "small", vec![dot(1.0, 1.0), dot(2.0, 2.0)])
+        .unwrap();
+    for seq in 0..3u32 {
+        r.part(&h, A, "big", seq, dots(10, f64::from(seq))).unwrap();
+    }
+    r.commit(&h, A, "big", 3).unwrap();
+    // The same layer set small, then in parts: the later one wins.
+    r.set_layer(&h, A, "both", vec![dot(1.0, 1.0)]).unwrap();
+    r.part(&h, A, "both", 0, dots(7, 0.0)).unwrap();
+    r.part(&h, A, "both", 1, dots(7, 1.0)).unwrap();
+    r.commit(&h, A, "both", 2).unwrap();
+    // Two parted layers in a row on one name: each commit takes its own.
+    r.part(&h, A, "twice", 0, dots(4, 0.0)).unwrap();
+    r.commit(&h, A, "twice", 1).unwrap();
+    r.part(&h, A, "twice", 0, dots(9, 0.0)).unwrap();
+    r.commit(&h, A, "twice", 1).unwrap();
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers: offers_layers(&[("small", "S"), ("big", "B"), ("both", "C"), ("twice", "T")]),
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    wait_until("small", || r.features(A, "small") == Some(2));
+    wait_until("big", || r.features(A, "big") == Some(30));
+    r.advance_ms(1000);
+    wait_until("both", || r.features(A, "both") == Some(14));
+    r.advance_ms(1000);
+    wait_until("twice", || r.features(A, "twice") == Some(9));
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn struck_off_and_master_off_remove_layers_but_a_fault_keeps_them() {
+    let r = Rig::new(vec![plug(A), plug(B), plug(C)]);
+    let h = r.up(&[A, B, C], &[(RING, "Ring")]);
+    for p in [A, B, C] {
+        r.set_layer(&h, p, RING, vec![dot(10.0, 10.0)]).unwrap();
+    }
+    // B stops with a fault: its layer stays, marked.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(B.into()),
+        kind: FaultKind::Trap,
+        text: String::new(),
+    });
+    wait_until("B stopped", || {
+        matches!(r.state(B), Some(PluginState::Stopped { .. }))
+    });
+    assert!(r.layer(B, RING).unwrap().stopped);
+    // A is struck off: three layers over the cap in ten minutes.
+    for _ in 0..3 {
+        for seq in 0..11u32 {
+            let _ = r.part(&h, A, RING, seq, dots(20_000, 0.0));
+        }
+    }
+    wait_until("A struck off", || {
+        matches!(r.state(A), Some(PluginState::TurnedOff { .. }))
+    });
+    assert!(
+        r.layer(A, RING).is_none(),
+        "a turned-off plugin has no layers"
+    );
+    assert_eq!(r.features(A, RING), None);
+    // The master switch off: nothing of any plugin is drawn.
+    r.engine.plugins_set_master(false);
+    r.engine.plugins_barrier();
+    assert!(
+        r.engine.plugin_layers().is_empty(),
+        "{:?}",
+        r.engine.plugin_layers()
+    );
+    assert_eq!(r.engine.plugin_layer_bytes(), 0);
 }

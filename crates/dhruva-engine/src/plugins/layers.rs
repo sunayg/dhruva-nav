@@ -39,7 +39,7 @@
 //! worker) says which features may touch a tile; a feature that would
 //! touch more than 64 buckets is in a list every tile checks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
@@ -220,7 +220,11 @@ fn clean_feature(mut f: Feature) -> Option<Feature> {
     Some(f)
 }
 
-/// What a feature costs in memory.
+/// What one entry of the index costs: the feature number (4 bytes) and the
+/// room a growing list keeps beside it.
+const INDEX_ENTRY_BYTES: usize = 2 * size_of::<u32>();
+
+/// What a feature costs in memory, its index entries included.
 fn feature_mem(f: &Feature) -> usize {
     let strings = f.id.as_ref().map_or(0, String::len) + f.details.as_ref().map_or(0, String::len);
     let geometry = match &f.geometry {
@@ -231,12 +235,13 @@ fn feature_mem(f: &Feature) -> usize {
         Geometry::Polygon { points, .. } => points.len() * size_of::<LatLon>(),
         Geometry::Text { text, .. } => text.len(),
     };
-    size_of::<Feature>() + strings + geometry
+    size_of::<Feature>() + strings + geometry + index_entries(f) * INDEX_ENTRY_BYTES
 }
 
 fn clean_all(features: Vec<Feature>) -> (Vec<Feature>, u32, usize) {
     let total = features.len();
-    let kept: Vec<Feature> = features.into_iter().filter_map(clean_feature).collect();
+    let mut kept: Vec<Feature> = features.into_iter().filter_map(clean_feature).collect();
+    kept.shrink_to_fit();
     let dropped = u32::try_from(total - kept.len()).unwrap_or(u32::MAX);
     let mem = kept.iter().map(feature_mem).sum();
     (kept, dropped, mem)
@@ -261,6 +266,10 @@ struct Staging {
     received: usize,
     dropped: u32,
     wire: usize,
+    /// Of `mem`: the unused room of `features`.
+    slack: usize,
+    /// Bytes counted in `used`: features, their index entries, and the
+    /// room the list has left over.
     mem: usize,
 }
 
@@ -272,6 +281,9 @@ struct Slot {
     pending: Option<Arc<Stored>>,
     last_applied: Option<Duration>,
     staged: Option<Staging>,
+    /// Layers in parts whose commit came during init, in the order they
+    /// came: each waits for `Loaded` and its own commit.
+    waiting: VecDeque<Staging>,
 }
 
 impl Slot {
@@ -279,6 +291,7 @@ impl Slot {
         self.live.as_ref().map_or(0, |s| s.mem)
             + self.pending.as_ref().map_or(0, |s| s.mem)
             + self.staged.as_ref().map_or(0, |s| s.mem)
+            + self.waiting.iter().map(|s| s.mem).sum::<usize>()
     }
 }
 
@@ -300,6 +313,7 @@ pub struct Layers {
     version: AtomicU64,
     data_max: AtomicUsize,
     night: AtomicBool,
+    hooks: Hooks,
 }
 
 impl Default for Layers {
@@ -318,7 +332,18 @@ impl Layers {
             version: AtomicU64::new(1),
             data_max: AtomicUsize::new(DATA_BYTES),
             night: AtomicBool::new(false),
+            hooks: Hooks::default(),
         }
+    }
+
+    /// Test hook: every feature of a tile takes this much longer.
+    pub fn set_feature_delay_us(&self, us: u64) {
+        self.hooks.delay_us.store(us, Ordering::Relaxed);
+    }
+
+    /// Test hook: polygons drawn as an outline only, so far.
+    pub fn fills_skipped(&self) -> u64 {
+        self.hooks.fills_skipped.load(Ordering::Relaxed)
     }
 
     pub fn set_night(&self, night: bool) {
@@ -478,13 +503,26 @@ impl Layers {
             Self::free_staging(&mut g, &key);
             return Err(LayerError::Budget);
         }
+        let mut grown = mem;
         if let Some(st) = g.slots.get_mut(&key).and_then(|s| s.staged.as_mut()) {
+            // Exactly what is needed, so the list does not double.
+            st.features.reserve_exact(kept.len());
             st.features.extend(kept);
             st.dropped = st.dropped.saturating_add(dropped);
-            st.mem += mem;
             st.next_seq += 1;
+            // The room left over counts too: capacity, not length.
+            let slack = (st.features.capacity() - st.features.len()) * size_of::<Feature>();
+            grown = mem + slack;
+            let before = st.mem;
+            st.mem = st.mem - st.slack + grown;
+            st.slack = slack;
+            grown = st.mem - before;
         }
-        g.used += mem;
+        g.used += grown;
+        if g.used > max {
+            Self::free_staging(&mut g, &key);
+            return Err(LayerError::Budget);
+        }
         Ok(Outcome::Held)
     }
 
@@ -498,7 +536,11 @@ impl Layers {
     ) -> Result<Outcome, LayerError> {
         let mut g = lock(&self.inner);
         let key = (plugin.to_string(), layer.to_string());
-        let st = g.slots.get_mut(&key).and_then(|s| s.staged.take());
+        // What was parked during init comes first, in the order it came.
+        let st = g
+            .slots
+            .get_mut(&key)
+            .and_then(|s| s.waiting.pop_front().or_else(|| s.staged.take()));
         let Some(st) = st else {
             return Err(LayerError::Order("no parts were sent for that layer"));
         };
@@ -506,8 +548,28 @@ impl Layers {
         if st.next_seq != parts {
             return Err(LayerError::Order("the number of parts is wrong"));
         }
-        let (features, dropped, received) = (st.features, st.dropped, st.received);
+        let (mut features, dropped, received) = (st.features, st.dropped, st.received);
+        features.shrink_to_fit();
         self.finish(&mut g, &key, features, dropped, received, now)
+    }
+
+    /// The commit of a layer in parts came during init: what was staged
+    /// waits, in order, for its commit to be applied at `Loaded`.
+    pub fn park(&self, plugin: &str, layer: &str, parts: u32) -> Result<(), LayerError> {
+        let mut g = lock(&self.inner);
+        let key = (plugin.to_string(), layer.to_string());
+        let st = g.slots.get_mut(&key).and_then(|s| s.staged.take());
+        let Some(st) = st else {
+            return Err(LayerError::Order("no parts were sent for that layer"));
+        };
+        if st.next_seq != parts {
+            g.used -= st.mem;
+            return Err(LayerError::Order("the number of parts is wrong"));
+        }
+        if let Some(s) = g.slots.get_mut(&key) {
+            s.waiting.push_back(st);
+        }
+        Ok(())
     }
 
     /// A whole layer in one message.
@@ -521,8 +583,9 @@ impl Layers {
         let mut g = lock(&self.inner);
         let key = (plugin.to_string(), layer.to_string());
         Self::slot_for(&mut g, plugin, layer)?;
-        // A whole layer replaces whatever was half sent.
-        Self::free_staging(&mut g, &key);
+        // Parts being received are not touched: they are another layer's
+        // data, committed on their own (a held `set` replayed at `Loaded`
+        // must not take what came after it).
         let received = features.len();
         let (kept, dropped, _) = clean_all(features);
         self.finish(&mut g, &key, kept, dropped, received, now)
@@ -583,10 +646,9 @@ impl Layers {
             return false;
         };
         let had = s.live.is_some();
-        let freed = s.mem();
+        let freed = s.live.as_ref().map_or(0, |x| x.mem) + s.pending.as_ref().map_or(0, |x| x.mem);
         s.live = None;
         s.pending = None;
-        s.staged = None;
         g.used -= freed;
         had
     }
@@ -629,6 +691,7 @@ impl Layers {
         for ((p, _), s) in g.slots.iter_mut() {
             if p == plugin {
                 freed += s.staged.take().map_or(0, |st| st.mem);
+                freed += s.waiting.drain(..).map(|st| st.mem).sum::<usize>();
                 freed += s.pending.take().map_or(0, |st| st.mem);
             }
         }
@@ -717,7 +780,8 @@ impl Layers {
             return (!hit.is_empty()).then_some(hit);
         }
         let budget = Duration::from_millis(self.budget_ms.load(Ordering::Relaxed));
-        let (tx, rx) = channel::<Option<Arc<Vec<u8>>>>();
+        let (tx, rx) = channel::<Result<Arc<Vec<u8>>, Over>>();
+        let hooks = self.hooks.clone();
         let cache = self.cache.clone();
         let job: Job = Box::new(move || {
             let start = Instant::now();
@@ -729,16 +793,22 @@ impl Layers {
                     night,
                     opacity,
                     start + budget,
+                    &hooks,
                 )
             }));
             let out = match built {
                 Ok(Ok(bytes)) => {
                     let bytes = Arc::new(bytes);
                     lock(&cache).insert(key, bytes.clone());
-                    Some(bytes)
+                    Ok(bytes)
+                }
+                // Too big stays too big: remembered as an empty tile.
+                Ok(Err(Over::Size)) => {
+                    lock(&cache).insert(key, Arc::new(Vec::new()));
+                    Err(Over::Size)
                 }
                 // Over budget, or a panic: no list, nothing cached.
-                _ => None,
+                _ => Err(Over::Time),
             };
             let _ = tx.send(out);
         });
@@ -754,8 +824,15 @@ impl Layers {
             }
         }
         match rx.recv_timeout(budget + Duration::from_secs(2)) {
-            Ok(Some(bytes)) => (!bytes.is_empty()).then_some(bytes),
-            Ok(None) | Err(_) => {
+            Ok(Ok(bytes)) => (!bytes.is_empty()).then_some(bytes),
+            Ok(Err(Over::Size)) => {
+                log(&format!(
+                    "dhruva: plugin {plugin}: layer {layer}: tile {}/{}/{} left out, its drawing is too large",
+                    tile.z, tile.x, tile.y
+                ));
+                None
+            }
+            Ok(Err(Over::Time)) | Err(_) => {
                 log(&format!(
                     "dhruva: plugin {plugin}: layer {layer}: tile {}/{}/{} left out, it took over {} ms",
                     tile.z,
@@ -831,33 +908,62 @@ fn anchor_of(g: &Geometry) -> Option<&LatLon> {
     }
 }
 
+/// The zoom-8 tiles a feature's box covers: columns `c0..=c1` (before
+/// wrapping) and rows `r0..=r1`.
+fn cell_range(f: &Feature) -> Option<(i64, i64, i64, i64)> {
+    let pts: Vec<LatLon> = match anchor_of(&f.geometry) {
+        Some(a) => vec![*a],
+        None => points_of(&f.geometry).copied().collect(),
+    };
+    if pts.is_empty() {
+        return None;
+    }
+    let w = project(&pts, INDEX_ZOOM);
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in &w {
+        x0 = x0.min(p[0]);
+        x1 = x1.max(p[0]);
+        y0 = y0.min(p[1]);
+        y1 = y1.max(p[1]);
+    }
+    let last = (1i64 << INDEX_ZOOM) - 1;
+    let c0 = (x0 / 256.0).floor() as i64;
+    let c1 = (x1 / 256.0).floor() as i64;
+    let r0 = ((y0 / 256.0).floor() as i64).clamp(0, last);
+    let r1 = ((y1 / 256.0).floor() as i64).clamp(0, last);
+    Some((c0, c1, r0, r1))
+}
+
+/// How many index entries a feature makes: one per tile it covers, or one
+/// in the list every tile checks if that is too many.
+fn index_entries(f: &Feature) -> usize {
+    let Some((c0, c1, r0, r1)) = cell_range(f) else {
+        return 0;
+    };
+    let cells = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+    if cells > MAX_BUCKETS_PER_FEATURE as i64 {
+        1
+    } else {
+        cells.max(1) as usize
+    }
+}
+
 impl Index {
-    fn build(features: &[Feature]) -> Index {
+    /// Gives up (`Over::Time`) once `deadline` is past: the index is made
+    /// inside the tile's time, not before it.
+    fn build(features: &[Feature], deadline: Instant) -> Result<Index, Over> {
         let mut idx = Index {
             buckets: HashMap::new(),
             big: Vec::new(),
         };
-        let world = 256.0 * f64::from(1u32 << INDEX_ZOOM);
+        let last = (1i64 << INDEX_ZOOM) - 1;
         for (i, f) in features.iter().enumerate() {
-            let pts: Vec<LatLon> = match anchor_of(&f.geometry) {
-                Some(a) => vec![*a],
-                None => points_of(&f.geometry).copied().collect(),
-            };
-            let w = project(&pts, INDEX_ZOOM);
-            let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-            for p in &w {
-                x0 = x0.min(p[0]);
-                x1 = x1.max(p[0]);
-                y0 = y0.min(p[1]);
-                y1 = y1.max(p[1]);
+            if i % 256 == 0 && Instant::now() >= deadline {
+                return Err(Over::Time);
             }
-            if w.is_empty() {
+            let Some((c0, c1, r0, r1)) = cell_range(f) else {
                 continue;
-            }
-            let (c0, c1) = ((x0 / 256.0).floor() as i64, (x1 / 256.0).floor() as i64);
-            let last = (world / 256.0) as i64 - 1;
-            let r0 = ((y0 / 256.0).floor() as i64).clamp(0, last);
-            let r1 = ((y1 / 256.0).floor() as i64).clamp(0, last);
+            };
             let cells = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
             let i = i as u32;
             if cells > MAX_BUCKETS_PER_FEATURE as i64 {
@@ -873,7 +979,11 @@ impl Index {
                 }
             }
         }
-        idx
+        for v in idx.buckets.values_mut() {
+            v.shrink_to_fit();
+        }
+        idx.big.shrink_to_fit();
+        Ok(idx)
     }
 
     /// Features that may touch the tile (a few pixels of margin), in layer
@@ -925,7 +1035,38 @@ impl Index {
 
 // --------------------------------------------------------------- tiling
 
-struct Over;
+/// Why a tile was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// It took longer than the budget.
+    Time,
+    /// Its draw list would be over `TILE_OUTPUT_MAX`.
+    Size,
+}
+
+/// Test hooks and counters shared with the tile workers.
+#[derive(Clone, Default)]
+struct Hooks {
+    /// Microseconds each feature takes more (tests).
+    delay_us: Arc<AtomicU64>,
+    /// Polygons drawn as an outline for want of time to fill them.
+    fills_skipped: Arc<AtomicU64>,
+}
+
+/// The most a tile's draw list may be, in bytes (an estimate of its
+/// encoded size).
+const TILE_OUTPUT_MAX: usize = 2 << 20;
+
+fn item_bytes(i: &DrawItem) -> usize {
+    match i {
+        DrawItem::Triangles { vertices, .. } => 16 + vertices.len() * 8,
+        DrawItem::Line { points, .. } => 16 + points.len() * 8,
+        DrawItem::Symbol { .. } => 16,
+        DrawItem::Text { text, .. } => 40 + text.len(),
+        DrawItem::ClipOut { rings } => rings.iter().map(|r| 8 + r.len() * 8).sum(),
+        DrawItem::ClipReset => 1,
+    }
+}
 
 fn colour_id(r: ColourRole) -> u16 {
     match r {
@@ -1009,8 +1150,16 @@ fn build_tile(
     night: bool,
     opacity: f32,
     deadline: Instant,
+    hooks: &Hooks,
 ) -> Result<Vec<u8>, Over> {
-    let index = st.index.get_or_init(|| Index::build(&st.features));
+    let index = match st.index.get() {
+        Some(i) => i,
+        None => {
+            let built = Index::build(&st.features, deadline)?;
+            let _ = st.index.set(built);
+            st.index.get().ok_or(Over::Time)?
+        }
+    };
     let ctx = Ctx {
         tx0: f64::from(t.x) * 256.0,
         ty0: f64::from(t.y) * 256.0,
@@ -1021,14 +1170,30 @@ fn build_tile(
     };
     let mut items: Vec<DrawItem> = Vec::new();
     let mut labels: Vec<DrawItem> = Vec::new();
-    for (n, &i) in index.query(t, 6.0).iter().enumerate() {
-        if n % 32 == 0 && Instant::now() >= deadline {
-            return Err(Over);
+    let mut bytes = 0usize;
+    for &i in &index.query(t, 6.0) {
+        // Every feature: the fill of one can be slow, so the time is looked
+        // at before each and after the last.
+        if Instant::now() >= deadline {
+            return Err(Over::Time);
+        }
+        let delay = hooks.delay_us.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_micros(delay));
         }
         let Some(f) = st.features.get(i as usize) else {
             continue;
         };
-        draw_feature(f, t.z, &ctx, &mut items, &mut labels);
+        let (ni, nl) = (items.len(), labels.len());
+        draw_feature(f, t.z, &ctx, &mut items, &mut labels, &hooks.fills_skipped);
+        bytes += items[ni..].iter().map(item_bytes).sum::<usize>()
+            + labels[nl..].iter().map(item_bytes).sum::<usize>();
+        if bytes > TILE_OUTPUT_MAX {
+            return Err(Over::Size);
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(Over::Time);
     }
     items.append(&mut labels);
     if items.is_empty() {
@@ -1043,6 +1208,7 @@ fn draw_feature(
     c: &Ctx,
     items: &mut Vec<DrawItem>,
     labels: &mut Vec<DrawItem>,
+    skipped: &AtomicU64,
 ) {
     let colour = colour_id(f.role);
     match &f.geometry {
@@ -1081,13 +1247,17 @@ fn draw_feature(
             for o in c.copies(&w) {
                 let ring: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
                 if alpha > 0 {
-                    let tri = tile_clip_polygon(&ring);
-                    if !tri.is_empty() {
-                        items.push(DrawItem::Triangles {
+                    match tile_clip_polygon(&ring) {
+                        Some(tri) if !tri.is_empty() => items.push(DrawItem::Triangles {
                             colour,
                             alpha,
                             vertices: tri,
-                        });
+                        }),
+                        Some(_) => {}
+                        // Too complex to fill in time: the outline stays.
+                        None => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
                 if *width_mm > 0.0 {

@@ -460,6 +460,22 @@ impl Engine {
             .map_or(0, |m| m.shared.layers.used_bytes())
     }
 
+    /// Test hook: every feature of a tile takes this many microseconds more.
+    #[doc(hidden)]
+    pub fn plugin_set_tile_feature_delay_us(&self, us: u64) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.layers.set_feature_delay_us(us);
+        }
+    }
+
+    /// Test hook: polygons drawn as an outline only because their fill was
+    /// too complex, since the engine started.
+    #[doc(hidden)]
+    pub fn plugin_layer_fills_skipped(&self) -> u64 {
+        self.plugin_manager()
+            .map_or(0, |m| m.shared.layers.fills_skipped())
+    }
+
     /// Test hook: set the engine-side plugin data cap, in bytes.
     #[doc(hidden)]
     pub fn plugin_set_data_cap(&self, bytes: usize) {

@@ -1296,6 +1296,11 @@ impl Sup {
             // plugin that is not running. (What the app already sees stays.)
             self.shared.layers.stop_plugin(id);
         }
+        // Struck off or switched off: its layers go, so nothing it drew is
+        // left on the chart. (After a fault they stay, marked stopped.)
+        if matches!(state, PluginState::TurnedOff { .. }) {
+            self.clear_layers(id);
+        }
         if state == PluginState::Off {
             // Switched off: its panels, layers and waiting notices go.
             // (After a fault they stay, marked stopped; spec §6.4.)
@@ -2543,6 +2548,10 @@ impl Sup {
             };
             let kind = p.kind();
             if !on {
+                self.clear_layers(&id);
+                let Some(p) = self.plugs.get_mut(&id) else {
+                    continue;
+                };
                 let was = matches!(
                     p.state,
                     PluginState::Starting | PluginState::Running | PluginState::Stopped { .. }
@@ -2784,6 +2793,20 @@ impl Sup {
                 if total_held.saturating_add(cost) > HELD_TOTAL_BYTES {
                     // Not this plugin's fault alone: nobody is struck.
                     self.bad_message(kind, None, "too many requests held while loading");
+                    return;
+                }
+                // A layer in parts: what was staged waits for its own commit,
+                // so a later layer of the same name cannot take its place.
+                if let Request::LayerCommit { layer, parts } = &request
+                    && let Err(e) = self.shared.layers.park(id, layer, *parts)
+                {
+                    self.send(
+                        kind,
+                        ToHost::Reply {
+                            req,
+                            result: Err(e.host_error()),
+                        },
+                    );
                     return;
                 }
                 p.held_bytes += cost;

@@ -113,19 +113,55 @@ pub fn tile_clip_line(points: &[[f64; 2]]) -> Vec<Vec<[f32; 2]>> {
         .collect()
 }
 
+/// Past this many vertices (after simplifying to half a pixel) a ring is
+/// too complex to fill within a tile's time: it is drawn as an outline.
+pub const MAX_FILL_VERTICES: usize = 1000;
+
+/// Half a pixel, in tile units (16 per pixel).
+const SIMPLIFY_UNITS: f64 = 8.0;
+
+/// Points of a ring with the ones within `tol` of the last kept point
+/// dropped (so no step is shorter than `tol`, and no point of the original
+/// is further than `tol` from the result's start of its run).
+fn simplify(ring: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(ring.len().min(4096));
+    for p in ring {
+        match out.last() {
+            Some(q) if (p[0] - q[0]).abs() < tol && (p[1] - q[1]).abs() < tol => {}
+            _ => out.push(*p),
+        }
+    }
+    // The ring closes on its own: the last point may sit on the first.
+    while out.len() > 1 {
+        let (a, b) = (out[0], out[out.len() - 1]);
+        if (a[0] - b[0]).abs() < tol && (a[1] - b[1]).abs() < tol {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Triangles (three points each) filling a closed ring (tile units, y
-/// down) cut to the tile with a small margin; even-odd. Empty if nothing
-/// is left or the shape cannot be filled.
-pub fn tile_clip_polygon(ring: &[[f64; 2]]) -> Vec<[f32; 2]> {
+/// down) cut to the tile with a small margin; even-odd. The ring is
+/// simplified to half a pixel first. `None` if what is left has more than
+/// `MAX_FILL_VERTICES` vertices (too complex to fill in time: the caller
+/// draws the outline only). An empty list: nothing is left in the tile, or
+/// the shape cannot be filled.
+pub fn tile_clip_polygon(ring: &[[f64; 2]]) -> Option<Vec<[f32; 2]>> {
     let sq = Square {
         min: -MARGIN,
         max: 4096.0 + MARGIN,
     };
-    let clipped = clip_ring(ring, sq);
-    if clipped.len() < 4 {
-        return Vec::new();
+    let clipped = simplify(&clip_ring(ring, sq), SIMPLIFY_UNITS);
+    if clipped.len() < 3 {
+        return Some(Vec::new());
     }
-    tessellate(&[clipped]).unwrap_or_default()
+    if clipped.len() > MAX_FILL_VERTICES {
+        return None;
+    }
+    Some(tessellate(&[clipped]).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -156,7 +192,7 @@ mod tests {
             [9000.0, 9000.0],
             [-1000.0, 9000.0],
         ];
-        let t = tile_clip_polygon(&ring);
+        let t = tile_clip_polygon(&ring).unwrap();
         assert!(!t.is_empty() && t.len().is_multiple_of(3));
         assert!(
             t.iter()
@@ -165,5 +201,31 @@ mod tests {
         let line = tile_clip_line(&[[-500.0, 100.0], [5000.0, 100.0]]);
         assert_eq!(line.len(), 1);
         assert!(tile_clip_line(&[[f64::NAN, 0.0], [1.0, 1.0]]).is_empty());
+    }
+
+    #[test]
+    fn a_ring_of_many_tiny_steps_is_simplified_and_filled() {
+        // 5,000 points round a circle of 1,000 units: 1.3 units apart.
+        let ring: Vec<[f64; 2]> = (0..5000)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 5000.0;
+                [2048.0 + 1000.0 * a.cos(), 2048.0 + 1000.0 * a.sin()]
+            })
+            .collect();
+        let t = tile_clip_polygon(&ring).expect("simplified under the limit");
+        assert!(!t.is_empty());
+    }
+
+    #[test]
+    fn a_complex_ring_is_not_filled() {
+        // A star: every step is a long chord, so nothing is simplified away.
+        let n = 2001;
+        let ring: Vec<[f64; 2]> = (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from((k * 1000) % n) / f64::from(n);
+                [2048.0 + 1500.0 * a.cos(), 2048.0 + 1500.0 * a.sin()]
+            })
+            .collect();
+        assert_eq!(tile_clip_polygon(&ring), None);
     }
 }
