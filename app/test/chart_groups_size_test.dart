@@ -49,12 +49,7 @@ void expectTargetsAtLeast(WidgetTester tester, double min, String where) {
     ...find.byType(IconButton).evaluate(),
     ...find.byType(FloatingActionButton).evaluate(),
     ...find.byType(Checkbox).evaluate(),
-    // A switch inside a ListTile is not a target of its own: the whole
-    // tile takes the tap, and the tile is checked below.
-    ...find
-        .byType(Switch)
-        .evaluate()
-        .where((e) => e.findAncestorWidgetOfExactType<ListTile>() == null),
+    ...find.byType(Switch).evaluate(),
     ...find.byType(Slider).evaluate(),
     ...find.byType(ListTile).evaluate(),
     ...find.byType(InkWell).evaluate(),

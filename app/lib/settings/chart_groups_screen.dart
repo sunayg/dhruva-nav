@@ -218,16 +218,37 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
             ),
           ],
           const Divider(height: 1),
-          SwitchListTile(
-            key: const Key('autoGroupsSwitch'),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-            minTileHeight: sizes.tile,
-            title: Text(
-              'Make a group for each chart folder',
-              style: sizes.rowTitle(text),
+          MergeSemantics(
+            child: InkWell(
+              key: const Key('autoGroupsSwitch'),
+              onTap: () => _setAuto(!_autoOn),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: sizes.tile),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Make a group for each chart folder',
+                          style: sizes.rowTitle(text),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      // Linux's tighter visual density would leave the
+                      // switch under the floor.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minWidth: sizes.button,
+                          minHeight: sizes.button,
+                        ),
+                        child: Switch(value: _autoOn, onChanged: _setAuto),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            value: _autoOn,
-            onChanged: _setAuto,
           ),
           if (_autoOn && _autoGroups.isNotEmpty) ...[
             Padding(

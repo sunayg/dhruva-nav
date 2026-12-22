@@ -213,12 +213,26 @@ void main() {
     await openGroups(tester);
     final sw = find.byKey(const Key('autoGroupsSwitch'));
     expect(find.text('Make a group for each chart folder'), findsOneWidget);
-    expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+    expect(
+      tester
+          .widget<Switch>(
+            find.descendant(of: sw, matching: find.byType(Switch)),
+          )
+          .value,
+      isTrue,
+    );
 
     await tapKey(tester, const Key('autoGroupsSwitch'));
     // Saved at once.
     expect(api.autoOn, isFalse);
-    expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+    expect(
+      tester
+          .widget<Switch>(
+            find.descendant(of: sw, matching: find.byType(Switch)),
+          )
+          .value,
+      isFalse,
+    );
     expect(find.text('From chart folders'), findsNothing);
     expect(find.text('Coast'), findsNothing);
     expect(find.text('Copy to my groups'), findsNothing);
