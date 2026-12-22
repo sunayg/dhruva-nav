@@ -31,9 +31,9 @@ class MobStrip extends StatelessWidget {
   });
 
   /// In the column beside the pages on a short, wide screen (see
-  /// `stripsBeside`). There the numbers and the place button come first,
-  /// then the error and the other lines; the whole strip scrolls, with a
-  /// "More below" cue, if the column is too short for it.
+  /// `stripsBeside`). There the numbers and the place button come first
+  /// and always stay in view; the error and the other lines follow, and
+  /// scroll with a "More below" cue if the column is too short for them.
   final bool beside;
 
   final MobWatch mob;
@@ -87,6 +87,10 @@ class MobStrip extends StatelessWidget {
           };
     final urgent = mobUrgentNotices(mob);
     final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
+    // Beside the pages the numbers are pinned in a short column, so they
+    // keep their size (40-64 px, already large) whatever the text scale;
+    // everything else follows the text scale.
+    final numbersScaler = beside ? TextScaler.noScaling : null;
     final figures = Wrap(
       spacing: sizes.instrumentSpacing,
       runSpacing: sizes.gapSmall,
@@ -114,12 +118,17 @@ class MobStrip extends StatelessWidget {
             spacing: sizes.instrumentSpacing,
             runSpacing: sizes.gapSmall,
             children: [
-              Text(bearing, style: number),
+              Text(bearing, style: number, textScaler: numbersScaler),
               Text(
                 g == null ? '—' : mobDistanceText(g.distanceNm),
                 style: number,
+                textScaler: numbersScaler,
               ),
-              Text(mobElapsedText(s.elapsedS), style: number),
+              Text(
+                mobElapsedText(s.elapsedS),
+                style: number,
+                textScaler: numbersScaler,
+              ),
             ],
           ),
         ),
@@ -192,12 +201,13 @@ class MobStrip extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: beside
                 ? [
-                    // Beside the pages the column is short: the whole strip
-                    // scrolls (numbers first, then the place button, then
-                    // the lines), with a "More below" cue, so nothing is cut
-                    // at a large text scale or with the system's insets. At
-                    // rest it shows the numbers at the top. Nothing is
-                    // folded or smaller.
+                    figures,
+                    ?place,
+                    // Only beside the pages may urgent lines scroll: on a
+                    // 640 x 360 phone with every urgent line, keeping them
+                    // all in view would leave the chart too narrow for the
+                    // MOB button. The numbers and the place button above
+                    // never scroll; the cue says when there is more below.
                     Flexible(
                       child: ScrollWithCue(
                         background: fg,
@@ -205,8 +215,6 @@ class MobStrip extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            figures,
-                            ?place,
                             SizedBox(
                               height: squeezed
                                   ? sizes.shortGap
