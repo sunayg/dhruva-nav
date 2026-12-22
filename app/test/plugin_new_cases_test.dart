@@ -216,6 +216,110 @@ void main() {
     expect(find.text('17:30'), findsOneWidget);
   });
 
+  // ---- times a date cannot hold
+
+  eachVariant('times_no_date_can_hold_show_a_dash_and_never_throw', (
+    tester,
+    v,
+  ) async {
+    const maxInt = 9223372036854775807;
+    const minInt = -9223372036854775808;
+    UiChartDto chart(UiAxisDto x, QuantityDto? y) => UiChartDto(
+      kind: UiChartKindDto.line,
+      x: x,
+      y: y,
+      series: const [
+        UiSeriesDto(
+          name: 'S',
+          points: [
+            UiPointDto(x: 1766000000000, y: 1766000000000),
+            UiPointDto(x: 1e300, y: 1e300),
+          ],
+        ),
+      ],
+    );
+    api.panels[(ringsId, _panel)] = column([
+      // The new time cell, as an instant and as a number.
+      node(
+        'dt',
+        UiKindDto.dataTable,
+        columns: const ['A', 'B', 'C', 'D'],
+        cells: [
+          [
+            time(maxInt),
+            time(minInt),
+            num(1e300, QuantityDto.timeUtc),
+            num(1e18, QuantityDto.timeUtc),
+          ],
+        ],
+      ),
+      // The value kind with a time quantity.
+      value('v1', QuantityDto.timeUtc, 1e300),
+      value('v2', QuantityDto.timeUtc, 1e18),
+      // Both charts, with a time on the x axis (and on the y axis).
+      node('oldChart', UiKindDto.chart, chart: chart(UiAxisDto.time, null)),
+      node(
+        'newChart',
+        UiKindDto.dataChart,
+        chart: chart(UiAxisDto.time, QuantityDto.timeUtc),
+      ),
+      // The older date and time widget.
+      UiNodeDto(
+        id: 'old',
+        kind: UiKindDto.dateTime,
+        children: const [],
+        label: 'When',
+        utcMs: maxInt,
+        facts: const [],
+        columns: const [],
+        rows: const [],
+        options: const [],
+        cells: const [],
+      ),
+    ]);
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(body: view()),
+      view: const Size(900, 900),
+    );
+    expect(tester.takeException(), isNull);
+    // Every time that cannot be shown is a dash.
+    expect(find.text('—'), findsAtLeastNWidgets(6));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('panelDate_old')),
+        matching: find.text('—'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  test('the time formatters give a dash for what a date cannot hold', () {
+    const u = PanelUnits();
+    for (final bad in [
+      9223372036854775807,
+      -9223372036854775808,
+      PanelUnits.maxMs + 1,
+    ]) {
+      expect(u.dateTime(bad), '—');
+      expect(u.timeOfDay(bad), '—');
+    }
+    for (final bad in [
+      1e300,
+      -1e300,
+      double.nan,
+      double.infinity,
+      double.negativeInfinity,
+    ]) {
+      expect(u.timeOfDayOf(bad), '—');
+    }
+    // The edge of what Dart can hold still works.
+    expect(u.dateTime(0), isNot('—'));
+    expect(u.timeOfDay(PanelUnits.maxMs), isNot('—'));
+    expect(formatQuantity(QuantityDto.timeUtc, 1e300, units: u), '—');
+  });
+
   // ---- data table
 
   eachVariant('data_table_cells_use_user_units_position_format_and_time_zone', (

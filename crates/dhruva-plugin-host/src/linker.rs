@@ -203,6 +203,25 @@ fn mismatch() -> w::HostError {
 }
 
 impl PluginState {
+    /// A panel the host refused before sending it: the plugin gets the
+    /// error, and one line in the log under its name (at most one in ten
+    /// seconds). No strike, and the host goes on.
+    fn refused_panel(&mut self, panel: &str, e: p::HostError) -> w::HostError {
+        if self.shared.refusals.due(self.host.clock.now()) {
+            eprintln!(
+                "dhruva-plugin-host: plugin {}: panel \"{}\" refused: {}",
+                self.shared.id.0,
+                caps::truncate_chars(panel, 64),
+                match &e {
+                    p::HostError::InvalidInput(t) => t.as_str(),
+                    p::HostError::TooLarge => "too large",
+                    _ => "not accepted",
+                }
+            );
+        }
+        e.into()
+    }
+
     /// Send a request to the engine and wait for its reply. The outer error
     /// is a trap (deadline, cancel grace, unload or shutdown); the inner is a
     /// refusal the plugin can see.
@@ -426,14 +445,14 @@ impl ui::Host for PluginState {
     fn set_panel(&mut self, panel: String, tree: w::UiTree) -> Hosted<()> {
         match caps::flat_to_tree(tree) {
             Ok(tree) => self.ask_done(p::Request::SetPanel { panel, tree }),
-            Err(e) => Ok(Err(e.into())),
+            Err(e) => Ok(Err(self.refused_panel(&panel, e))),
         }
     }
 
     fn update_node(&mut self, panel: String, node: w::UiTree) -> Hosted<()> {
         match caps::flat_to_tree(node) {
             Ok(node) => self.ask_done(p::Request::UpdateNode { panel, node }),
-            Err(e) => Ok(Err(e.into())),
+            Err(e) => Ok(Err(self.refused_panel(&panel, e))),
         }
     }
 }

@@ -41,19 +41,47 @@ class PanelUnits {
     return deviceOffset?.call(utc) ?? utc.toLocal().timeZoneOffset;
   }
 
-  /// "2026-12-23 17:30", with " UTC" after it when the user chose UTC.
+  /// What shows for a time that cannot be shown.
+  static const String noTime = '—';
+
+  /// Dart's `DateTime` holds 8.64e15 ms either side of 1970; a plugin may
+  /// send more, or a number that is not finite. A day is kept back at each
+  /// end so adding a zone's offset cannot leave the range either.
+  static const int maxMs = 8640000000000000 - 86400000;
+
+  /// Whether [utcMs] can be a `DateTime`.
+  static bool canShow(int utcMs) => utcMs >= -maxMs && utcMs <= maxMs;
+
+  /// The whole milliseconds of [ms], or null if it is not finite or not a
+  /// time `DateTime` can hold. (`round()` of NaN or infinity throws.)
+  static int? wholeMs(double ms) {
+    if (!ms.isFinite || ms.abs() > maxMs) return null;
+    return ms.round();
+  }
+
+  /// "2026-12-23 17:30", with " UTC" after it when the user chose UTC; "—"
+  /// for a time that cannot be shown.
   String dateTime(int utcMs) {
+    if (!canShow(utcMs)) return noTime;
     final t = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true);
     final s = t.add(offsetAt(t));
     return '${s.year}-${_two(s.month)}-${_two(s.day)} '
         '${_two(s.hour)}:${_two(s.minute)}${utc ? ' UTC' : ''}';
   }
 
-  /// "17:30", with " UTC" after it when the user chose UTC.
+  /// "17:30", with " UTC" after it when the user chose UTC; "—" for a time
+  /// that cannot be shown.
   String timeOfDay(int utcMs) {
+    if (!canShow(utcMs)) return noTime;
     final t = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true);
     final s = t.add(offsetAt(t));
     return '${_two(s.hour)}:${_two(s.minute)}${utc ? ' UTC' : ''}';
+  }
+
+  /// [timeOfDay] of a number of milliseconds a plugin sent.
+  String timeOfDayOf(double ms) {
+    final w = wholeMs(ms);
+    return w == null ? noTime : timeOfDay(w);
   }
 
   @override

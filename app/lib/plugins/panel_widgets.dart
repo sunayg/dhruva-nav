@@ -112,7 +112,7 @@ String formatQuantity(
     case QuantityDto.speedMs:
       return '${(v * _knPerMs).toStringAsFixed(1)} kn';
     case QuantityDto.timeUtc:
-      return units.timeOfDay(v.round());
+      return units.timeOfDayOf(v);
     case QuantityDto.durationMin:
       return _minutesText(v);
     case QuantityDto.volumeL:
@@ -465,8 +465,9 @@ class _ChartNode extends StatelessWidget {
   static String _axis(UiAxisDto a, double v, PanelUnits units) {
     if (a == UiAxisDto.distanceNm) return '${v.toStringAsFixed(1)} nm';
     if (v > 1e11) {
-      return units.timeOfDay(v.round());
+      return units.timeOfDayOf(v);
     }
+    if (!v.isFinite) return PanelUnits.noTime;
     return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
   }
 
@@ -1010,6 +1011,7 @@ class _TextFieldNodeState extends State<_TextFieldNode> {
 }
 
 String _localText(int utcMs) {
+  if (!PanelUnits.canShow(utcMs)) return PanelUnits.noTime;
   final t = DateTime.fromMillisecondsSinceEpoch(utcMs);
   String two(int v) => v.toString().padLeft(2, '0');
   return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
@@ -1022,7 +1024,9 @@ class _DateTimeNode extends StatelessWidget {
 
   Future<void> _pick(BuildContext context) async {
     final now = DateTime.now();
-    final start = node.utcMs == null
+    // A time the plugin sent that a date cannot hold starts the picker at
+    // now.
+    final start = node.utcMs == null || !PanelUnits.canShow(node.utcMs!)
         ? now
         : DateTime.fromMillisecondsSinceEpoch(node.utcMs!);
     final day = await showDatePicker(

@@ -756,7 +756,8 @@ pub enum Quantity {
     Percent,
     /// Metres a second; the app shows it in the user's speed unit.
     SpeedMs,
-    /// A time of day (UTC ms), shown in the user's time zone.
+    /// An instant (UTC ms since 1970), shown as a time of day in the
+    /// user's zone.
     TimeUtc,
     DurationMin,
     /// Fuel.

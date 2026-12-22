@@ -14,10 +14,12 @@
 //! environment), so the host may also run on threads inside the app.
 
 pub mod bounds;
+pub mod data_check;
 pub mod frame;
 pub mod msg;
 
 pub use bounds::*;
+pub use data_check::*;
 pub use frame::*;
 pub use msg::*;
 

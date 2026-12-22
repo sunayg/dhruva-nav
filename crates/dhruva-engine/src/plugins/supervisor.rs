@@ -1875,6 +1875,27 @@ impl Sup {
             self.bad_message(kind, named.as_deref(), &inv.0);
             return;
         }
+        // Bad data in a panel is that plugin's mistake, and the host should
+        // have refused it. If it did not, only this message is refused: the
+        // shared host and the other plugins are not touched, and nobody is
+        // struck.
+        if let FromHost::Request {
+            plugin,
+            req,
+            request: request @ (Request::SetPanel { .. } | Request::UpdateNode { .. }),
+        } = &msg
+            && let Err(inv) = validate::panel_data(request)
+        {
+            eprintln!("dhruva: plugin {}: panel refused: {}", plugin.0, inv.0);
+            self.send(
+                kind,
+                ToHost::Reply {
+                    req: *req,
+                    result: Err(HostError::InvalidInput(inv.0)),
+                },
+            );
+            return;
+        }
         match msg {
             FromHost::Hello { .. } => self.bad_message(kind, None, "a second Hello"),
             FromHost::Pong { n } => {

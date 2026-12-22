@@ -1225,8 +1225,10 @@ five of them turn plugins off instead).
 - **Host:** a set of deliberately bad test plugins (infinite loop in a
   quick call, in a job, memory hog, stack overflow, trap, huge layer,
   notice flood) each ends as designed in §14.
-- **API:** a plugin built for an older `0.x` still loads; calls it lacks
-  get "not available".
+- **API:** below 1.0 a plugin built for an older `0.x` interface must be
+  rebuilt (the host says so in plain words, no strike; the message is Task
+  27). From 1.0 old plugins keep loading, and calls they lack get "not
+  available".
 - **Untrusted host:** a host that stops reading, floods, sends oversized
   lengths, bad grids, deep trees or another plugin's id never delays an
   anchor or MOB event, and the engine's permission checks hold even when

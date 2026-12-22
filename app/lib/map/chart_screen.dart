@@ -880,8 +880,9 @@ class _ChartScreenState extends State<ChartScreen> {
     } on BridgeError {
       marks = 0;
     }
-    // A route edit may have started while the number was being read.
-    if (!mounted || _edit != null) return;
+    // A route edit or an area may have started while the number was being
+    // read.
+    if (!mounted || _edit != null || _areaEdit != null) return;
     final mark = WaypointDto(
       id: newId(),
       name: 'Mark ${marks + 1}',
@@ -1113,6 +1114,8 @@ class _ChartScreenState extends State<ChartScreen> {
   // Routes.
 
   void _startEdit([RouteDto? route]) {
+    // Drawing an area takes the chart's taps: one mode at a time.
+    if (_areaEdit != null) return;
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -1397,6 +1400,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// (the chart's own view, shrunk, to start from), then Done or Cancel.
   /// Answers the box, or null when cancelled.
   Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
+    // Editing a route takes the chart's taps: one mode at a time.
+    if (_edit != null) return Future.value(null);
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     final done = _areaDone = Completer<GeoBoxDto?>();
     final AreaEdit edit;

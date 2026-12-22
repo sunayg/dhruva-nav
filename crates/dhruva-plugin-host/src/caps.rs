@@ -17,6 +17,28 @@ pub const MAX_PANEL_BYTES: usize = 256 * 1024;
 /// with its compiled bytes): the one limit the engine's reader accepts.
 pub const MAX_REQUEST_BYTES: usize = p::MAX_HOST_MSG_BODY;
 
+/// Says when a refusal of a plugin's data may go in the log: once in ten
+/// seconds, so a plugin that sends bad data every refresh cannot fill it.
+#[derive(Default)]
+pub struct RefusalLog {
+    last: std::sync::Mutex<Option<std::time::Duration>>,
+}
+
+impl RefusalLog {
+    /// How long a logged refusal silences the next ones.
+    pub const GAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// True (and remembered) if a line may be logged at host time `now`.
+    pub fn due(&self, now: std::time::Duration) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| now < t + Self::GAP) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+}
+
 fn too_large() -> HostError {
     HostError::TooLarge
 }
@@ -115,6 +137,7 @@ pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
         }
         let kind: p::UiKind = n.kind.into();
         check_kind(&kind)?;
+        check_data(&kind)?;
         stack.push((p::UiNode::new(n.id, kind, Vec::new()), n.child_count));
         if stack.len() > p::MAX_PANEL_DEPTH {
             return Err(too_large());
@@ -131,6 +154,16 @@ pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
         }
     }
     root.ok_or_else(|| HostError::InvalidInput("the tree is empty or not complete".into()))
+}
+
+/// Bad data in one widget: a number that is not finite, a position off the
+/// globe, a bad box, a time outside 1970 to 9999. The engine stops the whole
+/// shared host for such a message, so it never gets one: the plugin is told
+/// `invalid-input` and nothing else happens (no strike).
+fn check_data(k: &p::UiKind) -> Result<(), HostError> {
+    p::kind_numbers(k)
+        .and_then(|()| p::kind_times(k))
+        .map_err(HostError::InvalidInput)
 }
 
 /// The collection limits of one widget.
@@ -358,6 +391,226 @@ mod tests {
     /// A chain of `n` columns: each holds the next.
     fn chain(n: u32) -> Vec<w::UiFlatNode> {
         (0..n).map(|i| node(u32::from(i + 1 != n))).collect()
+    }
+
+    fn one(kind: w::UiKind) -> Vec<w::UiFlatNode> {
+        vec![w::UiFlatNode {
+            id: "n".into(),
+            kind,
+            child_count: 0,
+        }]
+    }
+
+    fn series(points: Vec<(f64, f64)>) -> Vec<w::Series> {
+        vec![w::Series {
+            name: "s".into(),
+            points,
+        }]
+    }
+
+    fn lat_lon(lat: f64, lon: f64) -> w::LatLon {
+        w::LatLon {
+            lat_deg: lat,
+            lon_deg: lon,
+        }
+    }
+
+    fn data_table(c: w::Cell) -> w::UiKind {
+        w::UiKind::DataTable(w::UiDataTable {
+            columns: vec!["a".into()],
+            rows: vec![vec![c]],
+        })
+    }
+
+    fn area(s: f64, w_: f64, n: f64, e: f64) -> w::UiKind {
+        w::UiKind::Area(w::UiArea {
+            label: "a".into(),
+            at: Some(w::GeoBox {
+                south_deg: s,
+                west_deg: w_,
+                north_deg: n,
+                east_deg: e,
+            }),
+        })
+    }
+
+    /// Bad data is the plugin's mistake: `invalid-input`, never `too-large`
+    /// and never anything the engine would take for a broken host.
+    fn refused_as_invalid(kind: w::UiKind) {
+        let r = flat_to_tree(one(kind));
+        assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
+    }
+
+    #[test]
+    fn bad_numbers_positions_and_boxes_are_invalid_input() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            // The old Value, Number and chart, and the new cells and chart.
+            refused_as_invalid(w::UiKind::Value(w::UiValue {
+                label: "v".into(),
+                number: bad,
+                quantity: w::Quantity::Count,
+            }));
+            refused_as_invalid(w::UiKind::Number(w::UiNumber {
+                label: "n".into(),
+                value: 1.0,
+                min: 0.0,
+                max: bad,
+                step: 1.0,
+                quantity: w::Quantity::Count,
+                slider: false,
+            }));
+            refused_as_invalid(w::UiKind::Chart(w::UiChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::DistanceNm,
+                series: series(vec![(0.0, bad)]),
+            }));
+            refused_as_invalid(data_table(w::Cell::Number((bad, w::Quantity::Count))));
+            refused_as_invalid(w::UiKind::DataChart(w::UiDataChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::DistanceNm,
+                y: w::Quantity::HeightM,
+                series: series(vec![(bad, 0.0)]),
+            }));
+            refused_as_invalid(area(bad, 0.0, 1.0, 1.0));
+        }
+        // Off the globe: a cell, a position node, and boxes.
+        refused_as_invalid(data_table(w::Cell::Position(lat_lon(91.0, 0.0))));
+        refused_as_invalid(data_table(w::Cell::Position(lat_lon(0.0, 181.0))));
+        refused_as_invalid(w::UiKind::Position(w::UiPosition {
+            label: "p".into(),
+            at: Some(lat_lon(0.0, f64::NAN)),
+        }));
+        refused_as_invalid(area(0.0, 0.0, 91.0, 1.0));
+        refused_as_invalid(area(0.0, -181.0, 1.0, 1.0));
+        refused_as_invalid(area(0.0, 0.0, 1.0, 181.0));
+        // South above north.
+        refused_as_invalid(area(2.0, 0.0, 1.0, 1.0));
+        // A progress bar that is not 0 to 1 or not a number.
+        for bad in [f32::NAN, 1.5] {
+            refused_as_invalid(w::UiKind::Progress(w::UiProgress {
+                job: None,
+                fraction: Some(bad),
+                text: String::new(),
+            }));
+        }
+    }
+
+    #[test]
+    fn times_outside_1970_to_9999_are_invalid_input() {
+        let max = 253_402_300_799_999_i64;
+        // The edges are fine.
+        assert!(flat_to_tree(one(data_table(w::Cell::Time(0)))).is_ok());
+        assert!(flat_to_tree(one(data_table(w::Cell::Time(max)))).is_ok());
+        for bad in [-1, max + 1, i64::MAX, i64::MIN] {
+            refused_as_invalid(data_table(w::Cell::Time(bad)));
+            refused_as_invalid(w::UiKind::DateTime(w::UiDateTime {
+                label: "t".into(),
+                utc_ms: bad,
+            }));
+        }
+        for bad in [-1.0, 1e18, 1e300] {
+            refused_as_invalid(w::UiKind::Value(w::UiValue {
+                label: "t".into(),
+                number: bad,
+                quantity: w::Quantity::TimeUtc,
+            }));
+            refused_as_invalid(data_table(w::Cell::Number((bad, w::Quantity::TimeUtc))));
+            // The x axis of a time chart, old and new.
+            refused_as_invalid(w::UiKind::Chart(w::UiChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::Time,
+                series: series(vec![(bad, 1.0)]),
+            }));
+            refused_as_invalid(w::UiKind::DataChart(w::UiDataChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::Time,
+                y: w::Quantity::Count,
+                series: series(vec![(bad, 1.0)]),
+            }));
+            // A time on the y axis.
+            refused_as_invalid(w::UiKind::DataChart(w::UiDataChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::DistanceNm,
+                y: w::Quantity::TimeUtc,
+                series: series(vec![(1.0, bad)]),
+            }));
+        }
+        // The same numbers are fine where they are not times.
+        assert!(
+            flat_to_tree(one(w::UiKind::Value(w::UiValue {
+                label: "v".into(),
+                number: 1e18,
+                quantity: w::Quantity::Count,
+            })))
+            .is_ok()
+        );
+        assert!(
+            flat_to_tree(one(w::UiKind::Chart(w::UiChart {
+                kind: w::ChartKind::Line,
+                x: w::Axis::DistanceNm,
+                series: series(vec![(1e18, 1e18)]),
+            })))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn good_data_passes() {
+        for kind in [
+            data_table(w::Cell::Number((1.5, w::Quantity::SpeedMs))),
+            data_table(w::Cell::Time(1_700_000_000_000)),
+            data_table(w::Cell::Position(lat_lon(-90.0, 180.0))),
+            data_table(w::Cell::Text("x".into())),
+            // A box across 180 degrees: west above east.
+            area(-1.0, 179.0, 1.0, -179.0),
+            w::UiKind::Area(w::UiArea {
+                label: "a".into(),
+                at: None,
+            }),
+            w::UiKind::Value(w::UiValue {
+                label: "t".into(),
+                number: 1_700_000_000_000.0,
+                quantity: w::Quantity::TimeUtc,
+            }),
+            w::UiKind::Progress(w::UiProgress {
+                job: None,
+                fraction: Some(1.0),
+                text: String::new(),
+            }),
+        ] {
+            assert!(flat_to_tree(one(kind)).is_ok());
+        }
+    }
+
+    #[test]
+    fn bad_data_deep_in_a_tree_is_found() {
+        // The bad node is the last of many, under a parent.
+        let mut flat = vec![node(3)];
+        flat.push(node(0));
+        flat.push(node(0));
+        flat.push(w::UiFlatNode {
+            id: "bad".into(),
+            kind: w::UiKind::Value(w::UiValue {
+                label: "v".into(),
+                number: f64::NAN,
+                quantity: w::Quantity::Count,
+            }),
+            child_count: 0,
+        });
+        assert!(matches!(
+            flat_to_tree(flat),
+            Err(HostError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn the_refusal_is_logged_once_in_a_while() {
+        use std::time::Duration;
+        let log = RefusalLog::default();
+        assert!(log.due(Duration::from_secs(1)));
+        assert!(!log.due(Duration::from_secs(2)));
+        assert!(!log.due(Duration::from_secs(10)));
+        assert!(log.due(Duration::from_secs(12)));
     }
 
     #[test]

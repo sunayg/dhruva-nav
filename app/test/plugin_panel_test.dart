@@ -3,6 +3,8 @@
 // Plugin panels: every widget kind, in both sizes and Night; big trees stay
 // lazy; actions go to the engine; the Menu rows; beside the chart or a sheet.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_view.dart';
@@ -861,6 +863,81 @@ void main() {
         },
       );
     }
+
+    // Route editing and area drawing both take the chart's taps, so only one
+    // can be live: starting one while the other runs does nothing.
+    testWidgets('a route being edited refuses the area picker', (tester) async {
+      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Routing area')],
+      );
+      // The panel is open beside the chart; then a route edit starts.
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New route'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('doneButton')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('areaCorner0')), findsNothing);
+      expect(find.byKey(const Key('areaEditCorners')), findsNothing);
+      expect(find.byKey(const Key('doneButton')), findsOneWidget);
+      expect(api.uiActions, isEmpty);
+    });
+
+    testWidgets('drawing an area refuses a new route', (tester) async {
+      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Routing area')],
+      );
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New route'));
+      await tester.pumpAndSettle();
+      // Still drawing the area, and no route edit began.
+      expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
+      expect(find.byKey(const Key('doneButton')), findsNothing);
+    });
+
+    testWidgets('an area started while a mark number is read drops no mark', (
+      tester,
+    ) async {
+      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Routing area')],
+      );
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      api.listMarksPageGate = Completer<void>();
+      await tester.longPressAt(const Offset(300, 400));
+      await tester.pump(const Duration(milliseconds: 500));
+      // While the mark number is being read, the area picker starts.
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pump();
+      expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
+      api.listMarksPageGate!.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.savedWaypoints, isEmpty);
+    });
 
     testWidgets('Cancel while drawing an area sends nothing', (tester) async {
       await pumpChart(tester, const Size(1000, 800), UiSize.compact);

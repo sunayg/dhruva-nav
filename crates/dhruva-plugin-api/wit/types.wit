@@ -422,7 +422,8 @@ interface types {
         percent,
         /// Metres a second. The app shows it in the user's speed unit.
         speed-ms,
-        /// A time of day in UTC ms, shown in the user's time zone.
+        /// An instant (UTC ms since 1970), shown as a time of day in the
+        /// user's zone.
         time-utc,
         duration-min,
         /// Fuel.

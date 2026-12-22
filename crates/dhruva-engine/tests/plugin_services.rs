@@ -373,23 +373,37 @@ fn chart_time_wanted_but_never_sent() {
     r.fix_lat(15.0);
     next_fix(&h);
     r.engine.plugins_barrier();
-    // Wanting them is fine: the plugin runs, gets its fixes, and the only
-    // calls it has had are the init and events of the stage 4 set.
+    // Wanting them is fine: the plugin runs and gets its fixes. The engine
+    // has no chart time or field changes to send in stage 4, so every event
+    // the plugin has been sent is a fix.
     assert_eq!(r.state(A), Some(PluginState::Running));
+    let events = |h: &FakeHost| {
+        h.count(|m| {
+            matches!(
+                m,
+                ToHost::Call {
+                    call: Call::Event(_),
+                    ..
+                }
+            )
+        })
+    };
+    assert!(events(&h) >= 1, "the fix event was sent");
     assert_eq!(
-        h.count(|m| matches!(
-            m,
-            ToHost::Call {
-                call: Call::Event(Event::Paused | Event::Resumed | Event::DraftResult { .. }),
-                ..
-            }
-        )),
-        0
+        events(&h),
+        h.count(is_fix_call),
+        "every event sent is a fix event"
     );
     r.fix_lat(15.2);
     r.advance(2);
     next_fix(&h);
+    r.engine.plugins_barrier();
     assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(
+        events(&h),
+        h.count(is_fix_call),
+        "still only fix events after more time"
+    );
 }
 
 // ---------------------------------------------------------------- fix events

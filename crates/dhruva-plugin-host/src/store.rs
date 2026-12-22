@@ -230,6 +230,8 @@ pub struct PluginShared {
     /// waits. Only running code can be stuck in host code.
     exec: Mutex<Option<Exec>>,
     job: Mutex<JobCtl>,
+    /// When a refusal of this plugin's data was last logged.
+    pub refusals: crate::caps::RefusalLog,
 }
 
 #[derive(Clone, Copy)]
@@ -257,6 +259,7 @@ impl PluginShared {
             dead_at: Mutex::new(None),
             exec: Mutex::new(None),
             job: Mutex::new(JobCtl::default()),
+            refusals: crate::caps::RefusalLog::default(),
         }
     }
 

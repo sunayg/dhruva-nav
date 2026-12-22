@@ -444,6 +444,113 @@ fn deep_panel_plugin_is_refused_and_struck() {
     assert!(r.hosts.try_recv().is_err(), "the host was not restarted");
 }
 
+/// Bad panel data that reaches the engine anyway (a host that did not stop
+/// it) refuses that one message. It never ends the shared host, strikes
+/// anybody or touches the other plugin.
+#[test]
+fn bad_panel_data_is_refused_without_ending_the_host() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.up(&[A, B], &["main"]);
+    let good = col("root", vec![text("a", "fine")]);
+    assert_eq!(r.set_panel(&h, B, "main", good.clone()), Ok(Reply::Done));
+    let ll = |lat_deg, lon_deg| LatLon { lat_deg, lon_deg };
+    let bad_trees = [
+        // The old Value, with NaN.
+        col(
+            "root",
+            vec![node(
+                "v",
+                UiKind::Value {
+                    label: "x".into(),
+                    number: f64::NAN,
+                    quantity: Quantity::Count,
+                },
+                vec![],
+            )],
+        ),
+        // A data table with a NaN cell and an off-globe position.
+        col(
+            "root",
+            vec![node(
+                "t",
+                UiKind::DataTable {
+                    columns: vec!["a".into(), "b".into()],
+                    rows: vec![vec![
+                        Cell::Number(f64::NAN, Quantity::Count),
+                        Cell::Position(ll(95.0, 0.0)),
+                    ]],
+                },
+                vec![],
+            )],
+        ),
+        // An area box off the globe.
+        col(
+            "root",
+            vec![node(
+                "b",
+                UiKind::Area {
+                    label: "x".into(),
+                    at: Some(GeoBox {
+                        south_deg: 0.0,
+                        west_deg: 0.0,
+                        north_deg: 120.0,
+                        east_deg: 1.0,
+                    }),
+                },
+                vec![],
+            )],
+        ),
+        // A data chart with an infinite point.
+        col(
+            "root",
+            vec![node(
+                "c",
+                UiKind::DataChart {
+                    kind: ChartKind::Line,
+                    x: Axis::DistanceNm,
+                    y: Quantity::HeightM,
+                    series: vec![Series {
+                        name: "s".into(),
+                        points: vec![(0.0, f64::INFINITY)],
+                    }],
+                },
+                vec![],
+            )],
+        ),
+    ];
+    for tree in bad_trees {
+        let res = r.set_panel(&h, A, "main", tree.clone());
+        assert!(matches!(res, Err(HostError::InvalidInput(_))), "{res:?}");
+        // The same data as the update of one node.
+        let first = r.set_panel(&h, A, "main", col("root", vec![text("a", "ok")]));
+        assert_eq!(first, Ok(Reply::Done));
+        let upd = r.ask(
+            &h,
+            A,
+            Request::UpdateNode {
+                panel: "main".into(),
+                node: tree.children[0].clone(),
+            },
+        );
+        assert!(matches!(upd, Err(HostError::InvalidInput(_))), "{upd:?}");
+    }
+    // Nobody was struck, the host is the same one, both plugins run, and the
+    // other plugin's panel and answers are as they were.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+    assert!(r.hosts.try_recv().is_err(), "the host was not restarted");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(r.state(B), Some(PluginState::Running));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(good));
+    let again = col("root", vec![text("a", "two")]);
+    assert_eq!(r.set_panel(&h, B, "main", again.clone()), Ok(Reply::Done));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(again));
+    // The plugin that sent bad data may send good data.
+    let good_a = col("root", vec![text("a", "good now")]);
+    assert_eq!(r.set_panel(&h, A, "main", good_a.clone()), Ok(Reply::Done));
+    assert_eq!(r.engine.plugin_panel(A, "main"), Some(good_a));
+}
+
 #[test]
 fn over_256_kib_panel_refused_and_struck() {
     let r = Rig::new(vec![plug(A, &[])]);

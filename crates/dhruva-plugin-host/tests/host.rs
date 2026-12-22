@@ -335,6 +335,97 @@ fn over_cap_panel_is_refused_in_the_host() {
     );
 }
 
+/// Bad data from one plugin is that plugin's error and nothing more: the
+/// host refuses it before anything is sent, and the other plugin in the same
+/// host goes on answering.
+#[test]
+fn bad_panel_data_is_refused_in_the_host_and_the_other_plugin_runs() {
+    let mut h = Harness::start();
+    h.load("org.test.bad", "bad-panel-data").expect("loads");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    let sent_before = h
+        .requests()
+        .iter()
+        .filter(|r| matches!(r, Request::SetPanel { .. } | Request::UpdateNode { .. }))
+        .count();
+    let mut id = 0;
+    for cmd in [
+        "nan-cell",
+        "off-globe-box",
+        "nan-value",
+        "far-time",
+        "far-chart-time",
+        "update-nan",
+    ] {
+        id += 1;
+        h.call(
+            id,
+            "org.test.bad",
+            Call::Command {
+                name: cmd.into(),
+                args: vec![],
+            },
+        );
+        let r = h.wait_done(id, S(20)).expect("call finished");
+        let text = r.expect_err(cmd);
+        assert!(text.contains("InvalidInput"), "{cmd}: {text}");
+        // The other plugin is not held up and not hurt.
+        id += 1;
+        h.call(id, "org.test.rings", event_paused());
+        assert_eq!(
+            h.wait_done(id, S(5)).expect("answers"),
+            Ok(CallOutput::Done)
+        );
+    }
+    let sent_after = h
+        .requests()
+        .iter()
+        .filter(|r| matches!(r, Request::SetPanel { .. } | Request::UpdateNode { .. }))
+        .count();
+    assert_eq!(sent_before, sent_after, "no bad panel went on the wire");
+    // The same plugin may send good data afterwards, and it gets through.
+    id += 1;
+    h.call(
+        id,
+        "org.test.bad",
+        Call::Command {
+            name: "good".into(),
+            args: vec![],
+        },
+    );
+    assert!(h.wait_done(id, S(20)).expect("call finished").is_ok());
+    assert!(
+        h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::SetPanel { .. }))
+    );
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+/// The `fields` and `chart-query` interfaces are reserved as `@unstable`
+/// (spec §7.5) and are not in the stage 4 world, so the host does not provide
+/// them. A plugin built against a world that imports one is refused at load
+/// with a plain `LoadFailed` that names the import (spec §7.1: unstable work
+/// is not part of what the host offers). It is not a crash, and the host and
+/// the other plugins are not hurt.
+#[test]
+fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
+    let mut h = Harness::start();
+    let text = h
+        .load("org.test.fields", "needs-fields")
+        .expect_err("a plugin that needs `fields` does not load");
+    assert!(text.contains("dhruva:plugin/fields"), "{text}");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    h.call(1, "org.test.rings", event_paused());
+    assert_eq!(h.wait_done(1, S(5)).expect("answers"), Ok(CallOutput::Done));
+    h.ping_pong(1, S(2)).expect("host fine");
+    // Nothing in the host's messages was a fault.
+    assert!(
+        !h.seen_faults(),
+        "a refused load is a LoadFailed, not a fault"
+    );
+}
+
 // ---------------------------------------------------------------- faults
 
 #[test]

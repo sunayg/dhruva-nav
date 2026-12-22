@@ -13,7 +13,7 @@
 //! `Debug` and `PartialEq` recurse).
 
 use dhruva_plugin_protocol::{
-    Cell, DraftProposal, FromHost, GeoBox, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
+    DraftProposal, FromHost, GeoBox, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
     MAX_PANEL_NODES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, Offers, PluginId, Request, UiKind, UiNode,
     tree_depth,
 };
@@ -125,24 +125,7 @@ fn pos(p: &LatLon, what: &str) -> R {
 /// A box the person draws: finite, on the globe, south not above north.
 /// West above east is fine: the box crosses 180 degrees.
 pub fn geo_box(b: &GeoBox, what: &str) -> R {
-    for (v, w) in [
-        (b.south_deg, "south"),
-        (b.north_deg, "north"),
-        (b.west_deg, "west"),
-        (b.east_deg, "east"),
-    ] {
-        finite(v, &format!("{what} {w}"))?;
-    }
-    if b.south_deg.abs() > 90.0 || b.north_deg.abs() > 90.0 {
-        return bad(format!("{what} is off the globe"));
-    }
-    if b.west_deg.abs() > 180.0 || b.east_deg.abs() > 180.0 {
-        return bad(format!("{what} is off the globe"));
-    }
-    if b.south_deg > b.north_deg {
-        return bad(format!("{what} has south above north"));
-    }
-    Ok(())
+    dhruva_plugin_protocol::check_box(b, what).map_err(Invalid)
 }
 
 fn check_offers(o: &Offers) -> R {
@@ -296,62 +279,41 @@ fn check_tree(root: &UiNode) -> R {
     Ok(())
 }
 
+/// The limits of one widget that the decoder also holds (counts). What is
+/// *in* a widget is `panel_data`: bad data refuses the message, it does not
+/// stop the host.
 fn check_kind(k: &UiKind) -> R {
-    match k {
-        UiKind::Value { number, .. } => finite(*number, "value"),
-        UiKind::Number {
-            value,
-            min,
-            max,
-            step,
-            ..
-        } => {
-            for (v, w) in [(value, "value"), (min, "min"), (max, "max"), (step, "step")] {
-                finite(*v, w)?;
-            }
-            Ok(())
+    if let UiKind::DataTable { columns, rows } = k {
+        // The decoder already stops these; they are checked again so a
+        // tree built another way is held to the same limits.
+        if rows.len() > MAX_TABLE_ROWS {
+            return bad("data table has too many rows");
         }
-        UiKind::Chart { series, .. } | UiKind::DataChart { series, .. } => {
-            for s in series {
-                for (x, y) in &s.points {
-                    finite(*x, "chart x")?;
-                    finite(*y, "chart y")?;
-                }
-            }
-            Ok(())
+        if columns.len() > MAX_TABLE_COLUMNS || rows.iter().any(|r| r.len() > MAX_TABLE_COLUMNS) {
+            return bad("data table has too many columns");
         }
-        UiKind::DataTable { columns, rows } => {
-            // The decoder already stops these; they are checked again so a
-            // tree built another way is held to the same limits.
-            if rows.len() > MAX_TABLE_ROWS {
-                return bad("data table has too many rows");
-            }
-            if columns.len() > MAX_TABLE_COLUMNS || rows.iter().any(|r| r.len() > MAX_TABLE_COLUMNS)
-            {
-                return bad("data table has too many columns");
-            }
-            for c in rows.iter().flatten() {
-                match c {
-                    Cell::Number(n, _) => finite(*n, "table number")?,
-                    Cell::Position(p) => pos(p, "table position")?,
-                    Cell::Time(_) | Cell::Text(_) => {}
-                }
-            }
-            Ok(())
-        }
-        UiKind::Area { at: Some(b), .. } => geo_box(b, "area"),
-        UiKind::Progress {
-            fraction: Some(f), ..
-        } => {
-            finite32(*f, "progress")?;
-            if !(0.0..=1.0).contains(f) {
-                return bad("progress is outside 0 to 1");
-            }
-            Ok(())
-        }
-        UiKind::Position { at: Some(p), .. } => pos(p, "position"),
-        _ => Ok(()),
     }
+    Ok(())
+}
+
+/// Bad data in a panel the host sent: a number that is not finite, a
+/// position off the globe, a bad box, a progress outside 0 to 1. Run after
+/// `check`. The plugin that made it is told `invalid-input`; nobody is struck
+/// and the host is not stopped (the host refuses such data first; this is the
+/// second wall for a host that did not). Times are left to the app, which
+/// shows "—" for one it cannot show.
+pub fn panel_data(request: &Request) -> R {
+    let root = match request {
+        Request::SetPanel { tree, .. } => tree,
+        Request::UpdateNode { node, .. } => node,
+        _ => return Ok(()),
+    };
+    let mut todo = vec![root];
+    while let Some(n) = todo.pop() {
+        dhruva_plugin_protocol::kind_numbers(&n.kind).map_err(Invalid)?;
+        todo.extend(n.children.iter());
+    }
+    Ok(())
 }
 
 /// At most `max` chars of `s`, cut on a char boundary, with control
@@ -410,6 +372,16 @@ mod tests {
     }
     fn refused(m: &FromHost) -> bool {
         check(m, owns).is_err()
+    }
+    /// Passes `check` (the host is not stopped) but `panel_data` refuses it
+    /// (that one message is answered `invalid-input`).
+    fn data_refused(m: &FromHost) -> bool {
+        match m {
+            FromHost::Request { request, .. } => {
+                check(m, owns).is_ok() && panel_data(request).is_err()
+            }
+            _ => false,
+        }
     }
 
     #[test]
@@ -603,12 +575,12 @@ mod tests {
     #[test]
     fn panel_numbers_must_be_finite() {
         let node = |kind| panel(UiNode::new("v", kind, vec![]));
-        assert!(refused(&node(UiKind::Value {
+        assert!(data_refused(&node(UiKind::Value {
             label: "x".into(),
             number: f64::NAN,
             quantity: Quantity::Count
         })));
-        assert!(refused(&node(UiKind::Number {
+        assert!(data_refused(&node(UiKind::Number {
             label: "x".into(),
             value: 1.0,
             min: 0.0,
@@ -617,7 +589,7 @@ mod tests {
             quantity: Quantity::Count,
             slider: false
         })));
-        assert!(refused(&node(UiKind::Chart {
+        assert!(data_refused(&node(UiKind::Chart {
             kind: ChartKind::Line,
             x: Axis::Time,
             series: vec![Series {
@@ -625,12 +597,12 @@ mod tests {
                 points: vec![(0.0, f64::NAN)]
             }]
         })));
-        assert!(refused(&node(UiKind::Progress {
+        assert!(data_refused(&node(UiKind::Progress {
             job: None,
             fraction: Some(f32::NAN),
             text: String::new()
         })));
-        assert!(refused(&node(UiKind::Progress {
+        assert!(data_refused(&node(UiKind::Progress {
             job: None,
             fraction: Some(1.5),
             text: String::new()
@@ -652,11 +624,21 @@ mod tests {
             Cell::Position(ll(10.0, -179.0)),
             Cell::Text("x".into()),
         ] {
-            assert!(!refused(&node(row(good))));
+            assert!(!data_refused(&node(row(good))));
         }
-        assert!(refused(&node(row(Cell::Number(f64::NAN, Quantity::Count)))));
-        assert!(refused(&node(row(Cell::Position(ll(91.0, 0.0))))));
-        assert!(refused(&node(row(Cell::Position(ll(0.0, f64::INFINITY))))));
+        // A time is not the engine's to refuse: the host does, and the app
+        // shows "—" for one it cannot show.
+        assert!(!refused(&node(row(Cell::Time(i64::MAX)))));
+        assert!(!data_refused(&node(row(Cell::Time(i64::MAX)))));
+        assert!(data_refused(&node(row(Cell::Number(
+            f64::NAN,
+            Quantity::Count
+        )))));
+        assert!(data_refused(&node(row(Cell::Position(ll(91.0, 0.0))))));
+        assert!(data_refused(&node(row(Cell::Position(ll(
+            0.0,
+            f64::INFINITY
+        ))))));
         // Too many rows or columns, for a tree built another way.
         assert!(refused(&node(UiKind::DataTable {
             columns: vec![],
@@ -666,7 +648,7 @@ mod tests {
             columns: vec![String::new(); MAX_TABLE_COLUMNS + 1],
             rows: vec![],
         })));
-        assert!(refused(&node(UiKind::DataChart {
+        assert!(data_refused(&node(UiKind::DataChart {
             kind: ChartKind::Line,
             x: Axis::Time,
             y: Quantity::HeightM,
@@ -688,13 +670,13 @@ mod tests {
                 }),
             })
         };
-        assert!(!refused(&area(-1.0, 10.0, 1.0, 20.0)));
-        assert!(!refused(&area(-1.0, 179.0, 1.0, -179.0)));
-        assert!(refused(&area(2.0, 0.0, 1.0, 1.0)));
-        assert!(refused(&area(0.0, 0.0, 91.0, 1.0)));
-        assert!(refused(&area(0.0, -181.0, 1.0, 1.0)));
-        assert!(refused(&area(f64::NAN, 0.0, 1.0, 1.0)));
-        assert!(!refused(&node(UiKind::Area {
+        assert!(!data_refused(&area(-1.0, 10.0, 1.0, 20.0)));
+        assert!(!data_refused(&area(-1.0, 179.0, 1.0, -179.0)));
+        assert!(data_refused(&area(2.0, 0.0, 1.0, 1.0)));
+        assert!(data_refused(&area(0.0, 0.0, 91.0, 1.0)));
+        assert!(data_refused(&area(0.0, -181.0, 1.0, 1.0)));
+        assert!(data_refused(&area(f64::NAN, 0.0, 1.0, 1.0)));
+        assert!(!data_refused(&node(UiKind::Area {
             label: "a".into(),
             at: None
         })));

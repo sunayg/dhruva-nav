@@ -282,6 +282,13 @@ impl Harness {
         }
     }
 
+    /// Whether any `Fault` has been seen so far.
+    pub fn seen_faults(&self) -> bool {
+        self.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. }))
+    }
+
     /// Requests seen so far from `plugin`.
     pub fn requests(&self) -> Vec<&Request> {
         self.seen
