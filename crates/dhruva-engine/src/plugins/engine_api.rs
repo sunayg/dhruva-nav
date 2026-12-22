@@ -476,6 +476,16 @@ impl Engine {
             .map_or(0, |m| m.shared.layers.fills_skipped())
     }
 
+    /// Test hook: what a layer's index is charged and what it really
+    /// holds, in bytes (builds the index if it is not built yet).
+    #[doc(hidden)]
+    pub fn plugin_layer_index_probe(&self, plugin: &str, layer: &str) -> Option<(usize, usize)> {
+        self.plugin_manager()?
+            .shared
+            .layers
+            .index_probe(plugin, layer)
+    }
+
     /// Test hook: set the engine-side plugin data cap, in bytes.
     #[doc(hidden)]
     pub fn plugin_set_data_cap(&self, bytes: usize) {

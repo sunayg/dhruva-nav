@@ -1363,3 +1363,114 @@ fn struck_off_and_master_off_remove_layers_but_a_fault_keeps_them() {
     );
     assert_eq!(r.engine.plugin_layer_bytes(), 0);
 }
+
+// ------------------------------------------------------------ fix round 2
+
+/// A star polygon at a given place; `r` is its radius in degrees.
+fn star_at(n: usize, m: usize, lat: f64, lon: f64, r: f64) -> Feature {
+    star(n, m, lat, lon, r)
+}
+
+#[test]
+fn self_crossing_999_star_fill_stays_in_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // {999/499}: about 500,000 crossings, and every step is a long chord,
+    // so the half-pixel simplify keeps all 999 vertices.
+    r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let start = Instant::now();
+    let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
+    // The bound: 1.5 s, the 500 ms budget and 1 s for a debug build. A
+    // fill of this star takes lyon seconds (tens in debug); the call gives
+    // up after the budget plus 2 s, and then there is no tile at all.
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(triangles(&l).is_empty(), "too many crossings to fill");
+    assert!(!lines(&l).is_empty());
+    assert!(r.engine.plugin_layer_fills_skipped() >= 1);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn a_layer_of_200_crossing_stars_tiles_within_the_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let stars: Vec<Feature> = (0..200)
+        .map(|k| {
+            star_at(
+                999,
+                499,
+                18.0 + (k / 20) as f64 * 0.4,
+                18.0 + (k % 20) as f64 * 0.4,
+                0.15,
+            )
+        })
+        .collect();
+    for (k, chunk) in stars.chunks(40).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 5).unwrap();
+    for z in [5u8, 7] {
+        let (x, y, _, _) = tile_at(20.0, 20.0, z);
+        let start = Instant::now();
+        let l = r.engine.plugin_layer_tile(A, RING, z, x, y, PPM).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "z{z}: {:?}",
+            start.elapsed()
+        );
+        assert!(l.is_some(), "z{z} is drawn");
+    }
+}
+
+#[test]
+fn index_is_charged_within_ten_percent_of_what_it_holds() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 1,024 lines, each across 8 x 8 zoom-8 tiles: the grid is full, with
+    // 65,536 entries. (World pixels at zoom 8 are 65,536 wide.)
+    let lon = |x: f64| x / 65536.0 * 360.0 - 180.0;
+    let lat = |y: f64| {
+        (std::f64::consts::PI * (1.0 - 2.0 * y / 65536.0))
+            .sinh()
+            .atan()
+            .to_degrees()
+    };
+    let boxes: Vec<Feature> = (0..1024)
+        .map(|k| {
+            let (c, rw) = (f64::from(k % 32), f64::from(k / 32));
+            let (x0, y0) = (c * 2048.0 + 10.0, rw * 2048.0 + 10.0);
+            line(
+                vec![pt(lat(y0), lon(x0)), pt(lat(y0 + 2028.0), lon(x0 + 2028.0))],
+                0.3,
+            )
+        })
+        .collect();
+    r.set_layer(&h, A, RING, boxes).unwrap();
+    let (charged, held) = r
+        .engine
+        .plugin_layer_index_probe(A, RING)
+        .expect("the layer has an index");
+    assert!(held >= 60_000 * 8, "a full grid: {held} bytes");
+    let (c, h2) = (charged as f64, held as f64);
+    assert!(
+        (c - h2).abs() <= h2 * 0.10,
+        "charged {charged} bytes, holds {held}"
+    );
+}
+
+#[test]
+fn a_big_polygon_that_does_not_cross_itself_is_still_filled() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let circle = star_at(900, 1, 20.0, 20.0, 2.0);
+    r.set_layer(&h, A, RING, vec![circle]).unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let l = r.tile(A, RING, 5, x, y).expect("drawn");
+    assert!(!triangles(&l).is_empty());
+}

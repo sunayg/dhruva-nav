@@ -39,7 +39,7 @@
 //! worker) says which features may touch a tile; a feature that would
 //! touch more than 64 buckets is in a list every tile checks.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
@@ -220,9 +220,10 @@ fn clean_feature(mut f: Feature) -> Option<Feature> {
     Some(f)
 }
 
-/// What one entry of the index costs: the feature number (4 bytes) and the
-/// room a growing list keeps beside it.
-const INDEX_ENTRY_BYTES: usize = 2 * size_of::<u32>();
+/// What one entry of the index costs: a tile number and a feature number.
+/// The index is one sorted list of them, sized exactly, so this is its
+/// real size (a feature in the list every tile checks is charged as one).
+const INDEX_ENTRY_BYTES: usize = size_of::<(u32, u32)>();
 
 /// What a feature costs in memory, its index entries included.
 fn feature_mem(f: &Feature) -> usize {
@@ -255,7 +256,12 @@ struct Stored {
     features: Vec<Feature>,
     mem: usize,
     dropped: u32,
-    index: OnceLock<Index>,
+    /// Made once, at commit, on a worker (or by the first tile if that
+    /// was busy), with no deadline.
+    prepared: OnceLock<Prepared>,
+    /// Polygons whose fill overran its share of a tile's time: outline
+    /// only from then on.
+    slow: Mutex<Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -419,13 +425,41 @@ impl Layers {
             .is_some_and(|s| s.offered)
     }
 
+    /// Make the index and the crossing counts on a worker, now, so a tile
+    /// never waits for them. If the queue is full the first tile does it.
+    fn prebuild(&self, stored: &Arc<Stored>) {
+        let Some(pool) = self.pool() else {
+            return;
+        };
+        let st = stored.clone();
+        let _ = pool.try_send(Box::new(move || {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                st.prepared.get_or_init(|| Prepared::build(&st.features));
+            }));
+        }));
+    }
+
+    /// Test hook: the bytes the layer's index is charged and the bytes it
+    /// holds (made first if it is not there yet).
+    pub fn index_probe(&self, plugin: &str, layer: &str) -> Option<(usize, usize)> {
+        let st = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))?
+            .live
+            .clone()?;
+        let prepared = st.prepared.get_or_init(|| Prepared::build(&st.features));
+        let charged = st.features.iter().map(index_entries).sum::<usize>() * INDEX_ENTRY_BYTES;
+        Some((charged, prepared.index.held_bytes()))
+    }
+
     fn new_stored(&self, features: Vec<Feature>, dropped: u32, mem: usize) -> Arc<Stored> {
         Arc::new(Stored {
             version: self.version.fetch_add(1, Ordering::Relaxed),
             features,
             mem,
             dropped,
-            index: OnceLock::new(),
+            prepared: OnceLock::new(),
+            slow: Mutex::new(Vec::new()),
         })
     }
 
@@ -505,8 +539,7 @@ impl Layers {
         }
         let mut grown = mem;
         if let Some(st) = g.slots.get_mut(&key).and_then(|s| s.staged.as_mut()) {
-            // Exactly what is needed, so the list does not double.
-            st.features.reserve_exact(kept.len());
+            st.features.reserve(kept.len());
             st.features.extend(kept);
             st.dropped = st.dropped.saturating_add(dropped);
             st.next_seq += 1;
@@ -625,6 +658,7 @@ impl Layers {
             return Err(LayerError::Budget);
         }
         let stored = self.new_stored(features, dropped, mem);
+        self.prebuild(&stored);
         let outcome = if now_ok {
             slot.pending = None;
             slot.live = Some(stored);
@@ -784,7 +818,6 @@ impl Layers {
         let hooks = self.hooks.clone();
         let cache = self.cache.clone();
         let job: Job = Box::new(move || {
-            let start = Instant::now();
             let built = catch_unwind(AssertUnwindSafe(|| {
                 build_tile(
                     &stored,
@@ -792,7 +825,7 @@ impl Layers {
                     f64::from(ppm(px_per_mm)),
                     night,
                     opacity,
-                    start + budget,
+                    budget,
                     &hooks,
                 )
             }));
@@ -861,8 +894,126 @@ fn ppm(v: f32) -> f32 {
 
 /// Which features may touch each zoom-8 tile.
 struct Index {
-    buckets: HashMap<(i64, i64), Vec<u32>>,
+    /// (tile number, feature), sorted, exactly sized.
+    entries: Vec<(u32, u32)>,
     big: Vec<u32>,
+}
+
+/// What is worked out about a layer once, off the tile deadline.
+struct Prepared {
+    index: Index,
+    /// Polygons with too many self-crossings to fill, sorted.
+    no_fill: Vec<u32>,
+}
+
+impl Prepared {
+    fn build(features: &[Feature]) -> Prepared {
+        let no_fill = features
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| match &f.geometry {
+                Geometry::Polygon {
+                    points, fill_alpha, ..
+                } if *fill_alpha > 0 && too_crossed(&project(points, INDEX_ZOOM)) => Some(i as u32),
+                _ => None,
+            })
+            .collect();
+        Prepared {
+            index: Index::build(features),
+            no_fill,
+        }
+    }
+}
+
+/// Self-crossings counted before a ring is called too crossed to fill.
+const MAX_CROSSINGS: usize = 2000;
+
+/// True if the closed ring crosses itself more than `MAX_CROSSINGS` times,
+/// or is too costly to tell (then it is not filled either). A grid of
+/// about n cells: each edge goes in the cells it passes, and only edges in
+/// one cell are tested against each other. Stops at the limit, and after a
+/// number of tests in proportion to n.
+fn too_crossed(ring: &[[f64; 2]]) -> bool {
+    let n = ring.len();
+    if n < 4 {
+        return false;
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in ring {
+        x0 = x0.min(p[0]);
+        x1 = x1.max(p[0]);
+        y0 = y0.min(p[1]);
+        y1 = y1.max(p[1]);
+    }
+    if ![x0, x1, y0, y1].iter().all(|v| v.is_finite()) {
+        return true;
+    }
+    let g = ((n as f64).sqrt().ceil() as usize).clamp(1, 512);
+    let cw = ((x1 - x0) / g as f64).max(1e-9);
+    let ch = ((y1 - y0) / g as f64).max(1e-9);
+    let col = |x: f64| (((x - x0) / cw).floor().max(0.0) as usize).min(g - 1);
+    let row = |y: f64| (((y - y0) / ch).floor().max(0.0) as usize).min(g - 1);
+    let mut cells: Vec<Vec<u32>> = vec![Vec::new(); g * g];
+    for e in 0..n {
+        let (mut a, mut b) = (ring[e], ring[(e + 1) % n]);
+        if a[0] > b[0] {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let dx = b[0] - a[0];
+        for c in col(a[0])..=col(b[0]) {
+            let (lo, hi) = (
+                a[0].max(x0 + c as f64 * cw),
+                b[0].min(x0 + (c + 1) as f64 * cw),
+            );
+            let at = |x: f64| {
+                if dx > 0.0 {
+                    a[1] + (b[1] - a[1]) * (x - a[0]) / dx
+                } else {
+                    a[1]
+                }
+            };
+            let (ya, yb) = if dx > 0.0 {
+                (at(lo), at(hi))
+            } else {
+                (a[1], b[1])
+            };
+            for r in row(ya.min(yb))..=row(ya.max(yb)) {
+                cells[r * g + c].push(e as u32);
+            }
+        }
+    }
+    let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    let mut tests = 0usize;
+    let max_tests = 50 * n + 10_000;
+    let mut found: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for cell in &cells {
+        for (k, &a) in cell.iter().enumerate() {
+            for &b in &cell[k + 1..] {
+                let (a, b) = (a.min(b), a.max(b));
+                if b == a + 1 || (a == 0 && b as usize == n - 1) {
+                    continue;
+                }
+                tests += 1;
+                if tests > max_tests {
+                    return true;
+                }
+                let (p, q) = (ring[a as usize], ring[(a as usize + 1) % n]);
+                let (r, s) = (ring[b as usize], ring[(b as usize + 1) % n]);
+                let (d1, d2) = (side(p, q, r), side(p, q, s));
+                let (d3, d4) = (side(r, s, p), side(r, s, q));
+                if d1 * d2 < 0.0
+                    && d3 * d4 < 0.0
+                    && found.insert((a, b))
+                    && found.len() > MAX_CROSSINGS
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// World pixel coordinates of a feature's points at `z`, longitude
@@ -949,41 +1100,36 @@ fn index_entries(f: &Feature) -> usize {
 }
 
 impl Index {
-    /// Gives up (`Over::Time`) once `deadline` is past: the index is made
-    /// inside the tile's time, not before it.
-    fn build(features: &[Feature], deadline: Instant) -> Result<Index, Over> {
-        let mut idx = Index {
-            buckets: HashMap::new(),
-            big: Vec::new(),
-        };
-        let last = (1i64 << INDEX_ZOOM) - 1;
+    fn build(features: &[Feature]) -> Index {
+        let mut entries: Vec<(u32, u32)> = Vec::new();
+        let mut big: Vec<u32> = Vec::new();
+        let n = 1i64 << INDEX_ZOOM;
         for (i, f) in features.iter().enumerate() {
-            if i % 256 == 0 && Instant::now() >= deadline {
-                return Err(Over::Time);
-            }
             let Some((c0, c1, r0, r1)) = cell_range(f) else {
                 continue;
             };
             let cells = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
             let i = i as u32;
             if cells > MAX_BUCKETS_PER_FEATURE as i64 {
-                idx.big.push(i);
+                big.push(i);
                 continue;
             }
             for c in c0..=c1 {
                 for r in r0..=r1 {
-                    idx.buckets
-                        .entry((c.rem_euclid(last + 1), r))
-                        .or_default()
-                        .push(i);
+                    entries.push(((r * n + c.rem_euclid(n)) as u32, i));
                 }
             }
         }
-        for v in idx.buckets.values_mut() {
-            v.shrink_to_fit();
-        }
-        idx.big.shrink_to_fit();
-        Ok(idx)
+        entries.sort_unstable();
+        entries.dedup();
+        entries.shrink_to_fit();
+        big.shrink_to_fit();
+        Index { entries, big }
+    }
+
+    /// What the index really holds, in bytes.
+    fn held_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<(u32, u32)>() + self.big.capacity() * size_of::<u32>()
     }
 
     /// Features that may touch the tile (a few pixels of margin), in layer
@@ -1006,11 +1152,12 @@ impl Index {
         let all_cols = c1 - c0 + 1 >= n;
         let cells = if all_cols { n } else { c1 - c0 + 1 }.saturating_mul(r1 - r0 + 1);
         let mut out: Vec<u32> = self.big.clone();
-        if cells as usize > self.buckets.len() {
-            for ((c, r), v) in &self.buckets {
+        if cells as usize > self.entries.len() {
+            for &(b, f) in &self.entries {
+                let (c, r) = (i64::from(b) % n, i64::from(b) / n);
                 let in_col = all_cols || (c - c0).rem_euclid(n) <= c1 - c0;
-                if in_col && (r0..=r1).contains(r) {
-                    out.extend_from_slice(v);
+                if in_col && (r0..=r1).contains(&r) {
+                    out.push(f);
                 }
             }
         } else {
@@ -1021,9 +1168,14 @@ impl Index {
             };
             for c in cols {
                 for r in r0..=r1 {
-                    if let Some(v) = self.buckets.get(&(c, r)) {
-                        out.extend_from_slice(v);
-                    }
+                    let b = (r * n + c) as u32;
+                    let start = self.entries.partition_point(|e| e.0 < b);
+                    out.extend(
+                        self.entries[start..]
+                            .iter()
+                            .take_while(|e| e.0 == b)
+                            .map(|e| e.1),
+                    );
                 }
             }
         }
@@ -1143,23 +1295,21 @@ fn in_tile(u: [f64; 2]) -> bool {
     (0.0..4096.0).contains(&u[0]) && (0.0..4096.0).contains(&u[1])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_tile(
     st: &Stored,
     t: TileId,
     ppm: f64,
     night: bool,
     opacity: f32,
-    deadline: Instant,
+    budget: Duration,
     hooks: &Hooks,
 ) -> Result<Vec<u8>, Over> {
-    let index = match st.index.get() {
-        Some(i) => i,
-        None => {
-            let built = Index::build(&st.features, deadline)?;
-            let _ = st.index.set(built);
-            st.index.get().ok_or(Over::Time)?
-        }
-    };
+    // The index is normally ready (made at commit). If not, it is made here
+    // and the tile's time starts after it.
+    let prepared = st.prepared.get_or_init(|| Prepared::build(&st.features));
+    let index = &prepared.index;
+    let deadline = Instant::now() + budget;
     let ctx = Ctx {
         tx0: f64::from(t.x) * 256.0,
         ty0: f64::from(t.y) * 256.0,
@@ -1185,7 +1335,25 @@ fn build_tile(
             continue;
         };
         let (ni, nl) = (items.len(), labels.len());
-        draw_feature(f, t.z, &ctx, &mut items, &mut labels, &hooks.fills_skipped);
+        let may_fill = prepared.no_fill.binary_search(&i).is_err() && !lock(&st.slow).contains(&i);
+        let began = Instant::now();
+        let filled = draw_feature(
+            f,
+            t.z,
+            &ctx,
+            &mut items,
+            &mut labels,
+            &hooks.fills_skipped,
+            may_fill,
+        );
+        // A fill that took more than a quarter of the time is not tried
+        // again: that polygon is an outline from now on.
+        if filled && began.elapsed() > budget / 4 {
+            let mut slow = lock(&st.slow);
+            if slow.len() < 4096 {
+                slow.push(i);
+            }
+        }
         bytes += items[ni..].iter().map(item_bytes).sum::<usize>()
             + labels[nl..].iter().map(item_bytes).sum::<usize>();
         if bytes > TILE_OUTPUT_MAX {
@@ -1209,7 +1377,9 @@ fn draw_feature(
     items: &mut Vec<DrawItem>,
     labels: &mut Vec<DrawItem>,
     skipped: &AtomicU64,
-) {
+    may_fill: bool,
+) -> bool {
+    let mut filled = false;
     let colour = colour_id(f.role);
     match &f.geometry {
         Geometry::Polyline {
@@ -1246,7 +1416,10 @@ fn draw_feature(
             let alpha = c.fill_alpha(*fill_alpha);
             for o in c.copies(&w) {
                 let ring: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
-                if alpha > 0 {
+                if alpha > 0 && !may_fill {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                } else if alpha > 0 {
+                    filled = true;
                     match tile_clip_polygon(&ring) {
                         Some(tri) if !tri.is_empty() => items.push(DrawItem::Triangles {
                             colour,
@@ -1302,6 +1475,7 @@ fn draw_feature(
             }
         }
     }
+    filled
 }
 
 fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) -> DrawItem {
