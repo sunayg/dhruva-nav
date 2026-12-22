@@ -40,6 +40,7 @@ mod convert;
 mod io;
 mod linker;
 mod pool;
+mod probe;
 mod runtime;
 mod store;
 
@@ -49,6 +50,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+pub use probe::probe_jit;
 
 /// Called by the ticker thread at the top of each loop. For tests, which use
 /// it to stall the ticker the way a frozen process would.
@@ -72,6 +75,14 @@ pub struct HostConfig {
     /// Test hook; leave `None`.
     #[doc(hidden)]
     pub tick_hook: Option<TickHook>,
+    /// Test hook, called at the start of the plugin's `log` import. A test
+    /// uses it to block inside host code. Leave `None`.
+    #[doc(hidden)]
+    pub import_hook: Option<TickHook>,
+    /// How long after its deadline a call may stay inside host code before
+    /// the watchdog abandons its worker. Tests shorten it; leave the default.
+    #[doc(hidden)]
+    pub stuck_grace: Duration,
 }
 
 impl Default for HostConfig {
@@ -81,6 +92,8 @@ impl Default for HostConfig {
             workers: cores.saturating_sub(1).max(2),
             epoch_tick: Duration::from_millis(10),
             tick_hook: None,
+            import_hook: None,
+            stuck_grace: STUCK_GRACE,
         }
     }
 }
@@ -97,6 +110,9 @@ pub enum HostExit {
     Io,
     /// The host could not start (Wasmtime, threads).
     Setup,
+    /// Too many workers are stuck inside host calls (see `MAX_ABANDONED`):
+    /// the host should be restarted.
+    Stuck,
 }
 
 impl fmt::Display for HostExit {
@@ -106,11 +122,21 @@ impl fmt::Display for HostExit {
             HostExit::Version => "the engine speaks another protocol version",
             HostExit::Io => "the connection to the engine failed",
             HostExit::Setup => "the host could not start",
+            HostExit::Stuck => "too many plugin calls are stuck in host code",
         })
     }
 }
 
 impl std::error::Error for HostExit {}
+
+/// How long past its deadline a call may stay inside host code (a blocked
+/// file or other host call, which no epoch tick can reach) before its worker
+/// is given up (spec §6.3, ruling of 2026-12-22).
+pub const STUCK_GRACE: Duration = Duration::from_secs(5);
+
+/// How many given-up workers the host puts up with (each is a thread that
+/// stays stuck); one more and `run` ends with [`HostExit::Stuck`].
+pub const MAX_ABANDONED: usize = 4;
 
 /// How long the writer may take to send what is queued when the host ends.
 const WRITER_GRACE: Duration = Duration::from_secs(1);
@@ -127,7 +153,12 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
     let write_half = conn.try_clone().map_err(|_| HostExit::Io)?;
     let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (out, out_rx) = store::Outbox::new(closing.clone());
-    let shared = Arc::new(store::HostShared::new(out.clone(), closing));
+    let shared = Arc::new(store::HostShared::new(
+        out.clone(),
+        closing,
+        cfg.import_hook.clone(),
+        cfg.stuck_grace,
+    ));
     let rt = Arc::new(runtime::Runtime::new(shared.clone()).map_err(|_| HostExit::Setup)?);
 
     let (writer_done_tx, writer_done) = channel::<()>();
@@ -151,10 +182,27 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
         })
     };
     let pool = pool::Pool::start(cfg.workers).map_err(|_| HostExit::Setup);
-
-    let result = match (&heartbeat, &ticker, &pool) {
-        (Ok(_), Ok(_), Ok(pool)) => io::reader_loop(&conn, &rt, pool, &ping_tx),
+    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (watch_stop_tx, watch_stop_rx) = sync_channel::<()>(0);
+    let watchdog = match (&pool, conn.try_clone()) {
+        (Ok(pool), Ok(c)) => {
+            let (watch, host, stuck) = (pool.watch(), shared.clone(), stuck.clone());
+            spawn("dhruva-host-watchdog", move || {
+                io::watchdog_loop(watch, host, watch_stop_rx, stuck, c)
+            })
+        }
         _ => Err(HostExit::Setup),
+    };
+
+    let result = match (&heartbeat, &ticker, &pool, &watchdog) {
+        (Ok(_), Ok(_), Ok(pool), Ok(_)) => io::reader_loop(&conn, &rt, pool, &ping_tx),
+        _ => Err(HostExit::Setup),
+    };
+    // Too many workers stuck in host code: say so, whatever ended the reader.
+    let result = if stuck.load(std::sync::atomic::Ordering::SeqCst) {
+        Err(HostExit::Stuck)
+    } else {
+        result
     };
 
     // Teardown. Plugins blocked in a WASI wait, a reply wait or a full outbox
@@ -168,7 +216,8 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
     }
     drop(ping_tx);
     drop(stop_tx);
-    for t in [heartbeat, ticker].into_iter().flatten() {
+    drop(watch_stop_tx);
+    for t in [heartbeat, ticker, watchdog].into_iter().flatten() {
         let _ = t.join();
     }
     // The writer ends after what is queued. If the engine does not read, it

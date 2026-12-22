@@ -98,6 +98,71 @@ pub fn ticker_loop(
     }
 }
 
+/// How often the watchdog looks.
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+
+/// Gives up on workers stuck in host code (see `pool::Watch::pass`) and
+/// tells the engine: a `Deadline` fault (unless the plugin was already
+/// unloaded) and the answer the worker will never give. When too many
+/// workers have been given up on it sets `stuck` and shuts the read side of
+/// the socket, which ends the reader (`run` then returns `HostExit::Stuck`).
+pub fn watchdog_loop(
+    watch: crate::pool::Watch,
+    host: Arc<crate::store::HostShared>,
+    stop: Receiver<()>,
+    stuck: Arc<std::sync::atomic::AtomicBool>,
+    conn: UnixStream,
+) {
+    let mut last = Instant::now();
+    loop {
+        if !matches!(
+            stop.recv_timeout(WATCH_EVERY),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return;
+        }
+        let now = Instant::now();
+        let gap = now.duration_since(last);
+        last = now;
+        // A long gap: the process was frozen and the ticker is crediting the
+        // time; judge after it has.
+        if gap > crate::store::FROZEN_GAP {
+            continue;
+        }
+        let (given_up, over) = watch.pass(host.clock.now(), host.stuck_grace, crate::MAX_ABANDONED);
+        for a in given_up {
+            let text = if a.was_dead {
+                "the plugin was unloaded".to_string()
+            } else {
+                "stuck in a host call past its deadline".to_string()
+            };
+            if !a.was_dead {
+                host.out.send(FromHost::Fault {
+                    plugin: a.plugin.clone(),
+                    kind: dhruva_plugin_protocol::FaultKind::Deadline,
+                    text: text.clone(),
+                });
+            }
+            if let Some(id) = a.call {
+                host.out.send(FromHost::CallDone {
+                    id,
+                    result: Err(text),
+                });
+            } else if a.load && !a.was_dead {
+                host.out.send(FromHost::LoadFailed {
+                    plugin: a.plugin,
+                    text,
+                });
+            }
+        }
+        if over {
+            stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = conn.shutdown(Shutdown::Read);
+            return;
+        }
+    }
+}
+
 /// Read and dispatch messages until the engine says `Shutdown`, closes the
 /// socket (both are `Ok`), or sends something the host cannot use.
 ///
@@ -168,7 +233,7 @@ pub fn reader_loop(
             } => {
                 // An update: the old one goes first.
                 if let Some(old) = plugins.remove(&plugin) {
-                    unload(&old, pool, &call_done);
+                    unload(&old, pool, host.clock.now(), &call_done);
                 }
                 let data_dir = match data_dir {
                     None => None,
@@ -203,6 +268,8 @@ pub fn reader_loop(
                     class: Class::Quick,
                     job: None,
                     call: None,
+                    load: true,
+                    shared: Some(entry.shared.clone()),
                     run: Box::new(move || rt2.load(&entry, args)),
                 };
                 if pool.submit(&plugin, task).is_err() {
@@ -215,7 +282,7 @@ pub fn reader_loop(
             }
             ToHost::Unload { plugin } => {
                 if let Some(old) = plugins.remove(&plugin) {
-                    unload(&old, pool, &call_done);
+                    unload(&old, pool, host.clock.now(), &call_done);
                 }
             }
             ToHost::Call { id, plugin, call } => {
@@ -235,6 +302,8 @@ pub fn reader_loop(
                     class,
                     job,
                     call: Some(id),
+                    load: false,
+                    shared: Some(entry.shared.clone()),
                     run: Box::new(move || rt2.run_call(&entry2, id, call)),
                 };
                 if pool.submit(&plugin, task).is_err() {
@@ -254,15 +323,15 @@ pub fn reader_loop(
         }
     };
     for entry in plugins.values() {
-        entry.shared.kill();
+        entry.shared.kill(host.clock.now());
     }
     result
 }
 
 /// Stop a plugin: what it has queued is answered, what it is running ends at
 /// its next epoch tick.
-fn unload(entry: &PluginEntry, pool: &Pool, call_done: &dyn Fn(CallId, &str)) {
-    entry.shared.kill();
+fn unload(entry: &PluginEntry, pool: &Pool, now: Duration, call_done: &dyn Fn(CallId, &str)) {
+    entry.shared.kill(now);
     for id in pool.drop_queued(&entry.shared.id) {
         call_done(id, "the plugin was unloaded");
     }

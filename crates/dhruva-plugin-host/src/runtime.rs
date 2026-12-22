@@ -246,7 +246,10 @@ impl Runtime {
     pub fn run_call(&self, entry: &PluginEntry, id: CallId, call: Call) {
         let out = &self.host.out;
         let done = |result: Result<CallOutput, String>| {
-            out.send(FromHost::CallDone { id, result });
+            // The watchdog gave up on this call and has answered for it.
+            if !entry.shared.is_abandoned() {
+                out.send(FromHost::CallDone { id, result });
+            }
         };
         if entry.shared.is_dead() || self.host.is_closing() {
             return done(Err("the plugin was unloaded".into()));
@@ -337,11 +340,13 @@ fn begin_call(
     let data = store.data_mut();
     data.limiter.hit = false;
     data.call = CallInfo { deadline, job };
+    data.shared.set_call_deadline(deadline);
     // The callback runs at every tick from here on and decides.
     store.set_epoch_deadline(1);
 }
 
 fn end_call(store: &mut Store<PluginState>) {
+    store.data().shared.set_call_deadline(None);
     store.data_mut().call = CallInfo::default();
 }
 

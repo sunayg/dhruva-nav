@@ -150,16 +150,29 @@ pub struct HostShared {
     pub out: Outbox,
     pub closing: Arc<AtomicBool>,
     pub clock: Clock,
+    /// Test only: called at the start of the `log` import (see
+    /// `HostConfig::import_hook`).
+    pub import_hook: Option<crate::TickHook>,
+    /// How long past its deadline a call may sit inside host code before the
+    /// watchdog gives up on its worker.
+    pub stuck_grace: Duration,
     pending: Mutex<HashMap<u64, SyncSender<Answer>>>,
     next_req: AtomicU64,
 }
 
 impl HostShared {
-    pub fn new(out: Outbox, closing: Arc<AtomicBool>) -> HostShared {
+    pub fn new(
+        out: Outbox,
+        closing: Arc<AtomicBool>,
+        import_hook: Option<crate::TickHook>,
+        stuck_grace: Duration,
+    ) -> HostShared {
         HostShared {
             out,
             closing,
             clock: Clock::new(),
+            import_hook,
+            stuck_grace,
             pending: Mutex::new(HashMap::new()),
             next_req: AtomicU64::new(1),
         }
@@ -205,6 +218,13 @@ pub struct PluginShared {
     settings: Mutex<String>,
     /// Unloaded, or the host is closing: calls must end now.
     dead: AtomicBool,
+    /// When (host clock) it was marked dead.
+    dead_at: Mutex<Option<Duration>>,
+    /// Deadline (host clock) of the quick call that is running.
+    call_deadline: Mutex<Option<Duration>>,
+    /// The watchdog gave up on its worker and answered for it: the worker,
+    /// if it ever returns, must not answer again.
+    abandoned: AtomicBool,
     job: Mutex<JobCtl>,
 }
 
@@ -224,6 +244,9 @@ impl PluginShared {
             id,
             settings: Mutex::new(settings_json),
             dead: AtomicBool::new(false),
+            dead_at: Mutex::new(None),
+            call_deadline: Mutex::new(None),
+            abandoned: AtomicBool::new(false),
             job: Mutex::new(JobCtl::default()),
         }
     }
@@ -240,8 +263,39 @@ impl PluginShared {
         self.dead.load(Ordering::SeqCst)
     }
 
-    pub fn kill(&self) {
-        self.dead.store(true, Ordering::SeqCst);
+    /// Mark it dead (`now` is the host clock).
+    pub fn kill(&self, now: Duration) {
+        if !self.dead.swap(true, Ordering::SeqCst) {
+            *lock(&self.dead_at) = Some(now);
+        }
+    }
+
+    pub fn set_call_deadline(&self, d: Option<Duration>) {
+        *lock(&self.call_deadline) = d;
+    }
+
+    /// The watchdog gave up on the worker that runs this plugin.
+    pub fn abandon(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// The host-clock time after which a worker still running this plugin's
+    /// call is stuck in host code, past anything an epoch tick can stop:
+    /// the plugin's end (unload), its call deadline, or a job's cancel grace,
+    /// plus `grace`. `None` if nothing is due (a job nobody cancelled).
+    pub fn stuck_after(&self, grace: Duration) -> Option<Duration> {
+        let due = if let Some(t) = *lock(&self.dead_at) {
+            Some(t)
+        } else if let Some(d) = *lock(&self.call_deadline) {
+            Some(d)
+        } else {
+            self.cancel_deadline()
+        };
+        due.map(|t| t + grace)
     }
 
     pub fn job_started(&self, job: u64, now: Duration) {

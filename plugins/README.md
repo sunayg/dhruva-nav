@@ -37,3 +37,4 @@ For the host's tests. Each does one thing, and nothing else.
 | `sleep-quick` | sleeps 60 s (a WASI poll, in host code) | `on-event` |
 | `tcp-connect` | tries a TCP connection; the host must refuse | `run-command("go")` |
 | `fs-open` | opens the file named by `path` and reads it; refused without a data folder | `run-command("go")` |
+| `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |

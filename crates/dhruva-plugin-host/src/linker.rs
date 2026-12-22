@@ -11,7 +11,9 @@ use std::os::unix::fs::FileExt;
 use std::time::Duration;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{HasSelf, Linker, Resource};
+use wasmtime_wasi::filesystem::WasiFilesystemView;
 use wasmtime_wasi::p2::DynPollable;
+use wasmtime_wasi::p2::bindings::sync::filesystem::types as fst;
 use wasmtime_wasi_io::bindings::wasi::io::poll::HostPollable;
 
 pub mod bindings {
@@ -68,9 +70,85 @@ pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Plugin
             Ok(())
         },
     )?;
+    // A pipe or a socket in the data folder would block a read inside the
+    // host, where no epoch tick reaches. Opens look at the type first, and
+    // again on what was opened, and refuse all but files and folders.
+    let mut fs = linker.instance("wasi:filesystem/types@0.2.12")?;
+    fs.func_wrap(
+        "[method]descriptor.open-at",
+        |mut cx: StoreContextMut<'_, PluginState>,
+         (fd, path_flags, path, oflags, flags): (
+            Resource<fst::Descriptor>,
+            fst::PathFlags,
+            String,
+            fst::OpenFlags,
+            fst::DescriptorFlags,
+        )|
+         -> wasmtime::Result<(Result<Resource<fst::Descriptor>, fst::ErrorCode>,)> {
+            Ok((open_regular(
+                cx.data_mut(),
+                fd,
+                path_flags,
+                path,
+                oflags,
+                flags,
+            )?,))
+        },
+    )?;
     linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
     Ok(linker)
+}
+
+/// What a plugin may open: files and folders. (A link only when it is not
+/// followed; the open then refuses it by itself.)
+fn may_open(t: fst::DescriptorType) -> bool {
+    use fst::DescriptorType as T;
+    matches!(t, T::RegularFile | T::Directory | T::SymbolicLink)
+}
+
+fn is_file_or_folder(t: fst::DescriptorType) -> bool {
+    use fst::DescriptorType as T;
+    matches!(t, T::RegularFile | T::Directory)
+}
+
+/// `open-at`, refusing anything that is not a file or a folder with the
+/// normal "access" error (not a trap). The type is looked at before the
+/// open (this stops the open of a pipe from blocking) and again on the
+/// opened descriptor (a pipe swapped in between is closed again; the open
+/// itself would still block, which the watchdog ends).
+fn open_regular(
+    state: &mut PluginState,
+    fd: Resource<fst::Descriptor>,
+    path_flags: fst::PathFlags,
+    path: String,
+    oflags: fst::OpenFlags,
+    flags: fst::DescriptorFlags,
+) -> wasmtime::Result<Result<Resource<fst::Descriptor>, fst::ErrorCode>> {
+    let mut view = WasiFilesystemView::filesystem(state);
+    let dir = || Resource::<fst::Descriptor>::new_borrow(fd.rep());
+    // A missing file or any other error here is the real open's to report
+    // (or to fix, by creating the file).
+    if let Ok(st) = fst::HostDescriptor::stat_at(&mut view, dir(), path_flags, path.clone())
+        && !may_open(st.type_)
+    {
+        return Ok(Err(fst::ErrorCode::Access));
+    }
+    let opened =
+        match fst::HostDescriptor::open_at(&mut view, dir(), path_flags, path, oflags, flags) {
+            Ok(d) => d,
+            Err(e) => return Ok(Err(fst::Host::convert_error_code(&mut view, e)?)),
+        };
+    let ty = fst::HostDescriptor::get_type(
+        &mut view,
+        Resource::<fst::Descriptor>::new_borrow(opened.rep()),
+    );
+    if ty.is_ok_and(is_file_or_folder) {
+        Ok(Ok(opened))
+    } else {
+        fst::HostDescriptor::drop(&mut view, opened)?;
+        Ok(Err(fst::ErrorCode::Access))
+    }
 }
 
 /// How often a waiting plugin looks at its pollables, and at its deadline.
@@ -189,6 +267,9 @@ impl w::Host for PluginState {}
 
 impl log::Host for PluginState {
     fn log(&mut self, line: w::LogLine) -> wasmtime::Result<()> {
+        if let Some(h) = &self.host.import_hook {
+            (h.0)();
+        }
         // A refusal of a log line is not the plugin's business.
         let _ = self.ask(p::Request::Log(line.into()))?;
         Ok(())

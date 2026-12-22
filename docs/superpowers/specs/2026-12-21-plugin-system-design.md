@@ -337,6 +337,31 @@ binary for Rust-heavy work like routing nor a typed API.
   busy".
 - **The heartbeat** is answered by its own host thread, not a worker, so a
   busy plugin never looks like a dead host.
+- **Blocking host calls are bounded by a watchdog** (coordinator's ruling,
+  2026-12-22). An epoch tick cannot stop a worker that sits inside host code
+  (a hung file system, say). A worker stuck in host code more than 5 s past
+  its call deadline (for a job: 5 s past its cancel grace) is given up on:
+  its plugin is marked dead, the engine gets a `Deadline` fault and the
+  answer for that call, and a new worker takes its place. The stuck thread
+  is left behind; at most 4 are tolerated. A fifth ends `run()` with
+  `HostExit::Stuck` and the host exits non-zero, so the engine restarts it.
+  The host is always its own process, so a leaked thread costs nothing
+  after that restart (the "host in the engine's process" fallback C is
+  dropped).
+- **Data-folder opens refuse anything that is not a regular file or a
+  folder** (same ruling): a pipe, a socket or a device gets the normal
+  "access" error, not a trap. The type is read before the open and again on
+  what was opened.
+- **The host process denies itself IPv4 and IPv6 sockets** (same ruling):
+  at start-up, before any other thread exists, `main.rs` installs a seccomp
+  filter that answers `socket()` for `AF_INET` and `AF_INET6` with `EACCES`.
+  Unix sockets and everything else stay allowed. This is a second wall
+  behind WASI having no network. (Linux and Android, x86_64 and aarch64.)
+- **JIT probe** (user's decision, 2026-12-22): the engine can run
+  `dhruva-plugin-host --probe-jit` in a throwaway process before it starts
+  the real host. It prints `ok` and exits 0, or prints a one-line reason
+  and exits 3; a crash or signal counts as "not ok". The same check is the
+  library function `probe_jit()`.
 
 ### 6.4 Faults, blame and restart
 

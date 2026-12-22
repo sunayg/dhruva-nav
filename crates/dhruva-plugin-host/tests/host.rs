@@ -723,11 +723,10 @@ fn data_folder_is_the_whole_file_system() {
     }
 }
 
-/// A file call that blocks in the host (a pipe nobody writes to; a hung
-/// network drive would do the same) must still end at the call's deadline.
+/// A pipe or a socket in the data folder is refused at the open, at once: a
+/// read of a pipe nobody writes to would block inside the host.
 #[test]
-#[ignore = "known gap: a file call blocked in the host is not interrupted (see task-5 report)"]
-fn blocked_file_read_is_a_deadline_fault() {
+fn fifo_and_socket_in_the_data_folder_are_refused() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let dir = tempfile::tempdir().unwrap();
@@ -735,23 +734,178 @@ fn blocked_file_read_is_a_deadline_fault() {
     let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     // SAFETY: a valid NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("sock")).unwrap();
+    std::fs::write(dir.path().join("plain"), b"hello").unwrap();
     let f = std::fs::File::open(dir.path()).unwrap();
     let mut h = Harness::start();
     let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
     let (r, _) = h.load_spec(spec, Some(f.as_fd()));
     r.expect("loads");
+    for (n, path) in [(1, "/pipe"), (2, "/sock")] {
+        let start = Instant::now();
+        h.call(n, "org.test.fs", open_path(path));
+        let t = text_of(h.wait_done(n, S(5)).expect("answered, not hung"));
+        assert!(t.starts_with("error"), "{path}: {t}");
+        assert!(start.elapsed() < S(2), "{path} took {:?}", start.elapsed());
+    }
+    // A plain file in the same folder still opens.
+    h.call(3, "org.test.fs", open_path("/plain"));
+    assert_eq!(text_of(h.wait_done(3, S(5)).expect("done")), "read 5");
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "a refusal is an error, not a fault"
+    );
+}
+
+// ---------------------------------------------------------------- blocked in host code
+
+/// A host whose `log` import blocks while `armed` is set, until `release`.
+fn blocking_host(
+    grace: Duration,
+) -> (
+    Harness,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let armed = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let (a, r) = (armed.clone(), release.clone());
+    let hook = dhruva_plugin_host::TickHook(Arc::new(move || {
+        // Blocks like a hung host call: it does not look at deadlines.
+        while a.load(Ordering::SeqCst) && !r.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }));
+    let h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            import_hook: Some(hook),
+            stuck_grace: grace,
+            ..dhruva_plugin_host::HostConfig::default()
+        },
+        default_responder(),
+    );
+    (h, armed, release)
+}
+
+fn short_limits() -> Limits {
+    Limits {
+        quick_ms: 300,
+        ..limits()
+    }
+}
+
+fn arm(armed: &std::sync::atomic::AtomicBool) {
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn let_go(release: &std::sync::atomic::AtomicBool) {
+    release.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A call stuck in a host call gets its fault 5 s after its deadline, its
+/// slot is freed, and other plugins go on.
+#[test]
+fn call_stuck_in_host_code_is_a_deadline_fault_after_the_grace() {
+    let (mut h, armed, release) = blocking_host(Duration::from_secs(5));
+    h.load("org.test.stuck", "host-block").expect("loads");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    arm(&armed);
     let start = Instant::now();
-    h.call(1, "org.test.fs", open_path("/pipe"));
-    let fault = h.wait_fault("org.test.fs", S(5));
-    // Let the stuck read go, so the test can end.
-    let _release = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&fifo)
-        .unwrap();
-    let (kind, text, at) = fault.expect("a fault");
+    h.call(1, "org.test.stuck", go());
+    h.call(2, "org.test.rings", event_paused());
+    // The other plugin is not held up.
+    assert_eq!(
+        h.wait_done(2, S(2)).expect("other plugin answered"),
+        Ok(CallOutput::Done)
+    );
+    let (kind, text, at) = h.wait_fault("org.test.stuck", S(12)).expect("a fault");
     assert_eq!(kind, FaultKind::Deadline, "{text}");
-    assert!(at.duration_since(start) < Duration::from_millis(2500));
+    let took = at.duration_since(start);
+    // Deadline (2 s) + grace (5 s): not before, not long after.
+    assert!(took >= Duration::from_millis(6800), "too early: {took:?}");
+    assert!(took < Duration::from_millis(8500), "too late: {took:?}");
+    assert!(h.wait_done(1, S(2)).expect("answered").is_err());
+    let_go(&release);
+    // The call, when the host call finally returns, is not answered twice.
+    std::thread::sleep(Duration::from_millis(500));
+    h.next(Duration::from_millis(200));
+    let dones = h
+        .seen
+        .iter()
+        .filter(|(_, m)| matches!(m, FromHost::CallDone { id, .. } if id.0 == 1))
+        .count();
+    assert_eq!(dones, 1, "{:?}", h.seen);
+    // The host still works.
+    h.call(3, "org.test.rings", event_paused());
+    assert_eq!(h.wait_done(3, S(2)).expect("done"), Ok(CallOutput::Done));
+}
+
+/// A job's deadline is its cancel plus 5 s; the watchdog adds its grace.
+#[test]
+fn job_stuck_in_host_code_is_abandoned_after_cancel_and_grace() {
+    let (mut h, armed, release) = blocking_host(Duration::from_millis(300));
+    h.load("org.test.stuck", "host-block").expect("loads");
+    arm(&armed);
+    h.call(
+        1,
+        "org.test.stuck",
+        Call::Job {
+            job: 7,
+            name: "work".into(),
+            args: vec![],
+        },
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    // No cancel: a job has no deadline, so nothing fires.
+    assert!(
+        h.wait_fault("org.test.stuck", Duration::from_secs(1))
+            .is_err()
+    );
+    let cancelled = Instant::now();
+    h.send(&ToHost::Cancel {
+        plugin: pid("org.test.stuck"),
+        job: 7,
+    });
+    let (kind, text, at) = h.wait_fault("org.test.stuck", S(12)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline, "{text}");
+    let took = at.duration_since(cancelled);
+    // Cancel grace (5 s) + watchdog grace (0.3 s).
+    assert!(took >= Duration::from_millis(5200), "too early: {took:?}");
+    assert!(took < S(7), "too late: {took:?}");
+    let_go(&release);
+}
+
+/// Past 4 given-up workers the host ends so the engine restarts it.
+#[test]
+fn five_stuck_calls_end_run_with_stuck() {
+    let (mut h, armed, release) = blocking_host(Duration::from_millis(300));
+    let first = h.load_spec(
+        {
+            let mut s = LoadSpec::new("org.test.s0", plugin_wasm("host-block"));
+            s.limits = short_limits();
+            s
+        },
+        None,
+    );
+    let compiled = first.0.expect("loads").1.expect("compiled");
+    for i in 1..5 {
+        let mut s = LoadSpec::new(&format!("org.test.s{i}"), Vec::new());
+        s.compiled = Some(compiled.clone());
+        s.limits = short_limits();
+        h.load_spec(s, None).0.expect("loads");
+    }
+    arm(&armed);
+    for i in 0..5 {
+        h.call(i, &format!("org.test.s{i}"), go());
+    }
+    let r = h.finish(S(15)).expect("run ended");
+    assert_eq!(r, Err(HostExit::Stuck));
+    let_go(&release);
 }
 
 // ---------------------------------------------------------------- a peer that does not read
