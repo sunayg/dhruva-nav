@@ -22,6 +22,8 @@ plugin design, and the research notes
   plugin fills. (proposed here)
 - Its result is a draft route a person approves. (decided, stage 4 §9.5)
 - Repo setup, CI, pinning and signing follow the weather design §7.
+- **Routing ships in 1.0**, with the plugin system and the weather
+  plugin (decided by the user, 2026-12-22).
 
 ## 2. Routing plugin
 
@@ -275,13 +277,13 @@ Numbers match the weather design's list (§6 there).
 
 | # | Gap | Who needs it | What to add | When |
 |---|---|---|---|---|
-| G1 | **Big data across the host boundary.** Every host message is capped at about 1.9 MiB (`MAX_HOST_MSG_BODY`), but `fields.publish(meta, list<grid>)` and `read-grid` are single calls. A 30° × 30° box at 0.25° with u/v over 40 steps is about 4.7 MB. | both | Split into parts by the host, as layers already are (`LayerPart`): the guest call stays one call. Same for any future big reply. Also a per-call limit stated in the WIT docs. | Stage 5 (host and protocol; `fields` is a new interface) |
-| G2 | **Permissions** `fields-read` and `chart-query` are not in the `permission` enum. | routing | Two enum cases. | **Before 1.0** (changes an enum) |
-| G4 | **Time-based layers.** Stage 4 §9.2 says features may carry a time range; `feature` has none. | routing (isochrones, boat on route) | A new `set-timed-layer` function taking a new record (feature plus `from-ms`, `to-ms`). | Can wait (additive) |
-| G7 | **Route drafts with names and times per point.** `route-data` is a name and points only; the engine's `Waypoint` has a name and a note. A weather route has an ETA per point. | routing | A new draft function with a richer record (points with name, note, ETA). | Can wait (additive); until then ETAs go in the draft's note |
-| G11 | **One job on several instances** (parallel routing), named in stage 4 §6.3 but not designed. | routing | Host-side; a `jobs.fan-out` call later. | Can wait (first release is single-threaded) |
-| G12 | **Plugin sets chart time** ("show arrival"). | routing | `chart-time.set(utc-ms)` in a new interface; the time bar still shows "not now". | Can wait (additive) |
-| G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
+| G1 | **Big data across the host boundary.** Every host message is capped at about 1.9 MiB (`MAX_HOST_MSG_BODY`), but `fields.publish(meta, list<grid>)` and `read-grid` are single calls. A 30° × 30° box at 0.25° with u/v over 40 steps is about 4.7 MB. | both | Split into parts by the host, as layers already are (`LayerPart`): the guest call stays one call. Same for any future big reply. Also a per-call limit stated in the WIT docs. | In 1.0 |
+| G2 | **Permissions** `fields-read` and `chart-query` are not in the `permission` enum. | routing | Two enum cases. | **Before the freeze** (changes an enum) |
+| G4 | **Time-based layers.** Stage 4 §9.2 says features may carry a time range; `feature` has none. | routing (isochrones, boat on route) | A new `set-timed-layer` function taking a new record (feature plus `from-ms`, `to-ms`). | In 1.0 (isochrones need it) |
+| G7 | **Route drafts with names and times per point.** `route-data` is a name and points only; the engine's `Waypoint` has a name and a note. A weather route has an ETA per point. | routing | A new draft function with a richer record (points with name, note, ETA). | After 1.0 (ETAs go in the draft note until then) |
+| G11 | **One job on several instances** (parallel routing), named in stage 4 §6.3 but not designed. | routing | Host-side; a `jobs.fan-out` call later. | After 1.0 |
+| G12 | **Plugin sets chart time** ("show arrival"). | routing | `chart-time.set(utc-ms)` in a new interface; the time bar still shows "not now". | After 1.0 |
+| G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | In 1.0 |
 
 Also: `chart-query` (`check-segments`, `land-mask`), reserved in stage 4
 §7.5, is built in the main repo with routing, on the plugin worker pool

@@ -27,7 +27,10 @@ review. **(pending)** waits for the user's answer.
 - Weather is a **plugin** in **its own GitHub repo** (for example
   `dhruva-weather`), built against the published SDK like any outside
   author. The SDK, WIT and samples stay in `dhruva-nav`. (decided)
-- It ships **after** the plugin system ships as app 1.0. (decided)
+- **Version 1.0 ships the plugin system together with the weather and
+  routing plugins**, so there is something to install on day one
+  (decided by the user, 2026-12-22; this replaces "weather and routing
+  ship after 1.0"). Stage 5 is therefore part of 1.0.
 - **Safety features never depend on a plugin or the internet.** Nothing
   here touches the anchor watch, MOB, route following or alarms. (decided)
 - The engine's weather pieces (field store, field renderers, chart time,
@@ -381,25 +384,28 @@ for each: **must it land in stage 4 before the API freezes, or can it wait**
 The rule (stage 4 §7.1, R3.1): after the freeze, an existing record, enum
 or variant never changes. Adding a **case** to an enum or variant, or a
 **field** to a record, is breaking. New interfaces, functions and types can
-be added at any time with `@since`. So "before 1.0" below means: it changes
-a type that 1.0 already has.
+be added at any time with `@since`.
 
-Whether the freeze is at app 1.0 or at the end of stage 5 is **pending**
-(asked; recommended: freeze at app 1.0, with the "before 1.0" rows done).
+**The API freezes at 1.0, and 1.0 ships with weather and routing**
+(decided by the user, 2026-12-22). So the freeze comes after stage 5, and
+both plugins prove the API before it is fixed. In the table:
+- **Before the freeze**: changes a type, so it must be in 1.0 or never;
+- **In 1.0**: additive, but the first weather or routing release needs it;
+- **After 1.0**: additive and not needed by the first release.
 
 | # | Gap | Who needs it | What to add | When |
 |---|---|---|---|---|
-| G1 | **Big data across the host boundary.** Every host message is capped at about 1.9 MiB (`MAX_HOST_MSG_BODY`), but `fields.publish(meta, list<grid>)` and `read-grid` are single calls. A 30° × 30° box at 0.25° with u/v over 40 steps is about 4.7 MB. | both | Split into parts by the host, as layers already are (`LayerPart`): the guest call stays one call. Same for any future big reply. Also a per-call limit stated in the WIT docs. | Stage 5 (host and protocol; `fields` is a new interface) |
-| G3 | **Chart time events.** `time-events` is reserved, but the plugin cannot say it wants them (`event-kind` is closed) and `on-event` takes the closed `event` variant. | both | `chart-time` and `fields-changed` cases in `event-kind`; a new guest export `on-time-event` in a new interface (new exports are additive). | **Before 1.0** (the `event-kind` cases); the rest stage 5 |
-| G5 | **The `fields` interface itself**, before it is made stable: a fixed quantity list with units (today a string); height or level (10 m wind, 2 m air); dataset id grouping fields of one file; the publisher stamped by the engine, not sent by the plugin; longitudes −180…180 and antimeridian handling; replacing and removing a field; limits (fields per plugin, cells per grid, bytes per plugin in the store). | both | Change the reserved `fields` interface (it is `@unstable`, so it may change). | Stage 5, before `fields` leaves `@unstable` |
-| G6 | **Panel units.** The panel `quantity` enum has no wind angle relative to the boat (TWA must not be shown as a true bearing, and must never be converted to magnetic), no height in m (waves), no rain rate, no percent, no m/s. | both | Cases `angle-rel-deg`, `height-m`, `rain-mm-h`, `percent`, `speed-ms`. | **Before 1.0** (changes an enum) |
-| G8 | **Picking an area on the chart.** The panel can pick a point (`ui-position`) but not a box, and a plugin cannot read the visible chart area. | weather | A `ui-area` widget case and a `set-area` action, or a `view` interface with the visible box. | **Before 1.0** for the widget (changes `ui-kind` and `ui-action`); a `view` interface can wait |
-| G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). The project's plugins install from files (decided 2026-12-22), so the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | Can wait for the app release before weather ships; not a WIT change |
-| G10 | **Jobs a plugin starts itself, and timers.** Jobs start only from a person's command. Auto-refresh of forecasts and "re-route when a new forecast arrives" need a timer and a self-started job. | weather (later), routing (later) | A `timers` interface and `jobs.start`, bounded (one timer per plugin, at least 15 min apart). | Can wait (additive; not needed for the first release) |
-| G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
-| G14 | **Downloads on slow links.** The broker ends any download after 10 minutes; one grib.bosun.io file can take 30 minutes on a satellite phone (§5.4). | weather | Broker rule for downloads to a file: end only after 30 s with no bytes, or 60 minutes in all. Engine policy, no WIT change. | Can wait (engine only); wanted before the weather release |
-| G15 | **Field store budget.** Stage 4 §6.6 leaves the store's budget to stage 5. | both | 256 MiB on disk in app cache, 64 MiB in RAM on Linux; 128 MiB on disk, 32 MiB in RAM on Android; per plugin at most half (my call). | Stage 5 (engine) |
-| G16 | **Servers the user adds.** A plugin may reach only the hosts in its manifest. User-added weather servers need the user to allow one more host at run time. | weather (later) | A `net.request-host(host, reason)` call: the engine shows a screen like the install screen, stores the yes per plugin, and the user can take it back in Settings → Plugins. HTTPS and address rules unchanged. | Can wait (additive); not in the first weather release |
+| G1 | **Big data across the host boundary.** Every host message is capped at about 1.9 MiB (`MAX_HOST_MSG_BODY`), but `fields.publish(meta, list<grid>)` and `read-grid` are single calls. A 30° × 30° box at 0.25° with u/v over 40 steps is about 4.7 MB. | both | Split into parts by the host, as layers already are (`LayerPart`): the guest call stays one call. Same for any future big reply. Also a per-call limit stated in the WIT docs. | In 1.0 (host and protocol; `fields` is a new interface) |
+| G3 | **Chart time events.** `time-events` is reserved, but the plugin cannot say it wants them (`event-kind` is closed) and `on-event` takes the closed `event` variant. | both | `chart-time` and `fields-changed` cases in `event-kind`; a new guest export `on-time-event` in a new interface (new exports are additive). | **Before the freeze** (the `event-kind` cases); the rest in 1.0 |
+| G5 | **The `fields` interface itself**, before it is made stable: a fixed quantity list with units (today a string); height or level (10 m wind, 2 m air); dataset id grouping fields of one file; the publisher stamped by the engine, not sent by the plugin; longitudes −180…180 and antimeridian handling; replacing and removing a field; limits (fields per plugin, cells per grid, bytes per plugin in the store). | both | Change the reserved `fields` interface (it is `@unstable`, so it may change). | **Before the freeze** (`fields` leaves `@unstable` in 1.0) |
+| G6 | **Panel units.** The panel `quantity` enum has no wind angle relative to the boat (TWA must not be shown as a true bearing, and must never be converted to magnetic), no height in m (waves), no rain rate, no percent, no m/s. | both | Cases `angle-rel-deg`, `height-m`, `rain-mm-h`, `percent`, `speed-ms`. | **Before the freeze** (changes an enum) |
+| G8 | **Picking an area on the chart.** The panel can pick a point (`ui-position`) but not a box, and a plugin cannot read the visible chart area. | weather | A `ui-area` widget case and a `set-area` action, or a `view` interface with the visible box. | **Before the freeze** for the widget (changes `ui-kind` and `ui-action`); a `view` interface after 1.0 |
+| G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). The project's plugins install from files (decided 2026-12-22), so the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | In 1.0 (engine install rule; not a WIT change) |
+| G10 | **Jobs a plugin starts itself, and timers.** Jobs start only from a person's command. Auto-refresh of forecasts and "re-route when a new forecast arrives" need a timer and a self-started job. | weather (later), routing (later) | A `timers` interface and `jobs.start`, bounded (one timer per plugin, at least 15 min apart). | After 1.0 |
+| G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | In 1.0 (needed when stage 5 starts; not a WIT change) |
+| G14 | **Downloads on slow links.** The broker ends any download after 10 minutes; one grib.bosun.io file can take 30 minutes on a satellite phone (§5.4). | weather | Broker rule for downloads to a file: end only after 30 s with no bytes, or 60 minutes in all. Engine policy, no WIT change. | In 1.0 (engine only) |
+| G15 | **Field store budget.** Stage 4 §6.6 leaves the store's budget to stage 5. | both | 256 MiB on disk in app cache, 64 MiB in RAM on Linux; 128 MiB on disk, 32 MiB in RAM on Android; per plugin at most half (my call). | In 1.0 (engine) |
+| G16 | **Servers the user adds.** A plugin may reach only the hosts in its manifest. User-added weather servers need the user to allow one more host at run time. | weather (later) | A `net.request-host(host, reason)` call: the engine shows a screen like the install screen, stores the yes per plugin, and the user can take it back in Settings → Plugins. HTTPS and address rules unchanged. | After 1.0 |
 
 Routing's gaps (G2 permissions, G4 time-based layers, G7 timed route
 drafts, G11 parallel jobs, G12 setting chart time, and `chart-query`)
@@ -529,8 +535,7 @@ before or beside the plugin repos:
 | A core alarm sounds | No effect: alarms never wait on plugins (stage 4) |
 ## 10. Questions for the user
 
-Asked one at a time through the coordinator; answers are written in here
-as they come.
+Asked one at a time; all answered on 2026-12-22.
 
 1. **Which sources** to offer (§3.2). **Decided 2026-12-22:** NOAA
    (default) and ECMWF from grib.bosun.io, labelled as a community
@@ -545,9 +550,9 @@ as they come.
 4. **Bundled or installed** (§7.6). **Decided 2026-12-22:** installed
    from the repo's GitHub Releases, not bundled; the app accepts the
    reserved id when signed by a shipped project key (G9).
-5. **When the plugin API freezes:** at app 1.0 (with G3, G6, G8 and
-   routing's G2 done in stage 4 first) or at the end of stage 5?
-   (pending; recommended: at app 1.0)
+5. **When the plugin API freezes** (§6). **Decided 2026-12-22:** at 1.0,
+   and 1.0 ships the plugin system with the weather and routing plugins,
+   so the freeze comes after both have used the API.
 
 Settled without asking (my calls, can change): weather works fully
 offline from downloaded files and from GRIB files the user opens (§5.4);
