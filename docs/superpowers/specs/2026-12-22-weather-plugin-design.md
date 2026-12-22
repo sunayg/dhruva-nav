@@ -70,54 +70,69 @@ publishes them. The engine draws them (stage 4 §5.3 (c), §9.3).
 
 ## 3. Weather plugin: sources
 
-### 3.1 What is out there (W1)
+### 3.1 What is out there (W1, W4)
 
-| Source | Reached by | Crops area on the server | Format | Terms | Fits the broker? |
+**Correction (2026-12-22, from the user):** a first draft said ECMWF could
+only be had as whole-world files (about 100 MB for 5 days). That is true
+of ECMWF's own server, but OpenCPN's GRIB plugin gets ECMWF and other
+models **already cut to the area** from a volunteer server,
+`grib.bosun.io` (W4). Checked: ECMWF IFS 0.25°, 5 days, a 10° × 10° box
+came back as one 580 KB GRIB2 file.
+
+| Source | Reached by | Crops area | Models | Terms | Fits the broker? |
 |---|---|---|---|---|---|
-| **NOAA NOMADS GRIB filter**: GFS 0.25° (wind, gust, pressure, rain, air temperature, CAPE, cloud) and GFS-Wave 0.25° (wave height, direction, period) | `https://nomads.ncep.noaa.gov/cgi-bin/filter_*.pl`, no account. One request is one forecast step, with the area and variables in the query (tested) | **Yes** | GRIB2, repacked as simple packing (W3) | US government work, no licence statement found (W1 §1). Rate limit: 120 requests a minute per address across NWS sites; addresses that go over may be blocked (NWS notice 2021) | **Yes.** A 10° × 10° box is about 2.6 KB per field per step; 5 days at 3 h of wind, pressure, gust and rain is about 0.5 MB in 41 requests |
-| **ECMWF open data**: IFS 0.25° (wind, gust, pressure, rain, air temperature; waves) | `https://data.ecmwf.int/forecasts/...`, no account. A `.index` file per step gives each field's byte range (tested) | **No**: whole-globe fields, 300–750 KB each | GRIB2, CCSDS packing (W3) | CC BY 4.0 plus ECMWF terms: attribution required | **Yes, per field by `Range`**, but large: 5 days at 3 h of 4 fields is about 100 MB |
-| DWD ICON open data | `https://opendata.dwd.de/...` | No; global files 3.9 MB per field and step; icosahedral grid | GRIB2 | CC BY 4.0 for some data; ICON terms not confirmed | No: too big, needs regridding from icosahedral |
-| Open-Meteo | JSON API | Yes | **No GRIB** | CC BY 4.0, non-commercial only, call limits | No (not GRIB; terms bar commercial users) |
-| Saildocs, zyGrib (what OpenCPN's grib_pi "Request" uses) | E-mail | Yes | GRIB | Saildocs free; zyGrib needs an account | No (e-mail); users can open the files they mail back (§5.4) |
-| XyGrib / OpenGribs server | HTTPS | — | GRIB | CC BY-NC-SA 4.0 | No: non-commercial terms clash with a GPL app anyone may sell |
-| Copernicus Marine (currents, waves) | Account | Yes | NetCDF, Zarr | Free with account | No (not GRIB, needs login) |
-
-Surface **currents**: no keyless GRIB source over HTTPS was confirmed
-(NOMADS lists RTOFS, but its filter was not found, W1 §1). Currents come
-from GRIB files the user opens in the first release. Finding a current
-source is a task for the plan (§11).
+| **grib.bosun.io** ("OpenCPN world forecast", run by a volunteer) | `https://grib.bosun.io/grib?model=…&latmin=…&latmax=…&lonmin=…&lonmax=…&length=…&encoding=ccsds`, no account; `/models` lists models and the latest run (tested) | **Yes**, and cuts the forecast length | ECMWF IFS 0.25° and 0.1°, ECMWF AIFS, DWD ICON 0.25° and 0.125° (regridded to lat/lon), NOAA GFS 0.25°, ECCC GDPS, Météo-France ARPEGE, **currents**: NOAA RTOFS 0.25° and 0.1°, Copernicus SMOC (with tides) | Each model's own licence, listed on the server (CC BY 4.0 for ECMWF and DWD; public domain for NOAA; ECCC end-use licence; Etalab 2.0 for ARPEGE; Copernicus Marine licence). Best effort, no guarantees. **The operator asks to be told before other software points at it**, as the API may change. Fair use: ask only for what you need, don't poll. Limits: 20,000 square degrees for 72 h or more | **Yes.** One request, one file, written to the folder |
+| **NOAA NOMADS GRIB filter**: GFS 0.25° and GFS-Wave 0.25° | `https://nomads.ncep.noaa.gov/cgi-bin/filter_*.pl`, no account; one request per forecast step (tested) | **Yes** | GFS, GFS-Wave (waves) | US government data. 120 requests a minute per address across NWS sites; over that, addresses may be blocked (NWS notice 2021) | **Yes.** About 2.6 KB per field per step for a 10° box |
+| Regional fixed files listed in OpenCPN's `sources.json` (W4) | HTTPS, fixed areas | Fixed areas | MET.NO (Norway: weather, current, waves), HARMONIE (Netherlands), BSH (German currents), Copernicus Baltic currents | Per provider | Yes; later |
+| ECMWF's own open-data server | `data.ecmwf.int`, byte ranges | **No**: whole-world fields | ECMWF | CC BY 4.0 | Too big (about 100 MB for 5 days); not needed while grib.bosun.io cuts it |
+| DWD's own server | `opendata.dwd.de` | No; icosahedral grid | ICON | CC BY 4.0 | No: too big; grib.bosun.io regrids it |
+| Open-Meteo | JSON API | Yes | many | Non-commercial only | No: not GRIB |
+| Saildocs, zyGrib | E-mail | Yes | GFS and others | Free; zyGrib needs an account | No (e-mail); the files they mail back can be opened (§5.4) |
+| XyGrib / OpenGribs server | **HTTP** only in OpenCPN's code | Yes | several | CC BY-NC-SA 4.0 | No: plain HTTP, and non-commercial terms |
+| Copernicus Marine directly | Account | Yes | currents, waves | Free with account | No: NetCDF, needs a login (grib.bosun.io serves SMOC as GRIB) |
 
 ### 3.2 Sources in the first release
 
-- **NOAA NOMADS, GFS 0.25° and GFS-Wave 0.25°: the default** (my call).
-  It crops on the server, each reply is tiny, it needs no account, and its
-  terms are the plainest. Hosts in the manifest:
-  `nomads.ncep.noaa.gov` only.
-- **ECMWF open data, IFS 0.25°: offered, not default** (my call). A second
-  model is worth having in port on Wi-Fi. The panel shows its size before
-  download (it cannot crop), and the field's Overlays row and the panel
-  show "ECMWF, CC BY 4.0" as the licence asks. Host:
-  `data.ecmwf.int`.
-- Later: DWD ICON (needs regridding), a current source, and any source a
-  user asks for, as a plugin update (new hosts are shown again at
-  install, stage 4 §8.3).
+(pending: the user's choice, §10 question 1)
+
+Recommended:
+- **grib.bosun.io as the main source**, for every model it serves,
+  currents included. One request per download, cut to area and length,
+  CCSDS packing. Host: `grib.bosun.io`. **Before release, the project
+  writes to its operator** (as the server asks), says what Dhruva will
+  send and how often, and gets an OK. If the operator says no, the plugin
+  ships with NOMADS only.
+- **NOAA NOMADS (GFS and GFS-Wave) as a second path**, used for GFS and
+  waves when grib.bosun.io is down or answers "outdated". Host:
+  `nomads.ncep.noaa.gov`.
+- **Default model:** ECMWF IFS 0.25° through grib.bosun.io (my call:
+  widely held to be the better global model, and what OpenCPN offers
+  first); GFS one tap away.
+- Later, as plugin updates: the regional fixed-file sources (MET.NO,
+  HARMONIE, BSH, Baltic), each with its host shown again at install
+  (stage 4 §8.3).
+
+Every field shows its source and licence in its Overlays row and in the
+panel ("ECMWF IFS, CC BY 4.0"), as the licences ask.
 
 ### 3.3 Being a good client
 
-- **Pacing:** at most one request a second to NOMADS (60 a minute, half
-  the stated limit), whatever the number of users on one boat (my call).
-  On HTTP 429 or 403 the job stops and says which source refused; it never
-  retries in a loop.
-- **Checking:** the NOMADS filter answers a bad request with HTTP 200 and
-  an HTML page (W1 §1), so every reply must start with `GRIB`, or it is
-  refused and the error shown.
-- **Latest run:** the plugin picks the newest cycle (00, 06, 12, 18 UTC)
-  whose files exist, by asking for the last step it needs first; if that
-  is not there yet it falls back one cycle.
-- **User-Agent:** the broker's own (no user data in it).
-- The source list (hosts, URL shapes, steps, parameters, licences) is a
-  data file inside the plugin, so fixing a URL is a plugin update, not an
-  app update.
+- **grib.bosun.io:** check `/models` before a download; download again
+  only when `lastrun` changes; never poll on a timer (auto-refresh, if it
+  comes, checks `/models` at most once an hour). A 400 answer's plain text
+  is shown to the user, as the API asks ("requested area is too large").
+  Allow up to a minute for the server to prepare a large file.
+- **NOMADS:** at most one request a second (half the stated limit). The
+  filter answers a bad request with HTTP 200 and an HTML page (W1 §1).
+- **Every reply must start with `GRIB`**, or it is refused and the error
+  shown.
+- On HTTP 429 or 403 the job stops and names the source; it never retries
+  in a loop.
+- **User-Agent:** the broker's own, naming Dhruva and its version (so an
+  operator can see who is calling), and no user data.
+- The source list (hosts, URL shapes, models, limits, licences) is a data
+  file inside the plugin, so fixing a URL is a plugin update, not an app
+  update.
 
 ---
 
@@ -135,7 +150,7 @@ is.
 | Compression around the file | `.gz`, `.bz2` | — |
 | GRIB2 grids (section 3) | **3.0** regular lat/lon (both sources, W3) | 3.40 Gaussian, 3.10 Mercator, 3.30 Lambert, regridded to lat/lon (grib_pi reads these, W2 §10) |
 | GRIB2 products (section 4) | 4.0 (instant), 4.8 (accumulated or max over a time: rain, gust), 4.1 and 4.11 (ensemble members read as the control or skipped) | other templates |
-| GRIB2 packing (section 5) | **5.0** simple (NOMADS, W3), **5.42** CCSDS (ECMWF, W3), 5.2 and 5.3 complex, 5.4 IEEE float | **5.40** JPEG2000 (grib_pi reads it with JasPer, W2 §10); 5.41 PNG (grib_pi does not read it either) |
+| GRIB2 packing (section 5) | **5.0** simple (NOMADS, W3), **5.42** CCSDS (grib.bosun.io with `encoding=ccsds`, ECMWF, W3), 5.2 and 5.3 complex, 5.4 IEEE float | **5.40** JPEG2000 (grib_pi reads it with JasPer, W2 §10); 5.41 PNG (grib_pi does not read it either) |
 | Bitmaps | 0 (present), 254, 255 | — |
 | GRIB1 | grid type 0 (lat/lon), simple packing, parameter table 2 | other grids |
 
@@ -246,14 +261,21 @@ As designed in stage 4 §9.4, built in stage 5 in the main repo:
   body goes straight to the plugin's folder and counts against its quota
   (stage 4 §10.2). The ~1.9 MB in-memory reply limit only matters for
   small requests (catalogues, index files), which fit easily.
-- **Small requests, not one big one.** Each request asks for one forecast
-  step (NOMADS) or one byte range of one step (ECMWF index files, §3), so
-  each reply is tens to hundreds of KB. This keeps each request far inside
-  the broker's 10-minute download deadline even on a slow link, lets the
-  job report progress per step ("12 of 41 steps, 1.8 MB"), and lets a
-  broken download resume: steps already on disk are not fetched again
-  (my call). The `Range` header is not on the broker's forbidden list, so
-  byte ranges work today.
+- **Request sizes.** A grib.bosun.io download is one file, cut to the
+  area and length (580 KB for 5 days of ECMWF over a 10° box). A NOMADS
+  download is one small request per forecast step, so each reply is a few
+  KB to tens of KB, progress shows per step ("12 of 41 steps") and a
+  broken download resumes: steps already on disk are not fetched again
+  (my call).
+- **Slow links.** The broker ends a download after 10 minutes (stage 4
+  §10.2). A 580 KB file takes about 30 minutes on a 2.4 kbit/s satellite
+  phone link. So the plugin splits a grib.bosun.io request that would take
+  longer than 5 minutes at the speed it last measured into area tiles,
+  one file each (my call), and the broker's rule is relaxed for downloads
+  to files: the 10-minute limit applies only while no bytes arrive for
+  30 s, up to 60 minutes in all (gap G14). Users on the slowest links
+  will often use Saildocs by e-mail instead; those files open as any
+  other (below).
 - **Cancel works** between requests (the job checks `is-cancelled`).
 - **HTTPS only, port 443, only manifest hosts** (stage 4 §10.2). The
   manifest lists exactly the hosts of the sources in §3. A source that
@@ -275,10 +297,7 @@ As designed in stage 4 §9.4, built in stage 5 in the main repo:
   (grid points × parameters × steps × bytes per point for the source's
   packing, with a 25% margin) before the user taps Download, and refuses
   above a hard ceiling the user sets (default 25 MB; my call), so nobody
-  runs up a satellite bill by mistake. ECMWF cannot crop, so its default
-  request is 2 days at 6 h of wind and pressure (about 18 MB); a longer
-  one shows its size and asks the user to raise the ceiling or take fewer
-  steps or fields.
+  runs up a satellite bill by mistake.
 
 ### 5.5 Choosing a download
 
@@ -305,15 +324,14 @@ picker, gap G8):
 |---|---|
 | Permissions | `network` (download forecasts), `files` (open a GRIB file), `routes-read` (area around the active route), `notices` (download finished or failed while the panel is closed) |
 | Not asked | `position`: the plugin never learns where the boat is |
-| Hosts | `nomads.ncep.noaa.gov`, `data.ecmwf.int` |
+| Hosts | `grib.bosun.io`, `nomads.ncep.noaa.gov` |
 | Memory | 256 MiB (decoding a large file) |
 | Storage | 256 MiB |
 
-Privacy: every NOMADS request sends the chosen area to NOAA, and an area
-around the active route says roughly where the boat is going. The panel
-says so under Download ("NOAA will see the area you ask for"). ECMWF
-downloads send no area (whole-globe fields). No user data goes in any
-header.
+Privacy: every download sends the chosen area to the server
+(grib.bosun.io or NOAA), and an area around the active route says roughly
+where the boat is going. The panel says so under Download ("grib.bosun.io
+will see the area you ask for"). No user data goes in any header.
 
 ---
 
@@ -342,7 +360,7 @@ Whether the freeze is at app 1.0 or at the end of stage 5 is **pending**
 | G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). If the project's plugins install from files (pending choice), the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | Can wait for the app release before weather ships; not a WIT change |
 | G10 | **Jobs a plugin starts itself, and timers.** Jobs start only from a person's command. Auto-refresh of forecasts and "re-route when a new forecast arrives" need a timer and a self-started job. | weather (later), routing (later) | A `timers` interface and `jobs.start`, bounded (one timer per plugin, at least 15 min apart). | Can wait (additive; not needed for the first release) |
 | G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
-| G14 | **Download size and time.** The broker allows 10 minutes per download, fine for small parts (§5.4). | weather | No change now. Revisit if a source cannot be split. | No gap today |
+| G14 | **Downloads on slow links.** The broker ends any download after 10 minutes; one grib.bosun.io file can take 30 minutes on a satellite phone (§5.4). | weather | Broker rule for downloads to a file: end only after 30 s with no bytes, or 60 minutes in all. Engine policy, no WIT change. | Can wait (engine only); wanted before the weather release |
 | G15 | **Field store budget.** Stage 4 §6.6 leaves the store's budget to stage 5. | both | 256 MiB on disk in app cache, 64 MiB in RAM on Linux; 128 MiB on disk, 32 MiB in RAM on Android; per plugin at most half (my call). | Stage 5 (engine) |
 
 Routing's gaps (G2 permissions, G4 time-based layers, G7 timed route
@@ -462,7 +480,8 @@ before or beside the plugin repos:
 
 | Case | What happens |
 |---|---|
-| Download fails part-way (no signal) | Parts on disk are kept; "Download stopped at step 12 of 41: no connection. Resume?" |
+| Download fails part-way (no signal) | Parts on disk (NOMADS steps, grib.bosun.io tiles) are kept; "Download stopped: no connection. Resume?" |
+| grib.bosun.io down, or a model "outdated" | Says so; offers GFS from NOMADS instead |
 | Source answers 403/429 (rate limit or block) | The job stops, waits no longer than the source's stated limit, and says which source refused; never retries in a loop |
 | GRIB file is damaged or uses an unsupported packing | Named and skipped ("gfs.grb2: message 7 uses PNG packing, not supported"); other messages in the file still load |
 | Storage quota full | The oldest dataset is offered for deletion; nothing is deleted without a tap |
@@ -474,8 +493,10 @@ Asked one at a time through the coordinator; answers are written in here
 as they come.
 
 1. **Which sources** to offer, and which is the default (§3.2).
-   (pending; recommended: NOAA GFS default, ECMWF offered with its size
-   shown)
+   (pending; first recommendation withdrawn after the user pointed to
+   OpenCPN's cut ECMWF downloads. Now recommended: grib.bosun.io as the
+   main source, with the operator's OK first; NOMADS as the second path;
+   ECMWF IFS as the default model)
 2. **What shows on the chart** in the first version (§5.2). (to ask)
 3. **How big a download may be** by default (§5.4). (to ask)
 4. **Bundled or installed:** is the weather plugin bundled with the app

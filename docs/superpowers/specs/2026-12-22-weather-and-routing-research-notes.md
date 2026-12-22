@@ -169,3 +169,48 @@ So the NOMADS path needs only simple packing; ECMWF open data needs a
 CCSDS (libaec) decoder. JPEG2000 (5.40) and complex packing (5.2, 5.3)
 are needed only for files users bring from elsewhere (raw NOMADS files,
 other providers).
+
+# W4. What OpenCPN's GRIB plugin downloads from (checked 2026-12-22)
+
+Prompted by the user: OpenCPN gets ECMWF cut to an area. Read from
+`OpenCPN/OpenCPN` master, `plugins/grib_pi`:
+
+- `src/grib_request_dlg.cpp` `OnWorldDownload`: the "OpenCPN world
+  forecast" tab builds
+  `https://grib.bosun.io/grib?model=<name>&latmin=&latmax=&lonmin=&lonmax=&length=<h>&encoding=ccsds`
+  for the area of the main chart view and downloads it with
+  `OCPN_downloadFileBackground`. Its help text: a free service run by a
+  volunteer, best effort, no guarantees; sources ECMWF (CC BY 4.0), DWD,
+  NOAA, ECCC, Météo-France; SMOC currents from Copernicus Marine.
+- `data/models.json` (last changed 2026-10-23, "Update the ECMWF model
+  for new resolution and length available"): ecmwf0p25, ecmwf0p1,
+  ecmwfaifs0p25, dwdicon0p25, dwdicon0p125, gfs0p25, gdps0p15,
+  arpege0p25, rtofs0p25, rtofs0p1, smoc0p083, each with resolution and
+  maximum length.
+- `data/sources.json`: fixed regional files: MET.NO (`api.met.no`
+  gribfiles: weather, current, waves for Norwegian areas), HARMONIE
+  (`euroszeilen.utwente.nl`, Dutch waters), BSH currents
+  (`filebox.bsh.de`), Copernicus Baltic currents (`marcelrv.github.io`).
+- The XyGrib tab uses `http://grbsrv.opengribs.org/getmygribs2.php`
+  (plain HTTP).
+
+The server itself (`https://grib.bosun.io/`, `/api`, read 2026-12-22):
+- "please first let me know at info_at_bosun_io as everything may and
+  probably will change around here"; the API page repeats it.
+- `GET /grib`: model, latmin, latmax, lonmin, lonmax (−180…180; date line
+  by lonmin > lonmax), length (h; 999 = longest), encoding `jpeg`
+  (default) or `ccsds`. Native model resolution. 400 answers carry a
+  plain-text reason to show the user.
+- Limits: 72 h or more limited to 20,000 square degrees; ECMWF 0.1° and
+  SMOC have their own area × hours limits.
+- `GET /models`: JSON with name, title, resolution, maxlength, lastrun,
+  processed, status (`ok` or `outdated`).
+- Fair use: only the area and length needed, no polling (check `lastrun`
+  and download again only when it changes), allow up to a minute for a
+  large file.
+- Licences listed per provider: ECMWF CC BY 4.0; DWD CC BY 4.0 (ICON
+  regridded to lat/lon); NOAA public domain (RTOFS regridded); ECCC
+  Data Server End-use Licence; Météo-France Etalab Open Licence 2.0;
+  Copernicus Marine licence (SMOC).
+- Test: `model=ecmwf0p25`, 40–50°N, 10°W–0°, `length=120`,
+  `encoding=ccsds` → HTTP 200, 580,440 bytes, starts with `GRIB`.
