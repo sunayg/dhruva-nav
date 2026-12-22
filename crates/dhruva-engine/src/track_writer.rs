@@ -72,6 +72,12 @@ struct State {
     /// the writer then drops its connection and opens the file again.
     available: bool,
     generation: u64,
+    /// The newest generation the writer has seen and let go of its old
+    /// connection for.
+    acked_generation: u64,
+    /// The engine is closing. Set under the lock, so a writer that is about
+    /// to wait sees it and does not miss the wake-up.
+    stopping: bool,
 }
 
 pub(crate) struct TrackQueue {
@@ -96,6 +102,8 @@ impl TrackQueue {
                 drop_logged_at: None,
                 available: true,
                 generation: 0,
+                acked_generation: 0,
+                stopping: false,
             }),
             work: Condvar::new(),
             done: Condvar::new(),
@@ -162,14 +170,35 @@ impl TrackQueue {
     }
 
     /// The data slot changed: `available` says whether main may be written.
-    /// Every call starts a new generation, so the writer opens the file
-    /// again. While unavailable, ops stay queued.
-    pub(crate) fn set_available(&self, available: bool) {
+    /// Every call starts a new generation (returned), so the writer opens
+    /// the file again. While unavailable, ops stay queued.
+    pub(crate) fn set_available(&self, available: bool) -> u64 {
         let mut st = self.state();
         st.available = available;
         st.generation += 1;
+        let g = st.generation;
         drop(st);
         self.work.notify_all();
+        g
+    }
+
+    /// Wait until the writer has dropped its connection for generation `g`
+    /// (or a newer one): it no longer holds the old file. False on timeout
+    /// (the writer is busy on the file, or is not running).
+    pub(crate) fn wait_released(&self, g: u64, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.state();
+        while st.acked_generation < g {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            st = self
+                .done
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
     }
 
     /// Wait until every op accepted so far is written. False on timeout (the
@@ -191,12 +220,44 @@ impl TrackQueue {
         true
     }
 
-    /// Wake the writer (the engine is closing).
+    /// Tell the writer the engine is closing, and wake it. The flag is set
+    /// under the lock, so a writer that has just looked at its channel and
+    /// is about to wait sees it and does not sleep through the wake-up.
     pub(crate) fn wake(&self) {
-        // Taking the lock first makes sure the writer is either not yet
-        // waiting (and will see the closed channel) or is woken.
-        drop(self.state());
+        self.state().stopping = true;
         self.work.notify_all();
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.state().stopping
+    }
+
+    /// The writer let go of its connection for generation `g`.
+    fn ack(&self, g: u64) {
+        let mut st = self.state();
+        if st.acked_generation < g {
+            st.acked_generation = g;
+        }
+        drop(st);
+        self.done.notify_all();
+    }
+
+    /// Wait up to `d` after a failure. Ends early when the slot changes
+    /// (a generation other than `generation`) or the engine closes; new ops
+    /// do not end it, or each point would be a retry.
+    fn pause(&self, d: Duration, generation: u64) {
+        let deadline = Instant::now() + d;
+        let mut st = self.state();
+        while st.generation == generation && !st.stopping {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            st = self
+                .work
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Up to `BATCH` ops from the front, left in the queue, with whether
@@ -204,7 +265,7 @@ impl TrackQueue {
     /// second) while there is nothing to do.
     fn peek_batch(&self, wait: bool) -> (Vec<TrackOp>, bool, u64) {
         let mut st = self.state();
-        if wait && (st.ops.is_empty() || !st.available) {
+        if wait && !st.stopping && (st.ops.is_empty() || !st.available) {
             st = self
                 .work
                 .wait_timeout(st, Duration::from_secs(1))
@@ -252,11 +313,12 @@ pub(crate) fn spawn_writer(
 }
 
 fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
+    // `store_gen` 0 is the queue's first generation.
     let mut store: Option<Store> = None;
     let mut store_gen = 0;
     let mut drain_until: Option<Instant> = None;
     loop {
-        let stopping = !matches!(stop.try_recv(), Err(TryRecvError::Empty));
+        let stopping = !matches!(stop.try_recv(), Err(TryRecvError::Empty)) || q.is_stopping();
         if stopping {
             let until = *drain_until.get_or_insert_with(|| Instant::now() + DRAIN_LIMIT);
             if q.len() == 0 || Instant::now() >= until {
@@ -274,6 +336,7 @@ fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
         if generation != store_gen {
             store = None;
             store_gen = generation;
+            q.ack(generation);
         }
         if batch.is_empty() {
             continue;
@@ -287,7 +350,7 @@ fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
                 Ok(s) => store = Some(s),
                 Err(e) => {
                     eprintln!("dhruva: track points not written (will retry): {e}");
-                    let _ = stop.recv_timeout(q.retry());
+                    q.pause(q.retry(), generation);
                     continue;
                 }
             }
@@ -300,7 +363,7 @@ fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
                     break;
                 }
                 eprintln!("dhruva: track points not written (will retry): {e}");
-                let _ = stop.recv_timeout(q.retry());
+                q.pause(q.retry(), generation);
             }
         }
     }
@@ -459,6 +522,49 @@ mod tests {
         drop(tx);
         q.wake();
         h.join().unwrap();
+    }
+
+    #[test]
+    fn idle_writer_stops_at_once() {
+        // The stop signal and the wake-up can cross: a writer that has just
+        // looked at the channel must not wait a second for the wake-up.
+        let (_d, db) = setup();
+        for _ in 0..50 {
+            let q = Arc::new(TrackQueue::new());
+            let (tx, rx) = mpsc::channel();
+            let h = spawn_writer(q.clone(), db.clone(), rx).unwrap();
+            drop(tx);
+            q.wake();
+            let t = Instant::now();
+            h.join().unwrap();
+            assert!(
+                t.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                t.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn writer_lets_go_of_the_file_when_the_slot_goes() {
+        let (_d, db) = setup();
+        let q = Arc::new(TrackQueue::new());
+        let (tx, rx) = mpsc::channel();
+        let h = spawn_writer(q.clone(), db, rx).unwrap();
+        q.push(start_op(Uuid::new_v4()));
+        assert!(q.flush(Duration::from_secs(20)));
+        let g = q.set_available(false);
+        assert!(q.wait_released(g, Duration::from_secs(2)), "acknowledged");
+        drop(tx);
+        q.wake();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn release_is_not_acknowledged_without_a_writer() {
+        let q = TrackQueue::new();
+        let g = q.set_available(false);
+        assert!(!q.wait_released(g, Duration::from_millis(50)));
     }
 
     #[test]

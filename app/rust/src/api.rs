@@ -1324,7 +1324,11 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
-            EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
+            // The app reloads its lists on both; the strip itself comes in
+            // a later task (`data_store_error`).
+            EngineEvent::DataChanged | EngineEvent::DataStore(_) => {
+                d.kind = EngineEventKind::DataChanged
+            }
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
         }
         d

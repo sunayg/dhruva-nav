@@ -124,9 +124,11 @@ fn copy_into_new(
     }
     if !paired {
         for (k, v) in main.safety_keys()? {
+            // A key already here was written by this run, while main was not
+            // yet open: it is newer than main's, so it stays.
             tx.execute(
                 "INSERT INTO state (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = ?2",
+                 ON CONFLICT(key) DO NOTHING",
                 params![k, v],
             )?;
         }

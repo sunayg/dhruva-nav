@@ -1521,3 +1521,326 @@ fn clearing_the_suspended_route_removes_follow_suspended_when_activating_anew() 
     e.tick();
     assert_eq!(safety_value(&dir, "follow_suspended"), None);
 }
+
+// Task 8: the engine opens and runs its alarms when main is broken.
+
+const CORRUPT_PREFIX: &str = "Marks, routes and tracks could not be opened: ";
+const CORRUPT_SUFFIX: &str = ". The file has not been changed.";
+
+fn file_hash(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::fs::read(path).unwrap().hash(&mut h);
+    h.finish()
+}
+
+/// Replace main (and its side files) with pseudo-random bytes; returns the
+/// file's hash.
+fn corrupt_main(dir: &TempDir) -> u64 {
+    let main = main_path(dir);
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    }
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let bytes: Vec<u8> = (0..20_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    std::fs::write(&main, bytes).unwrap();
+    file_hash(&main)
+}
+
+/// Open on a data folder whose main is broken; waits for the first try at
+/// main to end.
+fn open_broken(dir: &TempDir, clock: &FakeClock) -> Engine {
+    let e = Engine::open(config(dir.path(), clock)).expect("open succeeds without main");
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+    e
+}
+
+fn bad_files(dir: &TempDir) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("dhruva.sqlite.bad-")
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn main_corrupt_engine_opens_and_watches_restore() {
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    let st = active(e.mark_mob());
+    let id = st.marks[0].id;
+    drop(e);
+    let hash = corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert_eq!(e.boat_gps(), Some(true));
+    assert_eq!(active(e.mob_state()).marks[0].id, id);
+    let err = e.data_store_error().expect("main is unavailable");
+    assert!(err.can_start_new);
+    assert!(err.message.starts_with(CORRUPT_PREFIX), "{}", err.message);
+    assert!(err.message.ends_with(CORRUPT_SUFFIX), "{}", err.message);
+    // The chart scan says why it could not settle its group.
+    assert!(
+        e.chart_errors().iter().any(|(_, m)| m == &err.message),
+        "{:?}",
+        e.chart_errors()
+    );
+    // Lists give the reason, not an empty answer.
+    assert!(matches!(
+        e.list_waypoints(),
+        Err(dhruva_engine::EngineError::DataUnavailable(m)) if m == err.message
+    ));
+    drop(e);
+    assert_eq!(file_hash(&main_path(&dir)), hash, "the file is untouched");
+}
+
+#[test]
+fn writes_refused_while_main_corrupt() {
+    use dhruva_engine::EngineError::DataUnavailable;
+    let (dir, clock, e) = setup();
+    drop(e);
+    let hash = corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    let wp = route_of("x").points[0].clone();
+    assert!(matches!(e.save_waypoint(&wp), Err(DataUnavailable(_))));
+    assert!(matches!(
+        e.save_route(&route_of("r")),
+        Err(DataUnavailable(_))
+    ));
+    assert!(matches!(e.start_track("t"), Err(DataUnavailable(_))));
+    assert!(matches!(
+        e.gpx_import(
+            &dir.path().join("none.gpx"),
+            &dhruva_engine::GpxSelection::default()
+        ),
+        Err(DataUnavailable(_))
+    ));
+    assert!(matches!(e.set_chart_detail(1), Err(DataUnavailable(_))));
+    drop(e);
+    assert_eq!(file_hash(&main_path(&dir)), hash);
+}
+
+#[test]
+fn follow_works_with_main_corrupt() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let hash = corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Following Harbour run (restored)")
+    );
+    e.push_fix(fix_at(at(15.55), &clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (1, "B"));
+    // Deleting the route is refused and following goes on.
+    assert!(matches!(
+        e.delete_route(r.id),
+        Err(dhruva_engine::EngineError::DataUnavailable(_))
+    ));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert!(safety_value(&dir, "follow").is_some());
+    e.push_fix(fix_at(at(15.65), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 2);
+    drop(e);
+    assert_eq!(file_hash(&main_path(&dir)), hash);
+}
+
+#[test]
+fn start_new_data_file_keeps_bad_and_pairs() {
+    let (dir, clock, e) = setup();
+    // On a healthy main the button does nothing.
+    assert!(matches!(
+        e.start_new_data_file(),
+        Err(dhruva_engine::EngineError::InvalidInput(_))
+    ));
+    arm(&e, &clock);
+    drop(e);
+    let hash = corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    let rx = e.subscribe();
+    // A MOB while main is down: its track waits in the queue.
+    let track = {
+        e.push_fix(fix_at(pos(), &clock));
+        e.mark_mob();
+        e.recording_track().expect("the press starts a track")
+    };
+    for i in 0..5 {
+        clock.advance(1);
+        let p = LatLon {
+            lat: pos().lat + f64::from(i) * STEP_15M_DEG,
+            lon: pos().lon,
+        };
+        e.push_fix(fix_at(p, &clock));
+    }
+    e.start_new_data_file().unwrap();
+    assert_eq!(e.data_store_error(), None);
+    let events = common::drain(&rx);
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataStore(None)));
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataChanged));
+    // The old file is kept as it was, under its new name.
+    let bad = bad_files(&dir);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_eq!(file_hash(&bad[0]), hash);
+    // The new one is paired with the safety file.
+    let id = Connection::open(safety_path(&dir))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+    assert_eq!(main_setting(&dir, "safety_store_id"), Some(id));
+    assert_eq!(e.list_waypoints().unwrap().len(), 0);
+    // What was queued, and what is recorded now, lands in the new file.
+    clock.advance(1);
+    e.push_fix(fix_at(
+        LatLon {
+            lat: pos().lat + 9.0 * STEP_15M_DEG,
+            lon: pos().lon,
+        },
+        &clock,
+    ));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert!(point_count(&dir, track) >= 5, "the queued points arrived");
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    drop(e);
+    assert_eq!(file_hash(&bad[0]), hash, "nothing was written to .bad");
+}
+
+#[test]
+fn main_missing_after_pairing_makes_new_with_notice() {
+    let (dir, clock, e) = setup();
+    // A fresh install says nothing.
+    assert_eq!(e.take_data_notice(), None);
+    e.save_waypoint(&route_of("x").points[0]).unwrap();
+    arm(&e, &clock);
+    drop(e);
+    let main = main_path(&dir);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    }
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.data_store_error(), None);
+    assert_eq!(
+        e.take_data_notice().as_deref(),
+        Some("Marks, routes and tracks file was missing; a new one was started.")
+    );
+    assert_eq!(e.take_data_notice(), None, "given once");
+    assert!(main.exists());
+    assert_eq!(e.list_waypoints().unwrap().len(), 0);
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    let id = Connection::open(safety_path(&dir))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+    assert_eq!(main_setting(&dir, "safety_store_id"), Some(id));
+}
+
+#[test]
+fn main_locked_at_open_watches_first() {
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    e.save_waypoint(&route_of("x").points[0]).unwrap();
+    drop(e);
+    let main_lock = lock(&main_path(&dir));
+    let releaser = std::thread::spawn(move || {
+        // The test's own clock: main is locked for 6 s in all.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        main_lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let t = Instant::now();
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(
+        t.elapsed().as_secs_f64() < 1.0,
+        "open took {:?}",
+        t.elapsed()
+    );
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    let err = e.data_store_error().expect("main is not open yet");
+    assert!(!err.can_start_new, "a locked file is never replaced");
+    // Ticks run: with no fix the watch is lost after 30 s.
+    clock.advance(31);
+    e.tick();
+    assert!(matches!(e.anchor_state(), AnchorState::GpsLost { .. }));
+    // Lists and writes say why, at once.
+    assert!(matches!(
+        e.list_waypoints(),
+        Err(dhruva_engine::EngineError::DataUnavailable(_))
+    ));
+    // After the release the retry opens it, within 10 s.
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.data_store_error(), None);
+    assert_eq!(e.list_waypoints().unwrap().len(), 1);
+    releaser.join().unwrap();
+}
+
+#[test]
+fn route_check_runs_when_main_opens_late() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    c.execute("DELETE FROM route_points", []).unwrap();
+    c.execute("DELETE FROM routes", []).unwrap();
+    drop(c);
+    let main_lock = lock(&main_path(&dir));
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5_500));
+        main_lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Following Harbour run (restored)")
+    );
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Route deleted; following the saved copy")
+    );
+    releaser.join().unwrap();
+}
+
+#[test]
+fn v4_keys_are_restored_when_main_opens_late() {
+    // A v4 folder (no safety file) whose main is busy at open: the watch and
+    // the MOB come back when main opens and the split has copied them.
+    let anchor = anchor_json();
+    let mob = mob_json_after(1);
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), Some(&anchor), Some(&mob));
+    let main_lock = lock(&main_path(&dir));
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5_500));
+        main_lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert_eq!(active(e.mob_state()).marks.len(), 1);
+    releaser.join().unwrap();
+    drop(e);
+    assert_eq!(main_setting(&dir, "anchor"), None);
+}

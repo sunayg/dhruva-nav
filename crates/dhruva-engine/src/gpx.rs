@@ -35,6 +35,7 @@
 //! * Whole-file errors are `BadFile`, naming the file. Any error after rows
 //!   were written deletes this import's rows at once.
 
+use crate::data_slot::Aux;
 use crate::error::EngineError;
 use crate::store::{
     BATCH_START, Batcher, DELETE_CHUNK, DELETE_YIELD, Store, format_time, parse_time,
@@ -51,7 +52,6 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -131,10 +131,6 @@ impl Default for ImportHooks {
             wal_syncs: AtomicUsize::new(0),
         }
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The file's name, for messages.
@@ -562,14 +558,14 @@ pub fn preview_retained_name_bytes(path: &Path) -> Result<usize> {
         + sink.tracks.iter().map(|t| t.name.capacity()).sum::<usize>())
 }
 
-pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
+pub(crate) fn preview(path: &Path, aux: &Aux) -> Result<GpxPreview> {
     let name = file_name(path);
     let mut sink = PreviewSink::default();
     // No engine lock while parsing.
     let summary = read_file(path, &Limits::default(), &mut sink).map_err(|e| from_gpx(&name, e))?;
     let mut waypoints = Vec::with_capacity(sink.marks.len());
     for batch in sink.marks.chunks(PREVIEW_BATCH) {
-        let aux = lock(aux);
+        let aux = aux.get()?;
         for (index, mark_name, id, pos, key) in batch {
             let skip = mark_match(aux.conn(), *id, *key, *pos, None)? == MarkMatch::Skip;
             waypoints.push(PreviewItem {
@@ -582,7 +578,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
     }
     let mut routes = Vec::with_capacity(sink.routes.len());
     for batch in sink.routes.chunks(PREVIEW_BATCH) {
-        let aux = lock(aux);
+        let aux = aux.get()?;
         for RouteInfo {
             index,
             name: route_name,
@@ -607,7 +603,7 @@ pub(crate) fn preview(path: &Path, aux: &Mutex<Store>) -> Result<GpxPreview> {
     }
     let mut tracks = Vec::with_capacity(sink.tracks.len());
     for batch in sink.tracks.chunks(PREVIEW_BATCH) {
-        let aux = lock(aux);
+        let aux = aux.get()?;
         for t in batch {
             let duplicate = if t.count < 2 {
                 Some("fewer than 2 points".to_string())
@@ -1367,9 +1363,9 @@ fn clean_pos(p: LatLon) -> Option<LatLon> {
         .then_some(LatLon { lat: p.lat, lon })
 }
 
-pub(crate) fn export_point_count(aux: &Mutex<Store>, sel: &ExportSelection) -> Result<usize> {
+pub(crate) fn export_point_count(aux: &Aux, sel: &ExportSelection) -> Result<usize> {
     let tracks = wanted(&sel.tracks);
-    let list = lock(aux).list_tracks()?;
+    let list = aux.get()?.list_tracks()?;
     Ok(list
         .iter()
         .filter(|t| wants(&tracks, t.id))
@@ -1428,7 +1424,7 @@ impl Drop for TempFile {
     }
 }
 
-pub(crate) fn export(aux: &Mutex<Store>, sel: &ExportSelection, path: &Path) -> Result<usize> {
+pub(crate) fn export(aux: &Aux, sel: &ExportSelection, path: &Path) -> Result<usize> {
     let name = file_name(path);
     let dir = path
         .parent()
@@ -1459,7 +1455,7 @@ const EXPORT_MARK_PAGE: usize = 1000;
 /// Stream the selection into `file`; returns the number of items left out
 /// and the flushed file.
 fn write_export(
-    aux: &Mutex<Store>,
+    aux: &Aux,
     sel: &ExportSelection,
     file: std::fs::File,
     name: &str,
@@ -1476,7 +1472,7 @@ fn write_export(
     let want = wanted(&sel.waypoints);
     let mut last = 0i64;
     loop {
-        let page = lock(aux).waypoints_after(last, EXPORT_MARK_PAGE)?;
+        let page = aux.get()?.waypoints_after(last, EXPORT_MARK_PAGE)?;
         let Some(end) = page.last() else { break };
         last = end.0;
         let full = page.len() == EXPORT_MARK_PAGE;
@@ -1506,9 +1502,9 @@ fn write_export(
     }
 
     let want = wanted(&sel.routes);
-    let routes = lock(aux).list_routes()?;
+    let routes = aux.get()?.list_routes()?;
     for summary in routes.iter().filter(|r| wants(&want, r.id)) {
-        let route = match lock(aux).get_route(summary.id) {
+        let route = match aux.get()?.get_route(summary.id) {
             Ok(r) => r,
             // Deleted since the list was read.
             Err(EngineError::NotFound) => continue,
@@ -1538,7 +1534,7 @@ fn write_export(
     }
 
     let want = wanted(&sel.tracks);
-    let tracks = lock(aux).list_tracks()?;
+    let tracks = aux.get()?.list_tracks()?;
     for t in tracks.iter().filter(|t| wants(&want, t.id)) {
         let key = t.id.to_string();
         w.begin_track(&GpxTrackHead {
@@ -1551,7 +1547,7 @@ fn write_export(
             let mut after = 0i64;
             loop {
                 // `aux` is held for one page, never for the whole track.
-                let page = track_page(lock(aux).conn(), table, &key, after)?;
+                let page = track_page(aux.get()?.conn(), table, &key, after)?;
                 let Some(last) = page.last() else { break };
                 after = last.0;
                 let full = page.len() >= EXPORT_PAGE;

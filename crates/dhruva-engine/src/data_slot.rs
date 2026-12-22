@@ -4,8 +4,130 @@
 //! unavailable with a reason. Lives in `Inner.data`, outside `core`, so the
 //! anchor watch, fixes and alarms never wait on it.
 
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
 use crate::error::EngineError;
+use crate::safety_store::quick_check;
 use crate::store::Store;
+
+/// Said while the first try at the main file has not ended.
+pub(crate) const OPENING_MESSAGE: &str = "Marks, routes and tracks are still opening.";
+
+/// Said once when the main file was missing and a new one was made.
+pub(crate) const MISSING_NOTICE: &str =
+    "Marks, routes and tracks file was missing; a new one was started.";
+
+/// How long a probe of the main file waits for a lock.
+const PROBE_BUSY: Duration = Duration::from_secs(5);
+/// How long the second connection waits for a lock when it opens.
+const AUX_BUSY: Duration = Duration::from_secs(5);
+
+/// The text for the app when main could not be opened.
+pub(crate) fn could_not_open(reason: &str) -> String {
+    format!(
+        "Marks, routes and tracks could not be opened: {reason}. The file has not been changed."
+    )
+}
+
+/// Why `Store::open` failed.
+#[derive(Debug)]
+pub(crate) enum MainOpenError {
+    /// Not a database, or damaged.
+    Corrupt(String),
+    /// Another connection held the lock for the whole wait.
+    Locked(String),
+    /// Anything else (a newer schema, a disk error, ...).
+    Other(EngineError),
+}
+
+impl From<MainOpenError> for EngineError {
+    fn from(e: MainOpenError) -> Self {
+        match e {
+            MainOpenError::Corrupt(m) | MainOpenError::Locked(m) => EngineError::Store(m),
+            MainOpenError::Other(e) => e,
+        }
+    }
+}
+
+pub(crate) fn classify_main(e: rusqlite::Error) -> MainOpenError {
+    use rusqlite::ErrorCode::*;
+    if let rusqlite::Error::SqliteFailure(f, _) = &e {
+        match f.code {
+            NotADatabase | DatabaseCorrupt => return MainOpenError::Corrupt(e.to_string()),
+            DatabaseBusy | DatabaseLocked => return MainOpenError::Locked(e.to_string()),
+            _ => {}
+        }
+    }
+    MainOpenError::Other(e.into())
+}
+
+/// What opening the main file gave.
+pub(crate) enum MainOpen {
+    Open {
+        store: Store,
+        /// The file was not there and has been made.
+        created: bool,
+    },
+    Down(DataStoreError),
+}
+
+/// Open the main file at `path` for the engine. Waits as long as the open
+/// lock wait (5 s). A file that exists is first checked on a read-only
+/// connection, so a damaged one is never written to: nothing is moved,
+/// deleted or rewritten.
+pub(crate) fn open_main(path: &Path) -> MainOpen {
+    let existed = path.exists();
+    if existed {
+        match probe(path) {
+            Ok(()) | Err(MainOpenError::Other(_)) => {}
+            Err(e) => return MainOpen::Down(down(e)),
+        }
+    }
+    match Store::open_checked(path) {
+        Ok(store) => MainOpen::Open {
+            store,
+            created: !existed,
+        },
+        Err(e) => MainOpen::Down(down(e)),
+    }
+}
+
+fn down(e: MainOpenError) -> DataStoreError {
+    match e {
+        // A damaged file is never retried; the user may start a new one.
+        MainOpenError::Corrupt(why) => DataStoreError {
+            message: could_not_open(&why),
+            can_start_new: true,
+        },
+        MainOpenError::Locked(why) => DataStoreError {
+            message: could_not_open(&why),
+            can_start_new: false,
+        },
+        MainOpenError::Other(e) => DataStoreError {
+            message: could_not_open(&e.to_string()),
+            can_start_new: false,
+        },
+    }
+}
+
+/// Read-only check of an existing file: a database, and `quick_check` ok.
+fn probe(path: &Path) -> std::result::Result<(), MainOpenError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(classify_main)?;
+    conn.busy_timeout(PROBE_BUSY).map_err(classify_main)?;
+    match quick_check(&conn) {
+        Ok(None) => Ok(()),
+        Ok(Some(first)) => Err(MainOpenError::Corrupt(first)),
+        Err(e) => Err(classify_main(e)),
+    }
+}
 
 /// Why the main data file cannot be used, in words for the user.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,9 +139,6 @@ pub struct DataStoreError {
 }
 
 /// The main store, or the reason there is none.
-// `Unavailable` is first produced when the engine opens with a broken main
-// file (a later task).
-#[allow(dead_code)]
 pub(crate) enum DataSlot {
     Open(Store),
     Unavailable(DataStoreError),
@@ -32,6 +151,71 @@ impl DataSlot {
             DataSlot::Open(s) => Ok(s),
             DataSlot::Unavailable(e) => Err(EngineError::DataUnavailable(e.message.clone())),
         }
+    }
+}
+
+/// The second connection to main, for reads and long deletes. Opened when
+/// first needed, and closed while main is unavailable.
+pub(crate) struct Aux {
+    path: PathBuf,
+    store: Mutex<Option<Store>>,
+    /// While set, main is unavailable and this is why. A leaf lock.
+    down: Mutex<Option<String>>,
+}
+
+/// The second connection, held. Derefs to the store.
+pub(crate) struct AuxGuard<'a>(MutexGuard<'a, Option<Store>>);
+
+impl std::ops::Deref for AuxGuard<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        // `Aux::get` only hands out a guard with the store in it.
+        self.0.as_ref().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl std::ops::DerefMut for AuxGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.0.as_mut().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl Aux {
+    /// Starts closed and unavailable with `why`.
+    pub(crate) fn new(path: PathBuf, why: &str) -> Aux {
+        Aux {
+            path,
+            store: Mutex::new(None),
+            down: Mutex::new(Some(why.to_string())),
+        }
+    }
+
+    fn down(&self) -> MutexGuard<'_, Option<String>> {
+        self.down.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Main is unavailable: refuse, and let go of the file. Waits for an
+    /// operation running on the connection.
+    pub(crate) fn set_down(&self, why: &str) {
+        *self.down() = Some(why.to_string());
+        *self.store.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Main is open: the connection is made at the next use.
+    pub(crate) fn set_up(&self) {
+        *self.down() = None;
+    }
+
+    /// The connection, or `DataUnavailable`.
+    pub(crate) fn get(&self) -> Result<AuxGuard<'_>, EngineError> {
+        if let Some(why) = self.down().clone() {
+            return Err(EngineError::DataUnavailable(why));
+        }
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(Store::open_existing(&self.path, AUX_BUSY)?);
+        }
+        Ok(AuxGuard(guard))
     }
 }
 
@@ -51,5 +235,56 @@ mod tests {
             }
             _ => panic!("expected DataUnavailable"),
         }
+    }
+
+    fn dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn open_main_creates_a_missing_file() {
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        match open_main(&p) {
+            MainOpen::Open { created, .. } => assert!(created),
+            MainOpen::Down(e) => panic!("{}", e.message),
+        }
+        match open_main(&p) {
+            MainOpen::Open { created, .. } => assert!(!created),
+            MainOpen::Down(e) => panic!("{}", e.message),
+        }
+    }
+
+    #[test]
+    fn open_main_leaves_a_damaged_file_as_it_is() {
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        let junk: Vec<u8> = (0..5_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(&p, &junk).unwrap();
+        let MainOpen::Down(e) = open_main(&p) else {
+            panic!("a damaged file opened");
+        };
+        assert!(e.can_start_new);
+        assert!(
+            e.message
+                .starts_with("Marks, routes and tracks could not be opened: ")
+        );
+        assert!(e.message.ends_with(". The file has not been changed."));
+        assert_eq!(std::fs::read(&p).unwrap(), junk);
+    }
+
+    #[test]
+    fn aux_refuses_while_down_and_opens_when_up() {
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        drop(Store::open(&p).unwrap());
+        let aux = Aux::new(p, "not yet");
+        assert!(matches!(aux.get(), Err(EngineError::DataUnavailable(m)) if m == "not yet"));
+        aux.set_up();
+        assert!(aux.get().unwrap().list_waypoints().unwrap().is_empty());
+        aux.set_down("gone");
+        assert!(matches!(aux.get(), Err(EngineError::DataUnavailable(m)) if m == "gone"));
     }
 }

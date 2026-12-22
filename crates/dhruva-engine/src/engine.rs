@@ -17,11 +17,28 @@
 //! * `data` (a `Mutex<DataSlot>`) is the main data file `dhruva.sqlite`:
 //!   marks, routes, tracks, chart and other settings. It may wait up to 5 s
 //!   on the file, and so may block its callers, but never the tick, a fix or
-//!   an alarm.
-//! * `aux` (a `Mutex<Store>`) is another connection to the main file. Track
-//!   reads, lists and deletes and the track-length backfill (thread
-//!   `dhruva-backfill`, a `Weak` like the tick thread) run on it, so a big
-//!   track never holds `data`.
+//!   an alarm. The slot is `Unavailable` until the thread `dhruva-data-open`
+//!   has opened main (and while main is damaged or locked): its setters
+//!   return `DataUnavailable`. `data_state` (a leaf lock) mirrors the slot's
+//!   error for `data_store_error`, which never waits for `data`.
+//! * `aux` (an `Aux`) is another connection to the main file, opened when
+//!   first used and closed while `data` is unavailable (then it returns
+//!   `DataUnavailable`). Track reads, lists and deletes and the track-length
+//!   backfill (thread `dhruva-backfill`, a `Weak` like the tick thread) run
+//!   on it, so a big track never holds `data`.
+//! * Open order (`Engine::open`): the safety store, the restore of the
+//!   watches and of following, the tick, then the thread `dhruva-data-open`.
+//!   That thread opens main (up to 5 s on a lock; a damaged file is checked
+//!   on a read-only connection first and never written), installs its
+//!   settings, runs `split` on a safety connection of its own (never
+//!   `core`), restores what the split copied into a new safety file, and
+//!   starts the chart scan and the tide library. A locked main is tried
+//!   again every 10 s. `open` waits at most `OPEN_WAIT` (600 ms) for the
+//!   first try, so a main that opens at once is open when `open` returns
+//!   (callers and tests can read marks and settings), and a slow or broken
+//!   one never holds the watches up. With the test hook `stop_after`, the
+//!   split runs inside `open` instead, so the open can stop as a crash
+//!   would.
 //! * Lock rule: the order is `data`, then `core`. Code holding `core` never
 //!   takes `data`, `aux` or any other main connection. `data` and `aux` are
 //!   never held together. The queue's lock is a leaf: nothing is taken
@@ -90,7 +107,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -117,7 +134,9 @@ use dhruva_s57::{
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
-use crate::data_slot::DataSlot;
+use crate::data_slot::{
+    Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
+};
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, SavedMob};
@@ -335,6 +354,9 @@ pub enum EngineEvent {
     TidesChanged,
     /// A GPX import added marks, routes or tracks.
     DataChanged,
+    /// The main data file became unavailable (`Some`, with the reason), or
+    /// is open again (`None`).
+    DataStore(Option<DataStoreError>),
 }
 
 /// Test hook: runs inside a chart install while `charts` is held.
@@ -1021,6 +1043,26 @@ struct ModelState {
     info: ModelInfo,
 }
 
+/// Whether and why main is unavailable, as the app is told.
+struct DataState {
+    /// `None` while main is open.
+    error: Option<DataStoreError>,
+    /// The first try at opening main has ended (whatever it gave).
+    tried: bool,
+    /// The data-open thread has ended.
+    finished: bool,
+    /// For `take_data_notice`.
+    notice: Option<String>,
+}
+
+/// The state of `data` until the first try at main ends.
+fn opening_error() -> DataStoreError {
+    DataStoreError {
+        message: OPENING_MESSAGE.to_string(),
+        can_start_new: false,
+    }
+}
+
 struct Inner {
     clock: Clock,
     db_path: PathBuf,
@@ -1035,8 +1077,16 @@ struct Inner {
     data: Mutex<DataSlot>,
     /// A second connection to the same file, for track reads, lists and
     /// deletes and the length backfill, so they never hold `core`. Never
-    /// take `core` while holding this guard.
-    aux: Mutex<Store>,
+    /// take `core` while holding this guard. It is closed, and refuses with
+    /// `DataUnavailable`, while `data` is unavailable.
+    aux: Aux,
+    /// What the app is told about `data`, kept apart so that asking never
+    /// waits for `data`. A leaf lock: nothing is taken under it.
+    data_state: Mutex<DataState>,
+    /// Signalled when `data_state` changes.
+    data_cv: Condvar,
+    /// The wait between tries at a locked main file, in milliseconds.
+    data_retry_ms: AtomicU64,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -1082,6 +1132,9 @@ pub struct Engine {
     /// Closing it tells the track writer to finish and stop.
     writer_stop: Option<Sender<()>>,
     writer: Option<JoinHandle<()>>,
+    /// Closing it stops the data-open thread's wait between tries.
+    data_stop: Option<Sender<()>>,
+    data_thread: Option<JoinHandle<()>>,
 }
 
 /// Lock, recovering from a poisoned mutex: a panic elsewhere must not stop
@@ -1413,9 +1466,12 @@ fn warm(renderer: Arc<TileRenderer>) {
 }
 
 impl Engine {
-    /// Open the database in `cfg.data_dir`, restore an armed anchor watch and
-    /// a running track, start the tick thread, then start scanning the chart
-    /// folders in the background (`ChartsChanged` follows when done).
+    /// Open the safety file in `cfg.data_dir`, restore an armed anchor watch,
+    /// a MOB and route following, start the tick thread, then open the main
+    /// data file on a thread of its own and start scanning the chart folders
+    /// in the background (`ChartsChanged` follows when done). A main file
+    /// that is missing, damaged or locked does not fail the open: see
+    /// [`Engine::data_store_error`].
     pub fn open(cfg: EngineConfig) -> Result<Engine> {
         Engine::open_with_hooks(cfg, OpenHooks::default())
     }
@@ -1435,14 +1491,13 @@ impl Engine {
                 }
                 SafetyOpenError::Other(e) => e,
             })?;
-        let mut store = Store::open(&db_path)?;
         let now = clock();
-        // Bring the two files into step (moves the old safety keys out of
-        // main). Waits as long as the open does, not as a write does.
-        let outcome =
-            safety.with_open_wait(|s| split(s, Some(&mut store), now, hooks.stop_after))??;
-        if outcome.safety_lost {
-            eprintln!("dhruva: the data file was paired with a safety file that is gone");
+        // A crash test makes the split stop part way, so it runs here, on
+        // this thread, and the open fails with it. Otherwise the split runs
+        // on the data-open thread, once main is open.
+        if let Some(step) = hooks.stop_after {
+            let mut store = Store::open(&db_path)?;
+            safety.with_open_wait(|s| split(s, Some(&mut store), now, Some(step)))??;
         }
 
         let boat_gps = match safety.get(KEY_BOAT_GPS)?.as_deref() {
@@ -1477,23 +1532,15 @@ impl Engine {
         let restored = restore_mob(&safety, &sidecar, now)?;
         let follow = restore_follow(&mut safety, restored.watch.is_active())?;
 
-        let recording = match store.get_setting(KEY_RECORDING)? {
-            Some(s) => match Uuid::parse_str(&s) {
-                Ok(id) => Some(Recording { id, last: None }),
-                Err(e) => {
-                    eprintln!("dhruva: stored recording track id is unreadable ({e}): {s}");
-                    store.delete_setting(KEY_RECORDING)?;
-                    None
-                }
-            },
-            None => None,
-        };
+        // A track that was recording is taken up when main opens, if no
+        // other track records by then.
+        let recording: Option<Recording> = None;
 
         // A restored MOB with no track starts one, queued for main.
         let tracks = Arc::new(TrackQueue::new());
-        // Main is open here. Whoever changes the data slot later calls
+        // Main is not open yet. Whoever changes the data slot calls
         // `set_available` (a new generation), so the writer follows it.
-        tracks.set_available(true);
+        tracks.set_available(false);
         let mut recording = recording;
         let mut mob_track_seq = 0;
         if restored.watch.is_active() && recording.is_none() {
@@ -1507,97 +1554,18 @@ impl Engine {
             mob_track_seq += 1;
         }
 
-        let dirs = match store.get_setting(KEY_CHART_DIRS)? {
-            Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json).unwrap_or_else(|e| {
-                eprintln!("dhruva: stored chart folders are unreadable ({e}): {json}");
-                cfg.chart_dirs.clone()
-            }),
-            None => cfg.chart_dirs.clone(),
-        };
-        // Charts come from a background scan started below.
+        // The chart folders and settings are read from main when it opens
+        // (see `data_open_loop`); until then these are the defaults.
+        let dirs = cfg.chart_dirs.clone();
+        // Charts come from a background scan started after main's first try.
         let catalog = Arc::new(Catalog::default());
-
-        // Unreadable chart settings fall back to their defaults.
-        let detail = match store.get_setting(KEY_DETAIL)? {
-            Some(s) => s
-                .trim()
-                .parse::<i8>()
-                .ok()
-                .filter(|d| DETAIL_RANGE.contains(d))
-                .unwrap_or_else(|| {
-                    eprintln!("dhruva: stored chart detail is unreadable: {s}");
-                    0
-                }),
-            None => 0,
-        };
-        let hidden: HashSet<PathBuf> = match store.get_setting(KEY_HIDDEN)? {
-            Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
-                .map(|v| v.iter().map(|p| normalise(p)).collect())
-                .unwrap_or_else(|e| {
-                    eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
-                    HashSet::new()
-                }),
-            None => HashSet::new(),
-        };
-        let auto_on = store.get_setting(KEY_GROUPS_AUTO)?.as_deref() != Some("false");
-        // A stored active group that no longer exists is no group. An
-        // automatic one is built from its folder, so it holds before the
-        // first scan ends; with the switch off it is no group.
-        let group = match store.get_setting(KEY_GROUP_ACTIVE)? {
-            Some(id) if auto_group_ids::is_auto(&id) => {
-                if auto_on {
-                    auto_group_ids::auto_group_folder(&id).map(|folder| ChartGroup {
-                        name: folder
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
-                        id,
-                        elements: vec![GroupElement {
-                            path: folder,
-                            excluded: Vec::new(),
-                        }],
-                    })
-                } else {
-                    None
-                }
-            }
-            Some(id) => store.get_chart_group(&id).unwrap_or_else(|e| {
-                eprintln!("dhruva: stored chart group {id} is unreadable: {e}");
-                None
-            }),
-            None => None,
-        };
-        // On failure the stored value is kept (nothing is lost until the
-        // user saves) and the defaults are used; the app is told.
-        let mut s52_restore_error = None;
-        let s52 = match store.get_setting(KEY_S52)? {
-            Some(json) => match serde_json::from_str::<S52Settings>(&json)
-                .map_err(|e| format!("unreadable ({e})"))
-                .and_then(|s| {
-                    s.validate()
-                        .map(|()| s)
-                        .map_err(|e| format!("invalid ({e})"))
-                }) {
-                Ok(s) => s,
-                Err(why) => {
-                    let msg = format!("stored S-52 settings are {why}: {json}");
-                    eprintln!("dhruva: {msg}");
-                    s52_restore_error = Some(msg);
-                    S52Settings::default()
-                }
-            },
-            None => S52Settings::default(),
-        };
-        let variation_source = match store.get_setting(KEY_VARIATION)? {
-            Some(json) => serde_json::from_str::<VariationSource>(&json)
-                .ok()
-                .filter(VariationSource::is_valid)
-                .unwrap_or_else(|| {
-                    eprintln!("dhruva: stored variation setting is unreadable: {json}");
-                    VariationSource::Auto
-                }),
-            None => VariationSource::Auto,
-        };
+        let detail = 0;
+        let hidden: HashSet<PathBuf> = HashSet::new();
+        let auto_on = true;
+        let group: Option<ChartGroup> = None;
+        let s52_restore_error: Option<String> = None;
+        let s52 = S52Settings::default();
+        let variation_source = VariationSource::Auto;
         let model_path = cfg.data_dir.join(MODEL_FILE);
         let model = load_model_on_open(&model_path);
         let renderer = Arc::new(TileRenderer::new(
@@ -1610,8 +1578,7 @@ impl Engine {
         ));
 
         let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
-        // Opened after `core`'s store, so the migration has already run.
-        let aux = Store::open(&db_path)?;
+        let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
         let inner = Arc::new(Inner {
@@ -1665,8 +1632,16 @@ impl Engine {
                 mob_gen: u64::from(restored.restored),
                 mob: restored.watch,
             }),
-            data: Mutex::new(DataSlot::Open(store)),
-            aux: Mutex::new(aux),
+            data: Mutex::new(DataSlot::Unavailable(opening_error())),
+            aux,
+            data_state: Mutex::new(DataState {
+                error: Some(opening_error()),
+                tried: false,
+                finished: false,
+                notice: None,
+            }),
+            data_cv: Condvar::new(),
+            data_retry_ms: AtomicU64::new(DATA_RETRY.as_millis() as u64),
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -1727,32 +1702,6 @@ impl Engine {
             (Some(tx), Some(handle))
         };
 
-        // Fill in the length and count of tracks made before schema v3, a
-        // few at a time, on the second connection. A failed spawn only
-        // leaves that to `list_tracks`.
-        let weak = Arc::downgrade(&inner);
-        let _ = std::thread::Builder::new()
-            .name("dhruva-backfill".into())
-            .spawn(move || backfill_loop(weak));
-
-        // Delete what an import cut short by a crash left behind, a chunk
-        // at a time on the second connection. Never inside `open`: 2 million
-        // hidden points must not hold up the watches.
-        // The ids are read now, from the parent tables only (quick), so an
-        // import that starts later is never touched. No ids: no thread.
-        let ids = lock(&inner.aux)
-            .unfinished_import_ids()
-            .unwrap_or_else(|e| {
-                eprintln!("dhruva: could not look for unfinished imports: {e}");
-                Vec::new()
-            });
-        if !ids.is_empty() {
-            let weak = Arc::downgrade(&inner);
-            let _ = std::thread::Builder::new()
-                .name("dhruva-import-cleanup".into())
-                .spawn(move || import_cleanup_loop(weak, ids));
-        }
-
         // Parse the S-52 library off the caller's thread: the app's first
         // sync bridge call that needs it (the colour table) would otherwise
         // parse chartsymbols.xml on the UI thread. A failed spawn only
@@ -1763,40 +1712,126 @@ impl Engine {
                 Library::builtin();
             });
 
-        // Only now, with the watch restored and ticking, read the charts.
-        let weak = Arc::downgrade(&inner);
-        let options = inner.scan_options.clone();
-        let builtin_dir = inner.builtin_dir.clone();
-        let spawned = std::thread::Builder::new()
-            .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs, options, builtin_dir));
-        if let Err(e) = spawned {
-            let msg = format!("cannot start chart scan: {e}");
-            eprintln!("dhruva: {msg}");
-            let mut c = lock(&inner.charts);
-            c.errors.push((PathBuf::new(), msg));
-            c.first_scan_done = true;
-        }
         if cfg.no_tides {
             inner.tides.disable();
         }
-        inner
-            .tides
-            .start(&DataSettings(&inner.data), tide_notify(&inner));
-        check_followed_route_exists(&inner);
+        // Only now, with the watch restored and ticking, open main, on a
+        // thread of its own. The chart scan, the tide library and the rest
+        // of what needs main start from there.
+        let (data_stop, data_rx) = mpsc::channel::<()>();
+        let weak = Arc::downgrade(&inner);
+        let (main_path, safety_path) = (inner.db_path.clone(), cfg.data_dir.join(SAFETY_FILE));
+        let data_thread = std::thread::Builder::new()
+            .name("dhruva-data-open".into())
+            .spawn(move || data_open_loop(weak, data_rx, main_path, safety_path))
+            .map_err(|e| EngineError::Store(format!("cannot start the data-open thread: {e}")))?;
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
             let mut core = lock(&inner.core);
             inner.save_mob(&mut core, opened_at);
         }
+        // A main file that opens at once is open when `open` returns, so
+        // the caller can read marks and settings. A slow or broken one does
+        // not hold `open` up: the engine runs without it.
+        inner.wait_for_first_try(OPEN_WAIT);
         Ok(Engine {
             inner,
             stop,
             ticker,
             writer_stop: Some(writer_stop),
             writer: Some(writer),
+            data_stop: Some(data_stop),
+            data_thread: Some(data_thread),
         })
+    }
+
+    // The main data file.
+
+    /// Why the main data file (marks, routes, tracks, settings) cannot be
+    /// used, or `None` while it is open. Does not wait for the file. While
+    /// the engine is still opening it, the reason says so and
+    /// `can_start_new` is false.
+    pub fn data_store_error(&self) -> Option<DataStoreError> {
+        lock(&self.inner.data_state).error.clone()
+    }
+
+    /// `Marks, routes and tracks file was missing; a new one was started.`,
+    /// once, if the engine made a new main file in place of a paired one
+    /// that had gone.
+    pub fn take_data_notice(&self) -> Option<String> {
+        lock(&self.inner.data_state).notice.take()
+    }
+
+    /// The user's "Start a new data file": only while the main file is
+    /// damaged (`can_start_new`), else `InvalidInput`. The old file and its
+    /// `-wal` and `-shm` are kept as `.bad-<UTC time>`; a new one is made
+    /// and paired with the safety file. Sends `DataStore(None)` and
+    /// `DataChanged`. Waits for the track writer to let go of the old file
+    /// first.
+    pub fn start_new_data_file(&self) -> Result<()> {
+        let inner = &self.inner;
+        let slot = lock(&inner.data);
+        let allowed = matches!(&*slot, DataSlot::Unavailable(e) if e.can_start_new);
+        if !allowed {
+            return Err(EngineError::InvalidInput(
+                "the data file is not damaged".into(),
+            ));
+        }
+        // Nothing may hold the old file when it is renamed: the second
+        // connection is closed (it is, while unavailable) and the writer
+        // lets go of its own.
+        let g = inner.tracks.set_available(false);
+        if !inner.tracks.wait_released(g, WRITER_RELEASE_WAIT) {
+            return Err(EngineError::Store(
+                "the track writer is busy with the old file; try again".into(),
+            ));
+        }
+        let now = (inner.clock)();
+        if inner.db_path.exists() {
+            crate::safety_store::keep_bad(&inner.db_path, now)
+                .map_err(|e| EngineError::Store(format!("cannot keep the old data file: {e}")))?;
+        }
+        let mut store = Store::open(&inner.db_path)?;
+        let id = {
+            let core = lock(&inner.core);
+            let text = core
+                .safety
+                .meta("store_id")?
+                .ok_or_else(|| EngineError::Store("safety file has no store id".into()))?;
+            Uuid::parse_str(&text)
+                .map_err(|e| EngineError::Store(format!("bad safety store id: {e}")))?
+        };
+        // A failure here leaves the new file unpaired: the next open pairs it.
+        if let Err(e) = store.finish_safety_split(id) {
+            eprintln!("dhruva: the new data file could not be paired (the next open will): {e}");
+        }
+        inner.set_slot(slot, DataSlot::Open(store));
+        let _core = lock(&inner.core);
+        inner.emit(EngineEvent::DataChanged);
+        Ok(())
+    }
+
+    /// Wait until the main data file is open and the data-open thread has
+    /// done its part (the split of the old file and what follows from it).
+    /// Test hook. False on timeout, or if main cannot be opened.
+    #[doc(hidden)]
+    pub fn wait_for_data_open(&self, timeout: std::time::Duration) -> bool {
+        let st = lock(&self.inner.data_state);
+        let (st, _) = self
+            .inner
+            .data_cv
+            .wait_timeout_while(st, timeout, |s| s.error.is_some() || !s.finished)
+            .unwrap_or_else(|e| e.into_inner());
+        st.error.is_none() && st.finished
+    }
+
+    /// Test hook: the wait between tries at a locked main file.
+    #[doc(hidden)]
+    pub fn set_data_retry(&self, d: std::time::Duration) {
+        self.inner
+            .data_retry_ms
+            .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
     }
 
     /// Wait until the first chart scan after `open` has finished and its
@@ -2250,51 +2285,7 @@ impl Engine {
     /// that failed. A failure to save the setting is returned in the list too
     /// (against the database path).
     pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
-        let _rescan = lock(&self.inner.rescan);
-        let mut errors = Vec::new();
-        let saved = serde_json::to_string(&dirs)
-            .map_err(|e| EngineError::Store(e.to_string()))
-            .and_then(|json| {
-                lock(&self.inner.data)
-                    .store()?
-                    .set_setting(KEY_CHART_DIRS, &json)
-            });
-        if let Err(e) = saved {
-            errors.push((
-                self.inner.db_path.clone(),
-                format!("could not save chart folders: {e}"),
-            ));
-        }
-        let scanned = scan(&dirs, &self.inner.scan_options, &self.inner.builtin_dir);
-        errors.extend(scanned.errors.iter().cloned());
-        self.inner.apply_cm93_offsets(&scanned.catalog);
-        let pause = lock(&self.inner.install_pause).clone();
-        // The install holds `charts` only: it is slow, and `core` serves
-        // the anchor tick and `push_fix`.
-        {
-            let mut c = lock(&self.inner.charts);
-            c.dirs = dirs;
-            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
-        }
-        let renderer = {
-            // `data` first, then `charts`: settling may save the group.
-            let mut data = lock(&self.inner.data);
-            let mut c = lock(&self.inner.charts);
-            match data.store() {
-                Ok(store) => errors.extend(c.settle_after_install(
-                    &scanned.unreadable,
-                    store,
-                    &self.inner.db_path,
-                )),
-                Err(e) => errors.push((self.inner.db_path.clone(), e.to_string())),
-            }
-            c.renderer.clone()
-        };
-        // `rescan` is still held: no other scan is writing cells meanwhile.
-        prune(&scanned.catalog, scanned.complete, &self.inner.scan_options);
-        warm(renderer);
-        self.inner.emit(EngineEvent::ChartsChanged);
-        errors
+        self.inner.set_chart_dirs(dirs, true)
     }
 
     pub fn charts(&self) -> Vec<ChartInfo> {
@@ -3104,7 +3095,7 @@ impl Engine {
     /// Reads on the second connection: `core` is not held, so a list of
     /// 100k marks never delays the tick or a MOB press.
     pub fn list_waypoints(&self) -> Result<Vec<Waypoint>> {
-        lock(&self.inner.aux).list_waypoints()
+        self.inner.aux.get()?.list_waypoints()
     }
 
     /// Marks in a box, nearest its centre first, and how many it holds.
@@ -3117,7 +3108,10 @@ impl Engine {
         east: f64,
         limit: usize,
     ) -> Result<(Vec<Waypoint>, usize)> {
-        lock(&self.inner.aux).marks_in_box(south, west, north, east, limit)
+        self.inner
+            .aux
+            .get()?
+            .marks_in_box(south, west, north, east, limit)
     }
 
     /// What the chart draws for the marks in `view`: every mark up to 300,
@@ -3126,7 +3120,7 @@ impl Engine {
         &self,
         view: &crate::model::MarkView,
     ) -> Result<crate::model::MarksInView> {
-        lock(&self.inner.aux).marks_in_view(view)
+        self.inner.aux.get()?.marks_in_view(view)
     }
 
     /// One page of marks by name, with a name search. Reads on the second
@@ -3137,7 +3131,7 @@ impl Engine {
         limit: usize,
         query: Option<&str>,
     ) -> Result<(Vec<Waypoint>, usize)> {
-        lock(&self.inner.aux).list_marks_page(offset, limit, query)
+        self.inner.aux.get()?.list_marks_page(offset, limit, query)
     }
 
     /// One page of route summaries. Reads on the second connection.
@@ -3146,7 +3140,7 @@ impl Engine {
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<RouteSummary>, usize)> {
-        lock(&self.inner.aux).list_routes_page(offset, limit)
+        self.inner.aux.get()?.list_routes_page(offset, limit)
     }
 
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
@@ -3159,12 +3153,12 @@ impl Engine {
 
     /// Reads on the second connection: `core` is not held.
     pub fn get_route(&self, id: Uuid) -> Result<Route> {
-        lock(&self.inner.aux).get_route(id)
+        self.inner.aux.get()?.get_route(id)
     }
 
     /// Reads on the second connection: `core` is not held.
     pub fn list_routes(&self) -> Result<Vec<RouteSummary>> {
-        lock(&self.inner.aux).list_routes()
+        self.inner.aux.get()?.list_routes()
     }
 
     /// Delete a route. Deleting the one being followed stops following it
@@ -3640,14 +3634,14 @@ impl Engine {
     /// before the call are written first (for up to a second).
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
         self.inner.tracks.flush(TRACK_READ_WAIT);
-        lock(&self.inner.aux).get_track(id)
+        self.inner.aux.get()?.get_track(id)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
     /// before the call are written first (for up to a second).
     pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
         self.inner.tracks.flush(TRACK_READ_WAIT);
-        lock(&self.inner.aux).list_tracks()
+        self.inner.aux.get()?.list_tracks()
     }
 
     /// Delete a track; deleting the one being recorded stops recording.
@@ -3657,7 +3651,7 @@ impl Engine {
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
         // The first write is the one that can fail on a busy main file; a
         // failure keeps the recording.
-        lock(&self.inner.aux).delete_track_begin(id)?;
+        self.inner.aux.get()?.delete_track_begin(id)?;
         {
             let mut core = lock(&self.inner.core);
             if core.recording.as_ref().is_some_and(|r| r.id == id) {
@@ -3668,14 +3662,14 @@ impl Engine {
         let mut batch = crate::store::Batcher::new(crate::store::DELETE_CHUNK);
         loop {
             let t = std::time::Instant::now();
-            let n = lock(&self.inner.aux).delete_track_chunk(id, batch.size())?;
+            let n = self.inner.aux.get()?.delete_track_chunk(id, batch.size())?;
             batch.observe(t.elapsed());
             if n == 0 {
                 break;
             }
             std::thread::sleep(crate::store::DELETE_YIELD);
         }
-        lock(&self.inner.aux).delete_track_finish(id)
+        self.inner.aux.get()?.delete_track_finish(id)
     }
 }
 
@@ -3685,6 +3679,7 @@ impl Engine {
     /// engine lock; `aux` is taken in short turns for the duplicate checks.
     /// A whole-file error is `BadFile` and names the file.
     pub fn gpx_preview(&self, path: &Path) -> Result<crate::gpx::GpxPreview> {
+        self.inner.require_data()?;
         crate::gpx::preview(path, &self.inner.aux)
     }
 
@@ -3696,6 +3691,9 @@ impl Engine {
         path: &Path,
         sel: &crate::gpx::GpxSelection,
     ) -> Result<crate::gpx::GpxImportReport> {
+        // The import has a connection of its own: it must not be the one
+        // to touch a main file that cannot be opened.
+        self.inner.require_data()?;
         let _one_at_a_time = lock(&self.inner.import_lock);
         let now = (self.inner.clock)();
         let report = crate::gpx::import(
@@ -3715,6 +3713,7 @@ impl Engine {
     /// How many track points an export of `sel` would hold (the app warns
     /// above the 2,000,000 Dhruva itself reads).
     pub fn gpx_export_point_count(&self, sel: &crate::gpx::ExportSelection) -> Result<usize> {
+        self.inner.require_data()?;
         crate::gpx::export_point_count(&self.inner.aux, sel)
     }
 
@@ -3722,6 +3721,7 @@ impl Engine {
     /// over `path`. Returns how many marks or points were left out because
     /// their position could not be written.
     pub fn gpx_export(&self, sel: &crate::gpx::ExportSelection, path: &Path) -> Result<usize> {
+        self.inner.require_data()?;
         // Points queued so far are written first (no engine lock held).
         self.inner.tracks.flush(TRACK_READ_WAIT);
         crate::gpx::export(&self.inner.aux, sel, path)
@@ -3779,6 +3779,22 @@ impl Drop for Engine {
         if let Some(t) = self.ticker.take() {
             let _ = t.join();
         }
+        // The data-open thread: its wait between tries ends at once. If it
+        // is in the middle of a 5 s wait on a locked file, it is let go (it
+        // ends by itself, holding no engine).
+        self.data_stop.take();
+        if let Some(t) = self.data_thread.take() {
+            let st = lock(&self.inner.data_state);
+            let (st, _) = self
+                .inner
+                .data_cv
+                .wait_timeout_while(st, DATA_JOIN_WAIT, |s| !s.finished)
+                .unwrap_or_else(|e| e.into_inner());
+            if st.finished {
+                drop(st);
+                let _ = t.join();
+            }
+        }
         // Then the track writer: it writes what it can in a second.
         self.writer_stop.take();
         self.inner.tracks.wake();
@@ -3811,8 +3827,12 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
         // `data` first, then `charts`: settling may save the group.
         let mut data = lock(&inner.data);
         let mut c = lock(&inner.charts);
-        if let Ok(store) = data.store() {
-            c.settle_after_install(&scanned.unreadable, store, &inner.db_path);
+        match data.store() {
+            Ok(store) => {
+                c.settle_after_install(&scanned.unreadable, store, &inner.db_path);
+            }
+            // As `set_chart_dirs` reports it.
+            Err(e) => c.errors.push((inner.db_path.clone(), e.to_string())),
         }
         c.renderer.clone()
     });
@@ -3841,7 +3861,10 @@ const BACKFILL_BATCH: usize = 5;
 fn backfill_loop(weak: Weak<Inner>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
-        let batch = lock(&inner.aux).backfill_track_lengths(BACKFILL_BATCH);
+        let batch = inner
+            .aux
+            .get()
+            .and_then(|a| a.backfill_track_lengths(BACKFILL_BATCH));
         drop(inner);
         match batch {
             Ok(0) => return,
@@ -3866,7 +3889,10 @@ fn import_cleanup_loop(weak: Weak<Inner>, ids: Vec<String>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let t = std::time::Instant::now();
-        let n = lock(&inner.aux).delete_unfinished_imports(batch.size(), &ids);
+        let n = inner
+            .aux
+            .get()
+            .and_then(|a| a.delete_unfinished_imports(batch.size(), &ids));
         batch.observe(t.elapsed());
         drop(inner);
         match n {
@@ -3877,6 +3903,533 @@ fn import_cleanup_loop(weak: Weak<Inner>, ids: Vec<String>) {
                 return;
             }
         }
+    }
+}
+
+/// How long `Engine::open` waits for the first try at main.
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+/// The wait between tries at a main file that is locked.
+const DATA_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long `Drop` waits for the data-open thread before it lets go of it.
+const DATA_JOIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long "start a new data file" waits for the track writer to let go of
+/// the old file.
+const WRITER_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Marks the data-open thread as ended, however it ends.
+struct DataThreadEnd(Weak<Inner>);
+
+impl Drop for DataThreadEnd {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            let mut st = lock(&inner.data_state);
+            st.tried = true;
+            st.finished = true;
+            drop(st);
+            inner.data_cv.notify_all();
+        }
+    }
+}
+
+/// The thread `dhruva-data-open`: opens the main file (waiting up to 5 s on
+/// a lock), brings it and the safety file into step (`split`), and does the
+/// rest of what needs main. A damaged file is never retried; a locked one is
+/// tried again every `DATA_RETRY`. It holds no engine reference while it
+/// waits, so dropping the engine is not delayed by it.
+fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safety_path: PathBuf) {
+    let _end = DataThreadEnd(weak.clone());
+    let mut first = true;
+    let mut opened = false;
+    let mut split_done = false;
+    // A connection to the safety file of this thread's own, for `split`: it
+    // never takes `core`.
+    let mut safety: Option<SafetyStore> = None;
+    loop {
+        if !opened {
+            let attempt = open_main(&db_path);
+            let Some(inner) = weak.upgrade() else { return };
+            match attempt {
+                MainOpen::Open { store, created } => {
+                    let paired = created
+                        && ensure_safety(&safety_path, &mut safety)
+                            .is_some_and(|s| s.is_new().is_ok_and(|new| !new));
+                    inner.install_main(store, paired, first);
+                    opened = true;
+                }
+                MainOpen::Down(err) => {
+                    let retry = !err.can_start_new;
+                    inner.set_slot(lock(&inner.data), DataSlot::Unavailable(err));
+                    if first {
+                        inner.first_try_done();
+                        first = false;
+                    }
+                    if !retry {
+                        return;
+                    }
+                }
+            }
+        }
+        if opened && !split_done {
+            split_done = run_split(&weak, &safety_path, &mut safety);
+        }
+        if opened && first {
+            if let Some(inner) = weak.upgrade() {
+                inner.first_try_done();
+            }
+            first = false;
+        }
+        if opened && split_done {
+            return;
+        }
+        let wait = match weak.upgrade() {
+            Some(inner) => {
+                std::time::Duration::from_millis(inner.data_retry_ms.load(Ordering::Relaxed).max(1))
+            }
+            None => return,
+        };
+        match stop.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => {}
+            _ => return,
+        }
+    }
+}
+
+/// The thread's own connection to the safety file, opened when first needed.
+fn ensure_safety<'a>(
+    path: &Path,
+    slot: &'a mut Option<SafetyStore>,
+) -> Option<&'a mut SafetyStore> {
+    if slot.is_none() {
+        match SafetyStore::open(path) {
+            Ok(s) => *slot = Some(s),
+            Err(e) => {
+                eprintln!("dhruva: the safety file could not be opened for the split: {e:?}");
+                return None;
+            }
+        }
+    }
+    slot.as_mut()
+}
+
+/// Bring the safety file and main into step. True when done; false when it
+/// must be tried again (the error is logged). Takes `data`, never `core`,
+/// while it writes; `core` is taken after, to restore what the split copied.
+fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyStore>) -> bool {
+    let Some(inner) = weak.upgrade() else {
+        return true;
+    };
+    let Some(safety) = ensure_safety(safety_path, safety) else {
+        return false;
+    };
+    let now = (inner.clock)();
+    let was_new = match safety.is_new() {
+        Ok(new) => new,
+        Err(e) => {
+            eprintln!("dhruva: the safety file could not be read for the split: {e}");
+            return false;
+        }
+    };
+    let outcome = {
+        let mut data = lock(&inner.data);
+        let Ok(store) = data.store() else {
+            return false;
+        };
+        // Waits as long as the open does, not as a write does.
+        safety.with_open_wait(|s| split(s, Some(store), now, None))
+    };
+    match outcome {
+        Ok(Ok(out)) => {
+            if out.safety_lost {
+                eprintln!("dhruva: the data file was paired with a safety file that is gone");
+            }
+        }
+        Ok(Err(e)) | Err(e) => {
+            eprintln!(
+                "dhruva: the data file and the safety file could not be paired (will retry): {e}"
+            );
+            return false;
+        }
+    }
+    if was_new {
+        inner.restore_late();
+    }
+    true
+}
+
+/// What main holds that the engine uses at once.
+struct MainSettings {
+    recording: Option<Uuid>,
+    dirs: Option<Vec<PathBuf>>,
+    detail: i8,
+    hidden: HashSet<PathBuf>,
+    auto_on: bool,
+    group: Option<ChartGroup>,
+    s52: S52Settings,
+    s52_restore_error: Option<String>,
+    variation_source: VariationSource,
+}
+
+/// Read the settings the engine uses on open. A value that cannot be read
+/// is logged and its default is used; nothing is changed in the file,
+/// except that a recording id that is not an id is removed.
+fn read_main_settings(store: &Store) -> MainSettings {
+    let get = |key: &str| {
+        store.get_setting(key).unwrap_or_else(|e| {
+            eprintln!("dhruva: stored setting {key} could not be read: {e}");
+            None
+        })
+    };
+    let recording = match get(KEY_RECORDING) {
+        Some(s) => match Uuid::parse_str(&s) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                eprintln!("dhruva: stored recording track id is unreadable ({e}): {s}");
+                if let Err(e) = store.delete_setting(KEY_RECORDING) {
+                    eprintln!("dhruva: could not remove it: {e}");
+                }
+                None
+            }
+        },
+        None => None,
+    };
+    let dirs = get(KEY_CHART_DIRS).and_then(|json| {
+        serde_json::from_str::<Vec<PathBuf>>(&json)
+            .map_err(|e| eprintln!("dhruva: stored chart folders are unreadable ({e}): {json}"))
+            .ok()
+    });
+    // Unreadable chart settings fall back to their defaults.
+    let detail = match get(KEY_DETAIL) {
+        Some(s) => s
+            .trim()
+            .parse::<i8>()
+            .ok()
+            .filter(|d| DETAIL_RANGE.contains(d))
+            .unwrap_or_else(|| {
+                eprintln!("dhruva: stored chart detail is unreadable: {s}");
+                0
+            }),
+        None => 0,
+    };
+    let hidden: HashSet<PathBuf> = match get(KEY_HIDDEN) {
+        Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
+            .map(|v| v.iter().map(|p| normalise(p)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
+                HashSet::new()
+            }),
+        None => HashSet::new(),
+    };
+    let auto_on = get(KEY_GROUPS_AUTO).as_deref() != Some("false");
+    // A stored active group that no longer exists is no group. An automatic
+    // one is built from its folder, so it holds before the first scan ends;
+    // with the switch off it is no group.
+    let group = match get(KEY_GROUP_ACTIVE) {
+        Some(id) if auto_group_ids::is_auto(&id) => {
+            if auto_on {
+                auto_group_ids::auto_group_folder(&id).map(|folder| ChartGroup {
+                    name: folder
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+                    id,
+                    elements: vec![GroupElement {
+                        path: folder,
+                        excluded: Vec::new(),
+                    }],
+                })
+            } else {
+                None
+            }
+        }
+        Some(id) => store.get_chart_group(&id).unwrap_or_else(|e| {
+            eprintln!("dhruva: stored chart group {id} is unreadable: {e}");
+            None
+        }),
+        None => None,
+    };
+    // On failure the stored value is kept (nothing is lost until the user
+    // saves) and the defaults are used; the app is told.
+    let mut s52_restore_error = None;
+    let s52 = match get(KEY_S52) {
+        Some(json) => match serde_json::from_str::<S52Settings>(&json)
+            .map_err(|e| format!("unreadable ({e})"))
+            .and_then(|s| {
+                s.validate()
+                    .map(|()| s)
+                    .map_err(|e| format!("invalid ({e})"))
+            }) {
+            Ok(s) => s,
+            Err(why) => {
+                let msg = format!("stored S-52 settings are {why}: {json}");
+                eprintln!("dhruva: {msg}");
+                s52_restore_error = Some(msg);
+                S52Settings::default()
+            }
+        },
+        None => S52Settings::default(),
+    };
+    let variation_source = match get(KEY_VARIATION) {
+        Some(json) => serde_json::from_str::<VariationSource>(&json)
+            .ok()
+            .filter(VariationSource::is_valid)
+            .unwrap_or_else(|| {
+                eprintln!("dhruva: stored variation setting is unreadable: {json}");
+                VariationSource::Auto
+            }),
+        None => VariationSource::Auto,
+    };
+    MainSettings {
+        recording,
+        dirs,
+        detail,
+        hidden,
+        auto_on,
+        group,
+        s52,
+        s52_restore_error,
+        variation_source,
+    }
+}
+
+impl Inner {
+    /// Wait until the first try at main has ended, for up to `timeout`.
+    fn wait_for_first_try(&self, timeout: std::time::Duration) {
+        let st = lock(&self.data_state);
+        let _ = self
+            .data_cv
+            .wait_timeout_while(st, timeout, |s| !s.tried)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    /// `DataUnavailable` with the reason while main is not open. Does not
+    /// wait for `data`.
+    fn require_data(&self) -> Result<()> {
+        match &lock(&self.data_state).error {
+            Some(e) => Err(EngineError::DataUnavailable(e.message.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Put `new` in the slot, whose guard the caller holds: tell the track
+    /// writer, close or open the second connection, and tell the app if the
+    /// state changed.
+    fn set_slot(&self, mut slot: MutexGuard<'_, DataSlot>, new: DataSlot) {
+        let error = match &new {
+            DataSlot::Open(_) => None,
+            DataSlot::Unavailable(e) => Some(e.clone()),
+        };
+        *slot = new;
+        let changed = {
+            let mut st = lock(&self.data_state);
+            let changed = st.error != error;
+            st.error = error.clone();
+            changed
+        };
+        self.tracks.set_available(error.is_none());
+        // `data` and `aux` are never held together.
+        drop(slot);
+        self.data_cv.notify_all();
+        match &error {
+            Some(e) => self.aux.set_down(&e.message),
+            None => self.aux.set_up(),
+        }
+        if changed {
+            self.emit(EngineEvent::DataStore(error));
+        }
+    }
+
+    /// The first try at main has ended, with main open or not: read the
+    /// charts, start the tide library, and let `open` go on.
+    fn first_try_done(self: &Arc<Inner>) {
+        self.start_first_scan();
+        self.tides
+            .start(&DataSettings(&self.data), tide_notify(self));
+        lock(&self.data_state).tried = true;
+        self.data_cv.notify_all();
+    }
+
+    /// Start the first chart scan, on the folders as they are now.
+    fn start_first_scan(self: &Arc<Inner>) {
+        let dirs = lock(&self.charts).dirs.clone();
+        let weak = Arc::downgrade(self);
+        let options = self.scan_options.clone();
+        let builtin_dir = self.builtin_dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dhruva-scan".into())
+            .spawn(move || first_scan(weak, dirs, options, builtin_dir));
+        if let Err(e) = spawned {
+            let msg = format!("cannot start chart scan: {e}");
+            eprintln!("dhruva: {msg}");
+            let mut c = lock(&self.charts);
+            c.errors.push((PathBuf::new(), msg));
+            c.first_scan_done = true;
+            drop(c);
+            self.first_scan.notify_all();
+        }
+    }
+
+    /// Main has opened: take up its settings, put it in the slot and start
+    /// what needs it. `notice` says a new file was made where a paired one
+    /// had gone. `first` is the first try (the scan then starts from
+    /// `first_try_done`); a later one rescans, with the settings main holds.
+    fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
+        let settings = read_main_settings(&store);
+        // `data` is held while the settings apply, so a setter cannot be
+        // overwritten by an older stored value.
+        let data = lock(&self.data);
+        {
+            let mut c = lock(&self.charts);
+            c.detail = settings.detail;
+            c.hidden = settings.hidden;
+            c.auto_on = settings.auto_on;
+            c.group = settings.group;
+            c.s52 = settings.s52;
+            c.s52_restore_error = settings.s52_restore_error;
+            if let Some(d) = &settings.dirs {
+                c.dirs = d.clone();
+            }
+            c.rebuild();
+            c.drawing_changed();
+        }
+        {
+            let mut core = lock(&self.core);
+            core.variation_source = settings.variation_source;
+            if core.recording.is_none()
+                && let Some(id) = settings.recording
+            {
+                core.recording = Some(Recording { id, last: None });
+            }
+        }
+        if notice {
+            lock(&self.data_state).notice = Some(MISSING_NOTICE.to_string());
+        }
+        self.set_slot(data, DataSlot::Open(store));
+
+        // Fill in the length and count of tracks made before schema v3, a
+        // few at a time, on the second connection. A failed spawn only
+        // leaves that to `list_tracks`.
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("dhruva-backfill".into())
+            .spawn(move || backfill_loop(weak));
+
+        // Delete what an import cut short by a crash left behind, a chunk at
+        // a time on the second connection. Never inside `open`: 2 million
+        // hidden points must not hold up the watches. The ids are read now,
+        // from the parent tables only (quick), so an import that starts
+        // later is never touched. No ids: no thread.
+        let ids = self
+            .aux
+            .get()
+            .and_then(|a| a.unfinished_import_ids())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: could not look for unfinished imports: {e}");
+                Vec::new()
+            });
+        if !ids.is_empty() {
+            let weak = Arc::downgrade(self);
+            let _ = std::thread::Builder::new()
+                .name("dhruva-import-cleanup".into())
+                .spawn(move || import_cleanup_loop(weak, ids));
+        }
+        check_followed_route_exists(self);
+        if !first {
+            // Main came after the first scan (which used the default
+            // folders and did not settle the group): scan again, with what
+            // main holds.
+            self.tides
+                .start(&DataSettings(&self.data), tide_notify(self));
+            let dirs = lock(&self.charts).dirs.clone();
+            let weak = Arc::downgrade(self);
+            let _ = std::thread::Builder::new()
+                .name("dhruva-rescan".into())
+                .spawn(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.set_chart_dirs(dirs, false);
+                    }
+                });
+        }
+    }
+
+    /// The split has copied the old keys into a new safety file: take up
+    /// what this run has not already got (a watch armed, a MOB pressed or
+    /// Boat GPS set meanwhile is newer and stays).
+    fn restore_late(&self) {
+        let now = (self.clock)();
+        let mut core = lock(&self.core);
+        let c = &mut *core;
+        if c.boat_gps.is_none() {
+            c.boat_gps = match c.safety.get(KEY_BOAT_GPS) {
+                Ok(Some(v)) if v == "true" => Some(true),
+                Ok(Some(v)) if v == "false" => Some(false),
+                Ok(_) => None,
+                Err(e) => {
+                    eprintln!("dhruva: Boat GPS could not be read after the split: {e}");
+                    None
+                }
+            };
+        }
+        if matches!(c.anchor.state(), AnchorState::Disarmed) && c.anchor_restore_error.is_none() {
+            match c.safety.get(KEY_ANCHOR) {
+                Ok(Some(json)) => match serde_json::from_str::<AnchorConfig>(&json) {
+                    Ok(cfg) => {
+                        if let Err(e) = c.anchor.arm(cfg, now) {
+                            let msg = format!("stored anchor watch not restored: {e}");
+                            eprintln!("dhruva: {msg}");
+                            c.anchor_restore_error = Some(msg);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("stored anchor watch is unreadable ({e}): {json}");
+                        eprintln!("dhruva: {msg}");
+                        c.anchor_restore_error = Some(msg);
+                    }
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("dhruva: the anchor watch could not be read after the split: {e}")
+                }
+            }
+        }
+        // A MOB that is only the "state lost" alarm for a backup file that
+        // could not be used gives way to the MOB the split has now copied.
+        let placeholder = c.mob_state_lost && c.mob_gen == 0 && c.mob_unreadable_json.is_none();
+        if c.mob_gen == 0 && (!c.mob.is_active() || placeholder) {
+            match restore_from_database(&c.safety, now) {
+                Ok(mut r) if r.restored || (r.state_lost && !placeholder) => {
+                    if r.restored && placeholder {
+                        r.error = Some(format!(
+                            "The MOB backup file could not be used and may have held newer \
+                             state; showing the saved MOB ({})",
+                            c.mob_restore_error.as_deref().unwrap_or("no details")
+                        ));
+                    }
+                    c.mob_restored = r.restored;
+                    c.mob_state_lost = r.state_lost;
+                    c.mob_restore_error = r.error;
+                    c.mob_unreadable_json = r.junk;
+                    c.mob_unreadable_key = r.copy_key;
+                    c.mob_unreadable_copied = r.copied;
+                    c.mob_gen = u64::from(r.restored);
+                    c.mob = r.watch;
+                    // As on open: a restored MOB with no track starts one.
+                    if c.mob.is_active() && c.recording.is_none() {
+                        let id = Uuid::new_v4();
+                        self.tracks.push(TrackOp::Start {
+                            id,
+                            name: mob_track_name(now),
+                            started: now,
+                        });
+                        c.recording = Some(Recording { id, last: None });
+                        c.mob_track_seq += 1;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("dhruva: the MOB could not be read after the split: {e}"),
+            }
+        }
+        self.send_anchor(&mut core, false);
+        self.send_mob(&mut core, now, false);
     }
 }
 
@@ -3898,6 +4451,59 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 }
 
 impl Inner {
+    /// `Engine::set_chart_dirs`. With `save` off the folders are not saved
+    /// (they came from the saved setting).
+    fn set_chart_dirs(&self, dirs: Vec<PathBuf>, save: bool) -> Vec<(PathBuf, String)> {
+        let _rescan = lock(&self.rescan);
+        let mut errors = Vec::new();
+        let saved = if save {
+            serde_json::to_string(&dirs)
+                .map_err(|e| EngineError::Store(e.to_string()))
+                .and_then(|json| lock(&self.data).store()?.set_setting(KEY_CHART_DIRS, &json))
+        } else {
+            Ok(())
+        };
+        if let Err(e) = saved {
+            errors.push((
+                self.db_path.clone(),
+                format!("could not save chart folders: {e}"),
+            ));
+        }
+        let scanned = scan(&dirs, &self.scan_options, &self.builtin_dir);
+        errors.extend(scanned.errors.iter().cloned());
+        self.apply_cm93_offsets(&scanned.catalog);
+        let pause = lock(&self.install_pause).clone();
+        // The install holds `charts` only: it is slow, and `core` serves
+        // the anchor tick and `push_fix`.
+        {
+            let mut c = lock(&self.charts);
+            c.dirs = dirs;
+            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+        }
+        let renderer = {
+            // `data` first, then `charts`: settling may save the group.
+            let mut data = lock(&self.data);
+            let mut c = lock(&self.charts);
+            match data.store() {
+                Ok(store) => {
+                    errors.extend(c.settle_after_install(&scanned.unreadable, store, &self.db_path))
+                }
+                Err(e) => {
+                    // As the first scan reports it.
+                    let line = (self.db_path.clone(), e.to_string());
+                    c.errors.push(line.clone());
+                    errors.push(line);
+                }
+            }
+            c.renderer.clone()
+        };
+        // `rescan` is still held: no other scan is writing cells meanwhile.
+        prune(&scanned.catalog, scanned.complete, &self.scan_options);
+        warm(renderer);
+        self.emit(EngineEvent::ChartsChanged);
+        errors
+    }
+
     /// The variation at `fix`, worked out without holding `core` (it is
     /// taken only for a moment to read the date and the source).
     fn variation_for_fix(&self, fix: &PositionFix, now: DateTime<Utc>) -> Option<Variation> {

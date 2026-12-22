@@ -9,6 +9,7 @@ use dhruva_core::{LatLon, distance_nm};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
+use crate::data_slot::{MainOpenError, classify_main};
 use crate::error::EngineError;
 use crate::model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
@@ -426,20 +427,28 @@ impl Store {
 
     /// Open or create the database at `path`, migrating the schema.
     pub fn open(path: &Path) -> Result<Store> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        let mode = enable_wal(&conn, BUSY_TIMEOUT)?;
+        Ok(Store::open_checked(path)?)
+    }
+
+    /// [`Store::open`], telling a file that is not a database, or damaged,
+    /// from one that is locked and from other failures.
+    pub(crate) fn open_checked(path: &Path) -> std::result::Result<Store, MainOpenError> {
+        let conn = Connection::open(path).map_err(classify_main)?;
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(classify_main)?;
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(classify_main)?;
+        let mode = enable_wal(&conn, BUSY_TIMEOUT).map_err(classify_main)?;
         if !mode.eq_ignore_ascii_case("wal") {
-            return Err(EngineError::Store(format!(
+            return Err(MainOpenError::Other(EngineError::Store(format!(
                 "could not enable WAL (journal mode is {mode})"
-            )));
+            ))));
         }
         // Set explicitly (WAL's default is NORMAL): with FULL every commit is
         // on disk before it returns. The armed anchor watch is restored from
         // the `anchor` setting after a crash or power loss, so a lost commit
         // could leave the boat unwatched.
-        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(classify_main)?;
         let mut store = Store {
             conn,
             fail_setting_writes: std::cell::Cell::new(false),
@@ -477,33 +486,40 @@ impl Store {
     /// Read the schema version and upgrade it in one IMMEDIATE transaction
     /// (the write lock is taken first), so two processes opening a new file
     /// at once cannot both see version 0 and both create the tables.
-    fn migrate(&mut self) -> Result<()> {
+    fn migrate(&mut self) -> std::result::Result<(), MainOpenError> {
         let tx = self
             .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(classify_main)?;
+        let version: i64 = tx
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(classify_main)?;
         if version > SCHEMA_VERSION {
-            return Err(EngineError::Store(format!(
+            return Err(MainOpenError::Other(EngineError::Store(format!(
                 "database schema version {version} is newer than this app supports ({SCHEMA_VERSION})"
-            )));
+            ))));
         }
         if version < 1 {
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.pragma_update(None, "user_version", 1)?;
+            tx.execute_batch(SCHEMA_V1).map_err(classify_main)?;
+            tx.pragma_update(None, "user_version", 1)
+                .map_err(classify_main)?;
         }
         if version < 2 {
-            tx.execute_batch(SCHEMA_V2)?;
-            tx.pragma_update(None, "user_version", 2)?;
+            tx.execute_batch(SCHEMA_V2).map_err(classify_main)?;
+            tx.pragma_update(None, "user_version", 2)
+                .map_err(classify_main)?;
         }
         if version < 3 {
-            tx.execute_batch(SCHEMA_V3)?;
-            tx.pragma_update(None, "user_version", 3)?;
+            tx.execute_batch(SCHEMA_V3).map_err(classify_main)?;
+            tx.pragma_update(None, "user_version", 3)
+                .map_err(classify_main)?;
         }
         if version < TABLES_VERSION {
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.pragma_update(None, "user_version", TABLES_VERSION)?;
+            tx.execute_batch(SCHEMA_V4).map_err(classify_main)?;
+            tx.pragma_update(None, "user_version", TABLES_VERSION)
+                .map_err(classify_main)?;
         }
-        tx.commit()?;
+        tx.commit().map_err(classify_main)?;
         Ok(())
     }
 

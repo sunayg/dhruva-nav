@@ -262,7 +262,7 @@ impl SafetyStore {
 }
 
 /// `None` if SQLite's quick check passes, else its first complaint.
-fn quick_check(conn: &Connection) -> rusqlite::Result<Option<String>> {
+pub(crate) fn quick_check(conn: &Connection) -> rusqlite::Result<Option<String>> {
     let first: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     Ok((first != "ok").then_some(first))
 }
@@ -270,7 +270,6 @@ fn quick_check(conn: &Connection) -> rusqlite::Result<Option<String>> {
 /// Move a bad safety file (and its `-wal` and `-shm`) aside as
 /// `<name>.bad-<YYYYMMDDTHHMMSSZ>`. If that name is taken, `-2`, `-3` and so
 /// on are added; nothing is ever overwritten. Returns the new main path.
-#[allow(dead_code)] // the engine moves a bad safety file aside in a later task
 pub(crate) fn keep_bad(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBuf> {
     let name = path
         .file_name()
