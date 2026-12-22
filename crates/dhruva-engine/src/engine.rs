@@ -3221,8 +3221,10 @@ impl Engine {
         let Some(set) = source.as_cm93() else {
             return 0;
         };
-        let mut data = lock_data(&self.inner.data);
-        u32::try_from(Inner::read_cm93_offsets(&mut data, set.set_id()).len()).unwrap_or(u32::MAX)
+        // The offsets the set holds are the stored ones (given at install
+        // and at every save), so main is not read: the chart list asks for
+        // this on the UI thread.
+        u32::try_from(set.offset_count()).unwrap_or(u32::MAX)
     }
 
     // Position.

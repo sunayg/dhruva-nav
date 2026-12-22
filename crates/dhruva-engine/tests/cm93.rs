@@ -377,6 +377,27 @@ fn offset_survives_restart() {
     assert_eq!(there.areas[0].north_m, 50.0);
 }
 
+/// The chart list asks for this on the UI thread (issue #50): it reads the
+/// offsets the set already holds and never takes a way to main, so a busy
+/// main file cannot stall the screen.
+#[test]
+fn adjusted_area_count_never_waits_on_main() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let key = home_area_key(&e);
+    e.set_cm93_offset(&key, 0.0, 50.0).unwrap();
+    let main = rusqlite::Connection::open(f.data.join("dhruva.sqlite")).unwrap();
+    main.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let ways = Engine::main_ways_on_this_thread();
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+    assert_eq!(
+        Engine::main_ways_on_this_thread(),
+        ways,
+        "the count took a way to main"
+    );
+    main.execute_batch("ROLLBACK").unwrap();
+}
+
 #[test]
 fn unreadable_offsets_count_as_none() {
     let f = home_fixture(false);

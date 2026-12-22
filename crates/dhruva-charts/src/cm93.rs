@@ -178,6 +178,11 @@ impl Cm93Set {
         g.1 = Arc::new(offsets);
     }
 
+    /// How many areas have an offset now.
+    pub fn offset_count(&self) -> usize {
+        lock(&self.offsets).1.len()
+    }
+
     pub fn offset_version(&self) -> u64 {
         lock(&self.offsets).0
     }
