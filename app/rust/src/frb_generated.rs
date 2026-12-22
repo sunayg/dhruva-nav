@@ -7310,6 +7310,22 @@ impl SseDecode for crate::api::FollowStatusDto {
     }
 }
 
+impl SseDecode for crate::api::GeoBoxDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_south = <f64>::sse_decode(deserializer);
+        let mut var_west = <f64>::sse_decode(deserializer);
+        let mut var_north = <f64>::sse_decode(deserializer);
+        let mut var_east = <f64>::sse_decode(deserializer);
+        return crate::api::GeoBoxDto {
+            south: var_south,
+            west: var_west,
+            north: var_north,
+            east: var_east,
+        };
+    }
+}
+
 impl SseDecode for crate::api::GpxExportCheckDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7624,6 +7640,18 @@ impl SseDecode for Vec<Vec<String>> {
     }
 }
 
+impl SseDecode for Vec<Vec<crate::api::UiCellDto>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Vec<crate::api::UiCellDto>>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::MarkItemDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7871,6 +7899,18 @@ impl SseDecode for Vec<crate::api::TrackSummaryDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::TrackSummaryDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::UiCellDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::UiCellDto>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -8302,6 +8342,17 @@ impl SseDecode for Option<crate::api::FollowStatusDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::GeoBoxDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::GeoBoxDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::GroupNoticeDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8544,6 +8595,8 @@ impl SseDecode for crate::api::PermissionDto {
             3 => crate::api::PermissionDto::Propose,
             4 => crate::api::PermissionDto::Files,
             5 => crate::api::PermissionDto::Network,
+            6 => crate::api::PermissionDto::FieldsRead,
+            7 => crate::api::PermissionDto::ChartQuery,
             _ => unreachable!("Invalid variant for PermissionDto: {}", inner),
         };
     }
@@ -8824,6 +8877,15 @@ impl SseDecode for crate::api::QuantityDto {
             5 => crate::api::QuantityDto::TemperatureC,
             6 => crate::api::QuantityDto::DurationH,
             7 => crate::api::QuantityDto::Count,
+            8 => crate::api::QuantityDto::AngleRelDeg,
+            9 => crate::api::QuantityDto::HeightM,
+            10 => crate::api::QuantityDto::RainMmH,
+            11 => crate::api::QuantityDto::Percent,
+            12 => crate::api::QuantityDto::SpeedMs,
+            13 => crate::api::QuantityDto::TimeUtc,
+            14 => crate::api::QuantityDto::DurationMin,
+            15 => crate::api::QuantityDto::VolumeL,
+            16 => crate::api::QuantityDto::FlowLH,
             _ => unreachable!("Invalid variant for QuantityDto: {}", inner),
         };
     }
@@ -9206,6 +9268,7 @@ impl SseDecode for crate::api::UiActionDto {
         let mut var_text = <Option<String>>::sse_decode(deserializer);
         let mut var_utcMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_at = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
+        let mut var_area = <Option<crate::api::GeoBoxDto>>::sse_decode(deserializer);
         return crate::api::UiActionDto {
             kind: var_kind,
             on: var_on_,
@@ -9214,6 +9277,7 @@ impl SseDecode for crate::api::UiActionDto {
             text: var_text,
             utc_ms: var_utcMs,
             at: var_at,
+            area: var_area,
         };
     }
 }
@@ -9231,6 +9295,7 @@ impl SseDecode for crate::api::UiActionKind {
             5 => crate::api::UiActionKind::SetDateTime,
             6 => crate::api::UiActionKind::SetPosition,
             7 => crate::api::UiActionKind::SetFile,
+            8 => crate::api::UiActionKind::SetArea,
             _ => unreachable!("Invalid variant for UiActionKind: {}", inner),
         };
     }
@@ -9248,15 +9313,51 @@ impl SseDecode for crate::api::UiAxisDto {
     }
 }
 
+impl SseDecode for crate::api::UiCellDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_kind = <crate::api::UiCellKind>::sse_decode(deserializer);
+        let mut var_number = <Option<f64>>::sse_decode(deserializer);
+        let mut var_quantity = <Option<crate::api::QuantityDto>>::sse_decode(deserializer);
+        let mut var_utcMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_at = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
+        let mut var_text = <Option<String>>::sse_decode(deserializer);
+        return crate::api::UiCellDto {
+            kind: var_kind,
+            number: var_number,
+            quantity: var_quantity,
+            utc_ms: var_utcMs,
+            at: var_at,
+            text: var_text,
+        };
+    }
+}
+
+impl SseDecode for crate::api::UiCellKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::UiCellKind::Number,
+            1 => crate::api::UiCellKind::Time,
+            2 => crate::api::UiCellKind::Position,
+            3 => crate::api::UiCellKind::Text,
+            _ => unreachable!("Invalid variant for UiCellKind: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::UiChartDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_kind = <crate::api::UiChartKindDto>::sse_decode(deserializer);
         let mut var_x = <crate::api::UiAxisDto>::sse_decode(deserializer);
+        let mut var_y = <Option<crate::api::QuantityDto>>::sse_decode(deserializer);
         let mut var_series = <Vec<crate::api::UiSeriesDto>>::sse_decode(deserializer);
         return crate::api::UiChartDto {
             kind: var_kind,
             x: var_x,
+            y: var_y,
             series: var_series,
         };
     }
@@ -9310,6 +9411,9 @@ impl SseDecode for crate::api::UiKindDto {
             16 => crate::api::UiKindDto::Position,
             17 => crate::api::UiKindDto::File,
             18 => crate::api::UiKindDto::Button,
+            19 => crate::api::UiKindDto::Area,
+            20 => crate::api::UiKindDto::DataTable,
+            21 => crate::api::UiKindDto::DataChart,
             _ => unreachable!("Invalid variant for UiKindDto: {}", inner),
         };
     }
@@ -9344,6 +9448,8 @@ impl SseDecode for crate::api::UiNodeDto {
         let mut var_utcMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_at = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
         let mut var_buttonStyle = <Option<crate::api::ButtonStyleDto>>::sse_decode(deserializer);
+        let mut var_area = <Option<crate::api::GeoBoxDto>>::sse_decode(deserializer);
+        let mut var_cells = <Vec<Vec<crate::api::UiCellDto>>>::sse_decode(deserializer);
         return crate::api::UiNodeDto {
             id: var_id,
             kind: var_kind,
@@ -9371,6 +9477,8 @@ impl SseDecode for crate::api::UiNodeDto {
             utc_ms: var_utcMs,
             at: var_at,
             button_style: var_buttonStyle,
+            area: var_area,
+            cells: var_cells,
         };
     }
 }
@@ -10295,6 +10403,24 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FollowStatusDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::GeoBoxDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.south.into_into_dart().into_dart(),
+            self.west.into_into_dart().into_dart(),
+            self.north.into_into_dart().into_dart(),
+            self.east.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::GeoBoxDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::GeoBoxDto> for crate::api::GeoBoxDto {
+    fn into_into_dart(self) -> crate::api::GeoBoxDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::GpxExportCheckDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -10751,6 +10877,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::PermissionDto {
             Self::Propose => 3.into_dart(),
             Self::Files => 4.into_dart(),
             Self::Network => 5.into_dart(),
+            Self::FieldsRead => 6.into_dart(),
+            Self::ChartQuery => 7.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11059,6 +11187,15 @@ impl flutter_rust_bridge::IntoDart for crate::api::QuantityDto {
             Self::TemperatureC => 5.into_dart(),
             Self::DurationH => 6.into_dart(),
             Self::Count => 7.into_dart(),
+            Self::AngleRelDeg => 8.into_dart(),
+            Self::HeightM => 9.into_dart(),
+            Self::RainMmH => 10.into_dart(),
+            Self::Percent => 11.into_dart(),
+            Self::SpeedMs => 12.into_dart(),
+            Self::TimeUtc => 13.into_dart(),
+            Self::DurationMin => 14.into_dart(),
+            Self::VolumeL => 15.into_dart(),
+            Self::FlowLH => 16.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11482,6 +11619,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiActionDto {
             self.text.into_into_dart().into_dart(),
             self.utc_ms.into_into_dart().into_dart(),
             self.at.into_into_dart().into_dart(),
+            self.area.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11504,6 +11642,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiActionKind {
             Self::SetDateTime => 5.into_dart(),
             Self::SetPosition => 6.into_dart(),
             Self::SetFile => 7.into_dart(),
+            Self::SetArea => 8.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11531,11 +11670,50 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::UiAxisDto> for crate::api::Ui
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::UiCellDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.kind.into_into_dart().into_dart(),
+            self.number.into_into_dart().into_dart(),
+            self.quantity.into_into_dart().into_dart(),
+            self.utc_ms.into_into_dart().into_dart(),
+            self.at.into_into_dart().into_dart(),
+            self.text.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiCellDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::UiCellDto> for crate::api::UiCellDto {
+    fn into_into_dart(self) -> crate::api::UiCellDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::UiCellKind {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Number => 0.into_dart(),
+            Self::Time => 1.into_dart(),
+            Self::Position => 2.into_dart(),
+            Self::Text => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiCellKind {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::UiCellKind> for crate::api::UiCellKind {
+    fn into_into_dart(self) -> crate::api::UiCellKind {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::UiChartDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.kind.into_into_dart().into_dart(),
             self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
             self.series.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -11602,6 +11780,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiKindDto {
             Self::Position => 16.into_dart(),
             Self::File => 17.into_dart(),
             Self::Button => 18.into_dart(),
+            Self::Area => 19.into_dart(),
+            Self::DataTable => 20.into_dart(),
+            Self::DataChart => 21.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11642,6 +11823,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiNodeDto {
             self.utc_ms.into_into_dart().into_dart(),
             self.at.into_into_dart().into_dart(),
             self.button_style.into_into_dart().into_dart(),
+            self.area.into_into_dart().into_dart(),
+            self.cells.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12164,6 +12347,16 @@ impl SseEncode for crate::api::FollowStatusDto {
     }
 }
 
+impl SseEncode for crate::api::GeoBoxDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f64>::sse_encode(self.south, serializer);
+        <f64>::sse_encode(self.west, serializer);
+        <f64>::sse_encode(self.north, serializer);
+        <f64>::sse_encode(self.east, serializer);
+    }
+}
+
 impl SseEncode for crate::api::GpxExportCheckDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12409,6 +12602,16 @@ impl SseEncode for Vec<Vec<String>> {
     }
 }
 
+impl SseEncode for Vec<Vec<crate::api::UiCellDto>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Vec<crate::api::UiCellDto>>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::MarkItemDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12615,6 +12818,16 @@ impl SseEncode for Vec<crate::api::TrackSummaryDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::TrackSummaryDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::UiCellDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::UiCellDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -12947,6 +13160,16 @@ impl SseEncode for Option<crate::api::FollowStatusDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::GeoBoxDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::GeoBoxDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::GroupNoticeDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13168,6 +13391,8 @@ impl SseEncode for crate::api::PermissionDto {
                 crate::api::PermissionDto::Propose => 3,
                 crate::api::PermissionDto::Files => 4,
                 crate::api::PermissionDto::Network => 5,
+                crate::api::PermissionDto::FieldsRead => 6,
+                crate::api::PermissionDto::ChartQuery => 7,
                 _ => {
                     unimplemented!("");
                 }
@@ -13383,6 +13608,15 @@ impl SseEncode for crate::api::QuantityDto {
                 crate::api::QuantityDto::TemperatureC => 5,
                 crate::api::QuantityDto::DurationH => 6,
                 crate::api::QuantityDto::Count => 7,
+                crate::api::QuantityDto::AngleRelDeg => 8,
+                crate::api::QuantityDto::HeightM => 9,
+                crate::api::QuantityDto::RainMmH => 10,
+                crate::api::QuantityDto::Percent => 11,
+                crate::api::QuantityDto::SpeedMs => 12,
+                crate::api::QuantityDto::TimeUtc => 13,
+                crate::api::QuantityDto::DurationMin => 14,
+                crate::api::QuantityDto::VolumeL => 15,
+                crate::api::QuantityDto::FlowLH => 16,
                 _ => {
                     unimplemented!("");
                 }
@@ -13672,6 +13906,7 @@ impl SseEncode for crate::api::UiActionDto {
         <Option<String>>::sse_encode(self.text, serializer);
         <Option<i64>>::sse_encode(self.utc_ms, serializer);
         <Option<crate::api::LatLonDto>>::sse_encode(self.at, serializer);
+        <Option<crate::api::GeoBoxDto>>::sse_encode(self.area, serializer);
     }
 }
 
@@ -13688,6 +13923,7 @@ impl SseEncode for crate::api::UiActionKind {
                 crate::api::UiActionKind::SetDateTime => 5,
                 crate::api::UiActionKind::SetPosition => 6,
                 crate::api::UiActionKind::SetFile => 7,
+                crate::api::UiActionKind::SetArea => 8,
                 _ => {
                     unimplemented!("");
                 }
@@ -13713,11 +13949,42 @@ impl SseEncode for crate::api::UiAxisDto {
     }
 }
 
+impl SseEncode for crate::api::UiCellDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::UiCellKind>::sse_encode(self.kind, serializer);
+        <Option<f64>>::sse_encode(self.number, serializer);
+        <Option<crate::api::QuantityDto>>::sse_encode(self.quantity, serializer);
+        <Option<i64>>::sse_encode(self.utc_ms, serializer);
+        <Option<crate::api::LatLonDto>>::sse_encode(self.at, serializer);
+        <Option<String>>::sse_encode(self.text, serializer);
+    }
+}
+
+impl SseEncode for crate::api::UiCellKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::UiCellKind::Number => 0,
+                crate::api::UiCellKind::Time => 1,
+                crate::api::UiCellKind::Position => 2,
+                crate::api::UiCellKind::Text => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::UiChartDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::UiChartKindDto>::sse_encode(self.kind, serializer);
         <crate::api::UiAxisDto>::sse_encode(self.x, serializer);
+        <Option<crate::api::QuantityDto>>::sse_encode(self.y, serializer);
         <Vec<crate::api::UiSeriesDto>>::sse_encode(self.series, serializer);
     }
 }
@@ -13770,6 +14037,9 @@ impl SseEncode for crate::api::UiKindDto {
                 crate::api::UiKindDto::Position => 16,
                 crate::api::UiKindDto::File => 17,
                 crate::api::UiKindDto::Button => 18,
+                crate::api::UiKindDto::Area => 19,
+                crate::api::UiKindDto::DataTable => 20,
+                crate::api::UiKindDto::DataChart => 21,
                 _ => {
                     unimplemented!("");
                 }
@@ -13808,6 +14078,8 @@ impl SseEncode for crate::api::UiNodeDto {
         <Option<i64>>::sse_encode(self.utc_ms, serializer);
         <Option<crate::api::LatLonDto>>::sse_encode(self.at, serializer);
         <Option<crate::api::ButtonStyleDto>>::sse_encode(self.button_style, serializer);
+        <Option<crate::api::GeoBoxDto>>::sse_encode(self.area, serializer);
+        <Vec<Vec<crate::api::UiCellDto>>>::sse_encode(self.cells, serializer);
     }
 }
 

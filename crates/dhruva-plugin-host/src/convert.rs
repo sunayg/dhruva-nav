@@ -26,7 +26,9 @@ macro_rules! unit_enum {
 unit_enum!(
     w::Permission,
     p::Permission,
-    [Position, RoutesRead, Notices, Propose, Files, Network]
+    [
+        Position, RoutesRead, Notices, Propose, Files, Network, FieldsRead, ChartQuery
+    ]
 );
 unit_enum!(w::LogLevel, p::LogLevel, [Debug, Info, Warn, Error]);
 unit_enum!(
@@ -45,7 +47,9 @@ unit_enum!(
         SettingsChanged,
         Paused,
         Resumed,
-        DraftResult
+        DraftResult,
+        ChartTime,
+        FieldsChanged
     ]
 );
 unit_enum!(w::FollowState, p::FollowState, [Off, Following, Arrived]);
@@ -82,7 +86,16 @@ unit_enum!(
         PressureHpa,
         TemperatureC,
         DurationH,
-        Count
+        Count,
+        AngleRelDeg,
+        HeightM,
+        RainMmH,
+        Percent,
+        SpeedMs,
+        TimeUtc,
+        DurationMin,
+        VolumeL,
+        FlowLH
     ]
 );
 unit_enum!(w::ChartKind, p::ChartKind, [Line, Bar]);
@@ -213,6 +226,7 @@ impl From<p::UiAction> for w::UiAction {
             p::UiAction::SetDateTime(ms) => w::UiAction::SetDateTime(ms),
             p::UiAction::SetPosition(l) => w::UiAction::SetPosition(l.into()),
             p::UiAction::SetFile(n) => w::UiAction::SetFile(n),
+            p::UiAction::SetArea(b) => w::UiAction::SetArea(b.into()),
         }
     }
 }
@@ -285,6 +299,39 @@ impl From<p::FollowStatus> for w::FollowStatus {
             dist_nm: x.dist_nm,
             brg_deg: x.brg_deg,
             xte_nm: x.xte_nm,
+        }
+    }
+}
+
+impl From<p::GeoBox> for w::GeoBox {
+    fn from(x: p::GeoBox) -> Self {
+        w::GeoBox {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<w::GeoBox> for p::GeoBox {
+    fn from(x: w::GeoBox) -> Self {
+        p::GeoBox {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<w::Cell> for p::Cell {
+    fn from(x: w::Cell) -> Self {
+        match x {
+            w::Cell::Number((n, q)) => p::Cell::Number(n, q.into()),
+            w::Cell::Time(ms) => p::Cell::Time(ms),
+            w::Cell::Position(l) => p::Cell::Position(l.into()),
+            w::Cell::Text(t) => p::Cell::Text(t),
         }
     }
 }
@@ -492,6 +539,31 @@ impl From<w::UiKind> for p::UiKind {
             w::UiKind::Button(k) => p::UiKind::Button {
                 label: k.label,
                 style: k.style.into(),
+            },
+            w::UiKind::Area(k) => p::UiKind::Area {
+                label: k.label,
+                at: k.at.map(Into::into),
+            },
+            w::UiKind::DataTable(k) => p::UiKind::DataTable {
+                columns: k.columns,
+                rows: k
+                    .rows
+                    .into_iter()
+                    .map(|r| r.into_iter().map(Into::into).collect())
+                    .collect(),
+            },
+            w::UiKind::DataChart(k) => p::UiKind::DataChart {
+                kind: k.kind.into(),
+                x: k.x.into(),
+                y: k.y.into(),
+                series: k
+                    .series
+                    .into_iter()
+                    .map(|s| p::Series {
+                        name: s.name,
+                        points: s.points,
+                    })
+                    .collect(),
             },
         }
     }

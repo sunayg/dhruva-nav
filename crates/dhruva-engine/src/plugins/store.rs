@@ -132,6 +132,8 @@ fn perm_str(p: Permission) -> &'static str {
         Permission::Propose => "propose",
         Permission::Files => "files",
         Permission::Network => "network",
+        Permission::FieldsRead => "fields_read",
+        Permission::ChartQuery => "chart_query",
     }
 }
 
@@ -143,6 +145,8 @@ fn perm_parse(s: &str) -> Option<Permission> {
         "propose" => Permission::Propose,
         "files" => Permission::Files,
         "network" => Permission::Network,
+        "fields_read" => Permission::FieldsRead,
+        "chart_query" => Permission::ChartQuery,
         _ => return None,
     })
 }

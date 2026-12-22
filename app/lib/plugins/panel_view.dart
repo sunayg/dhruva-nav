@@ -17,6 +17,7 @@ import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import 'panel_units.dart';
 import 'panel_widgets.dart';
 
 /// Counts the node widgets built, so a test can show a big panel is lazy.
@@ -44,6 +45,8 @@ class PluginPanelView extends StatefulWidget {
     this.onClose,
     this.mobInHeader = false,
     this.pickPosition,
+    this.pickArea,
+    this.units = const PanelUnits(),
   });
 
   final EngineApi api;
@@ -64,6 +67,12 @@ class PluginPanelView extends StatefulWidget {
 
   /// The chart's centre, for a position field.
   final Future<LatLonDto?> Function()? pickPosition;
+
+  /// Draws a box on the chart, for an area field (none: only typing).
+  final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
+
+  /// The user's height unit and time zone.
+  final PanelUnits units;
 
   @override
   State<PluginPanelView> createState() => _PluginPanelViewState();
@@ -148,6 +157,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       bearings: widget.bearings,
       magnetic: _magnetic,
       pickPosition: widget.pickPosition,
+      pickArea: widget.pickArea,
+      units: widget.units,
     );
     final title = widget.title;
     final items = _items;
@@ -254,6 +265,8 @@ class PluginSidePanel extends StatelessWidget {
     required this.bearings,
     required this.onClose,
     this.pickPosition,
+    this.pickArea,
+    this.units = const PanelUnits(),
   });
 
   final double availableWidth;
@@ -265,6 +278,8 @@ class PluginSidePanel extends StatelessWidget {
   final BearingMode bearings;
   final VoidCallback onClose;
   final Future<LatLonDto?> Function()? pickPosition;
+  final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
+  final PanelUnits units;
 
   @override
   Widget build(BuildContext context) {
@@ -283,6 +298,8 @@ class PluginSidePanel extends StatelessWidget {
           bearings: bearings,
           onClose: onClose,
           pickPosition: pickPosition,
+          pickArea: pickArea,
+          units: units,
         ),
       ),
     );
@@ -301,6 +318,8 @@ Future<void> showPluginPanelSheet(
   String? title,
   required BearingMode bearings,
   Future<LatLonDto?> Function()? pickPosition,
+  Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea,
+  PanelUnits units = const PanelUnits(),
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
@@ -322,6 +341,14 @@ Future<void> showPluginPanelSheet(
         mobInHeader: true,
         onClose: () => Navigator.of(sheet).pop(),
         pickPosition: pickPosition,
+        // The sheet covers the chart: it closes while the box is drawn.
+        pickArea: pickArea == null
+            ? null
+            : (initial) {
+                Navigator.of(sheet).pop();
+                return pickArea(initial);
+              },
+        units: units,
       ),
     ),
   );

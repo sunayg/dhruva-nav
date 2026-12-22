@@ -196,6 +196,8 @@ call then fails with "not allowed".
 | `propose` | propose drafts that a person approves |
 | `files` | ask the user to pick a file, and read it |
 | `network` | fetch from the hosts listed under `[network]` |
+| `fields_read` | read data that other plugins publish, such as wind (not built yet: calls answer "unavailable") |
+| `chart_query` | ask whether a line crosses land or shallow water (not built yet: calls answer "unavailable") |
 
 Layers, panels, the settings page, logging and jobs need no permission.
 

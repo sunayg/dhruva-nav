@@ -5663,6 +5663,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GeoBoxDto dco_decode_box_autoadd_geo_box_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_geo_box_dto(raw);
+  }
+
+  @protected
   GpxSelectionDto dco_decode_box_autoadd_gpx_selection_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_gpx_selection_dto(raw);
@@ -6077,6 +6083,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GeoBoxDto dco_decode_geo_box_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return GeoBoxDto(
+      south: dco_decode_f_64(arr[0]),
+      west: dco_decode_f_64(arr[1]),
+      north: dco_decode_f_64(arr[2]),
+      east: dco_decode_f_64(arr[3]),
+    );
+  }
+
+  @protected
   GpxExportCheckDto dco_decode_gpx_export_check_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -6292,6 +6312,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<List<UiCellDto>> dco_decode_list_list_ui_cell_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_list_ui_cell_dto).toList();
+  }
+
+  @protected
   List<MarkItemDto> dco_decode_list_mark_item_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_mark_item_dto).toList();
@@ -6431,6 +6457,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<TrackSummaryDto> dco_decode_list_track_summary_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_track_summary_dto).toList();
+  }
+
+  @protected
+  List<UiCellDto> dco_decode_list_ui_cell_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_cell_dto).toList();
   }
 
   @protected
@@ -6724,6 +6756,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FollowStatusDto? dco_decode_opt_box_autoadd_follow_status_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_follow_status_dto(raw);
+  }
+
+  @protected
+  GeoBoxDto? dco_decode_opt_box_autoadd_geo_box_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_geo_box_dto(raw);
   }
 
   @protected
@@ -7332,8 +7370,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiActionDto dco_decode_ui_action_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiActionDto(
       kind: dco_decode_ui_action_kind(arr[0]),
       on_: dco_decode_opt_box_autoadd_bool(arr[1]),
@@ -7342,6 +7380,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: dco_decode_opt_String(arr[4]),
       utcMs: dco_decode_opt_box_autoadd_i_64(arr[5]),
       at: dco_decode_opt_box_autoadd_lat_lon_dto(arr[6]),
+      area: dco_decode_opt_box_autoadd_geo_box_dto(arr[7]),
     );
   }
 
@@ -7358,15 +7397,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiCellDto dco_decode_ui_cell_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return UiCellDto(
+      kind: dco_decode_ui_cell_kind(arr[0]),
+      number: dco_decode_opt_box_autoadd_f_64(arr[1]),
+      quantity: dco_decode_opt_box_autoadd_quantity_dto(arr[2]),
+      utcMs: dco_decode_opt_box_autoadd_i_64(arr[3]),
+      at: dco_decode_opt_box_autoadd_lat_lon_dto(arr[4]),
+      text: dco_decode_opt_String(arr[5]),
+    );
+  }
+
+  @protected
+  UiCellKind dco_decode_ui_cell_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return UiCellKind.values[raw as int];
+  }
+
+  @protected
   UiChartDto dco_decode_ui_chart_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiChartDto(
       kind: dco_decode_ui_chart_kind_dto(arr[0]),
       x: dco_decode_ui_axis_dto(arr[1]),
-      series: dco_decode_list_ui_series_dto(arr[2]),
+      y: dco_decode_opt_box_autoadd_quantity_dto(arr[2]),
+      series: dco_decode_list_ui_series_dto(arr[3]),
     );
   }
 
@@ -7398,8 +7460,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiNodeDto dco_decode_ui_node_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 26)
-      throw Exception('unexpected arr length: expect 26 but see ${arr.length}');
+    if (arr.length != 28)
+      throw Exception('unexpected arr length: expect 28 but see ${arr.length}');
     return UiNodeDto(
       id: dco_decode_String(arr[0]),
       kind: dco_decode_ui_kind_dto(arr[1]),
@@ -7427,6 +7489,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       utcMs: dco_decode_opt_box_autoadd_i_64(arr[23]),
       at: dco_decode_opt_box_autoadd_lat_lon_dto(arr[24]),
       buttonStyle: dco_decode_opt_box_autoadd_button_style_dto(arr[25]),
+      area: dco_decode_opt_box_autoadd_geo_box_dto(arr[26]),
+      cells: dco_decode_list_list_ui_cell_dto(arr[27]),
     );
   }
 
@@ -7696,6 +7760,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_follow_status_dto(deserializer));
+  }
+
+  @protected
+  GeoBoxDto sse_decode_box_autoadd_geo_box_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_geo_box_dto(deserializer));
   }
 
   @protected
@@ -8181,6 +8251,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GeoBoxDto sse_decode_geo_box_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_south = sse_decode_f_64(deserializer);
+    var var_west = sse_decode_f_64(deserializer);
+    var var_north = sse_decode_f_64(deserializer);
+    var var_east = sse_decode_f_64(deserializer);
+    return GeoBoxDto(
+      south: var_south,
+      west: var_west,
+      north: var_north,
+      east: var_east,
+    );
+  }
+
+  @protected
   GpxExportCheckDto sse_decode_gpx_export_check_dto(
     SseDeserializer deserializer,
   ) {
@@ -8489,6 +8574,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<List<UiCellDto>> sse_decode_list_list_ui_cell_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <List<UiCellDto>>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_list_ui_cell_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<MarkItemDto> sse_decode_list_mark_item_dto(
     SseDeserializer deserializer,
   ) {
@@ -8755,6 +8854,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <TrackSummaryDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_track_summary_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<UiCellDto> sse_decode_list_ui_cell_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiCellDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_cell_dto(deserializer));
     }
     return ans_;
   }
@@ -9164,6 +9275,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_follow_status_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  GeoBoxDto? sse_decode_opt_box_autoadd_geo_box_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_geo_box_dto(deserializer));
     } else {
       return null;
     }
@@ -10000,6 +10124,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_text = sse_decode_opt_String(deserializer);
     var var_utcMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_at = sse_decode_opt_box_autoadd_lat_lon_dto(deserializer);
+    var var_area = sse_decode_opt_box_autoadd_geo_box_dto(deserializer);
     return UiActionDto(
       kind: var_kind,
       on_: var_on_,
@@ -10008,6 +10133,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: var_text,
       utcMs: var_utcMs,
       at: var_at,
+      area: var_area,
     );
   }
 
@@ -10026,12 +10152,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiCellDto sse_decode_ui_cell_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_kind = sse_decode_ui_cell_kind(deserializer);
+    var var_number = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_quantity = sse_decode_opt_box_autoadd_quantity_dto(deserializer);
+    var var_utcMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_at = sse_decode_opt_box_autoadd_lat_lon_dto(deserializer);
+    var var_text = sse_decode_opt_String(deserializer);
+    return UiCellDto(
+      kind: var_kind,
+      number: var_number,
+      quantity: var_quantity,
+      utcMs: var_utcMs,
+      at: var_at,
+      text: var_text,
+    );
+  }
+
+  @protected
+  UiCellKind sse_decode_ui_cell_kind(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return UiCellKind.values[inner];
+  }
+
+  @protected
   UiChartDto sse_decode_ui_chart_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_kind = sse_decode_ui_chart_kind_dto(deserializer);
     var var_x = sse_decode_ui_axis_dto(deserializer);
+    var var_y = sse_decode_opt_box_autoadd_quantity_dto(deserializer);
     var var_series = sse_decode_list_ui_series_dto(deserializer);
-    return UiChartDto(kind: var_kind, x: var_x, series: var_series);
+    return UiChartDto(kind: var_kind, x: var_x, y: var_y, series: var_series);
   }
 
   @protected
@@ -10087,6 +10240,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_buttonStyle = sse_decode_opt_box_autoadd_button_style_dto(
       deserializer,
     );
+    var var_area = sse_decode_opt_box_autoadd_geo_box_dto(deserializer);
+    var var_cells = sse_decode_list_list_ui_cell_dto(deserializer);
     return UiNodeDto(
       id: var_id,
       kind: var_kind,
@@ -10114,6 +10269,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       utcMs: var_utcMs,
       at: var_at,
       buttonStyle: var_buttonStyle,
+      area: var_area,
+      cells: var_cells,
     );
   }
 
@@ -10402,6 +10559,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_follow_status_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_geo_box_dto(
+    GeoBoxDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_geo_box_dto(self, serializer);
   }
 
   @protected
@@ -10857,6 +11023,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_geo_box_dto(GeoBoxDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self.south, serializer);
+    sse_encode_f_64(self.west, serializer);
+    sse_encode_f_64(self.north, serializer);
+    sse_encode_f_64(self.east, serializer);
+  }
+
+  @protected
   void sse_encode_gpx_export_check_dto(
     GpxExportCheckDto self,
     SseSerializer serializer,
@@ -11125,6 +11300,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_list_ui_cell_dto(
+    List<List<UiCellDto>> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_list_ui_cell_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_mark_item_dto(
     List<MarkItemDto> self,
     SseSerializer serializer,
@@ -11377,6 +11564,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_track_summary_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ui_cell_dto(
+    List<UiCellDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_cell_dto(item, serializer);
     }
   }
 
@@ -11716,6 +11915,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_follow_status_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_geo_box_dto(
+    GeoBoxDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_geo_box_dto(self, serializer);
     }
   }
 
@@ -12422,6 +12634,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.text, serializer);
     sse_encode_opt_box_autoadd_i_64(self.utcMs, serializer);
     sse_encode_opt_box_autoadd_lat_lon_dto(self.at, serializer);
+    sse_encode_opt_box_autoadd_geo_box_dto(self.area, serializer);
   }
 
   @protected
@@ -12437,10 +12650,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ui_cell_dto(UiCellDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ui_cell_kind(self.kind, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.number, serializer);
+    sse_encode_opt_box_autoadd_quantity_dto(self.quantity, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.utcMs, serializer);
+    sse_encode_opt_box_autoadd_lat_lon_dto(self.at, serializer);
+    sse_encode_opt_String(self.text, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_cell_kind(UiCellKind self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_ui_chart_dto(UiChartDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_ui_chart_kind_dto(self.kind, serializer);
     sse_encode_ui_axis_dto(self.x, serializer);
+    sse_encode_opt_box_autoadd_quantity_dto(self.y, serializer);
     sse_encode_list_ui_series_dto(self.series, serializer);
   }
 
@@ -12495,6 +12726,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_i_64(self.utcMs, serializer);
     sse_encode_opt_box_autoadd_lat_lon_dto(self.at, serializer);
     sse_encode_opt_box_autoadd_button_style_dto(self.buttonStyle, serializer);
+    sse_encode_opt_box_autoadd_geo_box_dto(self.area, serializer);
+    sse_encode_list_list_ui_cell_dto(self.cells, serializer);
   }
 
   @protected

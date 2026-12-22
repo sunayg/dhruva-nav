@@ -688,6 +688,8 @@ fn permission_from_name(n: &str) -> Option<Permission> {
         "propose" => Permission::Propose,
         "files" => Permission::Files,
         "network" => Permission::Network,
+        "fields_read" => Permission::FieldsRead,
+        "chart_query" => Permission::ChartQuery,
         _ => return None,
     })
 }

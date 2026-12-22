@@ -770,3 +770,165 @@ fn measured_read_counts_strings_copied_out_of_the_body() {
         writer.join().unwrap();
     }
 }
+
+// ---- the cases added before the 1.0 freeze (plan Task 21)
+
+fn box_(s: f64, w: f64, n: f64, e: f64) -> GeoBox {
+    GeoBox {
+        south_deg: s,
+        west_deg: w,
+        north_deg: n,
+        east_deg: e,
+    }
+}
+
+#[test]
+fn every_new_case_round_trips() {
+    for p in [Permission::FieldsRead, Permission::ChartQuery] {
+        round_trip(p);
+    }
+    for k in [EventKind::ChartTime, EventKind::FieldsChanged] {
+        round_trip(k);
+    }
+    for q in [
+        Quantity::AngleRelDeg,
+        Quantity::HeightM,
+        Quantity::RainMmH,
+        Quantity::Percent,
+        Quantity::SpeedMs,
+        Quantity::TimeUtc,
+        Quantity::DurationMin,
+        Quantity::VolumeL,
+        Quantity::FlowLH,
+    ] {
+        round_trip(q);
+        round_trip(UiKind::Value {
+            label: "v".into(),
+            number: 1.5,
+            quantity: q,
+        });
+    }
+    // A box that crosses 180 degrees (west is east of east) is legal.
+    for b in [box_(-1.0, 179.0, 1.0, -179.0), box_(10.0, -5.0, 12.0, -3.0)] {
+        round_trip(UiAction::SetArea(b));
+        round_trip(UiKind::Area {
+            label: "Where".into(),
+            at: Some(b),
+        });
+    }
+    round_trip(UiKind::Area {
+        label: "Where".into(),
+        at: None,
+    });
+    round_trip(UiKind::DataTable {
+        columns: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+        rows: vec![vec![
+            Cell::Number(12.5, Quantity::SpeedMs),
+            Cell::Time(1_700_000_000_000),
+            Cell::Position(pt(50.0, -4.0)),
+            Cell::Text("x".into()),
+        ]],
+    });
+    round_trip(UiKind::DataChart {
+        kind: ChartKind::Line,
+        x: Axis::Time,
+        y: Quantity::HeightM,
+        series: vec![Series {
+            name: "tide".into(),
+            points: vec![(0.0, 1.0), (1.0, 2.0)],
+        }],
+    });
+    // A whole panel with the new widgets, and the reserved services.
+    round_trip(Request::SetPanel {
+        panel: "main".into(),
+        tree: UiNode::new(
+            "r",
+            UiKind::Column,
+            vec![UiNode::new(
+                "a",
+                UiKind::Area {
+                    label: "Box".into(),
+                    at: None,
+                },
+                vec![],
+            )],
+        ),
+    });
+    for s in [ReservedService::Fields, ReservedService::ChartQuery] {
+        round_trip(Request::Reserved(s));
+    }
+}
+
+#[test]
+fn time_events_round_trip_including_field_replaced() {
+    for e in [
+        TimeEvent::ChartTimeChanged(1_700_000_000_000),
+        TimeEvent::ChartTimeNow,
+        TimeEvent::FieldDropped("wind".into()),
+        TimeEvent::FieldReplaced("wind".into()),
+    ] {
+        round_trip(e);
+    }
+}
+
+#[test]
+fn existing_encodings_do_not_change() {
+    // New cases go at the end of each enum, so what was already sent keeps
+    // its bytes (postcard writes the case number).
+    assert_eq!(postcard::to_allocvec(&Permission::Network).unwrap(), [5]);
+    assert_eq!(postcard::to_allocvec(&Permission::FieldsRead).unwrap(), [6]);
+    assert_eq!(postcard::to_allocvec(&Permission::ChartQuery).unwrap(), [7]);
+    assert_eq!(postcard::to_allocvec(&EventKind::DraftResult).unwrap(), [7]);
+    assert_eq!(postcard::to_allocvec(&EventKind::ChartTime).unwrap(), [8]);
+    assert_eq!(postcard::to_allocvec(&Quantity::Count).unwrap(), [7]);
+    assert_eq!(postcard::to_allocvec(&Quantity::AngleRelDeg).unwrap(), [8]);
+    assert_eq!(postcard::to_allocvec(&Quantity::FlowLH).unwrap(), [16]);
+    assert_eq!(
+        postcard::to_allocvec(&UiAction::SetFile("a".into())).unwrap()[0],
+        7
+    );
+    assert_eq!(
+        postcard::to_allocvec(&UiAction::SetArea(box_(0.0, 0.0, 0.0, 0.0))).unwrap()[0],
+        8
+    );
+    assert_eq!(
+        postcard::to_allocvec(&UiKind::Button {
+            label: String::new(),
+            style: ButtonStyle::Normal
+        })
+        .unwrap()[0],
+        18
+    );
+    assert_eq!(
+        postcard::to_allocvec(&UiKind::Area {
+            label: String::new(),
+            at: None
+        })
+        .unwrap()[0],
+        19
+    );
+}
+
+#[test]
+fn data_table_limits_hold_on_decode() {
+    let table = |rows: usize, cols: usize| UiKind::DataTable {
+        columns: vec![],
+        rows: vec![vec![Cell::Time(0); cols]; rows],
+    };
+    let tree = |k: UiKind| UiNode::new("t", k, vec![]);
+    let ok = tree(table(MAX_TABLE_ROWS, 4));
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &ok).unwrap();
+    assert!(read_frame::<_, UiNode>(&mut Cursor::new(buf)).is_ok());
+    for bad in [
+        table(MAX_TABLE_ROWS + 1, 4),
+        table(2, MAX_TABLE_COLUMNS + 1),
+    ] {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &tree(bad)).unwrap();
+        assert!(matches!(
+            read_frame::<_, UiNode>(&mut Cursor::new(buf)),
+            Err(FrameError::Decode(_))
+        ));
+    }
+}

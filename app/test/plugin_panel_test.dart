@@ -44,6 +44,8 @@ UiNodeDto n(
   int? utcMs,
   LatLonDto? at,
   ButtonStyleDto? buttonStyle,
+  GeoBoxDto? area,
+  List<List<UiCellDto>> cells = const [],
 }) => UiNodeDto(
   id: id,
   kind: kind,
@@ -71,6 +73,8 @@ UiNodeDto n(
   utcMs: utcMs,
   at: at,
   buttonStyle: buttonStyle,
+  area: area,
+  cells: cells,
 );
 
 /// One of every kind.

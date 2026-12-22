@@ -38,7 +38,9 @@ pub struct LatLon {
 
 // ---------------------------------------------------------------- permissions, errors
 
-/// What a plugin may ask for (stage 5 adds `FieldsRead`, `ChartQuery`).
+/// What a plugin may ask for. `FieldsRead` and `ChartQuery` are granted and
+/// revoked like the others, but their services are built in stage 5: until
+/// then they answer `Unavailable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Permission {
     Position,
@@ -47,6 +49,8 @@ pub enum Permission {
     Propose,
     Files,
     Network,
+    FieldsRead,
+    ChartQuery,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +280,19 @@ pub enum Request {
         layer: String,
         parts: u32,
     },
+    /// A service built in stage 5 (`fields`, `chart-query`). The host does
+    /// not make this request in stage 4; if it comes, the engine checks the
+    /// permission and answers `Unavailable`.
+    Reserved(ReservedService),
+}
+
+/// The stage 5 services behind the new permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReservedService {
+    /// Needs `Permission::FieldsRead`.
+    Fields,
+    /// Needs `Permission::ChartQuery`.
+    ChartQuery,
 }
 
 /// The engine's answer to a [`Request`].
@@ -379,6 +396,24 @@ pub enum EventKind {
     Paused,
     Resumed,
     DraftResult,
+    /// Wanted by a plugin; the engine sends nothing for it before stage 5.
+    ChartTime,
+    /// Wanted by a plugin; the engine sends nothing for it before stage 5.
+    FieldsChanged,
+}
+
+/// Events of the stage 5 interface `time-events` (reserved WIT). Not part of
+/// [`Event`], which is frozen; the engine sends none in stage 4.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TimeEvent {
+    /// The chart time the person chose, in UTC.
+    ChartTimeChanged(i64),
+    /// The person went back to "now".
+    ChartTimeNow,
+    /// A field this plugin read was dropped by its publisher (the field id).
+    FieldDropped(String),
+    /// A field this plugin read was replaced by a new one (the field id).
+    FieldReplaced(String),
 }
 
 /// Events the engine pushes to a plugin (stage 4 set, spec §7.3).
@@ -713,6 +748,42 @@ pub enum Quantity {
     TemperatureC,
     DurationH,
     Count,
+    /// An angle relative to the boat's heading, shown as port or starboard.
+    /// Never converted to true or magnetic.
+    AngleRelDeg,
+    HeightM,
+    RainMmH,
+    Percent,
+    /// Metres a second; the app shows it in the user's speed unit.
+    SpeedMs,
+    /// A time of day (UTC ms), shown in the user's time zone.
+    TimeUtc,
+    DurationMin,
+    /// Fuel.
+    VolumeL,
+    /// Fuel use.
+    FlowLH,
+}
+
+/// A box in degrees. `west_deg` may be greater than `east_deg`: the box then
+/// crosses 180 degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GeoBox {
+    pub south_deg: f64,
+    pub west_deg: f64,
+    pub north_deg: f64,
+    pub east_deg: f64,
+}
+
+/// One cell of a [`UiKind::DataTable`]. The app formats it in the user's
+/// units, position format and time zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Cell {
+    Number(f64, Quantity),
+    /// UTC ms.
+    Time(i64),
+    Position(LatLon),
+    Text(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -825,6 +896,26 @@ pub enum UiKind {
         label: String,
         style: ButtonStyle,
     },
+    /// A box on the chart, drawn or typed by the person.
+    Area {
+        label: String,
+        at: Option<GeoBox>,
+    },
+    /// A table of typed cells (at most `MAX_TABLE_ROWS` rows).
+    DataTable {
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_TABLE_COLUMNS>")]
+        columns: Vec<String>,
+        #[serde(deserialize_with = "capped_cells::<_, MAX_TABLE_ROWS, MAX_TABLE_COLUMNS>")]
+        rows: Vec<Vec<Cell>>,
+    },
+    /// Like `Chart`, with the quantity of the y axis.
+    DataChart {
+        kind: ChartKind,
+        x: Axis,
+        y: Quantity,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_SERIES>")]
+        series: Vec<Series>,
+    },
 }
 
 /// What a person did in a panel.
@@ -840,6 +931,8 @@ pub enum UiAction {
     /// The user picked a file for a `File` node (the plugin then asks for it
     /// with `Request::PickFile`).
     SetFile(String),
+    /// The person drew or typed a box for an `Area` node.
+    SetArea(GeoBox),
 }
 
 /// A node of a panel tree: `{ id, kind, children }`.

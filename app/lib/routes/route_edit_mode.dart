@@ -110,10 +110,10 @@ class RouteEditLayer extends StatelessWidget {
                         >(TapGestureRecognizer.new, (t) {
                           t.onTap = () => onTapPoint(i);
                         }),
-                    _PointDragRecognizer:
+                    PointDragRecognizer:
                         GestureRecognizerFactoryWithHandlers<
-                          _PointDragRecognizer
-                        >(_PointDragRecognizer.new, (r) {
+                          PointDragRecognizer
+                        >(PointDragRecognizer.new, (r) {
                           r.onUpdate = (d) => _drag(camera, i, d.delta);
                         }),
                   },
@@ -224,7 +224,7 @@ class RouteEditBar extends StatelessWidget {
 /// A free (both axes) drag that claims the gesture after the same 18 px as
 /// the map's own axis-wise recognisers. A stock [PanGestureRecognizer]
 /// needs twice that and so always loses to the map pan.
-class _PointDragRecognizer extends PanGestureRecognizer {
+class PointDragRecognizer extends PanGestureRecognizer {
   Offset? _down;
   Offset? _last;
 

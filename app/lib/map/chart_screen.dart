@@ -34,6 +34,8 @@ import '../plugins/draft_sheet.dart';
 import '../plugins/drafts_strip.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
+import '../plugins/area_pick.dart';
+import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
@@ -253,6 +255,11 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Non-null while the chart is in route edit mode.
   RouteEdit? _edit;
+
+  /// Non-null while a person draws the box a plugin asked for, and the
+  /// answer the plugin's panel is waiting for.
+  AreaEdit? _areaEdit;
+  Completer<GeoBoxDto?>? _areaDone;
 
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
@@ -589,6 +596,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _draftOnChart.dispose();
     _hover.dispose();
     _edit?.dispose();
+    _areaEdit?.dispose();
+    if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     if (widget.mapController == null) _map.dispose();
     super.dispose();
   }
@@ -864,7 +873,7 @@ class _ChartScreenState extends State<ChartScreen> {
   // Marks.
 
   Future<void> _dropMark(LatLng at) async {
-    if (_edit != null) return;
+    if (_edit != null || _areaEdit != null) return;
     int marks;
     try {
       marks = (await widget.api.listMarksPage(0, 1)).total;
@@ -1131,6 +1140,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A tap on the chart: a point while editing a route, else the objects of
   /// the vector chart under it.
   void _onMapTap(LatLng at) {
+    if (_areaEdit != null) return;
     if (_edit != null) {
       _addEditPoint(at);
       return;
@@ -1247,6 +1257,8 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_areaEdit != null) {
+      _finishArea(save: false);
     } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {
@@ -1370,7 +1382,56 @@ class _ChartScreenState extends State<ChartScreen> {
       title: p.title,
       bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
       pickPosition: _centrePosition,
+      // The sheet covers the chart, so it closes while the box is drawn and
+      // opens again after.
+      pickArea: (initial) async {
+        final box = await _pickArea(initial);
+        if (mounted) _openPluginPanel(p);
+        return box;
+      },
+      units: PanelUnits.fromPrefs(_tidePrefs.value),
     );
+  }
+
+  /// A person draws the box for a plugin's area field: two corners to drag
+  /// (the chart's own view, shrunk, to start from), then Done or Cancel.
+  /// Answers the box, or null when cancelled.
+  Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
+    if (_areaDone case final c? when !c.isCompleted) c.complete(null);
+    final done = _areaDone = Completer<GeoBoxDto?>();
+    final AreaEdit edit;
+    if (initial != null) {
+      edit = AreaEdit.fromBox(initial);
+    } else if (_mapReady) {
+      final b = _map.camera.visibleBounds;
+      final dLat = (b.north - b.south) / 4, dLon = (b.east - b.west) / 4;
+      edit = AreaEdit(
+        LatLonDto(lat: b.south + dLat, lon: b.west + dLon),
+        LatLonDto(lat: b.north - dLat, lon: b.east - dLon),
+      );
+    } else {
+      final c = _startCentre;
+      edit = AreaEdit(
+        LatLonDto(lat: c.latitude - 0.5, lon: c.longitude - 0.5),
+        LatLonDto(lat: c.latitude + 0.5, lon: c.longitude + 0.5),
+      );
+    }
+    setState(() {
+      _areaEdit?.dispose();
+      _areaEdit = edit;
+    });
+    return done.future;
+  }
+
+  void _finishArea({required bool save}) {
+    final edit = _areaEdit;
+    if (edit == null) return;
+    final box = save ? edit.box : null;
+    setState(() => _areaEdit = null);
+    edit.dispose();
+    final done = _areaDone;
+    _areaDone = null;
+    if (done != null && !done.isCompleted) done.complete(box);
   }
 
   Future<LatLonDto?> _centrePosition() async {
@@ -1530,17 +1591,22 @@ class _ChartScreenState extends State<ChartScreen> {
       if (p.plugin == side.plugin && p.panel == side.panel) info = p;
     }
     return _withBearings(
-      (mode) => PluginSidePanel(
-        key: ValueKey(side),
-        availableWidth: pageWidth,
-        api: widget.api,
-        plugin: side.plugin,
-        pluginName: _pluginNames[side.plugin] ?? side.plugin,
-        panel: side.panel,
-        title: info?.title,
-        bearings: mode,
-        pickPosition: _centrePosition,
-        onClose: () => setState(() => _pluginSide = null),
+      (mode) => ValueListenableBuilder<TidePrefs>(
+        valueListenable: _tidePrefs,
+        builder: (context, prefs, _) => PluginSidePanel(
+          key: ValueKey(side),
+          availableWidth: pageWidth,
+          api: widget.api,
+          plugin: side.plugin,
+          pluginName: _pluginNames[side.plugin] ?? side.plugin,
+          panel: side.panel,
+          title: info?.title,
+          bearings: mode,
+          pickPosition: _centrePosition,
+          pickArea: _pickArea,
+          units: PanelUnits.fromPrefs(prefs),
+          onClose: () => setState(() => _pluginSide = null),
+        ),
       ),
     );
   }
@@ -1801,6 +1867,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                   onTapPoint: _tapEditPoint,
                                 ),
                               ),
+                            if (_areaEdit != null)
+                              AreaEditLayer(edit: _areaEdit!),
                             BoatLayer(fix: _fix),
                           ],
                         ),
@@ -1871,6 +1939,12 @@ class _ChartScreenState extends State<ChartScreen> {
                     ],
                   ),
                 ),
+                if (_areaEdit != null)
+                  AreaEditBar(
+                    edit: _areaEdit!,
+                    onDone: () => _finishArea(save: true),
+                    onCancel: () => _finishArea(save: false),
+                  ),
                 if (_edit != null)
                   _withBearings(
                     (mode) => RouteEditBar(

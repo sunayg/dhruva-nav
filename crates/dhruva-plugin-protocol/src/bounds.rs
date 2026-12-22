@@ -243,6 +243,17 @@ where
     Ok(rows.0.into_iter().map(|c| c.0).collect())
 }
 
+/// `deserialize_with` for data-table rows: at most `ROWS` rows of `COLS` cells.
+pub(crate) fn capped_cells<'de, D, const ROWS: usize, const COLS: usize>(
+    d: D,
+) -> Result<Vec<Vec<crate::Cell>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let rows = Capped::<Capped<crate::Cell, COLS>, ROWS>::deserialize(d)?;
+    Ok(rows.0.into_iter().map(|c| c.0).collect())
+}
+
 // ---- bounded byte strings and strings
 
 /// `deserialize_with` for `Vec<u8>` of at most `MAX` bytes. Same wire form as

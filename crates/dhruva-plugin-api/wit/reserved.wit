@@ -123,6 +123,9 @@ interface time-events {
         chart-time-now,
         /// A field this plugin read was dropped by its publisher.
         field-dropped(string),
+        /// A field this plugin read was replaced by a new one (the field
+        /// id).
+        field-replaced(string),
     }
 }
 

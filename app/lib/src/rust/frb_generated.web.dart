@@ -108,6 +108,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto dco_decode_box_autoadd_follow_status_dto(dynamic raw);
 
   @protected
+  GeoBoxDto dco_decode_box_autoadd_geo_box_dto(dynamic raw);
+
+  @protected
   GpxSelectionDto dco_decode_box_autoadd_gpx_selection_dto(dynamic raw);
 
   @protected
@@ -249,6 +252,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
 
   @protected
+  GeoBoxDto dco_decode_geo_box_dto(dynamic raw);
+
+  @protected
   GpxExportCheckDto dco_decode_gpx_export_check_dto(dynamic raw);
 
   @protected
@@ -324,6 +330,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<List<String>> dco_decode_list_list_String(dynamic raw);
 
   @protected
+  List<List<UiCellDto>> dco_decode_list_list_ui_cell_dto(dynamic raw);
+
+  @protected
   List<MarkItemDto> dco_decode_list_mark_item_dto(dynamic raw);
 
   @protected
@@ -388,6 +397,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<TrackSummaryDto> dco_decode_list_track_summary_dto(dynamic raw);
+
+  @protected
+  List<UiCellDto> dco_decode_list_ui_cell_dto(dynamic raw);
 
   @protected
   List<UiFactDto> dco_decode_list_ui_fact_dto(dynamic raw);
@@ -480,6 +492,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto? dco_decode_opt_box_autoadd_follow_status_dto(dynamic raw);
+
+  @protected
+  GeoBoxDto? dco_decode_opt_box_autoadd_geo_box_dto(dynamic raw);
 
   @protected
   GroupNoticeDto? dco_decode_opt_box_autoadd_group_notice_dto(dynamic raw);
@@ -668,6 +683,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAxisDto dco_decode_ui_axis_dto(dynamic raw);
 
   @protected
+  UiCellDto dco_decode_ui_cell_dto(dynamic raw);
+
+  @protected
+  UiCellKind dco_decode_ui_cell_kind(dynamic raw);
+
+  @protected
   UiChartDto dco_decode_ui_chart_dto(dynamic raw);
 
   @protected
@@ -795,6 +816,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto sse_decode_box_autoadd_follow_status_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  GeoBoxDto sse_decode_box_autoadd_geo_box_dto(SseDeserializer deserializer);
 
   @protected
   GpxSelectionDto sse_decode_box_autoadd_gpx_selection_dto(
@@ -974,6 +998,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
 
   @protected
+  GeoBoxDto sse_decode_geo_box_dto(SseDeserializer deserializer);
+
+  @protected
   GpxExportCheckDto sse_decode_gpx_export_check_dto(
     SseDeserializer deserializer,
   );
@@ -1069,6 +1096,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<List<String>> sse_decode_list_list_String(SseDeserializer deserializer);
 
   @protected
+  List<List<UiCellDto>> sse_decode_list_list_ui_cell_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MarkItemDto> sse_decode_list_mark_item_dto(SseDeserializer deserializer);
 
   @protected
@@ -1161,6 +1193,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TrackSummaryDto> sse_decode_list_track_summary_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<UiCellDto> sse_decode_list_ui_cell_dto(SseDeserializer deserializer);
 
   @protected
   List<UiFactDto> sse_decode_list_ui_fact_dto(SseDeserializer deserializer);
@@ -1267,6 +1302,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto? sse_decode_opt_box_autoadd_follow_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GeoBoxDto? sse_decode_opt_box_autoadd_geo_box_dto(
     SseDeserializer deserializer,
   );
 
@@ -1507,6 +1547,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAxisDto sse_decode_ui_axis_dto(SseDeserializer deserializer);
 
   @protected
+  UiCellDto sse_decode_ui_cell_dto(SseDeserializer deserializer);
+
+  @protected
+  UiCellKind sse_decode_ui_cell_kind(SseDeserializer deserializer);
+
+  @protected
   UiChartDto sse_decode_ui_chart_dto(SseDeserializer deserializer);
 
   @protected
@@ -1659,6 +1705,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_follow_status_dto(
     FollowStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_geo_box_dto(
+    GeoBoxDto self,
     SseSerializer serializer,
   );
 
@@ -1900,6 +1952,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_geo_box_dto(GeoBoxDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_gpx_export_check_dto(
     GpxExportCheckDto self,
     SseSerializer serializer,
@@ -2022,6 +2077,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_list_String(
     List<List<String>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_ui_cell_dto(
+    List<List<UiCellDto>> self,
     SseSerializer serializer,
   );
 
@@ -2151,6 +2212,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_track_summary_dto(
     List<TrackSummaryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_cell_dto(
+    List<UiCellDto> self,
     SseSerializer serializer,
   );
 
@@ -2292,6 +2359,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_follow_status_dto(
     FollowStatusDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_geo_box_dto(
+    GeoBoxDto? self,
     SseSerializer serializer,
   );
 
@@ -2597,6 +2670,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_axis_dto(UiAxisDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_cell_dto(UiCellDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_cell_kind(UiCellKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_chart_dto(UiChartDto self, SseSerializer serializer);

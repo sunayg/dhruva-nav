@@ -817,6 +817,48 @@ fn plugins_lists_what_the_screen_needs() {
 }
 
 #[test]
+fn new_permissions_shown_and_grantable() {
+    let r = Rig::new();
+    let k = pkg::key(8);
+    let extra = "[permissions]\nfields_read = \"Reads wind from other plugins\"\nchart_query = \"Checks routes for land\"\n";
+    let b = pkg::package(ID, "1.0.0", &wasm_v(1), extra, Some(&k));
+    let o = r.inspect("a.dhruvaplugin", &b);
+    // The install screen gets both, with the reasons the plugin gave.
+    let shown: Vec<_> = o
+        .manifest
+        .permissions
+        .iter()
+        .map(|(p, why)| (*p, why.as_str()))
+        .collect();
+    assert!(shown.contains(&(Permission::FieldsRead, "Reads wind from other plugins")));
+    assert!(shown.contains(&(Permission::ChartQuery, "Checks routes for land")));
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    let granted = |r: &Rig, p: Permission| {
+        r.engine.plugins()[0]
+            .permissions
+            .iter()
+            .find(|(q, _, _)| *q == p)
+            .map(|(_, _, on)| *on)
+    };
+    assert_eq!(granted(&r, Permission::FieldsRead), Some(true));
+    assert_eq!(granted(&r, Permission::ChartQuery), Some(true));
+    // Revoke and grant again, like any other.
+    r.engine
+        .plugin_revoke(ID, Permission::ChartQuery, true)
+        .unwrap();
+    assert_eq!(granted(&r, Permission::ChartQuery), Some(false));
+    r.engine
+        .plugin_revoke(ID, Permission::ChartQuery, false)
+        .unwrap();
+    assert_eq!(granted(&r, Permission::ChartQuery), Some(true));
+    // An update that adds one asks again for that one only.
+    let extra2 = format!("{extra}position = \"Where you are\"\n");
+    let b2 = pkg::package(ID, "1.1.0", &wasm_v(1), &extra2, Some(&k));
+    let o2 = r.inspect("b.dhruvaplugin", &b2);
+    assert_eq!(o2.new_permissions, vec![Permission::Position]);
+}
+
+#[test]
 fn update_while_loading_waits_for_the_old_answer_and_keeps_its_cache_out() {
     let r = Rig::new();
     r.install(ID, "1.0.0", &wasm_v(1), "", true);

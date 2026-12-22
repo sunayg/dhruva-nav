@@ -18,6 +18,8 @@ String permissionWords(PermissionDto p) => switch (p) {
     'Suggest routes, marks and tracks (you approve them)',
   PermissionDto.files => 'Open files you pick',
   PermissionDto.network => 'Use the internet',
+  PermissionDto.fieldsRead => "Read other plugins' data, like wind",
+  PermissionDto.chartQuery => 'Check your chart for land and shallow water',
 };
 
 /// MiB with no decimals, for "64 MiB".

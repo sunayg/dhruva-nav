@@ -2650,6 +2650,8 @@ pub enum PermissionDto {
     Propose,
     Files,
     Network,
+    FieldsRead,
+    ChartQuery,
 }
 
 impl From<proto::Permission> for PermissionDto {
@@ -2661,6 +2663,8 @@ impl From<proto::Permission> for PermissionDto {
             proto::Permission::Propose => PermissionDto::Propose,
             proto::Permission::Files => PermissionDto::Files,
             proto::Permission::Network => PermissionDto::Network,
+            proto::Permission::FieldsRead => PermissionDto::FieldsRead,
+            proto::Permission::ChartQuery => PermissionDto::ChartQuery,
         }
     }
 }
@@ -2674,6 +2678,8 @@ impl From<PermissionDto> for proto::Permission {
             PermissionDto::Propose => proto::Permission::Propose,
             PermissionDto::Files => proto::Permission::Files,
             PermissionDto::Network => proto::Permission::Network,
+            PermissionDto::FieldsRead => proto::Permission::FieldsRead,
+            PermissionDto::ChartQuery => proto::Permission::ChartQuery,
         }
     }
 }
@@ -2942,6 +2948,12 @@ pub enum UiKindDto {
     File,
     /// `label`, `button_style`.
     Button,
+    /// `label`, `area` (none: not set).
+    Area,
+    /// `columns`, `cells` (rows of typed cells).
+    DataTable,
+    /// `chart` (its `y` is the quantity of the y axis).
+    DataChart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2962,6 +2974,49 @@ pub enum QuantityDto {
     TemperatureC,
     DurationH,
     Count,
+    /// Relative to the boat's heading: port and starboard, never converted.
+    AngleRelDeg,
+    HeightM,
+    RainMmH,
+    Percent,
+    SpeedMs,
+    /// A time of day (UTC ms), shown in the user's time zone.
+    TimeUtc,
+    DurationMin,
+    VolumeL,
+    FlowLH,
+}
+
+/// A box in degrees. `west` above `east` means it crosses 180°.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeoBoxDto {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiCellKind {
+    /// `number`, `quantity`.
+    Number,
+    /// `utc_ms`.
+    Time,
+    /// `at`.
+    Position,
+    /// `text`.
+    Text,
+}
+
+/// One cell of a data table: `kind` says which field is set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiCellDto {
+    pub kind: UiCellKind,
+    pub number: Option<f64>,
+    pub quantity: Option<QuantityDto>,
+    pub utc_ms: Option<i64>,
+    pub at: Option<LatLonDto>,
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3005,6 +3060,8 @@ pub struct UiSeriesDto {
 pub struct UiChartDto {
     pub kind: UiChartKindDto,
     pub x: UiAxisDto,
+    /// The y axis's quantity (a data chart; none for a plain chart).
+    pub y: Option<QuantityDto>,
     pub series: Vec<UiSeriesDto>,
 }
 
@@ -3039,6 +3096,9 @@ pub struct UiNodeDto {
     pub utc_ms: Option<i64>,
     pub at: Option<LatLonDto>,
     pub button_style: Option<ButtonStyleDto>,
+    pub area: Option<GeoBoxDto>,
+    /// A data table's rows.
+    pub cells: Vec<Vec<UiCellDto>>,
 }
 
 fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
@@ -3069,6 +3129,8 @@ fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
         utc_ms: None,
         at: None,
         button_style: None,
+        area: None,
+        cells: Vec::new(),
     }
 }
 
@@ -3082,6 +3144,85 @@ fn quantity_dto(q: proto::Quantity) -> QuantityDto {
         proto::Quantity::TemperatureC => QuantityDto::TemperatureC,
         proto::Quantity::DurationH => QuantityDto::DurationH,
         proto::Quantity::Count => QuantityDto::Count,
+        proto::Quantity::AngleRelDeg => QuantityDto::AngleRelDeg,
+        proto::Quantity::HeightM => QuantityDto::HeightM,
+        proto::Quantity::RainMmH => QuantityDto::RainMmH,
+        proto::Quantity::Percent => QuantityDto::Percent,
+        proto::Quantity::SpeedMs => QuantityDto::SpeedMs,
+        proto::Quantity::TimeUtc => QuantityDto::TimeUtc,
+        proto::Quantity::DurationMin => QuantityDto::DurationMin,
+        proto::Quantity::VolumeL => QuantityDto::VolumeL,
+        proto::Quantity::FlowLH => QuantityDto::FlowLH,
+    }
+}
+
+fn latlon_dto(p: proto::LatLon) -> LatLonDto {
+    LatLonDto {
+        lat: p.lat_deg,
+        lon: p.lon_deg,
+    }
+}
+
+fn geo_box_dto(b: proto::GeoBox) -> GeoBoxDto {
+    GeoBoxDto {
+        south: b.south_deg,
+        west: b.west_deg,
+        north: b.north_deg,
+        east: b.east_deg,
+    }
+}
+
+fn cell_dto(c: &proto::Cell) -> UiCellDto {
+    let mut d = UiCellDto {
+        kind: UiCellKind::Text,
+        number: None,
+        quantity: None,
+        utc_ms: None,
+        at: None,
+        text: None,
+    };
+    match c {
+        proto::Cell::Number(n, q) => {
+            d.kind = UiCellKind::Number;
+            d.number = Some(*n);
+            d.quantity = Some(quantity_dto(*q));
+        }
+        proto::Cell::Time(ms) => {
+            d.kind = UiCellKind::Time;
+            d.utc_ms = Some(*ms);
+        }
+        proto::Cell::Position(p) => {
+            d.kind = UiCellKind::Position;
+            d.at = Some(latlon_dto(*p));
+        }
+        proto::Cell::Text(t) => d.text = Some(t.clone()),
+    }
+    d
+}
+
+fn chart_dto(
+    kind: &proto::ChartKind,
+    x: &proto::Axis,
+    y: Option<proto::Quantity>,
+    series: &[proto::Series],
+) -> UiChartDto {
+    UiChartDto {
+        kind: match kind {
+            proto::ChartKind::Line => UiChartKindDto::Line,
+            proto::ChartKind::Bar => UiChartKindDto::Bar,
+        },
+        x: match x {
+            proto::Axis::Time => UiAxisDto::Time,
+            proto::Axis::DistanceNm => UiAxisDto::DistanceNm,
+        },
+        y: y.map(quantity_dto),
+        series: series
+            .iter()
+            .map(|s| UiSeriesDto {
+                name: s.name.clone(),
+                points: s.points.iter().map(|&(x, y)| UiPointDto { x, y }).collect(),
+            })
+            .collect(),
     }
 }
 
@@ -3133,23 +3274,24 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
         }
         K::Chart { kind, x, series } => {
             d.kind = UiKindDto::Chart;
-            d.chart = Some(UiChartDto {
-                kind: match kind {
-                    proto::ChartKind::Line => UiChartKindDto::Line,
-                    proto::ChartKind::Bar => UiChartKindDto::Bar,
-                },
-                x: match x {
-                    proto::Axis::Time => UiAxisDto::Time,
-                    proto::Axis::DistanceNm => UiAxisDto::DistanceNm,
-                },
-                series: series
-                    .iter()
-                    .map(|s| UiSeriesDto {
-                        name: s.name.clone(),
-                        points: s.points.iter().map(|&(x, y)| UiPointDto { x, y }).collect(),
-                    })
-                    .collect(),
-            });
+            d.chart = Some(chart_dto(kind, x, None, series));
+        }
+        K::DataChart { kind, x, y, series } => {
+            d.kind = UiKindDto::DataChart;
+            d.chart = Some(chart_dto(kind, x, Some(*y), series));
+        }
+        K::DataTable { columns, rows } => {
+            d.kind = UiKindDto::DataTable;
+            d.columns = columns.clone();
+            d.cells = rows
+                .iter()
+                .map(|r| r.iter().map(cell_dto).collect())
+                .collect();
+        }
+        K::Area { label, at } => {
+            d.kind = UiKindDto::Area;
+            d.label = Some(label.clone());
+            d.area = at.map(geo_box_dto);
         }
         K::Progress {
             job,
@@ -3269,6 +3411,8 @@ pub enum UiActionKind {
     SetPosition,
     /// `text`: the file's name as the picker gave it.
     SetFile,
+    /// `area`
+    SetArea,
 }
 
 /// What a person did in a panel. `kind` says which field must be set.
@@ -3281,6 +3425,7 @@ pub struct UiActionDto {
     pub text: Option<String>,
     pub utc_ms: Option<i64>,
     pub at: Option<LatLonDto>,
+    pub area: Option<GeoBoxDto>,
 }
 
 impl TryFrom<UiActionDto> for proto::UiAction {
@@ -3320,6 +3465,25 @@ impl TryFrom<UiActionDto> for proto::UiAction {
                 })
             }
             UiActionKind::SetFile => proto::UiAction::SetFile(a.text.ok_or_else(|| need("text"))?),
+            UiActionKind::SetArea => {
+                let b = a.area.ok_or_else(|| need("area"))?;
+                let lat_ok = |v: f64| v.is_finite() && v.abs() <= 90.0;
+                let lon_ok = |v: f64| v.is_finite() && v.abs() <= 180.0;
+                if !lat_ok(b.south)
+                    || !lat_ok(b.north)
+                    || !lon_ok(b.west)
+                    || !lon_ok(b.east)
+                    || b.south > b.north
+                {
+                    return Err(invalid("the area is off the globe".into()));
+                }
+                proto::UiAction::SetArea(proto::GeoBox {
+                    south_deg: b.south,
+                    west_deg: b.west,
+                    north_deg: b.north,
+                    east_deg: b.east,
+                })
+            }
         })
     }
 }
@@ -5072,6 +5236,7 @@ mod tests {
             text: None,
             utc_ms: None,
             at: None,
+            area: None,
         };
         assert_eq!(ok(none()).unwrap(), proto::UiAction::Press);
         let a = UiActionDto {
@@ -5104,6 +5269,110 @@ mod tests {
                 lon_deg: 2.0
             })
         );
+        // A box may cross 180 degrees (west above east); south above north
+        // or off the globe is refused.
+        let boxed = |s: f64, w: f64, n: f64, e: f64| UiActionDto {
+            kind: UiActionKind::SetArea,
+            area: Some(GeoBoxDto {
+                south: s,
+                west: w,
+                north: n,
+                east: e,
+            }),
+            ..none()
+        };
+        assert_eq!(
+            ok(boxed(-1.0, 179.0, 1.0, -179.0)).unwrap(),
+            proto::UiAction::SetArea(proto::GeoBox {
+                south_deg: -1.0,
+                west_deg: 179.0,
+                north_deg: 1.0,
+                east_deg: -179.0
+            })
+        );
+        for bad in [
+            boxed(2.0, 0.0, 1.0, 1.0),
+            boxed(0.0, 0.0, 91.0, 1.0),
+            boxed(0.0, -181.0, 1.0, 1.0),
+            boxed(f64::NAN, 0.0, 1.0, 1.0),
+            UiActionDto {
+                kind: UiActionKind::SetArea,
+                ..none()
+            },
+        ] {
+            assert_eq!(ok(bad).unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        }
+        // The new widgets reach the app with their fields.
+        let tree = proto::UiNode::new(
+            "r",
+            proto::UiKind::Column,
+            vec![
+                proto::UiNode::new(
+                    "a",
+                    proto::UiKind::Area {
+                        label: "Box".into(),
+                        at: Some(proto::GeoBox {
+                            south_deg: 1.0,
+                            west_deg: 179.0,
+                            north_deg: 2.0,
+                            east_deg: -179.0,
+                        }),
+                    },
+                    vec![],
+                ),
+                proto::UiNode::new(
+                    "t",
+                    proto::UiKind::DataTable {
+                        columns: vec!["x".into()],
+                        rows: vec![vec![
+                            proto::Cell::Number(2.0, proto::Quantity::SpeedMs),
+                            proto::Cell::Time(5),
+                            proto::Cell::Position(proto::LatLon {
+                                lat_deg: 1.0,
+                                lon_deg: 2.0,
+                            }),
+                            proto::Cell::Text("hi".into()),
+                        ]],
+                    },
+                    vec![],
+                ),
+                proto::UiNode::new(
+                    "c",
+                    proto::UiKind::DataChart {
+                        kind: proto::ChartKind::Line,
+                        x: proto::Axis::Time,
+                        y: proto::Quantity::HeightM,
+                        series: vec![],
+                    },
+                    vec![],
+                ),
+            ],
+        );
+        let d = ui_node_dto(&tree);
+        let area = &d.children[0];
+        assert_eq!(area.kind, UiKindDto::Area);
+        assert_eq!(area.area.unwrap().west, 179.0);
+        let table = &d.children[1];
+        assert_eq!(table.kind, UiKindDto::DataTable);
+        let kinds: Vec<_> = table.cells[0].iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                UiCellKind::Number,
+                UiCellKind::Time,
+                UiCellKind::Position,
+                UiCellKind::Text
+            ]
+        );
+        assert_eq!(table.cells[0][0].quantity, Some(QuantityDto::SpeedMs));
+        let chart = &d.children[2];
+        assert_eq!(chart.kind, UiKindDto::DataChart);
+        assert_eq!(chart.chart.as_ref().unwrap().y, Some(QuantityDto::HeightM));
+        // The new permissions cross both ways.
+        for p in [proto::Permission::FieldsRead, proto::Permission::ChartQuery] {
+            assert_eq!(proto::Permission::from(PermissionDto::from(p)), p);
+        }
+
         // Missing field, not a number, off the globe: invalid input.
         for bad in [
             UiActionDto {

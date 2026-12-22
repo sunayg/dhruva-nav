@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -1268,6 +1268,35 @@ class FollowStatusDto {
           var_ == other.var_;
 }
 
+/// A box in degrees. `west` above `east` means it crosses 180°.
+class GeoBoxDto {
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+
+  const GeoBoxDto({
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+  });
+
+  @override
+  int get hashCode =>
+      south.hashCode ^ west.hashCode ^ north.hashCode ^ east.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GeoBoxDto &&
+          runtimeType == other.runtimeType &&
+          south == other.south &&
+          west == other.west &&
+          north == other.north &&
+          east == other.east;
+}
+
 /// How big an export would be, and whether Dhruva could read it back.
 class GpxExportCheckDto {
   final int points;
@@ -1962,7 +1991,16 @@ class ObjectsAtDto {
           areas == other.areas;
 }
 
-enum PermissionDto { position, routesRead, notices, propose, files, network }
+enum PermissionDto {
+  position,
+  routesRead,
+  notices,
+  propose,
+  files,
+  network,
+  fieldsRead,
+  chartQuery,
+}
 
 class PluginEventDto {
   final PluginEventKind kind;
@@ -2450,6 +2488,19 @@ enum QuantityDto {
   temperatureC,
   durationH,
   count,
+
+  /// Relative to the boat's heading: port and starboard, never converted.
+  angleRelDeg,
+  heightM,
+  rainMmH,
+  percent,
+  speedMs,
+
+  /// A time of day (UTC ms), shown in the user's time zone.
+  timeUtc,
+  durationMin,
+  volumeL,
+  flowLh,
 }
 
 /// Distance in nautical miles and initial true bearing (0 to 360 degrees)
@@ -3039,6 +3090,7 @@ class UiActionDto {
   final String? text;
   final PlatformInt64? utcMs;
   final LatLonDto? at;
+  final GeoBoxDto? area;
 
   const UiActionDto({
     required this.kind,
@@ -3048,6 +3100,7 @@ class UiActionDto {
     this.text,
     this.utcMs,
     this.at,
+    this.area,
   });
 
   @override
@@ -3058,7 +3111,8 @@ class UiActionDto {
       number.hashCode ^
       text.hashCode ^
       utcMs.hashCode ^
-      at.hashCode;
+      at.hashCode ^
+      area.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3071,7 +3125,8 @@ class UiActionDto {
           number == other.number &&
           text == other.text &&
           utcMs == other.utcMs &&
-          at == other.at;
+          at == other.at &&
+          area == other.area;
 }
 
 enum UiActionKind {
@@ -3097,19 +3152,84 @@ enum UiActionKind {
 
   /// `text`: the file's name as the picker gave it.
   setFile,
+
+  /// `area`
+  setArea,
 }
 
 enum UiAxisDto { time, distanceNm }
 
+/// One cell of a data table: `kind` says which field is set.
+class UiCellDto {
+  final UiCellKind kind;
+  final double? number;
+  final QuantityDto? quantity;
+  final PlatformInt64? utcMs;
+  final LatLonDto? at;
+  final String? text;
+
+  const UiCellDto({
+    required this.kind,
+    this.number,
+    this.quantity,
+    this.utcMs,
+    this.at,
+    this.text,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      number.hashCode ^
+      quantity.hashCode ^
+      utcMs.hashCode ^
+      at.hashCode ^
+      text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCellDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          number == other.number &&
+          quantity == other.quantity &&
+          utcMs == other.utcMs &&
+          at == other.at &&
+          text == other.text;
+}
+
+enum UiCellKind {
+  /// `number`, `quantity`.
+  number,
+
+  /// `utc_ms`.
+  time,
+
+  /// `at`.
+  position,
+
+  /// `text`.
+  text,
+}
+
 class UiChartDto {
   final UiChartKindDto kind;
   final UiAxisDto x;
+
+  /// The y axis's quantity (a data chart; none for a plain chart).
+  final QuantityDto? y;
   final List<UiSeriesDto> series;
 
-  const UiChartDto({required this.kind, required this.x, required this.series});
+  const UiChartDto({
+    required this.kind,
+    required this.x,
+    this.y,
+    required this.series,
+  });
 
   @override
-  int get hashCode => kind.hashCode ^ x.hashCode ^ series.hashCode;
+  int get hashCode => kind.hashCode ^ x.hashCode ^ y.hashCode ^ series.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3118,6 +3238,7 @@ class UiChartDto {
           runtimeType == other.runtimeType &&
           kind == other.kind &&
           x == other.x &&
+          y == other.y &&
           series == other.series;
 }
 
@@ -3194,6 +3315,15 @@ enum UiKindDto {
 
   /// `label`, `button_style`.
   button,
+
+  /// `label`, `area` (none: not set).
+  area,
+
+  /// `columns`, `cells` (rows of typed cells).
+  dataTable,
+
+  /// `chart` (its `y` is the quantity of the y axis).
+  dataChart,
 }
 
 /// One widget of a panel, flat: `kind` says which fields are set (see
@@ -3226,6 +3356,10 @@ class UiNodeDto {
   final PlatformInt64? utcMs;
   final LatLonDto? at;
   final ButtonStyleDto? buttonStyle;
+  final GeoBoxDto? area;
+
+  /// A data table's rows.
+  final List<List<UiCellDto>> cells;
 
   const UiNodeDto({
     required this.id,
@@ -3254,6 +3388,8 @@ class UiNodeDto {
     this.utcMs,
     this.at,
     this.buttonStyle,
+    this.area,
+    required this.cells,
   });
 
   @override
@@ -3283,7 +3419,9 @@ class UiNodeDto {
       maxLen.hashCode ^
       utcMs.hashCode ^
       at.hashCode ^
-      buttonStyle.hashCode;
+      buttonStyle.hashCode ^
+      area.hashCode ^
+      cells.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3315,7 +3453,9 @@ class UiNodeDto {
           maxLen == other.maxLen &&
           utcMs == other.utcMs &&
           at == other.at &&
-          buttonStyle == other.buttonStyle;
+          buttonStyle == other.buttonStyle &&
+          area == other.area &&
+          cells == other.cells;
 }
 
 class UiPointDto {

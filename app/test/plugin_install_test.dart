@@ -66,6 +66,46 @@ void main() {
 
   double y(WidgetTester tester, Finder f) => tester.getTopLeft(f).dy;
 
+  eachVariant('new_permissions_shown_and_grantable on the install screen', (
+    tester,
+    v,
+  ) async {
+    final offer = offerOf(
+      manifest: manifestOf(
+        permissions: const [PermissionDto.fieldsRead, PermissionDto.chartQuery],
+        hosts: const [],
+      ),
+      positionAndNetwork: false,
+    );
+    api.nextOffer = offer;
+    await api.pluginInspect(Uint8List(3));
+    await show(tester, v, offer);
+    expect(tester.takeException(), isNull);
+    // Each one in plain words, with the plugin's own reason.
+    expect(find.text("Read other plugins' data, like wind"), findsOneWidget);
+    expect(find.text('Reason for fieldsRead'), findsOneWidget);
+    expect(
+      find.text('Check your chart for land and shallow water'),
+      findsOneWidget,
+    );
+    expect(find.text('Reason for chartQuery'), findsOneWidget);
+    expectFloor(tester, v.floor, 'new permissions ${v.name}');
+    await expectNoWhite(tester, v);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('installButton')),
+      200,
+    );
+    await tester.tap(find.byKey(const Key('installButton')));
+    await tester.pumpAndSettle();
+    expect(api.installs.single.turnOn, isTrue);
+    // Installed with both granted: the plugin's page can turn each off.
+    final p = (await api.plugins()).single;
+    expect(
+      [for (final x in p.permissions) (x.permission, x.granted)],
+      [(PermissionDto.fieldsRead, true), (PermissionDto.chartQuery, true)],
+    );
+  });
+
   eachVariant('unsigned install shows warning and permissions before Install', (
     tester,
     v,

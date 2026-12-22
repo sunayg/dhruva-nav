@@ -318,6 +318,80 @@ fn perms_allowed_is_granted_and_not_revoked() {
     assert!(!perms::allowed(&store, A, Permission::Files));
 }
 
+#[test]
+fn fields_read_and_chart_query_answer_unavailable_in_stage_4() {
+    let r = Rig::new(vec![
+        plug(A, &[]),
+        plug(B, &[Permission::FieldsRead, Permission::ChartQuery]),
+    ]);
+    let h = r.up(&[A, B]);
+    // Not granted: refused, whatever the host says.
+    for s in [ReservedService::Fields, ReservedService::ChartQuery] {
+        assert_eq!(
+            r.ask(&h, A, Request::Reserved(s)),
+            Err(HostError::NotAllowed)
+        );
+        // Granted: the service is not built yet.
+        assert!(matches!(
+            r.ask(&h, B, Request::Reserved(s)),
+            Err(HostError::Unavailable(_))
+        ));
+    }
+    // Each service needs its own permission.
+    r.engine
+        .plugin_revoke(B, Permission::FieldsRead, true)
+        .unwrap();
+    assert_eq!(
+        r.ask(&h, B, Request::Reserved(ReservedService::Fields)),
+        Err(HostError::NotAllowed)
+    );
+    assert!(matches!(
+        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
+        Err(HostError::Unavailable(_))
+    ));
+    assert_eq!(state_of(&r, B), Some(PluginState::Running), "no strike");
+}
+
+fn state_of(r: &Rig, id: &str) -> Option<PluginState> {
+    r.state(id)
+}
+
+#[test]
+fn chart_time_wanted_but_never_sent() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.up_with(
+        &[A],
+        offers_with(
+            vec![
+                EventKind::Fix,
+                EventKind::ChartTime,
+                EventKind::FieldsChanged,
+            ],
+            None,
+        ),
+    );
+    r.fix_lat(15.0);
+    next_fix(&h);
+    r.engine.plugins_barrier();
+    // Wanting them is fine: the plugin runs, gets its fixes, and the only
+    // calls it has had are the init and events of the stage 4 set.
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(
+        h.count(|m| matches!(
+            m,
+            ToHost::Call {
+                call: Call::Event(Event::Paused | Event::Resumed | Event::DraftResult { .. }),
+                ..
+            }
+        )),
+        0
+    );
+    r.fix_lat(15.2);
+    r.advance(2);
+    next_fix(&h);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
 // ---------------------------------------------------------------- fix events
 
 #[test]

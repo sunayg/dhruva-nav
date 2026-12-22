@@ -20,6 +20,11 @@ interface types {
         propose,
         files,
         network,
+        /// Read fields other plugins publish. Stage 5: until then the
+        /// engine answers `unavailable`.
+        fields-read,
+        /// Land and depth checks. Stage 5: until then `unavailable`.
+        chart-query,
     }
 
     /// What a host call returns when it fails.
@@ -96,6 +101,10 @@ interface types {
         paused,
         resumed,
         draft-result,
+        /// A plugin may ask for these two. The engine sends neither before
+        /// stage 5.
+        chart-time,
+        fields-changed,
     }
 
     record draft-result {
@@ -404,6 +413,22 @@ interface types {
         temperature-c,
         duration-h,
         count,
+        /// An angle relative to the boat's heading: 0 is ahead and positive
+        /// is to starboard (clockwise), so 330 or -30 is 30° to port. Shown
+        /// as port or starboard, never converted to true or magnetic.
+        angle-rel-deg,
+        height-m,
+        rain-mm-h,
+        percent,
+        /// Metres a second. The app shows it in the user's speed unit.
+        speed-ms,
+        /// A time of day in UTC ms, shown in the user's time zone.
+        time-utc,
+        duration-min,
+        /// Fuel.
+        volume-l,
+        /// Fuel use.
+        flow-l-h,
     }
 
     enum chart-kind {
@@ -448,6 +473,9 @@ interface types {
         position(ui-position),
         file(ui-file),
         button(ui-button),
+        area(ui-area),
+        data-table(ui-data-table),
+        data-chart(ui-data-chart),
     }
 
     record ui-text {
@@ -469,6 +497,38 @@ interface types {
     record ui-chart {
         kind: chart-kind,
         x: axis,
+        series: list<series>,
+    }
+
+    /// A box on the chart that the person draws or types. Latitude is
+    /// ±90, longitude −180…180, and `west-deg` above `east-deg` means the
+    /// box crosses 180°.
+    record ui-area {
+        label: string,
+        at: option<geo-box>,
+    }
+
+    /// One cell of a data table, shown in the user's units, position format
+    /// and time zone.
+    variant cell {
+        number(tuple<f64, quantity>),
+        /// UTC ms.
+        time(s64),
+        position(lat-lon),
+        text(string),
+    }
+
+    /// Like `ui-table`, with typed cells (at most 500 rows).
+    record ui-data-table {
+        columns: list<string>,
+        rows: list<list<cell>>,
+    }
+
+    /// Like `ui-chart`, with the quantity of the y axis.
+    record ui-data-chart {
+        kind: chart-kind,
+        x: axis,
+        y: quantity,
         series: list<series>,
     }
 
@@ -560,5 +620,7 @@ interface types {
         /// The person picked a file for a `file` node. The plugin then asks
         /// for it with `files.pick-file`.
         set-file(string),
+        /// The person drew or typed a box for an `area` node.
+        set-area(geo-box),
     }
 }

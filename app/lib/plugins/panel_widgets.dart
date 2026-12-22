@@ -12,8 +12,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
+import '../tides/tide_layer.dart' show formatHeight;
 import '../theme.dart';
 import '../widgets/bearing_text.dart';
+import '../widgets/position_text.dart';
+import 'area_pick.dart';
+import 'panel_units.dart';
 import 'plugin_widgets.dart' show PluginSwitchRow;
 
 /// What the node widgets of one panel need from the panel.
@@ -24,6 +28,8 @@ class PanelContext {
     required this.bearings,
     required this.magnetic,
     this.pickPosition,
+    this.pickArea,
+    this.units = const PanelUnits(),
   });
 
   /// A person acted on the node with this id.
@@ -38,6 +44,32 @@ class PanelContext {
   /// The chart's centre, for a position field; none: the field is not
   /// settable here.
   final Future<LatLonDto?> Function()? pickPosition;
+
+  /// Draws a box on the chart, starting from the given one (none: the chart
+  /// picks); null when the chart cannot be drawn on here.
+  final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
+
+  /// The user's height unit and time zone.
+  final PanelUnits units;
+}
+
+const _knPerMs = 3600 / 1852;
+
+/// "30° starboard", "30° port", "0° ahead", "180° astern". An angle from the
+/// boat's heading, turning to starboard (clockwise); never converted.
+String relativeAngleText(double deg) {
+  var a = (deg % 360 + 360) % 360;
+  a = a.roundToDouble() % 360;
+  if (a == 0) return '0° ahead';
+  if (a == 180) return '180° astern';
+  return a < 180 ? '${a.round()}° starboard' : '${(360 - a).round()}° port';
+}
+
+String _minutesText(double minutes) {
+  final total = minutes.round();
+  final h = total ~/ 60, m = total % 60;
+  if (h == 0) return '$m min';
+  return m == 0 ? '$h h' : '$h h $m min';
 }
 
 /// A number in the user's units.
@@ -46,6 +78,7 @@ String formatQuantity(
   double? v, {
   BearingMode bearings = BearingMode.trueOnly,
   double? Function(double trueDeg)? magnetic,
+  PanelUnits units = const PanelUnits(),
 }) {
   if (v == null || !v.isFinite) return '—';
   switch (q) {
@@ -65,12 +98,27 @@ String formatQuantity(
     case QuantityDto.temperatureC:
       return '${v.toStringAsFixed(1)} °C';
     case QuantityDto.durationH:
-      final minutes = (v * 60).round();
-      final h = minutes ~/ 60, m = minutes % 60;
-      if (h == 0) return '$m min';
-      return m == 0 ? '$h h' : '$h h $m min';
+      return _minutesText(v * 60);
     case QuantityDto.count:
       return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+    case QuantityDto.angleRelDeg:
+      return relativeAngleText(v);
+    case QuantityDto.heightM:
+      return formatHeight(v, units.height);
+    case QuantityDto.rainMmH:
+      return '${v.toStringAsFixed(1)} mm/h';
+    case QuantityDto.percent:
+      return '${v.round()} %';
+    case QuantityDto.speedMs:
+      return '${(v * _knPerMs).toStringAsFixed(1)} kn';
+    case QuantityDto.timeUtc:
+      return units.timeOfDay(v.round());
+    case QuantityDto.durationMin:
+      return _minutesText(v);
+    case QuantityDto.volumeL:
+      return '${v.toStringAsFixed(1)} L';
+    case QuantityDto.flowLh:
+      return '${v.toStringAsFixed(1)} L/h';
   }
 }
 
@@ -108,7 +156,20 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c) {
     case UiKindDto.table:
       return _TableNode(key: key, node: n);
     case UiKindDto.chart:
-      return _ChartNode(key: key, node: n);
+    case UiKindDto.dataChart:
+      return _ChartNode(key: key, node: n, ctx: c);
+    case UiKindDto.dataTable:
+      return _DataTableNode(key: key, node: n, ctx: c);
+    case UiKindDto.area:
+      return AreaNode(
+        key: key,
+        id: n.id,
+        label: n.label ?? '',
+        area: n.area,
+        pick: c.pickArea,
+        set: (box) =>
+            c.act(n.id, UiActionDto(kind: UiActionKind.setArea, area: box)),
+      );
     case UiKindDto.progress:
       return _ProgressNode(key: key, node: n, ctx: c);
     case UiKindDto.status:
@@ -236,6 +297,7 @@ class _ValueNode extends StatelessWidget {
               node.number,
               bearings: ctx.bearings,
               magnetic: ctx.magnetic,
+              units: ctx.units,
             ),
             style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w800,
@@ -288,6 +350,65 @@ class _TableNode extends StatelessWidget {
   const _TableNode({super.key, required this.node});
   final UiNodeDto node;
 
+  @override
+  Widget build(BuildContext context) =>
+      _TextTable(columns: node.columns, rows: node.rows);
+}
+
+/// A table of typed cells: every cell is written in the user's units,
+/// position format and time zone.
+class _DataTableNode extends StatelessWidget {
+  const _DataTableNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  String _cell(UiCellDto c) {
+    switch (c.kind) {
+      case UiCellKind.number:
+        return formatQuantity(
+          c.quantity,
+          c.number,
+          bearings: ctx.bearings,
+          magnetic: ctx.magnetic,
+          units: ctx.units,
+        );
+      case UiCellKind.time:
+        final ms = c.utcMs;
+        return ms == null ? '—' : ctx.units.dateTime(ms);
+      case UiCellKind.position:
+        final p = c.at;
+        return p == null ? '—' : '${formatLat(p.lat)} ${formatLon(p.lon)}';
+      case UiCellKind.text:
+        return c.text ?? '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Only what can be shown is formatted.
+    final rows = [
+      for (final r in node.cells.take(_TextTable.maxRows))
+        [for (final c in r) _cell(c)],
+    ];
+    return _TextTable(
+      columns: node.columns,
+      rows: rows,
+      total: node.cells.length,
+    );
+  }
+}
+
+/// The columns and rows of a table as text, 500 rows at most; the rest is
+/// counted.
+class _TextTable extends StatelessWidget {
+  const _TextTable({required this.columns, required this.rows, int? total})
+    : total = total ?? 0;
+  final List<String> columns;
+  final List<List<String>> rows;
+
+  /// How many rows the plugin sent (0: as many as [rows]).
+  final int total;
+
   /// A table shows this many rows; the rest is counted.
   static const maxRows = 500;
 
@@ -297,7 +418,8 @@ class _TableNode extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final style = sizes.rowDetail(theme.textTheme);
     final colWidth = sizes.tile * 2;
-    final rows = node.rows.take(maxRows).toList();
+    final shown = rows.take(maxRows).toList();
+    final all = math.max(total, rows.length);
     Widget cell(String t, {bool bold = false}) => SizedBox(
       width: colWidth,
       child: Padding(
@@ -321,17 +443,14 @@ class _TableNode extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [for (final c in node.columns) cell(c, bold: true)],
-                ),
+                Row(children: [for (final c in columns) cell(c, bold: true)]),
                 const Divider(height: 1),
-                for (final r in rows)
+                for (final r in shown)
                   Row(children: [for (final c in r) cell(c)]),
               ],
             ),
           ),
-          if (node.rows.length > maxRows)
-            Text('${node.rows.length - maxRows} more rows', style: style),
+          if (all > maxRows) Text('${all - maxRows} more rows', style: style),
         ],
       ),
     );
@@ -339,15 +458,14 @@ class _TableNode extends StatelessWidget {
 }
 
 class _ChartNode extends StatelessWidget {
-  const _ChartNode({super.key, required this.node});
+  const _ChartNode({super.key, required this.node, required this.ctx});
   final UiNodeDto node;
+  final PanelContext ctx;
 
-  static String _axis(UiAxisDto a, double v) {
+  static String _axis(UiAxisDto a, double v, PanelUnits units) {
     if (a == UiAxisDto.distanceNm) return '${v.toStringAsFixed(1)} nm';
     if (v > 1e11) {
-      final t = DateTime.fromMillisecondsSinceEpoch(v.round());
-      return '${t.hour.toString().padLeft(2, '0')}:'
-          '${t.minute.toString().padLeft(2, '0')}';
+      return units.timeOfDay(v.round());
     }
     return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
   }
@@ -366,39 +484,88 @@ class _ChartNode extends StatelessWidget {
       colors.warning,
     ];
     var minX = double.infinity, maxX = -double.infinity;
+    var minY = double.infinity, maxY = -double.infinity;
     for (final s in chart.series) {
       for (final p in s.points) {
         if (p.x.isFinite) {
           minX = math.min(minX, p.x);
           maxX = math.max(maxX, p.x);
         }
+        if (p.y.isFinite) {
+          minY = math.min(minY, p.y);
+          maxY = math.max(maxY, p.y);
+        }
       }
     }
     final style = theme.textTheme.bodySmall;
+    // A data chart says what its y axis is: the top and the bottom of the
+    // range, in the user's units.
+    final yq = chart.y;
+    final showY =
+        node.kind == UiKindDto.dataChart && yq != null && minY.isFinite;
+    String yText(double v) => formatQuantity(
+      yq,
+      v,
+      bearings: ctx.bearings,
+      magnetic: ctx.magnetic,
+      units: ctx.units,
+    );
+    final plot = SizedBox(
+      height: sizes.tile * 3,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _ChartPainter(
+          chart: chart,
+          colours: palette,
+          axis: theme.colorScheme.onSurface,
+          line: sizes.outlineWidth,
+        ),
+      ),
+    );
     return _pad(
       context,
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            height: sizes.tile * 3,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _ChartPainter(
-                chart: chart,
-                colours: palette,
-                axis: theme.colorScheme.onSurface,
-                line: sizes.outlineWidth,
-              ),
-            ),
-          ),
-          if (minX.isFinite)
+          if (showY)
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_axis(chart.x, minX), style: style),
-                Text(_axis(chart.x, maxX), style: style),
+                SizedBox(
+                  height: sizes.tile * 3,
+                  width: sizes.tile * 1.5,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        yText(maxY),
+                        key: Key('chartYMax_${node.id}'),
+                        style: style,
+                      ),
+                      Text(
+                        yText(minY),
+                        key: Key('chartYMin_${node.id}'),
+                        style: style,
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(child: plot),
               ],
+            )
+          else
+            plot,
+          if (minX.isFinite)
+            Padding(
+              padding: EdgeInsets.only(left: showY ? sizes.tile * 1.5 : 0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(_axis(chart.x, minX, ctx.units), style: style),
+                  Text(_axis(chart.x, maxX, ctx.units), style: style),
+                ],
+              ),
             ),
           Wrap(
             spacing: sizes.gap,
@@ -686,6 +853,7 @@ class _NumberNodeState extends State<_NumberNode> {
       v,
       bearings: widget.ctx.bearings,
       magnetic: widget.ctx.magnetic,
+      units: widget.ctx.units,
     );
     if (n.slider ?? false) {
       if (bad) return _pad(context, label);
@@ -753,6 +921,14 @@ class _NumberNodeState extends State<_NumberNode> {
                   QuantityDto.temperatureC => '°C',
                   QuantityDto.durationH => 'h',
                   QuantityDto.bearingDegTrue => '°',
+                  QuantityDto.angleRelDeg => '°',
+                  QuantityDto.heightM => 'm',
+                  QuantityDto.speedMs => 'm/s',
+                  QuantityDto.rainMmH => 'mm/h',
+                  QuantityDto.percent => '%',
+                  QuantityDto.durationMin => 'min',
+                  QuantityDto.volumeL => 'L',
+                  QuantityDto.flowLh => 'L/h',
                   _ => null,
                 },
               ),

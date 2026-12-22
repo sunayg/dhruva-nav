@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
-    LatLon, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS, UiAction, UiKind, UiNode,
+    Cell, LatLon, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS, UiAction, UiKind, UiNode,
     tree_depth,
 };
 
@@ -117,7 +117,18 @@ fn clean_kind(k: &mut UiKind) {
             columns.iter_mut().for_each(c);
             rows.iter_mut().flatten().for_each(c);
         }
-        UiKind::Chart { series, .. } => series.iter_mut().for_each(|s| c(&mut s.name)),
+        UiKind::Chart { series, .. } | UiKind::DataChart { series, .. } => {
+            series.iter_mut().for_each(|s| c(&mut s.name))
+        }
+        UiKind::DataTable { columns, rows } => {
+            columns.iter_mut().for_each(c);
+            for cell in rows.iter_mut().flatten() {
+                if let Cell::Text(t) = cell {
+                    c(t);
+                }
+            }
+        }
+        UiKind::Area { label, .. } => c(label),
         UiKind::Progress { text, .. } | UiKind::Status { text, .. } => c(text),
         UiKind::Toggle { label, .. }
         | UiKind::Number { label, .. }
@@ -392,6 +403,13 @@ fn action_fits(kind: &UiKind, action: &UiAction) -> Result<(), &'static str> {
                 Ok(())
             } else {
                 Err("that position is off the globe")
+            }
+        }
+        (UiKind::Area { .. }, UiAction::SetArea(b)) => {
+            if super::validate::geo_box(b, "area").is_ok() {
+                Ok(())
+            } else {
+                Err("that box is off the globe")
             }
         }
         (UiKind::File { .. }, UiAction::SetFile(n)) => {

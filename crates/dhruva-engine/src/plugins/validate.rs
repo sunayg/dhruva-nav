@@ -13,8 +13,9 @@
 //! `Debug` and `PartialEq` recurse).
 
 use dhruva_plugin_protocol::{
-    DraftProposal, FromHost, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
-    MAX_PANEL_NODES, Offers, PluginId, Request, UiKind, UiNode, tree_depth,
+    Cell, DraftProposal, FromHost, GeoBox, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
+    MAX_PANEL_NODES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, Offers, PluginId, Request, UiKind, UiNode,
+    tree_depth,
 };
 
 /// Why a message was refused (text for the log).
@@ -121,6 +122,29 @@ fn pos(p: &LatLon, what: &str) -> R {
     Ok(())
 }
 
+/// A box the person draws: finite, on the globe, south not above north.
+/// West above east is fine: the box crosses 180 degrees.
+pub fn geo_box(b: &GeoBox, what: &str) -> R {
+    for (v, w) in [
+        (b.south_deg, "south"),
+        (b.north_deg, "north"),
+        (b.west_deg, "west"),
+        (b.east_deg, "east"),
+    ] {
+        finite(v, &format!("{what} {w}"))?;
+    }
+    if b.south_deg.abs() > 90.0 || b.north_deg.abs() > 90.0 {
+        return bad(format!("{what} is off the globe"));
+    }
+    if b.west_deg.abs() > 180.0 || b.east_deg.abs() > 180.0 {
+        return bad(format!("{what} is off the globe"));
+    }
+    if b.south_deg > b.north_deg {
+        return bad(format!("{what} has south above north"));
+    }
+    Ok(())
+}
+
 fn check_offers(o: &Offers) -> R {
     for l in &o.layers {
         id(&l.id, "layer")?;
@@ -185,7 +209,7 @@ fn check_request(r: &Request) -> R {
             }
             Ok(())
         }
-        Request::ReadTracks { .. } | Request::ReadActive { .. } => Ok(()),
+        Request::ReadTracks { .. } | Request::ReadActive { .. } | Request::Reserved(_) => Ok(()),
         Request::ReadTrack { id: t, .. } => short_id(t, "track id"),
         Request::ReadVariation(p) => pos(p, "position"),
         Request::Fetch(f) => {
@@ -287,7 +311,7 @@ fn check_kind(k: &UiKind) -> R {
             }
             Ok(())
         }
-        UiKind::Chart { series, .. } => {
+        UiKind::Chart { series, .. } | UiKind::DataChart { series, .. } => {
             for s in series {
                 for (x, y) in &s.points {
                     finite(*x, "chart x")?;
@@ -296,6 +320,26 @@ fn check_kind(k: &UiKind) -> R {
             }
             Ok(())
         }
+        UiKind::DataTable { columns, rows } => {
+            // The decoder already stops these; they are checked again so a
+            // tree built another way is held to the same limits.
+            if rows.len() > MAX_TABLE_ROWS {
+                return bad("data table has too many rows");
+            }
+            if columns.len() > MAX_TABLE_COLUMNS || rows.iter().any(|r| r.len() > MAX_TABLE_COLUMNS)
+            {
+                return bad("data table has too many columns");
+            }
+            for c in rows.iter().flatten() {
+                match c {
+                    Cell::Number(n, _) => finite(*n, "table number")?,
+                    Cell::Position(p) => pos(p, "table position")?,
+                    Cell::Time(_) | Cell::Text(_) => {}
+                }
+            }
+            Ok(())
+        }
+        UiKind::Area { at: Some(b), .. } => geo_box(b, "area"),
         UiKind::Progress {
             fraction: Some(f), ..
         } => {

@@ -707,6 +707,38 @@ fn stated_limits_hold() {
         "table cells",
     );
     limit_pair(
+        |n| UiKind::DataTable {
+            columns: vec![],
+            rows: vec![vec![]; n],
+        },
+        MAX_TABLE_ROWS,
+        "data table rows",
+    );
+    limit_pair(
+        |n| UiKind::DataTable {
+            columns: vec![],
+            rows: vec![vec![Cell::Text(s()); n]],
+        },
+        MAX_TABLE_COLUMNS,
+        "data table cells",
+    );
+    limit_pair(
+        |n| UiKind::DataChart {
+            kind: ChartKind::Line,
+            x: Axis::Time,
+            y: Quantity::HeightM,
+            series: vec![
+                Series {
+                    name: s(),
+                    points: vec![]
+                };
+                n
+            ],
+        },
+        MAX_SERIES,
+        "data chart series",
+    );
+    limit_pair(
         |n| UiKind::Chart {
             kind: ChartKind::Bar,
             x: Axis::Time,

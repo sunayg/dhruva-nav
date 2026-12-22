@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FdIndex, FixData,
     FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
-    MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request, ToHost,
-    read_frame_no_fds_measured, write_frame, write_frame_with_fds,
+    MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request,
+    ReservedService, ToHost, read_frame_no_fds_measured, write_frame, write_frame_with_fds,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -2907,6 +2907,23 @@ impl Sup {
             && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
         {
             return self.serve_io(kind, id, req, request, now);
+        }
+        // The stage 5 services: the permission is checked as for any request,
+        // then the answer is "not built yet". No strike either way.
+        if let Request::Reserved(service) = &request {
+            let need = match service {
+                ReservedService::Fields => Permission::FieldsRead,
+                ReservedService::ChartQuery => Permission::ChartQuery,
+            };
+            return Served::Now(
+                self.rate_ok(id, now)
+                    .and_then(|()| self.may(id, need))
+                    .and_then(|()| {
+                        Err(HostError::Unavailable(
+                            "this service is not in this version of Dhruva".into(),
+                        ))
+                    }),
+            );
         }
         let perm = match &request {
             Request::ReadRoutes

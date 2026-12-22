@@ -148,6 +148,17 @@ fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
                     .iter()
                     .all(|s| s.points.len() <= p::MAX_SERIES_POINTS)
         }
+        p::UiKind::DataTable { columns, rows } => {
+            columns.len() <= p::MAX_TABLE_COLUMNS
+                && rows.len() <= p::MAX_TABLE_ROWS
+                && rows.iter().all(|r| r.len() <= p::MAX_TABLE_COLUMNS)
+        }
+        p::UiKind::DataChart { series, .. } => {
+            series.len() <= p::MAX_SERIES
+                && series
+                    .iter()
+                    .all(|s| s.points.len() <= p::MAX_SERIES_POINTS)
+        }
         p::UiKind::Choice { options, .. } => options.len() <= p::MAX_CHOICE_OPTIONS,
         p::UiKind::TextField { value, .. } => value.chars().count() <= p::MAX_TEXT_FIELD_CHARS,
         _ => true,
