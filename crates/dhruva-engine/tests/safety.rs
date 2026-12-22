@@ -1337,3 +1337,187 @@ fn editing_route_does_not_change_followed_legs() {
     assert!(st.dtw_nm < 4.0);
     let _ = dir;
 }
+
+// Fix round 1: order of the MOB save and the follow move; retries.
+
+/// Log every write to `state` (key order) in table `wlog`, in the safety file.
+fn log_safety_writes(dir: &TempDir) {
+    Connection::open(safety_path(dir))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE wlog (n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT);
+             CREATE TRIGGER wlog_ins AFTER INSERT ON state
+               BEGIN INSERT INTO wlog (key) VALUES (NEW.key); END;
+             CREATE TRIGGER wlog_upd AFTER UPDATE ON state
+               BEGIN INSERT INTO wlog (key) VALUES (NEW.key); END;",
+        )
+        .unwrap();
+}
+
+fn logged_keys(dir: &TempDir) -> Vec<String> {
+    let c = Connection::open(safety_path(dir)).unwrap();
+    let mut st = c.prepare("SELECT key FROM wlog ORDER BY n").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Refuse writes of `key` in the safety file.
+fn refuse_key(dir: &TempDir, key: &str) {
+    Connection::open(safety_path(dir))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_{key} BEFORE INSERT ON state WHEN NEW.key = '{key}'
+               BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn mob_press_saves_the_mob_before_the_follow_move() {
+    let (dir, _clock, e, _r) = following_leg_one();
+    log_safety_writes(&dir);
+    e.mark_mob();
+    let keys = logged_keys(&dir);
+    let mob = keys.iter().position(|k| k == "mob").expect("mob saved");
+    let sus = keys
+        .iter()
+        .position(|k| k == "follow_suspended")
+        .expect("route suspended");
+    assert!(mob < sus, "{keys:?}");
+}
+
+#[test]
+fn mob_is_saved_and_route_offered_when_the_follow_move_fails() {
+    let (dir, clock, e, _r) = following_leg_one();
+    refuse_key(&dir, "follow_suspended");
+    e.mark_mob();
+    drop(e);
+    assert!(safety_value(&dir, "mob").is_some());
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(
+        active(e.mob_state()).suspended_route.as_deref(),
+        Some("Harbour run")
+    );
+    assert_eq!(e.active_route_id(), None);
+}
+
+#[test]
+fn failed_deactivate_delete_is_retried_and_route_does_not_return() {
+    let (dir, clock, e, _r) = following_leg_one();
+    e.fail_safety_writes(true);
+    e.deactivate_route();
+    assert!(safety_value(&dir, "follow").is_some(), "the delete failed");
+    e.fail_safety_writes(false);
+    clock.advance(10);
+    e.tick();
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn failed_activate_save_is_retried_and_the_new_route_comes_back() {
+    let (dir, clock, e, _a) = following_leg_one();
+    let b = trip("Second run");
+    e.save_route(&b).unwrap();
+    e.fail_safety_writes(true);
+    e.activate_route(b.id).unwrap();
+    e.fail_safety_writes(false);
+    // Before the retry the file still holds the first route.
+    assert!(
+        safety_value(&dir, "follow")
+            .unwrap()
+            .contains("Harbour run")
+    );
+    clock.advance(10);
+    e.tick();
+    assert!(safety_value(&dir, "follow").unwrap().contains("Second run"));
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), Some(b.id));
+}
+
+#[test]
+fn retry_waits_for_ten_seconds() {
+    let (dir, clock, e, _r) = following_leg_one();
+    e.fail_safety_writes(true);
+    e.deactivate_route();
+    e.fail_safety_writes(false);
+    clock.advance(3);
+    e.tick();
+    assert!(safety_value(&dir, "follow").is_some(), "too early");
+}
+
+#[test]
+fn discard_also_removes_a_follow_the_press_could_not_move() {
+    let (dir, clock, e, _r) = following_leg_one();
+    refuse_key(&dir, "follow_suspended");
+    e.mark_mob();
+    e.clear_mob().unwrap();
+    e.discard_suspended_route();
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn deactivate_removes_an_unreadable_follow_too() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "UPDATE state SET value = '{not json' WHERE key = 'follow'",
+            [],
+        )
+        .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert!(e.follow_note().is_some());
+    e.deactivate_route();
+    assert_eq!(safety_value(&dir, "follow"), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn restored_note_goes_when_the_followed_route_is_deleted() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.follow_note().is_some());
+    e.delete_route(r.id).unwrap();
+    assert_eq!(e.follow_note(), None);
+    assert_eq!(safety_value(&dir, "follow"), None);
+}
+
+#[test]
+fn mob_press_clears_the_restored_note() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(fix_at(pos(), &clock));
+    assert!(e.follow_note().is_some());
+    e.mark_mob();
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn clearing_the_suspended_route_removes_follow_suspended_when_activating_anew() {
+    // `follow_suspended` of a route that is no longer suspended goes with
+    // the next reconcile.
+    let (dir, clock, e, _r) = following_leg_one();
+    e.mark_mob();
+    e.clear_mob().unwrap();
+    e.fail_safety_writes(true);
+    e.discard_suspended_route();
+    e.fail_safety_writes(false);
+    assert!(safety_value(&dir, "follow_suspended").is_some());
+    clock.advance(10);
+    e.tick();
+    assert_eq!(safety_value(&dir, "follow_suspended"), None);
+}

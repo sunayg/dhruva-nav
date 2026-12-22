@@ -422,6 +422,11 @@ struct Core {
     follow_last: Option<String>,
     /// A note about a route that came back after a restart.
     follow_note: Option<String>,
+    /// A follow write or delete failed: the safety file may differ from
+    /// the follower and the suspended route. `reconcile_follow` fixes it.
+    follow_dirty: bool,
+    /// The tick does not reconcile before this time.
+    follow_next_retry: Option<DateTime<Utc>>,
     recording: Option<Recording>,
     mob: MobWatch,
     /// Last MOB state sent as an event.
@@ -483,6 +488,7 @@ impl Core {
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
+            self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
         self.clock_seen = now;
     }
@@ -1633,6 +1639,8 @@ impl Engine {
                 follow_status: None,
                 follow_last: follow.last,
                 follow_note: follow.note,
+                follow_dirty: false,
+                follow_next_retry: None,
                 recording,
                 mob_sent: MobState::Inactive,
                 mob_sim_latched_out: false,
@@ -3203,6 +3211,8 @@ impl Engine {
         if following {
             core.follower = None;
             core.follow_status = None;
+            core.follow_note = None;
+            core.follow_last = None;
             self.inner.emit(EngineEvent::Follow(None));
         }
         if suspended {
@@ -3225,7 +3235,7 @@ impl Engine {
         core.follow_status = None;
         core.follow_note = None;
         core.follow_last = None;
-        save_follow(&mut core);
+        save_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
@@ -3301,10 +3311,13 @@ impl Engine {
         // The safety save comes last, with a short wait for a busy file. A
         // failed save is sent again with its error and retried by the tick.
         // The track start is only queued for main, so it cannot fail.
-        if suspended_now {
-            suspend_saved_follow(&mut core);
-        }
         self.inner.save_mob(&mut core, now);
+        // The follow move comes after the MOB save: a kill in between leaves
+        // the MOB and a `follow`, which open reads as suspended.
+        if suspended_now {
+            core.follow_note = None;
+            suspend_saved_follow(&mut core, now);
+        }
         self.inner.send_mob(&mut core, now, false);
         self.inner.start_mob_track(&mut core, now);
         // The event above is the state the press made; the track is not part
@@ -3456,7 +3469,7 @@ impl Engine {
         let follower = core.suspended.take().ok_or(EngineError::NotFound)?;
         core.follower = Some(follower);
         core.follow_status = None;
-        resume_saved_follow(&mut core);
+        resume_saved_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
@@ -3464,11 +3477,9 @@ impl Engine {
     /// Drop the route the MOB suspended.
     pub fn discard_suspended_route(&self) {
         let mut core = lock(&self.inner.core);
-        if core.suspended.take().is_some()
-            && let Err(e) = core.safety.delete(KEY_FOLLOW_SUSPENDED)
-        {
-            eprintln!("dhruva: could not forget the suspended route: {e}");
-        }
+        core.suspended = None;
+        // Also removes a `follow` the press could not move.
+        reconcile_follow(&mut core, (self.inner.clock)());
     }
 
     pub fn mob_state(&self) -> MobState {
@@ -3540,15 +3551,13 @@ impl Engine {
 
     pub fn deactivate_route(&self) {
         let mut core = lock(&self.inner.core);
-        // A failed delete is only logged: following stops either way.
-        if core.follower.take().is_some()
-            && let Err(e) = core.safety.delete(KEY_FOLLOW)
-        {
-            eprintln!("dhruva: could not forget the followed route: {e}");
-        }
+        // Following stops either way. A failed delete is tried again by the
+        // tick. An unreadable saved `follow` goes too.
+        core.follower = None;
         core.follow_status = None;
         core.follow_note = None;
         core.follow_last = None;
+        reconcile_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
     }
 
@@ -3996,6 +4005,9 @@ impl Inner {
             self.save_mob(&mut core, now);
             self.send_mob(&mut core, now, false);
         }
+        if core.follow_dirty && core.follow_next_retry.is_none_or(|t| now >= t) {
+            reconcile_follow(&mut core, now);
+        }
         track_gone(&mut core, &self.tracks);
     }
 
@@ -4074,7 +4086,7 @@ impl Inner {
             core.follow_status = Some(st.clone());
             self.emit(EngineEvent::Follow(Some(st)));
         }
-        save_follow(core);
+        save_follow(core, now);
         record_track_point(core, &self.tracks, &fix);
     }
 
@@ -4464,72 +4476,101 @@ fn state_lost_text(key: &str) -> String {
     )
 }
 
+/// A follow write failed: the tick reconciles the file every 10 s.
+fn follow_failed(core: &mut Core, now: DateTime<Utc>, what: &str, e: &EngineError) {
+    if !core.follow_dirty {
+        eprintln!("dhruva: {what} (will retry): {e}");
+    }
+    core.follow_dirty = true;
+    core.follow_next_retry = Some(now + MOB_SAVE_RETRY);
+}
+
+fn follow_json(f: &RouteFollower) -> Option<String> {
+    serde_json::to_string(&f.saved())
+        .map_err(|e| eprintln!("dhruva: cannot save the followed route: {e}"))
+        .ok()
+}
+
 /// Save the followed route's state under `core`, if it changed since the
 /// last try. Only the safety file is touched. A failure is logged and the
-/// save is tried again at the next change; following goes on.
-fn save_follow(core: &mut Core) {
-    let Some(f) = core.follower.as_ref() else {
+/// file is made right again at the next change or by the tick's
+/// reconcile; following goes on.
+fn save_follow(core: &mut Core, now: DateTime<Utc>) {
+    let Some(json) = core.follower.as_ref().and_then(follow_json) else {
         return;
-    };
-    let json = match serde_json::to_string(&f.saved()) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("dhruva: cannot save the followed route: {e}");
-            return;
-        }
     };
     if core.follow_last.as_deref() == Some(json.as_str()) {
         return;
     }
-    if let Err(e) = core.safety.set(KEY_FOLLOW, &json) {
-        eprintln!("dhruva: could not save the followed route (will retry at the next change): {e}");
+    match core.safety.set(KEY_FOLLOW, &json) {
+        Ok(()) => {
+            // This write is the follower's state: nothing is left to fix.
+            core.follow_dirty = false;
+            core.follow_next_retry = None;
+        }
+        Err(e) => follow_failed(core, now, "could not save the followed route", &e),
     }
     core.follow_last = Some(json);
 }
 
-/// The MOB's first press: `follow` moves to `follow_suspended` in one
-/// write. If that fails (logged), a `follow` left in the file is read as
-/// suspended on the next open while a MOB is saved.
-fn suspend_saved_follow(core: &mut Core) {
-    let Some(f) = core.suspended.as_ref() else {
-        return;
-    };
-    let json = match serde_json::to_string(&f.saved()) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("dhruva: cannot save the suspended route: {e}");
-            return;
+/// Make the safety file match memory: `follow` from the follower (or
+/// deleted), `follow_suspended` from the suspended route (or deleted), in
+/// one write. On failure the tick tries again in 10 s.
+fn reconcile_follow(core: &mut Core, now: DateTime<Utc>) {
+    let followed = core.follower.as_ref().and_then(follow_json);
+    let suspended = core.suspended.as_ref().and_then(follow_json);
+    let mut set: Vec<(&str, &str)> = Vec::new();
+    let mut gone: Vec<&str> = Vec::new();
+    match &followed {
+        Some(j) => set.push((KEY_FOLLOW, j)),
+        None if core.follower.is_none() => gone.push(KEY_FOLLOW),
+        None => {}
+    }
+    match &suspended {
+        Some(j) => set.push((KEY_FOLLOW_SUSPENDED, j)),
+        None if core.suspended.is_none() => gone.push(KEY_FOLLOW_SUSPENDED),
+        None => {}
+    }
+    match core.safety.write(&set, &gone) {
+        Ok(()) => {
+            core.follow_dirty = false;
+            core.follow_next_retry = None;
+            core.follow_last = followed;
         }
+        Err(e) => follow_failed(core, now, "could not save the followed route", &e),
+    }
+}
+
+/// The MOB's first press: `follow` moves to `follow_suspended` in one
+/// write, after the MOB itself is saved. If that fails (logged), the tick
+/// tries again; a `follow` left in the file is read as suspended on the
+/// next open while a MOB is saved.
+fn suspend_saved_follow(core: &mut Core, now: DateTime<Utc>) {
+    core.follow_last = None;
+    let Some(json) = core.suspended.as_ref().and_then(follow_json) else {
+        return;
     };
     if let Err(e) = core
         .safety
         .write(&[(KEY_FOLLOW_SUSPENDED, json.as_str())], &[KEY_FOLLOW])
     {
-        eprintln!("dhruva: could not save the suspended route: {e}");
+        follow_failed(core, now, "could not save the suspended route", &e);
     }
-    core.follow_last = None;
 }
 
 /// Resume after a MOB: `follow_suspended` moves back to `follow` in one
-/// write. A failure is logged; following goes on and the next change saves.
-fn resume_saved_follow(core: &mut Core) {
+/// write. A failure is logged and tried again; following goes on.
+fn resume_saved_follow(core: &mut Core, now: DateTime<Utc>) {
     core.follow_last = None;
-    let Some(f) = core.follower.as_ref() else {
+    let Some(json) = core.follower.as_ref().and_then(follow_json) else {
         return;
-    };
-    let json = match serde_json::to_string(&f.saved()) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("dhruva: cannot save the followed route: {e}");
-            return;
-        }
     };
     match core
         .safety
         .write(&[(KEY_FOLLOW, json.as_str())], &[KEY_FOLLOW_SUSPENDED])
     {
         Ok(()) => core.follow_last = Some(json),
-        Err(e) => eprintln!("dhruva: could not save the resumed route: {e}"),
+        Err(e) => follow_failed(core, now, "could not save the resumed route", &e),
     }
 }
 
