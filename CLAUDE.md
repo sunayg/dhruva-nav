@@ -104,7 +104,8 @@ Every screen, tool and control must work in both Compact and Comfortable.
   `cargo test --workspace` must pass.
 - Flutter, in `app/`: `flutter analyze`, `dart format`, and
   `flutter test -j 1` (one file at a time: in parallel the widget tests
-  hang). CI also builds `flutter build linux` and `flutter build apk --debug`.
+  hang). CI also builds `flutter build linux` and `flutter build apk --debug`:
+  on PRs only when build files change; always on main.
 - Real-chart tests are `#[ignore]`d unless `DHRUVA_TEST_CHARTS` points at a
   chart folder.
 - Real ENC tests are `#[ignore]`d unless `DHRUVA_TEST_ENC` points at a
