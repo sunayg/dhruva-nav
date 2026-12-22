@@ -176,6 +176,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.clusterBadge,
     required this.clusterCellPx,
     required this.sideStripWidth,
+    required this.sideStripMin,
     required this.sideMobMax,
     required this.sideStripsBelow,
     required this.sideChartMin,
@@ -240,6 +241,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     clusterBadge: 56,
     clusterCellPx: 64,
     sideStripWidth: 240,
+    sideStripMin: 200,
     sideMobMax: 360,
     sideStripsBelow: 560,
     sideChartMin: 280,
@@ -304,6 +306,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     clusterBadge: 44,
     clusterCellPx: 52,
     sideStripWidth: 240,
+    sideStripMin: 200,
     sideMobMax: 360,
     sideStripsBelow: 480,
     sideChartMin: 240,
@@ -454,6 +457,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// for the map buttons), the MOB strip's (which holds the most lines) up
   /// to [sideMobMax].
   final double sideStripWidth;
+
+  /// The narrowest the chart page's strip column goes, when the window is
+  /// so narrow that the chart would otherwise leave no room for the MOB
+  /// button (with the system's insets). The strips get taller, never cut.
+  final double sideStripMin;
   final double sideMobMax;
   final double sideStripsBelow;
   final double sideChartMin;

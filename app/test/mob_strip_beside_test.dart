@@ -179,14 +179,35 @@ void main() {
             expect(screen.contains(r.topLeft), isTrue, reason: '$r');
             expect(r.bottom, lessThanOrEqualTo(view.height + 0.5));
             expect(place.hitTestable(), findsOneWidget);
-            // The MOB button stays tappable: the instruments leave the chart
-            // room for it. (Not with insets and every strip up on 640 px: the
-            // chart is then 72 px wide and the strips' column covers the
-            // button. That is the strips' width, not this strip; a separate issue.)
-            if (!insets) {
+            // The MOB button stays tappable, however narrow the screen is
+            // and whatever the system's insets: nothing covers it, and it
+            // is whole on the screen.
+            final mobButton = find.byKey(const Key('mobButton'));
+            expect(mobButton.hitTestable(), findsOneWidget);
+            final mb = tester.getRect(mobButton);
+            expect(screen.contains(mb.topLeft), isTrue, reason: '$mb');
+            expect(screen.contains(mb.bottomRight), isTrue, reason: '$mb');
+            expect(mb.width, greaterThanOrEqualTo(48));
+            expect(mb.height, greaterThanOrEqualTo(48));
+
+            // If the lines below the numbers are cut to a sliver, the cue
+            // still says so in words, inside what is painted.
+            for (final c in find.byKey(const Key('moreBelowCue')).evaluate()) {
+              final cue = find.byWidget(c.widget);
+              final clip = find
+                  .ancestor(of: cue, matching: find.byType(ClipRect))
+                  .first;
+              final words = find.descendant(
+                of: cue,
+                matching: find.textContaining('More below'),
+              );
+              final seen = tester
+                  .getRect(clip)
+                  .intersect(tester.getRect(words));
               expect(
-                find.byKey(const Key('mobButton')).hitTestable(),
-                findsOneWidget,
+                seen.height,
+                greaterThanOrEqualTo(tester.getRect(words).height - 0.5),
+                reason: 'the cue text is cut off: $seen',
               );
             }
             expect(tester.takeException(), isNull);

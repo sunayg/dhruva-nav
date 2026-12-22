@@ -1709,6 +1709,19 @@ class _SafetyStripsState extends State<_SafetyStrips> {
       top = const SizedBox.shrink();
     } else if (beside) {
       final left = MediaQuery.paddingOf(context).left;
+      final right = MediaQuery.paddingOf(context).right;
+      // The MOB button must stay reachable: the chart keeps the button's
+      // width (and the insets' and gaps') even when that makes the strips
+      // narrower than usual, never under [sideStripMin].
+      final forButton = pageWidth - left - right - _mobRoom(sizes);
+      final stripsMin = math.min(
+        sizes.sideStripWidth,
+        math.max(sizes.sideStripMin, forButton),
+      );
+      final stripsMax = math.max(
+        stripsMin,
+        math.min(pageWidth - left - sizes.sideChartFloor, forButton),
+      );
       top = Material(
         key: const Key('sideStrips'),
         color: theme.scaffoldBackgroundColor,
@@ -1717,8 +1730,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
           // The instruments under the column take the bottom inset.
           bottom: false,
           child: FitWidth(
-            minWidth: sizes.sideStripWidth,
-            maxWidth: pageWidth - left - sizes.sideChartFloor,
+            minWidth: stripsMin,
+            maxWidth: stripsMax,
             onWidth: (w) => inset?.value = left + w,
             shrinkHeight: true,
             // Past the widest the chart allows, the strips scroll, with a
@@ -1768,7 +1781,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         // Measured from the real layout; the theme's number until then.
         floor: _floor ?? sizes.instrumentFloor,
         minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
-        pageMin: sizes.mobButton + 2 * sizes.mapButtonGap,
+        pageMin: _mobRoom(sizes),
         tallest: (_tallest ?? 0) + stripsPad,
         hasStrips: strips.isNotEmpty,
       ),
@@ -1812,6 +1825,10 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     // page's state. Beside, under a short strip column it is the only colour.
     return ColoredBox(color: theme.scaffoldBackgroundColor, child: layout);
   }
+
+  /// The width the MOB button needs in the chart page, with its gaps.
+  static double _mobRoom(DhruvaSizes sizes) =>
+      sizes.mobButton + 2 * sizes.mapButtonGap;
 
   Widget _tallestProbe(Widget column) => MeasureProbe(
     measure: tallestChild,

@@ -345,23 +345,38 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                       ),
               ),
               if (_more && widget.showCue)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Material(
-                    key: const Key('moreBelowCue'),
-                    color: bg,
-                    child: InkWell(
-                      onTap: _scrollOn,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(minHeight: sizes.tapFloor),
-                        child: Center(
-                          child: Text(
-                            '▼ More below — scroll',
-                            style: TextStyle(
-                              color: fg,
-                              fontWeight: FontWeight.w900,
+                // Not a Positioned with the bar's own size: that would let a
+                // bar of the tap floor stand in a cut-down area and be
+                // clipped to a sliver. The bar is given the area's height
+                // as its most, and its words shrink to fit it.
+                Positioned.fill(
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: Material(
+                        key: const Key('moreBelowCue'),
+                        color: bg,
+                        child: InkWell(
+                          onTap: _scrollOn,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: sizes.tapFloor,
+                            ),
+                            child: Center(
+                              heightFactor: 1,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '▼ More below — scroll',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    color: fg,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),

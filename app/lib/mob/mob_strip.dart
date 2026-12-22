@@ -187,9 +187,14 @@ class MobStrip extends StatelessWidget {
         onTap: mob.showScreen,
         child: Container(
           constraints: BoxConstraints(minHeight: sizes.stripMin),
-          padding: EdgeInsets.symmetric(
-            horizontal: squeezed ? sizes.shortPad : sizes.gap,
-            vertical: squeezed ? sizes.shortGap : sizes.gapSmall,
+          padding: EdgeInsets.fromLTRB(
+            squeezed ? sizes.shortPad : sizes.gap,
+            squeezed ? sizes.shortGap : sizes.gapSmall,
+            squeezed ? sizes.shortPad : sizes.gap,
+            // Beside the pages the room under the place button is the
+            // lines' scroll area: its bottom gap is inside it (see below),
+            // so none of the column's short height is lost to padding.
+            beside ? 0 : (squeezed ? sizes.shortGap : sizes.gapSmall),
           ),
           decoration: BoxDecoration(
             border: Border(
@@ -222,6 +227,11 @@ class MobStrip extends StatelessWidget {
                             ),
                             ...urgentLines,
                             ?otherNotes,
+                            SizedBox(
+                              height: squeezed
+                                  ? sizes.shortGap
+                                  : sizes.gapSmall,
+                            ),
                           ],
                         ),
                       ),

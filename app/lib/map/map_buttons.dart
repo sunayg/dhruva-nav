@@ -49,7 +49,7 @@ class MapButtons extends StatelessWidget {
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
-      DhruvaSizes.of(context).isCompact ? 8 : 16;
+      DhruvaSizes.of(context).mapButtonGap;
 
   @override
   Widget build(BuildContext context) {
@@ -119,11 +119,18 @@ class MapButtons extends StatelessWidget {
       iconOnly: height < oneColumn,
     );
     final groupFit = fit(group);
+    // The runs go from the right edge to the left, so MOB, first, is in the
+    // column at the screen's edge. When the chart is too narrow for all the
+    // columns, the ones that spill past the chart's left edge (and are cut
+    // off by it) are the others, never MOB.
     Wrap column(double gap, List<Widget> children) => Wrap(
       direction: Axis.vertical,
+      textDirection: TextDirection.rtl,
       alignment: WrapAlignment.end,
-      runAlignment: WrapAlignment.end,
-      crossAxisAlignment: WrapCrossAlignment.end,
+      // Right-to-left, "start" is the right edge: the same look as before
+      // when the columns fit.
+      runAlignment: WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.start,
       spacing: gap,
       runSpacing: gap,
       children: children,
