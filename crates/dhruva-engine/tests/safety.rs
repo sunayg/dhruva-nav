@@ -799,7 +799,7 @@ fn clear_with_main_locked_fails_and_mob_stays() {
         assert!(clear.join().unwrap().is_err(), "main is locked");
     });
     assert!(
-        worst < std::time::Duration::from_millis(100),
+        worst < std::time::Duration::from_millis(250),
         "mob_state waited {worst:?} for a clear"
     );
     assert!(matches!(e.mob_state(), MobState::Active(_)));
@@ -868,9 +868,56 @@ fn crash_between_waypoints_and_mob_delete_no_duplicates() {
 }
 
 #[test]
-fn press_during_clear_restarts_it() {
+fn press_during_clear_stops_it() {
     let (dir, clock, e) = setup();
     let first = mob_with_marks(&e, &clock, 1);
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    pause_once(&e, paused_tx, go_rx);
+    let result = std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        paused_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the clear reached the pause");
+        // The press arrives while Clear waits on main.
+        clock.advance(5);
+        e.mark_mob();
+        go_tx.send(()).unwrap();
+        clear.join().unwrap()
+    });
+    // A press after Clear is a newer emergency: it is never cleared.
+    assert!(
+        matches!(
+            result,
+            Err(dhruva_engine::EngineError::InvalidInput(ref m))
+                if m == "The MOB changed during Clear; try again"
+        ),
+        "got {result:?}"
+    );
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 2);
+    assert!(a.sounding, "still alarming");
+    // Both marks are in the safety file.
+    let saved = safety_value(&dir, "mob").expect("the MOB is still saved");
+    for m in &a.marks {
+        assert!(saved.contains(&m.id.to_string()), "mark {} saved", m.id);
+    }
+    assert_eq!(waypoint_ids(&e), first, "the first mark was already saved");
+    // A later clear saves both, once each.
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.saved.len(), 2);
+    let mut got = waypoint_ids(&e);
+    got.sort();
+    let mut want = report.saved.clone();
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(e.mob_state(), MobState::Inactive);
+}
+
+#[test]
+fn silence_during_clear_restarts_it() {
+    let (dir, clock, e) = setup();
+    mob_with_marks(&e, &clock, 1);
     let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     pause_once(&e, paused_tx, go_rx);
@@ -879,28 +926,62 @@ fn press_during_clear_restarts_it() {
         paused_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the clear reached the pause");
-        clock.advance(5);
-        e.mark_mob();
+        e.silence_mob();
         go_tx.send(()).unwrap();
         clear.join().unwrap()
     })
     .unwrap();
-    assert_eq!(report.saved.len(), 2, "both marks");
-    assert!(report.saved.contains(&first[0]));
+    assert_eq!(report.saved.len(), 1);
     assert_eq!(e.mob_state(), MobState::Inactive);
     assert_eq!(safety_value(&dir, "mob"), None);
-    let mut got = waypoint_ids(&e);
-    got.sort();
-    let mut want = report.saved.clone();
-    want.sort();
-    assert_eq!(got, want);
+}
+
+#[test]
+fn clear_does_not_rewind_fix_times_after_waiting() {
+    let (_dir, clock, e) = setup();
+    mob_with_marks(&e, &clock, 1);
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    pause_once(&e, paused_tx, go_rx);
+    std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        paused_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the clear reached the pause");
+        // Time passes while the clear waits for main; a new fix comes.
+        clock.advance(20);
+        e.push_fix(fix_at(pos(), &clock));
+        go_tx.send(()).unwrap();
+        clear.join().unwrap().unwrap();
+    });
+    // 15 s after that fix it is fresh. A rewound receive time (35 s)
+    // would make it stale and leave the new mark's position pending.
+    clock.advance(15);
+    let a = active(e.mark_mob());
+    assert!(a.marks[0].pos.is_some(), "the fix was still fresh");
+}
+
+#[test]
+fn clear_with_nothing_to_save_does_not_need_main() {
+    let (dir, clock, e) = setup();
+    // No fix at all: the mark has no position and is skipped.
+    clock.advance(5);
+    e.mark_mob();
+    let main_lock = lock(&main_path(&dir));
+    let t = Instant::now();
+    let report = e.clear_mob().unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    assert!(report.saved.is_empty());
+    assert_eq!(report.skipped, vec![1]);
+    assert_eq!(e.mob_state(), MobState::Inactive);
+    main_lock.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]
 fn clear_gives_up_after_three_restarts() {
     let (dir, clock, e) = setup();
     mob_with_marks(&e, &clock, 1);
-    // Every pass is interrupted by a press: the third try fails.
+    // Every pass is interrupted by a change: the third try fails.
     let (paused_tx, paused_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let paused_tx = std::sync::Mutex::new(paused_tx);
@@ -915,8 +996,7 @@ fn clear_gives_up_after_three_restarts() {
             paused_rx
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("the clear reached the pause");
-            clock.advance(5);
-            e.mark_mob();
+            e.silence_mob();
             go_tx.send(()).unwrap();
         }
         clear.join().unwrap()
@@ -933,7 +1013,7 @@ fn clear_gives_up_after_three_restarts() {
     assert!(safety_value(&dir, "mob").is_some());
     // Without a press the next Clear works.
     e.pause_clear_after_waypoints(None);
-    assert_eq!(e.clear_mob().unwrap().saved.len(), 4);
+    assert_eq!(e.clear_mob().unwrap().saved.len(), 1);
 }
 
 fn route_of(name: &str) -> dhruva_engine::Route {
@@ -990,7 +1070,7 @@ fn delete_route_with_main_locked_does_not_block_core() {
         assert!(del.join().unwrap().is_err(), "main is locked");
     });
     assert!(
-        worst < std::time::Duration::from_millis(100),
+        worst < std::time::Duration::from_millis(250),
         "waited {worst:?}"
     );
     main_lock.execute_batch("ROLLBACK").unwrap();

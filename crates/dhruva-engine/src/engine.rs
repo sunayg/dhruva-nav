@@ -356,6 +356,8 @@ const CLEAR_TRIES: usize = 3;
 /// What `clear_mob` copied under `core` before it wrote main.
 struct ClearPlan {
     seen_gen: u64,
+    /// Every mark the plan saw, so a new press can be told from other changes.
+    mark_ids: Vec<Uuid>,
     waypoints: Vec<Waypoint>,
     report: MobClearReport,
     /// An unreadable MOB's copy: key and JSON.
@@ -3153,13 +3155,20 @@ impl Engine {
     /// the two leaves the route and no follow, never a follow of a missing
     /// route. `data` is never held with `core`.
     pub fn delete_route(&self, id: Uuid) -> Result<()> {
+        // A main file known to be unavailable: refuse before anything stops.
+        // (A busy file keeps the order above.)
+        lock(&self.inner.data).store()?;
         self.stop_following_route(id)?;
         if self.inner.stop_route_delete.load(Ordering::SeqCst) {
             return Err(EngineError::Store("route delete stopped for a test".into()));
         }
         lock(&self.inner.data).store()?.delete_route(id)?;
-        // A route activated while main was busy: stop it again.
-        self.stop_following_route(id)
+        // A route activated while main was busy: stop it again. The route is
+        // gone already, so a failure here is only logged.
+        if let Err(e) = self.stop_following_route(id) {
+            eprintln!("dhruva: could not stop following the deleted route: {e}");
+        }
+        Ok(())
     }
 
     /// Under `core`: if route `id` is followed (or suspended by the MOB),
@@ -3334,28 +3343,47 @@ impl Engine {
     /// is offered in the report and kept until `resume_suspended_route` or
     /// `discard_suspended_route`.
     pub fn clear_mob(&self) -> Result<MobClearReport> {
-        let now = (self.inner.clock)();
         // The order (spec 4.2): copy the marks under `core`; save them in
         // main with `core` released (never wait for main under `core`);
         // then under `core` delete the MOB, unless it moved meanwhile.
-        let (mut core, plan) = 'tries: {
+        // The time is read each time `core` is taken: main may have kept
+        // the clear waiting, and a stale time would look like a clock step.
+        let busy = || EngineError::InvalidInput("The MOB changed during Clear; try again".into());
+        let (mut core, plan, now) = 'tries: {
             for _ in 0..CLEAR_TRIES {
+                let now = (self.inner.clock)();
                 let mut core = lock(&self.inner.core);
                 core.rebase(now);
                 let Some(plan) = self.inner.plan_clear(&mut core, now)? else {
                     return Ok(MobClearReport::default());
                 };
                 drop(core);
-                lock(&self.inner.data)
-                    .store()
-                    .and_then(|s| s.save_waypoints(&plan.waypoints))?;
+                // Nothing to save (every mark has no position): main is
+                // not needed, so a broken main cannot block the clear.
+                if !plan.waypoints.is_empty() {
+                    lock(&self.inner.data)
+                        .store()
+                        .and_then(|s| s.save_waypoints(&plan.waypoints))?;
+                }
                 let pause = lock(&self.inner.clear_pause).clone();
                 if let Some(f) = pause {
                     f();
                 }
+                let now = (self.inner.clock)();
                 let mut core = lock(&self.inner.core);
                 core.rebase(now);
                 if core.mob_gen != plan.seen_gen {
+                    // A mark pressed after Clear is a newer emergency: it
+                    // is never cleared. The marks saved so far stay.
+                    let new_press = match core.mob.state() {
+                        MobState::Active(a) => {
+                            a.marks.iter().any(|m| !plan.mark_ids.contains(&m.id))
+                        }
+                        MobState::Inactive => false,
+                    };
+                    if new_press {
+                        return Err(busy());
+                    }
                     continue;
                 }
                 // The old backup file goes before the MOB, so a cleared MOB
@@ -3373,11 +3401,9 @@ impl Engine {
                     .collect();
                 core.safety.write(&set, &[KEY_MOB])?;
                 core.mob_gen += 1;
-                break 'tries (core, plan);
+                break 'tries (core, plan, now);
             }
-            return Err(EngineError::InvalidInput(
-                "The MOB changed during Clear; try again".into(),
-            ));
+            return Err(busy());
         };
         let mut report = plan.report;
         report.resume_route = core
@@ -4195,6 +4221,7 @@ impl Inner {
         }
         Ok(Some(ClearPlan {
             seen_gen: core.mob_gen,
+            mark_ids: active.marks.iter().map(|m| m.id).collect(),
             waypoints,
             report,
             extra,
