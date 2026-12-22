@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Release: when a person pushes a version tag such as v1.0.0, build the
+# Release: when a person pushes a version tag such as v0.1.0, build the
 # Linux tarball and the Android APK and attach them to a DRAFT GitHub
 # Release. Nothing reaches users until a person reviews the draft and
 # publishes it by hand. Dhruva is a navigation app: no automatic releases.

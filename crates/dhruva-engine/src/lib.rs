@@ -17,12 +17,12 @@ pub mod variation;
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
-#[doc(hidden)]
-pub use engine::TickStage;
 pub use engine::{
-    CellSummary, ChartObject, Clock, Engine, EngineConfig, EngineEvent, MobClearReport,
-    ObjectAttribute, ObjectsAt, S52Symbol,
+    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
+    EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
 };
+#[doc(hidden)]
+pub use engine::{InstallPause, TickStage};
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
 pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};

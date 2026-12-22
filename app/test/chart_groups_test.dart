@@ -182,6 +182,113 @@ void main() {
     expect(find.text('West'), findsNothing);
   });
 
+  const auto = ChartGroupDto(
+    id: 'auto:/c/Coast',
+    name: 'Coast',
+    elements: [GroupElementDto(path: '/c/Coast', excluded: [])],
+  );
+
+  testWidgets('auto_groups_have_copy_not_rename_or_delete', (tester) async {
+    api.autoGroups = [auto];
+    await pumpSettings(tester);
+    await openGroups(tester);
+    await tester.ensureVisible(find.text('From chart folders'));
+    expect(find.text('From chart folders'), findsOneWidget);
+    expect(find.text('Coast'), findsOneWidget);
+    expect(find.text('Copy to my groups'), findsOneWidget);
+    expect(
+      find.byKey(const Key('copyAutoGroup_auto:/c/Coast')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('renameGroup_auto:/c/Coast')), findsNothing);
+    expect(find.byKey(const Key('deleteGroup_auto:/c/Coast')), findsNothing);
+    expect(find.byKey(const Key('editGroup_auto:/c/Coast')), findsNothing);
+    expect(find.byTooltip('Rename'), findsNothing);
+    expect(find.byTooltip('Delete'), findsNothing);
+  });
+
+  testWidgets('switch_off_hides_auto_rows', (tester) async {
+    api.autoGroups = [auto];
+    await pumpSettings(tester);
+    await openGroups(tester);
+    final sw = find.byKey(const Key('autoGroupsSwitch'));
+    expect(find.text('Make a group for each chart folder'), findsOneWidget);
+    expect(
+      tester
+          .widget<Switch>(
+            find.descendant(of: sw, matching: find.byType(Switch)),
+          )
+          .value,
+      isTrue,
+    );
+
+    await tapKey(tester, const Key('autoGroupsSwitch'));
+    // Saved at once.
+    expect(api.autoOn, isFalse);
+    expect(
+      tester
+          .widget<Switch>(
+            find.descendant(of: sw, matching: find.byType(Switch)),
+          )
+          .value,
+      isFalse,
+    );
+    expect(find.text('From chart folders'), findsNothing);
+    expect(find.text('Coast'), findsNothing);
+    expect(find.text('Copy to my groups'), findsNothing);
+
+    await tapKey(tester, const Key('autoGroupsSwitch'));
+    expect(api.autoOn, isTrue);
+    expect(find.text('Coast'), findsOneWidget);
+  });
+
+  testWidgets('copy_adds_hand_made_group', (tester) async {
+    api.autoGroups = [auto];
+    api.groups.add(const ChartGroupDto(id: 'g1', name: 'Coast', elements: []));
+    await pumpSettings(tester);
+    await openGroups(tester);
+    await tapKey(tester, const Key('copyAutoGroup_auto:/c/Coast'));
+    expect(api.groups, hasLength(2));
+    final copy = api.groups.last;
+    expect(copy.name, 'Coast 2');
+    // At once in the hand-made list, with Rename and Delete; and named.
+    expect(find.byKey(Key('editGroup_${copy.id}')), findsOneWidget);
+    expect(find.byKey(Key('renameGroup_${copy.id}')), findsOneWidget);
+    expect(find.byKey(Key('deleteGroup_${copy.id}')), findsOneWidget);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('Coast 2'),
+      ),
+      findsOneWidget,
+    );
+    // The auto group stays, still without Rename or Delete.
+    expect(
+      find.byKey(const Key('copyAutoGroup_auto:/c/Coast')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('copy_failure_shows_error', (tester) async {
+    // The auto group is gone by the time the copy is asked for.
+    api.autoGroups = [auto];
+    await pumpSettings(tester);
+    await openGroups(tester);
+    api.autoGroups = [];
+    await tapKey(tester, const Key('copyAutoGroup_auto:/c/Coast'));
+    expect(tester.takeException(), isNull);
+    expect(api.groups, isEmpty);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('no automatic chart group'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('duplicate_name_shows_error', (tester) async {
     api.groups.add(const ChartGroupDto(id: 'g1', name: 'Coast', elements: []));
     api.groups.add(const ChartGroupDto(id: 'g2', name: 'West', elements: []));

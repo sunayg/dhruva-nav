@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -370,6 +371,313 @@ void main() {
           expect(bright, isFalse, reason: '${(e.widget as RichText).text}');
         }
       });
+    }
+  }
+
+  // ---- CM93 areas in the sheet ----
+
+  const area1 = Cm93AreaDto(
+    key: 'set|D 1',
+    label: 'D 1',
+    scale: 100000,
+    year: 2015,
+    eastM: 30,
+    northM: -20,
+    wgsEastM: 4,
+    wgsNorthM: -5,
+  );
+  const area2 = Cm93AreaDto(
+    key: 'set|E 2',
+    label: 'E 2',
+    scale: 50000,
+    year: 2015,
+    eastM: 0,
+    northM: 0,
+  );
+  const wreck = ChartObjectDto(
+    classAcronym: 'WRECKS',
+    className: 'Wreck',
+    prim: 'point',
+    attributes: [],
+    areaIndex: 0,
+  );
+  const rock = ChartObjectDto(
+    classAcronym: 'UWTROC',
+    className: 'Rock',
+    prim: 'point',
+    attributes: [],
+    areaIndex: 1,
+  );
+  const cm93Cell = CellSummaryDto(
+    name: 'D1',
+    edition: 2015,
+    update: 0,
+    issueDate: '',
+    scale: 100000,
+    sourceLabel: 'CM93 (not official), D 1, 2015',
+  );
+
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      for (final view in const [Size(360, 740), Size(1280, 800)]) {
+        final name =
+            '${density.name}${linux ? '_on_linux' : ''}_${view.width.toInt()}';
+        final sizes = DhruvaSizes.forDensity(density);
+
+        void asLinux() {
+          if (!linux) return;
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+
+        Future<void> pumpSheet(
+          WidgetTester tester,
+          List<ChartObjectDto> objects,
+          List<Cm93AreaDto> areas, {
+          CellSummaryDto cell = cm93Cell,
+          ColourModeDto mode = ColourModeDto.day,
+          void Function(Cm93AreaDto)? onAdjust,
+          double? height,
+        }) async {
+          tester.view.physicalSize = Size(view.width, height ?? view.height);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: density),
+              home: Scaffold(
+                body: ChartObjectsSheet(
+                  cell: cell,
+                  objects: objects,
+                  areas: areas,
+                  onAdjust: onAdjust,
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        testWidgets('cm93_objects_grouped_by_area_$name', (tester) async {
+          asLinux();
+          // An ENC object has no area: it stays first, then the groups.
+          await pumpSheet(
+            tester,
+            [rock, _depth, wreck],
+            [area1, area2],
+            onAdjust: (_) {},
+            height: 2000,
+          );
+          final h1 = find.text('CM93 area D 1 · 1:100000', skipOffstage: false);
+          final h2 = find.text('CM93 area E 2 · 1:50000', skipOffstage: false);
+          expect(h1, findsOneWidget);
+          expect(h2, findsOneWidget);
+          Finder any(String t) => find.text(t, skipOffstage: false);
+          final depth = tester.getTopLeft(any('Depth area')).dy;
+          final y1 = tester.getTopLeft(h1).dy;
+          final w = tester.getTopLeft(any('Wreck')).dy;
+          final y2 = tester.getTopLeft(h2).dy;
+          final r = tester.getTopLeft(any('Rock')).dy;
+          expect(depth, lessThan(y1));
+          expect(y1, lessThan(w));
+          expect(w, lessThan(y2));
+          expect(y2, lessThan(r));
+          expect(
+            find.text('Adjust position', skipOffstage: false),
+            findsNWidgets(2),
+          );
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('adjust_button_tap_target_$name', (tester) async {
+          asLinux();
+          final tapped = <Cm93AreaDto>[];
+          await pumpSheet(tester, [wreck], [area1], onAdjust: tapped.add);
+          final button = find.widgetWithText(OutlinedButton, 'Adjust position');
+          final size = tester.getSize(button);
+          final min = density == UiDensity.compact ? 40.0 : 48.0;
+          expect(size.height, greaterThanOrEqualTo(min));
+          expect(size.height, greaterThanOrEqualTo(sizes.smallButton));
+          expect(size.width, greaterThanOrEqualTo(min));
+          await tester.tap(button);
+          expect(tapped, [area1]);
+        });
+
+        testWidgets('adjusted_text_signs_$name', (tester) async {
+          asLinux();
+          const a = Cm93AreaDto(
+            key: 'k1',
+            label: 'D 1',
+            scale: 100000,
+            year: 2015,
+            eastM: 30,
+            northM: -20,
+          );
+          const b = Cm93AreaDto(
+            key: 'k2',
+            label: 'E 2',
+            scale: 50000,
+            year: 2015,
+            eastM: 0,
+            northM: 5,
+          );
+          const c = Cm93AreaDto(
+            key: 'k3',
+            label: 'F 3',
+            scale: 20000,
+            year: 2015,
+            eastM: -7.4,
+            northM: 0.2,
+          );
+          const zero = Cm93AreaDto(
+            key: 'k4',
+            label: 'G 4',
+            scale: 7500,
+            year: 2015,
+            eastM: 0,
+            northM: 0,
+          );
+          const objs = [
+            ChartObjectDto(
+              classAcronym: 'A',
+              className: 'A',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 0,
+            ),
+            ChartObjectDto(
+              classAcronym: 'B',
+              className: 'B',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 1,
+            ),
+            ChartObjectDto(
+              classAcronym: 'C',
+              className: 'C',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 2,
+            ),
+            ChartObjectDto(
+              classAcronym: 'Z',
+              className: 'Z',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 3,
+            ),
+          ];
+          await pumpSheet(tester, objs, [a, b, c, zero]);
+          expect(
+            find.text('Position adjusted by you: 30 m E, 20 m S'),
+            findsOneWidget,
+          );
+          expect(find.text('Position adjusted by you: 5 m N'), findsOneWidget);
+          expect(find.text('Position adjusted by you: 7 m W'), findsOneWidget);
+          expect(find.textContaining('Position adjusted'), findsNWidgets(3));
+        });
+
+        testWidgets('rounding_edges_$name', (tester) async {
+          asLinux();
+          const up = Cm93AreaDto(
+            key: 'r1',
+            label: 'D 1',
+            scale: 100000,
+            year: 2015,
+            eastM: -0.4,
+            northM: 0.5,
+          );
+          const none = Cm93AreaDto(
+            key: 'r2',
+            label: 'E 2',
+            scale: 50000,
+            year: 2015,
+            eastM: -0.4,
+            northM: -0.4,
+          );
+          const objs = [
+            ChartObjectDto(
+              classAcronym: 'A',
+              className: 'A',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 0,
+            ),
+            ChartObjectDto(
+              classAcronym: 'B',
+              className: 'B',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 1,
+            ),
+          ];
+          await pumpSheet(tester, objs, [up, none]);
+          expect(find.text('Position adjusted by you: 1 m N'), findsOneWidget);
+          expect(find.textContaining('Position adjusted'), findsOneWidget);
+        });
+
+        testWidgets('wgs_shift_row_$name', (tester) async {
+          asLinux();
+          await pumpSheet(tester, [wreck, rock], [area1, area2]);
+          expect(
+            find.text("Chart's own WGS 84 shift: 4 m E, 5 m S"),
+            findsOneWidget,
+          );
+          expect(find.textContaining('WGS 84 shift'), findsOneWidget);
+        });
+
+        testWidgets('source_label_shown_$name', (tester) async {
+          asLinux();
+          await pumpSheet(tester, [wreck], [area1]);
+          expect(find.text('CM93 (not official), D 1, 2015'), findsOneWidget);
+          // An ENC cell shows its own line, and no source label.
+          await pumpSheet(
+            tester,
+            [_depth],
+            const [],
+            cell: const CellSummaryDto(
+              name: 'US5NY1BE',
+              edition: 3,
+              update: 2,
+              issueDate: '20260101',
+              scale: 22000,
+            ),
+          );
+          expect(
+            find.text('US5NY1BE · edition 3 · update 2 · 1:22000'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('CM93'), findsNothing);
+        });
+
+        testWidgets('night_no_white_$name', (tester) async {
+          asLinux();
+          await pumpSheet(
+            tester,
+            [_depth, wreck],
+            [area1],
+            mode: ColourModeDto.night,
+            onAdjust: (_) {},
+          );
+          final texts = find.byType(RichText).evaluate();
+          expect(texts, isNotEmpty);
+          void check(Color? c, String what) {
+            if (c == null) return;
+            final r = c.r * 255, g = c.g * 255, b = c.b * 255;
+            expect(r >= g && r >= b, isTrue, reason: '$what $c');
+            expect(r >= 180 && g >= 180 && b >= 180, isFalse, reason: what);
+          }
+
+          for (final e in texts) {
+            final rt = e.widget as RichText;
+            check(rt.text.style?.color, rt.text.toPlainText());
+          }
+          for (final e in find.byType(Icon).evaluate()) {
+            final icon = e.widget as Icon;
+            check(icon.color ?? IconTheme.of(e).color, 'icon ${icon.icon}');
+          }
+        });
+      }
     }
   }
 }

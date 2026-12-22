@@ -115,15 +115,14 @@ fn table_for(prim: Prim) -> LookupTable {
 ///   compare as numbers ("1" equals "1.0"), anything else as text.
 /// - `ORIENT` (bare acronym): the attribute is present with some value.
 /// - `DRVAL1?`: the attribute is absent or empty.
-/// - `$SCODE...` and lower-case acronyms (`catlam7`, in OpenCPN's own
-///   lower-case pseudo classes): never match an S-57 feature, since
-///   features have neither; malformed ones (`COLOUR2.3.2`) match nothing.
+/// - `$SCODE...` (OpenCPN's `$AREAS`, `$LINES` pseudo classes, whose CM93
+///   features carry a `$SCODE` attribute) match like any other attribute.
+///   Lower-case acronyms (`catlam7`, in OpenCPN's own lower-case pseudo
+///   classes) match a feature that has that attribute, which an S-57
+///   feature never does; malformed ones (`COLOUR2.3.2`) match nothing.
 ///
 /// An empty or whitespace attribute value counts as absent.
 fn condition_holds(f: &Feature, acronym: &str, value: &str) -> bool {
-    if acronym.starts_with('$') {
-        return false;
-    }
     let have = f
         .attrs
         .get(acronym)

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod auto_groups;
 pub mod basemap_gshhs;
 pub mod basemap_shp;
 pub mod bsb;
 pub mod builtin_basemap;
 pub mod catalog;
+pub mod cm93;
 pub mod enc;
 pub mod error;
 mod handles;
@@ -19,6 +21,7 @@ pub use basemap_shp::ShapeBasemap;
 pub use bsb::BsbChart;
 pub use builtin_basemap::BuiltinBasemap;
 pub use catalog::{Catalog, ScanOptions, ScanReport};
+pub use cm93::{Cm93Set, Cm93Tile};
 pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;

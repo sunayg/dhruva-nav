@@ -323,11 +323,11 @@ fn dusk_unchanged_night_dimmed() {
     let chart = MbTilesChart::open(&p).unwrap();
     assert_eq!(
         px(&render(&chart, 1, 0, 0, ColourMode::Dusk), 9, 9),
-        [200, 100, 40, 255]
+        [160, 80, 32, 255]
     );
     assert_eq!(
         px(&render(&chart, 1, 0, 0, ColourMode::Night), 9, 9),
-        [50, 25, 10, 255]
+        [60, 30, 12, 255]
     );
 }
 
@@ -453,12 +453,15 @@ fn single_level_pack_underzooms_one_to_four_levels() {
     assert_eq!(px(&c, 128, 128), BLUE);
     assert_eq!(px(&c, 200, 10), SENTINEL);
     assert_eq!(px(&c, 10, 200), SENTINEL);
-    // Night dims underzoomed tiles like any other; Dusk leaves them alone.
+    // Dusk and Night dim underzoomed tiles like any other.
     assert_eq!(
         px(&render_on(&chart, 2, 0, 0, ColourMode::Night), 9, 9),
-        [64, 0, 0, 255]
+        [77, 0, 0, 255]
     );
-    assert_eq!(px(&render_on(&chart, 2, 0, 0, ColourMode::Dusk), 9, 9), RED);
+    assert_eq!(
+        px(&render_on(&chart, 2, 0, 0, ColourMode::Dusk), 9, 9),
+        [204, 0, 0, 255]
+    );
 }
 
 #[test]
@@ -727,4 +730,27 @@ fn tile_with_a_damaged_child_is_cached() {
     let b = r.render_png(tile, ColourMode::Day).unwrap();
     assert!(Arc::ptr_eq(&a, &b), "second request redrew the tile");
     assert_eq!(r.chart_failures(), 1);
+}
+
+#[test]
+fn overlay_type_read_from_metadata() {
+    let tile = encode(&solid([1, 2, 3, 255]), ImageFormat::Png);
+    for (v, want) in [
+        ("overlay", true),
+        ("OverLay", true),
+        ("baselayer", false),
+        ("", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let p = make(&dir, &[("type", v)], &[(2, 0, 0, tile.clone())]);
+        assert_eq!(
+            MbTilesChart::open(&p).unwrap().is_overlay_pack(),
+            want,
+            "{v:?}"
+        );
+    }
+    // No `type` key: not an overlay.
+    let dir = TempDir::new().unwrap();
+    let p = make(&dir, &[], &[(2, 0, 0, tile)]);
+    assert!(!MbTilesChart::open(&p).unwrap().is_overlay_pack());
 }

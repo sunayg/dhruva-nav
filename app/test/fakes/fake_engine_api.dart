@@ -150,6 +150,43 @@ class FakeEngineApi extends EngineApi {
     return Future.value(objectsAtResult);
   }
 
+  /// Every [setCm93Offset] and [cm93AreaOutline] call: (key, east, north).
+  final cm93OffsetCalls = <(String, double, double)>[];
+  final cm93OutlineCalls = <(String, double, double)>[];
+
+  @override
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  ) async {
+    cm93OutlineCalls.add((key, eastM, northM));
+    // A small square about (40, -74), moved by the offset in a flat way:
+    // 1 deg of latitude is 111,320 m, and a degree of longitude shrinks
+    // with the cosine of the latitude.
+    final dLat = northM / 111320;
+    final dLon = eastM / (111320 * math.cos(40 * math.pi / 180));
+    return [
+      for (final (lat, lon) in [
+        (40.0, -74.0),
+        (40.0, -73.99),
+        (40.01, -73.99),
+        (40.01, -74.0),
+      ])
+        LatLonDto(lat: lat + dLat, lon: lon + dLon),
+    ];
+  }
+
+  /// When set, [setCm93Offset] throws this.
+  Object? cm93OffsetError;
+
+  @override
+  Future<void> setCm93Offset(String key, double eastM, double northM) async {
+    cm93OffsetCalls.add((key, eastM, northM));
+    final e = cm93OffsetError;
+    if (e != null) throw e;
+  }
+
   /// Every [s52Colours] and [s52Atlas] call, by mode.
   final s52ColourRequests = <ColourModeDto>[];
   final s52AtlasRequests = <ColourModeDto>[];
@@ -294,11 +331,122 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void setActiveChartGroup(String? id) {
-    if (id != null && !groups.any((g) => g.id == id)) {
+    final auto = id != null && autoOn && autoGroups.any((g) => g.id == id);
+    if (id != null && !auto && !groups.any((g) => g.id == id)) {
       throw _invalid('no chart group with id $id');
     }
     activeGroup = id;
     _chartsChanged();
+  }
+
+  /// Automatic groups, by id. They are listed while [autoOn].
+  List<ChartGroupDto> autoGroups = [];
+  bool autoOn = true;
+
+  /// What [takeGroupNotice] gives next (once).
+  GroupNoticeDto? notice;
+
+  /// Paths switched off for this session.
+  final sessionOff = <String>{};
+  List<ChartHereDto> chartsHereList = [];
+
+  /// Forces [anyChartSwitched] on, besides [sessionOff].
+  bool anySwitched = false;
+  bool overlayPacksOnValue = false;
+
+  /// What [renderOverlayTile] returns (null: no overlay pack covers it),
+  /// and every request.
+  Uint8List? overlayTileBytes;
+  final overlayTileRequests = <(int, int, int, ColourModeDto)>[];
+
+  @override
+  List<ChartGroupDto> listAutoChartGroups() =>
+      autoOn ? List.of(autoGroups) : [];
+
+  @override
+  bool autoChartGroupsOn() => autoOn;
+
+  @override
+  void setAutoChartGroupsOn(bool on) {
+    autoOn = on;
+    if (!on && activeGroup != null && activeGroup!.startsWith('auto:')) {
+      activeGroup = null;
+    }
+    _chartsChanged();
+  }
+
+  @override
+  ChartGroupDto copyAutoChartGroup(String id) {
+    final auto = autoGroups.where((g) => g.id == id).firstOrNull;
+    if (auto == null) throw _invalid('no automatic chart group with id $id');
+    final taken = {for (final g in groups) g.name.trim().toLowerCase()};
+    var name = auto.name;
+    for (var n = 2; taken.contains(name.trim().toLowerCase()); n++) {
+      name = '${auto.name} $n';
+    }
+    final copy = ChartGroupDto(
+      id: 'copy-${groups.length + 1}-${auto.id.hashCode}',
+      name: name,
+      elements: auto.elements,
+    );
+    groups.add(copy);
+    return copy;
+  }
+
+  @override
+  GroupNoticeDto? takeGroupNotice() {
+    final n = notice;
+    notice = null;
+    return n;
+  }
+
+  @override
+  void setChartOn(String path, bool on, double lat, double lon) {
+    final p = _norm(path);
+    if (on) {
+      sessionOff.remove(p);
+    } else {
+      sessionOff.add(p);
+    }
+    _chartsChanged();
+  }
+
+  @override
+  void switchAllBackOn() {
+    sessionOff.clear();
+    anySwitched = false;
+    _chartsChanged();
+  }
+
+  @override
+  bool anyChartSwitched() => anySwitched || sessionOff.isNotEmpty;
+
+  @override
+  List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) {
+    calls.add('chartsHere $z');
+    return List.of(chartsHereList);
+  }
+
+  @override
+  bool overlayPacksOn() => overlayPacksOnValue;
+
+  @override
+  Future<Uint8List?> renderOverlayTile(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) {
+    overlayTileRequests.add((z, x, y, mode));
+    return Future.value(overlayTileBytes);
   }
 
   @override

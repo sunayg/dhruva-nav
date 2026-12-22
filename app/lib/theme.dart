@@ -140,9 +140,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.chartListItem,
     required this.sheetRow,
     required this.groupButtonMaxWidth,
+    required this.markDot,
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
+    required this.offsetLabelWidth,
+    required this.offsetFieldWidth,
+    required this.outlineWidth,
     required this.gapSmall,
     required this.gap,
     required this.gapLarge,
@@ -194,9 +198,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartListItem: 96,
     sheetRow: 56,
     groupButtonMaxWidth: 180,
+    markDot: 12,
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
+    offsetLabelWidth: 72,
+    offsetFieldWidth: 120,
+    outlineWidth: 4,
     gapSmall: 8,
     gap: 12,
     gapLarge: 16,
@@ -248,9 +256,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartListItem: 72,
     sheetRow: 44,
     groupButtonMaxWidth: 160,
+    markDot: 10,
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
+    offsetLabelWidth: 64,
+    offsetFieldWidth: 104,
+    outlineWidth: 3,
     gapSmall: 4,
     gap: 8,
     gapLarge: 12,
@@ -326,11 +338,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// folder.
   final double chartListItem;
 
-  /// A row of a choice sheet (the chart group sheet).
+  /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
 
   /// The chart group button's widest, before the name is cut short.
   final double groupButtonMaxWidth;
+
+  /// The dot on the group button when charts are switched off.
+  final double markDot;
 
   /// Space between the map buttons, and between their columns.
   final double mapButtonGap;
@@ -343,6 +358,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
+
+  /// The CM93 offset sheet: the East/North label and number field widths,
+  /// and the line width of the area outline on the chart.
+  final double offsetLabelWidth;
+  final double offsetFieldWidth;
+  final double outlineWidth;
 
   /// Spacing between and around controls: small, normal, large.
   final double gapSmall;

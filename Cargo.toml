@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "app/rust"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "crates/dhruva-cm93", "app/rust"]
 exclude = ["crates/dhruva-tides/fuzz"]
 
 [workspace.package]
@@ -26,6 +26,8 @@ quick-xml = "0.38"
 log = "0.4"
 lyon_tessellation = "1"
 fontdue = "0.9"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+geo = { version = "0.34", default-features = false }
 
 # Dependencies are built optimised even in dev and test builds, so tests and
 # timing checks run faster. Our own crates stay at opt-level 0 and rebuild

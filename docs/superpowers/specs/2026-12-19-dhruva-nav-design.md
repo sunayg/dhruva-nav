@@ -216,6 +216,10 @@ Each stage ends in something usable on land.
 On hold: boat data (NMEA, Signal K, instruments, AIS) — resumes when a boat with NMEA is
 available; `dhruvad` on a Raspberry Pi is the expected place to connect it.
 
+Releases (decided 2026-12-22): stages 0–3 are release 0 and ship as 0.x versions; bug
+fixes and improvements are 0.x updates. The plugin system (stage 4) ships as version 1.0.
+The Android minimum stays API 26 through 0.x and becomes API 29 with plugins in 1.0.
+
 ## 9. Open items
 
 - **Vector chart drawing: decided 2026-12-20.** The engine applies S-52 and produces draw lists;

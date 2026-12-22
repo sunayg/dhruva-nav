@@ -50,6 +50,18 @@ abstract class EngineApi {
     double pxPerMm,
   );
 
+  /// The outline of the CM93 area [key] as it would lie with the offset
+  /// ([eastM], [northM]) metres; null when the area is not known.
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  );
+
+  /// Saves the offset of the CM93 area [key], in metres east and north
+  /// (each within ±10,000). Throws when it cannot be saved.
+  Future<void> setCm93Offset(String key, double eastM, double northM);
+
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
 
@@ -95,6 +107,40 @@ abstract class EngineApi {
 
   /// Null is all charts; an unknown id is invalidInput.
   void setActiveChartGroup(String? id);
+
+  /// One automatic group per chart folder; empty with the switch off.
+  List<ChartGroupDto> listAutoChartGroups();
+  bool autoChartGroupsOn();
+
+  /// Off while an auto group is active makes all charts active.
+  void setAutoChartGroupsOn(bool on);
+
+  /// Saves a hand-made copy; an unknown id is invalidInput.
+  ChartGroupDto copyAutoChartGroup(String id);
+
+  /// Why the active auto group was dropped; returned once.
+  GroupNoticeDto? takeGroupNotice();
+
+  /// Switches a chart on or off until the app closes; lat/lon is the map
+  /// centre.
+  void setChartOn(String path, bool on, double lat, double lon);
+  void switchAllBackOn();
+  bool anyChartSwitched();
+  List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  );
+
+  /// Whether any `type=overlay` pack is selected.
+  bool overlayPacksOn();
+
+  /// PNG of the overlay packs for one tile; null when none covers it.
+  Future<Uint8List?> renderOverlayTile(int z, int x, int y, ColourModeDto mode);
 
   /// OpenCPN's chart zoom modifier, -5 to 5; outside that is invalidInput.
   int chartDetail();
@@ -277,8 +323,13 @@ class BridgeEngineApi extends EngineApi {
   static Future<BridgeEngineApi> open({
     required String dataDir,
     required List<String> chartDirs,
+    bool storageLimited = false,
   }) async => BridgeEngineApi._(
-    await DhruvaEngine.open(dataDir: dataDir, chartDirs: chartDirs),
+    await DhruvaEngine.open(
+      dataDir: dataDir,
+      chartDirs: chartDirs,
+      storageLimited: storageLimited,
+    ),
   );
 
   /// If the engine cannot start forwarding events (a BridgeError, or a
@@ -341,6 +392,17 @@ class BridgeEngineApi extends EngineApi {
   );
 
   @override
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  ) => _engine.cm93AreaOutline(key: key, eastM: eastM, northM: northM);
+
+  @override
+  Future<void> setCm93Offset(String key, double eastM, double northM) =>
+      _engine.setCm93Offset(key: key, eastM: eastM, northM: northM);
+
+  @override
   Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);
   @override
   Uint8List s52Atlas(ColourModeDto mode) => _engine.s52Atlas(mode: mode);
@@ -383,6 +445,51 @@ class BridgeEngineApi extends EngineApi {
   String? activeChartGroup() => _engine.activeChartGroup();
   @override
   void setActiveChartGroup(String? id) => _engine.setActiveChartGroup(id: id);
+  @override
+  List<ChartGroupDto> listAutoChartGroups() => _engine.listAutoChartGroups();
+  @override
+  bool autoChartGroupsOn() => _engine.autoChartGroupsOn();
+  @override
+  void setAutoChartGroupsOn(bool on) => _engine.setAutoChartGroupsOn(on_: on);
+  @override
+  ChartGroupDto copyAutoChartGroup(String id) =>
+      _engine.copyAutoChartGroup(id: id);
+  @override
+  GroupNoticeDto? takeGroupNotice() => _engine.takeGroupNotice();
+  @override
+  void setChartOn(String path, bool on, double lat, double lon) =>
+      _engine.setChartOn(path: path, on_: on, lat: lat, lon: lon);
+  @override
+  void switchAllBackOn() => _engine.switchAllBackOn();
+  @override
+  bool anyChartSwitched() => _engine.anyChartSwitched();
+  @override
+  List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) => _engine.chartsHere(
+    lat: lat,
+    lon: lon,
+    south: south,
+    west: west,
+    north: north,
+    east: east,
+    z: z,
+  );
+  @override
+  bool overlayPacksOn() => _engine.overlayPacksOn();
+  @override
+  Future<Uint8List?> renderOverlayTile(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) => _engine.renderOverlayTile(z: z, x: x, y: y, mode: mode);
   @override
   int chartDetail() => _engine.chartDetail();
   @override

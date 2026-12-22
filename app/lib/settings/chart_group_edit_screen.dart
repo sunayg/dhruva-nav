@@ -126,6 +126,7 @@ class _Tree {
           north: c.north,
           east: c.east,
           scale: c.scale,
+          adjustedAreas: c.adjustedAreas,
         ),
       );
     }

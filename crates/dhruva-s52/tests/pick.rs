@@ -11,7 +11,7 @@ use dhruva_s52::{
     DisplayCategory, LOGICAL_PX_PER_MM, Library, PickRequest, Picked, RasterClip, S52Settings,
     pick, select_lookup, view_scale,
 };
-use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
+use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, write_cell};
 use std::collections::BTreeMap;
 
@@ -88,6 +88,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 
@@ -104,6 +105,8 @@ fn hand_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> Prepa
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -503,6 +506,8 @@ fn pick_across_180_both_sides() {
         features: vec![depare],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     let cells = [&cell];
     for zoom in [0.0, 1.0, 2.0, 12.0] {
@@ -545,6 +550,8 @@ fn cell_without_coverage(b: Bounds, covers_nothing: bool, features: Vec<Feature>
         covers_nothing,
         features,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -588,4 +595,65 @@ fn pick_in_a_cell_with_wide_bounds_and_no_coverage() {
     assert_eq!(got(0.0), ["DEPARE"]);
     assert!(got(175.0).is_empty());
     assert!(got(-175.0).is_empty());
+}
+
+/// A CM93 cell (scale 1:7500) by hand.
+fn cm93_cell(coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "CM93TEST".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 7_500,
+        bounds: bounds_of(&coverage),
+        coverage: vec![coverage],
+        features,
+        covers_nothing: false,
+        update_issues: Vec::new(),
+        source: CellSource::Cm93,
+        areas: Vec::new(),
+    })
+}
+
+#[test]
+fn pick_enc_over_cm93_returns_enc() {
+    let at = ll(40.05, -73.95);
+    let cm93 = cm93_cell(square(at, 0.05), vec![buoy(at)]);
+    let enc = hand_cell(50_000, square(at, 0.05), vec![buoy(at)]);
+    let cells = [&cm93, &enc];
+    let got = pick(&cells, &request(at, 16.0), lib());
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|p| p.cell == 1), "{got:?}");
+    // Where only CM93 reaches, it answers.
+    let cm93_only = ll(40.09, -73.95);
+    let enc = hand_cell(50_000, square(at, 0.01), vec![buoy(at)]);
+    let cm93 = cm93_cell(square(at, 0.05), vec![buoy(cm93_only)]);
+    let got = pick(&[&cm93, &enc], &request(cm93_only, 16.0), lib());
+    assert!(
+        !got.is_empty() && got.iter().all(|p| p.cell == 0),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn pick_under_kap_returns_nothing_from_cm93() {
+    let at = ll(40.05, -73.95);
+    let cell = cm93_cell(square(at, 0.05), vec![buoy(at)]);
+    let with_raster = |scale: u32| {
+        let req = PickRequest {
+            clip_out: vec![RasterClip {
+                scale,
+                rings: vec![square(at, 0.01)],
+            }],
+            ..request(at, 16.0)
+        };
+        pick(&[&cell], &req, lib())
+    };
+    // A KAP of 1:1 000 000 still wins over CM93.
+    assert!(with_raster(1_000_000).is_empty());
+    // A pack over CM93 wins too.
+    assert!(with_raster(dhruva_s57::PACK_OVER_CM93_RANK).is_empty());
+    // No raster: the buoy answers.
+    let req = request(at, 16.0);
+    assert_eq!(pick(&[&cell], &req, lib()).len(), 1);
 }

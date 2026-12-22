@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -34,7 +34,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   AnchorStateDto anchorState();
 
+  bool anyChartSwitched();
+
   void armAnchor({LatLonDto? at, required double radiusM});
+
+  bool autoChartGroupsOn();
 
   bool? boatGps();
 
@@ -46,7 +50,31 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<ChartInfoDto> charts();
 
+  /// The charts covering the view, with how each stands.
+  List<ChartHereDto> chartsHere({
+    required double lat,
+    required double lon,
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    required int z,
+  });
+
   MobClearReportDto clearMob();
+
+  /// The outline of the CM93 area `key` with the offset (`east_m`,
+  /// `north_m`) applied; null when the area is not known. Async: it may
+  /// load a cell.
+  Future<List<LatLonDto>?> cm93AreaOutline({
+    required String key,
+    required double eastM,
+    required double northM,
+  });
+
+  /// Save a hand-made copy of an automatic group. An unknown id is
+  /// InvalidInput.
+  ChartGroupDto copyAutoChartGroup({required String id});
 
   void deactivateRoute();
 
@@ -101,6 +129,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   List<String> hiddenCharts();
 
   PositionFixDto? lastFix();
+
+  /// One automatic group per chart folder (empty with the switch off).
+  List<ChartGroupDto> listAutoChartGroups();
 
   List<ChartGroupDto> listChartGroups();
 
@@ -179,13 +210,20 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
+  /// `storage_limited` is true when the platform limits what the app may
+  /// read (Android before all-files access).
   static Future<DhruvaEngine> open({
     required String dataDir,
     required List<String> chartDirs,
+    required bool storageLimited,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
     dataDir: dataDir,
     chartDirs: chartDirs,
+    storageLimited: storageLimited,
   );
+
+  /// Whether any `type=overlay` pack is selected.
+  bool overlayPacksOn();
 
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
@@ -203,6 +241,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<ModelInfoDto> removeMagneticModel();
 
   void removeTideSource({required String key});
+
+  /// PNG of the `type=overlay` packs for one tile, or null when none
+  /// covers it. Async, like `render_tile`.
+  Future<Uint8List?> renderOverlayTile({
+    required int z,
+    required int x,
+    required int y,
+    required ColourModeDto mode,
+  });
 
   Future<Uint8List> renderTile({
     required int z,
@@ -252,6 +299,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `None` is all charts; an unknown id is InvalidInput.
   void setActiveChartGroup({String? id});
 
+  void setAutoChartGroupsOn({required bool on_});
+
   void setBoatGps({required bool v});
 
   void setBuiltinTidesEnabled({required String key, required bool on_});
@@ -262,6 +311,22 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
 
   void setChartHidden({required String path, required bool hidden});
+
+  /// Switch a chart on or off until the app closes. `lat`/`lon` is the
+  /// map centre.
+  void setChartOn({
+    required String path,
+    required bool on_,
+    required double lat,
+    required double lon,
+  });
+
+  /// Saves the offset of the CM93 area `key`, ground metres.
+  Future<void> setCm93Offset({
+    required String key,
+    required double eastM,
+    required double northM,
+  });
 
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
@@ -283,6 +348,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String startTrack({required String name});
 
   void stopTrack();
+
+  void switchAllBackOn();
+
+  /// Why the active automatic group was dropped, once.
+  GroupNoticeDto? takeGroupNotice();
 
   /// The curve and events of a station. Async (ruling 9). A failure
   /// carries the engine's text (ruling 14).
@@ -464,6 +534,9 @@ class CellSummaryDto {
   final int? scale;
   final String? warning;
 
+  /// For a CM93 cell: "CM93 (not official), {level} {cell}, {year}".
+  final String? sourceLabel;
+
   const CellSummaryDto({
     required this.name,
     required this.edition,
@@ -471,6 +544,7 @@ class CellSummaryDto {
     required this.issueDate,
     this.scale,
     this.warning,
+    this.sourceLabel,
   });
 
   @override
@@ -480,7 +554,8 @@ class CellSummaryDto {
       update.hashCode ^
       issueDate.hashCode ^
       scale.hashCode ^
-      warning.hashCode;
+      warning.hashCode ^
+      sourceLabel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -492,7 +567,8 @@ class CellSummaryDto {
           update == other.update &&
           issueDate == other.issueDate &&
           scale == other.scale &&
-          warning == other.warning;
+          warning == other.warning &&
+          sourceLabel == other.sourceLabel;
 }
 
 /// A chart file or folder that could not be read.
@@ -538,6 +614,33 @@ class ChartGroupDto {
           elements == other.elements;
 }
 
+class ChartHereDto {
+  final ChartInfoDto info;
+  final ChartHereStateDto state;
+
+  const ChartHereDto({required this.info, required this.state});
+
+  @override
+  int get hashCode => info.hashCode ^ state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartHereDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          state == other.state;
+}
+
+/// How a chart stands in the "Charts here" list.
+enum ChartHereStateDto {
+  on_,
+  onlyChartHere,
+  notDrawnAtThisZoom,
+  offThisSession,
+  hiddenInSettings,
+}
+
 class ChartInfoDto {
   final String path;
   final String name;
@@ -550,6 +653,10 @@ class ChartInfoDto {
   /// Chart scale as 1:N; the base map uses the largest u32.
   final int scale;
 
+  /// For a CM93 set: how many of its areas have a position offset. 0 for
+  /// every other chart.
+  final int adjustedAreas;
+
   const ChartInfoDto({
     required this.path,
     required this.name,
@@ -559,6 +666,7 @@ class ChartInfoDto {
     required this.north,
     required this.east,
     required this.scale,
+    this.adjustedAreas = 0,
   });
 
   @override
@@ -570,7 +678,8 @@ class ChartInfoDto {
       west.hashCode ^
       north.hashCode ^
       east.hashCode ^
-      scale.hashCode;
+      scale.hashCode ^
+      adjustedAreas.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -584,7 +693,8 @@ class ChartInfoDto {
           west == other.west &&
           north == other.north &&
           east == other.east &&
-          scale == other.scale;
+          scale == other.scale &&
+          adjustedAreas == other.adjustedAreas;
 }
 
 enum ChartKindDto {
@@ -594,6 +704,9 @@ enum ChartKindDto {
 
   /// An S-57 vector chart (ENC base cell).
   enc,
+
+  /// A CM93 chart set (not official).
+  cm93,
 }
 
 /// One chart object under a point. `class_acronym` is the object class
@@ -607,6 +720,9 @@ class ChartObjectDto {
   final List<ObjectAttributeDto> attributes;
   final String? text;
 
+  /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
+  final int? areaIndex;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -614,6 +730,7 @@ class ChartObjectDto {
     required this.prim,
     required this.attributes,
     this.text,
+    this.areaIndex,
   });
 
   @override
@@ -623,7 +740,8 @@ class ChartObjectDto {
       name.hashCode ^
       prim.hashCode ^
       attributes.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      areaIndex.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -635,7 +753,58 @@ class ChartObjectDto {
           name == other.name &&
           prim == other.prim &&
           attributes == other.attributes &&
-          text == other.text;
+          text == other.text &&
+          areaIndex == other.areaIndex;
+}
+
+/// A CM93 data area: the unit a position offset is saved for. `wgs_east_m`
+/// and `wgs_north_m` are the chart's own WGS 84 shift, null when it gives
+/// none; it is shown, not applied.
+class Cm93AreaDto {
+  final String key;
+  final String label;
+  final int scale;
+  final int year;
+  final double eastM;
+  final double northM;
+  final double? wgsEastM;
+  final double? wgsNorthM;
+
+  const Cm93AreaDto({
+    required this.key,
+    required this.label,
+    required this.scale,
+    required this.year,
+    required this.eastM,
+    required this.northM,
+    this.wgsEastM,
+    this.wgsNorthM,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      label.hashCode ^
+      scale.hashCode ^
+      year.hashCode ^
+      eastM.hashCode ^
+      northM.hashCode ^
+      wgsEastM.hashCode ^
+      wgsNorthM.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Cm93AreaDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          label == other.label &&
+          scale == other.scale &&
+          year == other.year &&
+          eastM == other.eastM &&
+          northM == other.northM &&
+          wgsEastM == other.wgsEastM &&
+          wgsNorthM == other.wgsNorthM;
 }
 
 enum ColourModeDto { day, dusk, night }
@@ -945,6 +1114,34 @@ class GroupElementDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           excluded == other.excluded;
+}
+
+class GroupNoticeDto {
+  final GroupNoticeKind kind;
+  final String name;
+
+  const GroupNoticeDto({required this.kind, required this.name});
+
+  @override
+  int get hashCode => kind.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupNoticeDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          name == other.name;
+}
+
+/// Why the active automatic chart group was dropped for All charts.
+enum GroupNoticeKind {
+  /// Its folder is no longer a chart folder or holds no charts.
+  gone,
+
+  /// Its folder could not be read; the group comes back with the next
+  /// good scan.
+  unreadable,
 }
 
 class LatLonDto {
@@ -1384,10 +1581,13 @@ class ObjectsAtDto {
   final CellSummaryDto? cell;
   final List<ChartObjectDto> objects;
 
-  const ObjectsAtDto({this.cell, required this.objects});
+  /// The CM93 areas the objects refer to (by `area_index`).
+  final List<Cm93AreaDto> areas;
+
+  const ObjectsAtDto({this.cell, required this.objects, this.areas = const []});
 
   @override
-  int get hashCode => cell.hashCode ^ objects.hashCode;
+  int get hashCode => cell.hashCode ^ objects.hashCode ^ areas.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1395,7 +1595,8 @@ class ObjectsAtDto {
       other is ObjectsAtDto &&
           runtimeType == other.runtimeType &&
           cell == other.cell &&
-          objects == other.objects;
+          objects == other.objects &&
+          areas == other.areas;
 }
 
 class PositionFixDto {

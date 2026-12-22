@@ -5,7 +5,7 @@
 # be tried before it is released. Nothing is published to users here.
 #
 # Builds are named <version>-<short commit>, e.g.
-# dhruva-1.0.0-e8c5356-android-arm64.apk. The APK is a release build signed
+# dhruva-0.1.0-e8c5356-android-arm64.apk. The APK is a release build signed
 # with the Android debug key (see app/android/app/build.gradle.kts).
 #
 # A tag-driven release workflow can reuse these jobs through workflow_call.

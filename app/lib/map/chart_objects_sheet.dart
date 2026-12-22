@@ -11,7 +11,14 @@ import '../widgets/dhruva_sheet.dart';
 /// never taller than [DhruvaSizes.sheetMaxScreenFraction] of the screen,
 /// so the strips and the SIMULATOR banner stay in view; a long list
 /// scrolls inside it.
-Future<void> showChartObjectsSheet(BuildContext context, ObjectsAtDto found) {
+///
+/// [onAdjust] opens the position-offset screen for a CM93 area; with none,
+/// the area headers have no Adjust button.
+Future<void> showChartObjectsSheet(
+  BuildContext context,
+  ObjectsAtDto found, {
+  void Function(Cm93AreaDto)? onAdjust,
+}) {
   final cell = found.cell;
   if (cell == null) return Future.value();
   final maxHeight =
@@ -22,7 +29,12 @@ Future<void> showChartObjectsSheet(BuildContext context, ObjectsAtDto found) {
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: maxHeight),
-    builder: (sheet) => ChartObjectsSheet(cell: cell, objects: found.objects),
+    builder: (sheet) => ChartObjectsSheet(
+      cell: cell,
+      objects: found.objects,
+      areas: found.areas,
+      onAdjust: onAdjust,
+    ),
   );
 }
 
@@ -31,10 +43,14 @@ class ChartObjectsSheet extends StatelessWidget {
     super.key,
     required this.cell,
     required this.objects,
+    this.areas = const [],
+    this.onAdjust,
   });
 
   final CellSummaryDto cell;
   final List<ChartObjectDto> objects;
+  final List<Cm93AreaDto> areas;
+  final void Function(Cm93AreaDto)? onAdjust;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +58,17 @@ class ChartObjectsSheet extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final warning = cell.warning;
     final scale = cell.scale;
+    final sourceLabel = cell.sourceLabel;
+    // Objects with no area first (as today), then one group per area.
+    bool inArea(ChartObjectDto o) {
+      final i = o.areaIndex;
+      return i != null && i >= 0 && i < areas.length;
+    }
+
+    final ungrouped = [
+      for (final o in objects)
+        if (!inArea(o)) o,
+    ];
     return SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -54,8 +81,10 @@ class ChartObjectsSheet extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
             child: Text(
-              '${cell.name} · edition ${cell.edition} · update ${cell.update}'
-              ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
+              sourceLabel ??
+                  '${cell.name} · edition ${cell.edition}'
+                      ' · update ${cell.update}'
+                      ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
               style: theme.textTheme.bodyMedium,
             ),
           ),
@@ -73,8 +102,16 @@ class ChartObjectsSheet extends StatelessWidget {
             child: ListView(
               shrinkWrap: true,
               children: [
-                for (final o in objects)
+                for (final o in ungrouped)
                   _ObjectRow(object: o, rowHeight: sizes.sheetRow),
+                for (var i = 0; i < areas.length; i++) ...[
+                  if (objects.any((o) => o.areaIndex == i)) ...[
+                    _AreaHeader(area: areas[i], onAdjust: onAdjust),
+                    for (final o in objects)
+                      if (o.areaIndex == i)
+                        _ObjectRow(object: o, rowHeight: sizes.sheetRow),
+                  ],
+                ],
               ],
             ),
           ),
@@ -126,6 +163,81 @@ class _ObjectRow extends StatelessWidget {
               child: Text(text),
             ),
           const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+}
+
+/// `30 m E, 20 m S` for an offset, rounded to whole metres with a zero
+/// axis left out; null when both axes round to zero.
+String? offsetText(double eastM, double northM) {
+  final e = eastM.round();
+  final n = northM.round();
+  final parts = [
+    if (e != 0) '${e.abs()} m ${e > 0 ? 'E' : 'W'}',
+    if (n != 0) '${n.abs()} m ${n > 0 ? 'N' : 'S'}',
+  ];
+  return parts.isEmpty ? null : parts.join(', ');
+}
+
+/// The header of one CM93 area: its name and scale, the chart's own WGS 84
+/// shift and the user's offset when there are any, and Adjust position.
+class _AreaHeader extends StatelessWidget {
+  const _AreaHeader({required this.area, required this.onAdjust});
+
+  final Cm93AreaDto area;
+  final void Function(Cm93AreaDto)? onAdjust;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final adjusted = offsetText(area.eastM, area.northM);
+    final we = area.wgsEastM;
+    final wn = area.wgsNorthM;
+    final wgs = (we == null || wn == null) ? null : offsetText(we, wn);
+    final onAdjust = this.onAdjust;
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: sizes.pagePad,
+        vertical: sizes.gapSmall,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'CM93 area ${area.label} · 1:${area.scale}',
+                  style: theme.textTheme.titleMedium,
+                ),
+                if (adjusted != null)
+                  Text(
+                    'Position adjusted by you: $adjusted',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                if (wgs != null)
+                  Text(
+                    "Chart's own WGS 84 shift: $wgs",
+                    style: theme.textTheme.bodyMedium,
+                  ),
+              ],
+            ),
+          ),
+          if (onAdjust != null) ...[
+            SizedBox(width: sizes.gapSmall),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                // Desktop density must not shrink the tap target.
+                visualDensity: VisualDensity.standard,
+                minimumSize: Size(sizes.smallButton, sizes.smallButton),
+              ),
+              onPressed: () => onAdjust(area),
+              child: const Text('Adjust position'),
+            ),
+          ],
         ],
       ),
     );

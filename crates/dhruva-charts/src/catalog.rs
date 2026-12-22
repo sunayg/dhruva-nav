@@ -9,11 +9,13 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
+use crate::cm93::Cm93Set;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
+use dhruva_cm93::Dictionary;
 use dhruva_core::{TileId, tile_bounds};
 use dhruva_s57::UpdateIssueKind;
 use std::collections::HashSet;
@@ -81,6 +83,10 @@ pub struct ScanReport {
     /// Every chart folder was read: none was missing or unreadable. Only a
     /// complete scan can tell which prepared cells are no longer needed.
     pub complete: bool,
+    /// Folders that were missing or could not be read, each listed once,
+    /// as the path the scan was given. A bad file in a folder that could
+    /// be read is not here.
+    pub unreadable: Vec<PathBuf>,
 }
 
 fn has_file(dir: &Path, name: &str) -> bool {
@@ -124,14 +130,31 @@ impl Catalog {
         Self::scan_with(dirs, &move |p: &Path| Catalog::open_file(p, &cache))
     }
 
-    /// Open one file as a chart by its extension; `None` if it is not a
-    /// chart file. Only S-57 base cells (`.000`) are opened; update files
+    /// Open one file as a chart by its extension, or a folder as a CM93
+    /// set; `None` if it is not a chart. A folder is a set only when a
+    /// dictionary is found in it or above it. Only S-57 base cells (`.000`) are opened; update files
     /// (`.001` ...) are not charts. ENC cells are loaded into `cells`.
     #[doc(hidden)]
     pub fn open_file(
         p: &Path,
         cells: &Arc<PreparedCache>,
     ) -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+        if p.is_dir() {
+            // The walk has already found a dictionary at or below its top
+            // folder; this finds the same one (nearest first).
+            // `find` needs an absolute path without `..`. Keep links as they
+            // are (a set linked in from elsewhere keeps its place under the
+            // chart folder); only `..` forces a canonical path.
+            let abs = if p.components().any(|c| c == std::path::Component::ParentDir) {
+                fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+            } else {
+                std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+            };
+            let dict_dir = Dictionary::find(&abs, Path::new("/"))?;
+            return Some(
+                Cm93Set::open(p, &dict_dir, cells).map(|c| Arc::new(c) as Arc<dyn ChartSource>),
+            );
+        }
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -151,8 +174,17 @@ impl Catalog {
         let mut errors = Vec::new();
         let mut seen = HashSet::new();
         let mut complete = true;
+        let mut unreadable = Vec::new();
         for d in dirs {
-            walk(d, 0, open, &mut cat, &mut errors, &mut seen, &mut complete);
+            let mut w = Walk {
+                top: d,
+                open,
+                errors: &mut errors,
+                seen: &mut seen,
+                complete: &mut complete,
+                unreadable: &mut unreadable,
+            };
+            walk(d, 0, &mut cat, &mut w);
         }
         // Stable order whatever the file system returned.
         cat.entries
@@ -161,6 +193,7 @@ impl Catalog {
             catalog: cat,
             errors,
             complete,
+            unreadable,
         }
     }
 
@@ -185,6 +218,28 @@ impl Catalog {
 
     pub fn charts(&self) -> Vec<&ChartInfo> {
         self.entries.iter().map(|e| e.source.info()).collect()
+    }
+
+    /// Paths of the overlay packs (`type=overlay` tile packs) and of every
+    /// other chart, as two sets.
+    pub fn split_overlay_paths(&self) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+        let (over, rest): (Vec<_>, Vec<_>) = self
+            .entries
+            .iter()
+            .map(|e| &e.source)
+            .partition(|s| s.is_overlay_pack());
+        let paths =
+            |v: Vec<&Arc<dyn ChartSource>>| v.iter().map(|s| s.info().path.clone()).collect();
+        (paths(over), paths(rest))
+    }
+
+    /// Every CM93 set in the catalog.
+    pub fn cm93_sets(&self) -> Vec<Arc<dyn ChartSource>> {
+        self.entries
+            .iter()
+            .filter(|e| e.source.as_cm93().is_some())
+            .map(|e| e.source.clone())
+            .collect()
     }
 
     /// The quilt of all charts in the catalog under `settings`.
@@ -227,36 +282,78 @@ impl Catalog {
     }
 }
 
-fn walk(
-    dir: &Path,
-    depth: usize,
-    open: &FileOpener,
-    cat: &mut Catalog,
-    errors: &mut Vec<(PathBuf, ChartError)>,
-    seen: &mut HashSet<PathBuf>,
-    complete: &mut bool,
-) {
+/// State shared by the whole walk.
+struct Walk<'a> {
+    /// The chart folder this walk started in; dictionaries are looked for
+    /// no higher than this.
+    top: &'a Path,
+    open: &'a FileOpener,
+    errors: &'a mut Vec<(PathBuf, ChartError)>,
+    seen: &'a mut HashSet<PathBuf>,
+    complete: &'a mut bool,
+    unreadable: &'a mut Vec<PathBuf>,
+}
+
+impl Walk<'_> {
+    /// Record that `dir` could not be read (once per folder).
+    fn fail(&mut self, dir: &Path, e: std::io::Error) {
+        self.errors.push((dir.to_path_buf(), e.into()));
+        *self.complete = false;
+        if !self.unreadable.iter().any(|p| p == dir) {
+            self.unreadable.push(dir.to_path_buf());
+        }
+    }
+}
+
+fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
     if depth > MAX_DEPTH {
         return;
     }
     // Visit each real directory once (overlapping folders, symlink loops).
     match fs::canonicalize(dir) {
         Ok(c) => {
-            if !seen.insert(c) {
+            if !w.seen.insert(c) {
                 return;
             }
         }
         Err(e) => {
-            errors.push((dir.to_path_buf(), e.into()));
-            *complete = false;
+            w.fail(dir, e);
             return;
+        }
+    }
+    if looks_like_cm93_root(dir) && has_cm93_cell_files(dir) {
+        // Only `top` is canonical; see below.
+        let abs_top = fs::canonicalize(w.top).unwrap_or_else(|_| w.top.to_path_buf());
+        // `dir` stays lexically under `top`, even when it is a link out.
+        let abs_dir = abs_top.join(dir.strip_prefix(w.top).unwrap_or(Path::new("")));
+        if Dictionary::find(&abs_dir, &abs_top).is_some() {
+            match catch_panic(|| Ok((w.open)(dir))) {
+                Ok(Some(Ok(source))) => {
+                    cat.entries.push(Entry {
+                        source,
+                        shapefile_basemap: false,
+                        builtin: false,
+                    });
+                    return;
+                }
+                Ok(Some(Err(e))) | Err(e) => {
+                    w.errors.push((dir.to_path_buf(), e));
+                    return;
+                }
+                // Not really a set: walk on.
+                Ok(None) => {}
+            }
+        } else {
+            w.errors.push((
+                dir.to_path_buf(),
+                ChartError::Unsupported("CM93 set without its dictionary files".into()),
+            ));
         }
     }
     let rd = match fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) => {
-            errors.push((dir.to_path_buf(), e.into()));
-            *complete = false;
+            w.fail(dir, e);
             return;
         }
     };
@@ -264,10 +361,7 @@ fn walk(
     for ent in rd {
         match ent {
             Ok(e) => paths.push(e.path()),
-            Err(e) => {
-                errors.push((dir.to_path_buf(), e.into()));
-                *complete = false;
-            }
+            Err(e) => w.fail(dir, e),
         }
     }
     paths.sort();
@@ -285,7 +379,7 @@ fn walk(
                 shapefile_basemap: true,
                 builtin: false,
             }),
-            Err(e) => errors.push((dir.to_path_buf(), e)),
+            Err(e) => w.errors.push((dir.to_path_buf(), e)),
         }
     }
     if is_gshhs_dir {
@@ -295,7 +389,7 @@ fn walk(
                 shapefile_basemap: false,
                 builtin: false,
             }),
-            Err(e) => errors.push((dir.to_path_buf(), e)),
+            Err(e) => w.errors.push((dir.to_path_buf(), e)),
         }
     }
 
@@ -311,25 +405,25 @@ fn walk(
         // `metadata` follows symlinks; a dangling link is simply skipped.
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {
-            walk(&p, depth + 1, open, cat, errors, seen, complete);
+            walk(&p, depth + 1, cat, w);
             continue;
         }
         // A reader bug in one file must not stop the scan (or every launch).
-        let opened = match catch_panic(|| Ok(open(&p))) {
+        let opened = match catch_panic(|| Ok((w.open)(&p))) {
             Ok(None) => continue,
             Ok(Some(r)) => r,
             Err(e) => Err(e),
         };
         match opened {
             Ok(source) => {
-                update_issues(&p, source.as_ref(), errors);
+                update_issues(&p, source.as_ref(), w.errors);
                 cat.entries.push(Entry {
                     source,
                     shapefile_basemap: false,
                     builtin: false,
                 });
             }
-            Err(e) => errors.push((p, e)),
+            Err(e) => w.errors.push((p, e)),
         }
     }
 }
@@ -350,4 +444,83 @@ fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBu
         };
         errors.push((path.with_file_name(&issue.file), error));
     }
+}
+
+/// Most eight-digit folders, and most entries in each, that
+/// [`looks_like_cm93_root`] reads.
+const ROOT_PROBE_BLOCKS: usize = 16;
+const ROOT_PROBE_ENTRIES: usize = 16;
+
+fn is_block_name(name: &str) -> bool {
+    name.len() == 8 && name.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `dir` has an eight-digit sub-folder holding a one-letter `Z` or `A`-`G`
+/// folder (any case). Cheap: it reads `dir` and a few entries of at most a
+/// few of its eight-digit sub-folders.
+fn looks_like_cm93_root(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut probed = 0;
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        if !name.to_str().is_some_and(is_block_name) || !ent.path().is_dir() {
+            continue;
+        }
+        probed += 1;
+        if let Ok(inner) = fs::read_dir(ent.path()) {
+            for l in inner.flatten().take(ROOT_PROBE_ENTRIES) {
+                let n = l.file_name();
+                let is_level = n.to_str().is_some_and(|n| {
+                    matches!(n.as_bytes(), [c] if matches!(c.to_ascii_uppercase(), b'Z' | b'A'..=b'G'))
+                });
+                if is_level && l.path().is_dir() {
+                    return true;
+                }
+            }
+        }
+        if probed >= ROOT_PROBE_BLOCKS {
+            break;
+        }
+    }
+    false
+}
+
+/// A file name like a cell: `^[0-9A-Z][0-9]{7}\.[ZA-G](\.xz)?$`, any case.
+fn is_cm93_cell_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let tail = match b.len() {
+        10 => &b[8..],
+        13 if b[10..].eq_ignore_ascii_case(b".xz") => &b[8..10],
+        _ => return false,
+    };
+    b[0].is_ascii_alphanumeric()
+        && b[1..8].iter().all(u8::is_ascii_digit)
+        && tail[0] == b'.'
+        && matches!(tail[1].to_ascii_uppercase(), b'Z' | b'A'..=b'G')
+}
+
+/// `dir` holds a file named like a CM93 cell, directly or one or two
+/// folders down (`<block>/<level>/<cell>`).
+fn has_cm93_cell_files(dir: &Path) -> bool {
+    fn scan(dir: &Path, levels_left: usize) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return false;
+        };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let name = ent.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if path.is_dir() {
+                if levels_left > 0 && scan(&path, levels_left - 1) {
+                    return true;
+                }
+            } else if is_cm93_cell_name(name) {
+                return true;
+            }
+        }
+        false
+    }
+    scan(dir, 2)
 }

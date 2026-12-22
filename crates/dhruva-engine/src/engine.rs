@@ -71,7 +71,7 @@
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -81,10 +81,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
 
 use chrono::{DateTime, Duration, Utc};
+use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
-    ScanOptions, TileRenderer,
+    Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement, PREPARED_CACHE_BYTES,
+    Quilt, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
@@ -96,7 +97,7 @@ use dhruva_s52::{
 };
 use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
 use dhruva_s57::{
-    CellMeta, Feature, PreparedCell, Prim, UpdateIssue, UpdateIssueKind, prune_prepared,
+    CellMeta, CellSource, Feature, PreparedCell, Prim, UpdateIssue, UpdateIssueKind, prune_prepared,
 };
 use uuid::Uuid;
 
@@ -147,6 +148,9 @@ pub struct ChartObject {
     /// folder: its first 16 KiB. `None` when there is none or it cannot be
     /// read.
     pub text: Option<String>,
+    /// For a CM93 object: the index in [`ObjectsAt::areas`] of the data
+    /// area it lies in; `None` for any other object.
+    pub area: Option<usize>,
 }
 
 /// The cell the objects come from.
@@ -163,6 +167,29 @@ pub struct CellSummary {
     /// update files could not be applied; not for ignored files of
     /// another edition.
     pub warning: Option<String>,
+    /// For a CM93 cell: `CM93 (not official), {level} {cell}, {year}`
+    /// (no `, {year}` when the cell gives none); `None` for any other.
+    pub source_label: Option<String>,
+}
+
+/// A CM93 data area under a tap: the unit an offset is saved for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cm93AreaInfo {
+    /// Stable key, to pass to [`Engine::set_cm93_offset`]; starts with the
+    /// set's id and `|`.
+    pub key: String,
+    /// `{level} {cell}{subcell}`.
+    pub label: String,
+    /// Scale denominator of the area's level.
+    pub scale: u32,
+    /// Year of the area's chart data (0 when the cell gives none).
+    pub year: u32,
+    /// The offset in force, ground metres.
+    pub east_m: f64,
+    pub north_m: f64,
+    /// The chart's own WGS 84 shift, if any, as the offset that applies
+    /// it: ground metres (east, north). Not applied.
+    pub wgs_shift_m: Option<(f64, f64)>,
 }
 
 /// What a tap on a vector chart finds.
@@ -171,6 +198,8 @@ pub struct ObjectsAt {
     /// `None` when nothing was found.
     pub cell: Option<CellSummary>,
     pub objects: Vec<ChartObject>,
+    /// The CM93 areas the objects refer to (by [`ChartObject::area`]).
+    pub areas: Vec<Cm93AreaInfo>,
 }
 
 /// Shown with a cell some of whose updates could not be applied.
@@ -192,6 +221,8 @@ const KEY_ANCHOR: &str = "anchor";
 const KEY_BOAT_GPS: &str = "boat_gps";
 const KEY_CHART_DIRS: &str = "chart_dirs";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
+/// "true" / "false": automatic groups per chart folder (missing: on).
+const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
 const KEY_DETAIL: &str = "chart_detail";
 const KEY_HIDDEN: &str = "hidden_charts";
 /// S-52 display settings, as JSON.
@@ -239,6 +270,10 @@ pub struct EngineConfig {
     /// empty and no `TidesChanged` is sent.
     #[doc(hidden)]
     pub no_tides: bool,
+    /// The platform limits what the app may read (Android before
+    /// all-files access): a chart folder with no chart in it may be one it
+    /// cannot see, so an active automatic group there is kept, not dropped.
+    pub storage_limited: bool,
 }
 
 impl EngineConfig {
@@ -250,8 +285,19 @@ impl EngineConfig {
             no_tick_thread: false,
             prepared_cache_bytes: None,
             no_tides: false,
+            storage_limited: false,
         }
     }
+}
+
+/// Why the active automatic chart group was dropped for All charts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupNotice {
+    /// Its folder is no longer a chart folder or holds no charts.
+    Gone { name: String },
+    /// Its folder could not be read; the group is kept and comes back with
+    /// the next good scan.
+    Unreadable { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,6 +318,10 @@ pub enum EngineEvent {
     /// A GPX import added marks, routes or tracks.
     DataChanged,
 }
+
+/// Test hook: runs inside a chart install while `charts` is held.
+#[doc(hidden)]
+pub type InstallPause = Arc<dyn Fn() + Send + Sync>;
 
 /// A stage of the once-a-second tick that can be made to panic once, to
 /// test that one stage cannot stop another.
@@ -389,6 +439,30 @@ impl Core {
     }
 }
 
+/// The part of the map on screen, for [`Engine::charts_here`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewArea {
+    pub centre: LatLon,
+    pub bounds: dhruva_core::Bounds,
+    pub z: u8,
+}
+
+/// One chart in the "Charts here" list.
+#[derive(Clone, Debug)]
+pub struct ChartHere {
+    pub info: ChartInfo,
+    pub state: ChartHereState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartHereState {
+    On,
+    OnlyChartHere,
+    NotDrawnAtThisZoom,
+    OffThisSession,
+    HiddenInSettings,
+}
+
 struct Charts {
     dirs: Vec<PathBuf>,
     renderer: Arc<TileRenderer>,
@@ -406,6 +480,19 @@ struct Charts {
     detail: i8,
     /// The active group (`None`: all charts), as last saved.
     group: Option<ChartGroup>,
+    /// The automatic groups switch (saved as `chart_groups_auto`).
+    auto_on: bool,
+    /// One group per chart folder, rebuilt on each install; empty while
+    /// `auto_on` is off.
+    auto: Vec<ChartGroup>,
+    /// The platform limits what the app may read (`EngineConfig`).
+    storage_limited: bool,
+    /// The saved automatic group that is not active because its folder
+    /// could not be read. Made active again by the next scan that has it.
+    /// Cleared by any pick.
+    pending_auto: Option<String>,
+    /// The last group notice, until taken.
+    notice: Option<GroupNotice>,
     hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped), its event has
     /// been sent and its prepared cells pruned.
@@ -424,22 +511,124 @@ struct Charts {
     /// instead of an empty sea; listed in `errors`. Forgotten by the next
     /// scan. Bounded by the catalog.
     failed_cells: HashSet<PathBuf>,
+    /// Charts and normal packs switched off until the app closes. Never
+    /// saved. Bounded by the catalog (pruned on install).
+    session_off: HashSet<PathBuf>,
+    /// Overlay packs switched on until the app closes: every overlay pack
+    /// starts off. Never saved. Bounded by the catalog.
+    overlay_on: HashSet<PathBuf>,
+    /// The quilts "Charts here" picks with: only the charts hidden in
+    /// Settings and the failed ones are out (not the ones switched off for
+    /// the session, nor the overlay packs that are off). These are the
+    /// renderer's own quilts while that makes no difference, so no second
+    /// `Quilt::new` is built then.
+    listing_chart_quilt: Arc<Quilt>,
+    listing_overlay_quilt: Arc<Quilt>,
+    /// CM93 cells reported as bad, per set root: what is listed and what
+    /// was seen (see [`Charts::cm93_cells_bad`]). Bounded; cleared by the
+    /// next scan.
+    cm93_bad: HashMap<PathBuf, Cm93Bad>,
 }
 
+/// What has been reported of one CM93 set's bad cells.
+#[derive(Default)]
+struct Cm93Bad {
+    /// Cells already reported (at most [`CM93_BAD_SEEN_MAX`]).
+    seen: HashSet<PathBuf>,
+    /// Cell lines in `errors`.
+    listed: usize,
+    /// Cells beyond the listed ones.
+    more: usize,
+}
+
+/// Bad CM93 cells listed in the chart errors, per set; the rest are one
+/// line, `and {n} more CM93 cells`.
+const CM93_BAD_LISTED_MAX: usize = 200;
+/// Bad cell paths remembered per set to list none twice. A set keeps 1,024
+/// itself, and may report again past that.
+const CM93_BAD_SEEN_MAX: usize = 4096;
+/// Largest offset, ground metres, on each axis.
+const CM93_OFFSET_MAX_M: f64 = 10_000.0;
+/// Settings key prefix of a set's offsets; the set's id follows.
+const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
+
+/// Bad cells of CM93 sets met in one piece of work: (set root, cell, why).
+type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
+
 impl Charts {
+    /// Charts the drawing leaves out: hidden in Settings, failed to load,
+    /// switched off for the session, and overlay packs not switched on.
+    fn effective_hidden(&self, overlays: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+        let mut h: HashSet<PathBuf> = self.hidden.union(&self.failed_cells).cloned().collect();
+        h.extend(self.session_off.iter().cloned());
+        h.extend(
+            overlays
+                .iter()
+                .filter(|p| !self.overlay_on.contains(*p))
+                .cloned(),
+        );
+        h
+    }
+
     /// Rebuild the renderer from the catalog and the current settings.
     /// Cells that failed to load are left out as if hidden (never saved as
     /// hidden).
     fn rebuild(&mut self) {
-        self.renderer = Arc::new(TileRenderer::new(
-            self.catalog.clone(),
-            QuiltSettings {
-                detail: self.detail,
-                group: self.group.clone(),
-                hidden: self.hidden.union(&self.failed_cells).cloned().collect(),
-            },
-        ));
+        self.rebuild_quilts();
         self.drawing_changed();
+    }
+
+    /// The renderer and the "Charts here" quilts, from the current state.
+    fn rebuild_quilts(&mut self) {
+        let (overlays, others) = self.catalog.split_overlay_paths();
+        let settings = |hidden| QuiltSettings {
+            detail: self.detail,
+            group: self.group.clone(),
+            hidden,
+        };
+        let renderer = Arc::new(TileRenderer::new(
+            self.catalog.clone(),
+            settings(self.effective_hidden(&overlays)),
+        ));
+        let settings_hidden: HashSet<PathBuf> =
+            self.hidden.union(&self.failed_cells).cloned().collect();
+        // The renderer's chart quilt hides the overlay packs and what is off.
+        self.listing_chart_quilt = if self.session_off.is_empty() {
+            renderer.chart_quilt()
+        } else {
+            let hidden = settings_hidden.union(&overlays).cloned().collect();
+            Arc::new(self.catalog.quilt(settings(hidden)))
+        };
+        // Its overlay quilt hides everything else, and the overlay packs off.
+        self.listing_overlay_quilt = if overlays.iter().all(|p| self.overlay_on.contains(p)) {
+            renderer.overlay_quilt()
+        } else {
+            let hidden = settings_hidden.union(&others).cloned().collect();
+            Arc::new(self.catalog.quilt(settings(hidden)))
+        };
+        self.renderer = renderer;
+    }
+
+    /// The charts that are on and under `centre`: in the active group, not
+    /// an overlay pack, not hidden, failed or switched off.
+    fn on_at(&self, centre: LatLon, overlays: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        self.catalog
+            .charts()
+            .into_iter()
+            .filter(|i| {
+                i.kind != ChartKind::Basemap
+                    && !overlays.contains(&i.path)
+                    && !self.hidden.contains(&i.path)
+                    && !self.failed_cells.contains(&i.path)
+                    && !self.session_off.contains(&i.path)
+                    && self
+                        .group
+                        .as_ref()
+                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+                    && i.bounds.contains(centre)
+            })
+            .map(|i| i.path.clone())
+            .collect()
     }
 
     /// Record that the vector chart at `path` could not be loaded: listed
@@ -472,19 +661,281 @@ impl Charts {
             .fold(false, |new, (path, why)| self.cell_failed(&path, why) | new)
     }
 
+    /// Record CM93 cells that failed to load, for work done with sets of
+    /// the current catalog (a report from a set a rescan has replaced is
+    /// dropped). Each cell is listed once, as `(cell path, "CM93 cell
+    /// skipped: {why}")`; after [`CM93_BAD_LISTED_MAX`] lines for one set
+    /// there is one line `(set root, "and {n} more CM93 cells")`, updated
+    /// in place. These cells never join `failed_cells`: the set stays in
+    /// the quilt. True when anything is new (the caller then sends
+    /// `ChartsChanged`).
+    ///
+    /// Not gated by the chart generation: a set reports a cell once, and
+    /// an offset save in between must not lose that report.
+    fn cm93_cells_bad(&mut self, list: Cm93BadCells) -> bool {
+        let live: HashSet<PathBuf> = self
+            .catalog
+            .cm93_sets()
+            .iter()
+            .map(|s| s.info().path.clone())
+            .collect();
+        let mut new = false;
+        for (set, cell, why) in list {
+            if !live.contains(&set) {
+                continue;
+            }
+            let bad = self.cm93_bad.entry(set.clone()).or_default();
+            // Past the memory of seen cells a repeat cannot be told from a
+            // new cell: it is dropped (the count is then short).
+            if bad.seen.contains(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
+                continue;
+            }
+            bad.seen.insert(cell.clone());
+            new = true;
+            if bad.listed < CM93_BAD_LISTED_MAX {
+                bad.listed += 1;
+                self.errors
+                    .push((cell, format!("CM93 cell skipped: {why}")));
+            } else {
+                bad.more += 1;
+                let line = format!("and {} more CM93 cells", bad.more);
+                let existing = self.errors.iter_mut().find(|(p, m)| {
+                    *p == set && m.starts_with("and ") && m.ends_with(" more CM93 cells")
+                });
+                match existing {
+                    Some(e) => e.1 = line,
+                    None => self.errors.push((set, line)),
+                }
+            }
+        }
+        new
+    }
+
     /// What is drawn has changed: cached draw lists are stale.
     fn drawing_changed(&mut self) {
         self.generation += 1;
         self.vectors.clear();
     }
 
-    /// Install a scan's result.
-    fn install(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
+    /// Install a scan's result: swap the catalog and rebuild the quilts
+    /// and the automatic groups. Slow on a large chart set, so called with
+    /// `charts` held and NOT `core` (the anchor tick and `push_fix` take
+    /// `core`). An active automatic group that is still there is refreshed
+    /// to its new charts; deciding about one that is not is
+    /// `settle_after_install`. `pause` is the test hook that stalls the
+    /// install here.
+    fn install(
+        &mut self,
+        catalog: Arc<Catalog>,
+        errors: Vec<(PathBuf, String)>,
+        pause: Option<&(dyn Fn() + Send + Sync)>,
+    ) {
         self.catalog = catalog;
         self.errors = errors;
         self.failed_cells.clear();
+        let known: HashSet<PathBuf> = self
+            .catalog
+            .charts()
+            .into_iter()
+            .map(|c| c.path.clone())
+            .collect();
+        self.session_off.retain(|p| known.contains(p));
+        self.overlay_on.retain(|p| known.contains(p));
+        self.cm93_bad.clear();
         self.scanned = true;
+        self.rebuild_auto();
+        if let Some(g) = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .and_then(|g| self.auto.iter().find(|a| a.id == g.id))
+        {
+            self.group = Some(g.clone());
+        }
+        if let Some(pause) = pause {
+            pause();
+        }
         self.rebuild();
+    }
+
+    /// After `install`: settle the active group against the new scan (see
+    /// `settle_auto_group`), and rebuild if that changed it. Called with
+    /// `core` (`store`) and `charts` both held, `core` first. Reads the
+    /// active group now, so a pick made since the install is left alone.
+    /// Returns what could not be saved (also listed in `errors`).
+    fn settle_after_install(
+        &mut self,
+        unreadable: &[PathBuf],
+        store: &Store,
+        db_path: &Path,
+    ) -> Vec<(PathBuf, String)> {
+        let before = self.group.clone();
+        let extra = self.settle_auto_group(unreadable, store, db_path);
+        self.errors.extend(extra.iter().cloned());
+        if self.group != before {
+            self.rebuild();
+        }
+        extra
+    }
+
+    /// Whether the scan could not see folder `folder`: a folder it could
+    /// not read is at, above or below it, or the platform limits reading,
+    /// the folder is a chart folder (or under one) and nothing of it was
+    /// found. Only asked of a group that has no charts left: a folder that
+    /// can never be read below one that has charts does not count.
+    fn folder_unreadable(&self, folder: &Path, unreadable: &[PathBuf]) -> bool {
+        let folder = normalise(folder);
+        unreadable
+            .iter()
+            .map(|u| normalise(u))
+            .any(|u| folder.starts_with(&u) || u.starts_with(&folder))
+            || (self.storage_limited
+                && self
+                    .dirs
+                    .iter()
+                    .any(|d| !d.as_os_str().is_empty() && folder.starts_with(normalise(d)))
+                && !self
+                    .catalog
+                    .charts()
+                    .iter()
+                    .any(|c| c.kind != ChartKind::Basemap && c.path.starts_with(&folder)))
+    }
+
+    /// After an install: an active automatic group whose folder could not
+    /// be read is put aside (kept saved) and one that is gone is dropped
+    /// (saved); a group put aside comes back when the scan has it again.
+    /// A hand-made group or All charts is left alone.
+    fn settle_auto_group(
+        &mut self,
+        unreadable: &[PathBuf],
+        store: &Store,
+        db_path: &Path,
+    ) -> Vec<(PathBuf, String)> {
+        let mut extra = Vec::new();
+        if !self.auto_on {
+            return extra;
+        }
+        let active_auto = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .map(|g| (g.id.clone(), g.name.clone()));
+        if let Some((id, name)) = active_auto {
+            let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
+                return extra;
+            };
+            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+                // Still has charts: stays, whatever is unreadable below it.
+                self.group = Some(g.clone());
+            } else if self.folder_unreadable(&folder, unreadable) {
+                self.group = None;
+                self.pending_auto = Some(id);
+                self.notice = Some(GroupNotice::Unreadable { name });
+            } else {
+                self.group = None;
+                self.pending_auto = None;
+                self.notice = Some(GroupNotice::Gone { name });
+                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+                    extra.push((
+                        db_path.to_path_buf(),
+                        format!("could not save the chart group: {e}"),
+                    ));
+                }
+            }
+        } else if self.group.is_none()
+            && let Some(id) = self.pending_auto.clone()
+        {
+            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+                self.group = Some(g.clone());
+                self.pending_auto = None;
+            } else if auto_group_ids::auto_group_folder(&id)
+                .is_some_and(|f| self.folder_unreadable(&f, unreadable))
+            {
+                // Still out of reach: wait for a better scan.
+            } else {
+                self.pending_auto = None;
+                let name = auto_group_ids::auto_group_folder(&id)
+                    .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| id.clone());
+                self.notice = Some(GroupNotice::Gone { name });
+                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+                    extra.push((
+                        db_path.to_path_buf(),
+                        format!("could not save the chart group: {e}"),
+                    ));
+                }
+            }
+        }
+        extra
+    }
+
+    /// Work out the automatic groups from the chart folders and the
+    /// catalog.
+    fn rebuild_auto(&mut self) {
+        self.auto = if self.auto_on {
+            let dirs: Vec<PathBuf> = self
+                .dirs
+                .iter()
+                .filter(|d| !d.as_os_str().is_empty())
+                .cloned()
+                .collect();
+            dhruva_charts::auto_groups::auto_groups(&dirs, &self.catalog.charts())
+        } else {
+            Vec::new()
+        };
+    }
+}
+
+/// What `charts_here` reads of the chart state, copied under the lock.
+struct HereSnapshot {
+    group: Option<ChartGroup>,
+    hidden: HashSet<PathBuf>,
+    failed: HashSet<PathBuf>,
+    off: HashSet<PathBuf>,
+    overlay_on: HashSet<PathBuf>,
+    overlays: HashSet<PathBuf>,
+    only_here: Option<PathBuf>,
+}
+
+/// The most tiles "Charts here" looks at.
+const MAX_LISTING_TILES: u64 = 100;
+
+/// The tiles of `bounds` at zoom `z`, or at the highest lower zoom where
+/// they number at most [`MAX_LISTING_TILES`].
+fn visible_tiles(bounds: dhruva_core::Bounds, z: u8) -> Vec<TileId> {
+    let mut z = z.min(22);
+    loop {
+        let n = 1u64 << z;
+        let last = n - 1;
+        let lons: Vec<(f64, f64)> = if bounds.west <= bounds.east {
+            vec![(bounds.west, bounds.east)]
+        } else {
+            vec![(bounds.west, 180.0), (-180.0, bounds.east)]
+        };
+        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
+        let tile = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last);
+        let (mut y0, mut y1) = (tile(px(bounds.north, 0.0).1), tile(px(bounds.south, 0.0).1));
+        if y0 > y1 {
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        let xs: Vec<(u64, u64)> = lons
+            .iter()
+            .map(|&(w, e)| (tile(px(0.0, w).0), tile(px(0.0, e).0)))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        let count: u64 = xs.iter().map(|&(a, b)| (b - a + 1) * (y1 - y0 + 1)).sum();
+        if count <= MAX_LISTING_TILES || z == 0 {
+            return xs
+                .iter()
+                .flat_map(|&(a, b)| (a..=b).flat_map(move |x| (y0..=y1).map(move |y| (x, y))))
+                .map(|(x, y)| TileId {
+                    z,
+                    x: x as u32,
+                    y: y as u32,
+                })
+                .collect();
+        }
+        z -= 1;
     }
 }
 
@@ -544,6 +995,8 @@ struct Inner {
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
     /// Test hook: the next run of this tick stage panics.
     tick_panic: Mutex<Option<TickStage>>,
+    /// Test hook: called inside a chart install, with `charts` held.
+    install_pause: Mutex<Option<InstallPause>>,
     /// Test hook: the next MOB track start fails.
     fail_mob_track: AtomicBool,
     /// Held for a whole GPX import, so two imports never run together.
@@ -637,6 +1090,8 @@ struct Scanned {
     errors: Vec<(PathBuf, String)>,
     /// Every chart folder was read (see `ScanReport::complete`).
     complete: bool,
+    /// Folders that could not be read (see `ScanReport::unreadable`).
+    unreadable: Vec<PathBuf>,
 }
 
 /// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
@@ -658,6 +1113,7 @@ fn scan(dirs: &[PathBuf], options: &ScanOptions, builtin_dir: &Path) -> Scanned 
         catalog: Arc::new(report.catalog),
         errors,
         complete: report.complete,
+        unreadable: report.unreadable,
     }
 }
 
@@ -704,31 +1160,53 @@ fn tile_holding(at: LatLon, z: u8) -> TileId {
 /// Cells loaded for a tile, each with its chart's path.
 type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
 
-/// The ENC cells the quilt draws in `tile` (coarse to fine), loaded, and
-/// where raster charts win. A cell that cannot be loaded is left out and
-/// returned in the last list, with why.
-fn load_vector_cells(
-    renderer: &TileRenderer,
-    tile: TileId,
-) -> (LoadedCells, Vec<RasterClip>, Vec<(PathBuf, String)>) {
+/// What [`load_vector_cells`] found for a tile.
+struct Loaded {
+    cells: LoadedCells,
+    clip_out: Vec<RasterClip>,
+    /// ENC cells that could not be loaded, with why (the list is not
+    /// cached, and the chart is left out of the quilt).
+    failed: Vec<(PathBuf, String)>,
+    /// CM93 cells that could not be read: (set root, cell, why). They do
+    /// not block caching.
+    cm93_bad: Cm93BadCells,
+}
+
+/// The cells the quilt draws in `tile` (coarse to fine): each ENC loaded,
+/// and each CM93 set replaced, in its place, by its cells for the tile
+/// (coarse to fine too), and where raster charts win. A cell that cannot
+/// be loaded is left out and listed, with why.
+fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
     let (sources, clip_out) = renderer.vector_cells_for(tile);
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
-    let cells = sources
-        .iter()
-        .filter_map(|s| {
-            let enc = s.as_vector()?;
-            let path = s.info().path.clone();
-            match enc.prepared() {
-                Ok(cell) => Some((path, cell)),
-                Err(e) => {
-                    eprintln!("dhruva: vector chart skipped: {e}");
-                    failed.push((path, e.to_string()));
-                    None
-                }
+    let mut cm93_bad: Cm93BadCells = Vec::new();
+    let mut cells: LoadedCells = Vec::new();
+    for s in &sources {
+        if let Some(set) = s.as_cm93() {
+            let got = set.cells_for(tile, renderer.detail());
+            cells.extend(got.cells);
+            for (cell, why) in got.newly_bad {
+                eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
+                cm93_bad.push((set.root().to_path_buf(), cell, why));
             }
-        })
-        .collect();
-    (cells, clip_out, failed)
+            continue;
+        }
+        let Some(enc) = s.as_vector() else { continue };
+        let path = s.info().path.clone();
+        match enc.prepared() {
+            Ok(cell) => cells.push((path, cell)),
+            Err(e) => {
+                eprintln!("dhruva: vector chart skipped: {e}");
+                failed.push((path, e.to_string()));
+            }
+        }
+    }
+    Loaded {
+        cells,
+        clip_out,
+        failed,
+        cm93_bad,
+    }
 }
 
 fn cell_summary(meta: &CellMeta) -> CellSummary {
@@ -739,6 +1217,34 @@ fn cell_summary(meta: &CellMeta) -> CellSummary {
         issue_date: meta.issue_date.clone(),
         scale: (meta.compilation_scale != 0).then_some(meta.compilation_scale),
         warning: cell_warning(&meta.update_issues).map(str::to_string),
+        source_label: (meta.source == CellSource::Cm93).then(|| cm93_source_label(meta)),
+    }
+}
+
+/// The scale denominator of a CM93 level, by its letter.
+fn cm93_level_scale(letter: char) -> u32 {
+    match letter {
+        'Z' => 20_000_000,
+        'A' => 3_000_000,
+        'B' => 1_000_000,
+        'C' => 200_000,
+        'D' => 100_000,
+        'E' => 50_000,
+        'F' => 20_000,
+        _ => 7_500,
+    }
+}
+
+/// `CM93 (not official), {level} {cell}, {year}` for a CM93 cell named
+/// `{level}{index}{subcell}`; the year is left out when the cell has none.
+fn cm93_source_label(meta: &CellMeta) -> String {
+    let mut chars = meta.name.chars();
+    let level = chars.next().unwrap_or('?');
+    let cell: String = chars.collect();
+    if meta.edition == 0 {
+        format!("CM93 (not official), {level} {cell}")
+    } else {
+        format!("CM93 (not official), {level} {cell}, {}", meta.edition)
     }
 }
 
@@ -786,6 +1292,7 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             })
             .collect(),
         text,
+        area: None,
     }
 }
 
@@ -927,8 +1434,28 @@ impl Engine {
                 }),
             None => HashSet::new(),
         };
-        // A stored active group that no longer exists is no group.
+        let auto_on = store.get_setting(KEY_GROUPS_AUTO)?.as_deref() != Some("false");
+        // A stored active group that no longer exists is no group. An
+        // automatic one is built from its folder, so it holds before the
+        // first scan ends; with the switch off it is no group.
         let group = match store.get_setting(KEY_GROUP_ACTIVE)? {
+            Some(id) if auto_group_ids::is_auto(&id) => {
+                if auto_on {
+                    auto_group_ids::auto_group_folder(&id).map(|folder| ChartGroup {
+                        name: folder
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+                        id,
+                        elements: vec![GroupElement {
+                            path: folder,
+                            excluded: Vec::new(),
+                        }],
+                    })
+                } else {
+                    None
+                }
+            }
             Some(id) => store.get_chart_group(&id).unwrap_or_else(|e| {
                 eprintln!("dhruva: stored chart group {id} is unreadable: {e}");
                 None
@@ -977,6 +1504,7 @@ impl Engine {
             },
         ));
 
+        let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         // Opened after `core`'s store, so the migration has already run.
         let aux = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
@@ -1040,18 +1568,29 @@ impl Engine {
                 scanned: false,
                 detail,
                 group,
+                auto_on,
+                auto: Vec::new(),
+                storage_limited: cfg.storage_limited,
+                pending_auto: None,
+                notice: None,
                 hidden,
                 first_scan_done: false,
                 s52,
                 s52_restore_error,
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
                 failed_cells: HashSet::new(),
+                session_off: HashSet::new(),
+                overlay_on: HashSet::new(),
+                listing_chart_quilt: renderer_quilts.0,
+                listing_overlay_quilt: renderer_quilts.1,
+                cm93_bad: HashMap::new(),
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
+            install_pause: Mutex::new(None),
             fail_mob_track: AtomicBool::new(false),
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
@@ -1176,6 +1715,29 @@ impl Engine {
             .map_err(|e| EngineError::Chart(e.to_string()))
     }
 
+    /// PNG bytes of the overlay packs (`type=overlay`) for one tile, on a
+    /// transparent canvas; `None` when no overlay pack covers it. The app
+    /// draws it above the vector charts.
+    pub fn render_overlay_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Option<Vec<u8>>> {
+        let renderer = lock(&self.inner.charts).renderer.clone();
+        renderer
+            .render_overlay_png(TileId { z, x, y }, mode)
+            .map(|o| o.map(|png| png.as_ref().clone()))
+            .map_err(|e| EngineError::Chart(e.to_string()))
+    }
+
+    /// Whether any overlay pack is selected (the app then asks for overlay
+    /// tiles).
+    pub fn overlay_packs_on(&self) -> bool {
+        lock(&self.inner.charts).renderer.has_overlay_packs()
+    }
+
     /// The encoded draw list (`dhruva_s52::DrawList`) of one tile, from
     /// the ENC cells the quilt selects for it; `None` when it selects none.
     /// Not tied to a colour mode: colours are indices into
@@ -1194,17 +1756,37 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
     ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, None)
+    }
+
+    /// [`Engine::vector_tile`] for a draw that began at chart generation
+    /// `started_at` (`None`: now). The list is kept only if the generation
+    /// has not moved since, which is what stops a draw that began before
+    /// an offset save from entering the cache.
+    fn vector_tile_gen(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        started_at: Option<u64>,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
         let tile = checked_tile(z, x, y)?;
         let (renderer, settings, key) = {
             let mut c = lock(&self.inner.charts);
-            let key = CacheKey::new(tile, &c.s52, px_per_mm, c.generation);
+            let key = CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
             if let Some(hit) = c.vectors.get(&key) {
                 return Ok((!hit.is_empty()).then_some(hit));
             }
             (c.renderer.clone(), c.s52.clone(), key)
         };
         // Built with no lock held.
-        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
+        let Loaded {
+            cells,
+            clip_out,
+            failed,
+            cm93_bad,
+        } = load_vector_cells(&renderer, tile);
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -1231,7 +1813,8 @@ impl Engine {
             if c.generation == generation && failed.is_empty() {
                 c.vectors.insert(key, bytes.clone());
             }
-            c.cells_failed(generation, failed)
+            let enc = c.cells_failed(generation, failed);
+            c.cm93_cells_bad(cm93_bad) | enc
         };
         if newly_failed {
             self.inner.emit(EngineEvent::ChartsChanged);
@@ -1259,6 +1842,7 @@ impl Engine {
         let nothing = ObjectsAt {
             cell: None,
             objects: Vec::new(),
+            areas: Vec::new(),
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
@@ -1274,7 +1858,12 @@ impl Engine {
             (c.renderer.clone(), c.s52.clone(), c.generation)
         };
         // Loaded and searched with no lock held.
-        let (cells, clip_out, failed) = load_vector_cells(&renderer, tile);
+        let Loaded {
+            cells,
+            clip_out,
+            failed,
+            cm93_bad,
+        } = load_vector_cells(&renderer, tile);
         let found = if cells.is_empty() {
             nothing
         } else {
@@ -1298,25 +1887,88 @@ impl Engine {
             match picked.first().and_then(|p| cells.get(p.cell)) {
                 None => nothing,
                 Some((path, cell)) => {
-                    let folder = path.parent();
+                    // A CM93 cell has no text files beside it.
+                    let folder = (cell.cell.source != CellSource::Cm93)
+                        .then(|| path.parent())
+                        .flatten();
+                    let mut areas: Vec<Cm93AreaInfo> = Vec::new();
+                    // Cell area index to index in `areas`.
+                    let mut seen: HashMap<u16, usize> = HashMap::new();
+                    let mut objects = Vec::new();
+                    for p in &picked {
+                        let Some(f) = cells
+                            .get(p.cell)
+                            .and_then(|c| c.1.cell.features.get(p.feature))
+                        else {
+                            continue;
+                        };
+                        let mut o = chart_object(f, p.depth_m, folder);
+                        if let Some(a) = f.area
+                            && let Some(ca) = cell.cell.areas.get(usize::from(a))
+                        {
+                            o.area = Some(*seen.entry(a).or_insert_with(|| {
+                                areas.push(Cm93AreaInfo {
+                                    key: ca.key.clone(),
+                                    label: ca.label.clone(),
+                                    scale: cm93_level_scale(ca.label.chars().next().unwrap_or('?')),
+                                    year: cell.meta.edition,
+                                    east_m: ca.offset_m.0,
+                                    north_m: ca.offset_m.1,
+                                    wgs_shift_m: ca.wgs_shift_m,
+                                });
+                                areas.len() - 1
+                            }));
+                        }
+                        objects.push(o);
+                    }
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
-                        objects: picked
-                            .iter()
-                            .filter_map(|p| {
-                                let f = cells.get(p.cell)?.1.cell.features.get(p.feature)?;
-                                Some(chart_object(f, p.depth_m, folder))
-                            })
-                            .collect(),
+                        objects,
+                        areas,
                     }
                 }
             }
         };
-        let newly_failed = lock(&self.inner.charts).cells_failed(generation, failed);
+        let newly_failed = {
+            let mut c = lock(&self.inner.charts);
+            let enc = c.cells_failed(generation, failed);
+            c.cm93_cells_bad(cm93_bad) | enc
+        };
         if newly_failed {
             self.inner.emit(EngineEvent::ChartsChanged);
         }
         Ok(found)
+    }
+
+    /// Test hook: the chart generation (see [`Charts::generation`]).
+    #[doc(hidden)]
+    pub fn chart_generation(&self) -> u64 {
+        lock(&self.inner.charts).generation
+    }
+
+    /// Test hook: [`Engine::vector_tile`] as a draw that started at chart
+    /// generation `generation`.
+    #[doc(hidden)]
+    pub fn vector_tile_at_generation(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        generation: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation))
+    }
+
+    /// Test hook: CM93 cell files read from disk so far, all sets.
+    #[doc(hidden)]
+    pub fn cm93_loads(&self) -> u64 {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        catalog
+            .cm93_sets()
+            .iter()
+            .filter_map(|s| s.as_cm93().map(|c| c.loads()))
+            .sum()
     }
 
     /// Test hook: draw lists held in the vector tile cache.
@@ -1410,8 +2062,9 @@ impl Engine {
     }
 
     /// PNG bytes of one tile: the raster tile with the tile's draw list
-    /// painted over it in `mode`. The headless image path; the app paints
-    /// draw lists itself.
+    /// painted over it in `mode`, then the overlay tile over that when
+    /// there is one. The headless image path; the app paints draw lists
+    /// itself.
     pub fn render_tile_with_vectors(
         &self,
         z: u8,
@@ -1421,17 +2074,43 @@ impl Engine {
         px_per_mm: f32,
     ) -> Result<Vec<u8>> {
         let png = self.render_tile(z, x, y, mode)?;
-        let Some(bytes) = self.vector_tile(z, x, y, px_per_mm)? else {
+        let vectors = self.vector_tile(z, x, y, px_per_mm)?;
+        let overlay = self.render_overlay_tile(z, x, y, mode)?;
+        if vectors.is_none() && overlay.is_none() {
             return Ok(png);
-        };
+        }
         let chart = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
-        let list = DrawList::decode(&bytes).map_err(chart)?;
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| chart(e.to_string()))?;
-        catch_unwind(AssertUnwindSafe(|| {
-            dhruva_s52::paint(&list, Library::builtin(), mode, px_per_mm, &mut canvas)
-        }))
-        .map_err(|_| chart("vector painting failed".into()))?;
+        if let Some(bytes) = vectors {
+            let list = DrawList::decode(&bytes).map_err(chart)?;
+            catch_unwind(AssertUnwindSafe(|| {
+                dhruva_s52::paint(&list, Library::builtin(), mode, px_per_mm, &mut canvas)
+            }))
+            .map_err(|_| chart("vector painting failed".into()))?;
+        }
+        if let Some(bytes) = overlay {
+            let over = tiny_skia::Pixmap::decode_png(&bytes).map_err(|e| chart(e.to_string()))?;
+            canvas.draw_pixmap(
+                0,
+                0,
+                over.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
         canvas.encode_png().map_err(|e| chart(e.to_string()))
+    }
+
+    /// The last group notice, cleared by reading it.
+    pub fn take_group_notice(&self) -> Option<GroupNotice> {
+        lock(&self.inner.charts).notice.take()
+    }
+
+    /// Test hook: while on, saving or deleting any setting fails.
+    #[doc(hidden)]
+    pub fn fail_store_writes(&self, on: bool) {
+        lock(&self.inner.core).store.fail_store_writes(on);
     }
 
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
@@ -1459,10 +2138,24 @@ impl Engine {
         }
         let scanned = scan(&dirs, &self.inner.scan_options, &self.inner.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
-        let renderer = {
+        self.inner.apply_cm93_offsets(&scanned.catalog);
+        let pause = lock(&self.inner.install_pause).clone();
+        // The install holds `charts` only: it is slow, and `core` serves
+        // the anchor tick and `push_fix`.
+        {
             let mut c = lock(&self.inner.charts);
             c.dirs = dirs;
-            c.install(scanned.catalog.clone(), scanned.errors);
+            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+        }
+        let renderer = {
+            // `core` first, then `charts`: settling may save the group.
+            let core = lock(&self.inner.core);
+            let mut c = lock(&self.inner.charts);
+            errors.extend(c.settle_after_install(
+                &scanned.unreadable,
+                &core.store,
+                &self.inner.db_path,
+            ));
             c.renderer.clone()
         };
         // `rescan` is still held: no other scan is writing cells meanwhile.
@@ -1489,12 +2182,103 @@ impl Engine {
         lock(&self.inner.core).store.list_chart_groups()
     }
 
+    /// Automatic groups, one per chart folder (empty while the switch is
+    /// off). They change with each scan.
+    ///
+    /// Before the first scan ends the list is empty; if an automatic
+    /// group was restored as active, that one is listed, so the app can
+    /// name it.
+    pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
+        let c = lock(&self.inner.charts);
+        if c.auto.is_empty()
+            && c.auto_on
+            && let Some(g) = c.group.as_ref().filter(|g| auto_group_ids::is_auto(&g.id))
+        {
+            return vec![g.clone()];
+        }
+        c.auto.clone()
+    }
+
+    /// Whether automatic groups are made (default on).
+    pub fn auto_chart_groups_on(&self) -> bool {
+        lock(&self.inner.charts).auto_on
+    }
+
+    /// Switch automatic groups on or off, saved. Turning them off while
+    /// one is active makes all charts active.
+    pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<()> {
+        let core = lock(&self.inner.core);
+        let drop_active = !on
+            && lock(&self.inner.charts)
+                .group
+                .as_ref()
+                .is_some_and(|g| auto_group_ids::is_auto(&g.id));
+        if drop_active {
+            // First, so a failure leaves the switch as it was.
+            core.store.delete_setting(KEY_GROUP_ACTIVE)?;
+        }
+        core.store
+            .set_setting(KEY_GROUPS_AUTO, if on { "true" } else { "false" })?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.auto_on = on;
+            c.rebuild_auto();
+            if drop_active {
+                c.group = None;
+                c.pending_auto = None;
+                c.rebuild();
+            }
+        }
+        if drop_active {
+            self.inner.emit(EngineEvent::ChartsChanged);
+        }
+        Ok(())
+    }
+
+    /// Save a hand-made copy of automatic group `id`. Its name is the
+    /// automatic one, or "{name} 2", "{name} 3" … when taken (ignoring
+    /// case). Unknown or hand-made ids are `InvalidInput`.
+    pub fn copy_auto_chart_group(&self, id: &str) -> Result<ChartGroup> {
+        let auto = lock(&self.inner.charts)
+            .auto
+            .iter()
+            .find(|g| g.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                EngineError::InvalidInput(format!("no automatic chart group with id {id:?}"))
+            })?;
+        let taken: Vec<String> = self
+            .list_chart_groups()?
+            .into_iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let mut name = auto.name.clone();
+        let mut n = 2;
+        while taken.contains(&name.trim().to_lowercase()) {
+            name = format!("{} {n}", auto.name);
+            n += 1;
+        }
+        let copy = ChartGroup {
+            id: Uuid::new_v4().to_string(),
+            name,
+            elements: auto.elements,
+        };
+        self.save_chart_group(&copy)?;
+        Ok(normalise_group(&copy))
+    }
+
     /// Insert or update a group by id (a new one goes last). Its paths are
     /// stored in the form of chart paths: lexically normalised (no trailing
     /// slash or `.`), file system untouched. A blank name, or one another
     /// group already has (ignoring case), is `InvalidInput`. Saving the
     /// active group changes what is drawn.
     pub fn save_chart_group(&self, g: &ChartGroup) -> Result<()> {
+        if auto_group_ids::is_auto(&g.id) {
+            return Err(EngineError::InvalidInput(format!(
+                "{:?} is an automatic group id",
+                g.id
+            )));
+        }
         let g = normalise_group(g);
         let mut core = lock(&self.inner.core);
         core.store.save_chart_group(&g)?;
@@ -1516,6 +2300,11 @@ impl Engine {
 
     /// Deleting the active group makes all charts active.
     pub fn delete_chart_group(&self, id: &str) -> Result<()> {
+        if auto_group_ids::is_auto(id) {
+            return Err(EngineError::InvalidInput(format!(
+                "{id:?} is an automatic group id"
+            )));
+        }
         let core = lock(&self.inner.core);
         let was_active = lock(&self.inner.charts)
             .group
@@ -1548,6 +2337,25 @@ impl Engine {
     pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
         let core = lock(&self.inner.core);
         let group = match id {
+            Some(id) if auto_group_ids::is_auto(id) => {
+                let c = lock(&self.inner.charts);
+                match c.auto.iter().find(|g| g.id == id).cloned() {
+                    Some(g) => Some(g),
+                    // Before the first scan: the restored active group is
+                    // already chosen, so choosing it again changes nothing.
+                    None if c.auto_on
+                        && c.auto.is_empty()
+                        && c.group.as_ref().is_some_and(|g| g.id == id) =>
+                    {
+                        return Ok(());
+                    }
+                    None => {
+                        return Err(EngineError::InvalidInput(format!(
+                            "no chart group with id {id:?}"
+                        )));
+                    }
+                }
+            }
             Some(id) => Some(core.store.get_chart_group(id)?.ok_or_else(|| {
                 EngineError::InvalidInput(format!("no chart group with id {id:?}"))
             })?),
@@ -1560,6 +2368,7 @@ impl Engine {
         {
             let mut c = lock(&self.inner.charts);
             c.group = group;
+            c.pending_auto = None;
             c.rebuild();
         }
         self.inner.emit(EngineEvent::ChartsChanged);
@@ -1620,10 +2429,17 @@ impl Engine {
     }
 
     /// Whether any chart (other than a base map) of group `id` (all charts
-    /// for `None`) that is not hidden has bounds containing `at`. An unknown
+    /// for `None`) that is not hidden or switched off, and not an overlay
+    /// pack, has bounds containing `at`. An unknown
     /// id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
+            Some(id) if auto_group_ids::is_auto(id) => {
+                match lock(&self.inner.charts).auto.iter().find(|g| g.id == id) {
+                    Some(g) => Some(g.clone()),
+                    None => return false,
+                }
+            }
             Some(id) => match lock(&self.inner.core).store.get_chart_group(id) {
                 Ok(Some(g)) => Some(g),
                 _ => return false,
@@ -1632,7 +2448,11 @@ impl Engine {
         };
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
-            (c.catalog.clone(), c.hidden.clone())
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            let mut hidden = c.effective_hidden(&overlays);
+            // A see-through overlay is not a chart: it never covers.
+            hidden.extend(overlays);
+            (c.catalog.clone(), hidden)
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap
@@ -1642,6 +2462,300 @@ impl Engine {
                     .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
                 && i.bounds.contains(at)
         })
+    }
+
+    /// Switch a chart or pack on or off until the app closes (never
+    /// saved). Overlay packs start off; switching one on shows it.
+    /// `centre` is the middle of the map: the last chart that is on and
+    /// covers it cannot be switched off (`InvalidInput("only chart here")`,
+    /// so the group never leaves the map empty). That rule does not apply
+    /// to overlay packs, which do not count as a chart under the centre. An
+    /// unknown path (or a base map) is `InvalidInput`.
+    pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()> {
+        let path = normalise(path);
+        {
+            let mut c = lock(&self.inner.charts);
+            let known = c
+                .catalog
+                .charts()
+                .into_iter()
+                .any(|i| i.path == path && i.kind != ChartKind::Basemap);
+            if !known {
+                return Err(EngineError::InvalidInput(format!(
+                    "{} is not a chart",
+                    path.display()
+                )));
+            }
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            let changed = if overlays.contains(&path) {
+                if on {
+                    c.overlay_on.insert(path)
+                } else {
+                    c.overlay_on.remove(&path)
+                }
+            } else if on {
+                c.session_off.remove(&path)
+            } else if c.session_off.contains(&path) {
+                false
+            } else {
+                let here = c.on_at(centre, &overlays);
+                if here.len() == 1 && here[0] == path {
+                    return Err(EngineError::InvalidInput("only chart here".into()));
+                }
+                c.session_off.insert(path)
+            };
+            // Nothing changed: nothing to redraw, nobody to tell.
+            if !changed {
+                return Ok(());
+            }
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    // CM93 offsets.
+
+    /// The outline (lat/lon ring) of CM93 area `area_key` moved by a trial
+    /// offset in ground metres, for the live preview. Nothing is saved or
+    /// decoded: the outline is kept from the loaded cell. Each value is
+    /// clamped to ±10,000 m. `None` for an unknown key, a non-finite value,
+    /// or an area whose cell has not been loaded.
+    pub fn cm93_area_outline(
+        &self,
+        area_key: &str,
+        east_m: f64,
+        north_m: f64,
+    ) -> Option<Vec<LatLon>> {
+        if !(east_m.is_finite() && north_m.is_finite()) {
+            return None;
+        }
+        let set = self.inner.cm93_set_of_key(area_key)?;
+        set.as_cm93()?.area_outline(
+            area_key,
+            east_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+            north_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+        )
+    }
+
+    /// Save the position offset of CM93 area `area_key`: ground metres east
+    /// and north, each clamped to ±10,000. (0, 0) removes it. Not finite,
+    /// or a key of no set, is `InvalidInput`. The next draw uses it, and
+    /// `ChartsChanged` is sent.
+    ///
+    /// An offset is a setting. An AI assistant may only propose this call,
+    /// as a draft a person approves (design §7); nothing in the engine
+    /// calls it on its own.
+    pub fn set_cm93_offset(&self, area_key: &str, east_m: f64, north_m: f64) -> Result<()> {
+        self.set_cm93_offset_with(area_key, east_m, north_m, &|| {})
+    }
+
+    /// Test hook: [`Engine::set_cm93_offset`] running `after_lookup` once
+    /// the set has been found and before anything is saved, where a
+    /// rescan can be made to land.
+    #[doc(hidden)]
+    pub fn set_cm93_offset_with(
+        &self,
+        area_key: &str,
+        east_m: f64,
+        north_m: f64,
+        after_lookup: &dyn Fn(),
+    ) -> Result<()> {
+        if !(east_m.is_finite() && north_m.is_finite()) {
+            return Err(EngineError::InvalidInput(format!(
+                "CM93 offset is not a number: {east_m}, {north_m}"
+            )));
+        }
+        let Some(source) = self.inner.cm93_set_of_key(area_key) else {
+            return Err(EngineError::InvalidInput(format!(
+                "no CM93 set has the area {area_key}"
+            )));
+        };
+        let set = source
+            .as_cm93()
+            .ok_or_else(|| EngineError::InvalidInput("not a CM93 set".into()))?;
+        after_lookup();
+        let offset = (
+            east_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+            north_m.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M),
+        );
+        {
+            // Saved and applied under one store lock, so two saves do not
+            // lose each other's change.
+            let core = lock(&self.inner.core);
+            let mut offsets = Inner::load_cm93_offsets(&core, set.set_id())?;
+            if offset == (0.0, 0.0) {
+                offsets.remove(area_key);
+            } else {
+                offsets.insert(area_key.to_string(), offset);
+            }
+            let key = format!("{KEY_CM93_OFFSETS}{}", set.set_id());
+            if offsets.is_empty() {
+                core.store.delete_setting(&key)?;
+            } else {
+                let json: HashMap<&String, [f64; 2]> =
+                    offsets.iter().map(|(k, v)| (k, [v.0, v.1])).collect();
+                let json =
+                    serde_json::to_string(&json).map_err(|e| EngineError::Store(e.to_string()))?;
+                core.store.set_setting(&key, &json)?;
+            }
+            // The set first, then the generation: a draw that read the old
+            // offsets is then older than the new generation.
+            set.set_offsets(offsets);
+        }
+        lock(&self.inner.charts).drawing_changed();
+        // A rescan may have installed a new catalog after the lookup above:
+        // its sets read their offsets before this save. Give the current
+        // set what is stored now.
+        if let Some(now) = self.inner.cm93_set_of_key(area_key)
+            && !Arc::ptr_eq(&now, &source)
+            && let Some(current) = now.as_cm93()
+        {
+            let offsets = Inner::read_cm93_offsets(&lock(&self.inner.core), current.set_id());
+            current.set_offsets(offsets);
+            lock(&self.inner.charts).drawing_changed();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// Switch every chart and pack that was switched off for the session
+    /// back on. Overlay packs stay as they are.
+    pub fn switch_all_back_on(&self) {
+        {
+            let mut c = lock(&self.inner.charts);
+            if c.session_off.is_empty() {
+                return;
+            }
+            c.session_off.clear();
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+    }
+
+    /// Whether any chart or pack is switched off for the session. Overlay
+    /// packs (which start off), and charts hidden in Settings or failed to
+    /// load (which "Switch all back on" would not bring back), do not count.
+    pub fn any_chart_switched(&self) -> bool {
+        let c = lock(&self.inner.charts);
+        c.session_off
+            .iter()
+            .any(|p| !c.hidden.contains(p) && !c.failed_cells.contains(p))
+    }
+
+    /// The charts of the active group that cover `view.centre`, and every
+    /// chart the quilt picks for the visible tiles (at most 100: the zoom
+    /// is lowered until they fit), most detailed first. Failed charts are
+    /// left out (they are in `chart_errors`).
+    pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
+        // Take what is needed under the lock, then pick without it.
+        let (catalog, chart_q, over_q, draw_q, snap) = {
+            let c = lock(&self.inner.charts);
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            let only_here = match c.on_at(view.centre, &overlays).as_slice() {
+                [one] => Some(one.clone()),
+                _ => None,
+            };
+            (
+                c.catalog.clone(),
+                c.listing_chart_quilt.clone(),
+                c.listing_overlay_quilt.clone(),
+                (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
+                HereSnapshot {
+                    group: c.group.clone(),
+                    hidden: c.hidden.clone(),
+                    failed: c.failed_cells.clone(),
+                    off: c.session_off.clone(),
+                    overlay_on: c.overlay_on.clone(),
+                    overlays,
+                    only_here,
+                },
+            )
+        };
+        // What the renderer draws, from its own quilts: a chart switched off
+        // changes the range of the ones beside it. The listing quilts only
+        // decide which rows there are.
+        let tiles = visible_tiles(view.bounds, view.z);
+        let picked_by = |quilts: [&Arc<Quilt>; 2]| -> HashSet<PathBuf> {
+            let mut set = HashSet::new();
+            for t in &tiles {
+                for q in quilts {
+                    set.extend(
+                        catalog
+                            .charts_for(*t, q)
+                            .iter()
+                            .map(|c| c.info())
+                            .filter(|i| i.kind != ChartKind::Basemap)
+                            .map(|i| i.path.clone()),
+                    );
+                }
+            }
+            set
+        };
+        let listed = picked_by([&chart_q, &over_q]);
+        let drawn = if Arc::ptr_eq(&chart_q, &draw_q.0) && Arc::ptr_eq(&over_q, &draw_q.1) {
+            listed.clone()
+        } else {
+            picked_by([&draw_q.0, &draw_q.1])
+        };
+        let mut out: Vec<ChartHere> = catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && !snap.failed.contains(&i.path))
+            .filter(|i| {
+                listed.contains(&i.path)
+                    || drawn.contains(&i.path)
+                    || (i.bounds.contains(view.centre)
+                        && snap
+                            .group
+                            .as_ref()
+                            .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g)))
+            })
+            .map(|i| {
+                let p = &i.path;
+                let off = snap.off.contains(p)
+                    || (snap.overlays.contains(p) && !snap.overlay_on.contains(p));
+                let state = if snap.hidden.contains(p) {
+                    ChartHereState::HiddenInSettings
+                } else if off {
+                    ChartHereState::OffThisSession
+                } else if snap.only_here.as_ref() == Some(p) {
+                    ChartHereState::OnlyChartHere
+                } else if !drawn.contains(p) {
+                    ChartHereState::NotDrawnAtThisZoom
+                } else {
+                    ChartHereState::On
+                };
+                ChartHere {
+                    info: i.clone(),
+                    state,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| (a.info.scale, &a.info.path).cmp(&(b.info.scale, &b.info.path)));
+        out
+    }
+
+    /// How many areas of the CM93 set at `set_root` have an offset. 0 for
+    /// a folder that is not a set.
+    pub fn cm93_adjusted_areas(&self, set_root: &Path) -> u32 {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let canon = std::fs::canonicalize(set_root).ok();
+        let Some(source) = catalog.cm93_sets().into_iter().find(|s| {
+            s.as_cm93().is_some_and(|c| {
+                c.root() == set_root
+                    || canon
+                        .as_deref()
+                        .is_some_and(|p| p.to_str() == Some(c.set_id()))
+            })
+        }) else {
+            return 0;
+        };
+        let Some(set) = source.as_cm93() else {
+            return 0;
+        };
+        let core = lock(&self.inner.core);
+        u32::try_from(Inner::read_cm93_offsets(&core, set.set_id()).len()).unwrap_or(u32::MAX)
     }
 
     // Position.
@@ -2193,6 +3307,13 @@ impl Engine {
         self.inner.fail_mob_track.store(true, Ordering::SeqCst);
     }
 
+    /// Test hook: `pause` runs inside the next chart installs, with `charts`
+    /// held and `core` not.
+    #[doc(hidden)]
+    pub fn set_install_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.inner.install_pause) = pause;
+    }
+
     /// Test hook: the next run of tick stage `stage` panics once, with the
     /// engine lock held.
     #[doc(hidden)]
@@ -2371,17 +3492,27 @@ impl Drop for Engine {
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
     let scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
-    let installed = {
+    inner.apply_cm93_offsets(&scanned.catalog);
+    let pause = lock(&inner.install_pause).clone();
+    let fresh = {
+        // The install holds `charts` only (see `set_chart_dirs`).
         let mut c = lock(&inner.charts);
         // A `set_chart_dirs` since `open` has installed newer charts. Other
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
         if fresh {
-            c.install(scanned.catalog.clone(), scanned.errors);
+            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
         }
-        fresh.then(|| c.renderer.clone())
+        fresh
     };
+    let installed = fresh.then(|| {
+        // `core` first, then `charts`: settling may save the group.
+        let core = lock(&inner.core);
+        let mut c = lock(&inner.charts);
+        c.settle_after_install(&scanned.unreadable, &core.store, &inner.db_path);
+        c.renderer.clone()
+    });
     if let Some(renderer) = installed {
         warm(renderer);
         inner.emit(EngineEvent::ChartsChanged);
@@ -2874,6 +4005,61 @@ impl Inner {
 
     fn emit(&self, ev: EngineEvent) {
         lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
+    }
+
+    /// The offsets saved for the CM93 set `set_id`, exactly: a store error
+    /// or a value that is not readable is an error (a save must never
+    /// overwrite what it could not read). Non-finite numbers are dropped
+    /// and the rest clamped.
+    fn load_cm93_offsets(core: &Core, set_id: &str) -> Result<HashMap<String, (f64, f64)>> {
+        let key = format!("{KEY_CM93_OFFSETS}{set_id}");
+        let Some(json) = core.store.get_setting(&key)? else {
+            return Ok(HashMap::new());
+        };
+        let m = serde_json::from_str::<HashMap<String, [f64; 2]>>(&json).map_err(|e| {
+            EngineError::Store(format!(
+                "the saved CM93 offsets of {set_id} cannot be read ({e}); nothing was changed"
+            ))
+        })?;
+        let clamp = |v: f64| v.clamp(-CM93_OFFSET_MAX_M, CM93_OFFSET_MAX_M);
+        Ok(m.into_iter()
+            .filter(|(_, v)| v[0].is_finite() && v[1].is_finite())
+            .map(|(k, v)| (k, (clamp(v[0]), clamp(v[1]))))
+            .collect())
+    }
+
+    /// [`Inner::load_cm93_offsets`] for drawing: what cannot be read counts
+    /// as no offsets (and is logged), so the chart still draws.
+    fn read_cm93_offsets(core: &Core, set_id: &str) -> HashMap<String, (f64, f64)> {
+        Self::load_cm93_offsets(core, set_id).unwrap_or_else(|e| {
+            eprintln!("dhruva: CM93 offsets of {set_id} not used: {e}");
+            HashMap::new()
+        })
+    }
+
+    /// Give every CM93 set of `catalog` its saved offsets. Done before a
+    /// catalog is installed, so no tile is drawn from it (and cached) with
+    /// zero offsets. Takes the store lock only.
+    fn apply_cm93_offsets(&self, catalog: &Catalog) {
+        for s in catalog.cm93_sets() {
+            if let Some(set) = s.as_cm93() {
+                let offsets = Self::read_cm93_offsets(&lock(&self.core), set.set_id());
+                set.set_offsets(offsets);
+            }
+        }
+    }
+
+    /// The CM93 set (of the installed catalog) an area key belongs to: the
+    /// one whose id the key starts with, before `|`.
+    fn cm93_set_of_key(&self, area_key: &str) -> Option<Arc<dyn ChartSource>> {
+        let catalog = lock(&self.charts).catalog.clone();
+        catalog.cm93_sets().into_iter().find(|s| {
+            s.as_cm93().is_some_and(|c| {
+                area_key
+                    .strip_prefix(c.set_id())
+                    .is_some_and(|rest| rest.starts_with('|'))
+            })
+        })
     }
 }
 

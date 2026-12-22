@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/tides/tide_prefs.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+
+/// Records group and chart switches, and works out the "Charts here" states
+/// from what was switched off, as the engine does.
+class _Api extends FakeEngineApi {
+  final setCalls = <String?>[];
+  final onCalls = <(String, bool, double, double)>[];
+  final hereArgs = <List<num>>[];
+  List<ChartHereDto> base = [];
+
+  @override
+  void setActiveChartGroup(String? id) {
+    setCalls.add(id);
+    super.setActiveChartGroup(id);
+  }
+
+  @override
+  void setChartOn(String path, bool on, double lat, double lon) {
+    onCalls.add((path, on, lat, lon));
+    super.setChartOn(path, on, lat, lon);
+  }
+
+  @override
+  List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) {
+    hereArgs.add([lat, lon, south, west, north, east, z]);
+    super.chartsHere(lat, lon, south, west, north, east, z);
+    return [
+      for (final c in base)
+        sessionOff.contains(c.info.path)
+            ? ChartHereDto(
+                info: c.info,
+                state: ChartHereStateDto.offThisSession,
+              )
+            : c,
+    ];
+  }
+}
+
+ChartGroupDto group(String id, String name) =>
+    ChartGroupDto(id: id, name: name, elements: const []);
+
+ChartHereDto here(
+  String path,
+  ChartHereStateDto state, {
+  ChartKindDto kind = ChartKindDto.bsb,
+  int scale = 50000,
+}) => ChartHereDto(
+  info: ChartInfoDto(
+    path: path,
+    name: path.split('/').last,
+    kind: kind,
+    south: 18,
+    west: 72,
+    north: 19,
+    east: 73,
+    scale: scale,
+  ),
+  state: state,
+);
+
+class _MemStore implements TidePrefsStore {
+  @override
+  Future<void> save(TidePrefs prefs) async {}
+}
+
+void main() {
+  late _Api api;
+  late TidePrefsController prefs;
+
+  setUp(() {
+    api = _Api();
+    prefs = TidePrefsController(store: _MemStore());
+    api.groups.addAll([
+      group('g1', 'West coast'),
+      group('g2', 'Islands'),
+      group('g3', 'Gulf'),
+    ]);
+    api.autoGroups = [
+      group('auto:/c/west', 'west'),
+      group('auto:/c/isl', 'isl'),
+    ];
+    api.base = [
+      here('/c/a.kap', ChartHereStateDto.on_),
+      here('/c/b.kap', ChartHereStateDto.onlyChartHere),
+      here(
+        '/c/c.mbtiles',
+        ChartHereStateDto.hiddenInSettings,
+        kind: ChartKindDto.mbTiles,
+        scale: 250000,
+      ),
+      here(
+        '/c/d.000',
+        ChartHereStateDto.notDrawnAtThisZoom,
+        kind: ChartKindDto.enc,
+        scale: 22000,
+      ),
+    ];
+  });
+  tearDown(() => api.close());
+
+  final button = find.byKey(const Key('groupButton'));
+  final sheet = find.byKey(const Key('groupSheet'));
+
+  Future<void> pumpApp(
+    WidgetTester tester,
+    UiSize ui, {
+    bool linux = false,
+    Size? size,
+  }) async {
+    if (linux) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    }
+    if (size != null) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+    }
+    await tester.pumpWidget(
+      DhruvaApp(api: api, tidePrefs: prefs, initialSize: ui),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> openSheet(WidgetTester tester) async {
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  const sizes = [UiSize.comfortable, UiSize.compact];
+  double floor(UiSize ui) => ui == UiSize.compact ? 44 : 48;
+
+  for (final ui in sizes) {
+    testWidgets('sections_in_order_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      expect(sheet, findsOneWidget);
+      final groups = tester.getTopLeft(find.text('All charts').last).dy;
+      final auto = tester.getTopLeft(find.text('From chart folders')).dy;
+      final overlays = tester.getTopLeft(find.text('Overlays')).dy;
+      final tides = tester
+          .getTopLeft(find.byKey(const Key('tidesLayerSwitch')))
+          .dy;
+      expect(groups, lessThan(auto));
+      expect(auto, lessThan(overlays));
+      expect(overlays, lessThan(tides));
+      await tester.scrollUntilVisible(
+        find.text('Charts here'),
+        100,
+        scrollable: find.descendant(
+          of: sheet,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Charts here'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Charts here')).dy,
+        greaterThan(tester.getTopLeft(find.text('Overlays')).dy),
+      );
+    });
+
+    testWidgets(
+      'auto_groups_after_heading_and_greyed_when_not_here_${ui.name}',
+      (tester) async {
+        // Home (Mumbai) is covered by west but not by isl.
+        api.chartList = [
+          ChartInfoDto(
+            path: '/c/west/a.kap',
+            name: 'a',
+            kind: ChartKindDto.bsb,
+            south: 17,
+            west: 71,
+            north: 20,
+            east: 74,
+            scale: 50000,
+          ),
+          ChartInfoDto(
+            path: '/c/isl/b.kap',
+            name: 'b',
+            kind: ChartKindDto.bsb,
+            south: -5,
+            west: 54,
+            north: -3,
+            east: 56,
+            scale: 50000,
+          ),
+        ];
+        api.groups[0] = ChartGroupDto(
+          id: 'g1',
+          name: 'West coast',
+          elements: [GroupElementDto(path: '/c/west', excluded: const [])],
+        );
+        api.groups[1] = ChartGroupDto(
+          id: 'g2',
+          name: 'Islands',
+          elements: [GroupElementDto(path: '/c/isl', excluded: const [])],
+        );
+        api.autoGroups = [
+          ChartGroupDto(
+            id: 'auto:/c/west',
+            name: 'west',
+            elements: [GroupElementDto(path: '/c/west', excluded: const [])],
+          ),
+          ChartGroupDto(
+            id: 'auto:/c/isl',
+            name: 'isl',
+            elements: [GroupElementDto(path: '/c/isl', excluded: const [])],
+          ),
+        ];
+        await pumpApp(tester, ui, size: const Size(800, 2400));
+        await openSheet(tester);
+        final islands = find.byKey(const Key('groupChoice_g2'));
+        expect(
+          find.descendant(of: islands, matching: find.text('No charts here')),
+          findsOneWidget,
+        );
+        final westCoast = find.byKey(const Key('groupChoice_g1'));
+        expect(
+          find.descendant(of: westCoast, matching: find.text('No charts here')),
+          findsNothing,
+        );
+        final isl = find.byKey(const Key('groupChoice_auto:/c/isl'));
+        expect(isl, findsOneWidget);
+        expect(
+          find.descendant(of: isl, matching: find.text('No charts here')),
+          findsOneWidget,
+        );
+        final title = tester.widget<Text>(
+          find.descendant(of: isl, matching: find.text('isl')),
+        );
+        final ctx = tester.element(isl);
+        expect(
+          title.style?.color ?? DefaultTextStyle.of(ctx).style.color,
+          Theme.of(ctx).disabledColor,
+        );
+        expect(
+          tester.getTopLeft(find.text('From chart folders')).dy,
+          lessThan(tester.getTopLeft(isl).dy),
+        );
+        // Still tappable: it pops its id.
+        await tester.tap(isl);
+        await tester.pumpAndSettle();
+        expect(sheet, findsNothing);
+        expect(api.setCalls, ['auto:/c/isl']);
+      },
+    );
+
+    for (final linux in const [false, true]) {
+      testWidgets('keys_follow_combined_list_and_ignore_pan_${ui.name}'
+          '${linux ? '_on_linux' : ''}', (tester) async {
+        await pumpApp(tester, ui, linux: linux);
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.setCalls, ['auto:/c/west']);
+        // Pan the view; the key still means the same group.
+        await tester.drag(find.byType(FlutterMap), const Offset(-150, 60));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.setCalls, ['auto:/c/west', null, 'auto:/c/west']);
+        // 5 is the second auto group; 6 is past the end.
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.setCalls.last, 'auto:/c/isl');
+        api.setCalls.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit6);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.setCalls, isEmpty);
+      });
+    }
+
+    testWidgets('key_hints_stable_after_scroll_${ui.name}', (tester) async {
+      for (var i = 4; i <= 11; i++) {
+        api.groups.add(group('g$i', 'Group $i'));
+      }
+      api.base = [
+        for (var i = 0; i < 30; i++) here('/c/x$i.kap', ChartHereStateDto.on_),
+      ];
+      await pumpApp(tester, ui, linux: true, size: const Size(800, 600));
+      await openSheet(tester);
+      final list = find
+          .descendant(of: sheet, matching: find.byType(Scrollable))
+          .first;
+      Finder hint(String id, int n) => find.descendant(
+        of: find.byKey(Key('groupChoice_$id')),
+        matching: find.byKey(Key('groupKeyHint_$n')),
+      );
+      for (var round = 0; round < 2; round++) {
+        await tester.drag(list, const Offset(0, -3000));
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, 3000));
+        await tester.pumpAndSettle();
+        expect(hint('all', 0), findsOneWidget, reason: 'round $round');
+        expect(hint('g1', 1), findsOneWidget, reason: 'round $round');
+        expect(hint('g2', 2), findsOneWidget, reason: 'round $round');
+      }
+    });
+
+    testWidgets('key_hints_on_linux_only_${ui.name}', (tester) async {
+      for (var i = 4; i <= 11; i++) {
+        api.groups.add(group('g$i', 'Group $i'));
+      }
+      await pumpApp(tester, ui);
+      await openSheet(tester);
+      expect(find.byKey(const Key('groupKeyHint_0')), findsNothing);
+      expect(find.byKey(const Key('groupKeyHint_1')), findsNothing);
+
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await tester.pumpWidget(
+        DhruvaApp(api: api, tidePrefs: prefs, initialSize: ui),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await openSheet(tester);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('groupChoice_all')),
+          matching: find.byKey(const Key('groupKeyHint_0')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('groupChoice_g1')),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+      );
+      // Only the first ten rows have one: the 11th group has none.
+      final list = find.descendant(
+        of: sheet,
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('groupChoice_g11')),
+        100,
+        scrollable: list.first,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('groupChoice_g11')),
+          matching: find.byKey(const Key('groupKeyHint_10')),
+        ),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('groupKeyHint_11')), findsNothing);
+    });
+
+    testWidgets('tides_switch_in_sheet_not_in_menu_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tidesLayerSwitch')), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      await openSheet(tester);
+      final sw = find.byKey(const Key('tidesLayerSwitch'));
+      expect(sw, findsOneWidget);
+      expect(prefs.value.layerOn, isTrue);
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(prefs.value.layerOn, isFalse);
+    });
+
+    testWidgets('charts_here_rows_states_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      expect(find.text('KAP · 1:50000'), findsOneWidget);
+      expect(find.text('KAP · 1:50000 · Only chart here'), findsOneWidget);
+      expect(find.text('pack · 1:250000 · Hidden in Settings'), findsOneWidget);
+      expect(
+        find.text('vector · 1:22000 · Not drawn at this zoom'),
+        findsOneWidget,
+      );
+      Finder row(String path) => find.byKey(Key('chartRow_$path'));
+      expect(
+        find.descendant(of: row('/c/c.mbtiles'), matching: find.byType(Switch)),
+        findsNothing,
+      );
+      final only = tester.widget<SwitchListTile>(row('/c/b.kap'));
+      expect(only.onChanged, isNull);
+      final on = tester.widget<SwitchListTile>(row('/c/a.kap'));
+      expect(on.onChanged, isNotNull);
+      expect(on.value, isTrue);
+    });
+
+    testWidgets('overlay_pack_starts_off_and_turns_on_${ui.name}', (
+      tester,
+    ) async {
+      api.base = [
+        here(
+          '/c/o.mbtiles',
+          ChartHereStateDto.offThisSession,
+          kind: ChartKindDto.mbTiles,
+          scale: 100000,
+        ),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final row = find.byKey(const Key('chartRow_/c/o.mbtiles'));
+      expect(tester.widget<SwitchListTile>(row).value, isFalse);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(api.onCalls.single.$1, '/c/o.mbtiles');
+      expect(api.onCalls.single.$2, isTrue);
+    });
+
+    testWidgets('toggle_refreshes_rows_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final row = find.byKey(const Key('chartRow_/c/a.kap'));
+      expect(tester.widget<SwitchListTile>(row).value, isTrue);
+      expect(find.text('Switch all back on'), findsNothing);
+      final before = api.hereArgs.length;
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(api.onCalls.single.$1, '/c/a.kap');
+      expect(api.onCalls.single.$2, isFalse);
+      expect(api.hereArgs.length, greaterThan(before));
+      expect(tester.widget<SwitchListTile>(row).value, isFalse);
+      expect(find.text('KAP · 1:50000 · Switched off'), findsOneWidget);
+      expect(find.text('Switch all back on'), findsOneWidget);
+    });
+
+    testWidgets('charts_changed_rereads_with_same_view_${ui.name}', (
+      tester,
+    ) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final first = api.hereArgs.last;
+      // The map moves behind the sheet; the sheet keeps its own view.
+      api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.hereArgs.length, greaterThan(1));
+      expect(api.hereArgs.last, first);
+    });
+
+    testWidgets('switch_all_back_on_shown_and_clears_mark_${ui.name}', (
+      tester,
+    ) async {
+      api.anySwitched = true;
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      expect(
+        find.descendant(of: button, matching: find.byType(Badge)),
+        findsOneWidget,
+      );
+      await openSheet(tester);
+      final back = find.byKey(const Key('switchAllBackOn'));
+      expect(back, findsOneWidget);
+      expect(find.text('Switch all back on'), findsOneWidget);
+      // It is the first row of Charts here.
+      expect(
+        tester.getTopLeft(back).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const Key('chartRow_/c/a.kap'))).dy,
+        ),
+      );
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(api.anySwitched, isFalse);
+      expect(find.text('Switch all back on'), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: button, matching: find.byType(Badge)),
+        findsNothing,
+      );
+    });
+
+    testWidgets('mark_tooltip_${ui.name}', (tester) async {
+      api.anySwitched = true;
+      await pumpApp(tester, ui);
+      final tips = tester
+          .widgetList<Tooltip>(find.byType(Tooltip))
+          .map((t) => t.message)
+          .where((m) => m != null && m.startsWith('Chart group'));
+      expect(tips.single, endsWith('. Some charts switched off'));
+    });
+
+    for (final size in const [Size(400, 800), Size(800, 400)]) {
+      testWidgets('sheet_height_at_most_half_${size.width.toInt()}x'
+          '${size.height.toInt()}_${ui.name}', (tester) async {
+        api.base = [
+          for (var i = 0; i < 30; i++)
+            here('/c/x$i.kap', ChartHereStateDto.on_),
+        ];
+        await pumpApp(tester, ui, size: size);
+        await openSheet(tester);
+        expect(tester.takeException(), isNull);
+        final h = tester.getSize(find.byType(BottomSheet)).height;
+        expect(h, lessThanOrEqualTo(size.height * 0.5 + 0.01));
+      });
+    }
+
+    testWidgets('row_heights_meet_floors_${ui.name}', (tester) async {
+      api.anySwitched = true;
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final tiles = find.descendant(of: sheet, matching: find.byType(ListTile));
+      expect(tiles, findsWidgets);
+      for (final e in tiles.evaluate()) {
+        expect(
+          tester.getSize(find.byWidget(e.widget)).height,
+          greaterThanOrEqualTo(floor(ui)),
+          reason: '${(e.widget as ListTile).key}',
+        );
+      }
+      expect(
+        tester.getSize(find.byKey(const Key('tidesLayerSwitch'))).height,
+        greaterThanOrEqualTo(floor(ui)),
+      );
+      expect(
+        tester.getSize(find.byKey(const Key('switchAllBackOn'))).height,
+        greaterThanOrEqualTo(floor(ui)),
+      );
+    });
+
+    testWidgets('night_has_no_white_${ui.name}', (tester) async {
+      const white = Color(0xFFFFFFFF);
+      api.anySwitched = true;
+      api.activeGroup = 'g1';
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      final mode = find.byKey(const Key('colourModeButton'));
+      await tester.tap(mode);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(mode);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await openSheet(tester);
+      expect(sheet, findsOneWidget);
+      void check(Color? c, String what) {
+        if (c == null) return;
+        expect(c, isNot(white), reason: what);
+        expect(c.r, greaterThanOrEqualTo(c.g), reason: what);
+        expect(c.r, greaterThanOrEqualTo(c.b), reason: what);
+      }
+
+      final texts = tester.widgetList<RichText>(
+        find.descendant(of: sheet, matching: find.byType(RichText)),
+      );
+      expect(texts, isNotEmpty);
+      for (final t in texts) {
+        check(t.text.style?.color, '"${t.text.toPlainText()}"');
+      }
+      for (final e
+          in find
+              .descendant(of: sheet, matching: find.byType(Icon))
+              .evaluate()) {
+        final icon = e.widget as Icon;
+        check(icon.color ?? IconTheme.of(e).color, 'icon ${icon.icon}');
+      }
+    });
+
+    for (final kind in GroupNoticeKind.values) {
+      testWidgets('group_notices_shown_${kind.name}_${ui.name}', (
+        tester,
+      ) async {
+        await pumpApp(tester, ui);
+        api.notice = GroupNoticeDto(kind: kind, name: 'Gulf');
+        api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        final text = kind == GroupNoticeKind.gone
+            ? 'Group Gulf is gone: showing all charts'
+            : "Group Gulf can't be read: showing all charts";
+        expect(find.text(text), findsOneWidget);
+        // Once per notice.
+        expect(api.notice, isNull);
+        api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text(text), findsOneWidget);
+      });
+    }
+  }
+}

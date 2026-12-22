@@ -8,7 +8,9 @@
 mod s57_writer;
 
 use dhruva_core::{Bounds, LatLon};
-use dhruva_s57::{CellMeta, PREPARED_VERSION, S57Cell, SourceStamp, UpdateIssue, UpdateIssueKind};
+use dhruva_s57::{
+    CellMeta, CellSource, PREPARED_VERSION, S57Cell, SourceStamp, UpdateIssue, UpdateIssueKind,
+};
 use s57_writer::{CellSpec, write_cell};
 use std::path::PathBuf;
 
@@ -72,6 +74,7 @@ fn meta_postcard_is_pinned() {
             kind: UpdateIssueKind::Stale,
             message: "not applied; the cell may be out of date".into(),
         }],
+        source: CellSource::S57,
     };
     let bytes = postcard::to_stdvec(&meta).unwrap();
     check_golden(&format!("meta_v{PREPARED_VERSION}.bin"), &bytes, "CellMeta");

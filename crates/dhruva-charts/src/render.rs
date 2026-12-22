@@ -14,7 +14,10 @@ use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
 use crate::quilt::{Quilt, QuiltSettings};
 use crate::source::{ChartKind, ChartSource};
-use dhruva_core::{ColourMode, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets};
+use dhruva_core::{
+    ColourMode, LatLon, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets,
+};
+use dhruva_s57::PACK_OVER_CM93_RANK;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
@@ -23,31 +26,99 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CACHE_TILES: usize = 512;
+const OVERLAY_CACHE_TILES: usize = 256;
 const MAX_ZOOM: u8 = 22;
 /// Coverage rings are cut to the tile plus this margin (px) before filling
 /// the clip mask, so far-off vertices never reach the rasteriser.
 const MASK_MARGIN_PX: f64 = 16.0;
 
 type Cache = LruCache<(TileId, ColourMode), Arc<Vec<u8>>>;
+/// `None` is a cached "no overlay pack here".
+type OverlayCache = LruCache<(TileId, ColourMode), Option<Arc<Vec<u8>>>>;
+
+/// Tile packs (MBTiles): drawn above the base map, under every KAP.
+fn is_pack(c: &Arc<dyn ChartSource>) -> bool {
+    c.info().kind == ChartKind::MbTiles
+}
+
+/// ENCs and CM93 sets: drawn from draw lists, not into the raster tile.
+fn is_vector(c: &Arc<dyn ChartSource>) -> bool {
+    c.as_vector().is_some() || c.as_cm93().is_some()
+}
+
+fn check_tile(tile: TileId) -> Result<(), ChartError> {
+    if tile.z > MAX_ZOOM
+        || u64::from(tile.x) >= 1u64 << tile.z
+        || u64::from(tile.y) >= 1u64 << tile.z
+    {
+        return Err(ChartError::Unsupported("tile out of range".into()));
+    }
+    Ok(())
+}
 
 /// Draws tiles from a [`Catalog`]. Safe to call from several threads.
 pub struct TileRenderer {
     catalog: Arc<Catalog>,
-    quilt: Quilt,
+    /// The charts: overlay packs are hidden from it, so they never limit or
+    /// cut another chart's range.
+    quilt: Arc<Quilt>,
+    /// The overlay packs: every other chart is hidden from it.
+    overlay_quilt: Arc<Quilt>,
     cache: Mutex<Cache>,
+    overlay_cache: Mutex<OverlayCache>,
     chart_failures: AtomicU64,
 }
 
 impl TileRenderer {
     pub fn new(catalog: Arc<Catalog>, settings: QuiltSettings) -> Self {
+        let (overlays, others) = catalog.split_overlay_paths();
+        let with_hidden = |extra: &std::collections::HashSet<std::path::PathBuf>| QuiltSettings {
+            hidden: settings.hidden.union(extra).cloned().collect(),
+            ..settings.clone()
+        };
         TileRenderer {
-            quilt: catalog.quilt(settings),
+            quilt: Arc::new(catalog.quilt(with_hidden(&overlays))),
+            overlay_quilt: Arc::new(catalog.quilt(with_hidden(&others))),
             catalog,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(CACHE_TILES).expect("non-zero"),
             )),
+            overlay_cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(OVERLAY_CACHE_TILES).expect("non-zero"),
+            )),
             chart_failures: AtomicU64::new(0),
         }
+    }
+
+    /// The quilt of the charts (overlay packs are hidden from it).
+    pub fn chart_quilt(&self) -> Arc<Quilt> {
+        self.quilt.clone()
+    }
+
+    /// The quilt of the overlay packs (every other chart is hidden from it).
+    pub fn overlay_quilt(&self) -> Arc<Quilt> {
+        self.overlay_quilt.clone()
+    }
+
+    /// Count a chart's drawing result: damaged data draws the same every
+    /// time, so the tile stays final; any other error leaves `all_ok`
+    /// false so the tile is not cached.
+    fn note_drawn(&self, drawn: Result<(), ChartError>, all_ok: &mut bool) {
+        match drawn {
+            Ok(()) => {}
+            Err(ChartError::PartlyDamaged(_)) => {
+                self.chart_failures.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                *all_ok = false;
+            }
+        }
+    }
+
+    /// The quilt's detail setting (chart zoom modifier).
+    pub fn detail(&self) -> i8 {
+        self.quilt.settings().detail
     }
 
     /// How many times a chart failed to draw into a tile (the tile was still
@@ -56,49 +127,58 @@ impl TileRenderer {
         self.chart_failures.load(Ordering::Relaxed)
     }
 
-    /// The vector charts `tile` draws, coarse to fine, and where raster
-    /// charts win over some of them: the coverage and scale of each
-    /// selected KAP strictly more detailed than the coarsest of them (tile
-    /// packs and base maps never cut vector charts) (the draw list's `clip_out`; the builder cuts only the cells
-    /// coarser than each raster). Both empty when no ENC is selected.
+    /// The vector charts `tile` draws (ENCs and CM93 sets), coarse to fine,
+    /// and where raster charts win over some of them (the draw list's
+    /// `clip_out`; the builder cuts only the cells coarser than each clip's
+    /// scale). Both empty when no ENC and no CM93 set is selected.
+    ///
+    /// Layers, top to bottom: overlay packs (a tile of their own), ENCs and
+    /// KAPs, base-layer tile packs, CM93, the base map. So:
+    /// - each selected KAP strictly more detailed than the coarsest vector
+    ///   chart cuts it (with a CM93 set that is every KAP: CM93 ranks under
+    ///   all, and the builder leaves any ENC finer than the KAP alone);
+    /// - base-layer packs cut CM93 only, never an ENC (ruling R22), by
+    ///   clipping at `PACK_OVER_CM93_RANK`; with no CM93 set none cuts;
+    /// - overlay packs are not in this quilt: they never cut anything;
+    /// - base maps never cut.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
-        let cells: Vec<Arc<dyn ChartSource>> = charts
-            .iter()
-            .filter(|c| c.as_vector().is_some())
-            .cloned()
-            .collect();
+        let cells: Vec<Arc<dyn ChartSource>> =
+            charts.iter().filter(|c| is_vector(c)).cloned().collect();
         let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
             return (Vec::new(), Vec::new());
         };
+        let has_cm93 = cells.iter().any(|c| c.as_cm93().is_some());
         let clip_out = charts
             .iter()
-            // Tile packs and base maps are an underlay (ruling R22): a pack's
-            // bounds say little of where it has tiles, so it never cuts the
-            // vector layer, which draws over it.
-            .filter(|c| {
-                c.as_vector().is_none()
-                    && !matches!(c.info().kind, ChartKind::Basemap | ChartKind::MbTiles)
-                    && c.info().scale < coarsest
-            })
-            .map(|c| RasterClip {
-                scale: c.info().scale,
-                rings: c.coverage(),
+            .filter_map(|c| {
+                if is_vector(c) || c.info().kind == ChartKind::Basemap {
+                    return None;
+                }
+                if is_pack(c) {
+                    // A pack's bounds say little of where it has tiles, so
+                    // it never cuts an ENC (ruling R22); it cuts CM93 only.
+                    return has_cm93.then(|| RasterClip {
+                        scale: PACK_OVER_CM93_RANK,
+                        rings: c.coverage(),
+                    });
+                }
+                (c.info().scale < coarsest).then(|| RasterClip {
+                    scale: c.info().scale,
+                    rings: c.coverage(),
+                })
             })
             .collect();
         (cells, clip_out)
     }
 
-    /// PNG bytes of `tile`. Sea first, then each raster chart coarse to
-    /// fine, each clipped out where a selected ENC of equal or finer scale
-    /// covers. A chart that fails (or panics) is skipped for that tile.
+    /// PNG bytes of `tile`. Sea first, then base maps, then tile packs
+    /// (never overlay packs: see [`TileRenderer::render_overlay_png`]), then
+    /// each KAP coarse to fine. Each KAP is clipped out where a selected
+    /// ENC of equal or finer scale covers. A chart that fails (or panics)
+    /// is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
-        if tile.z > MAX_ZOOM
-            || u64::from(tile.x) >= 1u64 << tile.z
-            || u64::from(tile.y) >= 1u64 << tile.z
-        {
-            return Err(ChartError::Unsupported("tile out of range".into()));
-        }
+        check_tile(tile)?;
         let key = (tile, mode);
         if let Some(hit) = self.lock().get(&key) {
             return Ok(hit.clone());
@@ -116,7 +196,29 @@ impl TileRenderer {
         // Charts come coarse to fine, so each raster chart is clipped by a
         // shorter tail of `encs`: one mask per tail length, built lazily.
         let mut mask_for: Option<(usize, Clip)> = None;
-        for chart in charts.iter().filter(|c| c.as_vector().is_none()) {
+        // Order: base maps, packs, then KAPs. Each group comes coarse to
+        // fine, as `charts_for` returns it. Overlay packs are not in this
+        // quilt.
+        let rank = |c: &Arc<dyn ChartSource>| -> u8 {
+            if c.info().kind == ChartKind::Basemap {
+                0
+            } else if is_pack(c) {
+                1
+            } else {
+                2
+            }
+        };
+        let mut raster: Vec<&Arc<dyn ChartSource>> =
+            charts.iter().filter(|c| !is_vector(c)).collect();
+        raster.sort_by_key(|c| rank(c));
+        for chart in raster {
+            // Packs never clip anything and are never clipped: they sit under
+            // the KAPs, and a vector chart draws over them anyway.
+            if is_pack(chart) {
+                let drawn = catch_panic(|| chart.render_into(tile, mode, &mut canvas));
+                self.note_drawn(drawn, &mut all_ok);
+                continue;
+            }
             let scale = chart.info().scale;
             let first = encs.partition_point(|e| e.info().scale > scale);
             let over = &encs[first..];
@@ -124,7 +226,7 @@ impl TileRenderer {
                 Clip::None
             } else {
                 if mask_for.as_ref().is_none_or(|(n, _)| *n != over.len()) {
-                    mask_for = Some((over.len(), coverage_clip(tile, over)));
+                    mask_for = Some((over.len(), coverage_clip_of(tile, over)));
                 }
                 mask_for.as_ref().map_or(Clip::None, |(_, c)| c.clone())
             };
@@ -138,17 +240,7 @@ impl TileRenderer {
             if let (Some(before), Clip::Part(mask)) = (before, &clip) {
                 restore_under(&mut canvas, &before, mask);
             }
-            match drawn {
-                Ok(()) => {}
-                // Damaged data draws the same every time: the tile is final.
-                Err(ChartError::PartlyDamaged(_)) => {
-                    self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => {
-                    self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                    all_ok = false;
-                }
-            }
+            self.note_drawn(drawn, &mut all_ok);
         }
         let png = Arc::new(encode_png(&canvas)?);
         if all_ok {
@@ -161,6 +253,61 @@ impl TileRenderer {
             cache.put(key, png.clone());
         }
         Ok(png)
+    }
+
+    /// Whether any overlay pack is in the catalog (and not hidden or
+    /// outside the group): the app then asks for overlay tiles.
+    pub fn has_overlay_packs(&self) -> bool {
+        self.overlay_quilt.has_charts()
+    }
+
+    /// PNG bytes of the overlay packs for `tile`, on a transparent canvas,
+    /// or `None` when none is picked. The app draws it over the vector
+    /// charts. Coarse to fine, so the finest pack is drawn last. A pack
+    /// that fails (or panics) is skipped for that tile.
+    pub fn render_overlay_png(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        check_tile(tile)?;
+        if !self.overlay_quilt.has_charts() {
+            return Ok(None);
+        }
+        let key = (tile, mode);
+        if let Some(hit) = self.lock_overlay().get(&key) {
+            return Ok(hit.clone());
+        }
+        let packs: Vec<Arc<dyn ChartSource>> = self
+            .catalog
+            .charts_for(tile, &self.overlay_quilt)
+            .into_iter()
+            .filter(|c| is_pack(c) && c.is_overlay_pack())
+            .collect();
+        let mut all_ok = true;
+        let result = if packs.is_empty() {
+            None
+        } else {
+            let mut canvas = tiny_skia::Pixmap::new(256, 256)
+                .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
+            for pack in &packs {
+                let drawn = catch_panic(|| pack.render_into(tile, mode, &mut canvas));
+                self.note_drawn(drawn, &mut all_ok);
+            }
+            Some(Arc::new(encode_png(&canvas)?))
+        };
+        if all_ok {
+            let mut cache = self.lock_overlay();
+            if let Some(hit) = cache.get(&key) {
+                return Ok(hit.clone());
+            }
+            cache.put(key, result.clone());
+        }
+        Ok(result)
+    }
+
+    fn lock_overlay(&self) -> std::sync::MutexGuard<'_, OverlayCache> {
+        self.overlay_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -180,22 +327,38 @@ enum Clip {
 /// The part of `tile` the coverage of `charts` covers. Each chart's rings
 /// are filled together, even-odd (a ring inside a ring is a hole); charts
 /// are joined as a union, never even-odd across charts.
-fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
+fn coverage_clip_of(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
+    let rings: Vec<Vec<Vec<LatLon>>> = charts.iter().map(|c| c.coverage()).collect();
+    let refs: Vec<&[Vec<LatLon>]> = rings.iter().map(Vec::as_slice).collect();
+    coverage_clip(tile, &refs, true)
+}
+
+/// Whether the union of `coverages` (one set of rings per chart, each read
+/// even-odd) covers the whole of `tile`.
+pub(crate) fn tile_fully_covered(tile: TileId, coverages: &[&[Vec<LatLon>]]) -> bool {
+    // Not anti-aliased: a pixel counts when its centre is inside, so two
+    // cells sharing an edge cover every pixel along it (anti-aliased, each
+    // gives the seam pixel half and the pair reaches only 75%).
+    matches!(coverage_clip(tile, coverages, false), Clip::Full)
+}
+
+/// The part of `tile` the coverages cover; see [`coverage_clip_of`].
+fn coverage_clip(tile: TileId, coverages: &[&[Vec<LatLon>]], anti_alias: bool) -> Clip {
     let Some(mut mask) = tiny_skia::Mask::new(256, 256) else {
         return Clip::None;
     };
     let (ox, oy) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
     let world = 256.0 * (1u64 << tile.z) as f64;
-    for c in charts {
+    for rings in coverages {
         let mut pb = tiny_skia::PathBuilder::new();
-        for ring in c.coverage() {
+        for ring in rings.iter() {
             let Some(first) = ring.first() else {
                 continue;
             };
             // Unwrapped from its first point, a ring across 180 degrees
             // keeps its shape; one 180 degrees wide or more has no sound
             // reading and covers nothing.
-            let unwrapped = unwrap_lons(&ring, first.lon);
+            let unwrapped = unwrap_lons(ring, first.lon);
             let xs = unwrapped.iter().map(|p| lonlat_to_world_px(*p, tile.z).0);
             let (min_x, max_x) =
                 xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
@@ -235,7 +398,7 @@ fn coverage_clip(tile: TileId, charts: &[&Arc<dyn ChartSource>]) -> Clip {
             mask.fill_path(
                 &path,
                 tiny_skia::FillRule::EvenOdd,
-                true,
+                anti_alias,
                 tiny_skia::Transform::identity(),
             );
         }
@@ -410,12 +573,12 @@ mod tests {
             (-16.5, 0.0, "None"),
         ] {
             let t = tile_at(ll(lat, lon), 2);
-            assert_eq!(kind(&coverage_clip(t, &charts)), want, "at {lat},{lon}");
+            assert_eq!(kind(&coverage_clip_of(t, &charts)), want, "at {lat},{lon}");
         }
         // The same at a deeper zoom.
         for lon in [179.95, -179.95] {
             let t = tile_at(ll(-16.5, lon), 8);
-            assert_eq!(kind(&coverage_clip(t, &charts)), "Part", "z8 at {lon}");
+            assert_eq!(kind(&coverage_clip_of(t, &charts)), "Part", "z8 at {lon}");
         }
     }
 
@@ -424,7 +587,7 @@ mod tests {
         // A cell that covers nothing reports no rings.
         let c = fake(vec![]);
         let t = tile_at(ll(-16.5, 179.95), 2);
-        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+        assert_eq!(kind(&coverage_clip_of(t, &[&c])), "None");
     }
 
     #[test]
@@ -439,6 +602,6 @@ mod tests {
             ll(-16.0, 0.0),
         ]]);
         let t = tile_at(ll(-16.5, 50.0), 2);
-        assert_eq!(kind(&coverage_clip(t, &[&c])), "None");
+        assert_eq!(kind(&coverage_clip_of(t, &[&c])), "None");
     }
 }

@@ -51,6 +51,7 @@ fn exporting_100k_marks_holds_only_a_page_of_them() {
     let cfg = EngineConfig {
         no_tick_thread: true,
         no_tides: true,
+        storage_limited: false,
         ..EngineConfig::new(dir.path().join("data"), vec![])
     };
     let e = Engine::open(cfg).unwrap();

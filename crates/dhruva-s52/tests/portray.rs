@@ -35,6 +35,7 @@ fn feature(class: &str, prim: Prim, attrs: &[(&str, &str)]) -> Feature {
         },
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 
@@ -499,4 +500,48 @@ fn every_library_instruction_parses() {
         bad.len(),
         &bad[..bad.len().min(5)]
     );
+}
+
+#[test]
+fn dollar_attribute_matches() {
+    let lib = Library::builtin();
+    // `$AREAS` / Plain, `$SCODEBACKGROUND`: the attribute `$SCODE` is
+    // "BACKGROUND".
+    let f = feature("$AREAS", Prim::Area, &[("$SCODE", "BACKGROUND")]);
+    let l = select_lookup(&f, lib).expect("a $AREAS lookup");
+    assert_eq!(
+        l.attr_match,
+        [("$SCODE".to_string(), "BACKGROUND".to_string())]
+    );
+    assert!(l.instruction.contains("NODTA"), "{}", l.instruction);
+    // Another value picks another lookup; an absent one picks none.
+    let f = feature("$AREAS", Prim::Area, &[("$SCODE", "CHCRDEL1")]);
+    assert_ne!(select_lookup(&f, lib).unwrap().instruction, l.instruction);
+    let bare = select_lookup(&feature("$AREAS", Prim::Area, &[]), lib);
+    assert!(bare.is_none_or(|b| b.instruction != l.instruction));
+    // `$LINES` too.
+    let f = feature("$LINES", Prim::Line, &[("$SCODE", "CHCRDEL1")]);
+    assert_eq!(select_lookup(&f, lib).unwrap().instruction, "LC(CHCRDEL1)");
+}
+
+#[test]
+fn cm93_texto_found_in_lookups() {
+    let lib = Library::builtin();
+    // Lower-case classes are found as written.
+    let f = feature("_texto", Prim::Point, &[]);
+    let l = select_lookup(&f, lib).expect("a _texto lookup");
+    assert!(l.instruction.contains("_texta"), "{}", l.instruction);
+    let f = feature(
+        "_slgto",
+        Prim::Point,
+        &[("BOYSHP", "1"), ("COLOUR", "3"), ("OBJNAM", "x")],
+    );
+    assert!(
+        select_lookup(&f, lib)
+            .unwrap()
+            .instruction
+            .starts_with("SY(BOYCON60)")
+    );
+    // And with the wrong case they are not.
+    assert!(select_lookup(&feature("_TEXTO", Prim::Point, &[]), lib).is_none());
 }

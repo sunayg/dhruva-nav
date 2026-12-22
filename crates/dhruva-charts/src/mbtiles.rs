@@ -46,6 +46,8 @@ pub struct MbTilesChart {
     /// Tile count as OpenCPN takes it, counted on first use.
     tile_count: OnceLock<Option<u64>>,
     path: PathBuf,
+    /// Metadata `type` is `overlay` (any case).
+    overlay: bool,
 }
 
 impl Drop for MbTilesChart {
@@ -176,6 +178,9 @@ impl MbTilesChart {
             id: next_chart_id(),
             tile_count: OnceLock::new(),
             path: path.to_path_buf(),
+            overlay: meta
+                .get("type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("overlay")),
         })
     }
 
@@ -298,9 +303,15 @@ fn empty_layer() -> Layer {
     vec![[0; 4]; 256 * 256]
 }
 
-/// Source-over `layer` onto `canvas`; Night dims the chart colours.
+/// Source-over `layer` onto `canvas`; Dusk (x 0.8) and Night (x 0.3) dim the
+/// colours. The layer is premultiplied, so only the colour channels scale.
 fn blend(layer: &[[u8; 4]], mode: ColourMode, canvas: &mut tiny_skia::Pixmap) {
-    let night = mode == ColourMode::Night;
+    // Tenths: Day 10, Dusk 8, Night 3.
+    let tenths: u32 = match mode {
+        ColourMode::Day => 10,
+        ColourMode::Dusk => 8,
+        ColourMode::Night => 3,
+    };
     for (px, &[r, g, b, a]) in canvas
         .data_mut()
         .as_chunks_mut::<4>()
@@ -312,8 +323,9 @@ fn blend(layer: &[[u8; 4]], mode: ColourMode, canvas: &mut tiny_skia::Pixmap) {
             continue;
         }
         let (mut r, mut g, mut b, a) = (u32::from(r), u32::from(g), u32::from(b), u32::from(a));
-        if night {
-            (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
+        if tenths != 10 {
+            let dim = |c: u32| (c * tenths + 5) / 10;
+            (r, g, b) = (dim(r), dim(g), dim(b));
         }
         if a == 255 {
             px.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
@@ -485,6 +497,10 @@ impl ChartSource for MbTilesChart {
     /// `None` if the database cannot be read.
     fn tile_count(&self) -> Option<u64> {
         *self.tile_count.get_or_init(|| self.count_tiles().ok())
+    }
+
+    fn is_overlay_pack(&self) -> bool {
+        self.overlay
     }
 
     fn coarsest_scale(&self) -> u32 {

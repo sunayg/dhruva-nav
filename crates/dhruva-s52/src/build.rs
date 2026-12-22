@@ -93,7 +93,7 @@ use crate::{
 use dhruva_core::{
     Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat, wrap_offsets,
 };
-use dhruva_s57::{Feature, Geometry, PreparedCell};
+use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
@@ -757,11 +757,21 @@ struct Builder<'a> {
     /// Positions (latitude, longitude bits) of the lights whose text is
     /// drawn: only the first light at a position gets text.
     lit_texts: HashSet<(u64, u64)>,
+    /// Where the cell being built came from.
+    source: CellSource,
     /// How far from its line a complex-line repeat can reach, in tile
     /// units: the library's largest distance of a drawing's point from
     /// its pivot.
     lc_reach: f64,
 }
+
+/// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
+/// `LIT*`, `BCN*` and `BOY*` (case as written: they are CM93's own).
+const CM93_ATONS: [&str; 5] = ["TOWERS", "_slgto", "_boygn", "_bcngn", "_extgn"];
+
+/// Classes whose text OpenCPN leaves out for CM93 (`s52plib.cpp`
+/// 2397-2414): the CM93 database has its own `_texto` objects.
+const CM93_NO_TEXT: [&str; 4] = ["BUAARE", "SEAARE", "LNDRGN", "LNDARE"];
 
 /// What kind of aid to navigation a feature is, for the text switches.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -775,15 +785,21 @@ enum Aton {
 
 /// OpenCPN's aids to navigation (`s57chart.cpp` 4277-4284): point
 /// features whose class starts with `LIT` (LIGHTS, LITFLT, LITVES), `BCN`
-/// or `BOY`. Of those, LIGHTS is a light (`s52plib.cpp` 2378).
-fn aton(f: &Feature) -> Option<Aton> {
+/// or `BOY`. Of those, LIGHTS is a light (`s52plib.cpp` 2378). In a CM93
+/// cell `TOWERS`, `_slgto`, `_boygn`, `_bcngn` and `_extgn` are aids too
+/// (`cm93.cpp` 2300-2316).
+fn aton(f: &Feature, source: CellSource) -> Option<Aton> {
     let Geometry::Point(p) = f.geometry else {
         return None;
     };
     let c = f.class.to_ascii_uppercase();
     if c.starts_with("LIGHTS") {
         Some(Aton::Light(p))
-    } else if c.starts_with("LIT") || c.starts_with("BCN") || c.starts_with("BOY") {
+    } else if c.starts_with("LIT")
+        || c.starts_with("BCN")
+        || c.starts_with("BOY")
+        || (source == CellSource::Cm93 && CM93_ATONS.iter().any(|a| f.class.starts_with(a)))
+    {
         Some(Aton::Other)
     } else {
         None
@@ -806,6 +822,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         sections: Vec::new(),
         seq: 0,
         lit_texts: HashSet::new(),
+        source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
     };
     // One entry per raster ring: its chart's scale and the ring.
@@ -833,7 +850,8 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     let mut finer: Vec<Cover> = Vec::new();
     for cell in cells.iter().rev() {
         // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
-        let scale = cell.cell.scale();
+        // A CM93 cell ranks under every other chart (`CM93_RANK`).
+        let scale = cell.cell.rank_scale();
         // Rasters more detailed than this cell win over it.
         let wins = |s: u32| s < scale;
         let mut covered = finer.clone();
@@ -980,6 +998,7 @@ impl Builder<'_> {
 
     fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
+        self.source = cell.cell.source;
         let near = self.fr.bounds(BUFFER);
         let reach = (LIGHT_REACH_MM * self.fr.units_per_mm)
             .max(BUFFER + self.lc_reach)
@@ -1174,7 +1193,12 @@ impl Builder<'_> {
                     ..
                 } => {
                     let Some(a) = anchor else { continue };
-                    if !self.text_shown(aton(f)) {
+                    // CM93 has its own `_texto` objects (`s52plib.cpp`
+                    // 2397-2414).
+                    if self.source == CellSource::Cm93 && CM93_NO_TEXT.contains(&f.class.as_str()) {
+                        continue;
+                    }
+                    if !self.text_shown(aton(f, self.source)) {
                         continue;
                     }
                     self.text(
@@ -1203,9 +1227,12 @@ impl Builder<'_> {
                     if let Shape::Point(c) = shape {
                         let colour = self.colours.get(&colour);
                         let width = self.width_px(width_units);
+                        // OpenCPN shrinks the arcs of a light with no SCAMIN
+                        // (CM93 has none), so they stay small on the ground.
+                        let shrink = self.source == CellSource::Cm93 && f.scamin.is_none();
                         self.arc(
                             c, radius_mm, from_deg, to_deg, colour, width, leg_mm, priority,
-                            section,
+                            section, shrink,
                         );
                     }
                 }
@@ -1281,6 +1308,7 @@ impl Builder<'_> {
                         bounds: f.bounds,
                         scamin: f.scamin,
                         strokes: None,
+                        area: None,
                     };
                     portray_lookup(&part, lookup, self.s, ctx)
                 }
@@ -1988,6 +2016,12 @@ impl Builder<'_> {
     /// CHBLK legs of that length run from the light along the sector
     /// limits (OpenCPN's LIGHTS06 legs, `LS(DASH,1,CHBLK)`); a full circle
     /// has none.
+    ///
+    /// With `shrink` (a CM93 light with no SCAMIN, `s52plib.cpp`
+    /// 7196-7215) the radius, the legs and the width are multiplied by
+    /// `x = clamp(1000 / radius_m, 0.5, 1)`, `radius_m` being the arc's
+    /// ground radius at the view scale, and the width is then at most a
+    /// tenth of the radius.
     #[allow(clippy::too_many_arguments)]
     fn arc(
         &mut self,
@@ -2000,11 +2034,27 @@ impl Builder<'_> {
         leg_mm: f32,
         priority: u8,
         section: usize,
+        shrink: bool,
     ) {
         let Some((start, sweep)) = sector(from_deg, to_deg) else {
             log::debug!("light sector {from_deg}..{to_deg} not drawn");
             return;
         };
+        let (mut radius_mm, mut leg_mm, mut width_px) = (radius_mm, leg_mm, width_px);
+        if shrink {
+            // The view scale is the one SCAMIN is judged at.
+            let radius_m = f64::from(radius_mm) / 1000.0 * self.scale;
+            let x = (1000.0 / radius_m).clamp(0.5, 1.0);
+            if x.is_finite() {
+                let x = x as f32;
+                radius_mm *= x;
+                leg_mm *= x;
+                width_px *= x;
+                // The width in pixels against the radius in pixels.
+                let radius_px = f64::from(radius_mm) * self.fr.px_per_mm;
+                width_px = width_px.min((radius_px / 10.0) as f32);
+            }
+        }
         let r = f64::from(radius_mm) * self.fr.units_per_mm;
         if r.is_finite() && r > 0.0 {
             let steps = (sweep / ARC_STEP_DEG).ceil().max(1.0) as usize;
@@ -2238,6 +2288,7 @@ mod tests {
             geometry: Geometry::Area(vec![ring]),
             scamin: None,
             strokes: None,
+            area: None,
         }
     }
 
@@ -2376,6 +2427,7 @@ mod tests {
             sections: Vec::new(),
             seq: 0,
             lit_texts: HashSet::new(),
+            source: CellSource::S57,
             lc_reach: 0.0,
         };
         b.sections.push(Section::default());

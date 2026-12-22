@@ -90,7 +90,26 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
     ChartKindDto.mbTiles => 'MBTiles',
     ChartKindDto.basemap => 'Base map',
     ChartKindDto.enc => 'S-57 vector',
+    ChartKindDto.cm93 => 'CM93 (not official)',
   };
+
+  /// The kind line, without the count.
+  static String _kindLine(ChartInfoDto c) => c.kind == ChartKindDto.cm93
+      ? _kind(c.kind)
+      : '${_kind(c.kind)} · 1:${c.scale}';
+
+  /// ` · 3 adjusted` for a CM93 set with adjusted areas, else null.
+  static String? _countText(ChartInfoDto c) =>
+      c.kind == ChartKindDto.cm93 && c.adjustedAreas > 0
+      ? ' · ${c.adjustedAreas} adjusted'
+      : null;
+
+  /// What a screen reader says for the kind line.
+  static String _kindLabel(ChartInfoDto c) {
+    final n = c.adjustedAreas;
+    if (c.kind != ChartKindDto.cm93 || n <= 0) return _kindLine(c);
+    return '${_kind(c.kind)}, $n ${n == 1 ? 'area' : 'areas'} adjusted';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -161,11 +180,40 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            Text(
-                              '${_kind(e.chart.kind)} · 1:${e.chart.scale}',
-                              style: sizes.rowDetail(text),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            Semantics(
+                              label: _kindLabel(e.chart),
+                              excludeSemantics: true,
+                              // The count is never cut: it scales down to
+                              // fit, and the kind gives way first.
+                              child: LayoutBuilder(
+                                builder: (context, box) => Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        _kindLine(e.chart),
+                                        style: sizes.rowDetail(text),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (_countText(e.chart) case final count?)
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: box.maxWidth * 0.6,
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            count,
+                                            style: sizes.rowDetail(text),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
                             Text(
                               e.folder,

@@ -794,6 +794,7 @@ fn real_clock_engine(dir: &TempDir) -> Arc<Engine> {
     let cfg = EngineConfig {
         no_tick_thread: true,
         no_tides: true,
+        storage_limited: false,
         ..EngineConfig::new(dir.path().join("data"), vec![])
     };
     let e = Engine::open(cfg).unwrap();

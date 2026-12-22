@@ -24,7 +24,6 @@ import '../tides/tide_layer.dart';
 import '../tides/tide_panel.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
-import '../tides/tides_layer_switch.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/marks_screen.dart';
@@ -37,6 +36,8 @@ import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
+import 'chart_sheet.dart';
+import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
@@ -129,6 +130,12 @@ class _ChartScreenState extends State<ChartScreen> {
     () => widget.mode,
     () => _chartsGeneration,
   );
+  late final EngineTileProvider _overlayTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+    layer: EngineTileLayer.overlayPacks,
+  );
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
@@ -144,6 +151,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Bumped when the chart set or the S-52 settings change (the engine
   /// sends chartsChanged for both), to rebuild the tile layers.
   int _chartsGeneration = 0;
+
+  /// Whether any overlay pack is on; the overlay tile layer is in the tree
+  /// only then. Read at start and on each chartsChanged.
+  bool _overlayPacksOn = false;
 
   PositionFixDto? _fix;
   FollowStatusDto? _follow;
@@ -176,7 +187,14 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The chart groups in order and the active one (null: all charts).
   List<ChartGroupDto> _groups = const [];
+
+  /// The automatic groups, one per chart folder, after the hand-made ones.
+  List<ChartGroupDto> _autoGroups = const [];
   String? _activeGroup;
+
+  /// Some charts are switched off for this session (the group button's
+  /// mark). Read at start and on each chartsChanged.
+  bool _chartsSwitched = false;
 
   /// Non-null while the chart is in route edit mode.
   RouteEdit? _edit;
@@ -203,6 +221,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _readState() {
+    _readOverlayPacks();
     _readGroups();
     _readS52RestoreError();
     _fix = widget.api.lastFix();
@@ -249,15 +268,21 @@ class _ChartScreenState extends State<ChartScreen> {
   void _readGroups() {
     try {
       _groups = widget.api.listChartGroups();
+      _autoGroups = widget.api.listAutoChartGroups();
       final active = widget.api.activeChartGroup();
-      _activeGroup = _groups.any((g) => g.id == active) ? active : null;
+      _activeGroup = _allGroups.any((g) => g.id == active) ? active : null;
+      _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
     }
   }
 
+  /// The hand-made groups, then the automatic ones: the order of the sheet
+  /// and of keys 1-9.
+  List<ChartGroupDto> get _allGroups => [..._groups, ..._autoGroups];
+
   String get _groupName {
-    for (final g in _groups) {
+    for (final g in _allGroups) {
       if (g.id == _activeGroup) return g.name;
     }
     return allChartsName;
@@ -265,13 +290,51 @@ class _ChartScreenState extends State<ChartScreen> {
 
   Future<void> _openGroups() async {
     _readGroups();
-    final choice = await showGroupSheet(
+    final LatLng centre;
+    final LatLngBounds bounds;
+    final int zoom;
+    if (_mapReady) {
+      final cam = _map.camera;
+      centre = cam.center;
+      bounds = cam.visibleBounds;
+      zoom = cam.zoom.round();
+    } else {
+      centre = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
+      bounds = LatLngBounds(
+        LatLng(centre.latitude - 0.1, centre.longitude - 0.1),
+        LatLng(centre.latitude + 0.1, centre.longitude + 0.1),
+      );
+      zoom = 10;
+    }
+    final choice = await showChartSheet(
       context,
-      groups: _groups,
+      api: widget.api,
       active: _activeGroup,
+      centre: centre,
+      bounds: bounds,
+      zoom: zoom,
+      tidePrefs: _tidePrefs,
     );
+    if (mounted) setState(_readGroups);
     if (choice == null || !mounted) return;
     _switchGroup(choice == allChartsChoice ? null : choice);
+  }
+
+  /// Why the active automatic group was dropped, once per notice.
+  void _sayGroupNotice() {
+    final GroupNoticeDto? notice;
+    try {
+      notice = widget.api.takeGroupNotice();
+    } on BridgeError {
+      return;
+    }
+    if (notice == null || !mounted) return;
+    _say(switch (notice.kind) {
+      GroupNoticeKind.gone =>
+        'Group ${notice.name} is gone: showing all charts',
+      GroupNoticeKind.unreadable =>
+        "Group ${notice.name} can't be read: showing all charts",
+    });
   }
 
   void _switchGroup(String? id) {
@@ -343,8 +406,9 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (_edit != null) return false;
     _readGroups();
-    if (n > _groups.length) return false;
-    _switchGroup(n == 0 ? null : _groups[n - 1].id);
+    final all = _allGroups;
+    if (n > all.length) return false;
+    _switchGroup(n == 0 ? null : all[n - 1].id);
     return true;
   }
 
@@ -385,6 +449,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _sub?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
+    _cm93Outline.dispose();
     _hover.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -434,15 +499,27 @@ class _ChartScreenState extends State<ChartScreen> {
         // tile layer renders afresh instead of reusing old-chart images.
         setState(() {
           _chartsGeneration++;
+          _readOverlayPacks();
           _readGroups();
           _readS52RestoreError();
         });
+        _sayGroupNotice();
       case EngineEventKind.dataChanged:
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
         _reloadMarks();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+    }
+  }
+
+  void _readOverlayPacks() {
+    try {
+      _overlayPacksOn = widget.api.overlayPacksOn();
+    } catch (e) {
+      // Fail safe: no overlay layer, the charts are unaffected.
+      debugPrint('Could not read the overlay packs: $e');
+      _overlayPacksOn = false;
     }
   }
 
@@ -741,6 +818,15 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _addEditPoint(LatLng at) => _edit?.add(at);
 
+  /// A context under the Scaffold, for sheets that sit on it.
+  final _bodyKey = GlobalKey();
+
+  /// The outline of the CM93 area being adjusted; null when none is.
+  final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
+
+  /// The open offset sheet, if any: Back closes it before anything else.
+  PersistentBottomSheetController? _cm93Sheet;
+
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
@@ -770,7 +856,32 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    await showChartObjectsSheet(context, found);
+    await showChartObjectsSheet(
+      context,
+      found,
+      onAdjust: (area) {
+        // Close the modal sheet first: nothing modal stays over the chart.
+        Navigator.of(context).pop();
+        final at = _bodyKey.currentContext;
+        if (at == null) return;
+        unawaited(
+          showCm93OffsetSheet(
+            at,
+            widget.api,
+            area,
+            _cm93Outline,
+            onOpened: (c) {
+              _cm93Sheet = c;
+              unawaited(
+                c.closed.then((_) {
+                  if (identical(_cm93Sheet, c)) _cm93Sheet = null;
+                }),
+              );
+            },
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _tapEditPoint(int i) async {
@@ -834,7 +945,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * while armed, go to the background and keep watching;
   /// * otherwise leave the app.
   void _onBack() {
-    if (_edit != null) {
+    if (_cm93Sheet case final sheet?) {
+      sheet.close();
+    } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {
       return;
@@ -908,7 +1021,6 @@ class _ChartScreenState extends State<ChartScreen> {
                 recording ? 'Stop recording' : 'Start recording',
                 _toggleRecording,
               ),
-              TidesLayerSwitch(prefs: _tidePrefs),
               item(Icons.anchor, 'Anchor', _openAnchor),
               item(Icons.settings, 'Settings', _openSettings),
             ],
@@ -1086,6 +1198,7 @@ class _ChartScreenState extends State<ChartScreen> {
         child: Scaffold(
           backgroundColor: theme.scaffoldBackgroundColor,
           body: Column(
+            key: _bodyKey,
             children: [
               ValueListenableBuilder<bool>(
                 valueListenable: widget.api.simulating,
@@ -1202,6 +1315,37 @@ class _ChartScreenState extends State<ChartScreen> {
                             mode: widget.mode,
                             generation: _chartsGeneration,
                           ),
+                          // See-through packs (type=overlay) above the vector
+                          // charts and below the tide and other overlays. Not
+                          // in the tree while no overlay pack is on.
+                          if (_overlayPacksOn)
+                            TileLayer(
+                              key: ValueKey((
+                                'overlayPacks',
+                                widget.mode,
+                                _chartsGeneration,
+                              )),
+                              tileProvider: _overlayTiles,
+                              maxNativeZoom: 20,
+                              tileDisplay: const TileDisplay.instantaneous(),
+                            ),
+                          ValueListenableBuilder<List<LatLng>?>(
+                            valueListenable: _cm93Outline,
+                            builder: (context, pts, _) => pts == null
+                                ? const SizedBox.shrink()
+                                : PolylineLayer(
+                                    polylines: [
+                                      Polyline(
+                                        points: _closed(pts),
+                                        strokeWidth: DhruvaSizes.of(context)
+                                            .outlineWidth,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      ),
+                                    ],
+                                  ),
+                          ),
                           if (_shownTrack != null)
                             TrackLayer(track: _shownTrack!),
                           TideStationsLayer(
@@ -1284,6 +1428,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             following: _following,
                             groupName: _groupName,
                             onGroup: _openGroups,
+                            groupMarked: _chartsSwitched,
                             onMenu: _openMenu,
                             onCycleMode: widget.onCycleMode,
                             onCentre: _onCentrePressed,
@@ -1717,3 +1862,7 @@ class _CrossPainter extends CustomPainter {
   @override
   bool shouldRepaint(_CrossPainter o) => o.color != color || o.width != width;
 }
+
+/// The outline as a closed ring: the first point is repeated at the end.
+List<LatLng> _closed(List<LatLng> pts) =>
+    pts.length > 1 && pts.first != pts.last ? [...pts, pts.first] : pts;

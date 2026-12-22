@@ -68,6 +68,41 @@ pub struct Feature {
     /// when no edge was left out and no edge has QUAPOS: then the geometry
     /// is stroked.
     pub strokes: Option<Vec<StrokePart>>,
+    /// Index into [`S57Cell::areas`] of the data area this feature is in.
+    #[serde(default)]
+    pub area: Option<u16>,
+}
+
+/// Where a cell came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CellSource {
+    #[default]
+    S57,
+    Cm93,
+}
+
+/// Rank scale of a CM93 cell: below every other chart.
+pub const CM93_RANK: u32 = u32::MAX - 1;
+/// Rank scale of a tile pack that cuts CM93: above CM93 only.
+pub const PACK_OVER_CM93_RANK: u32 = u32::MAX - 2;
+
+/// A data area of a cell (CM93): one patch of ground with its own position
+/// offset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellArea {
+    /// Stable key of the area, used to store its offset.
+    pub key: String,
+    /// Name shown to the user.
+    pub label: String,
+    /// The area's outer ring before any offset.
+    pub ring_raw: Vec<LatLon>,
+    pub mid_lat: f64,
+    /// (east, north) offset in metres, as applied.
+    pub offset_m: (f64, f64),
+    /// The chart's own WGS 84 shift, if it has one, as the offset that
+    /// applies it: ground metres (east, north), the same units and sign
+    /// as `offset_m`.
+    pub wgs_shift_m: Option<(f64, f64)>,
 }
 
 /// A cell: a base cell and the update files applied to it.
@@ -104,6 +139,12 @@ pub struct S57Cell {
     pub features: Vec<Feature>,
     /// Update files that were not applied, and why.
     pub update_issues: Vec<UpdateIssue>,
+    /// Where the cell was read from.
+    #[serde(default)]
+    pub source: CellSource,
+    /// Data areas (CM93); empty for an S-57 cell.
+    #[serde(default)]
+    pub areas: Vec<CellArea>,
 }
 
 /// A feature whose longitude span (followed point to point) reaches this
@@ -277,6 +318,7 @@ impl Builder<'_> {
             bounds,
             scamin,
             strokes,
+            area: None,
         };
         Some(feature)
     }
@@ -295,6 +337,15 @@ impl S57Cell {
             Self::NO_SCALE
         } else {
             self.compilation_scale
+        }
+    }
+
+    /// The scale to rank this cell by against other charts: [`CM93_RANK`]
+    /// for a CM93 cell, otherwise [`S57Cell::scale`].
+    pub fn rank_scale(&self) -> u32 {
+        match self.source {
+            CellSource::Cm93 => CM93_RANK,
+            CellSource::S57 => self.scale(),
         }
     }
 
@@ -438,6 +489,8 @@ impl S57Cell {
             bounds,
             features,
             update_issues,
+            source: CellSource::S57,
+            areas: Vec::new(),
         })
     }
 }

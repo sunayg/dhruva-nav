@@ -174,6 +174,58 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       });
 
+      testWidgets('groups_page_auto_$name', (tester) async {
+        asLinux();
+        api.autoGroups = [
+          const ChartGroupDto(
+            id: 'auto:/c/A',
+            name: 'A',
+            elements: [GroupElementDto(path: '/c/A', excluded: [])],
+          ),
+          const ChartGroupDto(
+            id: 'auto:/c/long',
+            name: 'A folder with a name far too long for one line on a phone',
+            elements: [GroupElementDto(path: '/c/long', excluded: [])],
+          ),
+        ];
+        for (final view in const [Size(800, 1600), Size(360, 640)]) {
+          await pumpIn(
+            tester,
+            density,
+            ChartGroupsScreen(api: api),
+            view: view,
+          );
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('copyAutoGroup_auto:/c/long')),
+            100,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(tester.takeException(), isNull, reason: '$view');
+          expectTargetsAtLeast(tester, min, 'auto groups $view');
+          final sizes = DhruvaSizes.forDensity(density);
+          for (final id in ['auto:/c/A', 'auto:/c/long']) {
+            expect(
+              tester.getSize(find.byKey(Key('copyAutoGroup_$id'))).height,
+              // Linux keeps the desktop's visual density (8 px off).
+              greaterThanOrEqualTo(linux ? min : sizes.button),
+              reason: id,
+            );
+            expect(
+              tester.getSize(find.byKey(Key('copyAutoGroup_$id'))).width,
+              greaterThanOrEqualTo(min),
+              reason: id,
+            );
+          }
+          expect(
+            tester.getSize(find.byKey(const Key('autoGroupsSwitch'))).height,
+            // Comfortable on Linux keeps the desktop's visual density,
+            // which takes 8 px off a tile: the floor is what holds.
+            greaterThanOrEqualTo(min),
+          );
+        }
+        debugDefaultTargetPlatformOverride = null;
+      });
+
       testWidgets('group_editor_$name', (tester) async {
         asLinux();
         for (final view in const [Size(800, 1600), Size(360, 640)]) {

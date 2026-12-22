@@ -12,7 +12,9 @@ use dhruva_s52::{
     DrawItem, DrawList, DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings,
     VectorRequest, build_draw_list, view_scale,
 };
-use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, S57Cell, open_prepared};
+use dhruva_s57::{
+    CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, PreparedCell, Prim, S57Cell, open_prepared,
+};
 use s57_writer::{BUOY, CellSpec, HOLE, SOUNDINGS, SQUARE, write_cell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -122,6 +124,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
         geometry,
         scamin: None,
         strokes: None,
+        area: None,
     }
 }
 
@@ -144,6 +147,8 @@ fn hand_cell_rings(scale: u32, rings: Vec<Vec<LatLon>>, features: Vec<Feature>) 
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -2717,6 +2722,8 @@ fn across_cell(scale: u32, ring: Vec<LatLon>, features: Vec<Feature>) -> Prepare
         features,
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -2852,6 +2859,8 @@ fn wide_feature_never_panics() {
         features: vec![land, line],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     for z in 0..=6u8 {
         for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
@@ -2908,6 +2917,8 @@ fn coverage_across_180_cuts_coarser_cell() {
         )],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     let fine = across_cell(10_000, across_ring(), vec![area("DEPARE")]);
     let t = tile_at(ll(-16.5, -179.95), 10);
@@ -3006,6 +3017,8 @@ fn world_wide_feature_draws_nothing() {
         covers_nothing: true,
         features: vec![land, line],
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     });
     for z in 0..=6u8 {
         for lon in [-170.0, -100.0, 0.0, 70.0, 179.9] {
@@ -3040,6 +3053,8 @@ fn covers_nothing_cell(scale: u32, features: Vec<Feature>) -> PreparedCell {
         covers_nothing: true,
         features,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -3709,6 +3724,8 @@ fn wide_across_cell(class: &str, attrs: &[(&str, &str)]) -> PreparedCell {
         features: vec![f],
         covers_nothing: false,
         update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::S57,
+        areas: Vec::new(),
     })
 }
 
@@ -3801,4 +3818,282 @@ fn pattern_grid_seamless_across_180() {
             );
         }
     }
+}
+
+// ---- CM93: rank under every chart, text, arcs and aids ----
+
+/// A CM93 cell (scale 1:7500, finer than any KAP here) by hand.
+fn cm93_cell(coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    PreparedCell::new(S57Cell {
+        name: "CM93TEST".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 7_500,
+        bounds: bounds_of(&coverage),
+        coverage: vec![coverage],
+        features,
+        covers_nothing: false,
+        update_issues: Vec::new(),
+        source: CellSource::Cm93,
+        areas: Vec::new(),
+    })
+}
+
+/// The same cell as an S-57 cell of the given scale.
+fn s57_cell(scale: u32, coverage: Vec<LatLon>, features: Vec<Feature>) -> PreparedCell {
+    hand_cell(scale, coverage, features)
+}
+
+/// A square in the units of `t`, from (x0, y0) to (x1, y1).
+fn unit_square(t: TileId, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<LatLon> {
+    vec![
+        at_units(t, x0, y0),
+        at_units(t, x0, y1),
+        at_units(t, x1, y1),
+        at_units(t, x1, y0),
+        at_units(t, x0, y0),
+    ]
+}
+
+fn named_buoy(at: LatLon, name: &str) -> Feature {
+    feature(
+        "BOYLAT",
+        Geometry::Point(at),
+        &[("CATLAM", "1"), ("COLOUR", "3"), ("OBJNAM", name)],
+    )
+}
+
+fn drawn_at(list: &DrawList, p: LatLon, t: TileId) -> bool {
+    let u = units(p, t);
+    symbols(list).iter().any(|(_, at)| near(*at, u, 1.0))
+}
+
+#[test]
+fn kap_cuts_cm93_whatever_scale() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let left = at_units(t, 1000.0, 2048.0);
+    let right = at_units(t, 3000.0, 2048.0);
+    let cell = cm93_cell(
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(left, "Left"), named_buoy(right, "Right")],
+    );
+    // A KAP of scale 1:1 000 000 over the left half.
+    let req = VectorRequest {
+        clip_out: vec![RasterClip {
+            scale: 1_000_000,
+            rings: vec![unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0)],
+        }],
+        ..named(t)
+    };
+    let list = build_draw_list(&[&cell], &req, lib());
+    assert!(!drawn_at(&list, left, t), "CM93 drawn under the KAP");
+    assert!(drawn_at(&list, right, t), "CM93 missing beside the KAP");
+    let texts = text_strings(&list);
+    assert!(!texts.iter().any(|s| s == "Left"), "{texts:?}");
+    assert!(texts.iter().any(|s| s == "Right"), "{texts:?}");
+}
+
+#[test]
+fn enc_coverage_cuts_cm93() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let left = at_units(t, 1000.0, 2048.0);
+    let right = at_units(t, 3000.0, 2048.0);
+    let cm93 = cm93_cell(
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(left, "Left"), named_buoy(right, "Right")],
+    );
+    let enc = s57_cell(
+        10_000,
+        unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0),
+        Vec::new(),
+    );
+    let list = build_draw_list(&[&cm93, &enc], &named(t), lib());
+    assert!(!drawn_at(&list, left, t), "CM93 drawn inside the ENC");
+    assert!(drawn_at(&list, right, t), "CM93 missing outside the ENC");
+}
+
+#[test]
+fn pack_rank_cuts_cm93_not_enc() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let left = at_units(t, 1000.0, 2048.0);
+    let right = at_units(t, 3000.0, 2048.0);
+    let cm93 = cm93_cell(
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(right, "Right")],
+    );
+    // An ENC over the left half only, with a buoy of its own.
+    let enc = s57_cell(
+        10_000,
+        unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0),
+        vec![named_buoy(left, "Enc")],
+    );
+    let req = VectorRequest {
+        clip_out: vec![RasterClip {
+            scale: PACK_OVER_CM93_RANK,
+            rings: vec![unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0)],
+        }],
+        ..named(t)
+    };
+    let list = build_draw_list(&[&cm93, &enc], &req, lib());
+    assert!(drawn_at(&list, left, t), "the ENC is cut by the pack");
+    assert!(!drawn_at(&list, right, t), "CM93 drawn under the pack");
+    let texts = text_strings(&list);
+    assert!(texts.iter().any(|s| s == "Enc"), "{texts:?}");
+    assert!(!texts.iter().any(|s| s == "Right"), "{texts:?}");
+}
+
+#[test]
+fn cm93_landarea_has_no_text_s57_has() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let c = at_units(t, 2048.0, 2048.0);
+    for class in ["LNDRGN", "LNDARE", "SEAARE", "BUAARE"] {
+        let area = |source_cm93: bool| {
+            let f = feature(
+                class,
+                Geometry::Area(vec![square(c, 0.0005)]),
+                &[("OBJNAM", "Some Name")],
+            );
+            let cov = square(c, 0.01);
+            let cell = if source_cm93 {
+                cm93_cell(cov, vec![f])
+            } else {
+                s57_cell(7_500, cov, vec![f])
+            };
+            let req = VectorRequest {
+                settings: with_text(true, true),
+                ..request(t)
+            };
+            text_strings(&build_draw_list(&[&cell], &req, lib()))
+        };
+        let s57 = area(false);
+        assert!(
+            s57.iter().any(|s| s.contains("Some Name")),
+            "{class}: S-57 has no text {s57:?}"
+        );
+        let cm93 = area(true);
+        assert!(cm93.is_empty(), "{class}: CM93 text {cm93:?}");
+    }
+}
+
+#[test]
+fn cm93_tower_is_aton() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let c = at_units(t, 2048.0, 2048.0);
+    for class in ["TOWERS", "_slgto", "_boygn", "_bcngn", "_extgn"] {
+        let attrs: &[(&str, &str)] = match class {
+            "_slgto" => &[("BOYSHP", "1"), ("COLOUR", "3"), ("OBJNAM", "Aid")],
+            _ => &[("OBJNAM", "Aid")],
+        };
+        let texts = |cm93: bool, show_names: bool| {
+            let f = feature(class, Geometry::Point(c), attrs);
+            let cov = square(c, 0.01);
+            let cell = if cm93 {
+                cm93_cell(cov, vec![f])
+            } else {
+                s57_cell(7_500, cov, vec![f])
+            };
+            let req = VectorRequest {
+                settings: S52Settings {
+                    show_names,
+                    ..other()
+                },
+                ..request(t)
+            };
+            text_strings(&build_draw_list(&[&cell], &req, lib()))
+        };
+        // Only the classes with a text in the library tell the two apart.
+        let s57 = texts(false, false);
+        if s57.is_empty() {
+            continue;
+        }
+        // An S-57 cell: not an aid, its name is drawn without the switch.
+        assert!(s57.iter().any(|s| s == "Aid"), "{class}: {s57:?}");
+        // A CM93 cell: an aid, its name needs the names switch.
+        assert!(texts(true, false).is_empty(), "{class}: aid name drawn");
+        assert!(
+            texts(true, true).iter().any(|s| s == "Aid"),
+            "{class}: no name with names on"
+        );
+    }
+    // The two classes the library does give a text.
+    let f = |class: &str| {
+        feature(
+            class,
+            Geometry::Point(c),
+            &[("BOYSHP", "1"), ("COLOUR", "3"), ("OBJNAM", "Aid")],
+        )
+    };
+    for class in ["TOWERS", "_slgto"] {
+        let cell = s57_cell(7_500, square(c, 0.01), vec![f(class)]);
+        let req = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        let v = text_strings(&build_draw_list(&[&cell], &req, lib()));
+        assert!(v.iter().any(|s| s == "Aid"), "{class} has no S-57 text");
+    }
+}
+
+/// The radius, from `c`, and the width, of the red line of `list`.
+fn red_arc(list: &DrawList, c: [f64; 2]) -> (f64, f32) {
+    let red = colour("LITRD");
+    let mut r = 0.0f64;
+    let mut width = 0.0f32;
+    for i in &list.items {
+        if let DrawItem::Line {
+            colour,
+            points,
+            width_px,
+            ..
+        } = i
+            && *colour == red
+        {
+            for p in points {
+                let (dx, dy) = (f64::from(p[0]) - c[0], f64::from(p[1]) - c[1]);
+                r = r.max((dx * dx + dy * dy).sqrt());
+            }
+            width = width.max(*width_px);
+        }
+    }
+    (r, width)
+}
+
+#[test]
+fn cm93_light_arc_shrinks_s57_does_not() {
+    let arc = |z: u8, cm93: bool, scamin: Option<u32>| {
+        let t = tile_at(ll(40.07, -73.95), z);
+        let c = at_units(t, 2048.0, 2048.0);
+        let mut light = feature(
+            "LIGHTS",
+            Geometry::Point(c),
+            &[("COLOUR", "3"), ("VALNMR", "20")],
+        );
+        light.scamin = scamin;
+        let cov = square(c, 0.5);
+        let cell = if cm93 {
+            cm93_cell(cov, vec![light])
+        } else {
+            s57_cell(7_500, cov, vec![light])
+        };
+        let list = build_draw_list(&[&cell], &request(t), lib());
+        red_arc(&list, units(c, t))
+    };
+    // The S-57 arc (16 mm for this light) is the same at every zoom.
+    let (s17, w_s17) = arc(17, false, None);
+    let r57 = s17;
+    assert!(r57 > 100.0, "no arc: {r57}");
+    // Zoom 10: the arc is kilometres of ground; x is 0.5.
+    let (s10, w_s10) = arc(10, false, None);
+    let (c10, w_c10) = arc(10, true, None);
+    assert!((s10 - r57).abs() < 1.0, "S-57 radius {s10}, want {r57}");
+    assert!((c10 - r57 / 2.0).abs() < 1.0, "CM93 radius {c10}");
+    assert!(w_c10 <= w_s10 && w_c10 <= (c10 / 16.0 / 10.0) as f32 + 0.01);
+    // Zoom 17: under a kilometre of ground; x is 1.
+    let (c17, w_c17) = arc(17, true, None);
+    assert!((c17 - s17).abs() < 0.01, "CM93 radius {c17}, S-57 {s17}");
+    assert_eq!(w_c17, w_s17);
+    // A light with a SCAMIN keeps its size, in CM93 as in S-57.
+    let (c10_scamin, _) = arc(10, true, Some(50_000_000));
+    assert!((c10_scamin - r57).abs() < 1.0, "{c10_scamin}");
 }

@@ -4,7 +4,10 @@
 mod s57_writer;
 
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
-use dhruva_s57::{Feature, Geometry, Prim, S57Cell, S57Error, StrokePart};
+use dhruva_s57::{
+    CM93_RANK, CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, Prim, S57Cell, S57Error,
+    StrokePart,
+};
 use s57_writer::{
     AROUND, BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
     UNKNOWN_ATTR, UNKNOWN_CLASS, cell_bytes, write_cell,
@@ -625,4 +628,31 @@ fn wide_feature_is_dropped() {
     }
     // The line is gone; the coastline class is not otherwise in the cell.
     assert!(c.features.iter().all(|f| f.class != "COALNE"));
+}
+
+fn bare_cell(source: CellSource, compilation_scale: u32) -> S57Cell {
+    let mut c = open(CellSpec::default());
+    c.source = source;
+    c.compilation_scale = compilation_scale;
+    c
+}
+
+#[test]
+fn rank_scale_of_cm93_is_below_every_chart() {
+    let cm93 = bare_cell(CellSource::Cm93, 7_500);
+    assert_eq!(cm93.rank_scale(), u32::MAX - 1);
+    let s57 = bare_cell(CellSource::S57, 0);
+    assert_eq!(s57.rank_scale(), S57Cell::NO_SCALE);
+    assert_eq!(bare_cell(CellSource::S57, 22_000).rank_scale(), 22_000);
+    const { assert!(PACK_OVER_CM93_RANK > S57Cell::NO_SCALE) };
+    const { assert!(PACK_OVER_CM93_RANK < CM93_RANK) };
+}
+
+#[test]
+fn s57_cells_read_as_s57_with_no_areas() {
+    let c = cell();
+    assert_eq!(c.source, CellSource::S57);
+    assert!(c.areas.is_empty());
+    assert!(!c.features.is_empty());
+    assert!(c.features.iter().all(|f| f.area.is_none()));
 }

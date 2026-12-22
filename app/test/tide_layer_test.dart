@@ -644,11 +644,11 @@ void main() {
       expect(find.byKey(const Key('tide_t1')), findsOneWidget);
     });
 
-    testWidgets('menu_switch_hides_layer_and_is_saved', (tester) async {
+    testWidgets('sheet_switch_hides_layer_and_is_saved', (tester) async {
       final store = _MemStore();
       final prefs = TidePrefsController(store: store);
       await pumpApp(tester, prefs: prefs);
-      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.tap(find.byKey(const Key('groupButton')));
       await tester.pumpAndSettle();
       final sw = find.byKey(const Key('tidesLayerSwitch'));
       expect(sw, findsOneWidget);

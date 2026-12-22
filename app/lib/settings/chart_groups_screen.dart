@@ -20,6 +20,8 @@ class ChartGroupsScreen extends StatefulWidget {
 
 class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
   List<ChartGroupDto> _groups = const [];
+  List<ChartGroupDto> _autoGroups = const [];
+  bool _autoOn = true;
   String? _error;
 
   EngineApi get _api => widget.api;
@@ -33,6 +35,8 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
   void _reload() {
     try {
       _groups = _api.listChartGroups();
+      _autoOn = _api.autoChartGroupsOn();
+      _autoGroups = _autoOn ? _api.listAutoChartGroups() : const [];
       _error = null;
     } catch (e) {
       _error = 'Could not read the chart groups: ${errorText(e)}';
@@ -94,6 +98,32 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
         _error = errorText(e);
       }
     });
+  }
+
+  void _setAuto(bool on) {
+    setState(() {
+      try {
+        _api.setAutoChartGroupsOn(on);
+        _reload();
+      } catch (e) {
+        _error = errorText(e);
+      }
+    });
+  }
+
+  void _copy(ChartGroupDto g) {
+    final messenger = ScaffoldMessenger.of(context);
+    String message;
+    try {
+      final copy = _api.copyAutoChartGroup(g.id);
+      message = 'Copied to my groups as ${copy.name}';
+    } catch (e) {
+      message = errorText(e);
+    }
+    setState(_reload);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _edit(ChartGroupDto g) async {
@@ -186,6 +216,69 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
                 ),
               ),
             ),
+          ],
+          const Divider(height: 1),
+          MergeSemantics(
+            child: InkWell(
+              key: const Key('autoGroupsSwitch'),
+              onTap: () => _setAuto(!_autoOn),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: sizes.tile),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Make a group for each chart folder',
+                          style: sizes.rowTitle(text),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      // Linux's tighter visual density would leave the
+                      // switch under the floor.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minWidth: sizes.button,
+                          minHeight: sizes.button,
+                        ),
+                        child: Switch(value: _autoOn, onChanged: _setAuto),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_autoOn && _autoGroups.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Text('From chart folders', style: text.titleMedium),
+            ),
+            for (final g in _autoGroups) ...[
+              const Divider(height: 1),
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: sizes.tile),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(g.name, style: sizes.rowTitle(text)),
+                      ),
+                      TextButton(
+                        key: Key('copyAutoGroup_${g.id}'),
+                        style: TextButton.styleFrom(
+                          minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                        ),
+                        onPressed: () => _copy(g),
+                        child: const Text('Copy to my groups'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ],
       ),

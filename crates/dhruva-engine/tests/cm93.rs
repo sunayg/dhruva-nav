@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The engine and CM93 sets: drawing, picking, bad cells and offsets.
+//! Sets are written by the test writer from made-up data.
+
+#[path = "../../dhruva-cm93/tests/support/cm93_writer.rs"]
+mod cm93_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cm93_writer::{CellWriter, write_set};
+use dhruva_charts::ChartKind;
+use dhruva_cm93::{Dictionary, Level, ReadContext, cell_index, cell_origin, cell_rel_path};
+use dhruva_core::{ColourMode, LatLon, lonlat_to_world_px};
+use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, ObjectsAt, Store};
+use dhruva_s52::{DrawList, LOGICAL_PX_PER_MM, Library, paint};
+use s57_writer::{BUOY, CellSpec, write_cell};
+use tempfile::TempDir;
+
+const M_COVR: u8 = 1;
+const BOYLAT: u8 = 6;
+const CATCOV: u8 = 12;
+const RECDAT: u8 = 6;
+/// Tile zoom everything is drawn and picked at. The walk from the finest
+/// level up still reaches the E cells.
+const Z: u8 = 15;
+
+fn dict_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict")
+}
+
+fn le(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// An E cell at `index`: one data area (nearly all of the cell, RECDAT
+/// 2015) and a buoy in the middle.
+fn cell_writer(index: u32, buoy: bool) -> CellWriter {
+    let mut w = CellWriter::new('E', index as i32);
+    let (lo, hi) = (2000u16, 63000u16);
+    let a = w.edge(&[(lo, lo), (lo, hi), (hi, hi)]);
+    let b = w.edge(&[(hi, hi), (hi, lo), (lo, lo)]);
+    let mut attrs = vec![CATCOV, 1, RECDAT];
+    attrs.extend(b"20150312\0");
+    w.object_n(M_COVR, 4 | 0x80, &le(&[2, a, b]), 2, &attrs);
+    if buoy {
+        let p = w.point2d(32000, 32000);
+        w.object(BOYLAT, 1, &le(&[p]), &[]);
+    }
+    w
+}
+
+/// The file's bytes.
+fn cell_bytes(index: u32, buoy: bool) -> Vec<u8> {
+    cell_writer(index, buoy).bytes()
+}
+
+/// The E cell holding the ENC test cell's buoy.
+fn home_index() -> u32 {
+    cell_index(BUOY.0, BUOY.1, Level::E)
+}
+
+/// Where the buoy of `cell_bytes(index, true)` is.
+fn buoy_at(index: u32) -> LatLon {
+    let dict = Dictionary::load(&dict_dir()).unwrap();
+    let off = |_: &str| (0.0, 0.0);
+    let ctx = ReadContext {
+        dict: &dict,
+        level: Level::E,
+        cell_index: index,
+        subcell: '0',
+        set_id: "x",
+        offsets: &off,
+    };
+    let cell = dhruva_cm93::read_cell(&cell_writer(index, true).raw(), &ctx).unwrap();
+    let f = cell
+        .cell
+        .features
+        .iter()
+        .find(|f| f.class == "BOYLAT")
+        .expect("buoy");
+    match &f.geometry {
+        dhruva_s57::Geometry::Point(p) => *p,
+        other => panic!("buoy is {other:?}"),
+    }
+}
+
+fn rel(index: u32, sub: char) -> String {
+    cell_rel_path(index, Level::E, sub)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn tile_at(p: LatLon, z: u8) -> (u8, u32, u32) {
+    let (x, y) = lonlat_to_world_px(p, z);
+    (z, (x / 256.0) as u32, (y / 256.0) as u32)
+}
+
+struct Fx {
+    _dir: TempDir,
+    data: PathBuf,
+    charts: PathBuf,
+    set: PathBuf,
+}
+
+/// A chart folder with a CM93 set of the given cell files (plus the ENC
+/// test cell when `enc`).
+fn fixture(cells: &[(String, Vec<u8>)], enc: bool) -> Fx {
+    let dir = TempDir::new().unwrap();
+    let charts = dir.path().join("charts");
+    let set = charts.join("cm93");
+    let v: Vec<(&str, Vec<u8>)> = cells.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    write_set(&set, false, &v);
+    // The writer finds the dictionary relative to the crate it is built
+    // into, so copy it from here.
+    for d in std::fs::read_dir(dict_dir()).unwrap() {
+        let d = d.unwrap();
+        std::fs::copy(d.path(), set.join(d.file_name())).unwrap();
+    }
+    if enc {
+        write_cell(&charts.join("DH5TEST1.000"), CellSpec::default());
+    }
+    Fx {
+        data: dir.path().join("data"),
+        charts,
+        set,
+        _dir: dir,
+    }
+}
+
+fn home_fixture(enc: bool) -> Fx {
+    fixture(
+        &[(rel(home_index(), '0'), cell_bytes(home_index(), true))],
+        enc,
+    )
+}
+
+fn config(f: &Fx) -> EngineConfig {
+    EngineConfig {
+        data_dir: f.data.clone(),
+        chart_dirs: vec![],
+        clock: None,
+        no_tick_thread: true,
+        prepared_cache_bytes: None,
+        no_tides: true,
+        storage_limited: false,
+    }
+}
+
+/// Open and make sure the chart folder is saved and scanned.
+fn open(f: &Fx) -> Engine {
+    let e = Engine::open(config(f)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    if e.chart_dirs() != vec![f.charts.clone()] {
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+    e
+}
+
+fn tile(e: &Engine, t: (u8, u32, u32)) -> Option<Arc<Vec<u8>>> {
+    e.vector_tile(t.0, t.1, t.2, LOGICAL_PX_PER_MM).unwrap()
+}
+
+fn pick(e: &Engine, at: LatLon, radius_px: f32) -> ObjectsAt {
+    e.objects_at(at, f64::from(Z), radius_px, LOGICAL_PX_PER_MM)
+        .unwrap()
+}
+
+fn cm93_errors(e: &Engine) -> Vec<(PathBuf, String)> {
+    e.chart_errors()
+        .into_iter()
+        .filter(|(_, m)| m.starts_with("CM93 cell skipped") || m.ends_with("more CM93 cells"))
+        .collect()
+}
+
+/// The area key of the home cell's area, found by tapping the buoy.
+fn home_area_key(e: &Engine) -> String {
+    let o = pick(e, buoy_at(home_index()), 16.0);
+    o.areas.first().expect("an area").key.clone()
+}
+
+#[test]
+fn cm93_tile_draws() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    assert!(e.charts().iter().any(|c| c.kind == ChartKind::Cm93));
+    let t = tile_at(buoy_at(home_index()), Z);
+    let bytes = tile(&e, t).expect("a CM93-only tile draws");
+    assert!(!bytes.is_empty());
+    // Away from the set's cells, nothing to draw.
+    let far = tile_at(
+        LatLon {
+            lat: 10.0,
+            lon: 10.0,
+        },
+        Z,
+    );
+    assert!(tile(&e, far).is_none());
+}
+
+#[test]
+fn one_corrupt_cell_set_still_draws() {
+    let idx = home_index();
+    let f = fixture(
+        &[
+            (rel(idx, '0'), cell_bytes(idx, true)),
+            (rel(idx, 'A'), b"not a cell at all".to_vec()),
+        ],
+        false,
+    );
+    let e = open(&f);
+    let rx = e.subscribe();
+    let t = tile_at(buoy_at(idx), Z);
+    let first = tile(&e, t).expect("the good cell still draws");
+    assert!(!first.is_empty());
+    let errs = cm93_errors(&e);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0]
+            .0
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with('A'),
+        "{errs:?}"
+    );
+    assert!(errs[0].1.starts_with("CM93 cell skipped: "), "{errs:?}");
+    assert_eq!(
+        e.cached_vector_tiles(),
+        1,
+        "a bad cell does not block caching"
+    );
+    let changed = rx
+        .try_iter()
+        .filter(|ev| *ev == EngineEvent::ChartsChanged)
+        .count();
+    assert_eq!(changed, 1);
+    // A second draw of a new key (other px/mm) with the same cells reads no
+    // cell file again, and reports nothing new.
+    let loads = e.cm93_loads();
+    assert!(loads > 0, "the first draw read files");
+    let again = e
+        .vector_tile(t.0, t.1, t.2, LOGICAL_PX_PER_MM * 1.5)
+        .unwrap();
+    assert!(again.is_some());
+    assert_eq!(e.cached_vector_tiles(), 2);
+    assert_eq!(e.cm93_loads(), loads);
+    assert_eq!(cm93_errors(&e).len(), 1);
+    // The set is not hidden by it.
+    assert!(e.charts().iter().any(|c| c.kind == ChartKind::Cm93));
+}
+
+#[test]
+fn deleted_set_folder_caps_errors() {
+    // 20 x 15 cells, one tile each. The files are found while the folder is
+    // there (the answers are remembered), then the folder goes, and an
+    // offset save makes every cell load again.
+    let origin = cell_index(40.0, -74.0, Level::E);
+    let (lat0, lon0) = cell_origin(origin, Level::E);
+    let step = 1.0 / 3.0;
+    let mut cells = Vec::new();
+    let mut tiles = Vec::new();
+    for i in 0..15 {
+        for j in 0..20 {
+            let at = LatLon {
+                lat: lat0 + (f64::from(i) + 0.5) * step,
+                lon: lon0 + (f64::from(j) + 0.5) * step,
+            };
+            let idx = cell_index(at.lat, at.lon, Level::E);
+            cells.push((rel(idx, '0'), cell_bytes(idx, false)));
+            tiles.push(tile_at(at, Z));
+        }
+    }
+    let f = fixture(&cells, false);
+    let e = open(&f);
+    for t in &tiles {
+        assert!(tile(&e, *t).is_some(), "{t:?} draws before the delete");
+    }
+    assert!(cm93_errors(&e).is_empty());
+    // Any area key of the set will do for a save: take the first cell's.
+    let key = {
+        let set_id = std::fs::canonicalize(&f.set).unwrap();
+        let idx = cell_index(lat0 + step / 2.0, lon0 + step / 2.0, Level::E);
+        format!("{}|E{:08}0#0", set_id.display(), idx)
+    };
+    std::fs::remove_dir_all(&f.set).unwrap();
+    // The first draws after the delete: no panic, no slow retries.
+    e.set_cm93_offset(&key, 1.0, 0.0).unwrap();
+    for t in &tiles {
+        let _ = tile(&e, *t);
+    }
+    // And again: nothing new is listed.
+    for t in &tiles {
+        let _ = tile(&e, *t);
+    }
+    let errs = cm93_errors(&e);
+    assert!(errs.len() <= 201, "{} lines", errs.len());
+    assert!(errs.len() >= 200, "{} lines", errs.len());
+    let last = errs.last().unwrap();
+    assert_eq!(last.1, "and 100 more CM93 cells");
+    assert_eq!(last.0, f.set);
+    let mut paths: Vec<_> = errs.iter().map(|(p, _)| p.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), errs.len(), "no cell listed twice");
+}
+
+#[test]
+fn offset_moves_next_draw() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    let t = tile_at(at, Z);
+    let before = tile(&e, t).unwrap();
+    let key = home_area_key(&e);
+    // 2 px is about 7 m at this zoom.
+    assert!(
+        pick(&e, at, 2.0)
+            .objects
+            .iter()
+            .any(|o| o.class == "BOYLAT")
+    );
+    let rx = e.subscribe();
+    e.set_cm93_offset(&key, 100.0, 0.0).unwrap();
+    assert!(rx.try_iter().any(|ev| ev == EngineEvent::ChartsChanged));
+    let after = tile(&e, t).unwrap();
+    assert_ne!(before, after, "the feature moved in the very next draw");
+    let moved = LatLon {
+        lat: at.lat,
+        lon: at.lon + 100.0 / (111_320.0 * at.lat.to_radians().cos()),
+    };
+    let there = pick(&e, moved, 2.0);
+    assert!(
+        there.objects.iter().any(|o| o.class == "BOYLAT"),
+        "{there:?}"
+    );
+    assert_eq!(there.areas[0].east_m, 100.0);
+    assert!(
+        pick(&e, at, 2.0)
+            .objects
+            .iter()
+            .all(|o| o.class != "BOYLAT")
+    );
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+    // Reset: back to the first drawing, and the setting is gone.
+    e.set_cm93_offset(&key, 0.0, 0.0).unwrap();
+    assert_eq!(tile(&e, t).unwrap(), before);
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 0);
+}
+
+#[test]
+fn offset_survives_restart() {
+    let f = home_fixture(false);
+    let at = buoy_at(home_index());
+    let moved = LatLon {
+        lat: at.lat + 50.0 / 111_320.0,
+        lon: at.lon,
+    };
+    {
+        let e = open(&f);
+        let key = home_area_key(&e);
+        e.set_cm93_offset(&key, 0.0, 50.0).unwrap();
+        assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+    }
+    let e = open(&f);
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+    let there = pick(&e, moved, 2.0);
+    assert!(
+        there.objects.iter().any(|o| o.class == "BOYLAT"),
+        "{there:?}"
+    );
+    assert_eq!(there.areas[0].north_m, 50.0);
+}
+
+#[test]
+fn unreadable_offsets_count_as_none() {
+    let f = home_fixture(false);
+    let at = buoy_at(home_index());
+    let key = {
+        let e = open(&f);
+        home_area_key(&e)
+    };
+    let set_id = key.split('|').next().unwrap().to_string();
+    {
+        let store = Store::open(&f.data.join("dhruva.sqlite")).unwrap();
+        store
+            .set_setting(&format!("cm93_offsets/{set_id}"), "{not json")
+            .unwrap();
+    }
+    let e = open(&f);
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 0);
+    let o = pick(&e, at, 2.0);
+    assert!(
+        o.objects.iter().any(|o| o.class == "BOYLAT"),
+        "the chart still works"
+    );
+}
+
+#[test]
+fn save_during_draw_not_cached_stale() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    let t = tile_at(at, Z);
+    let key = home_area_key(&e);
+    assert!(tile(&e, t).is_some());
+    assert_eq!(e.cached_vector_tiles(), 1);
+    // A draw that started now ...
+    let g = e.chart_generation();
+    // ... and a save that lands before it finishes.
+    e.set_cm93_offset(&key, 30.0, 0.0).unwrap();
+    assert!(e.chart_generation() > g);
+    assert_eq!(e.cached_vector_tiles(), 0);
+    let late = e
+        .vector_tile_at_generation(t.0, t.1, t.2, LOGICAL_PX_PER_MM, g)
+        .unwrap();
+    assert!(late.is_some(), "the late draw still answers");
+    assert_eq!(e.cached_vector_tiles(), 0, "but is not kept");
+    // A draw under the current generation is kept.
+    assert!(tile(&e, t).is_some());
+    assert_eq!(e.cached_vector_tiles(), 1);
+}
+
+#[test]
+fn offset_clamped_and_non_finite_refused() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let key = home_area_key(&e);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            e.set_cm93_offset(&key, bad, 0.0),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            e.set_cm93_offset(&key, 0.0, bad),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+    assert!(matches!(
+        e.set_cm93_offset("nowhere|E000000000#0", 1.0, 1.0),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 0, "nothing was saved");
+    e.set_cm93_offset(&key, 20_000.0, -20_000.0).unwrap();
+    let at = buoy_at(home_index());
+    let moved = LatLon {
+        lat: at.lat - 10_000.0 / 111_320.0,
+        lon: at.lon + 10_000.0 / (111_320.0 * at.lat.to_radians().cos()),
+    };
+    let o = pick(&e, moved, 8.0);
+    let a = &o.areas[0];
+    assert_eq!((a.east_m, a.north_m), (10_000.0, -10_000.0));
+    // A trial outline clamps too, and a non-finite one is nothing.
+    let ring = e.cm93_area_outline(&key, 0.0, 0.0).expect("outline");
+    let moved = e.cm93_area_outline(&key, 99_999.0, 0.0).expect("outline");
+    let same = e.cm93_area_outline(&key, 10_000.0, 0.0).expect("outline");
+    assert_eq!(moved, same);
+    assert_ne!(ring, same);
+    assert!(e.cm93_area_outline(&key, f64::NAN, 0.0).is_none());
+    assert!(e.cm93_area_outline("nowhere|x", 0.0, 0.0).is_none());
+}
+
+#[test]
+fn objects_carry_area_and_source_label() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let o = pick(&e, buoy_at(home_index()), 16.0);
+    let cell = o.cell.as_ref().expect("a cell");
+    let label = cell.source_label.as_deref().expect("a source label");
+    assert!(
+        label.starts_with("CM93 (not official), E ") && label.ends_with(", 2015"),
+        "{label}"
+    );
+    let buoy = o
+        .objects
+        .iter()
+        .find(|o| o.class == "BOYLAT")
+        .expect("buoy");
+    let area = &o.areas[buoy.area.expect("the buoy has an area")];
+    assert!(area.label.starts_with("E "), "{}", area.label);
+    assert_eq!(area.scale, 50_000);
+    assert_eq!(area.year, 2015);
+    assert_eq!((area.east_m, area.north_m), (0.0, 0.0));
+    assert!(area.key.contains('|'));
+    assert!(e.cm93_area_outline(&area.key, 0.0, 0.0).is_some());
+}
+
+#[test]
+fn enc_over_cm93_pick_returns_enc() {
+    let f = home_fixture(true);
+    let e = open(&f);
+    assert!(e.charts().iter().any(|c| c.kind == ChartKind::Cm93));
+    let o = e
+        .objects_at(
+            LatLon {
+                lat: BUOY.0,
+                lon: BUOY.1,
+            },
+            17.0,
+            16.0,
+            LOGICAL_PX_PER_MM,
+        )
+        .unwrap();
+    let cell = o.cell.as_ref().expect("a cell");
+    assert_eq!(cell.name, "DH5TEST1");
+    assert_eq!(cell.source_label, None);
+    assert!(o.areas.is_empty());
+    assert!(o.objects.iter().all(|o| o.area.is_none()));
+}
+
+#[test]
+fn cm93_night_tile_no_white() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let t = tile_at(buoy_at(home_index()), Z);
+    let bytes = tile(&e, t).expect("a CM93 tile");
+    let list = DrawList::decode(&bytes).unwrap();
+    assert!(!list.items.is_empty(), "something to paint");
+    let mut canvas = tiny_skia::Pixmap::new(256, 256).unwrap();
+    canvas.fill(tiny_skia::Color::BLACK);
+    paint(
+        &list,
+        Library::builtin(),
+        ColourMode::Night,
+        LOGICAL_PX_PER_MM,
+        &mut canvas,
+    );
+    let lit = canvas
+        .pixels()
+        .iter()
+        .filter(|p| p.red() > 0 || p.green() > 0 || p.blue() > 0)
+        .count();
+    assert!(lit > 0, "the tile paints something at Night");
+    let white = canvas
+        .pixels()
+        .iter()
+        .filter(|p| p.red() >= 0xF0 && p.green() >= 0xF0 && p.blue() >= 0xF0)
+        .count();
+    assert_eq!(white, 0, "near-white pixels at Night");
+}
+
+#[test]
+fn cm93_only_folder_is_not_no_charts() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let inside = buoy_at(home_index());
+    assert!(e.group_covers(None, inside));
+    let groups = e.list_auto_chart_groups();
+    assert!(!groups.is_empty(), "the folder has an automatic group");
+    for g in groups {
+        assert!(e.group_covers(Some(&g.id), inside), "group {}", g.name);
+    }
+}
+
+#[test]
+fn unreadable_stored_offsets_are_not_overwritten_by_a_save() {
+    let f = home_fixture(false);
+    let (key, set_id) = {
+        let e = open(&f);
+        let k = home_area_key(&e);
+        let id = k.split('|').next().unwrap().to_string();
+        (k, id)
+    };
+    let setting = format!("cm93_offsets/{set_id}");
+    let garbage = "{not json, but a person may want to look at it";
+    {
+        let store = Store::open(&f.data.join("dhruva.sqlite")).unwrap();
+        store.set_setting(&setting, garbage).unwrap();
+    }
+    let e = open(&f);
+    let err = e.set_cm93_offset(&key, 5.0, 5.0).unwrap_err();
+    assert!(
+        !err.to_string().is_empty()
+            && !matches!(err, EngineError::InvalidInput(ref m) if m.is_empty()),
+        "{err}"
+    );
+    let store = Store::open(&f.data.join("dhruva.sqlite")).unwrap();
+    assert_eq!(
+        store.get_setting(&setting).unwrap().as_deref(),
+        Some(garbage)
+    );
+    // Drawing still works, with no offsets.
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 0);
+    assert!(
+        pick(&e, buoy_at(home_index()), 2.0)
+            .objects
+            .iter()
+            .any(|o| o.class == "BOYLAT")
+    );
+}
+
+#[test]
+fn save_during_rescan_is_not_lost() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    let key = home_area_key(&e);
+    let old_catalog_sets = e.charts().len();
+    // The rescan lands after the save found its set (in the old catalog)
+    // and before it saved: the new catalog read no offset.
+    e.set_cm93_offset_with(&key, 100.0, 0.0, &|| {
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+    })
+    .unwrap();
+    assert_eq!(e.charts().len(), old_catalog_sets);
+    let moved = LatLon {
+        lat: at.lat,
+        lon: at.lon + 100.0 / (111_320.0 * at.lat.to_radians().cos()),
+    };
+    let there = pick(&e, moved, 2.0);
+    assert!(
+        there.objects.iter().any(|o| o.class == "BOYLAT"),
+        "{there:?}"
+    );
+    assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+}
