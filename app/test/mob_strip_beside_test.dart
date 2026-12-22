@@ -177,7 +177,7 @@ void main() {
             // The MOB button stays tappable: the instruments leave the chart
             // room for it. (Not with insets and every strip up on 640 px: the
             // chart is then 72 px wide and the strips' column covers the
-            // button. That is the strips' width, not this strip: #68.)
+            // button. That is the strips' width, not this strip; a separate issue.)
             if (!insets) {
               expect(
                 find.byKey(const Key('mobButton')).hitTestable(),
