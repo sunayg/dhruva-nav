@@ -14,6 +14,7 @@ use crate::model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
     TrackPoint, TrackSummary, Waypoint,
 };
+use crate::safety_store::SAFETY_BUSY_TIMEOUT;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -262,8 +263,11 @@ struct TrackWalk {
 /// switch needs an exclusive lock and SQLite does not call the busy handler
 /// for it, so while another connection opens the same new file it is
 /// retried for up to the busy timeout.
-fn enable_wal(conn: &Connection) -> Result<String> {
-    let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+pub(crate) fn enable_wal(
+    conn: &Connection,
+    timeout: std::time::Duration,
+) -> rusqlite::Result<String> {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         // journal_mode returns a row, so query it rather than execute it.
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
@@ -273,7 +277,7 @@ fn enable_wal(conn: &Connection) -> Result<String> {
             {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            r => return Ok(r?),
+            r => return r,
         }
     }
 }
@@ -346,11 +350,6 @@ pub(crate) fn slow_rows(rows: usize) {
     }
 }
 
-/// How long a man-overboard save waits for a lock. Short, because it runs
-/// with the engine's `core` lock held and the alarm must not wait on a
-/// busy file.
-const MOB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
-
 /// Persistent storage in one SQLite file (WAL mode).
 ///
 /// `Send` but not `Sync`: the engine keeps it behind a `Mutex`.
@@ -372,7 +371,7 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let mode = enable_wal(&conn)?;
+        let mode = enable_wal(&conn, BUSY_TIMEOUT)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(EngineError::Store(format!(
                 "could not enable WAL (journal mode is {mode})"
@@ -1033,11 +1032,11 @@ impl Store {
         Ok(())
     }
 
-    /// Like `append_track_point`, but gives up after `MOB_BUSY_TIMEOUT`,
+    /// Like `append_track_point`, but gives up after `SAFETY_BUSY_TIMEOUT`,
     /// because the engine calls it with its `core` lock held. The normal
     /// timeout is put back on every path.
     pub fn append_track_point_quick(&self, id: Uuid, p: TrackPoint) -> Result<()> {
-        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
         let result = self.append_track_point(id, p);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
@@ -1409,12 +1408,12 @@ impl Store {
         Ok(())
     }
 
-    /// Like `set_setting`, but gives up after `MOB_BUSY_TIMEOUT` instead of
+    /// Like `set_setting`, but gives up after `SAFETY_BUSY_TIMEOUT` instead of
     /// waiting for the normal busy timeout. For the man-overboard save,
     /// which runs under the engine's `core` lock. The normal timeout is put
     /// back afterwards, also when the write failed.
     pub fn set_setting_quick(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
         let result = self.set_setting(key, value);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
@@ -1423,10 +1422,10 @@ impl Store {
     }
 
     /// Start a track and save its id under `key`, waiting for a busy file
-    /// only `MOB_BUSY_TIMEOUT`, because a press starts the track with the
+    /// only `SAFETY_BUSY_TIMEOUT`, because a press starts the track with the
     /// engine's `core` lock held. The normal timeout is put back on every path.
     pub fn start_recording_quick(&mut self, name: &str, key: &str) -> Result<Uuid> {
-        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
         let result = self.start_recording_tx(name, key);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
@@ -1467,7 +1466,7 @@ impl Store {
         // Under the engine's `core` lock: wait for a busy file only as
         // long as the MOB save does. A busy failure rolls back and leaves
         // the setting where it was.
-        self.conn.busy_timeout(MOB_BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
         let result = self.clear_mob_tx(marks, key, extra);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");

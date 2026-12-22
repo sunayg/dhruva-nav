@@ -9,6 +9,8 @@ pub mod mob;
 mod mob_sidecar;
 pub mod model;
 pub mod position;
+#[allow(dead_code)] // the engine starts using it in a later task
+mod safety_store;
 pub(crate) mod signal;
 pub mod store;
 pub mod tides;
@@ -32,6 +34,7 @@ pub use model::{
     TrackSummary, Waypoint,
 };
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
+pub use safety_store::SAFETY_FILE;
 pub use store::Store;
 pub use tides::TideSourceInfo;
 pub use variation::{ModelInfo, ModelSource, Variation, VariationSource};

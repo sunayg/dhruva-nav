@@ -108,6 +108,7 @@ use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, S
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
+use crate::safety_store::{KEY_ANCHOR, KEY_BOAT_GPS, KEY_MOB, KEY_MOB_UNREADABLE};
 use crate::store::Store;
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 
@@ -217,8 +218,6 @@ const DB_FILE: &str = "dhruva.sqlite";
 const PREPARED_DIR: &str = "prepared";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
-const KEY_ANCHOR: &str = "anchor";
-const KEY_BOAT_GPS: &str = "boat_gps";
 const KEY_CHART_DIRS: &str = "chart_dirs";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
@@ -230,9 +229,6 @@ const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
-const KEY_MOB: &str = "mob";
-/// A copy of an unreadable `mob` setting, made before any MOB write.
-const KEY_MOB_UNREADABLE: &str = "mob_unreadable";
 /// After a failed MOB save, or a failed start of the MOB track, the tick
 /// tries again no sooner than this.
 const MOB_SAVE_RETRY: Duration = Duration::seconds(10);
