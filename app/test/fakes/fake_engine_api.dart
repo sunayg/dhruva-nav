@@ -1792,7 +1792,10 @@ class FakeEngineApi extends EngineApi {
     final i = draftList.indexWhere((d) => d.id == id);
     if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such draft');
     if (!listEquals(draftList[i].hash, hash)) {
-      throw _plugErr(BridgeErrorKind.invalidInput, 'draft changed');
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'invalid input: draft changed',
+      );
     }
     draftList = List.of(draftList)..removeAt(i);
     approvedDrafts.add(id);

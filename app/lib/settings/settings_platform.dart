@@ -19,6 +19,12 @@ class PickerUnavailable implements Exception {
   final String detail;
 }
 
+/// The picked file is not of a type the plugin asked for.
+class PickerWrongType implements Exception {
+  const PickerWrongType(this.allowed);
+  final List<String> allowed;
+}
+
 /// The biggest plugin file: 256 MiB unpacked plus 16 MiB of zip, the
 /// engine's `MAX_PACKAGE_BYTES`. A bigger file is never read.
 const pluginPackageMaxBytes = (256 + 16) * 1024 * 1024;
@@ -89,7 +95,10 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     this._picker,
     this._filesPicker,
     this._pluginPicker,
+    Future<String?> Function(String title, List<String>? allowed)?
+    dataFilePicker,
   }) : _android = isAndroid ?? Platform.isAndroid,
+       _dataFilePicker = dataFilePicker ?? _dataFilePick,
        _sdkInt = sdkInt ?? _deviceSdk,
        _isGranted = isGranted ?? ((p) => p.isGranted),
        _request = request ?? ((p) async => (await p.request()).isGranted);
@@ -97,6 +106,11 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   final bool _android;
   final Future<String?> Function()? _picker;
   final Future<PickedPluginFile?> Function()? _pluginPicker;
+
+  /// Picks one file by path, limited to [allowed] extensions or any type
+  /// when null; for tests.
+  final Future<String?> Function(String title, List<String>? allowed)
+  _dataFilePicker;
 
   /// The picked paths (null where a file has none); for tests.
   final Future<List<String?>> Function()? _filesPicker;
@@ -217,18 +231,43 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     required String title,
     List<String> extensions = const [],
   }) async {
-    // Any failure means "no picker here", as for pickDirectory.
+    final allowed = [for (final e in extensions) e.toLowerCase()];
     try {
-      final custom = extensions.isNotEmpty;
-      return (await FilePicker.pickFile(
-        dialogTitle: title,
-        type: custom ? FileType.custom : FileType.any,
-        allowedExtensions: custom ? extensions : null,
-      ))?.path;
+      String? path;
+      if (allowed.isEmpty) {
+        path = await _dataFilePicker(title, null);
+      } else {
+        try {
+          path = await _dataFilePicker(title, allowed);
+        } catch (_) {
+          // Android may refuse an extension it knows no type for: ask for
+          // any file and check the extension below.
+          path = await _dataFilePicker(title, null);
+        }
+      }
+      if (path == null) return null;
+      if (allowed.isNotEmpty) {
+        final name = path.split('/').last;
+        final dot = name.lastIndexOf('.');
+        final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+        if (!allowed.contains(ext)) throw PickerWrongType(allowed);
+      }
+      return path;
+    } on PickerWrongType {
+      rethrow;
     } catch (e) {
       throw PickerUnavailable('$e');
     }
   }
+
+  static Future<String?> _dataFilePick(
+    String title,
+    List<String>? allowed,
+  ) async => (await FilePicker.pickFile(
+    dialogTitle: title,
+    type: allowed == null ? FileType.any : FileType.custom,
+    allowedExtensions: allowed,
+  ))?.path;
 
   @override
   bool get needsAllFilesAccess => _android;

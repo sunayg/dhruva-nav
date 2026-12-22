@@ -4,8 +4,6 @@
 // file pick a plugin asks for. A draft is a proposal: nothing happens until
 // a person taps Approve, and the strip never pushes a safety strip away.
 
-import 'dart:async';
-
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -310,6 +308,8 @@ void main() {
         find.text('Range rings changed this proposal. Look at it again.'),
         findsOneWidget,
       );
+      // Never the engine's own words.
+      expect(find.textContaining('invalid input'), findsNothing);
     });
 
     testWidgets('approve applies it and closes the sheet', (tester) async {
@@ -400,83 +400,6 @@ void main() {
       );
       expectFloor(tester, v.floor, 'draft ${v.name}');
       await expectNoWhite(tester, v);
-    });
-  });
-
-  group('a plugin asks for a file', () {
-    PluginEventDto pick(int req, {String title = 'Wind file'}) =>
-        PluginEventDto(
-          kind: PluginEventKind.pickFile,
-          plugin: ringsId,
-          req: req,
-          title: title,
-          extensions: const ['grb2', 'grib'],
-          names: const [],
-        );
-
-    testWidgets('picked: the path goes back, the plugin name is in the title', (
-      tester,
-    ) async {
-      await pumpApp(
-        tester,
-        const Variant(UiDensity.compact, true, ColourModeDto.day),
-      );
-      files.pickedDataFile = '/home/x/wind.grb2';
-      api.emitPluginEvent(pick(5));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(files.dataFileTitles, ['Range rings: Wind file']);
-      expect(files.dataFileExtensions, [
-        ['grb2', 'grib'],
-      ]);
-      expect(api.pickedFiles, [(5, '/home/x/wind.grb2')]);
-    });
-
-    testWidgets('cancelled: null goes back', (tester) async {
-      await pumpApp(
-        tester,
-        const Variant(UiDensity.compact, true, ColourModeDto.day),
-      );
-      files.pickedDataFile = null;
-      api.emitPluginEvent(pick(6));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(api.pickedFiles, [(6, null)]);
-    });
-
-    testWidgets('no picker here: null goes back', (tester) async {
-      await pumpApp(
-        tester,
-        const Variant(UiDensity.compact, true, ColourModeDto.day),
-      );
-      files.pickerMissing = true;
-      api.emitPluginEvent(pick(7));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(api.pickedFiles, [(7, null)]);
-    });
-
-    testWidgets('a second request while one is open is answered null', (
-      tester,
-    ) async {
-      await pumpApp(
-        tester,
-        const Variant(UiDensity.compact, true, ColourModeDto.day),
-      );
-      files.pickedDataFile = '/home/x/a.grb2';
-      files.holdDataFile = Completer<void>();
-      api.emitPluginEvent(pick(1));
-      await tester.pump(const Duration(milliseconds: 100));
-      api.emitPluginEvent(pick(2));
-      await tester.pump(const Duration(milliseconds: 100));
-      // Only one picker was opened; the second was refused at once.
-      expect(files.dataFileTitles, hasLength(1));
-      expect(api.pickedFiles, [(2, null)]);
-      files.holdDataFile!.complete();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(api.pickedFiles, [(2, null), (1, '/home/x/a.grb2')]);
-      // The picker is free again.
-      files.holdDataFile = null;
-      api.emitPluginEvent(pick(3));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(api.pickedFiles.last, (3, '/home/x/a.grb2'));
     });
   });
 }

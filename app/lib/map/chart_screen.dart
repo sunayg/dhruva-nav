@@ -262,6 +262,13 @@ class _ChartScreenState extends State<ChartScreen> {
   late final NoticeCenter _notices;
   late final PluginFilePicks _filePicks;
 
+  /// Fail-safe: a sound that may still be on counts as sounding.
+  bool _alarmSounding() =>
+      widget.watch.sounding ||
+      widget.watch.soundMayBeOn ||
+      widget.mob.sounding ||
+      widget.mob.soundMayBeOn;
+
   /// Proposals waiting for a yes, newest first.
   List<DraftDto> _drafts = const [];
 
@@ -275,16 +282,17 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       sound: widget.noticeSound ?? defaultNoticeSound(),
       // Fail-safe: a sound that may still be on counts as sounding.
-      alarmSounding: () =>
-          widget.watch.sounding ||
-          widget.watch.soundMayBeOn ||
-          widget.mob.sounding ||
-          widget.mob.soundMayBeOn,
+      alarmSounding: _alarmSounding,
       alarmChanges: Listenable.merge([widget.watch, widget.mob]),
     );
     _filePicks = PluginFilePicks(
       api: widget.api,
       platform: widget.settingsPlatform ?? DefaultSettingsPlatform(),
+      alarmSounding: _alarmSounding,
+      alarmChanges: Listenable.merge([widget.watch, widget.mob]),
+      say: (m) {
+        if (mounted) _say(m);
+      },
     );
     // There is no initial event for the current state, so it is read
     // directly; events() then only brings changes. Subscribe FIRST, then
@@ -577,6 +585,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _tides.dispose();
     _cm93Outline.dispose();
     _notices.dispose();
+    _filePicks.dispose();
     _draftOnChart.dispose();
     _hover.dispose();
     _edit?.dispose();
@@ -1565,6 +1574,7 @@ class _ChartScreenState extends State<ChartScreen> {
             widget.gpsOff,
             widget.api.simulating,
             _notices,
+            _filePicks,
           ]),
           builder: (context, page) => _SafetyStrips(
             simulating: widget.api.simulating.value,
@@ -1630,6 +1640,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   draft: _drafts.first,
                   more: _drafts.length - 1,
                   onShow: () => _showDraft(_drafts.first),
+                ),
+              if (_filePicks.pending.isNotEmpty && !_alarmSounding())
+                FilePickStrip(
+                  request: _filePicks.pending.first,
+                  more: _filePicks.pending.length - 1,
+                  busy: _filePicks.picking,
+                  onChoose: () =>
+                      unawaited(_filePicks.choose(_filePicks.pending.first)),
+                  onDismiss: () => _filePicks.dismiss(_filePicks.pending.first),
                 ),
               if (_notices.current case final n?)
                 NoticeBanner(notice: n, onClose: _notices.dismiss),

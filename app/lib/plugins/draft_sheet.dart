@@ -226,7 +226,11 @@ class _DraftSheetState extends State<_DraftSheet> {
       widget.say('Approved');
       _close();
     } on BridgeError catch (e) {
-      if (e.message == 'draft changed' || e.kind == BridgeErrorKind.notFound) {
+      // The bridge words it "invalid input: draft changed".
+      final changed =
+          e.kind == BridgeErrorKind.invalidInput &&
+          e.message.contains('draft changed');
+      if (changed || e.kind == BridgeErrorKind.notFound) {
         widget.say(
           '${widget.draft.sourceName} changed this proposal. '
           'Look at it again.',

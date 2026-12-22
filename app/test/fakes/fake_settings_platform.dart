@@ -81,6 +81,9 @@ class FakeSettingsPlatform implements SettingsPlatform {
   final dataFileExtensions = <List<String>>[];
   Completer<void>? holdDataFile;
 
+  /// When set, the plugin file picker throws it (after any hold).
+  Object? failDataFile;
+
   @override
   Future<String?> pickPluginDataFile({
     required String title,
@@ -92,6 +95,8 @@ class FakeSettingsPlatform implements SettingsPlatform {
     final hold = holdDataFile;
     if (hold != null) await hold.future;
     if (pickerMissing) throw const PickerUnavailable('no portal');
+    final fail = failDataFile;
+    if (fail != null) throw fail;
     return pickedDataFile;
   }
 

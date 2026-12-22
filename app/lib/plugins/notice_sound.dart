@@ -84,56 +84,74 @@ class DesktopNoticeSound implements NoticeSound {
 }
 
 /// Android: a player of its own on the notification stream, with no audio
-/// focus (a notice never takes the sound from a call or the alarm).
+/// focus (a notice never takes the sound from a call or the alarm). A fresh
+/// player id for every play, as the alarm does: the alarm's one-time
+/// audioplayers reset disposes every player, so an id kept from before it
+/// would be dead.
 class AndroidNoticeSound implements NoticeSound {
   AndroidNoticeSound({AudioplayersPlatformInterface? platform})
     : _p = platform ?? AudioplayersPlatformInterface.instance;
 
-  static const _id = 'dhruva-plugin-notice';
+  static const _idBase = 'dhruva-plugin-notice';
 
   final AudioplayersPlatformInterface _p;
-  bool _created = false;
+  int _next = 0;
   int _gen = 0;
+  String? _current;
+
+  Future<void> _drop(String? id) async {
+    if (id == null) return;
+    try {
+      await _p.dispose(id);
+    } catch (e) {
+      debugPrint('Notice sound: dispose failed: $e');
+    }
+  }
 
   @override
   Future<void> play() async {
     final gen = ++_gen;
+    final old = _current;
+    _current = null;
+    await _drop(old);
+    final id = '$_idBase-${_next++}';
     try {
-      if (!_created) {
-        await _p.create(_id);
-        _created = true;
-        await _p.setAudioContext(
-          _id,
-          AudioContext(
-            android: const AudioContextAndroid(
-              usageType: AndroidUsageType.notification,
-              contentType: AndroidContentType.sonification,
-              audioFocus: AndroidAudioFocus.none,
-            ),
+      await _p.create(id);
+      _current = id;
+      await _p.setAudioContext(
+        id,
+        AudioContext(
+          android: const AudioContextAndroid(
+            usageType: AndroidUsageType.notification,
+            contentType: AndroidContentType.sonification,
+            audioFocus: AndroidAudioFocus.none,
           ),
-        );
-        await _p.setReleaseMode(_id, ReleaseMode.release);
-      }
+        ),
+      );
+      await _p.setReleaseMode(id, ReleaseMode.release);
       final bytes = await rootBundle.load(noticeAsset);
       if (gen != _gen) return;
       await _p.setSourceBytes(
-        _id,
+        id,
         bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
         mimeType: 'audio/wav',
       );
       if (gen != _gen) return;
-      await _p.resume(_id);
+      await _p.resume(id);
     } catch (e) {
       debugPrint('Notice sound: $e');
+      if (_current == id) _current = null;
+      await _drop(id);
     }
   }
 
   @override
   Future<void> stop() async {
     _gen++;
-    if (!_created) return;
+    final id = _current;
+    if (id == null) return;
     try {
-      await _p.stop(_id);
+      await _p.stop(id);
     } catch (e) {
       debugPrint('Notice sound: stop failed: $e');
     }
