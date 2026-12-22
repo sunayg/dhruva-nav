@@ -4,12 +4,16 @@
 // live outline on the chart, Save / Cancel / Reset. Every test runs in both
 // UI sizes, as Android and as Linux, at phone width and at desktop width.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/cm93_offset_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -45,6 +49,22 @@ class _NullOutlineApi extends FakeEngineApi {
     double northM,
   ) async {
     if (refuse) return null;
+    return super.cm93AreaOutline(key, eastM, northM);
+  }
+}
+
+/// An engine whose next outline answer is held until [hold] completes.
+class _HeldApi extends FakeEngineApi {
+  Completer<List<LatLonDto>?>? hold;
+
+  @override
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  ) {
+    final h = hold;
+    if (h != null) return h.future;
     return super.cm93AreaOutline(key, eastM, northM);
   }
 }
@@ -253,6 +273,27 @@ void main() {
           expect(outline.value, first);
         });
 
+        testWidgets('late_outline_answer_after_close_is_dropped_$name', (
+          tester,
+        ) async {
+          asLinux();
+          final held = _HeldApi();
+          addTearDown(held.close);
+          await openSheet(tester, engine: held);
+          expect(outline.value, isNotNull);
+          final completer = Completer<List<LatLonDto>?>();
+          held.hold = completer;
+          await tapText(tester, step(_east, '+10'));
+          await tapText(tester, find.text('Cancel'));
+          // The sheet is still on screen, leaving; the answer comes late.
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(outline.value, isNull);
+          completer.complete([const LatLonDto(lat: 40, lon: -74)]);
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(outline.value, isNull);
+        });
+
         testWidgets('save_error_keeps_sheet_open_$name', (tester) async {
           asLinux();
           api.cm93OffsetError = 'disk full';
@@ -371,6 +412,97 @@ void main() {
       for (final view in const [Size(360, 740), Size(1280, 800)]) {
         final name =
             '${density.name}${linux ? '_on_linux' : ''}_${view.width.toInt()}';
+        // The chart screen with the offset sheet open on it.
+        Future<void> openFromChart(
+          WidgetTester tester, {
+          Offset by = const Offset(0, -80),
+        }) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
+          api.objectsAtResult = const ObjectsAtDto(
+            cell: cell,
+            objects: [wreck],
+            areas: [_area],
+          );
+          tester.view.physicalSize = view;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              initialMode: ColourModeDto.day,
+              initialSize: density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tapAt(tester.getCenter(find.byType(FlutterMap)) + by);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump(const Duration(milliseconds: 500));
+          final adjust = find.text('Adjust position');
+          await tester.ensureVisible(adjust);
+          await tester.pump();
+          await tester.tap(adjust);
+          await tester.pump();
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(milliseconds: 600));
+          }
+        }
+
+        testWidgets('back_closes_sheet_not_app_$name', (tester) async {
+          final calls = <String>[];
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            (call) async {
+              calls.add(call.method);
+              return null;
+            },
+          );
+          addTearDown(
+            () => tester.binding.defaultBinaryMessenger
+                .setMockMethodCallHandler(SystemChannels.platform, null),
+          );
+          await openFromChart(tester);
+          expect(find.byKey(_east), findsOneWidget);
+          expect(find.byType(PolylineLayer), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(milliseconds: 600));
+          }
+          expect(find.byKey(_east), findsNothing);
+          expect(find.byType(PolylineLayer), findsNothing);
+          expect(calls, isNot(contains('SystemNavigator.pop')));
+          expect(api.cm93OffsetCalls, isEmpty);
+          // A second Back, with nothing open, leaves the app as before.
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          expect(calls, contains('SystemNavigator.pop'));
+        });
+
+        testWidgets('keyboard_keeps_sheet_below_safety_strips_$name', (
+          tester,
+        ) async {
+          api.simulating.value = true;
+          await openFromChart(tester, by: Offset.zero);
+          // A keyboard 40% of the screen high, with a field in focus.
+          tester.view.viewInsets = FakeViewPadding(bottom: view.height * 0.4);
+          await tester.tap(find.byKey(_eastField));
+          await tester.pump(const Duration(milliseconds: 600));
+          final banner = tester.getRect(find.byType(SimulatorBanner));
+          final sheet = tester.getRect(find.byKey(const ValueKey('cm93Sheet')));
+          expect(banner.bottom, greaterThan(0));
+          expect(
+            sheet.top,
+            greaterThanOrEqualTo(banner.bottom),
+            reason: 'sheet $sheet, banner $banner',
+          );
+          expect(tester.takeException(), isNull);
+        });
+
         testWidgets('chart_screen_opens_sheet_from_object_sheet_$name', (
           tester,
         ) async {

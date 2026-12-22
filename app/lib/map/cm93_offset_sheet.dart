@@ -23,24 +23,38 @@ Future<void> showCm93OffsetSheet(
   BuildContext context,
   EngineApi api,
   Cm93AreaDto area,
-  ValueNotifier<List<LatLng>?> outline,
-) {
-  final maxHeight =
-      MediaQuery.sizeOf(context).height *
-      DhruvaSizes.of(context).sheetMaxScreenFraction;
+  ValueNotifier<List<LatLng>?> outline, {
+  void Function(PersistentBottomSheetController)? onOpened,
+}) {
+  // Set false the moment the sheet closes: an outline answer that comes
+  // later (the sheet is still leaving the screen) is dropped.
+  var open = true;
+  final token = _current = Object();
   late final PersistentBottomSheetController controller;
   controller = Scaffold.of(context).showBottomSheet(
     enableDrag: false,
-    constraints: BoxConstraints(maxHeight: maxHeight),
     (sheet) => Cm93OffsetSheet(
       api: api,
       area: area,
       outline: outline,
+      isOpen: () => open,
       onClose: () => controller.close(),
     ),
   );
-  return controller.closed.then((_) => outline.value = null);
+  onOpened?.call(controller);
+  return controller.closed.then((_) {
+    open = false;
+    // A newer sheet has taken over the outline: leave it alone.
+    if (identical(_current, token)) {
+      _current = null;
+      outline.value = null;
+    }
+  });
 }
+
+/// The latest sheet opened, so a sheet replaced by another does not clear
+/// the newer one's outline.
+Object? _current;
 
 int _clamp(int v) => v.clamp(-cm93OffsetLimitM, cm93OffsetLimitM);
 
@@ -50,12 +64,16 @@ class Cm93OffsetSheet extends StatefulWidget {
     required this.api,
     required this.area,
     required this.outline,
+    required this.isOpen,
     required this.onClose,
   });
 
   final EngineApi api;
   final Cm93AreaDto area;
   final ValueNotifier<List<LatLng>?> outline;
+
+  /// False once the sheet has been closed, even while it still animates out.
+  final bool Function() isOpen;
   final VoidCallback onClose;
 
   @override
@@ -112,7 +130,7 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
     } catch (_) {
       return; // The last outline stays.
     }
-    if (!mounted || seq != _seq || pts == null) return;
+    if (!mounted || !widget.isOpen() || seq != _seq || pts == null) return;
     widget.outline.value = [for (final p in pts) LatLng(p.lat, p.lon)];
   }
 
@@ -218,11 +236,11 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
           Row(
             children: [
               SizedBox(
-                width: 72,
+                width: sizes.offsetLabelWidth,
                 child: Text(label, style: theme.textTheme.titleMedium),
               ),
               SizedBox(
-                width: 120,
+                width: sizes.offsetFieldWidth,
                 child: TextField(
                   key: fieldKey,
                   controller: controller,
@@ -273,70 +291,38 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
       visualDensity: VisualDensity.standard,
       minimumSize: Size(sizes.smallButton, sizes.smallButton),
     );
-    return Material(
-      key: const ValueKey('cm93Sheet'),
-      color: theme.colorScheme.surface,
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (MobScope.maybeOf(context) != null)
-              Padding(
-                padding: EdgeInsets.only(right: sizes.gap, top: sizes.gapSmall),
-                child: const Align(
-                  alignment: Alignment.centerRight,
-                  child: MobHeaderButton(),
+    // Never taller than the allowed share of what the keyboard leaves, so
+    // the strips and the SIMULATOR banner at the top stay in view.
+    final media = MediaQuery.of(context);
+    final maxHeight =
+        (media.size.height - media.viewInsets.bottom) *
+        sizes.sheetMaxScreenFraction;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Material(
+        key: const ValueKey('cm93Sheet'),
+        color: theme.colorScheme.surface,
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (MobScope.maybeOf(context) != null)
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: sizes.gap,
+                    top: sizes.gapSmall,
+                  ),
+                  child: const Align(
+                    alignment: Alignment.centerRight,
+                    child: MobHeaderButton(),
+                  ),
                 ),
-              ),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        sizes.pagePad,
-                        sizes.gapSmall,
-                        sizes.pagePad,
-                        0,
-                      ),
-                      child: Text(
-                        'CM93 area ${area.label} · 1:${area.scale}',
-                        style: theme.textTheme.titleLarge,
-                      ),
-                    ),
-                    _row(
-                      context,
-                      rowKey: const ValueKey('cm93East'),
-                      fieldKey: const ValueKey('cm93EastField'),
-                      label: 'East',
-                      controller: _eastText,
-                      focus: _eastFocus,
-                      value: _east,
-                      isEast: true,
-                    ),
-                    _row(
-                      context,
-                      rowKey: const ValueKey('cm93North'),
-                      fieldKey: const ValueKey('cm93NorthField'),
-                      label: 'North',
-                      controller: _northText,
-                      focus: _northFocus,
-                      value: _north,
-                      isEast: false,
-                    ),
-                    if (wgs != null)
-                      Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: sizes.pagePad,
-                        ),
-                        child: Text(
-                          "Chart's own WGS 84 shift: $wgs",
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                      ),
-                    if (_error != null)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Padding(
                         padding: EdgeInsets.fromLTRB(
                           sizes.pagePad,
@@ -345,50 +331,94 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
                           0,
                         ),
                         child: Text(
-                          _error!,
-                          key: const ValueKey('cm93Error'),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.error,
-                          ),
+                          'CM93 area ${area.label} · 1:${area.scale}',
+                          style: theme.textTheme.titleLarge,
                         ),
                       ),
-                    Padding(
-                      padding: EdgeInsets.all(sizes.pagePad),
-                      child: Wrap(
-                        spacing: sizes.gap,
-                        runSpacing: sizes.gapSmall,
-                        children: [
-                          OutlinedButton(
-                            style: full(),
-                            onPressed: _saving
-                                ? null
-                                : () => _set(east: 0, north: 0),
-                            child: const Text('Reset to 0'),
-                          ),
-                          OutlinedButton(
-                            style: full(),
-                            onPressed: widget.onClose,
-                            child: const Text('Cancel'),
-                          ),
-                          FilledButton(
-                            style: FilledButton.styleFrom(
-                              visualDensity: VisualDensity.standard,
-                              minimumSize: Size(
-                                sizes.smallButton,
-                                sizes.smallButton,
-                              ),
-                            ),
-                            onPressed: _saving ? null : _save,
-                            child: const Text('Save'),
-                          ),
-                        ],
+                      _row(
+                        context,
+                        rowKey: const ValueKey('cm93East'),
+                        fieldKey: const ValueKey('cm93EastField'),
+                        label: 'East',
+                        controller: _eastText,
+                        focus: _eastFocus,
+                        value: _east,
+                        isEast: true,
                       ),
-                    ),
-                  ],
+                      _row(
+                        context,
+                        rowKey: const ValueKey('cm93North'),
+                        fieldKey: const ValueKey('cm93NorthField'),
+                        label: 'North',
+                        controller: _northText,
+                        focus: _northFocus,
+                        value: _north,
+                        isEast: false,
+                      ),
+                      if (wgs != null)
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: sizes.pagePad,
+                          ),
+                          child: Text(
+                            "Chart's own WGS 84 shift: $wgs",
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                      if (_error != null)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            sizes.pagePad,
+                            sizes.gapSmall,
+                            sizes.pagePad,
+                            0,
+                          ),
+                          child: Text(
+                            _error!,
+                            key: const ValueKey('cm93Error'),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      Padding(
+                        padding: EdgeInsets.all(sizes.pagePad),
+                        child: Wrap(
+                          spacing: sizes.gap,
+                          runSpacing: sizes.gapSmall,
+                          children: [
+                            OutlinedButton(
+                              style: full(),
+                              onPressed: _saving
+                                  ? null
+                                  : () => _set(east: 0, north: 0),
+                              child: const Text('Reset to 0'),
+                            ),
+                            OutlinedButton(
+                              style: full(),
+                              onPressed: widget.onClose,
+                              child: const Text('Cancel'),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.standard,
+                                minimumSize: Size(
+                                  sizes.smallButton,
+                                  sizes.smallButton,
+                                ),
+                              ),
+                              onPressed: _saving ? null : _save,
+                              child: const Text('Save'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

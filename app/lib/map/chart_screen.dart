@@ -824,6 +824,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The outline of the CM93 area being adjusted; null when none is.
   final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
 
+  /// The open offset sheet, if any: Back closes it before anything else.
+  PersistentBottomSheetController? _cm93Sheet;
+
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
@@ -861,7 +864,22 @@ class _ChartScreenState extends State<ChartScreen> {
         Navigator.of(context).pop();
         final at = _bodyKey.currentContext;
         if (at == null) return;
-        unawaited(showCm93OffsetSheet(at, widget.api, area, _cm93Outline));
+        unawaited(
+          showCm93OffsetSheet(
+            at,
+            widget.api,
+            area,
+            _cm93Outline,
+            onOpened: (c) {
+              _cm93Sheet = c;
+              unawaited(
+                c.closed.then((_) {
+                  if (identical(_cm93Sheet, c)) _cm93Sheet = null;
+                }),
+              );
+            },
+          ),
+        );
       },
     );
   }
@@ -927,7 +945,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * while armed, go to the background and keep watching;
   /// * otherwise leave the app.
   void _onBack() {
-    if (_edit != null) {
+    if (_cm93Sheet case final sheet?) {
+      sheet.close();
+    } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {
       return;
@@ -1317,7 +1337,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                     polylines: [
                                       Polyline(
                                         points: _closed(pts),
-                                        strokeWidth: 3,
+                                        strokeWidth: DhruvaSizes.of(context)
+                                            .outlineWidth,
                                         color: Theme.of(context)
                                             .colorScheme
                                             .primary,

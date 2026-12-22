@@ -144,6 +144,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
+    required this.offsetLabelWidth,
+    required this.offsetFieldWidth,
+    required this.outlineWidth,
     required this.gapSmall,
     required this.gap,
     required this.gapLarge,
@@ -199,6 +202,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
+    offsetLabelWidth: 72,
+    offsetFieldWidth: 120,
+    outlineWidth: 4,
     gapSmall: 8,
     gap: 12,
     gapLarge: 16,
@@ -254,6 +260,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
+    offsetLabelWidth: 64,
+    offsetFieldWidth: 104,
+    outlineWidth: 3,
     gapSmall: 4,
     gap: 8,
     gapLarge: 12,
@@ -349,6 +358,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
+
+  /// The CM93 offset sheet: the East/North label and number field widths,
+  /// and the line width of the area outline on the chart.
+  final double offsetLabelWidth;
+  final double offsetFieldWidth;
+  final double outlineWidth;
 
   /// Spacing between and around controls: small, normal, large.
   final double gapSmall;
