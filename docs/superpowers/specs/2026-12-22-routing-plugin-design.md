@@ -129,8 +129,11 @@ The newer engines, the vendor copy among them, are not ported.
 | Weather by plugin messages and memory pointers | `WeatherDataProvider.cpp` | Replaced by fields (§4) |
 | Configuration dialogs, plotting, report windows | `RouteMapOverlay.cpp`, `WeatherRouting.cpp` | No: Dhruva's own panel and layers (§8) |
 
-Defaults are the classic plugin's (W2 §3), except the step (§3.3): Newton, true
-wind angles 40…160 by 10 (24 headings a point), max diverted course 120°,
+Defaults for a new route are Dhruva's own; they are not the classic
+`DefaultConfiguration` (0…180 by 5, max diverted course 90°, checked at the
+tag, `WeatherRouting.cpp` line 3552), which the golden tests use. Apart from
+the step (§3.3) they are: Newton, true
+wind angles 40…160 by 10 (26 headings a point, both tacks), max diverted course 120°,
 max course angle 180°, max search angle 120°, max true and apparent wind
 50 kn, max swell 20 m, penalties 0, motor off, currents off.
 
