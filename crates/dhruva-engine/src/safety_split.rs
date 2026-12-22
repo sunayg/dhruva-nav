@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::error::EngineError;
-use crate::safety_store::SafetyStore;
+use crate::safety_store::{META_LOST, SafetyStore};
 use crate::store::Store;
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -26,7 +26,8 @@ pub enum SplitStep {
 /// What `split` found.
 pub(crate) struct SplitOutcome {
     /// Main was already paired with another safety store, so whatever the
-    /// old one held is gone. The caller fails safe.
+    /// old one held is gone (or an earlier open found that and nobody has
+    /// cleared the `lost` marker yet). The caller fails safe.
     pub safety_lost: bool,
     /// Both files were migrated but carried different store ids.
     #[allow(dead_code)] // the engine reports it in a later task
@@ -94,7 +95,8 @@ fn pair_main(safety: &SafetyStore, main: Option<&mut Store>) -> Result<SplitOutc
     }
     main.finish_safety_split(id)?;
     Ok(SplitOutcome {
-        safety_lost: false,
+        // Set by the engine that saw the loss, until its MOB is cleared.
+        safety_lost: safety.meta(META_LOST)?.is_some(),
         ids_differed,
     })
 }
@@ -137,10 +139,20 @@ fn copy_into_new(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?1)",
         params![Uuid::new_v4().to_string()],
     )?;
+    let stamp = now.to_rfc3339_opts(SecondsFormat::Secs, true);
     tx.execute(
         "INSERT INTO meta (key, value) VALUES ('migrated', ?1)",
-        params![now.to_rfc3339_opts(SecondsFormat::Secs, true)],
+        params![stamp],
     )?;
+    if paired {
+        // The loss is written in the same transaction that ends the "new"
+        // state: an engine that opens after it, or whose own split loses
+        // the race, still finds the loss and sounds.
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+            params![META_LOST, stamp],
+        )?;
+    }
     tx.commit()?;
     Ok(Copied::Done)
 }
@@ -305,6 +317,41 @@ mod tests {
             split(&mut safety, Some(&mut main), later, None).unwrap();
             assert_eq!(dumps(d.path()), first, "run {i}");
         }
+    }
+
+    #[test]
+    fn loss_is_recorded_with_the_copy_and_found_by_a_later_split() {
+        // Main is paired with a safety store that is gone.
+        let d = v4_folder();
+        {
+            let (mut safety, mut main) = open_both(d.path());
+            split(&mut safety, Some(&mut main), now(), None).unwrap();
+        }
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", d.path().join(SAFETY_FILE).display()));
+        }
+        let (mut safety, mut main) = open_both(d.path());
+        let out = split(&mut safety, Some(&mut main), now(), None).unwrap();
+        assert!(out.safety_lost);
+        assert_eq!(
+            safety.meta(META_LOST).unwrap().as_deref(),
+            Some("2026-12-22T10:00:00Z")
+        );
+        // Every later split still says so, until the marker is deleted.
+        let later = split(&mut safety, Some(&mut main), now(), None).unwrap();
+        assert!(later.safety_lost);
+        safety.delete_meta(META_LOST).unwrap();
+        let after = split(&mut safety, Some(&mut main), now(), None).unwrap();
+        assert!(!after.safety_lost);
+    }
+
+    #[test]
+    fn a_plain_migration_leaves_no_loss_marker() {
+        let d = v4_folder();
+        let (mut safety, mut main) = open_both(d.path());
+        let out = split(&mut safety, Some(&mut main), now(), None).unwrap();
+        assert!(!out.safety_lost);
+        assert_eq!(safety.meta(META_LOST).unwrap(), None);
     }
 
     #[test]

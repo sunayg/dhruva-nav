@@ -21,8 +21,11 @@ pub(crate) const OPENING_MESSAGE: &str = "Marks, routes and tracks are still ope
 pub(crate) const MISSING_NOTICE: &str =
     "Marks, routes and tracks file was missing; a new one was started.";
 
-/// How long a probe of the main file waits for a lock.
-const PROBE_BUSY: Duration = Duration::from_secs(5);
+/// How long a probe of the main file waits for a lock. Short: the probe
+/// is a read-only look, and a lock it cannot wait out is "locked", at once.
+/// With the open's own 5 s wait that keeps lock detection near 5 s in all,
+/// not 10.
+const PROBE_BUSY: Duration = Duration::from_millis(250);
 /// How long the second connection waits for a lock when it opens.
 const AUX_BUSY: Duration = Duration::from_secs(5);
 
@@ -80,7 +83,9 @@ pub(crate) enum MainOpen {
 /// connection, so a damaged one is never written to: nothing is moved,
 /// deleted or rewritten.
 pub(crate) fn open_main(path: &Path) -> MainOpen {
-    let existed = path.exists();
+    // An empty file is a file that is not there: SQLite starts it afresh,
+    // and the app says so.
+    let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
     if existed {
         match probe(path) {
             Ok(()) | Err(MainOpenError::Other(_)) => {}
@@ -212,6 +217,11 @@ impl Aux {
             return Err(EngineError::DataUnavailable(why));
         }
         let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        // `set_down` may have run between the check and the lock: it has
+        // closed the connection, and a new one must not be made now.
+        if let Some(why) = self.down().clone() {
+            return Err(EngineError::DataUnavailable(why));
+        }
         if guard.is_none() {
             *guard = Some(Store::open_existing(&self.path, AUX_BUSY)?);
         }
@@ -273,6 +283,53 @@ mod tests {
         );
         assert!(e.message.ends_with(". The file has not been changed."));
         assert_eq!(std::fs::read(&p).unwrap(), junk);
+    }
+
+    #[test]
+    fn aux_never_opens_a_connection_once_down() {
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        drop(Store::open(&p).unwrap());
+        let aux = std::sync::Arc::new(Aux::new(p, "not yet"));
+        aux.set_up();
+        // Hold the connection lock, so a caller passes the first check and
+        // waits at the lock; main then goes down before it gets the lock.
+        let held = aux.store.lock().unwrap();
+        let a = aux.clone();
+        let getter = std::thread::spawn(move || a.get().map(|_| ()));
+        std::thread::sleep(Duration::from_millis(200));
+        *aux.down() = Some("gone".to_string());
+        drop(held);
+        let got = getter.join().unwrap();
+        assert!(
+            matches!(&got, Err(EngineError::DataUnavailable(m)) if m == "gone"),
+            "{got:?}"
+        );
+        assert!(aux.store.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_probe_blocked_by_a_lock_says_locked_quickly() {
+        // A file in rollback-journal mode with an exclusive lock held
+        // blocks even a reader.
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(
+                "PRAGMA journal_mode=DELETE; CREATE TABLE t (x); INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
+        }
+        let holder = Connection::open(&p).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let t = std::time::Instant::now();
+        let MainOpen::Down(e) = open_main(&p) else {
+            panic!("a locked file opened");
+        };
+        assert!(!e.can_start_new, "a locked file is never replaced");
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        holder.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]

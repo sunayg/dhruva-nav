@@ -239,6 +239,7 @@ fn crash_at_each_split_step_keeps_watch_and_mob() {
         v4_folder(dir.path(), Some(&anchor), Some(&mob));
         let hooks = OpenHooks {
             stop_after: Some(step),
+            ..OpenHooks::default()
         };
         assert!(
             Engine::open_with_hooks(config(dir.path(), &clock), hooks).is_err(),
@@ -1843,4 +1844,567 @@ fn v4_keys_are_restored_when_main_opens_late() {
     releaser.join().unwrap();
     drop(e);
     assert_eq!(main_setting(&dir, "anchor"), None);
+}
+
+// Task 9: the safety file is missing, corrupt or locked at open. The engine
+// opens, sounds StateLost and shows the restore strips; it never starts
+// silent.
+
+const ANCHOR_LOST: &str = "Anchor watch state was lost. Arm again if needed.";
+const MOB_LOST: &str = "MOB STATE LOST ON RESTART \u{2014} mark again if still needed";
+const NEW_FILE_SECS: u64 = 25;
+
+fn safety_meta(dir: &TempDir, key: &str) -> Option<String> {
+    Connection::open(safety_path(dir))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+        .unwrap()
+}
+
+fn state_lost(a: &MobActive) -> bool {
+    a.causes
+        .iter()
+        .any(|c| c.cause == dhruva_engine::MobCause::StateLost)
+}
+
+fn remove_safety(dir: &TempDir) {
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", safety_path(dir).display()));
+    }
+}
+
+fn corrupt_safety(dir: &TempDir) {
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", safety_path(dir).display()));
+    }
+    let mut x: u64 = 0x1234_5678_9abc_def1;
+    let bytes: Vec<u8> = (0..9_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    std::fs::write(safety_path(dir), bytes).unwrap();
+}
+
+fn safety_bad_files(dir: &TempDir) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("dhruva-safety.sqlite.bad-")
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The engine sounds StateLost with the two strips set.
+fn assert_sounds_lost(e: &Engine, why: &str) {
+    let a = active(e.mob_state());
+    assert!(state_lost(&a), "StateLost is raised");
+    assert!(a.sounding, "and sounding");
+    assert!(a.marks.is_empty(), "no marks are invented");
+    let text = e.mob_restore_error().expect("the MOB strip is set");
+    assert_eq!(text, why);
+    assert_eq!(e.anchor_restore_error().as_deref(), Some(ANCHOR_LOST));
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert_eq!(e.boat_gps(), None);
+}
+
+/// A folder with an armed watch, Boat GPS and a MOB, plus old v4 keys
+/// planted in main as a restored backup would leave them.
+fn paired_folder_with_state() -> (TempDir, FakeClock) {
+    let anchor = anchor_json();
+    let mob = mob_json_after(1);
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    e.mark_mob();
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    for (k, v) in [("anchor", anchor.as_str()), ("mob", mob.as_str())] {
+        c.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [k, v])
+            .unwrap();
+    }
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES ('boat_gps', 'true')",
+        [],
+    )
+    .unwrap();
+    (dir, clock)
+}
+
+#[test]
+fn safety_corrupt_sounds_state_lost_and_keeps_bad() {
+    let (dir, clock) = paired_folder_with_state();
+    corrupt_safety(&dir);
+    let e = Engine::open(config(dir.path(), &clock)).expect("open succeeds");
+    let bad = safety_bad_files(&dir);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_sounds_lost(
+        &e,
+        &format!(
+            "{MOB_LOST} (the safety file could not be read; a copy is in {})",
+            bad[0].display()
+        ),
+    );
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    // Main's leftover keys are never used, and are cleaned out.
+    assert_sounds_lost(
+        &e,
+        &format!(
+            "{MOB_LOST} (the safety file could not be read; a copy is in {})",
+            bad[0].display()
+        ),
+    );
+    assert_eq!(main_setting(&dir, "anchor"), None);
+    assert_eq!(main_setting(&dir, "mob"), None);
+    assert_eq!(safety_value(&dir, "anchor"), None);
+    assert_eq!(safety_value(&dir, "mob"), None);
+    assert_eq!(safety_bad_files(&dir).len(), 1, "one .bad, once");
+    // The new file is usable: arming works.
+    e.set_boat_gps(true).unwrap();
+    assert_eq!(safety_value(&dir, "boat_gps").as_deref(), Some("true"));
+}
+
+#[test]
+fn safety_corrupt_twice_never_overwrites_an_older_bad_file() {
+    let (dir, clock) = paired_folder_with_state();
+    corrupt_safety(&dir);
+    drop(Engine::open(config(dir.path(), &clock)).unwrap());
+    let first = safety_bad_files(&dir);
+    assert_eq!(first.len(), 1);
+    let kept = std::fs::read(&first[0]).unwrap();
+    corrupt_safety(&dir);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    drop(e);
+    let both = safety_bad_files(&dir);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(std::fs::read(&first[0]).unwrap(), kept);
+}
+
+#[test]
+fn safety_missing_while_paired_sounds_state_lost() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    let e = Engine::open(config(dir.path(), &clock)).expect("open succeeds");
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_sounds_lost(
+        &e,
+        &format!("{MOB_LOST} (the safety file could not be read)"),
+    );
+    // Old keys in main are never taken up.
+    assert_eq!(safety_value(&dir, "anchor"), None);
+    assert_eq!(safety_value(&dir, "mob"), None);
+    assert_eq!(main_setting(&dir, "anchor"), None);
+    assert!(safety_bad_files(&dir).is_empty(), "nothing to keep");
+    // The loss is recorded, so another open sounds at once.
+    assert!(safety_meta(&dir, "lost").is_some());
+}
+
+#[test]
+fn fresh_install_does_not_sound() {
+    let (dir, clock, e) = setup();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.mob_restore_error(), None);
+    assert_eq!(e.anchor_restore_error(), None);
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+    drop(e);
+    assert_eq!(safety_meta(&dir, "lost"), None);
+    // Nor does the second start.
+    let e = open(config(dir.path(), &clock));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.mob_restore_error(), None);
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+#[test]
+fn v4_upgrade_does_not_sound() {
+    let anchor = anchor_json();
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), Some(&anchor), None);
+    let e = open(config(dir.path(), &clock));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.anchor_restore_error(), None);
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+}
+
+#[test]
+fn main_and_safety_both_missing_is_a_fresh_install() {
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    drop(e);
+    remove_safety(&dir);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main_path(&dir).display()));
+    }
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+/// Hold the safety file's write lock across `open` and for `secs` in all.
+/// Returns the join handle of the thread that lets go.
+fn hold_safety_lock(dir: &TempDir, secs: u64) -> std::thread::JoinHandle<()> {
+    let held = lock(&safety_path(dir));
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        held.execute_batch("ROLLBACK").unwrap();
+    })
+}
+
+#[test]
+fn safety_locked_at_open_then_restored() {
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    let id = active(e.mark_mob()).marks[0].id;
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 7);
+    let e = Engine::open(config(dir.path(), &clock)).expect("open succeeds");
+    assert_sounds_lost(
+        &e,
+        &format!("{MOB_LOST} (the safety file could not be read)"),
+    );
+    // Every write is refused while the file is locked.
+    assert!(e.set_boat_gps(true).is_err());
+    assert!(e.arm_anchor(Some(pos()), 50.0).is_err());
+    assert!(
+        safety_bad_files(&dir).is_empty(),
+        "a locked file is not renamed"
+    );
+    // After the release, the retry takes up what the file holds.
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert_eq!(e.anchor_restore_error(), None);
+    assert_eq!(e.boat_gps(), Some(true));
+    let a = active(e.mob_state());
+    assert!(!state_lost(&a));
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(a.marks[0].id, id);
+    assert_eq!(e.mob_restore_error(), None);
+    // And the file takes writes again.
+    e.set_boat_gps(false).unwrap();
+    assert_eq!(safety_value(&dir, "boat_gps").as_deref(), Some("false"));
+}
+
+#[test]
+fn safety_locked_with_nothing_stored_clears_the_strips() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(state_lost(&active(e.mob_state())));
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.mob_restore_error(), None);
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+#[test]
+fn safety_locked_mob_pressed_meanwhile_keeps_both() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(pos(), &clock));
+    let stored_id = active(e.mark_mob()).marks[0].id;
+    let stored = safety_value(&dir, "mob").expect("saved");
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 7);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(state_lost(&active(e.mob_state())));
+    // A press while the file is locked sounds, and is NOT SAVED.
+    e.push_fix(fix_at(pos(), &clock));
+    clock.advance(5);
+    let new_id = active(e.mark_mob()).marks.last().unwrap().id;
+    assert_ne!(new_id, stored_id);
+    assert!(active(e.mob_state()).save_error.is_some());
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    // The stored MOB is kept under `mob_unreadable`; the live one is saved.
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable").as_deref(),
+        Some(stored.as_str())
+    );
+    let live: serde_json::Value =
+        serde_json::from_str(&safety_value(&dir, "mob").expect("saved")).unwrap();
+    let ids: Vec<String> = live["marks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ids.contains(&new_id.to_string()), "{ids:?}");
+    assert_eq!(active(e.mob_state()).save_error, None);
+    // The strips clear: the older MOB is safe in its copy.
+    assert_eq!(e.mob_restore_error(), None);
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+#[test]
+fn safety_locked_never_overwrites_an_older_unreadable_copy() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(pos(), &clock));
+    e.mark_mob();
+    let stored = safety_value(&dir, "mob").expect("saved");
+    drop(e);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "INSERT INTO state (key, value) VALUES ('mob_unreadable', 'older junk')",
+            [],
+        )
+        .unwrap();
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.mark_mob();
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable").as_deref(),
+        Some("older junk")
+    );
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable_2").as_deref(),
+        Some(stored.as_str())
+    );
+}
+
+#[test]
+fn two_engines_after_a_loss_both_sound() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    let a = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(a.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(state_lost(&active(a.mob_state())));
+    // The second engine finds main busy, so its own split cannot say
+    // anything: the marker in the safety file does.
+    let held = lock(&main_path(&dir));
+    let b = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(
+        state_lost(&active(b.mob_state())),
+        "the second engine sounds"
+    );
+    assert!(active(b.mob_state()).sounding);
+    assert_eq!(b.anchor_restore_error().as_deref(), Some(ANCHOR_LOST));
+    held.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn lost_marker_stays_until_the_state_lost_mob_is_cleared() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    // Silenced, then restarted: it sounds again.
+    e.silence_mob();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert!(state_lost(&a) && a.sounding);
+    assert!(safety_meta(&dir, "lost").is_some());
+    // Cleared: gone for good.
+    e.clear_mob().unwrap();
+    assert_eq!(safety_meta(&dir, "lost"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.mob_restore_error(), None);
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+#[test]
+fn restore_late_does_not_rearm_a_watch_disarmed_this_run() {
+    let anchor = anchor_json();
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), Some(&anchor), None);
+    let main_lock = lock(&main_path(&dir));
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5_500));
+        main_lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.arm_anchor(None, 80.0).unwrap();
+    e.disarm_anchor().unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+    releaser.join().unwrap();
+    drop(e);
+    // The copied old watch must not come back at the next start either.
+    assert_eq!(safety_value(&dir, "anchor"), None);
+    let e = open(config(dir.path(), &clock));
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+}
+
+#[test]
+fn new_data_file_checks_the_followed_route_and_clears_the_stale_chart_error() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    let old = e.data_store_error().unwrap().message;
+    assert!(e.chart_errors().iter().any(|(_, m)| m == &old));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Following Harbour run (restored)")
+    );
+    e.start_new_data_file().unwrap();
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Route deleted; following the saved copy")
+    );
+    assert!(
+        !e.chart_errors().iter().any(|(_, m)| m == &old),
+        "{:?}",
+        e.chart_errors()
+    );
+}
+
+#[test]
+fn zero_byte_main_counts_as_missing() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main_path(&dir).display()));
+    }
+    std::fs::write(main_path(&dir), b"").unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.data_store_error(), None);
+    assert_eq!(
+        e.take_data_notice().as_deref(),
+        Some("Marks, routes and tracks file was missing; a new one was started.")
+    );
+}
+
+#[test]
+fn new_data_file_copes_with_the_old_file_gone() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    // The user (or another program) removes it before the button is tapped.
+    std::fs::remove_file(main_path(&dir)).unwrap();
+    e.start_new_data_file().unwrap();
+    assert_eq!(e.data_store_error(), None);
+    assert!(bad_files(&dir).is_empty());
+}
+
+#[test]
+fn damaged_safety_file_moved_aside_then_locked_never_goes_quiet() {
+    let (dir, clock) = paired_folder_with_state();
+    corrupt_safety(&dir);
+    // Main is busy, so the split on the data-open thread cannot record the
+    // loss first: the merge is the only one that can.
+    let main_lock = lock(&main_path(&dir));
+    let hooks = OpenHooks {
+        bad_then_locked: true,
+        ..OpenHooks::default()
+    };
+    let e = Engine::open_with_hooks(config(dir.path(), &clock), hooks).expect("open succeeds");
+    let bad = safety_bad_files(&dir);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_sounds_lost(
+        &e,
+        &format!(
+            "{MOB_LOST} (the safety file could not be read; a copy is in {})",
+            bad[0].display()
+        ),
+    );
+    // The new file opens on the retry. It holds no record of the loss yet:
+    // the engine records it, and the alarm and the strips stay.
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_sounds_lost(
+        &e,
+        &format!(
+            "{MOB_LOST} (the safety file could not be read; a copy is in {})",
+            bad[0].display()
+        ),
+    );
+    assert!(safety_meta(&dir, "lost").is_some());
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    drop(e);
+    // And a later start sounds again.
+    let e = open(config(dir.path(), &clock));
+    assert!(state_lost(&active(e.mob_state())));
+}
+
+#[test]
+fn new_data_file_while_the_safety_file_is_locked_pairs_at_the_next_open() {
+    let (dir, clock, e) = setup();
+    arm(&e, &clock);
+    drop(e);
+    corrupt_main(&dir);
+    let releaser = hold_safety_lock(&dir, 7);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+    let err = e.data_store_error().expect("main is damaged");
+    assert!(err.can_start_new);
+    // The id cannot be read now: the button still works, once.
+    e.start_new_data_file().expect("the new file is made");
+    assert_eq!(e.data_store_error(), None);
+    assert_eq!(bad_files(&dir).len(), 1);
+    assert!(e.start_new_data_file().is_err(), "the file is healthy now");
+    assert_eq!(bad_files(&dir).len(), 1, "a second tap moves nothing");
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    drop(e);
+    // The next open pairs the new file with the safety file.
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    drop(e);
+    let id = safety_meta(&dir, "store_id").unwrap();
+    assert_eq!(main_setting(&dir, "safety_store_id"), Some(id));
+}
+
+#[test]
+fn two_engines_opening_together_after_a_loss_both_sound() {
+    for round in 0..5 {
+        let (dir, clock) = paired_folder_with_state();
+        remove_safety(&dir);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let (b, cfg) = (barrier.clone(), config(dir.path(), &clock));
+                std::thread::spawn(move || {
+                    b.wait();
+                    Engine::open(cfg).unwrap()
+                })
+            })
+            .collect();
+        let engines: Vec<Engine> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for (i, e) in engines.iter().enumerate() {
+            assert!(
+                e.wait_for_data_open(std::time::Duration::from_secs(20)),
+                "round {round} engine {i}"
+            );
+            let a = active(e.mob_state());
+            assert!(state_lost(&a) && a.sounding, "round {round} engine {i}");
+            assert_eq!(
+                e.anchor_restore_error().as_deref(),
+                Some(ANCHOR_LOST),
+                "round {round} engine {i}"
+            );
+        }
+    }
 }

@@ -4,7 +4,9 @@
 //!
 //! # Threads and locks
 //! * `core` (one `Mutex`) holds the safety store (anchor watch, Boat GPS and
-//!   MOB are saved there), the anchor watch, simulator, route follower,
+//!   MOB are saved there; a `SafetySlot`: open, or `Waiting` while the file
+//!   is locked past the open wait, when every read and write fails), the
+//!   anchor watch, simulator, route follower,
 //!   track recorder, latest fix and the cached Boat GPS answer. Every fix
 //!   and tick runs under it, so they are handled one at a time in order.
 //!   `core` never waits on the main data file. Track points and the MOB
@@ -39,6 +41,19 @@
 //!   one never holds the watches up. With the test hook `stop_after`, the
 //!   split runs inside `open` instead, so the open can stop as a crash
 //!   would.
+//! * A safety file that is missing (main paired), damaged or locked never
+//!   fails the open and never starts silent: the MOB sounds `StateLost` and
+//!   the anchor strip says the state was lost. A damaged file is kept as
+//!   `.bad-<time>` and a new one made; a locked one is not touched. Either
+//!   way a `lost` marker in the new file's `meta` makes every later open
+//!   sound too (also a second engine whose own split lost the race), until
+//!   `clear_mob` removes it. A missing file is only known once main is open
+//!   and the split has run on `dhruva-data-open`: that thread then calls
+//!   `safety_lost_late`, which takes `core` only. For a locked file the
+//!   thread `dhruva-safety-open` tries again every 10 s and `merge_safety`
+//!   takes up what the file holds (a stored `mob` is never overwritten:
+//!   while the live MOB has marks it is first copied to a free
+//!   `mob_unreadable*` key).
 //! * Lock rule: the order is `data`, then `core`. Code holding `core` never
 //!   takes `data`, `aux` or any other main connection. `data` and `aux` are
 //!   never held together. The queue's lock is a leaf: nothing is taken
@@ -146,7 +161,7 @@ use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
     KEY_ANCHOR, KEY_BOAT_GPS, KEY_FOLLOW, KEY_FOLLOW_SUSPENDED, KEY_MOB, KEY_MOB_UNREADABLE,
-    SAFETY_FILE, SafetyOpenError, SafetyStore,
+    META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
@@ -274,6 +289,12 @@ const TRACK_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// After a failed MOB save, the tick tries again no sooner than this.
 const MOB_SAVE_RETRY: Duration = Duration::seconds(10);
 const MOB_STATE_LOST_TEXT: &str = "MOB STATE LOST ON RESTART \u{2014} mark again if still needed";
+/// The anchor strip when the safety state was lost.
+const ANCHOR_LOST_TEXT: &str = "Anchor watch state was lost. Arm again if needed.";
+/// What the MOB strip says in a lost safety file's own words.
+const SAFETY_UNREADABLE: &str = "the safety file could not be read";
+/// The wait between tries at a locked safety file.
+const SAFETY_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 const KEY_VARIATION: &str = "variation";
 /// The user's own magnetic model, in the data folder.
 const MODEL_FILE: &str = "WMM.COF";
@@ -404,6 +425,9 @@ pub struct OpenHooks {
     /// Make the split from the old single file stop after this step, as a
     /// crash there would.
     pub stop_after: Option<crate::safety_split::SplitStep>,
+    /// A damaged safety file is moved aside as usual, but the new file then
+    /// cannot be opened (locked), as if another program took it.
+    pub bad_then_locked: bool,
 }
 
 struct Recording {
@@ -413,7 +437,18 @@ struct Recording {
 
 struct Core {
     /// Anchor watch, Boat GPS and MOB are kept here, never in `store`.
-    safety: SafetyStore,
+    /// `Waiting` while the file is locked (every write then fails).
+    safety: SafetySlot,
+    /// The safety state was lost (file missing, damaged or locked at open):
+    /// the `StateLost` MOB and the anchor strip stand for it.
+    safety_lost: bool,
+    /// A damaged safety file was moved aside in this run and its new file
+    /// could not be opened yet, so the loss is not recorded in any file.
+    /// The merge records it when the file opens.
+    safety_bad_kept: bool,
+    /// `arm_anchor` or `disarm_anchor` ran in this run: a watch copied in
+    /// late from an old file is then older than what the user did.
+    anchor_touched: bool,
     boat_gps: Option<bool>,
     anchor: AnchorWatch,
     /// Last anchor state sent as an event.
@@ -1087,6 +1122,12 @@ struct Inner {
     data_cv: Condvar,
     /// The wait between tries at a locked main file, in milliseconds.
     data_retry_ms: AtomicU64,
+    /// The wait between tries at a locked safety file, in milliseconds.
+    safety_retry_ms: AtomicU64,
+    /// Whether `core` holds the open safety store (false while waiting).
+    /// A leaf lock.
+    safety_up: Mutex<bool>,
+    safety_up_cv: Condvar,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -1135,6 +1176,9 @@ pub struct Engine {
     /// Closing it stops the data-open thread's wait between tries.
     data_stop: Option<Sender<()>>,
     data_thread: Option<JoinHandle<()>>,
+    /// The same for the thread that retries a locked safety file.
+    safety_stop: Option<Sender<()>>,
+    safety_thread: Option<JoinHandle<()>>,
 }
 
 /// Lock, recovering from a poisoned mutex: a panic elsewhere must not stop
@@ -1466,8 +1510,9 @@ fn warm(renderer: Arc<TileRenderer>) {
 }
 
 impl Engine {
-    /// Open the safety file in `cfg.data_dir`, restore an armed anchor watch,
-    /// a MOB and route following, start the tick thread, then open the main
+    /// Open the safety file in `cfg.data_dir` (a missing, damaged or locked
+    /// one sounds `StateLost` instead of failing), restore an armed anchor
+    /// watch, a MOB and route following, start the tick thread, then open the main
     /// data file on a thread of its own and start scanning the chart folders
     /// in the background (`ChartsChanged` follows when done). A main file
     /// that is missing, damaged or locked does not fail the open: see
@@ -1484,23 +1529,39 @@ impl Engine {
             EngineError::Store(format!("cannot create {}: {e}", cfg.data_dir.display()))
         })?;
         let db_path = cfg.data_dir.join(DB_FILE);
-        let mut safety =
-            SafetyStore::open(&cfg.data_dir.join(SAFETY_FILE)).map_err(|e| match e {
-                SafetyOpenError::Corrupt(why) | SafetyOpenError::Locked(why) => {
-                    EngineError::Store(format!("the safety file could not be opened: {why}"))
-                }
-                SafetyOpenError::Other(e) => e,
-            })?;
+        let safety_path = cfg.data_dir.join(SAFETY_FILE);
         let now = clock();
+        // A missing, damaged or locked safety file never fails the open and
+        // never starts silent: `lost` says why the state is gone.
+        let mut safety_bad_kept = false;
+        let (mut safety, lost) = match open_safety_file(&safety_path, now, hooks.bad_then_locked) {
+            Ok((store, lost)) => (SafetySlot::Open(store), lost),
+            Err(SafetyWait::Locked { why, bad_copy }) => {
+                eprintln!("dhruva: the safety file is locked, will retry: {why}");
+                safety_bad_kept = bad_copy.is_some();
+                let detail = match bad_copy {
+                    Some(bad) => format!("{SAFETY_UNREADABLE}; a copy is in {}", bad.display()),
+                    None => SAFETY_UNREADABLE.to_string(),
+                };
+                (SafetySlot::Waiting, Some(detail))
+            }
+            Err(SafetyWait::Fatal(e)) => return Err(e),
+        };
         // A crash test makes the split stop part way, so it runs here, on
         // this thread, and the open fails with it. Otherwise the split runs
         // on the data-open thread, once main is open.
-        if let Some(step) = hooks.stop_after {
-            let mut store = Store::open(&db_path)?;
-            safety.with_open_wait(|s| split(s, Some(&mut store), now, Some(step)))??;
+        if let (Some(step), SafetySlot::Open(store)) = (hooks.stop_after, &mut safety) {
+            let mut main = Store::open(&db_path)?;
+            store.with_open_wait(|s| split(s, Some(&mut main), now, Some(step)))??;
         }
 
-        let boat_gps = match safety.get(KEY_BOAT_GPS)?.as_deref() {
+        // A read error on an open store stops the open (it must not start
+        // silent); a waiting store reads nothing.
+        let read = |key: &str| match &safety {
+            SafetySlot::Open(s) => s.get(key),
+            SafetySlot::Waiting => Ok(None),
+        };
+        let boat_gps = match read(KEY_BOAT_GPS)?.as_deref() {
             Some("true") => Some(true),
             Some("false") => Some(false),
             _ => None,
@@ -1508,7 +1569,7 @@ impl Engine {
 
         let mut anchor = AnchorWatch::new();
         let mut anchor_restore_error = None;
-        if let Some(json) = safety.get(KEY_ANCHOR)? {
+        if let Some(json) = read(KEY_ANCHOR)? {
             // On failure the setting is kept (so nothing is lost) and the
             // engine starts disarmed; the error goes to stderr.
             match serde_json::from_str::<AnchorConfig>(&json) {
@@ -1527,10 +1588,38 @@ impl Engine {
                 }
             }
         }
+        if lost.is_some()
+            && anchor_restore_error.is_none()
+            && matches!(anchor.state(), AnchorState::Disarmed)
+        {
+            anchor_restore_error = Some(ANCHOR_LOST_TEXT.to_string());
+        }
 
         let sidecar = cfg.data_dir.join(mob_sidecar::SIDECAR_FILE);
-        let restored = restore_mob(&safety, &sidecar, now)?;
-        let follow = restore_follow(&mut safety, restored.watch.is_active())?;
+        let mut restored = match &safety {
+            SafetySlot::Open(store) => restore_mob(store, &sidecar, now)?,
+            // Nothing can be read: the MOB alarm sounds, never silence.
+            SafetySlot::Waiting => sidecar_lost(
+                lost.clone()
+                    .unwrap_or_else(|| SAFETY_UNREADABLE.to_string()),
+                now,
+            ),
+        };
+        if let Some(detail) = &lost
+            && !restored.watch.is_active()
+        {
+            restored = sidecar_lost(detail.clone(), now);
+        }
+        let follow = match &mut safety {
+            SafetySlot::Open(store) => restore_follow(store, restored.watch.is_active())?,
+            SafetySlot::Waiting => FollowRestore {
+                follower: None,
+                suspended: None,
+                note: None,
+                last: None,
+            },
+        };
+        let safety_waiting = !safety.is_open();
 
         // A track that was recording is taken up when main opens, if no
         // other track records by then.
@@ -1591,6 +1680,9 @@ impl Engine {
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
             core: Mutex::new(Core {
                 safety,
+                safety_lost: lost.is_some(),
+                safety_bad_kept,
+                anchor_touched: false,
                 boat_gps,
                 anchor,
                 anchor_sent,
@@ -1642,6 +1734,9 @@ impl Engine {
             }),
             data_cv: Condvar::new(),
             data_retry_ms: AtomicU64::new(DATA_RETRY.as_millis() as u64),
+            safety_retry_ms: AtomicU64::new(SAFETY_RETRY.as_millis() as u64),
+            safety_up: Mutex::new(!safety_waiting),
+            safety_up_cv: Condvar::new(),
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -1720,11 +1815,27 @@ impl Engine {
         // of what needs main start from there.
         let (data_stop, data_rx) = mpsc::channel::<()>();
         let weak = Arc::downgrade(&inner);
-        let (main_path, safety_path) = (inner.db_path.clone(), cfg.data_dir.join(SAFETY_FILE));
+        let (main_path, data_safety_path) = (inner.db_path.clone(), cfg.data_dir.join(SAFETY_FILE));
         let data_thread = std::thread::Builder::new()
             .name("dhruva-data-open".into())
-            .spawn(move || data_open_loop(weak, data_rx, main_path, safety_path))
+            .spawn(move || data_open_loop(weak, data_rx, main_path, data_safety_path))
             .map_err(|e| EngineError::Store(format!("cannot start the data-open thread: {e}")))?;
+        // A locked safety file is tried again in the background.
+        let (safety_stop, safety_rx) = mpsc::channel::<()>();
+        let safety_thread = if safety_waiting {
+            let weak = Arc::downgrade(&inner);
+            let path = safety_path.clone();
+            Some(
+                std::thread::Builder::new()
+                    .name("dhruva-safety-open".into())
+                    .spawn(move || safety_open_loop(weak, safety_rx, path))
+                    .map_err(|e| {
+                        EngineError::Store(format!("cannot start the safety-open thread: {e}"))
+                    })?,
+            )
+        } else {
+            None
+        };
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
@@ -1743,6 +1854,8 @@ impl Engine {
             writer: Some(writer),
             data_stop: Some(data_stop),
             data_thread: Some(data_thread),
+            safety_stop: Some(safety_stop),
+            safety_thread,
         })
     }
 
@@ -1772,12 +1885,14 @@ impl Engine {
     pub fn start_new_data_file(&self) -> Result<()> {
         let inner = &self.inner;
         let slot = lock(&inner.data);
-        let allowed = matches!(&*slot, DataSlot::Unavailable(e) if e.can_start_new);
-        if !allowed {
-            return Err(EngineError::InvalidInput(
-                "the data file is not damaged".into(),
-            ));
-        }
+        let old_message = match &*slot {
+            DataSlot::Unavailable(e) if e.can_start_new => e.message.clone(),
+            _ => {
+                return Err(EngineError::InvalidInput(
+                    "the data file is not damaged".into(),
+                ));
+            }
+        };
         // Nothing may hold the old file when it is renamed: the second
         // connection is closed (it is, while unavailable) and the writer
         // lets go of its own.
@@ -1788,25 +1903,47 @@ impl Engine {
             ));
         }
         let now = (inner.clock)();
-        if inner.db_path.exists() {
-            crate::safety_store::keep_bad(&inner.db_path, now)
-                .map_err(|e| EngineError::Store(format!("cannot keep the old data file: {e}")))?;
+        // The file may have gone since the check (`NotFound`): then there is
+        // nothing to keep, and a new one is made all the same.
+        match crate::safety_store::keep_bad(&inner.db_path, now) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(EngineError::Store(format!(
+                    "cannot keep the old data file: {e}"
+                )));
+            }
         }
         let mut store = Store::open(&inner.db_path)?;
         let id = {
             let core = lock(&inner.core);
-            let text = core
-                .safety
-                .meta("store_id")?
-                .ok_or_else(|| EngineError::Store("safety file has no store id".into()))?;
-            Uuid::parse_str(&text)
-                .map_err(|e| EngineError::Store(format!("bad safety store id: {e}")))?
+            core.safety
+                .meta("store_id")
+                .and_then(|t| {
+                    t.ok_or_else(|| EngineError::Store("safety file has no store id".into()))
+                })
+                .and_then(|text| {
+                    Uuid::parse_str(&text)
+                        .map_err(|e| EngineError::Store(format!("bad safety store id: {e}")))
+                })
         };
-        // A failure here leaves the new file unpaired: the next open pairs it.
-        if let Err(e) = store.finish_safety_split(id) {
-            eprintln!("dhruva: the new data file could not be paired (the next open will): {e}");
+        // The new file is unpaired if the id cannot be read (the safety file
+        // is locked) or the pairing fails. It is paired at the next open,
+        // not in this run.
+        match id.and_then(|id| store.finish_safety_split(id)) {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("dhruva: the new data file could not be paired (the next open will): {e}")
+            }
         }
         inner.set_slot(slot, DataSlot::Open(store));
+        // The reason main was down is gone: the chart scan's note about it
+        // goes, and a followed route is looked for in the new file (it is
+        // not there, so it is followed from the saved copy).
+        lock(&inner.charts)
+            .errors
+            .retain(|(p, m)| !(p == &inner.db_path && m == &old_message));
+        check_followed_route_exists(inner);
         let _core = lock(&inner.core);
         inner.emit(EngineEvent::DataChanged);
         Ok(())
@@ -1832,6 +1969,27 @@ impl Engine {
         self.inner
             .data_retry_ms
             .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+    }
+
+    /// Test hook: the wait between tries at a locked safety file.
+    #[doc(hidden)]
+    pub fn set_safety_retry(&self, d: std::time::Duration) {
+        self.inner
+            .safety_retry_ms
+            .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+    }
+
+    /// Wait until the safety file is open (it is, unless it was locked at
+    /// open). Test hook. False on timeout.
+    #[doc(hidden)]
+    pub fn wait_for_safety_open(&self, timeout: std::time::Duration) -> bool {
+        let up = lock(&self.inner.safety_up);
+        let (up, _) = self
+            .inner
+            .safety_up_cv
+            .wait_timeout_while(up, timeout, |up| !*up)
+            .unwrap_or_else(|e| e.into_inner());
+        *up
     }
 
     /// Wait until the first chart scan after `open` has finished and its
@@ -3053,6 +3211,7 @@ impl Engine {
         let json = serde_json::to_string(&cfg).map_err(|e| EngineError::Store(e.to_string()))?;
         core.safety.set(KEY_ANCHOR, &json)?;
         core.anchor = watch;
+        core.anchor_touched = true;
         core.anchor_restore_error = None;
         core.sim_latched_out = false;
         self.inner.send_anchor(&mut core, true);
@@ -3066,6 +3225,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.safety.delete(KEY_ANCHOR)?;
         core.anchor.disarm();
+        core.anchor_touched = true;
         core.anchor_restore_error = None;
         self.inner.send_anchor(&mut core, true);
         Ok(())
@@ -3424,6 +3584,14 @@ impl Engine {
                     .collect();
                 core.safety.write(&set, &[KEY_MOB])?;
                 core.mob_gen += 1;
+                // The loss has been seen and answered: the marker goes.
+                // If it cannot, the next start sounds again (fail safe).
+                if core.safety_lost {
+                    match core.safety.delete_meta(META_LOST) {
+                        Ok(()) => core.safety_lost = false,
+                        Err(e) => eprintln!("dhruva: could not clear the lost marker: {e}"),
+                    }
+                }
                 break 'tries (core, plan, now);
             }
             return Err(busy());
@@ -3795,6 +3963,14 @@ impl Drop for Engine {
                 let _ = t.join();
             }
         }
+        // The safety-open thread ends by itself; one still in a 5 s wait on
+        // the locked file is let go (it holds no engine).
+        self.safety_stop.take();
+        if let Some(t) = self.safety_thread.take()
+            && t.is_finished()
+        {
+            let _ = t.join();
+        }
         // Then the track writer: it writes what it can in a second.
         self.writer_stop.take();
         self.inner.tracks.wake();
@@ -4041,6 +4217,8 @@ fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyS
         Ok(Ok(out)) => {
             if out.safety_lost {
                 eprintln!("dhruva: the data file was paired with a safety file that is gone");
+                // Never waits for main: only `core` is taken.
+                inner.safety_lost_late();
             }
         }
         Ok(Err(e)) | Err(e) => {
@@ -4358,6 +4536,10 @@ impl Inner {
         let now = (self.clock)();
         let mut core = lock(&self.core);
         let c = &mut *core;
+        // Waiting: the thread that opens the file takes up what it holds.
+        if !c.safety.is_open() {
+            return;
+        }
         if c.boat_gps.is_none() {
             c.boat_gps = match c.safety.get(KEY_BOAT_GPS) {
                 Ok(Some(v)) if v == "true" => Some(true),
@@ -4369,7 +4551,16 @@ impl Inner {
                 }
             };
         }
-        if matches!(c.anchor.state(), AnchorState::Disarmed) && c.anchor_restore_error.is_none() {
+        if c.anchor_touched && matches!(c.anchor.state(), AnchorState::Disarmed) {
+            // Disarmed by the user in this run, while main was slow: the
+            // old watch the split has just copied is older than that. It
+            // goes, or the next start would bring it back.
+            if let Err(e) = c.safety.delete(KEY_ANCHOR) {
+                eprintln!("dhruva: the old anchor watch could not be removed: {e}");
+            }
+        } else if matches!(c.anchor.state(), AnchorState::Disarmed)
+            && c.anchor_restore_error.is_none()
+        {
             match c.safety.get(KEY_ANCHOR) {
                 Ok(Some(json)) => match serde_json::from_str::<AnchorConfig>(&json) {
                     Ok(cfg) => {
@@ -4395,7 +4586,11 @@ impl Inner {
         // could not be used gives way to the MOB the split has now copied.
         let placeholder = c.mob_state_lost && c.mob_gen == 0 && c.mob_unreadable_json.is_none();
         if c.mob_gen == 0 && (!c.mob.is_active() || placeholder) {
-            match restore_from_database(&c.safety, now) {
+            match c
+                .safety
+                .store()
+                .and_then(|st| restore_from_database(st, now))
+            {
                 Ok(mut r) if r.restored || (r.state_lost && !placeholder) => {
                     if r.restored && placeholder {
                         r.error = Some(format!(
@@ -4430,6 +4625,304 @@ impl Inner {
         }
         self.send_anchor(&mut core, false);
         self.send_mob(&mut core, now, false);
+    }
+
+    /// The safety state turned out to be lost after `open` (the file was
+    /// missing while main is paired, or another engine found that and left
+    /// the marker): sound `StateLost` and set the anchor strip now, from
+    /// `core` only. A real MOB already pressed meanwhile is left alone.
+    fn safety_lost_late(&self) {
+        let now = (self.clock)();
+        let mut core = lock(&self.core);
+        if core.safety_lost {
+            return;
+        }
+        core.safety_lost = true;
+        if matches!(core.anchor.state(), AnchorState::Disarmed)
+            && core.anchor_restore_error.is_none()
+        {
+            core.anchor_restore_error = Some(ANCHOR_LOST_TEXT.to_string());
+        }
+        if !core.mob.is_active() {
+            let r = sidecar_lost(SAFETY_UNREADABLE.to_string(), now);
+            core.mob_restored = false;
+            core.mob_state_lost = true;
+            core.mob_restore_error = r.error;
+            core.mob_unreadable_json = None;
+            core.mob_unreadable_key = None;
+            core.mob_unreadable_copied = true;
+            core.mob = r.watch;
+            core.mob_gen = 0;
+            self.start_mob_track(&mut core, now);
+        }
+        self.send_anchor(&mut core, false);
+        self.send_mob(&mut core, now, false);
+    }
+
+    /// The safety file has opened after a lock: merge what it holds with
+    /// what this run did meanwhile, then put it in `core`. Nothing is
+    /// installed if a step fails (the caller tries again). A stored `mob`
+    /// is never overwritten: while the live MOB has marks, the stored one
+    /// is first copied to the next free `mob_unreadable*` key.
+    fn merge_safety(&self, mut store: SafetyStore, mut lost: Option<String>) -> Result<()> {
+        let now = (self.clock)();
+        let mut core = lock(&self.core);
+        let c = &mut *core;
+        // A damaged file was moved aside in this run and the new one could
+        // not be opened then: the loss is recorded now, so that no later
+        // open (or this one) goes quiet.
+        if c.safety_bad_kept && lost.is_none() {
+            store.mark_lost(now)?;
+            lost = Some(SAFETY_UNREADABLE.to_string());
+        }
+        // Reads first, so a failure changes nothing.
+        let stored_gps = store.get(KEY_BOAT_GPS)?;
+        let stored_anchor = store.get(KEY_ANCHOR)?;
+        // The MOB: the only write.
+        enum Mob {
+            /// The live MOB has marks and is saved now.
+            Saved { copied_to: Option<String> },
+            /// No marks: what the file holds replaces the placeholder.
+            Stored(Box<MobRestore>),
+        }
+        let mob = if c.mob.has_marks() {
+            let json = serde_json::to_string(&c.mob.saved())
+                .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))?;
+            let stored = store.get(KEY_MOB)?;
+            let copied_to = match stored {
+                Some(old) if old != json => {
+                    let (key, there) = find_unreadable_key(|k| store.get(k), &old)?;
+                    if there {
+                        store.write(&[(KEY_MOB, json.as_str())], &[])?;
+                    } else {
+                        store.write(
+                            &[(key.as_str(), old.as_str()), (KEY_MOB, json.as_str())],
+                            &[],
+                        )?;
+                    }
+                    Some(key)
+                }
+                Some(_) => None,
+                None => {
+                    store.set(KEY_MOB, &json)?;
+                    None
+                }
+            };
+            Mob::Saved { copied_to }
+        } else {
+            Mob::Stored(Box::new(restore_from_database(&store, now)?))
+        };
+
+        // From here on nothing fails.
+        if c.boat_gps.is_none() {
+            c.boat_gps = match stored_gps.as_deref() {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => None,
+            };
+        }
+        if matches!(c.anchor.state(), AnchorState::Disarmed) && !c.anchor_touched {
+            match stored_anchor {
+                Some(json) => match serde_json::from_str::<AnchorConfig>(&json) {
+                    Ok(cfg) => match c.anchor.arm(cfg, now) {
+                        Ok(()) => c.anchor_restore_error = None,
+                        Err(e) => {
+                            let msg = format!("stored anchor watch not restored: {e}");
+                            eprintln!("dhruva: {msg}");
+                            c.anchor_restore_error = Some(msg);
+                        }
+                    },
+                    Err(e) => {
+                        let msg = format!("stored anchor watch is unreadable ({e}): {json}");
+                        eprintln!("dhruva: {msg}");
+                        c.anchor_restore_error = Some(msg);
+                    }
+                },
+                None if lost.is_none()
+                    && c.anchor_restore_error.as_deref() == Some(ANCHOR_LOST_TEXT) =>
+                {
+                    c.anchor_restore_error = None;
+                }
+                None => {}
+            }
+        }
+        match mob {
+            Mob::Saved { copied_to } => {
+                c.mob_state_lost = false;
+                c.mob_save_error = None;
+                c.mob_next_save_retry = None;
+                c.mob_unreadable_json = None;
+                c.mob_unreadable_key = None;
+                c.mob_unreadable_copied = false;
+                c.mob_restore_error = None;
+                if let Some(key) = copied_to {
+                    eprintln!(
+                        "dhruva: the MOB saved before the safety file was locked is kept in {key}"
+                    );
+                }
+            }
+            Mob::Stored(r) if r.restored || r.state_lost => {
+                c.mob_restored = r.restored;
+                c.mob_state_lost = r.state_lost;
+                c.mob_restore_error = r.error;
+                c.mob_unreadable_json = r.junk;
+                c.mob_unreadable_key = r.copy_key;
+                c.mob_unreadable_copied = r.copied;
+                c.mob_gen = u64::from(r.restored);
+                c.mob = r.watch;
+                if c.mob.is_active() && c.recording.is_none() {
+                    let id = Uuid::new_v4();
+                    self.tracks.push(TrackOp::Start {
+                        id,
+                        name: mob_track_name(now),
+                        started: now,
+                    });
+                    c.recording = Some(Recording { id, last: None });
+                    c.mob_track_seq += 1;
+                }
+            }
+            Mob::Stored(_) => {
+                // Nothing stored: the placeholder was only for the lock.
+                if lost.is_none() && c.mob.is_active() && !c.mob.has_marks() {
+                    c.mob = MobWatch::new();
+                    c.mob_state_lost = false;
+                    c.mob_restore_error = None;
+                    c.mob_save_error = None;
+                    c.mob_next_save_retry = None;
+                }
+            }
+        }
+        c.safety_lost = lost.is_some();
+        c.safety_bad_kept = false;
+        c.safety = SafetySlot::Open(store);
+        self.send_anchor(&mut core, false);
+        self.send_mob(&mut core, now, false);
+        drop(core);
+        *lock(&self.safety_up) = true;
+        self.safety_up_cv.notify_all();
+        Ok(())
+    }
+}
+
+/// Why the safety file could not be opened for use.
+enum SafetyWait {
+    /// Locked for the whole open wait: try again later, never rename it.
+    /// `bad_copy` is set when a damaged file was moved aside just before,
+    /// so the loss is real even though no file records it yet.
+    Locked {
+        why: String,
+        bad_copy: Option<PathBuf>,
+    },
+    /// A newer schema, a disk error: the open fails with it.
+    Fatal(EngineError),
+}
+
+/// Open the safety file in `path` for the engine. The second value is `Some`
+/// when the saved state is gone: the file was damaged (it is kept as
+/// `.bad-<time>` and a new one made) or another open recorded a loss that
+/// nobody has cleared yet. Its text is the part in brackets of the MOB
+/// strip. A locked file is never renamed.
+fn open_safety_file(
+    path: &Path,
+    now: DateTime<Utc>,
+    bad_then_locked: bool,
+) -> std::result::Result<(SafetyStore, Option<String>), SafetyWait> {
+    let fatal = |e: EngineError| SafetyWait::Fatal(e);
+    match SafetyStore::open(path) {
+        Ok(store) => {
+            // A read error here is a loss we cannot see: sound.
+            let marked = store.meta(META_LOST).map(|m| m.is_some()).unwrap_or(true);
+            Ok((store, marked.then(|| SAFETY_UNREADABLE.to_string())))
+        }
+        Err(SafetyOpenError::Locked(why)) => Err(SafetyWait::Locked {
+            why,
+            bad_copy: None,
+        }),
+        Err(SafetyOpenError::Other(e)) => Err(fatal(e)),
+        Err(SafetyOpenError::Corrupt(why)) => {
+            eprintln!(
+                "dhruva: the safety file is damaged ({why}); keeping it and starting a new one"
+            );
+            // The file may be gone by now (`NotFound`): then there is
+            // nothing to keep, and it is as if it were missing.
+            let mut bad_copy = None;
+            match crate::safety_store::keep_bad(path, now) {
+                Ok(bad) => bad_copy = Some(bad),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(SafetyWait::Locked {
+                        why: format!("the damaged safety file could not be moved aside: {e}"),
+                        bad_copy: None,
+                    });
+                }
+            }
+            let detail = match &bad_copy {
+                Some(bad) => format!("{SAFETY_UNREADABLE}; a copy is in {}", bad.display()),
+                None => SAFETY_UNREADABLE.to_string(),
+            };
+            // From here the loss is real even if no file can say so yet.
+            let reopened = if bad_then_locked {
+                Err(SafetyOpenError::Locked("locked for a test".into()))
+            } else {
+                SafetyStore::open(path)
+            };
+            let mut store = match reopened {
+                Ok(s) => s,
+                Err(SafetyOpenError::Other(e)) => return Err(fatal(e)),
+                Err(SafetyOpenError::Locked(why) | SafetyOpenError::Corrupt(why)) => {
+                    return Err(SafetyWait::Locked { why, bad_copy });
+                }
+            };
+            // If this fails the engine still sounds; only a later open,
+            // that finds no marker, would not.
+            if let Err(e) = store.mark_lost(now) {
+                eprintln!("dhruva: could not record the loss of the safety file: {e}");
+            }
+            Ok((store, Some(detail)))
+        }
+    }
+}
+
+/// The thread `dhruva-safety-open`: while the safety file was locked at
+/// open, tries it again every `SAFETY_RETRY` and merges it in. Holds no
+/// engine reference while it waits or while it opens.
+fn safety_open_loop(weak: Weak<Inner>, stop: Receiver<()>, path: PathBuf) {
+    loop {
+        // The wait is read afresh each 50 ms, so a test can shorten it.
+        let started = std::time::Instant::now();
+        loop {
+            match stop.recv_timeout(std::time::Duration::from_millis(50)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return,
+            }
+            let Some(inner) = weak.upgrade() else { return };
+            let wait = std::time::Duration::from_millis(
+                inner.safety_retry_ms.load(Ordering::Relaxed).max(1),
+            );
+            drop(inner);
+            if started.elapsed() >= wait {
+                break;
+            }
+        }
+        let Some(clock) = weak.upgrade().map(|i| i.clock.clone()) else {
+            return;
+        };
+        let opened = open_safety_file(&path, clock(), false);
+        let Some(inner) = weak.upgrade() else { return };
+        match opened {
+            Ok((store, lost)) => match inner.merge_safety(store, lost) {
+                Ok(()) => return,
+                Err(e) => eprintln!(
+                    "dhruva: the safety file opened but could not be merged (will retry): {e}"
+                ),
+            },
+            Err(SafetyWait::Locked { why, .. }) => {
+                eprintln!("dhruva: the safety file is still locked: {why}");
+            }
+            Err(SafetyWait::Fatal(e)) => {
+                eprintln!("dhruva: the safety file could not be opened (will retry): {e}");
+            }
+        }
     }
 }
 
@@ -5048,11 +5541,14 @@ struct MobRestore {
 /// holds something else (that is never overwritten), then the first free
 /// `mob_unreadable_N` (N up to 99). The bool is true when the copy is
 /// already there.
-fn find_unreadable_key(store: &SafetyStore, json: &str) -> Result<(String, bool)> {
+fn find_unreadable_key(
+    get: impl Fn(&str) -> Result<Option<String>>,
+    json: &str,
+) -> Result<(String, bool)> {
     let candidates = std::iter::once(KEY_MOB_UNREADABLE.to_string())
         .chain((2..=99).map(|n| format!("{KEY_MOB_UNREADABLE}_{n}")));
     for key in candidates {
-        match store.get(&key)? {
+        match get(&key)? {
             None => return Ok((key, false)),
             Some(old) if old == json => return Ok((key, true)),
             Some(_) => {}
@@ -5067,7 +5563,7 @@ fn unreadable_key(core: &mut Core, json: &str) -> Result<String> {
     if let Some(k) = &core.mob_unreadable_key {
         return Ok(k.clone());
     }
-    let (key, _) = find_unreadable_key(&core.safety, json)?;
+    let (key, _) = find_unreadable_key(|k| core.safety.get(k), json)?;
     core.mob_unreadable_key = Some(key.clone());
     Ok(key)
 }
@@ -5352,7 +5848,7 @@ fn restore_from_database(store: &SafetyStore, now: DateTime<Utc>) -> Result<MobR
     };
     eprintln!("dhruva: stored MOB is {why}: {json}");
     // The key is chosen first and kept even if the write to it fails.
-    let (copy_key, copied, msg) = match find_unreadable_key(store, &json) {
+    let (copy_key, copied, msg) = match find_unreadable_key(|k| store.get(k), &json) {
         Ok((key, there)) => match if there {
             Ok(())
         } else {

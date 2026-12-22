@@ -34,6 +34,10 @@ pub(crate) const KEY_MOB: &str = "mob";
 pub(crate) const KEY_MOB_UNREADABLE: &str = "mob_unreadable";
 pub(crate) const KEY_FOLLOW: &str = "follow";
 pub(crate) const KEY_FOLLOW_SUSPENDED: &str = "follow_suspended";
+/// `meta` key: the safety state was lost (the file was missing or damaged)
+/// and nobody has cleared the `StateLost` MOB yet. Every open sounds again
+/// while it is set. The value is the UTC time of the loss.
+pub(crate) const META_LOST: &str = "lost";
 
 /// True for the names that live in the safety store (and nowhere else):
 /// the six keys and `mob_unreadable_N` for N from 2 to 99.
@@ -221,6 +225,32 @@ impl SafetyStore {
             .optional()?)
     }
 
+    /// Delete a `meta` key.
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.check_writes()?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// A new store that replaces a lost one: `migrated` is set (so the
+    /// split never copies main's old keys into it) and `lost` records the
+    /// loss, in one transaction.
+    pub fn mark_lost(&mut self, now: DateTime<Utc>) -> Result<()> {
+        let tx = self.tx()?;
+        let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('migrated', ?1)",
+            params![stamp],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+            params![META_LOST, stamp],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// An IMMEDIATE transaction, for the split from the main file.
     pub(crate) fn tx(&mut self) -> Result<Transaction<'_>> {
         self.check_writes()?;
@@ -258,6 +288,81 @@ impl SafetyStore {
             return Err(EngineError::Store("writes switched off for a test".into()));
         }
         Ok(())
+    }
+}
+
+/// The safety store as `core` holds it: open, or `Waiting` while the file
+/// is locked past the open wait. Every read and write fails while waiting,
+/// so an arm is refused and a MOB stays in memory with "NOT SAVED". The
+/// thread `dhruva-safety-open` swaps in the real store when it opens.
+pub(crate) enum SafetySlot {
+    Open(SafetyStore),
+    Waiting,
+}
+
+impl SafetySlot {
+    fn waiting() -> EngineError {
+        EngineError::Store("the safety file is locked; it is tried again every 10 s".into())
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(self, SafetySlot::Open(_))
+    }
+
+    /// The store, or the error every call gives while waiting.
+    pub fn store(&self) -> Result<&SafetyStore> {
+        match self {
+            SafetySlot::Open(s) => Ok(s),
+            SafetySlot::Waiting => Err(Self::waiting()),
+        }
+    }
+
+    fn open_store_mut(&mut self) -> Result<&mut SafetyStore> {
+        match self {
+            SafetySlot::Open(s) => Ok(s),
+            SafetySlot::Waiting => Err(Self::waiting()),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        self.store()?.get(key)
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        self.store()?.set(key, value)
+    }
+
+    pub fn delete(&self, key: &str) -> Result<()> {
+        self.store()?.delete(key)
+    }
+
+    pub fn write(&mut self, set: &[(&str, &str)], delete: &[&str]) -> Result<()> {
+        self.open_store_mut()?.write(set, delete)
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.store()?.meta(key)
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.store()?.delete_meta(key)
+    }
+
+    /// `PRAGMA synchronous` of the connection; -1 while waiting. Test hook.
+    #[doc(hidden)]
+    pub fn synchronous(&self) -> i64 {
+        match self {
+            SafetySlot::Open(s) => s.synchronous(),
+            SafetySlot::Waiting => -1,
+        }
+    }
+
+    /// Test hook: while on, every write fails.
+    #[doc(hidden)]
+    pub fn fail_writes(&self, on: bool) {
+        if let SafetySlot::Open(s) = self {
+            s.fail_writes(on);
+        }
     }
 }
 
@@ -380,6 +485,44 @@ mod tests {
         assert_eq!(s.get(KEY_ANCHOR).unwrap().as_deref(), Some("a2"));
         assert_eq!(s.get(KEY_MOB).unwrap(), None);
         assert_eq!(s.meta("store_id").unwrap(), id);
+    }
+
+    #[test]
+    fn mark_lost_sets_migrated_and_lost_once() {
+        let d = dir();
+        let p = d.path().join(SAFETY_FILE);
+        let mut s = SafetyStore::open(&p).unwrap();
+        let t1: DateTime<Utc> = "2026-12-22T10:00:00Z".parse().unwrap();
+        s.mark_lost(t1).unwrap();
+        assert!(
+            !s.is_new().unwrap(),
+            "a store that replaces a lost one is migrated"
+        );
+        assert_eq!(
+            s.meta(META_LOST).unwrap().as_deref(),
+            Some("2026-12-22T10:00:00Z")
+        );
+        // A second call keeps the first time.
+        s.mark_lost(t1 + chrono::Duration::seconds(60)).unwrap();
+        assert_eq!(
+            s.meta(META_LOST).unwrap().as_deref(),
+            Some("2026-12-22T10:00:00Z")
+        );
+        s.delete_meta(META_LOST).unwrap();
+        assert_eq!(s.meta(META_LOST).unwrap(), None);
+        assert!(!s.is_new().unwrap());
+    }
+
+    #[test]
+    fn a_waiting_slot_refuses_every_read_and_write() {
+        let mut slot = SafetySlot::Waiting;
+        assert!(!slot.is_open());
+        assert!(slot.get(KEY_ANCHOR).is_err());
+        assert!(slot.set(KEY_ANCHOR, "x").is_err());
+        assert!(slot.delete(KEY_ANCHOR).is_err());
+        assert!(slot.write(&[(KEY_MOB, "x")], &[]).is_err());
+        assert!(slot.meta("store_id").is_err());
+        assert!(slot.delete_meta(META_LOST).is_err());
     }
 
     #[test]
