@@ -37,24 +37,28 @@ use crate::position::FixSource;
 /// Most messages from hosts waiting for the supervisor. A reader that finds
 /// it full waits: that slows only that host.
 pub(crate) const INBOX_HOST_CAP: usize = 512;
-/// Most memory one message from a host may use: its wire size plus every
+/// Most memory one message from a host may use at its peak while decoding:
+/// the body, the strings copied out of it (at most the body again) and every
 /// byte the decoder charged for its collections
-/// (`read_frame_no_fds_measured`). Decoding stops at once when it would go
-/// over; the message is dropped and the host is told it sent a bad message.
-/// Big layers come in numbered parts, each under this (plan Task 14).
-pub(crate) const MSG_COST_MAX: usize = 8 << 20;
+/// (`read_frame_no_fds_measured`). A message that would go over is refused
+/// at once, with the host told it sent a bad message. The cost kept for the
+/// message in the queues is its body plus the charged bytes. Big layers come
+/// in numbered parts of this size or less (plan Task 14).
+pub(crate) const MSG_COST_MAX: usize = 4 << 20;
 /// Most bytes of decoded messages waiting from hosts, both hosts together.
-/// The cost of a message is the memory it can use, so this is a true bound,
-/// and not an estimate; a count alone is no bound, because one decoded
-/// message can use many times its wire size.
+/// A message's cost leaves the count only after the supervisor has finished
+/// with it (at its next `next`), not when it is taken out.
 ///
-/// Worst case of host input, against the 64 MiB engine budget of spec §6.6
+/// Worst case of host input against the 64 MiB engine budget of spec §6.6
 /// (the Android figure):
-///   inbox                      24 MiB
-///   one message in each reader's hand, waiting for room: 2 x 8 = 16 MiB
-///   held requests, one total per host kind:              2 x 8 = 16 MiB
-///   sum                        56 MiB, which is 64 MiB or less.
-pub(crate) const INBOX_HOST_BYTES: usize = 24 << 20;
+///   inbox, the message being handled included    16 MiB
+///   a message in each reader's hand: 2 readers x  4 MiB =  8 MiB
+///   held requests: 2 host kinds x 8 MiB                 = 16 MiB
+///   sum                                                   40 MiB
+/// That leaves 24 MiB for allocator slack and the smaller buffers (frames,
+/// strings, the plugins' queues). The margin is deliberate: the sum counts
+/// the main buffers, not every byte.
+pub(crate) const INBOX_HOST_BYTES: usize = 16 << 20;
 
 /// Most control commands waiting.
 pub(crate) const INBOX_CTL_CAP: usize = 256;
@@ -70,8 +74,8 @@ const LOADING_DEATHS_FOR_SAFE_START: u32 = 3;
 /// Requests a plugin may make while it is still loading.
 const HELD_MAX: usize = 64;
 /// Most bytes of such requests held for one plugin (same measure as the
-/// inbox): 8 MiB. Over it is a bad message that strikes that plugin.
-const HELD_BYTES: usize = 8 << 20;
+/// inbox): 4 MiB. Over it is a bad message that strikes that plugin.
+const HELD_BYTES: usize = 4 << 20;
 /// Most bytes held for all the loading plugins of one host kind: 8 MiB (see
 /// the sum at [`INBOX_HOST_BYTES`]). The per-plugin cap alone would let the
 /// total grow with the number of plugins loading. Over it is a bad message
@@ -161,7 +165,11 @@ pub(crate) enum Next {
 #[derive(Default)]
 struct Q {
     host: VecDeque<HostInput>,
+    /// Cost of what waits in `host`, plus `in_hand`.
     host_bytes: usize,
+    /// Cost of the message the supervisor took last. It still counts until
+    /// the supervisor asks for the next one.
+    in_hand: usize,
     ctl: VecDeque<Cmd>,
     wake: bool,
     closed: bool,
@@ -234,6 +242,12 @@ impl Inbox {
     pub fn next(&self, timeout: Duration) -> Next {
         let mut q = lock(&self.q);
         let deadline = std::time::Instant::now() + timeout;
+        // Done with the last message: its bytes are free.
+        if q.in_hand > 0 {
+            q.host_bytes = q.host_bytes.saturating_sub(q.in_hand);
+            q.in_hand = 0;
+            self.not_full.notify_all();
+        }
         loop {
             if q.closed {
                 return Next::Closed;
@@ -242,8 +256,7 @@ impl Inbox {
                 return Next::Ctl(c);
             }
             if let Some(h) = q.host.pop_front() {
-                q.host_bytes = q.host_bytes.saturating_sub(h.cost());
-                self.not_full.notify_all();
+                q.in_hand = h.cost();
                 return Next::Host(h);
             }
             if q.wake {
@@ -1922,6 +1935,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!done.load(Ordering::SeqCst), "the reader must wait");
         assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
+        // Its bytes are freed when the supervisor asks for the next message.
+        assert!(matches!(inbox.next(Duration::from_secs(2)), Next::Host(_)));
         t.join().unwrap();
         assert!(done.load(Ordering::SeqCst));
     }
@@ -2050,5 +2065,58 @@ mod tests {
             "the host is told it sent a bad message"
         );
         assert_eq!(q.host_bytes, 0);
+    }
+
+    #[test]
+    fn a_message_whose_strings_would_double_its_cost_is_refused() {
+        use dhruva_plugin_protocol::{PluginId, write_frame};
+        use std::io::Write;
+        // One 3.5 MiB string: the body is under the 4 MiB cap and nothing is
+        // charged for it, but the decoder copies it out of the body, so the
+        // decode peak is twice the body.
+        let m = FromHost::LoadFailed {
+            plugin: PluginId("org.a".into()),
+            text: "x".repeat(3_500_000),
+        };
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &m).unwrap();
+        let inbox = Inbox::new();
+        let (mut host_end, engine_end) = UnixStream::pair().unwrap();
+        let writer = std::thread::spawn(move || {
+            let _ = host_end.write_all(&frame);
+        });
+        read_host_frames(&engine_end, &inbox, HostKind::Gpl, 1);
+        drop(engine_end);
+        let _ = writer.join();
+        let q = lock(&inbox.q);
+        assert!(
+            !q.host.iter().any(|h| matches!(h, HostInput::Msg { .. })),
+            "a message that doubles its cost was queued"
+        );
+        assert!(q.host.iter().any(|h| matches!(h, HostInput::Bad { .. })));
+    }
+
+    #[test]
+    fn the_message_being_handled_still_counts_against_the_inbox() {
+        let inbox = Arc::new(Inbox::new());
+        let big = INBOX_HOST_BYTES / 4 * 3;
+        assert!(inbox.push_host(msg(big)));
+        // The supervisor takes it and is busy with it.
+        assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
+        let done = Arc::new(AtomicBool::new(false));
+        let (i2, d2) = (inbox.clone(), done.clone());
+        let t = std::thread::spawn(move || {
+            assert!(i2.push_host(msg(big)));
+            d2.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "the reader filled the inbox while the supervisor held a message"
+        );
+        // Done with the first: asking for the next frees its bytes.
+        assert!(matches!(inbox.next(Duration::from_secs(2)), Next::Host(_)));
+        t.join().unwrap();
+        assert!(done.load(Ordering::SeqCst));
     }
 }

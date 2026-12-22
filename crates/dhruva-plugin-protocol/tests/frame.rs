@@ -727,21 +727,44 @@ fn measured_read_refuses_what_would_cost_more_than_the_cap() {
             features,
         }),
     };
-    // Decoded cost is about 6 MB: a 1 MB cap stops the decode (`Decode`).
+    // Decoded cost is about 6 MB: a 4 MiB cap stops the decode (`Decode`).
     let (a, mut b) = UnixStream::pair().unwrap();
     let mut wire = Vec::new();
     write_frame(&mut wire, &big).unwrap();
     let writer = std::thread::spawn(move || {
         let _ = b.write_all(&wire);
     });
-    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 1 << 20);
+    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 4 << 20);
     assert!(matches!(r, Err(FrameError::Decode(_))), "{r:?}");
     drop(a);
     writer.join().unwrap();
 
     // A body bigger than the cap is refused before it is read (`TooLarge`).
     let (a, mut b) = UnixStream::pair().unwrap();
-    b.write_all(&(2u32 << 20).to_le_bytes()).unwrap();
-    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 1 << 20);
+    b.write_all(&(3u32 << 20).to_le_bytes()).unwrap();
+    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 4 << 20);
     assert!(matches!(r, Err(FrameError::TooLarge(_))), "{r:?}");
+}
+
+#[test]
+fn measured_read_counts_strings_copied_out_of_the_body() {
+    // A 3.5 MiB string: nothing is charged for it, but the decode peak is the
+    // body plus the copy, so a 4 MiB cap refuses it and a 8 MiB cap takes it.
+    let m = FromHost::LoadFailed {
+        plugin: id("org.a"),
+        text: "x".repeat(3_500_000),
+    };
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &m).unwrap();
+    for (cap, ok) in [(4usize << 20, false), (8 << 20, true)] {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let w = wire.clone();
+        let writer = std::thread::spawn(move || {
+            let _ = b.write_all(&w);
+        });
+        let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, cap);
+        assert_eq!(r.is_ok(), ok, "cap {cap}: {r:?}");
+        drop(a);
+        writer.join().unwrap();
+    }
 }

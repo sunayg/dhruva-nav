@@ -93,7 +93,9 @@ fn decode_measured<M: DeserializeOwned>(
     body: &[u8],
     max_cost: usize,
 ) -> Result<(M, usize), FrameError> {
-    let ceiling = max_cost.saturating_sub(body.len());
+    // The body, the strings the decoder copies out of it (at most the body
+    // again) and the charged collections must fit together.
+    let ceiling = max_cost.saturating_sub(body.len().saturating_mul(2));
     let budget = BudgetGuard::new(decode_budget(body.len()).min(ceiling));
     let (m, rest) =
         postcard::take_from_bytes::<M>(body).map_err(|e| FrameError::Decode(e.to_string()))?;
@@ -103,15 +105,18 @@ fn decode_measured<M: DeserializeOwned>(
     Ok((m, body.len().saturating_add(budget.charged())))
 }
 
-/// Read the `len` body bytes. Grows as bytes arrive, so a hostile length
-/// with no data behind it allocates nothing big.
+/// Read the `len` body bytes into a buffer of exactly that size (so its
+/// capacity cannot double). The buffer is zeroed memory the system gives out
+/// lazily, so a hostile length with no data behind it costs address space,
+/// not memory; `len` is at most [`MAX_FRAME_BYTES`], and the measured readers
+/// refuse a longer one for their own cap first.
 fn read_body<R: Read>(r: &mut R, len: u32) -> Result<Vec<u8>, FrameError> {
-    let mut body = Vec::new();
-    r.take(u64::from(len)).read_to_end(&mut body)?;
-    if body.len() != len as usize {
-        return Err(FrameError::Truncated);
+    let mut body = vec![0u8; len as usize];
+    match r.read_exact(&mut body) {
+        Ok(()) => Ok(body),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(FrameError::Truncated),
+        Err(e) => Err(e.into()),
     }
-    Ok(body)
 }
 
 fn check_len(len: u32) -> Result<(), FrameError> {
@@ -216,9 +221,11 @@ pub fn read_frame_with_fds<M: DeserializeOwned>(
 /// message can use: the frame body plus the bytes the decoder charged for
 /// collections. An upper bound, not an estimate: use it to cap what is queued.
 ///
-/// `max_cost` caps that figure. A frame whose body alone is over it gives
-/// `TooLarge` before the body is read; one that would decode to more gives
-/// `Decode` as soon as the decoder's charge passes the cap, so memory is
+/// `max_cost` caps what the decode may use at its peak: the body, the strings
+/// copied out of it (at most the body again) and the charged collections. A
+/// frame whose body is over half the cap gives `TooLarge` before the body is
+/// read; one whose collections would cost more than `max_cost - 2 x body`
+/// gives `Decode` as soon as the decoder's charge passes that, so memory is
 /// bounded during the decode too. Both are fatal for the connection.
 pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
     s: &UnixStream,
@@ -265,7 +272,7 @@ pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
     }
     let len = u32::from_le_bytes(head);
     check_len(len)?;
-    if len as usize > max_cost {
+    if (len as usize).saturating_mul(2) > max_cost {
         return Err(FrameError::TooLarge(len));
     }
     let mut r = s;
