@@ -2174,20 +2174,26 @@ impl Engine {
                 )));
             }
             let (overlays, _) = c.catalog.split_overlay_paths();
-            if overlays.contains(&path) {
+            let changed = if overlays.contains(&path) {
                 if on {
-                    c.overlay_on.insert(path);
+                    c.overlay_on.insert(path)
                 } else {
-                    c.overlay_on.remove(&path);
+                    c.overlay_on.remove(&path)
                 }
             } else if on {
-                c.session_off.remove(&path);
+                c.session_off.remove(&path)
+            } else if c.session_off.contains(&path) {
+                false
             } else {
                 let here = c.on_at(centre, &overlays);
                 if here.len() == 1 && here[0] == path {
                     return Err(EngineError::InvalidInput("only chart here".into()));
                 }
-                c.session_off.insert(path);
+                c.session_off.insert(path)
+            };
+            // Nothing changed: nothing to redraw, nobody to tell.
+            if !changed {
+                return Ok(());
             }
             c.rebuild();
         }
@@ -2200,16 +2206,23 @@ impl Engine {
     pub fn switch_all_back_on(&self) {
         {
             let mut c = lock(&self.inner.charts);
+            if c.session_off.is_empty() {
+                return;
+            }
             c.session_off.clear();
             c.rebuild();
         }
         self.inner.emit(EngineEvent::ChartsChanged);
     }
 
-    /// Whether any chart or pack is switched off for the session (overlay
-    /// packs, which start off, do not count).
+    /// Whether any chart or pack is switched off for the session. Overlay
+    /// packs (which start off), and charts hidden in Settings or failed to
+    /// load (which "Switch all back on" would not bring back), do not count.
     pub fn any_chart_switched(&self) -> bool {
-        !lock(&self.inner.charts).session_off.is_empty()
+        let c = lock(&self.inner.charts);
+        c.session_off
+            .iter()
+            .any(|p| !c.hidden.contains(p) && !c.failed_cells.contains(p))
     }
 
     /// The charts of the active group that cover `view.centre`, and every
@@ -2218,7 +2231,7 @@ impl Engine {
     /// left out (they are in `chart_errors`).
     pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
         // Take what is needed under the lock, then pick without it.
-        let (catalog, chart_q, over_q, snap) = {
+        let (catalog, chart_q, over_q, draw_q, snap) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
             let only_here = match c.on_at(view.centre, &overlays).as_slice() {
@@ -2229,6 +2242,7 @@ impl Engine {
                 c.catalog.clone(),
                 c.listing_chart_quilt.clone(),
                 c.listing_overlay_quilt.clone(),
+                (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
                 HereSnapshot {
                     group: c.group.clone(),
                     hidden: c.hidden.clone(),
@@ -2240,25 +2254,39 @@ impl Engine {
                 },
             )
         };
-        let mut picked: HashSet<PathBuf> = HashSet::new();
-        for t in visible_tiles(view.bounds, view.z) {
-            for q in [&chart_q, &over_q] {
-                picked.extend(
-                    catalog
-                        .charts_for(t, q)
-                        .iter()
-                        .map(|c| c.info())
-                        .filter(|i| i.kind != ChartKind::Basemap)
-                        .map(|i| i.path.clone()),
-                );
+        // What the renderer draws, from its own quilts: a chart switched off
+        // changes the range of the ones beside it. The listing quilts only
+        // decide which rows there are.
+        let tiles = visible_tiles(view.bounds, view.z);
+        let picked_by = |quilts: [&Arc<Quilt>; 2]| -> HashSet<PathBuf> {
+            let mut set = HashSet::new();
+            for t in &tiles {
+                for q in quilts {
+                    set.extend(
+                        catalog
+                            .charts_for(*t, q)
+                            .iter()
+                            .map(|c| c.info())
+                            .filter(|i| i.kind != ChartKind::Basemap)
+                            .map(|i| i.path.clone()),
+                    );
+                }
             }
-        }
+            set
+        };
+        let listed = picked_by([&chart_q, &over_q]);
+        let drawn = if Arc::ptr_eq(&chart_q, &draw_q.0) && Arc::ptr_eq(&over_q, &draw_q.1) {
+            listed.clone()
+        } else {
+            picked_by([&draw_q.0, &draw_q.1])
+        };
         let mut out: Vec<ChartHere> = catalog
             .charts()
             .into_iter()
             .filter(|i| i.kind != ChartKind::Basemap && !snap.failed.contains(&i.path))
             .filter(|i| {
-                picked.contains(&i.path)
+                listed.contains(&i.path)
+                    || drawn.contains(&i.path)
                     || (i.bounds.contains(view.centre)
                         && snap
                             .group
@@ -2275,7 +2303,7 @@ impl Engine {
                     ChartHereState::OffThisSession
                 } else if snap.only_here.as_ref() == Some(p) {
                     ChartHereState::OnlyChartHere
-                } else if !picked.contains(p) {
+                } else if !drawn.contains(p) {
                     ChartHereState::NotDrawnAtThisZoom
                 } else {
                     ChartHereState::On

@@ -2046,14 +2046,57 @@ mod groups {
     }
 
     #[test]
+    fn any_chart_switched_ignores_charts_hidden_in_settings() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let pa = f.a.join("pack.mbtiles");
+        e.set_chart_on(&pa, false, here()).unwrap();
+        assert!(e.any_chart_switched());
+        // Hidden in Settings, it is not a chart the sheet can switch back on.
+        e.set_chart_hidden(&pa, true).unwrap();
+        assert!(!e.any_chart_switched());
+        e.set_chart_hidden(&pa, false).unwrap();
+        assert!(e.any_chart_switched());
+    }
+
+    #[test]
+    fn unchanged_switch_sends_nothing() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let e = open_fx(&f);
+        let (pa, po) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let rx = e.subscribe();
+        // Already on / nothing off.
+        e.set_chart_on(&pa, true, here()).unwrap();
+        e.switch_all_back_on();
+        // The overlay pack is already off.
+        e.set_chart_on(&po, false, here()).unwrap();
+        assert!(drain(&rx).is_empty());
+        // A real change sends one, repeating it sends none.
+        e.set_chart_on(&pa, false, nowhere()).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        e.set_chart_on(&pa, false, nowhere()).unwrap();
+        assert!(drain(&rx).is_empty());
+        e.set_chart_on(&po, true, here()).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        e.set_chart_on(&po, true, here()).unwrap();
+        assert!(drain(&rx).is_empty());
+        e.switch_all_back_on();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        e.switch_all_back_on();
+        assert!(drain(&rx).is_empty());
+    }
+
+    #[test]
     #[ignore = "timing: run with `--release -- --ignored`"]
     fn charts_here_bounded() {
         // `--release -- --ignored`: z 18 over the whole world must stay
         // quick. Without `--release` only check that it returns.
         let f = fixture();
         let e = open_fx(&f);
+        // The centre is over no chart: the list comes from the walked tiles.
         let view = ViewArea {
-            centre: here(),
+            centre: nowhere(),
             bounds: Bounds {
                 south: -85.0,
                 west: -180.0,
@@ -2077,7 +2120,7 @@ mod groups {
         let f = fixture();
         let e = open_fx(&f);
         let view = ViewArea {
-            centre: here(),
+            centre: nowhere(),
             bounds: Bounds {
                 south: -85.0,
                 west: 170.0,
@@ -2102,6 +2145,8 @@ mod groups {
             e.set_chart_on(&p, false, nowhere()).unwrap();
         }
         e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
+        assert!(e.any_chart_switched());
+        assert_eq!(e.active_chart_group(), Some(auto_id(&f.a)));
         assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
         // The boat drifts 100 m east.
         let far = dhruva_core::destination(start(), 90.0, 100.0 / 1852.0);
@@ -2815,6 +2860,139 @@ mod vectors {
                 .iter()
                 .any(|(n, st)| n == "sea.mbtiles" && *st == ChartHereState::On)
         );
+    }
+
+    /// A KAP under the whole tile, and a coarser KAP over it, each of a
+    /// different scale: `fine` 1:10 000, `coarse` 1:50 000.
+    fn two_kaps() -> (Fx, Engine) {
+        let f = fixture((0.0, 5.0));
+        // Only the two KAPs: no cell among them.
+        std::fs::remove_file(f.charts.join("DH5TEST1.000")).unwrap();
+        let tb = tile_bounds(enc_tile_z15());
+        let around = Bounds {
+            south: tb.south - 0.2,
+            west: tb.west - 0.2,
+            north: tb.north + 0.2,
+            east: tb.east + 0.2,
+        };
+        solid_kap(&f.charts.join("fine.kap"), around, 10_000);
+        solid_kap(&f.charts.join("coarse.kap"), around, 50_000);
+        let e = open_fx(&f);
+        (f, e)
+    }
+
+    /// Like `listed`, but with the centre over no chart, so no chart is
+    /// "only chart here" and the rows come from the tiles alone.
+    fn listed_by_tiles(e: &Engine, z: u8) -> Vec<(String, ChartHereState)> {
+        let view = ViewArea {
+            centre: LatLon { lat: 0.0, lon: 0.0 },
+            ..here_at(z)
+        };
+        e.charts_here(view)
+            .into_iter()
+            .map(|c| {
+                (
+                    c.info
+                        .path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    c.state,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn switched_off_coarse_kap_lets_fine_kap_show_as_on() {
+        use ChartHereState::*;
+        let (f, e) = two_kaps();
+        let s = |n: &str, st| (n.to_string(), st);
+        let off = LatLon { lat: 0.0, lon: 0.0 };
+        // Zoomed out, the coarse KAP holds the view; the fine one is too
+        // small to draw (it is listed because the coarse one is not alone).
+        let before = listed_by_tiles(&e, 12);
+        assert!(before.contains(&s("coarse.kap", On)), "{before:?}");
+        assert!(
+            !before.contains(&s("fine.kap", On)),
+            "the fine KAP is not drawn: {before:?}"
+        );
+        // With the coarse one off, nothing coarser limits the fine one: the
+        // renderer draws it, so it is On.
+        e.set_chart_on(&f.charts.join("coarse.kap"), false, off)
+            .unwrap();
+        assert_eq!(
+            listed_by_tiles(&e, 12),
+            [s("fine.kap", On), s("coarse.kap", OffThisSession)]
+        );
+        assert!(centre_is_kap(&e, tile_at(here_at(12).centre, 12)));
+    }
+
+    #[test]
+    fn switched_off_fine_kap_lets_coarse_kap_show_as_on() {
+        use ChartHereState::*;
+        let (f, e) = two_kaps();
+        let s = |n: &str, st| (n.to_string(), st);
+        let off = LatLon { lat: 0.0, lon: 0.0 };
+        // Zoomed far in, both draw (the fine one on top).
+        assert_eq!(
+            listed_by_tiles(&e, 18),
+            [s("fine.kap", On), s("coarse.kap", On)]
+        );
+        e.set_chart_on(&f.charts.join("fine.kap"), false, off)
+            .unwrap();
+        assert_eq!(
+            listed_by_tiles(&e, 18),
+            [s("fine.kap", OffThisSession), s("coarse.kap", On)]
+        );
+    }
+
+    #[test]
+    fn overlay_pack_switched_on_starts_off_when_it_comes_back() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let t = enc_tile();
+        let path = f.charts.join("sea.mbtiles");
+        let put = || {
+            write_pack(&path, t, [255, 0, 255, 255]);
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
+                .unwrap();
+        };
+        let at = LatLon {
+            lat: 40.03,
+            lon: -73.98,
+        };
+        put();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        e.set_chart_on(&path, true, at).unwrap();
+        assert!(e.overlay_packs_on());
+        std::fs::remove_file(&path).unwrap();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        assert!(!e.overlay_packs_on());
+        put();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        // Back, but off again: the switch went with the file.
+        assert!(!e.overlay_packs_on());
+    }
+
+    #[test]
+    fn switched_off_enc_cell_not_in_the_vector_layer_and_back() {
+        let (f, e) = fixture_over_kap();
+        let t = enc_tile();
+        let cell = f.charts.join("DH5TEST1.000");
+        let at = LatLon {
+            lat: 40.03,
+            lon: -73.98,
+        };
+        assert!(tile_bytes(&e, t).is_some(), "the cell draws to begin with");
+        // The KAP under it stays on, so the cell may go off.
+        e.set_chart_on(&cell, false, at).unwrap();
+        assert!(tile_bytes(&e, t).is_none(), "the switched-off cell drew");
+        e.switch_all_back_on();
+        assert!(tile_bytes(&e, t).is_some(), "the cell did not come back");
     }
 
     #[test]
