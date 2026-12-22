@@ -6,380 +6,16 @@
 mod common;
 #[path = "support/fake_host.rs"]
 mod fake_host;
+#[path = "support/layers_rig.rs"]
+mod rig;
 
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use common::FakeClock;
-use dhruva_core::{ColourMode, LatLon as GeoLatLon, lonlat_to_world_px};
-use dhruva_engine::plugins::{
-    PluginCode, PluginEvent, PluginHooks, PluginLayerInfo, PluginState, PluginTime,
-};
-use dhruva_engine::{Engine, EngineEvent, HostKind, InstallSource, InstalledPlugin, PluginStore};
+use dhruva_core::ColourMode;
+use dhruva_engine::PluginStore;
+use dhruva_engine::plugins::PluginState;
 use dhruva_plugin_protocol::*;
-use dhruva_s52::drawlist::{DrawItem, DrawList};
-use fake_host::{FakeHost, FakeLauncher};
-use tempfile::TempDir;
-
-const WAIT: Duration = Duration::from_secs(20);
-const PPM: f32 = 96.0 / 25.4;
-
-fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !f() {
-        assert!(Instant::now() < end, "timed out waiting for: {what}");
-        std::thread::yield_now();
-    }
-}
-
-struct FakeCode;
-
-impl PluginCode for FakeCode {
-    fn wasm(&self, id: &str) -> std::io::Result<Vec<u8>> {
-        Ok(format!("wasm:{id}").into_bytes())
-    }
-}
-
-fn plug(id: &str) -> InstalledPlugin {
-    InstalledPlugin {
-        id: id.to_string(),
-        version: "1.0.0".into(),
-        sha256: [1; 32],
-        key: None,
-        source: InstallSource::File,
-        on: true,
-        granted: vec![],
-        revoked: vec![],
-        memory_bytes: 128 << 20,
-        storage_bytes: 64 << 20,
-        licence: "MIT".into(),
-        host: HostKind::Gpl,
-        notices_muted: false,
-    }
-}
-
-const A: &str = "org.a";
-const B: &str = "org.b";
-const C: &str = "org.c";
-const RING: &str = "ring";
-
-fn offers_layers(layers: &[(&str, &str)]) -> Offers {
-    Offers {
-        layers: layers
-            .iter()
-            .map(|(id, name)| LayerInfo {
-                id: (*id).to_string(),
-                name: (*name).to_string(),
-            })
-            .collect(),
-        panels: vec![],
-        commands: vec![],
-        settings_schema: None,
-        wants: vec![],
-    }
-}
-
-fn is_load(m: &ToHost) -> bool {
-    matches!(m, ToHost::Load { .. })
-}
-
-struct Rig {
-    dir: TempDir,
-    time: PluginTime,
-    hosts: Receiver<FakeHost>,
-    launcher: FakeLauncher,
-    engine: Engine,
-    next_req: Mutex<u64>,
-}
-
-impl Rig {
-    fn new(plugins: Vec<InstalledPlugin>) -> Rig {
-        let dir = TempDir::new().unwrap();
-        let data = dir.path().join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        {
-            let store = PluginStore::open(&data).unwrap();
-            for p in &plugins {
-                store.upsert(p).unwrap();
-            }
-        }
-        let clock = FakeClock::new();
-        let time = PluginTime::test();
-        let (launcher, hosts) = FakeLauncher::new();
-        let mut cfg = common::config(dir.path(), &clock);
-        cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
-        cfg.plugin_hooks = PluginHooks {
-            time: Some(time.clone()),
-            code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
-            ..Default::default()
-        };
-        let engine = common::open(cfg);
-        Rig {
-            dir,
-            time,
-            hosts,
-            launcher,
-            engine,
-            next_req: Mutex::new(1),
-        }
-    }
-
-    fn data(&self) -> std::path::PathBuf {
-        self.dir.path().join("data")
-    }
-
-    fn strikes(&self, id: &str) -> usize {
-        PluginStore::open(&self.data()).unwrap().strikes(id).len()
-    }
-
-    fn advance_ms(&self, ms: u64) {
-        self.time.advance(Duration::from_millis(ms));
-        self.engine.plugins_barrier();
-    }
-
-    fn state(&self, id: &str) -> Option<PluginState> {
-        self.engine
-            .plugin_states()
-            .into_iter()
-            .find(|(i, _)| i == id)
-            .map(|(_, s)| s)
-    }
-
-    /// A host that has loaded each plugin, offering the layers.
-    fn up(&self, ids: &[&str], layers: &[(&str, &str)]) -> FakeHost {
-        let h = self.hosts.recv_timeout(WAIT).expect("a host was launched");
-        h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
-            .expect("hello");
-        for _ in ids {
-            let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
-                panic!("no load")
-            };
-            h.send(&FromHost::Loaded {
-                plugin,
-                offers: offers_layers(layers),
-                compiled: None,
-            });
-        }
-        for id in ids {
-            wait_until(&format!("{id} running"), || {
-                self.state(id) == Some(PluginState::Running)
-            });
-        }
-        h
-    }
-
-    fn send(&self, h: &FakeHost, plugin: &str, request: Request) -> u64 {
-        let n = {
-            let mut g = self.next_req.lock().unwrap();
-            *g += 1;
-            *g
-        };
-        h.send(&FromHost::Request {
-            plugin: PluginId(plugin.into()),
-            req: ReqId(n),
-            request,
-        });
-        n
-    }
-
-    fn reply(&self, h: &FakeHost, n: u64) -> Result<Reply, HostError> {
-        let Some(ToHost::Reply { result, .. }) = h.wait_for(
-            WAIT,
-            |m| matches!(m, ToHost::Reply { req, .. } if req.0 == n),
-        ) else {
-            panic!("no answer to {n}")
-        };
-        result
-    }
-
-    fn ask(&self, h: &FakeHost, plugin: &str, request: Request) -> Result<Reply, HostError> {
-        let n = self.send(h, plugin, request);
-        self.reply(h, n)
-    }
-
-    fn set_layer(
-        &self,
-        h: &FakeHost,
-        plugin: &str,
-        layer: &str,
-        features: Vec<Feature>,
-    ) -> Result<Reply, HostError> {
-        self.ask(
-            h,
-            plugin,
-            Request::SetLayer(LayerData {
-                layer: layer.into(),
-                features,
-            }),
-        )
-    }
-
-    fn part(
-        &self,
-        h: &FakeHost,
-        plugin: &str,
-        layer: &str,
-        seq: u32,
-        features: Vec<Feature>,
-    ) -> Result<Reply, HostError> {
-        self.ask(
-            h,
-            plugin,
-            Request::LayerPart(LayerPart {
-                layer: layer.into(),
-                seq,
-                features,
-            }),
-        )
-    }
-
-    fn commit(
-        &self,
-        h: &FakeHost,
-        plugin: &str,
-        layer: &str,
-        parts: u32,
-    ) -> Result<Reply, HostError> {
-        self.ask(
-            h,
-            plugin,
-            Request::LayerCommit {
-                layer: layer.into(),
-                parts,
-            },
-        )
-    }
-
-    fn layer(&self, plugin: &str, layer: &str) -> Option<PluginLayerInfo> {
-        self.engine
-            .plugin_layers()
-            .into_iter()
-            .find(|l| l.plugin == plugin && l.layer == layer)
-    }
-
-    fn features(&self, plugin: &str, layer: &str) -> Option<usize> {
-        self.engine
-            .plugin_layer_stats(plugin, layer)
-            .map(|s| s.features)
-    }
-
-    fn tile(&self, plugin: &str, layer: &str, z: u8, x: u32, y: u32) -> Option<DrawList> {
-        self.engine
-            .plugin_layer_tile(plugin, layer, z, x, y, PPM)
-            .expect("tile")
-            .map(|b| DrawList::decode(&b).expect("a valid draw list"))
-    }
-}
-
-fn pt(lat: f64, lon: f64) -> LatLon {
-    LatLon {
-        lat_deg: lat,
-        lon_deg: lon,
-    }
-}
-
-fn dot(lat: f64, lon: f64) -> Feature {
-    Feature {
-        id: None,
-        details: None,
-        role: ColourRole::Primary,
-        geometry: Geometry::Point {
-            at: pt(lat, lon),
-            symbol: Symbol::Plugin(PluginSymbol::Dot),
-            rotation_deg: 0.0,
-            label: None,
-        },
-    }
-}
-
-fn labelled(lat: f64, lon: f64, label: &str) -> Feature {
-    Feature {
-        geometry: Geometry::Point {
-            at: pt(lat, lon),
-            symbol: Symbol::Plugin(PluginSymbol::Dot),
-            rotation_deg: 0.0,
-            label: Some(label.into()),
-        },
-        ..dot(lat, lon)
-    }
-}
-
-fn line(points: Vec<LatLon>, width_mm: f32) -> Feature {
-    Feature {
-        id: None,
-        details: None,
-        role: ColourRole::Primary,
-        geometry: Geometry::Polyline {
-            points,
-            width_mm,
-            style: LineStyle::Solid,
-            label: None,
-        },
-    }
-}
-
-fn area(lat: f64, lon: f64, half_deg: f64, fill_alpha: u8) -> Feature {
-    Feature {
-        id: None,
-        details: None,
-        role: ColourRole::Primary,
-        geometry: Geometry::Polygon {
-            points: vec![
-                pt(lat - half_deg, lon - half_deg),
-                pt(lat - half_deg, lon + half_deg),
-                pt(lat + half_deg, lon + half_deg),
-                pt(lat + half_deg, lon - half_deg),
-            ],
-            width_mm: 0.3,
-            style: LineStyle::Solid,
-            fill_alpha,
-        },
-    }
-}
-
-/// The tile at `z` that holds a position, and the pixel in it.
-fn tile_at(lat: f64, lon: f64, z: u8) -> (u32, u32, f64, f64) {
-    let (wx, wy) = lonlat_to_world_px(GeoLatLon { lat, lon }, z);
-    let (x, y) = ((wx / 256.0).floor() as u32, (wy / 256.0).floor() as u32);
-    (x, y, wx - f64::from(x) * 256.0, wy - f64::from(y) * 256.0)
-}
-
-fn triangles(l: &DrawList) -> Vec<(u16, u8)> {
-    l.items
-        .iter()
-        .filter_map(|i| match i {
-            DrawItem::Triangles { colour, alpha, .. } => Some((*colour, *alpha)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn lines(l: &DrawList) -> Vec<&Vec<[f32; 2]>> {
-    l.items
-        .iter()
-        .filter_map(|i| match i {
-            DrawItem::Line { points, .. } => Some(points),
-            _ => None,
-        })
-        .collect()
-}
-
-fn texts(l: &DrawList) -> Vec<String> {
-    l.items
-        .iter()
-        .filter_map(|i| match i {
-            DrawItem::Text { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn changed(rx: &Receiver<EngineEvent>) -> usize {
-    rx.try_iter()
-        .filter(|e| matches!(e, EngineEvent::Plugins(PluginEvent::LayerChanged { .. })))
-        .count()
-}
+use rig::*;
 
 // ---------------------------------------------------------------- tiles
 
@@ -877,18 +513,6 @@ fn labels_and_names_are_plain_text() {
 
 // ------------------------------------------------------------ caps, parts
 
-/// 20,000 dots a part: well inside a message, so a host could send them.
-fn dots(n: usize, seed: f64) -> Vec<Feature> {
-    (0..n)
-        .map(|i| {
-            dot(
-                10.0 + (i % 1000) as f64 * 1e-3,
-                seed + (i / 1000) as f64 * 1e-3,
-            )
-        })
-        .collect()
-}
-
 #[test]
 fn huge_layer_is_refused_and_struck() {
     // The `bad/huge-layer` plugin publishes 300,000 point features. The host
@@ -1128,26 +752,6 @@ fn layer_the_plugin_did_not_offer_is_an_error_only() {
 
 // ------------------------------------------------------------ fix round 1
 
-/// A star polygon {n/m}: every point joins the one m steps on, so the
-/// ring crosses itself about n x m times.
-fn star(n: usize, m: usize, lat: f64, lon: f64, r: f64) -> Feature {
-    let points = (0..n)
-        .map(|k| {
-            let a = std::f64::consts::TAU * ((k * m) % n) as f64 / n as f64;
-            pt(lat + r * a.sin(), lon + r * a.cos())
-        })
-        .collect();
-    Feature {
-        geometry: Geometry::Polygon {
-            points,
-            width_mm: 0.3,
-            style: LineStyle::Solid,
-            fill_alpha: 255,
-        },
-        ..dot(lat, lon)
-    }
-}
-
 #[test]
 fn self_crossing_star_tile_stays_in_budget() {
     let r = Rig::new(vec![plug(A)]);
@@ -1155,17 +759,8 @@ fn self_crossing_star_tile_stays_in_budget() {
     r.set_layer(&h, A, RING, vec![star(10_000, 4999, 20.0, 20.0, 2.0)])
         .unwrap();
     let (x, y, _, _) = tile_at(20.0, 20.0, 5);
-    let start = Instant::now();
     let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
-    // The bound: 10 s, twenty times the 500 ms budget. With the fix a tile
-    // is ms of clipping and simplifying even in a debug build; without it
-    // lyon runs for minutes and the call gives up after budget + 2 s, so
-    // 10 s can only be met by not filling.
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        start.elapsed()
-    );
+    // No fill is tried (nothing to wait for): the time is in `plugin_perf`.
     assert!(
         triangles(&l).is_empty(),
         "too complex to fill: outline only"
@@ -1176,19 +771,16 @@ fn self_crossing_star_tile_stays_in_budget() {
 }
 
 #[test]
-fn a_thousand_vertex_star_is_filled_or_skipped_in_time() {
+fn a_thousand_vertex_star_is_filled_or_left_to_its_outline() {
     let r = Rig::new(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     r.set_layer(&h, A, RING, vec![star(1000, 499, 20.0, 20.0, 2.0)])
         .unwrap();
     let (x, y, _, _) = tile_at(20.0, 20.0, 5);
-    let start = Instant::now();
-    let _ = r.engine.plugin_layer_tile(A, RING, 5, x, y, PPM).unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        start.elapsed()
-    );
+    let l = r.tile(A, RING, 5, x, y).expect("a tile");
+    // Either filled, or counted as left to its outline: never left out.
+    assert!(!triangles(&l).is_empty() || r.engine.plugin_layer_fills_skipped() >= 1);
+    assert!(!lines(&l).is_empty());
 }
 
 #[test]
@@ -1243,15 +835,12 @@ fn slow_tile_stops_at_the_budget_inside_the_feature_loop() {
     r.engine.plugin_set_tile_feature_delay_us(1000);
     r.engine.plugin_set_tile_budget_ms(100);
     let (x, y, _, _) = tile_at(10.0, 10.0, 6);
-    let start = Instant::now();
+    // `None` is the budget hit inside the feature loop: with no check there
+    // the tile would be made, after all 3,000 delays. (How soon it gives up
+    // is in `plugin_perf`.)
     assert_eq!(
         r.engine.plugin_layer_tile(A, RING, 6, x, y, PPM).unwrap(),
         None
-    );
-    assert!(
-        start.elapsed() < Duration::from_millis(1500),
-        "gave up at {:?}, not after all the work",
-        start.elapsed()
     );
     r.engine.plugin_set_tile_feature_delay_us(0);
     r.engine.plugin_set_tile_budget_ms(500);
@@ -1366,11 +955,6 @@ fn struck_off_and_master_off_remove_layers_but_a_fault_keeps_them() {
 
 // ------------------------------------------------------------ fix round 2
 
-/// A star polygon at a given place; `r` is its radius in degrees.
-fn star_at(n: usize, m: usize, lat: f64, lon: f64, r: f64) -> Feature {
-    star(n, m, lat, lon, r)
-}
-
 #[test]
 fn self_crossing_999_star_fill_stays_in_budget() {
     let r = Rig::new(vec![plug(A)]);
@@ -1380,16 +964,10 @@ fn self_crossing_999_star_fill_stays_in_budget() {
     r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
         .unwrap();
     let (x, y, _, _) = tile_at(20.0, 20.0, 5);
-    let start = Instant::now();
     let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
-    // The bound: 1.5 s, the 500 ms budget and 1 s for a debug build. A
-    // fill of this star takes lyon seconds (tens in debug); the call gives
-    // up after the budget plus 2 s, and then there is no tile at all.
-    assert!(
-        start.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        start.elapsed()
-    );
+    // A fill of this star takes lyon seconds, and the call would give up
+    // (no tile at all): so a tile with its outline means no fill was tried.
+    // The time itself is checked in `plugin_perf`.
     assert!(triangles(&l).is_empty(), "too many crossings to fill");
     assert!(!lines(&l).is_empty());
     assert!(r.engine.plugin_layer_fills_skipped() >= 1);
@@ -1417,13 +995,7 @@ fn a_layer_of_200_crossing_stars_tiles_within_the_budget() {
     r.commit(&h, A, RING, 5).unwrap();
     for z in [5u8, 7] {
         let (x, y, _, _) = tile_at(20.0, 20.0, z);
-        let start = Instant::now();
         let l = r.engine.plugin_layer_tile(A, RING, z, x, y, PPM).unwrap();
-        assert!(
-            start.elapsed() < Duration::from_millis(1500),
-            "z{z}: {:?}",
-            start.elapsed()
-        );
         assert!(l.is_some(), "z{z} is drawn");
     }
 }
@@ -1519,34 +1091,6 @@ fn replaced_layers_are_not_prepared_nor_kept() {
     assert!(r.engine.plugin_layer_versions().0 <= 2);
 }
 
-/// A big zone: four long straight sides and a coast of `n` detailed
-/// points in one corner (a graph over longitude, so it never crosses).
-fn zone(n: usize) -> Feature {
-    zone_coast(n, 0.01, 0.03)
-}
-
-/// The same with the coast's wave (radians a vertex, degrees high) chosen.
-fn zone_coast(n: usize, wave: f64, amp: f64) -> Feature {
-    let mut pts: Vec<LatLon> = (0..n)
-        .map(|i| {
-            let x = 0.4 * i as f64 / (n - 1) as f64;
-            pt(amp * (i as f64 * wave).sin(), x)
-        })
-        .collect();
-    pts.push(pt(0.0, 10.0));
-    pts.push(pt(10.0, 10.0));
-    pts.push(pt(10.0, 0.0));
-    Feature {
-        geometry: Geometry::Polygon {
-            points: pts,
-            width_mm: 0.3,
-            style: LineStyle::Solid,
-            fill_alpha: 255,
-        },
-        ..dot(0.0, 0.0)
-    }
-}
-
 #[test]
 fn a_zone_with_a_detailed_coast_is_filled_in_every_tile() {
     let r = Rig::new(vec![plug(A)]);
@@ -1560,15 +1104,9 @@ fn a_zone_with_a_detailed_coast_is_filled_in_every_tile() {
     // The middle, the coast corner, and a straight edge.
     for (lat, lon) in [(5.0, 5.0), (0.1, 0.2), (0.5, 8.0)] {
         let (x, y, _, _) = tile_at(lat, lon, 7);
-        let start = Instant::now();
         let l = r
             .tile(A, RING, 7, x, y)
             .unwrap_or_else(|| panic!("tile at {lat},{lon} is drawn"));
-        assert!(
-            start.elapsed() < Duration::from_millis(1500),
-            "{:?}",
-            start.elapsed()
-        );
         assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
     }
     assert_eq!(r.engine.plugin_layer_fills_skipped(), 0);
@@ -1611,13 +1149,7 @@ fn a_zone_with_a_very_detailed_coast_is_filled() {
         .unwrap();
     for (lat, lon) in [(0.1, 0.2), (5.0, 5.0)] {
         let (x, y, _, _) = tile_at(lat, lon, 7);
-        let start = Instant::now();
         let l = r.tile(A, RING, 7, x, y).expect("drawn");
-        assert!(
-            start.elapsed() < Duration::from_millis(1500),
-            "{:?}",
-            start.elapsed()
-        );
         assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
     }
 }

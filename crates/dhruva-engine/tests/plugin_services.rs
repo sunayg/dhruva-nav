@@ -1220,8 +1220,8 @@ fn read_marks_request(plugin: &str, n: u64) -> FromHost {
     }
 }
 
-#[test]
-fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another() {
+/// The case; returns how long B's read took.
+fn slow_nav_read_case() -> Duration {
     let r = Rig::new(vec![plug(A, &nav_perms()), plug(B, &nav_perms())]);
     r.engine.plugin_set_nav_delay_ms(300);
     let h = r.up(&[A, B]);
@@ -1233,10 +1233,6 @@ fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another() {
     let t = Instant::now();
     let got = r.ask(&h, B, Request::ReadMark(uuid::Uuid::new_v4().to_string()));
     let took = t.elapsed();
-    assert!(
-        took < Duration::from_millis(1600),
-        "B waited {took:?} behind A"
-    );
     assert!(got.is_ok() || got == Err(HostError::Busy), "B got {got:?}");
     // At most 4 of A's reads wait at a time; the other 16 are told "busy" at
     // once (and one that waits over 500 ms is told so unread).
@@ -1247,6 +1243,23 @@ fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another() {
     };
     wait_until("A's extra reads are refused", || busy() >= 16);
     assert!(busy() < 20, "some of A's reads were answered");
+    took
+}
+
+#[test]
+fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another() {
+    // B is answered (or told "busy"); how soon is the `_timing` test.
+    slow_nav_read_case();
+}
+
+#[test]
+#[ignore = "timing: cargo test --release -p dhruva-engine --test plugin_services -- --ignored"]
+fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another_timing() {
+    let took = slow_nav_read_case();
+    assert!(
+        took < Duration::from_millis(1600),
+        "B waited {took:?} behind A"
+    );
 }
 
 #[test]

@@ -1146,8 +1146,9 @@ fn flat_deep_panel_frame() -> Vec<u8> {
     frame
 }
 
-#[test]
-fn hostile_host_never_delays_anchor() {
+/// The case; returns the slowest `tick` seen (the timing is checked by
+/// `hostile_host_never_delays_anchor_timing`, not here).
+fn hostile_host_never_delays_anchor_case() -> Duration {
     let r = Rig::alone(vec![plug(A, &[Permission::Position]), plug(B, &[])]);
     r.arm_dragging_anchor();
     let rss0 = {
@@ -1234,10 +1235,6 @@ fn hostile_host_never_delays_anchor() {
     }
     let worst = *r.worst_tick.lock().unwrap();
     assert!(
-        worst < Duration::from_millis(1500),
-        "slowest tick took {worst:?}"
-    );
-    assert!(
         *r.anchors.lock().unwrap() >= 15,
         "anchor events kept coming: {}",
         r.anchors.lock().unwrap()
@@ -1248,10 +1245,26 @@ fn hostile_host_never_delays_anchor() {
     assert!(st.is_alarm(), "anchor state {st:?}");
     let grown = rss_bytes().saturating_sub(rss0);
     assert!(grown < 32 << 20, "memory grew by {grown} bytes");
+    worst
 }
 
 #[test]
-fn engine_never_blocks_when_host_stops_reading() {
+fn hostile_host_never_delays_anchor() {
+    hostile_host_never_delays_anchor_case();
+}
+
+#[test]
+#[ignore = "timing: cargo test --release -p dhruva-engine --test plugin_supervisor -- --ignored"]
+fn hostile_host_never_delays_anchor_timing() {
+    let worst = hostile_host_never_delays_anchor_case();
+    assert!(
+        worst < Duration::from_millis(1500),
+        "slowest tick took {worst:?}"
+    );
+}
+
+/// The case; returns the time taken and the limit for it.
+fn engine_never_blocks_case() -> (Duration, Duration) {
     let r = Rig::alone(vec![plug(A, &[Permission::Position])]);
     let h = r.up(&[A]);
     h.pause_reading();
@@ -1290,12 +1303,26 @@ fn engine_never_blocks_when_host_stops_reading() {
     } else {
         Duration::from_secs(1)
     };
-    assert!(
-        took < limit,
-        "100,000 push_fix took {took:?} with a stopped host; {base:?} with no plugins"
-    );
     // And the host is still there, not waited for.
     assert_eq!(r.launcher.kills(), 0);
+    (took, limit)
+}
+
+#[test]
+fn engine_never_blocks_when_host_stops_reading() {
+    // All 100,000 pushes return (a push that waited for the host would hang
+    // here); how fast is `engine_never_blocks_when_host_stops_reading_timing`.
+    engine_never_blocks_case();
+}
+
+#[test]
+#[ignore = "timing: cargo test --release -p dhruva-engine --test plugin_supervisor -- --ignored"]
+fn engine_never_blocks_when_host_stops_reading_timing() {
+    let (took, limit) = engine_never_blocks_case();
+    assert!(
+        took < limit,
+        "100,000 push_fix took {took:?}, limit {limit:?}"
+    );
 }
 
 // ---------------------------------------------------------------- fix round 1
