@@ -89,6 +89,10 @@ class MobWatch extends ChangeNotifier {
   /// Why the saved MOB could not be restored at start-up.
   String? restoreError;
 
+  /// The engine's restore error as last read; it can change after
+  /// start-up and is read again on every MOB event.
+  String? _engineRestoreError;
+
   /// The last failed call (press, silence, clear, move, target), until the
   /// next one works.
   String? error;
@@ -196,7 +200,7 @@ class MobWatch extends ChangeNotifier {
       _notify();
     });
     try {
-      restoreError = api.mobRestoreError();
+      restoreError = _engineRestoreError = api.mobRestoreError();
     } catch (e) {
       restoreError = _errorText(e);
     }
@@ -234,11 +238,26 @@ class MobWatch extends ChangeNotifier {
     if (e.kind != EngineEventKind.mob) return;
     final s = e.mob;
     if (s == null) return;
+    _rereadRestoreError();
     try {
       _apply(s, heard: true);
     } catch (err, st) {
       debugPrint('MOB watch: applying a state failed: $err\n$st');
     }
+  }
+
+  void _rereadRestoreError() {
+    final String? now;
+    try {
+      now = api.mobRestoreError();
+    } catch (e) {
+      debugPrint('MOB watch: could not re-read the restore error: $e');
+      return;
+    }
+    if (now == _engineRestoreError) return;
+    _engineRestoreError = now;
+    restoreError = now;
+    _notify();
   }
 
   void _onStreamError(Object e) =>

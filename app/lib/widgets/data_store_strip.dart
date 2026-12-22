@@ -9,15 +9,6 @@ import '../theme.dart';
 /// cannot be used. The chart, the anchor watch and MOB keep working; only
 /// the data waits. The button appears only when the engine allows a new
 /// file, and asks first.
-/// The most height the strip takes: a share of the screen, but never less
-/// than one row with the button at its full tap size.
-double dataStoreAreaMaxHeight(BuildContext context) {
-  final sizes = DhruvaSizes.of(context);
-  final oneRow = sizes.button + 2 * sizes.gapSmall + 3;
-  final share = MediaQuery.sizeOf(context).height * 0.4;
-  return share > oneRow ? share : oneRow;
-}
-
 class DataStoreStrip extends StatelessWidget {
   const DataStoreStrip({
     super.key,
@@ -65,6 +56,7 @@ class DataStoreStrip extends StatelessWidget {
     final colors = Theme.of(context).extension<DhruvaColors>()!;
     final sizes = DhruvaSizes.of(context);
     final short = isShortScreen(context);
+    final wide = MediaQuery.sizeOf(context).width >= 560;
     return Material(
       key: const Key('dataStoreStrip'),
       color: colors.bannerBackground,
@@ -80,11 +72,12 @@ class DataStoreStrip extends StatelessWidget {
             bottom: BorderSide(color: colors.bannerText, width: 3),
           ),
         ),
-        child: LayoutBuilder(
-          builder: (context, box) => short && box.maxWidth >= 560
-              ? _row(context, colors, sizes)
-              : _column(context, colors, sizes, short),
-        ),
+        // No LayoutBuilder: the side column measures its strips by their
+        // intrinsic height. In that column the strip is narrow, so it is
+        // always the column layout there.
+        child: short && !stripsBeside(context) && wide
+            ? _row(context, colors, sizes)
+            : _column(context, colors, sizes, short),
       ),
     );
   }
@@ -100,15 +93,6 @@ class DataStoreStrip extends StatelessWidget {
         fontWeight: FontWeight.w800,
       ),
     );
-  }
-
-  /// The message, scrolling if the room is short; the button stays put.
-  Widget _scrollingMessage(
-    BuildContext context,
-    DhruvaColors colors,
-    bool short,
-  ) {
-    return SingleChildScrollView(child: _message(context, colors, short));
   }
 
   Widget _button(BuildContext context, DhruvaColors colors, DhruvaSizes sizes) {
@@ -135,7 +119,7 @@ class DataStoreStrip extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Flexible(child: _scrollingMessage(context, colors, short)),
+        _message(context, colors, short),
         if (error.canStartNew) ...[
           SizedBox(height: sizes.gapSmall),
           _button(context, colors, sizes),
@@ -148,7 +132,7 @@ class DataStoreStrip extends StatelessWidget {
   Widget _row(BuildContext context, DhruvaColors colors, DhruvaSizes sizes) {
     return Row(
       children: [
-        Expanded(child: _scrollingMessage(context, colors, true)),
+        Expanded(child: _message(context, colors, true)),
         if (error.canStartNew) ...[
           SizedBox(width: sizes.gap),
           _button(context, colors, sizes),

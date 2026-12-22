@@ -94,6 +94,22 @@ void main() {
       expect(player.playing, isTrue);
     });
 
+    mobTest('restore_error_is_re_read_on_every_mob_event', (tester) async {
+      watch.start();
+      await settle(tester);
+      expect(watch.restoreError, isNull);
+      // A late loss: the engine sets the error and sends a MOB event.
+      api.mobRestoreErrorText = 'the safety file could not be read';
+      api.emitMob(_mob());
+      await settle(tester);
+      expect(watch.restoreError, 'the safety file could not be read');
+      // A late merge clears it.
+      api.mobRestoreErrorText = null;
+      api.emitMob(_mob());
+      await settle(tester);
+      expect(watch.restoreError, isNull);
+    });
+
     mobTest('start_never_throws_when_the_engine_does', (tester) async {
       final bad = _ThrowingApi();
       final w = MobWatch(api: bad, hub: hub);

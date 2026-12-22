@@ -125,6 +125,11 @@ class AnchorWatch extends ChangeNotifier {
   /// arms or dismisses it.
   String? restoreError;
 
+  /// The engine's restore error as last read. The engine can set, change
+  /// or clear it after start-up; it is read again on every Anchor event,
+  /// and a change replaces [restoreError] (even one the crew dismissed).
+  String? _engineRestoreError;
+
   /// A fix has reached the watch since it was armed. Until then the
   /// engine's distance is a placeholder 0 m.
   bool hasFix = false;
@@ -248,7 +253,7 @@ class AnchorWatch extends ChangeNotifier {
       notifyListeners();
     });
     try {
-      restoreError = api.anchorRestoreError();
+      restoreError = _engineRestoreError = api.anchorRestoreError();
     } catch (e) {
       restoreError = _errorText(e);
     }
@@ -275,6 +280,20 @@ class AnchorWatch extends ChangeNotifier {
 
   /// The service or notification state changed.
   void _onHubChanged() => _notify();
+
+  void _rereadRestoreError() {
+    final String? now;
+    try {
+      now = api.anchorRestoreError();
+    } catch (e) {
+      debugPrint('Anchor watch: could not re-read the restore error: $e');
+      return;
+    }
+    if (now == _engineRestoreError) return;
+    _engineRestoreError = now;
+    restoreError = now;
+    notifyListeners();
+  }
 
   void _onEventsDone() {
     debugPrint('Anchor watch: engine events ended; the watch is unmonitored');
@@ -322,6 +341,7 @@ class AnchorWatch extends ChangeNotifier {
   void _onEvent(EngineEventDto e) {
     switch (e.kind) {
       case EngineEventKind.anchor:
+        _rereadRestoreError();
         final s = e.anchor;
         if (s != null) _apply(s);
       case EngineEventKind.fix:

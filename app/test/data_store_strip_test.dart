@@ -263,6 +263,35 @@ void main() {
       expect(find.textContaining('Route deleted'), findsNothing);
     });
 
+    testWidgets('a_data_notice_that_comes_after_the_first_frame_is_shown', (
+      tester,
+    ) async {
+      await pumpApp(tester);
+      const text =
+          'Marks, routes and tracks file was missing; a new one was started.';
+      expect(find.textContaining(text), findsNothing);
+
+      // Main opened late and found its file gone: the engine sends
+      // `DataStore` (and `DataChanged`); the notice is read once.
+      api.dataNoticeText = text;
+      api.setDataStoreError(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining(text), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining(text), findsNothing);
+
+      // And one that arrives with a DataChanged event alone.
+      api.dataNoticeText = 'Another notice.';
+      api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Another notice.'), findsOneWidget);
+    });
+
     testWidgets('a_failing_follow_note_keeps_the_data_notice', (tester) async {
       api.dataNoticeText = 'Marks, routes and tracks file was missing.';
       api.followNoteError = StateError('boom');
@@ -276,120 +305,171 @@ void main() {
     for (final density in UiDensity.values) {
       for (final linux in [false, true]) {
         for (final folded in [true, false]) {
-          testWidgets(
-            'all_safety_strips_stay_with_the_data_strip_${density.name}'
-            '${linux ? '_as_linux' : ''}'
-            '${folded ? '_instruments_folded' : '_instruments_open'}',
-            (tester) async {
-              if (linux) {
-                debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-                addTearDown(() => debugDefaultTargetPlatformOverride = null);
-              }
-              final gps = ValueNotifier<String?>(null);
-              addTearDown(gps.dispose);
-              final player = FakeAlarmPlayer();
-              api.boat = true;
-              api.fix = const PositionFixDto(
-                pos: LatLonDto(lat: 15, lon: 73.8),
-                sogKn: 0,
-                accuracyM: 5,
-                timeMs: 1766000000000,
-                source: FixSourceDto.device,
-              );
-              tester.view.physicalSize = const Size(800, 1200);
-              tester.view.devicePixelRatio = 1;
-              addTearDown(tester.view.reset);
-              await tester.pumpWidget(
-                DhruvaApp(
-                  api: api,
-                  gpsOff: gps,
-                  alarmService: FakeAlarmService(),
-                  alarmPlayer: player,
-                  initialInstrumentsFolded: folded,
-                  initialSize: density == UiDensity.compact
-                      ? UiSize.compact
-                      : UiSize.comfortable,
-                ),
-              );
-              await tester.pump(const Duration(milliseconds: 100));
-              // Arm, drag, fail the stop three times, close anyway.
-              await tester.tap(find.byKey(const Key('menuButton')));
-              await tester.pumpAndSettle();
-              await tester.tap(find.text('Anchor'));
-              await tester.pumpAndSettle();
-              await tester.tap(find.byKey(const Key('dropAnchorButton')));
-              await tester.pumpAndSettle();
-              api.emitAnchor(
-                const AnchorStateDto(
-                  kind: AnchorStateKind.dragging,
-                  isAlarm: true,
-                  distanceM: 87,
-                ),
-              );
-              await tester.pump(const Duration(milliseconds: 100));
-              player.failStop = StateError('player hung');
-              for (var i = 0; i < 3; i++) {
-                await tester.tap(find.byKey(const Key('stopAlarmButton')));
-                await tester.pumpAndSettle();
-              }
-              await tester.tap(find.byKey(const Key('closeAlarmButton')));
-              await tester.pumpAndSettle();
-              await tester.tap(find.byKey(const Key('backButton')));
-              await tester.pumpAndSettle();
-
-              // Armed again (the Stop disarmed it).
-              api.emitAnchor(
-                const AnchorStateDto(
-                  kind: AnchorStateKind.watching,
-                  isAlarm: false,
-                  distanceM: 0,
-                  bearingDeg: 0,
-                ),
-              );
-              gps.value = 'Location is off';
-              api.setDataStoreError(_broken);
-              tester.view.physicalSize = const Size(640, 360);
-              await tester.pumpAndSettle();
-
-              expect(tester.takeException(), isNull);
-              final sound = find.byKey(const Key('soundMayBeOnStrip'));
-              final gpsOff = find.byKey(const Key('gpsOffBanner'));
-              final data = find.byKey(const Key('dataStoreStrip'));
-              final anchorStrip = find.byType(AnchorStrip);
-              for (final f in [sound, gpsOff, data, anchorStrip]) {
-                expect(f, findsOneWidget);
-              }
-              // The data strip is below the safety strips.
-              final dataTop = tester.getTopLeft(data).dy;
-              for (final f in [sound, gpsOff, anchorStrip]) {
-                expect(
-                  dataTop,
-                  greaterThanOrEqualTo(tester.getBottomLeft(f).dy),
+          for (final view in const [Size(640, 360), Size(900, 360)]) {
+            // An active MOB (a strip beside the page too) in some cases.
+            for (final withMob in [false, if (!folded) true]) {
+              testWidgets('data_strip_with_all_safety_strips_${density.name}'
+                  '${linux ? '_as_linux' : ''}'
+                  '${folded ? '_instruments_folded' : '_instruments_open'}'
+                  '${withMob ? '_with_mob' : ''}_${view.width.toInt()}x'
+                  '${view.height.toInt()}', (tester) async {
+                if (linux) {
+                  debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+                  addTearDown(() => debugDefaultTargetPlatformOverride = null);
+                }
+                final gps = ValueNotifier<String?>(null);
+                addTearDown(gps.dispose);
+                final player = FakeAlarmPlayer();
+                api.boat = true;
+                api.fix = const PositionFixDto(
+                  pos: LatLonDto(lat: 15, lon: 73.8),
+                  sogKn: 0,
+                  accuracyM: 5,
+                  timeMs: 1766000000000,
+                  source: FixSourceDto.device,
                 );
-              }
-              // No room is left for it with the instruments open (the safety
-              // strips never shrink): then it only must not overflow.
-              if (!folded) return;
-              // It keeps room for its button: visible, not scrolled away, and
-              // a tap on it asks.
-              final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
-              final viewport = tester.getRect(
-                find.byKey(const Key('dataStoreArea')),
-              );
-              expect(viewport.height, greaterThanOrEqualTo(floor));
-              final button = find.byKey(const Key('dataStoreStartNew'));
-              final b = tester.getRect(button);
-              expect(b.height, greaterThanOrEqualTo(floor));
-              expect(b.top, greaterThanOrEqualTo(viewport.top));
-              expect(b.bottom, lessThanOrEqualTo(viewport.bottom));
-              expect(b.bottom, lessThanOrEqualTo(360));
-              await tester.tap(button);
-              await tester.pumpAndSettle();
-              expect(find.text(DataStoreStrip.confirmText), findsOneWidget);
-            },
-          );
+                tester.view.physicalSize = const Size(800, 1200);
+                tester.view.devicePixelRatio = 1;
+                addTearDown(tester.view.reset);
+                await tester.pumpWidget(
+                  DhruvaApp(
+                    api: api,
+                    gpsOff: gps,
+                    alarmService: FakeAlarmService(),
+                    alarmPlayer: player,
+                    initialInstrumentsFolded: folded,
+                    initialSize: density == UiDensity.compact
+                        ? UiSize.compact
+                        : UiSize.comfortable,
+                  ),
+                );
+                await tester.pump(const Duration(milliseconds: 100));
+                // Arm, drag, fail the stop three times, close anyway.
+                await tester.tap(find.byKey(const Key('menuButton')));
+                await tester.pumpAndSettle();
+                await tester.tap(find.text('Anchor'));
+                await tester.pumpAndSettle();
+                await tester.tap(find.byKey(const Key('dropAnchorButton')));
+                await tester.pumpAndSettle();
+                api.emitAnchor(
+                  const AnchorStateDto(
+                    kind: AnchorStateKind.dragging,
+                    isAlarm: true,
+                    distanceM: 87,
+                  ),
+                );
+                await tester.pump(const Duration(milliseconds: 100));
+                player.failStop = StateError('player hung');
+                for (var i = 0; i < 3; i++) {
+                  await tester.tap(find.byKey(const Key('stopAlarmButton')));
+                  await tester.pumpAndSettle();
+                }
+                await tester.tap(find.byKey(const Key('closeAlarmButton')));
+                await tester.pumpAndSettle();
+                await tester.tap(find.byKey(const Key('backButton')));
+                await tester.pumpAndSettle();
+
+                // Armed again (the Stop disarmed it).
+                api.emitAnchor(
+                  const AnchorStateDto(
+                    kind: AnchorStateKind.watching,
+                    isAlarm: false,
+                    distanceM: 0,
+                    bearingDeg: 0,
+                  ),
+                );
+                gps.value = 'Location is off';
+                api.setDataStoreError(_broken);
+                if (withMob) {
+                  api.emitMob(_activeMob);
+                  await tester.pump(const Duration(milliseconds: 100));
+                  await tester.tap(find.byKey(const Key('mobChartButton')));
+                }
+                tester.view.physicalSize = view;
+                await tester.pumpAndSettle();
+                await tester.pump();
+
+                expect(tester.takeException(), isNull);
+                final sound = find.byKey(const Key('soundMayBeOnStrip'));
+                final gpsOff = find.byKey(const Key('gpsOffBanner'));
+                final data = find.byKey(const Key('dataStoreStrip'));
+                final anchorStrip = find.byType(AnchorStrip);
+                for (final f in [sound, gpsOff, data, anchorStrip]) {
+                  expect(f, findsOneWidget);
+                }
+                if (withMob) {
+                  expect(find.byKey(const Key('mobStrip')), findsOneWidget);
+                }
+                // The safety strips come first; the data strip is last.
+                final dataTop = tester.getTopLeft(data).dy;
+                for (final f in [sound, gpsOff, anchorStrip]) {
+                  expect(
+                    dataTop,
+                    greaterThanOrEqualTo(tester.getBottomLeft(f).dy),
+                  );
+                }
+                // The strips are in the scrolling side column.
+                final column = find.byKey(const Key('sideStrips'));
+                expect(column, findsOneWidget);
+                final port = tester.getRect(column);
+                // Below the fold: the cue says so.
+                final button = find.byKey(const Key('dataStoreStartNew'));
+                if (tester.getRect(button).bottom > port.bottom + 0.5) {
+                  expect(
+                    find.descendant(
+                      of: column,
+                      matching: find.byKey(const Key('moreBelowCue')),
+                    ),
+                    findsOneWidget,
+                  );
+                }
+                // It is reached by scrolling, and keeps its full size.
+                await tester.ensureVisible(button);
+                await tester.pumpAndSettle();
+                final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
+                final b = tester.getRect(button);
+                expect(b.height, greaterThanOrEqualTo(floor));
+                expect(b.width, greaterThanOrEqualTo(floor));
+                expect(b.top, greaterThanOrEqualTo(port.top - 0.5));
+                expect(b.bottom, lessThanOrEqualTo(port.bottom + 0.5));
+                expect(b.bottom, lessThanOrEqualTo(view.height + 0.5));
+                await tester.tap(button);
+                await tester.pumpAndSettle();
+                expect(find.text(DataStoreStrip.confirmText), findsOneWidget);
+                expect(tester.takeException(), isNull);
+              });
+            }
+          }
         }
       }
     }
   });
 }
+
+const _activeMob = MobStateDto(
+  active: true,
+  marks: [
+    MobMarkDto(
+      id: 'a',
+      number: 1,
+      pressedAtMs: 1,
+      pos: LatLonDto(lat: 15, lon: 73.8),
+      placedByHand: false,
+      movedByHand: false,
+      simulated: false,
+    ),
+  ],
+  targetId: 'a',
+  guidance: MobGuidanceDto(
+    distanceNm: 0.3,
+    bearingDeg: 200,
+    bearingMagDeg: 204,
+    boat: LatLonDto(lat: 15.1, lon: 73.8),
+  ),
+  causes: [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)],
+  sounding: true,
+  elapsedS: 65,
+  tickSeq: 1,
+  restored: false,
+  simulatorNote: false,
+);

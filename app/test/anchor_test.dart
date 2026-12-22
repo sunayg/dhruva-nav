@@ -251,6 +251,48 @@ void main() {
     expect(banner, findsNothing);
   });
 
+  testWidgets('a_restore_error_that_appears_late_is_shown_and_clears_late', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    final banner = find.byKey(const Key('restoreErrorBanner'));
+    expect(banner, findsNothing);
+
+    // The engine found the safety state lost after start-up: it sets the
+    // error and sends an Anchor event (the watch itself stays disarmed).
+    api.restoreError = 'the safety state was lost';
+    api.emitAnchor(
+      const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(banner, findsOneWidget);
+
+    // Dismissed by the crew: the same error on a later event stays gone.
+    await tester.tap(find.byKey(const Key('dismissRestoreError')));
+    await tester.pumpAndSettle();
+    api.emitAnchor(
+      const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(banner, findsNothing);
+
+    // A new error shows again.
+    api.restoreError = 'another';
+    api.emitAnchor(
+      const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(banner, findsOneWidget);
+
+    // A late merge clears it.
+    api.restoreError = null;
+    api.emitAnchor(
+      const AnchorStateDto(kind: AnchorStateKind.disarmed, isAlarm: false),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(banner, findsNothing);
+  });
+
   testWidgets('arming_clears_restore_warning', (tester) async {
     api.restoreError = 'settings unreadable';
     api.boat = true;

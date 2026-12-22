@@ -514,11 +514,11 @@ class _ChartScreenState extends State<ChartScreen> {
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
         _reloadMarks();
-        _sayChangedFollowNote();
+        _sayDataNotices();
       case EngineEventKind.dataStore:
         setState(() => _dataStoreError = e.dataStore);
         if (e.dataStore == null) _reloadMarks();
-        _sayChangedFollowNote();
+        _sayDataNotices();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
     }
@@ -550,7 +550,9 @@ class _ChartScreenState extends State<ChartScreen> {
   String? _lastFollowNote;
 
   /// The data file's one-off notice and the restored-follow note, as one
-  /// snackbar. Each is read on its own, so one failing read loses nothing.
+  /// snackbar. Read after the first frame, and again on every data event:
+  /// main can open late, and the engine hands over each notice once. Each
+  /// is read on its own, so one failing read loses nothing.
   void _sayDataNotices() {
     if (!mounted) return;
     final lines = <String>[];
@@ -578,15 +580,6 @@ class _ChartScreenState extends State<ChartScreen> {
     if (note == _lastFollowNote) return null;
     _lastFollowNote = note;
     return note;
-  }
-
-  /// The engine can change the note later (a start-up that finishes late,
-  /// a new data file): show it once when it changes.
-  void _sayChangedFollowNote() {
-    final note = _readFollowNote();
-    if (note != null && mounted) {
-      _say(note, duration: const Duration(seconds: 8));
-    }
   }
 
   Future<void> _startNewDataFile() async {
