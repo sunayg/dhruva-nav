@@ -211,11 +211,11 @@ impl PluginState {
             eprintln!(
                 "dhruva-plugin-host: plugin {}: panel \"{}\" refused: {}",
                 self.shared.id.0,
-                caps::truncate_chars(panel, 64),
+                caps::clean_text(panel, 64),
                 match &e {
-                    p::HostError::InvalidInput(t) => t.as_str(),
-                    p::HostError::TooLarge => "too large",
-                    _ => "not accepted",
+                    p::HostError::InvalidInput(t) => caps::clean_text(t, 200),
+                    p::HostError::TooLarge => "too large".to_string(),
+                    _ => "not accepted".to_string(),
                 }
             );
         }

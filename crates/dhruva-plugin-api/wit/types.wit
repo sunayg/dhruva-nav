@@ -437,6 +437,10 @@ interface types {
         bar,
     }
 
+    /// What the x values of a chart are. On a `time` axis they are UTC
+    /// milliseconds since 1970 (like `utc-ms`), and the app shows them as
+    /// times of day in the user's zone. On a `distance-nm` axis they are
+    /// nautical miles.
     enum axis {
         time,
         distance-nm,

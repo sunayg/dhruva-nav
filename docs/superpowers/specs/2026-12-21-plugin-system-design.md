@@ -560,7 +560,9 @@ New interfaces, each added with `@since`, without changing the ones above:
 
 ### 7.5 Designed here, built in stage 5
 
-So stage 5 is not blocked, the API reserves (as `@unstable` in `0.x`):
+So stage 5 is not blocked, the API reserves (as `@unstable` in `0.x`).
+A plugin that imports an `@unstable` interface is refused at load (stopped,
+no strike) until that interface is released:
 
 - **`chart-query.check-segments(list<segment>, min-depth-m)`**: for each
   segment, one of **land**, **shallow** (crosses water shallower than the

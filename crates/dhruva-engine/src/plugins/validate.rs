@@ -13,7 +13,7 @@
 //! `Debug` and `PartialEq` recurse).
 
 use dhruva_plugin_protocol::{
-    DraftProposal, FromHost, GeoBox, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
+    DraftProposal, FromHost, GeoBox, Geometry, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
     MAX_PANEL_NODES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, Offers, PluginId, Request, UiKind, UiNode,
     tree_depth,
 };
@@ -97,31 +97,6 @@ fn label(s: &str, what: &str) -> R {
     Ok(())
 }
 
-fn finite(x: f64, what: &str) -> R {
-    if x.is_finite() {
-        Ok(())
-    } else {
-        bad(format!("{what} is not a finite number"))
-    }
-}
-
-fn finite32(x: f32, what: &str) -> R {
-    if x.is_finite() {
-        Ok(())
-    } else {
-        bad(format!("{what} is not a finite number"))
-    }
-}
-
-fn pos(p: &LatLon, what: &str) -> R {
-    finite(p.lat_deg, what)?;
-    finite(p.lon_deg, what)?;
-    if p.lat_deg.abs() > 90.0 || p.lon_deg.abs() > 180.0 {
-        return bad(format!("{what} is off the globe"));
-    }
-    Ok(())
-}
-
 /// A box the person draws: finite, on the globe, south not above north.
 /// West above east is fine: the box crosses 180 degrees.
 pub fn geo_box(b: &GeoBox, what: &str) -> R {
@@ -171,30 +146,12 @@ fn check_request(r: &Request) -> R {
         }
         Request::Propose(d) => check_proposal(d),
         Request::ReadRoute(s) | Request::ReadMark(s) => short_id(s, "id"),
-        Request::ReadMarksInBox {
-            south_deg,
-            west_deg,
-            north_deg,
-            east_deg,
-            ..
-        } => {
-            for (v, w) in [(south_deg, "south"), (north_deg, "north")] {
-                finite(*v, w)?;
-                if v.abs() > 90.0 {
-                    return bad(format!("{w} is off the globe"));
-                }
-            }
-            for (v, w) in [(west_deg, "west"), (east_deg, "east")] {
-                finite(*v, w)?;
-                if v.abs() > 180.0 {
-                    return bad(format!("{w} is off the globe"));
-                }
-            }
+        Request::ReadTracks { .. } | Request::ReadActive { .. } | Request::Reserved(_) => Ok(()),
+        // Bad values in these are `request_data`'s: one message refused.
+        Request::ReadMarksInBox { .. } | Request::ReadVariation(_) | Request::Progress { .. } => {
             Ok(())
         }
-        Request::ReadTracks { .. } | Request::ReadActive { .. } | Request::Reserved(_) => Ok(()),
         Request::ReadTrack { id: t, .. } => short_id(t, "track id"),
-        Request::ReadVariation(p) => pos(p, "position"),
         Request::Fetch(f) => {
             if f.url.len() > MAX_URL_BYTES {
                 return bad("url is too long");
@@ -220,16 +177,6 @@ fn check_request(r: &Request) -> R {
             }
             Ok(())
         }
-        Request::Progress { fraction, .. } => match fraction {
-            Some(f) => {
-                finite32(*f, "progress")?;
-                if !(0.0..=1.0).contains(f) {
-                    return bad("progress is outside 0 to 1");
-                }
-                Ok(())
-            }
-            None => Ok(()),
-        },
     }
 }
 
@@ -280,7 +227,7 @@ fn check_tree(root: &UiNode) -> R {
 }
 
 /// The limits of one widget that the decoder also holds (counts). What is
-/// *in* a widget is `panel_data`: bad data refuses the message, it does not
+/// *in* a widget is `request_data`: bad data refuses the message, it does not
 /// stop the host.
 fn check_kind(k: &UiKind) -> R {
     if let UiKind::DataTable { columns, rows } = k {
@@ -296,24 +243,49 @@ fn check_kind(k: &UiKind) -> R {
     Ok(())
 }
 
-/// Bad data in a panel the host sent: a number that is not finite, a
-/// position off the globe, a bad box, a progress outside 0 to 1. Run after
-/// `check`. The plugin that made it is told `invalid-input`; nobody is struck
-/// and the host is not stopped (the host refuses such data first; this is the
-/// second wall for a host that did not). Times are left to the app, which
-/// shows "—" for one it cannot show.
-pub fn panel_data(request: &Request) -> R {
-    let root = match request {
-        Request::SetPanel { tree, .. } => tree,
-        Request::UpdateNode { node, .. } => node,
-        _ => return Ok(()),
-    };
-    let mut todo = vec![root];
-    while let Some(n) = todo.pop() {
-        dhruva_plugin_protocol::kind_numbers(&n.kind).map_err(Invalid)?;
-        todo.extend(n.children.iter());
+/// Bad values in a request the host sent: a panel with a number that is not
+/// finite, a position off the globe, a bad box or a progress outside 0 to 1;
+/// a variation, marks-in-box or progress request with such a value. Run
+/// after `check`. The plugin that made it is told `invalid-input`; nobody is
+/// struck and the host is not stopped (the host refuses such data first;
+/// this is the second wall for a host that did not). Times are left to the
+/// app, which shows "—" for one it cannot show.
+pub fn request_data(request: &Request) -> R {
+    match request {
+        Request::SetPanel { tree: root, .. } | Request::UpdateNode { node: root, .. } => {
+            let mut todo = vec![root];
+            while let Some(n) = todo.pop() {
+                dhruva_plugin_protocol::kind_numbers(&n.kind).map_err(Invalid)?;
+                todo.extend(n.children.iter());
+            }
+            Ok(())
+        }
+        Request::ReadVariation(at) => {
+            dhruva_plugin_protocol::check_position(at, "position").map_err(Invalid)
+        }
+        Request::ReadMarksInBox {
+            south_deg,
+            west_deg,
+            north_deg,
+            east_deg,
+            ..
+        } => dhruva_plugin_protocol::check_corners(
+            *south_deg, *west_deg, *north_deg, *east_deg, "box",
+        )
+        .map_err(Invalid),
+        Request::Progress {
+            fraction: Some(f), ..
+        } => {
+            // The host clamps a float overshoot of 1e-6; the engine takes
+            // only what is in range.
+            if (0.0..=1.0).contains(f) {
+                Ok(())
+            } else {
+                bad("progress is outside 0 to 1 or not a number")
+            }
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// At most `max` chars of `s`, cut on a char boundary, with control
@@ -373,12 +345,12 @@ mod tests {
     fn refused(m: &FromHost) -> bool {
         check(m, owns).is_err()
     }
-    /// Passes `check` (the host is not stopped) but `panel_data` refuses it
+    /// Passes `check` (the host is not stopped) but `request_data` refuses it
     /// (that one message is answered `invalid-input`).
     fn data_refused(m: &FromHost) -> bool {
         match m {
             FromHost::Request { request, .. } => {
-                check(m, owns).is_ok() && panel_data(request).is_err()
+                check(m, owns).is_ok() && request_data(request).is_err()
             }
             _ => false,
         }
@@ -697,14 +669,41 @@ mod tests {
         // A bad proposal is the plugin's to be told (an error answer from
         // `drafts::build`), not a reason to kill the host.
         assert!(check(&route(vec![ll(f64::NAN, 1.0)]), owns).is_ok());
-        assert!(refused(&req(Request::ReadVariation(ll(0.0, f64::NAN)))));
-        assert!(refused(&req(Request::ReadMarksInBox {
-            south_deg: f64::NAN,
-            west_deg: 0.0,
-            north_deg: 1.0,
-            east_deg: 1.0,
-            max: 10
-        })));
+        // Bad values in a read or a progress report refuse that one message
+        // (`request_data`); they do not stop the host.
+        let progress = |f| {
+            req(Request::Progress {
+                job: 1,
+                fraction: Some(f),
+                text: String::new(),
+            })
+        };
+        assert!(!refused(&req(Request::ReadVariation(ll(0.0, f64::NAN)))));
+        assert!(data_refused(&req(Request::ReadVariation(ll(
+            0.0,
+            f64::NAN
+        )))));
+        assert!(data_refused(&req(Request::ReadVariation(ll(91.0, 0.0)))));
+        assert!(!data_refused(&req(Request::ReadVariation(ll(
+            -90.0, 180.0
+        )))));
+        let marks = |s, w, n, e| {
+            req(Request::ReadMarksInBox {
+                south_deg: s,
+                west_deg: w,
+                north_deg: n,
+                east_deg: e,
+                max: 10,
+            })
+        };
+        assert!(!refused(&marks(f64::NAN, 0.0, 1.0, 1.0)));
+        assert!(data_refused(&marks(f64::NAN, 0.0, 1.0, 1.0)));
+        assert!(data_refused(&marks(0.0, 0.0, 1.0, 181.0)));
+        assert!(!data_refused(&marks(-1.0, 179.0, 1.0, -179.0)));
+        assert!(!refused(&progress(f32::NAN)));
+        assert!(data_refused(&progress(f32::NAN)));
+        assert!(data_refused(&progress(1.5)));
+        assert!(!data_refused(&progress(0.5)));
     }
 
     #[test]

@@ -22,7 +22,8 @@ fn finite(x: f64, what: &str) -> Result<(), String> {
     }
 }
 
-fn position(p: &LatLon, what: &str) -> Result<(), String> {
+/// A position: finite and on the globe.
+pub fn check_position(p: &LatLon, what: &str) -> Result<(), String> {
     finite(p.lat_deg, what)?;
     finite(p.lon_deg, what)?;
     if p.lat_deg.abs() > 90.0 || p.lon_deg.abs() > 180.0 {
@@ -31,23 +32,36 @@ fn position(p: &LatLon, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A box: finite, on the globe, south not above north. West above east is
-/// fine: the box crosses 180 degrees.
-pub fn check_box(b: &GeoBox, what: &str) -> Result<(), String> {
+/// Four box sides: finite and on the globe. South above north is not
+/// looked at, and west above east is fine (it crosses 180 degrees).
+pub fn check_corners(
+    south_deg: f64,
+    west_deg: f64,
+    north_deg: f64,
+    east_deg: f64,
+    what: &str,
+) -> Result<(), String> {
     for (v, w) in [
-        (b.south_deg, "south"),
-        (b.north_deg, "north"),
-        (b.west_deg, "west"),
-        (b.east_deg, "east"),
+        (south_deg, "south"),
+        (north_deg, "north"),
+        (west_deg, "west"),
+        (east_deg, "east"),
     ] {
         finite(v, &format!("{what} {w}"))?;
     }
-    if b.south_deg.abs() > 90.0 || b.north_deg.abs() > 90.0 {
+    if south_deg.abs() > 90.0 || north_deg.abs() > 90.0 {
         return Err(format!("{what} is off the globe"));
     }
-    if b.west_deg.abs() > 180.0 || b.east_deg.abs() > 180.0 {
+    if west_deg.abs() > 180.0 || east_deg.abs() > 180.0 {
         return Err(format!("{what} is off the globe"));
     }
+    Ok(())
+}
+
+/// A box the person draws: finite, on the globe, south not above north.
+/// West above east is fine: the box crosses 180 degrees.
+pub fn check_box(b: &GeoBox, what: &str) -> Result<(), String> {
+    check_corners(b.south_deg, b.west_deg, b.north_deg, b.east_deg, what)?;
     if b.south_deg > b.north_deg {
         return Err(format!("{what} has south above north"));
     }
@@ -62,6 +76,27 @@ fn series_numbers(series: &[crate::msg::Series]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A float overshoot this small in a progress fraction is rounding, not a
+/// mistake: it is clamped to 0 or 1. More is refused.
+pub const PROGRESS_SLACK: f32 = 1e-6;
+
+/// A progress fraction, clamped if it overshoots 0..1 by at most
+/// [`PROGRESS_SLACK`]; an error if not finite or further out.
+pub fn check_progress(f: f32) -> Result<f32, String> {
+    if !f.is_finite() {
+        return Err("progress is not a finite number".into());
+    }
+    if (0.0..=1.0).contains(&f) {
+        Ok(f)
+    } else if f > 1.0 && f <= 1.0 + PROGRESS_SLACK {
+        Ok(1.0)
+    } else if (-PROGRESS_SLACK..0.0).contains(&f) {
+        Ok(0.0)
+    } else {
+        Err("progress is outside 0 to 1".into())
+    }
 }
 
 /// Finite numbers, positions on the globe and valid boxes in one widget.
@@ -86,7 +121,7 @@ pub fn kind_numbers(k: &UiKind) -> Result<(), String> {
             for c in rows.iter().flatten() {
                 match c {
                     Cell::Number(n, _) => finite(*n, "table number")?,
-                    Cell::Position(p) => position(p, "table position")?,
+                    Cell::Position(p) => check_position(p, "table position")?,
                     Cell::Time(_) | Cell::Text(_) => {}
                 }
             }
@@ -104,7 +139,7 @@ pub fn kind_numbers(k: &UiKind) -> Result<(), String> {
             }
             Ok(())
         }
-        UiKind::Position { at: Some(p), .. } => position(p, "position"),
+        UiKind::Position { at: Some(p), .. } => check_position(p, "position"),
         _ => Ok(()),
     }
 }

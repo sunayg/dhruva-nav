@@ -413,6 +413,8 @@ struct Plug {
     /// A job that was running when the plugin was stopped: told to cancel
     /// just before the host is told to unload it.
     cancel_job: Cell<Option<u64>>,
+    /// When a refusal of this plugin's request data was last logged.
+    refusal_logged: Option<Duration>,
 }
 
 /// Why a plugin is kept stopped until the cause is gone.
@@ -452,7 +454,21 @@ impl Plug {
             epoch: Arc::new(AtomicU64::new(0)),
             job: None,
             cancel_job: Cell::new(None),
+            refusal_logged: None,
         }
+    }
+
+    /// True (and remembered) if a refusal may be logged at `now`: once in
+    /// ten seconds per plugin.
+    fn refusal_log_due(&mut self, now: Duration) -> bool {
+        if self
+            .refusal_logged
+            .is_some_and(|t| now < t + Duration::from_secs(10))
+        {
+            return false;
+        }
+        self.refusal_logged = Some(now);
+        true
     }
 
     fn kind(&self) -> HostKind {
@@ -1875,18 +1891,34 @@ impl Sup {
             self.bad_message(kind, named.as_deref(), &inv.0);
             return;
         }
-        // Bad data in a panel is that plugin's mistake, and the host should
-        // have refused it. If it did not, only this message is refused: the
-        // shared host and the other plugins are not touched, and nobody is
-        // struck.
+        // Bad values in a panel or in one of a few requests are that
+        // plugin's mistake, and the host should have refused them. If it did
+        // not, only this message is refused: the shared host and the other
+        // plugins are not touched, nobody is struck. It is not counted in
+        // the plugin's request rate (it is cheap to refuse, and a host that
+        // forwards it is the one at fault). The log line is limited to one
+        // in ten seconds per plugin.
         if let FromHost::Request {
             plugin,
             req,
-            request: request @ (Request::SetPanel { .. } | Request::UpdateNode { .. }),
+            request:
+                request @ (Request::SetPanel { .. }
+                | Request::UpdateNode { .. }
+                | Request::ReadVariation(_)
+                | Request::ReadMarksInBox { .. }
+                | Request::Progress { .. }),
         } = &msg
-            && let Err(inv) = validate::panel_data(request)
+            && let Err(inv) = validate::request_data(request)
         {
-            eprintln!("dhruva: plugin {}: panel refused: {}", plugin.0, inv.0);
+            if let Some(p) = self.plugs.get_mut(&plugin.0)
+                && p.refusal_log_due(now)
+            {
+                eprintln!(
+                    "dhruva: plugin {}: request refused: {}",
+                    plugin.0,
+                    validate::clip(&inv.0, 200)
+                );
+            }
             self.send(
                 kind,
                 ToHost::Reply {

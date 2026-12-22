@@ -464,11 +464,9 @@ class _ChartNode extends StatelessWidget {
 
   static String _axis(UiAxisDto a, double v, PanelUnits units) {
     if (a == UiAxisDto.distanceNm) return '${v.toStringAsFixed(1)} nm';
-    if (v > 1e11) {
-      return units.timeOfDayOf(v);
-    }
-    if (!v.isFinite) return PanelUnits.noTime;
-    return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+    // A time axis is UTC milliseconds since 1970 (the WIT says so): every
+    // value is a time, none is guessed from its size.
+    return units.timeOfDayOf(v);
   }
 
   @override
@@ -1026,14 +1024,19 @@ class _DateTimeNode extends StatelessWidget {
     final now = DateTime.now();
     // A time the plugin sent that a date cannot hold starts the picker at
     // now.
-    final start = node.utcMs == null || !PanelUnits.canShow(node.utcMs!)
+    // The picker covers what the host lets a plugin send: 1970 to 9999.
+    final first = DateTime(1970);
+    final last = DateTime(9999, 12, 31);
+    var start = node.utcMs == null || !PanelUnits.canShow(node.utcMs!)
         ? now
         : DateTime.fromMillisecondsSinceEpoch(node.utcMs!);
+    if (start.isBefore(first)) start = first;
+    if (start.isAfter(last)) start = last;
     final day = await showDatePicker(
       context: context,
       initialDate: start,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      firstDate: first,
+      lastDate: last,
     );
     if (day == null || !context.mounted) return;
     final time = await showTimePicker(

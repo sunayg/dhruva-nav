@@ -551,6 +551,83 @@ fn bad_panel_data_is_refused_without_ending_the_host() {
     assert_eq!(r.engine.plugin_panel(A, "main"), Some(good_a));
 }
 
+/// The same for a variation read, a marks-in-box read and a progress report
+/// with a bad value: that plugin's message is answered `invalid-input`;
+/// the host, the other plugin and the strike count are untouched.
+#[test]
+fn bad_request_values_are_refused_without_ending_the_host() {
+    let r = Rig::new(vec![
+        plug(A, &[Permission::Position, Permission::RoutesRead]),
+        plug(B, &[]),
+    ]);
+    let h = r.up(&[A, B], &["main"]);
+    let good = col("root", vec![text("a", "fine")]);
+    assert_eq!(r.set_panel(&h, B, "main", good.clone()), Ok(Reply::Done));
+    let bad = [
+        Request::ReadVariation(LatLon {
+            lat_deg: f64::NAN,
+            lon_deg: 0.0,
+        }),
+        Request::ReadVariation(LatLon {
+            lat_deg: 0.0,
+            lon_deg: 200.0,
+        }),
+        Request::ReadMarksInBox {
+            south_deg: 0.0,
+            west_deg: f64::INFINITY,
+            north_deg: 1.0,
+            east_deg: 1.0,
+            max: 10,
+        },
+        Request::ReadMarksInBox {
+            south_deg: 0.0,
+            west_deg: 0.0,
+            north_deg: 95.0,
+            east_deg: 1.0,
+            max: 10,
+        },
+        Request::Progress {
+            job: 1,
+            fraction: Some(f32::NAN),
+            text: String::new(),
+        },
+        Request::Progress {
+            job: 1,
+            fraction: Some(1.5),
+            text: String::new(),
+        },
+    ];
+    for request in bad {
+        let res = r.ask(&h, A, request.clone());
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{request:?}: {res:?}"
+        );
+    }
+    // Good values from the same plugin are still answered.
+    let ok = r.ask(
+        &h,
+        A,
+        Request::ReadVariation(LatLon {
+            lat_deg: 10.0,
+            lon_deg: 10.0,
+        }),
+    );
+    assert!(
+        !matches!(ok, Err(HostError::InvalidInput(_))),
+        "a good position is not refused as bad: {ok:?}"
+    );
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+    assert!(r.hosts.try_recv().is_err(), "the host was not restarted");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(r.state(B), Some(PluginState::Running));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(good));
+    let again = col("root", vec![text("a", "two")]);
+    assert_eq!(r.set_panel(&h, B, "main", again.clone()), Ok(Reply::Done));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(again));
+}
+
 #[test]
 fn over_256_kib_panel_refused_and_struck() {
     let r = Rig::new(vec![plug(A, &[])]);

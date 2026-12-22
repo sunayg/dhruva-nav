@@ -204,7 +204,15 @@ fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
 /// (a panel under 256 KiB).
 pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
     match req {
-        p::Request::ReadMarksInBox { max, .. } => {
+        p::Request::ReadMarksInBox {
+            south_deg,
+            west_deg,
+            north_deg,
+            east_deg,
+            max,
+        } => {
+            p::check_corners(*south_deg, *west_deg, *north_deg, *east_deg, "box")
+                .map_err(HostError::InvalidInput)?;
             *max = (*max).min(p::MAX_MARKS_IN_BOX as u16);
         }
         p::Request::ReadTracks { page_size, .. } => {
@@ -214,6 +222,16 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
                     p::MAX_TRACKS_PAGE
                 )));
             }
+        }
+        // The engine stops the shared host for these values, so the plugin
+        // that sends one is told `invalid-input` here instead.
+        p::Request::ReadVariation(at) => {
+            p::check_position(at, "position").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::Progress {
+            fraction: Some(f), ..
+        } => {
+            *f = p::check_progress(*f).map_err(HostError::InvalidInput)?;
         }
         p::Request::ReadTrack { max_points, .. } | p::Request::ReadActive { max_points } => {
             *max_points = (*max_points).min(p::MAX_READ_POINTS as u32);
@@ -365,6 +383,15 @@ pub fn shrink(m: p::FromHost) -> Option<p::FromHost> {
         }),
         _ => None,
     }
+}
+
+/// At most `n` chars of `s`, with control characters (and so line breaks)
+/// replaced by a space: for text of a plugin that goes in a log line.
+pub fn clean_text(s: &str, n: usize) -> String {
+    truncate_chars(s, n)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// At most `n` chars of `s`.
@@ -601,6 +628,74 @@ mod tests {
             flat_to_tree(flat),
             Err(HostError::InvalidInput(_))
         ));
+    }
+
+    fn invalid(r: Result<(), HostError>) -> bool {
+        matches!(r, Err(HostError::InvalidInput(_)))
+    }
+
+    #[test]
+    fn bad_values_in_requests_are_invalid_input() {
+        let ll = |lat_deg, lon_deg| p::LatLon { lat_deg, lon_deg };
+        for bad in [
+            ll(f64::NAN, 0.0),
+            ll(0.0, f64::INFINITY),
+            ll(91.0, 0.0),
+            ll(0.0, -180.5),
+        ] {
+            assert!(invalid(check_request(&mut p::Request::ReadVariation(bad))));
+        }
+        assert!(check_request(&mut p::Request::ReadVariation(ll(-90.0, 180.0))).is_ok());
+        let marks = |s: f64, w: f64, n: f64, e: f64| p::Request::ReadMarksInBox {
+            south_deg: s,
+            west_deg: w,
+            north_deg: n,
+            east_deg: e,
+            max: 10,
+        };
+        for mut bad in [
+            marks(f64::NAN, 0.0, 1.0, 1.0),
+            marks(0.0, f64::NEG_INFINITY, 1.0, 1.0),
+            marks(0.0, 0.0, 90.5, 1.0),
+            marks(0.0, 0.0, 1.0, 181.0),
+        ] {
+            assert!(invalid(check_request(&mut bad)));
+        }
+        // West above east crosses 180 degrees; south above north is not
+        // refused here (the engine answers it with no marks).
+        assert!(check_request(&mut marks(-1.0, 179.0, 1.0, -179.0)).is_ok());
+        assert!(check_request(&mut marks(2.0, 0.0, 1.0, 1.0)).is_ok());
+        let progress = |f: Option<f32>| p::Request::Progress {
+            job: 1,
+            fraction: f,
+            text: String::new(),
+        };
+        for bad in [f32::NAN, f32::INFINITY, 1.5, 1.00001, -0.5, -0.00001] {
+            assert!(
+                invalid(check_request(&mut progress(Some(bad)))),
+                "{bad} is refused"
+            );
+        }
+        for good in [None, Some(0.0), Some(0.5), Some(1.0)] {
+            assert!(check_request(&mut progress(good)).is_ok());
+        }
+        // A float overshoot of at most 1e-6 is clamped, not refused.
+        for (given, kept) in [(1.000_000_1_f32, 1.0), (-0.000_000_1, 0.0)] {
+            let mut r = progress(Some(given));
+            assert!(check_request(&mut r).is_ok());
+            assert_eq!(r, progress(Some(kept)));
+        }
+    }
+
+    #[test]
+    fn plugin_text_in_a_log_line_has_no_control_characters() {
+        assert_eq!(clean_text("a\nb\r\x1b[31mc\td", 100), "a b  [31mc d");
+        assert_eq!(clean_text("abcdef", 3), "abc");
+        assert!(
+            !clean_text("x\u{85}y\u{7f}z", 10)
+                .chars()
+                .any(char::is_control)
+        );
     }
 
     #[test]

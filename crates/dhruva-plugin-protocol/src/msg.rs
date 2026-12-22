@@ -794,6 +794,9 @@ pub enum ChartKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What the x values of a chart are. On a `Time` axis they are UTC
+/// milliseconds since 1970 (like `utc_ms`); on `DistanceNm` they are
+/// nautical miles.
 pub enum Axis {
     Time,
     DistanceNm,

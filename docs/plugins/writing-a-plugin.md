@@ -148,6 +148,24 @@ Without the permission the event is never sent, and nothing tells you.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
 
+**Panel data.** The host refuses a panel, or a call, that carries bad data,
+with `invalid-input`; nothing else happens to your plugin (no strike), so
+send the panel again with good data. Bad data is a number that is not finite
+(NaN, infinity), a position off the globe (latitude beyond ±90, longitude
+beyond ±180), a box with a south above its north, a time outside 1970 to
+9999, a `progress` fraction outside 0 to 1 (a float overshoot of up to
+0.000001 is clamped), and the same in `magnetic-variation` and
+`read-marks-in-box`. For "no data" in a table, send a text cell.
+
+**Times and chart axes.** Every time is **UTC milliseconds since 1970**:
+`time` cells, a `time-utc` quantity, a date-time widget, and the x values of
+a chart whose `x` axis is `time`. The app shows them in the user's time zone.
+On a `distance-nm` axis the x values are nautical miles.
+
+**Reserved interfaces.** `fields` and `chart-query` are `@unstable` and not
+in the API yet. A plugin that imports one is refused at load ("does not fit
+the host"; stopped, no strike) until that interface is released.
+
 ## The manifest, `plugin.toml`
 
 The sample's manifest:

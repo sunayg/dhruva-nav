@@ -295,6 +295,37 @@ void main() {
     );
   });
 
+  // The date picker opens on any time the host lets through (1970 to 9999)
+  // and on one it does not, without tripping a range assert.
+  for (final (name, ms) in [
+    ('1985', 473385600000),
+    ('1970', 0),
+    ('the last ms of 9999', 253402300799999),
+    ('i64 max', 9223372036854775807),
+  ]) {
+    eachVariant('the date picker opens on $name', (tester, v) async {
+      api.panels[(ringsId, _panel)] = column([
+        UiNodeDto(
+          id: 'old',
+          kind: UiKindDto.dateTime,
+          children: const [],
+          label: 'When',
+          utcMs: ms,
+          facts: const [],
+          columns: const [],
+          rows: const [],
+          options: const [],
+          cells: const [],
+        ),
+      ]);
+      await pumpPage(tester, v, Scaffold(body: view()));
+      await tester.tap(find.byKey(const Key('panelDate_old')));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   test('the time formatters give a dash for what a date cannot hold', () {
     const u = PanelUnits();
     for (final bad in [
