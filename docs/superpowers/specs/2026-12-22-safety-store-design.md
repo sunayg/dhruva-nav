@@ -3,8 +3,8 @@
 
 Date: 2026-12-22. Status: approved 2026-12-22, with the user's answers to Q1, Q2 and Q4–Q6
 and a coordinator ruling on Q3 (§9). Issue #34.
-Build after #20 (what shows on the chart), #27 (CM93) and the plugin system land.
-No code yet.
+Built 2026-12-22 (tasks 1–12). Where the build differs from the text below, a
+**Built:** line says so.
 
 ## 1. The problem
 
@@ -117,6 +117,9 @@ Decided (Q1, the user):
   copy"). The user can stop it.
 - **MOB:** the first press moves `follow` to `follow_suspended` in one safety
   transaction. Resume moves it back. Discard deletes it.
+- **Built:** a failed follow write is tried again every 10 s. A route deleted while the
+  safety file is locked stays deleted, also across a locked start. The notes are
+  "Following <route> (restored)" and "Route deleted; following the saved copy".
 
 ### 4.2 MOB clear
 
@@ -136,6 +139,11 @@ the MOB is restored and Clear writes the same ids again. If step 2 fails (main b
 its timeout, or broken), Clear fails, the MOB stays active and the error is returned:
 today's rule (decided, Q2).
 
+**Built:** in step 3, a **new mark** pressed while Clear waited on main stops the clear
+with "The MOB changed during Clear; try again". The MOB stays active and sounding.
+Other changes (a moved mark, a new target, a silence) restart the clear, at most three
+tries. (Coordinator safety ruling.)
+
 ### 4.3 Track recording and the MOB track
 
 Tracks are bulk data and stay in main. Today points are appended under `core` with a
@@ -149,6 +157,9 @@ on main at all:
 - **MOB track start:** the engine makes the track id under `core` and puts "start track
   id X, name N" on the queue ahead of the points. The writer creates the row and sets
   `recording_track` in one main transaction. The MOB never waits for it.
+- **Built:** Start and Stop ops ignore the 20,000 cap, so they are never dropped. A
+  queued Start or Stop lost on a kill leaves the old `recording_track` (best effort, Q3).
+  A restored MOB always starts a new MOB track.
 - After a kill, points still in the queue are lost (at most a few seconds' worth, unless
   main was stuck). That is no worse than today's dropped points. Decided (Q3, coordinator
   ruling): the MOB track is best effort; the MOB position itself never is, since the marks
@@ -213,6 +224,11 @@ matter.
 **Fresh install:** no main file and no safety file. Create both, set `migrated = fresh`,
 pair the ids.
 
+**Built:** `mob.json` is not deleted by the split (a difference from step 5). A leftover
+sidecar is read at restore and removed after the first successful safety save, so it goes
+only once the safety file holds that MOB. (Approved deviation.) `mob_sidecar.rs` keeps
+only `read`, `keep_bad` and `remove`, for this.
+
 ## 6. Startup and failure
 
 Order in `open`:
@@ -241,10 +257,26 @@ an event tell the app (a Flutter strip, both UI sizes). Decided (Q4, the user).
 | **Safety write fails while running** (disk full, I/O error, another engine) | Today's rules, unchanged. Arm and disarm save first and refuse on failure. A MOB press sounds at once, shows "MOB NOT SAVED", and retries every 10 s. Safety writes keep the 250 ms busy timeout, since nothing should ever hold the lock longer. |
 | **Store ids differ** (one file restored from a backup or copied from another device) | The safety store wins for safety state. Main gets the new `safety_store_id`. Note it in the log. Nothing sounds, since no state is lost. |
 
+**Built (open with a locked or lost safety file):**
+
+- **Locked at open, MOB pressed meanwhile.** When the file opens, the stored MOB marks
+  are merged into the live MOB (no duplicates, oldest press first, each mark keeps its
+  own press time). It keeps sounding, and both are saved. The stored JSON is also copied
+  to the next free `mob_unreadable*` key. This replaces "copy aside". (Coordinator
+  safety ruling.)
+- **A `lost` marker** in the safety file's `meta` is written in the same transaction
+  that records a lost safety state. Every open that finds it sounds StateLost until the
+  StateLost MOB is cleared. So a second engine, or a restart, never goes quiet.
+- **Safety missing and main damaged:** it sounds at once. A v4 upgrade with a damaged
+  main also sounds StateLost: the engine cannot tell whether that file held state, so it
+  fails safe.
+- **A tick or a MOB press on a locked safety file** tries the file at most once (issue
+  #47). The MOB save goes first; the follow save waits for the next tick.
+
 **The sidecar goes.** A MOB save is now a tiny write on a lock no bulk job takes, so a
 kill after the press loses the MOB only if the save itself failed. That is shown as "MOB
-NOT SAVED", as today. `mob_sidecar.rs` and its restore merge are removed once migration
-step 5 has deleted the file.
+NOT SAVED", as today. The sidecar is only read and removed, for old files (see the
+**Built** note in §5).
 
 **A limit worth stating:** two files on one disk have separate locks, not separate
 disks. On some file systems (ext4's journal, slow SD cards) a tiny fsync can still wait
@@ -357,4 +389,4 @@ written into the sections above.
 - **Q6. Lost safety state:** a missing or corrupt safety file sounds the loud StateLost
   alarm, and the safety file is left out of Android Auto Backup (the user).
 
-Next: the plan and the build wait until #20, #27 and the plugin system land.
+Next: the final whole-branch review, then the PR.

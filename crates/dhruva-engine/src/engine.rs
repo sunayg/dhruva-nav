@@ -51,9 +51,23 @@
 //!   and the split has run on `dhruva-data-open`: that thread then calls
 //!   `safety_lost_late`, which takes `core` only. For a locked file the
 //!   thread `dhruva-safety-open` tries again every 10 s and `merge_safety`
-//!   takes up what the file holds (a stored `mob` is never overwritten:
-//!   while the live MOB has marks it is first copied to a free
-//!   `mob_unreadable*` key).
+//!   takes up what the file holds. A MOB pressed meanwhile keeps sounding:
+//!   the stored marks are merged into it (no duplicates, oldest press
+//!   first, each mark keeps its own press time), the result is saved, and
+//!   the stored JSON is also copied to the next free `mob_unreadable*` key.
+//!   A missing safety file with a damaged main sounds at once; so does a
+//!   version 4 upgrade with a damaged main, since the engine cannot tell
+//!   whether that file held state.
+//! * Failed safety writes (the MOB, and following) are tried again every
+//!   10 s. A tick or a MOB press on a locked safety file tries the file at
+//!   most once (issue #47): the MOB save goes first and the follow
+//!   reconcile waits for the next tick. A route deleted while the safety
+//!   file is locked stays deleted. A leftover `mob.json` is read at restore
+//!   and removed after the first successful safety save.
+//! * `clear_mob` writes the marks to main with `core` released, then takes
+//!   `core` and deletes the `mob` key. If the MOB changed meanwhile it
+//!   starts again (at most 3 tries). A new mark stops it at once with "The
+//!   MOB changed during Clear; try again": the MOB stays active and sounding.
 //! * Lock rule: the order is `data`, then `core`. Code holding `core` never
 //!   takes `data`, `aux` or any other main connection. `data` and `aux` are
 //!   never held together. The queue's lock is a leaf: nothing is taken

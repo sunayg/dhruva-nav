@@ -56,6 +56,8 @@ known gaps gets a fix in this design:
   database cannot save. This holds once the engine is open: today `Engine::open` fails as
   a whole if the store cannot open, and then there is no engine to press MOB on. That is
   an existing gap for the anchor watch too, and is left as a follow-up.
+  *(Closed by the safety store, 2026-12-22: `Engine::open` now succeeds without the
+  main data file.)*
 - **An engine-side alarm** sounds from the press until a person silences it.
   - **Silencing is not clearing.** The mark, the guidance and the elapsed time stay until
     a separate, confirmed Clear. Raymarine and B&G work the same way (research §1.2).
