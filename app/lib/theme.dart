@@ -665,13 +665,16 @@ abstract final class DhruvaTheme {
       iconTheme: IconThemeData(color: text, size: sizes.icon),
       extensions: [colors, sizes],
       // Compact buttons are their own size, not padded out to 48; the
-      // smallest is still 40. Comfortable keeps the platform default.
+      // smallest is still 40. Comfortable is the touch-first size: its tap
+      // targets are padded out to 48 on every platform (desktops would
+      // shrink-wrap them).
       materialTapTargetSize: sizes.isCompact
           ? MaterialTapTargetSize.shrinkWrap
-          : null,
-      // Desktops default to VisualDensity.compact, which would take another
-      // 8 px off Compact's 40 px buttons. Comfortable keeps the default.
-      visualDensity: sizes.isCompact ? VisualDensity.standard : null,
+          : MaterialTapTargetSize.padded,
+      // Desktops default to VisualDensity.compact, which takes 8 px off
+      // every button: 40 would become 32 in Compact, 48 become 40 in
+      // Comfortable. Both sizes set their own sizes instead.
+      visualDensity: VisualDensity.standard,
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: background,
         foregroundColor: text,

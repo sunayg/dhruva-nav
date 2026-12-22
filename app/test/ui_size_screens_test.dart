@@ -423,12 +423,15 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('comfortable_on_linux_keeps_platform_density', (tester) async {
+  // Comfortable is touch-first on every platform: no desktop density, and
+  // tap targets padded out to 48 (see tap_size_linux_test.dart).
+  testWidgets('comfortable_on_linux_uses_standard_density', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await pumpIn(tester, UiDensity.comfortable, page());
     final theme = Theme.of(tester.element(find.byKey(const Key('backButton'))));
-    expect(theme.visualDensity, VisualDensity.compact);
+    expect(theme.visualDensity, VisualDensity.standard);
+    expect(theme.materialTapTargetSize, MaterialTapTargetSize.padded);
     debugDefaultTargetPlatformOverride = null;
   });
 
