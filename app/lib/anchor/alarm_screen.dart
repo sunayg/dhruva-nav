@@ -25,8 +25,8 @@ class AlarmOverlay extends StatelessWidget {
   final EngineApi api;
   final ColourModeDto mode;
 
-  /// The app hosts the one MOB button above this screen, at the bottom
-  /// left. Keep that corner free, away from Stop.
+  /// Marks a man overboard. This screen shows its own MOB button for it,
+  /// at the bottom right, away from Stop.
   final VoidCallback? onMob;
 
   @override

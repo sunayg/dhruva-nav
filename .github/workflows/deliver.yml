@@ -26,8 +26,12 @@ permissions:
 
 jobs:
   linux:
-    # Standard runner only: free for public repositories.
-    runs-on: ubuntu-latest
+    # Standard runner only: free for public repositories. The oldest
+    # supported Ubuntu (22.04), not ubuntu-latest: the tarball needs the
+    # glibc of the machine that built it, so building on an older one lets
+    # more distributions run it. Raise this only on purpose, and change the
+    # minimum stated in the README with it.
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     defaults:
       run:

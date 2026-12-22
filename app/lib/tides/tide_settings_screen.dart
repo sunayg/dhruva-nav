@@ -13,7 +13,7 @@ import 'tide_prefs.dart';
 
 /// Settings → Tide data: the sources (built-in sets and the user's
 /// files), the height unit and the time zone. The Tides on/off switch is
-/// in the chart's Menu, not here.
+/// in the chart group sheet, under Overlays, not here.
 class TideSettingsScreen extends StatefulWidget {
   const TideSettingsScreen({
     super.key,

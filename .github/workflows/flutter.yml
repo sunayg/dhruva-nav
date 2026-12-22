@@ -87,6 +87,8 @@ jobs:
       - name: flutter pub get (retried on network errors)
         run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
       - run: flutter analyze
+      # The generated bridge code in lib/src/rust/ passes as it is.
+      - run: dart format --output=none --set-exit-if-changed .
 
   test:
     # The tests use FakeEngineApi, so they need no Rust, Java or Android.
