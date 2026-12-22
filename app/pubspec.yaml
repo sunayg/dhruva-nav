@@ -55,6 +55,8 @@ dev_dependencies:
   # Tablet performance check on a device (integration_test/).
   integration_test:
     sdk: flutter
+  # Android plugin-host spike (throwaway): dart:ffi strings.
+  ffi: ^2.1.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Android spike (throwaway, never merged): the engine's side of the plugin
+# protocol, driven from the Dart integration test through dart:ffi. It stands in
+# for the engine's plugin supervisor (plan Tasks 6 and 7), which does not exist
+# yet. It links no Wasmtime.
+[package]
+name = "spike_android_client"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "spike_client"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dhruva-plugin-protocol = { path = "../../crates/dhruva-plugin-protocol" }
+serde_json = "1"

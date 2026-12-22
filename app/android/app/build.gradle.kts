@@ -105,7 +105,29 @@ val buildRust by tasks.registering(Exec::class) {
     )
 }
 
-tasks.named("preBuild") { dependsOn(buildRust) }
+// Android spike (throwaway): the plugin host library and the Rust protocol
+// client, built after (and into the same folder as) the bridge. cargo-ndk
+// links the host with -Wl,-z,max-page-size=16384 (spike/android-host/build.rs).
+val buildSpikeRust by tasks.registering(Exec::class) {
+    description = "Builds libspike_host.so and libspike_client.so with cargo-ndk."
+    dependsOn(buildRust)
+    workingDir = repoRoot
+    doFirst {
+        environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
+    }
+    environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
+    commandLine(
+        listOf("cargo", "ndk") +
+            rustAbis.flatMap { listOf("-t", it) } +
+            listOf(
+                "--platform", "26",
+                "-o", rustJniLibs.absolutePath,
+                "build", "--release", "-p", "spike_android_host", "-p", "spike_android_client",
+            ),
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildRust, buildSpikeRust) }
 
 dependencies {
     // flutter_local_notifications README, version 23.

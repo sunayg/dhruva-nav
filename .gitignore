@@ -22,3 +22,4 @@
 # Results of the tablet and desktop performance runs
 /build/
 /plugins/target/
+/app/android/app/src/main/assets/spike/

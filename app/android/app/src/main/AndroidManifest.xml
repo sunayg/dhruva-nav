@@ -31,7 +31,7 @@
          and use MANAGE_EXTERNAL_STORAGE above. -->
     <application
         android:label="Dhruva"
-        android:name="${applicationName}"
+        android:name=".SpikeApplication"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true">
         <activity
@@ -61,6 +61,14 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="location"
+            android:exported="false" />
+        <!-- Android spike (throwaway): the plugin host as an isolated service.
+             Not exported; the app binds it with BIND_AUTO_CREATE or
+             BIND_WAIVE_PRIORITY. -->
+        <service
+            android:name=".plugins.PluginHostService"
+            android:process=":pluginhost"
+            android:isolatedProcess="true"
             android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

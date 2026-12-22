@@ -2116,6 +2116,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike_android_client"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "spike_android_host"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-host",
+ "dhruva-plugin-protocol",
+ "libc",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

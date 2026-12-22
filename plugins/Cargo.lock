@@ -205,6 +205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-probe"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-sdk",
+]
+
+[[package]]
 name = "spin-job"
 version = "0.1.0"
 dependencies = [

@@ -64,7 +64,7 @@ enum LoadError {
 }
 
 impl Runtime {
-    pub fn new(host: Arc<HostShared>) -> wasmtime::Result<Runtime> {
+    pub fn new(host: Arc<HostShared>, pulley: bool) -> wasmtime::Result<Runtime> {
         let mut cfg = Config::new();
         cfg.epoch_interruption(true);
         cfg.cranelift_opt_level(OptLevel::Speed);
@@ -72,6 +72,9 @@ impl Runtime {
         cfg.wasm_component_model(true);
         // Short trap messages: the text goes to the engine's log and the UI.
         cfg.wasm_backtrace_max_frames(None);
+        if pulley {
+            cfg.target("pulley64")?;
+        }
         let engine = Engine::new(&cfg)?;
         let linker = crate::linker::build_linker(&engine)?;
         Ok(Runtime {

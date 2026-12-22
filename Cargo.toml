@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "app/rust", "crates/dhruva-plugin-api", "crates/dhruva-plugin-protocol", "crates/dhruva-plugin-host"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "app/rust", "crates/dhruva-plugin-api", "crates/dhruva-plugin-protocol", "crates/dhruva-plugin-host", "spike/android-host", "spike/android-client"]
 exclude = ["crates/dhruva-tides/fuzz", "crates/dhruva-plugin-sdk", "plugins"]
 
 [workspace.package]

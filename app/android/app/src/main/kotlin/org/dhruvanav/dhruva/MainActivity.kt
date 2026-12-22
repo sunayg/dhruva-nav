@@ -46,6 +46,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Android spike (throwaway): see SpikeChannel.
+        SpikeChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         // Used by lib/anchor/alarm_service.dart: the anchor alarm plays on
         // the alarm stream at full volume, puts the volume back after Stop,
         // and shows over the lock screen only while it is up.

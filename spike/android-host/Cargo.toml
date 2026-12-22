@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Android spike (throwaway, never merged): the host library the isolated
+# service loads. Separate from libdhruva_bridge.so on purpose.
+[package]
+name = "spike_android_host"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[lib]
+name = "spike_host"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dhruva-plugin-host = { path = "../../crates/dhruva-plugin-host" }
+dhruva-plugin-protocol = { path = "../../crates/dhruva-plugin-protocol" }
+libc = "0.2"

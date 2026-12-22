@@ -41,6 +41,8 @@ pub struct HostConfig {
     pub workers: usize,
     /// Epoch tick; every deadline is checked this often.
     pub epoch_tick: Duration,
+    /// Spike only: run the Pulley interpreter instead of Cranelift code.
+    pub pulley: bool,
 }
 
 impl Default for HostConfig {
@@ -49,6 +51,7 @@ impl Default for HostConfig {
         HostConfig {
             workers: cores.saturating_sub(1).max(2),
             epoch_tick: Duration::from_millis(10),
+            pulley: false,
         }
     }
 }
@@ -92,7 +95,8 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
     let write_half = conn.try_clone().map_err(|_| HostExit::Io)?;
     let (out, out_rx) = store::Outbox::new();
     let shared = Arc::new(store::HostShared::new(out.clone()));
-    let rt = Arc::new(runtime::Runtime::new(shared.clone()).map_err(|_| HostExit::Setup)?);
+    let rt =
+        Arc::new(runtime::Runtime::new(shared.clone(), cfg.pulley).map_err(|_| HostExit::Setup)?);
 
     let writer = spawn("dhruva-host-writer", move || {
         io::writer_loop(write_half, out_rx)
