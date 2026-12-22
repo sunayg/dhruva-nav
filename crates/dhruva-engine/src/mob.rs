@@ -68,6 +68,23 @@ pub struct MobMark {
     pub history: Vec<LatLon>,
 }
 
+/// Marks saved earlier and marks pressed since, as one list: oldest press
+/// first, a mark in both (same id) once (the live one), numbered 1, 2, ...
+/// in that order.
+pub(crate) fn merge_marks(stored: Vec<MobMark>, live: Vec<MobMark>) -> Vec<MobMark> {
+    let live_ids: std::collections::HashSet<Uuid> = live.iter().map(|m| m.id).collect();
+    let mut all: Vec<MobMark> = stored
+        .into_iter()
+        .filter(|m| !live_ids.contains(&m.id))
+        .chain(live)
+        .collect();
+    all.sort_by_key(|m| m.pressed_at);
+    for (i, m) in all.iter_mut().enumerate() {
+        m.number = i as u32 + 1;
+    }
+    all
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobCause {
     Press,
@@ -179,6 +196,18 @@ impl MobWatch {
 
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    /// Replace the marks (the engine merges marks saved earlier with the
+    /// live ones). The target stays if it is still there.
+    pub(crate) fn replace_marks(&mut self, marks: Vec<MobMark>) {
+        self.marks = marks;
+        if self
+            .target
+            .is_none_or(|t| !self.marks.iter().any(|m| m.id == t))
+        {
+            self.target = self.marks.last().map(|m| m.id);
+        }
     }
 
     pub(crate) fn has_marks(&self) -> bool {

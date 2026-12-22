@@ -2122,34 +2122,136 @@ fn safety_locked_mob_pressed_meanwhile_keeps_both() {
     let stored_id = active(e.mark_mob()).marks[0].id;
     let stored = safety_value(&dir, "mob").expect("saved");
     drop(e);
+    // 1. The file is locked at start.
     let releaser = hold_safety_lock(&dir, 7);
+    clock.advance(30);
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
     assert!(state_lost(&active(e.mob_state())));
-    // A press while the file is locked sounds, and is NOT SAVED.
+    // 2. A new MOB is pressed: it sounds, and is NOT SAVED.
     e.push_fix(fix_at(pos(), &clock));
     clock.advance(5);
     let new_id = active(e.mark_mob()).marks.last().unwrap().id;
     assert_ne!(new_id, stored_id);
     assert!(active(e.mob_state()).save_error.is_some());
+    // 3. The file unlocks; 4. after the retry both marks are there, the
+    // alarm sounds, and both are saved.
     releaser.join().unwrap();
     e.set_safety_retry(std::time::Duration::from_millis(100));
     assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
-    // The stored MOB is kept under `mob_unreadable`; the live one is saved.
-    assert_eq!(
-        safety_value(&dir, "mob_unreadable").as_deref(),
-        Some(stored.as_str())
-    );
+    let a = active(e.mob_state());
+    let ids: Vec<_> = a.marks.iter().map(|m| m.id).collect();
+    assert_eq!(ids, vec![stored_id, new_id], "stored first, oldest first");
+    assert!(a.marks[0].pressed_at < a.marks[1].pressed_at);
+    assert!(a.sounding, "the alarm keeps sounding");
+    assert_eq!(a.save_error, None);
     let live: serde_json::Value =
         serde_json::from_str(&safety_value(&dir, "mob").expect("saved")).unwrap();
-    let ids: Vec<String> = live["marks"]
+    let saved: Vec<String> = live["marks"]
         .as_array()
         .unwrap()
         .iter()
         .map(|m| m["id"].as_str().unwrap().to_string())
         .collect();
-    assert!(ids.contains(&new_id.to_string()), "{ids:?}");
-    assert_eq!(active(e.mob_state()).save_error, None);
-    // The strips clear: the older MOB is safe in its copy.
+    assert_eq!(saved, vec![stored_id.to_string(), new_id.to_string()]);
+    // The stored JSON is also kept, as it was.
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable").as_deref(),
+        Some(stored.as_str())
+    );
+    assert_eq!(e.anchor_restore_error(), None);
+}
+
+#[test]
+fn safety_locked_unreadable_stored_mob_is_copied_aside_and_named() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute("INSERT INTO state (key, value) VALUES ('mob', '{junk')", [])
+        .unwrap();
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    let new_id = active(e.mark_mob()).marks.last().unwrap().id;
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable").as_deref(),
+        Some("{junk")
+    );
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(a.marks[0].id, new_id);
+    assert!(e.mob_restore_error().unwrap().contains("MOB STATE LOST"));
+}
+
+#[test]
+fn locked_at_open_while_following_resumes_following() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert_eq!(e.active_route_id(), None);
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Following Harbour run (restored)")
+    );
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1, "same leg");
+}
+
+#[test]
+fn a_route_dropped_while_locked_does_not_come_back_from_the_stored_one() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    // The user says "stop following" while the file is locked.
+    e.deactivate_route();
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(e.active_route_id(), None);
+}
+
+#[test]
+fn placeholder_mob_track_is_stopped_and_the_users_recording_resumes() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("mine").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(state_lost(&active(e.mob_state())));
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.recording_track(), Some(mine));
+}
+
+#[test]
+fn safety_missing_and_main_damaged_sounds_and_the_new_file_does_not_alarm_twice() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_sounds_lost(
+        &e,
+        &format!("{MOB_LOST} (the safety file could not be read)"),
+    );
+    e.start_new_data_file().unwrap();
+    assert!(state_lost(&active(e.mob_state())), "still sounding");
+    e.clear_mob().unwrap();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
     assert_eq!(e.mob_restore_error(), None);
     assert_eq!(e.anchor_restore_error(), None);
 }

@@ -368,7 +368,12 @@ mod tests {
                         b.wait();
                         // Each engine has its own clock.
                         let t = now() + chrono::Duration::seconds(i as i64);
-                        let lost = split(&mut safety, Some(&mut main), t, None)
+                        // The engine splits with the open wait (5 s), not the
+                        // 250 ms write wait: eight at once on a busy disk
+                        // would otherwise fail by timing alone.
+                        let lost = safety
+                            .with_open_wait(|s| split(s, Some(&mut main), t, None))
+                            .unwrap()
                             .map(|o| o.safety_lost)
                             .unwrap();
                         // Read straight after this engine's own split.

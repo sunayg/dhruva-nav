@@ -154,7 +154,9 @@ use crate::data_slot::{
 };
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
-use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, SavedMob};
+use crate::mob::{
+    LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
+};
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
@@ -446,6 +448,14 @@ struct Core {
     /// could not be opened yet, so the loss is not recorded in any file.
     /// The merge records it when the file opens.
     safety_bad_kept: bool,
+    /// The user (or a MOB press) changed route following in this run: a
+    /// stored route from a safety file that opens late is older than that.
+    follow_touched: bool,
+    /// The track the MOB (or its `StateLost` placeholder) started.
+    mob_track_id: Option<Uuid>,
+    /// The recording track main named, found while the MOB track held the
+    /// slot: it comes back if the placeholder MOB goes.
+    recording_deferred: Option<Uuid>,
     /// `arm_anchor` or `disarm_anchor` ran in this run: a watch copied in
     /// late from an old file is then older than what the user did.
     anchor_touched: bool,
@@ -1632,8 +1642,10 @@ impl Engine {
         tracks.set_available(false);
         let mut recording = recording;
         let mut mob_track_seq = 0;
+        let mut mob_track_id = None;
         if restored.watch.is_active() && recording.is_none() {
             let id = Uuid::new_v4();
+            mob_track_id = Some(id);
             tracks.push(TrackOp::Start {
                 id,
                 name: mob_track_name(now),
@@ -1682,6 +1694,9 @@ impl Engine {
                 safety,
                 safety_lost: lost.is_some(),
                 safety_bad_kept,
+                follow_touched: false,
+                mob_track_id,
+                recording_deferred: None,
                 anchor_touched: false,
                 boat_gps,
                 anchor,
@@ -1927,6 +1942,16 @@ impl Engine {
                         .map_err(|e| EngineError::Store(format!("bad safety store id: {e}")))
                 })
         };
+        // A safety file that never saw the split (main was damaged before it
+        // ran) is marked, so the next start does not alarm a second time.
+        {
+            let mut core = lock(&inner.core);
+            if matches!(core.safety.meta("migrated"), Ok(None))
+                && let Err(e) = core.safety.mark_lost(now)
+            {
+                eprintln!("dhruva: could not record the loss of the safety state: {e}");
+            }
+        }
         // The new file is unpaired if the id cannot be read (the safety file
         // is locked) or the pairing fails. It is paired at the next open,
         // not in this run.
@@ -3362,6 +3387,7 @@ impl Engine {
             return Ok(());
         }
         core.safety.write(&[], &gone)?;
+        core.follow_touched = true;
         if following {
             core.follower = None;
             core.follow_status = None;
@@ -3385,6 +3411,7 @@ impl Engine {
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
+        core.follow_touched = true;
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
         core.follow_status = None;
         core.follow_note = None;
@@ -3454,6 +3481,7 @@ impl Engine {
         // The first press suspends the route (the state shows its name).
         let suspended_now = !was_active && core.follower.is_some();
         if suspended_now {
+            core.follow_touched = true;
             core.suspended = core.follower.take();
             core.follow_status = None;
         }
@@ -3628,6 +3656,7 @@ impl Engine {
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
+        core.follow_touched = true;
         let follower = core.suspended.take().ok_or(EngineError::NotFound)?;
         core.follower = Some(follower);
         core.follow_status = None;
@@ -3639,6 +3668,7 @@ impl Engine {
     /// Drop the route the MOB suspended.
     pub fn discard_suspended_route(&self) {
         let mut core = lock(&self.inner.core);
+        core.follow_touched = true;
         core.suspended = None;
         // Also removes a `follow` the press could not move.
         reconcile_follow(&mut core, (self.inner.clock)());
@@ -3715,6 +3745,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         // Following stops either way. A failed delete is tried again by the
         // tick. An unreadable saved `follow` goes too.
+        core.follow_touched = true;
         core.follower = None;
         core.follow_status = None;
         core.follow_note = None;
@@ -4135,6 +4166,12 @@ fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safet
                 MainOpen::Down(err) => {
                     let retry = !err.can_start_new;
                     inner.set_slot(lock(&inner.data), DataSlot::Unavailable(err));
+                    if !retry {
+                        // Main is damaged, so the split will never run. A
+                        // safety file that is still new may have lost what
+                        // main's pairing says it held: sound now.
+                        sound_if_safety_new(&inner, &safety_path, &mut safety);
+                    }
                     if first {
                         inner.first_try_done();
                         first = false;
@@ -4168,6 +4205,24 @@ fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safet
             _ => return,
         }
     }
+}
+
+/// Main is damaged and the safety file is new (never migrated): whatever
+/// state there was is out of reach, whether main was version 4 or paired.
+/// Record the loss in the safety file (also setting `migrated`, so that
+/// pairing a new main later does not alarm a second time) and sound.
+fn sound_if_safety_new(inner: &Arc<Inner>, path: &Path, safety: &mut Option<SafetyStore>) {
+    // A read error or a locked file is covered by the open itself.
+    let Some(s) = ensure_safety(path, safety) else {
+        return;
+    };
+    if !s.is_new().unwrap_or(false) {
+        return;
+    }
+    if let Err(e) = s.mark_lost((inner.clock)()) {
+        eprintln!("dhruva: could not record the loss of the safety state: {e}");
+    }
+    inner.safety_lost_late();
 }
 
 /// The thread's own connection to the safety file, opened when first needed.
@@ -4472,10 +4527,12 @@ impl Inner {
         {
             let mut core = lock(&self.core);
             core.variation_source = settings.variation_source;
-            if core.recording.is_none()
-                && let Some(id) = settings.recording
-            {
-                core.recording = Some(Recording { id, last: None });
+            if let Some(id) = settings.recording {
+                if core.recording.is_none() {
+                    core.recording = Some(Recording { id, last: None });
+                } else {
+                    core.recording_deferred = Some(id);
+                }
             }
         }
         if notice {
@@ -4616,6 +4673,7 @@ impl Inner {
                             started: now,
                         });
                         c.recording = Some(Recording { id, last: None });
+                        c.mob_track_id = Some(id);
                         c.mob_track_seq += 1;
                     }
                 }
@@ -4678,17 +4736,36 @@ impl Inner {
         // Reads first, so a failure changes nothing.
         let stored_gps = store.get(KEY_BOAT_GPS)?;
         let stored_anchor = store.get(KEY_ANCHOR)?;
-        // The MOB: the only write.
+        // The MOB: the only write (and `restore_follow`'s move, if any).
         enum Mob {
-            /// The live MOB has marks and is saved now.
-            Saved { copied_to: Option<String> },
+            /// The live MOB has marks. They are merged with the stored ones
+            /// (if the stored MOB is readable) and saved now.
+            Saved {
+                /// The stored JSON was copied to this key.
+                copied_to: Option<String>,
+                /// The stored `mob` could not be read: it is only copied.
+                unreadable: bool,
+                /// The merged marks, when the stored MOB was readable.
+                merged: Option<Vec<MobMark>>,
+            },
             /// No marks: what the file holds replaces the placeholder.
             Stored(Box<MobRestore>),
         }
         let mob = if c.mob.has_marks() {
-            let json = serde_json::to_string(&c.mob.saved())
-                .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))?;
+            let mut saved = c.mob.saved();
             let stored = store.get(KEY_MOB)?;
+            let readable = stored
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<SavedMob>(j).ok())
+                .filter(saved_mob_is_usable);
+            let merged = readable
+                .as_ref()
+                .map(|st| merge_marks(st.marks.clone(), saved.marks.clone()));
+            if let Some(m) = &merged {
+                saved.marks = m.clone();
+            }
+            let json = serde_json::to_string(&saved)
+                .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))?;
             let copied_to = match stored {
                 Some(old) if old != json => {
                     let (key, there) = find_unreadable_key(|k| store.get(k), &old)?;
@@ -4708,9 +4785,24 @@ impl Inner {
                     None
                 }
             };
-            Mob::Saved { copied_to }
+            Mob::Saved {
+                unreadable: copied_to.is_some() && readable.is_none(),
+                copied_to,
+                merged,
+            }
         } else {
             Mob::Stored(Box::new(restore_from_database(&store, now)?))
+        };
+        let mob_active_after = match &mob {
+            Mob::Saved { .. } => true,
+            Mob::Stored(r) if r.restored || r.state_lost => true,
+            Mob::Stored(_) => lost.is_some() && c.mob.is_active(),
+        };
+        // Route following, unless this run has changed it.
+        let follow = if !c.follow_touched && c.follower.is_none() && c.suspended.is_none() {
+            Some(restore_follow(&mut store, mob_active_after)?)
+        } else {
+            None
         };
 
         // From here on nothing fails.
@@ -4747,19 +4839,27 @@ impl Inner {
             }
         }
         match mob {
-            Mob::Saved { copied_to } => {
+            Mob::Saved {
+                copied_to,
+                unreadable,
+                merged,
+            } => {
+                if let Some(m) = merged {
+                    c.mob.replace_marks(m);
+                    c.mob_gen += 1;
+                }
                 c.mob_state_lost = false;
                 c.mob_save_error = None;
                 c.mob_next_save_retry = None;
                 c.mob_unreadable_json = None;
                 c.mob_unreadable_key = None;
                 c.mob_unreadable_copied = false;
-                c.mob_restore_error = None;
-                if let Some(key) = copied_to {
-                    eprintln!(
-                        "dhruva: the MOB saved before the safety file was locked is kept in {key}"
-                    );
-                }
+                // A MOB that could not be read is told as it is at open; one
+                // that was merged needs no strip.
+                c.mob_restore_error = match (unreadable, copied_to) {
+                    (true, Some(key)) => Some(state_lost_text(&key)),
+                    _ => None,
+                };
             }
             Mob::Stored(r) if r.restored || r.state_lost => {
                 c.mob_restored = r.restored;
@@ -4778,6 +4878,7 @@ impl Inner {
                         started: now,
                     });
                     c.recording = Some(Recording { id, last: None });
+                    c.mob_track_id = Some(id);
                     c.mob_track_seq += 1;
                 }
             }
@@ -4789,8 +4890,36 @@ impl Inner {
                     c.mob_restore_error = None;
                     c.mob_save_error = None;
                     c.mob_next_save_retry = None;
+                    // The track the placeholder started stops, and the
+                    // recording it displaced (if main named one) resumes.
+                    if c.mob_track_id.is_some()
+                        && c.recording.as_ref().map(|r| r.id) == c.mob_track_id
+                    {
+                        self.tracks.push(TrackOp::Stop);
+                        c.recording = None;
+                        if let Some(id) = c.recording_deferred.take() {
+                            self.tracks.push(TrackOp::Start {
+                                id,
+                                name: String::new(),
+                                started: now,
+                            });
+                            c.recording = Some(Recording { id, last: None });
+                        }
+                    }
+                    c.mob_track_id = None;
                 }
             }
+        }
+        let mut check_route = false;
+        if let Some(f) = follow
+            && (f.follower.is_some() || f.suspended.is_some() || f.note.is_some())
+        {
+            check_route = f.follower.is_some();
+            c.follower = f.follower;
+            c.suspended = f.suspended;
+            c.follow_note = f.note;
+            c.follow_last = f.last;
+            c.follow_status = None;
         }
         c.safety_lost = lost.is_some();
         c.safety_bad_kept = false;
@@ -4798,6 +4927,9 @@ impl Inner {
         self.send_anchor(&mut core, false);
         self.send_mob(&mut core, now, false);
         drop(core);
+        if check_route {
+            check_followed_route_exists(self);
+        }
         *lock(&self.safety_up) = true;
         self.safety_up_cv.notify_all();
         Ok(())
@@ -5198,6 +5330,7 @@ impl Inner {
         }
         let id = Uuid::new_v4();
         core.recording = Some(Recording { id, last: None });
+        core.mob_track_id = Some(id);
         core.mob_track_seq += 1;
         self.tracks.push(TrackOp::Start {
             id,

@@ -348,6 +348,10 @@ impl SafetySlot {
         self.store()?.delete_meta(key)
     }
 
+    pub fn mark_lost(&mut self, now: DateTime<Utc>) -> Result<()> {
+        self.open_store_mut()?.mark_lost(now)
+    }
+
     /// `PRAGMA synchronous` of the connection; -1 while waiting. Test hook.
     #[doc(hidden)]
     pub fn synchronous(&self) -> i64 {
