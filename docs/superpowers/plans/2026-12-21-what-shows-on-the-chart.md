@@ -33,7 +33,8 @@
   - Every new source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
   - Write the failing test first, then the code.
 - **Build commands:**
-  - Always run builds as `CARGO_BUILD_JOBS=4 flock /tmp/dhruva-build.lock nice -n 10 <cargo|flutter …>`.
+  - Always run builds as `systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 flock /tmp/dhruva-build.lock nice -n 10 env CARGO_BUILD_JOBS=4 <cargo|flutter …>`. If a build dies from the memory cap, report it; never raise the cap.
+  - Flutter tests always run with `-j 1`.
   - Never run `flutter build apk` or any Android or Gradle build.
   - Never use `sleep`; run long jobs in the background.
   - Regenerate the bridge with `flutter_rust_bridge_codegen generate` in `app/`. Never edit `app/lib/src/rust/` by hand.
