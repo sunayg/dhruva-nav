@@ -576,6 +576,53 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 
 ---
 
+### Tasks 21–24: changes for the 1.0 API freeze (added 2026-12-22)
+
+The user decided 1.0 ships the plugin system with the weather and routing plugins, and the plugin API (WIT) freezes at 1.0, after both have used it. The weather design (`docs/superpowers/specs/2026-12-22-weather-plugin-design.md` §6, branch `claude/stage5-design-2ff963`) and the routing draft list what stage 4 must still change. Rule from spec §7.1: after the freeze an existing enum, variant or record never changes, so every new **case** must land before it. These tasks run after Task 20; the routing design may add more.
+
+Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host boundary — host and protocol, like `LayerPart`), G15 (field store budget), G10 and G16 (after 1.0).
+
+### Task 21: New cases before the freeze (G2, G3, G6, G8) ⚠ shared files (`types.wit`, protocol `msg.rs`, `api.rs` + generated, panel renderer)
+
+**Files:** `crates/dhruva-plugin-api/wit/types.wit`, `crates/dhruva-plugin-protocol/src/msg.rs`, the SDK, `crates/dhruva-engine/src/plugins/{perms.rs,panels.rs,validate.rs}`, `app/lib/plugins/` panel renderer and install screen, generated bridge code.
+
+**Interfaces — Produces:**
+- G2: `permission` gains `fields-read` and `chart-query`. The install screen shows them with their reasons; the engine grants and revokes them like any other, and answers their services `Unavailable` until stage 5 builds them.
+- G3: `event-kind` gains `chart-time` and `fields-changed`. A plugin may ask for them; the engine sends neither in stage 4.
+- G6: `quantity` gains `angle-rel-deg` (an angle relative to the boat's heading, shown with port/starboard, never converted to true or magnetic), `height-m`, `rain-mm-h`, `percent`, `speed-ms`. The app formats each in the user's units (m/s → kn if the user picked knots).
+- G8: `ui-kind` gains `area { label, at: option<geo-box> }` and `ui-action` gains `set-area(geo-box)`. The app lets the user draw a box on the chart or type its corners (both sizes); lat ±90, lon −180…180, the box may cross 180°.
+
+- [ ] **Step 1: Failing tests:** protocol round-trip for every new case; `new_permissions_shown_and_grantable`; `fields_read_and_chart_query_answer_unavailable_in_stage_4`; `chart_time_wanted_but_never_sent`; widget tests `angle_rel_shows_port_starboard_never_true`, `every_new_quantity_formats_in_user_units`, `area_picker_sets_box_in_both_sizes`, `area_picker_crossing_180`, `Night: no white` for the area picker.
+- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: permissions, events, units and area picker for 1.0`.
+
+### Task 22: The `fields` interface shape before it leaves `@unstable` (G5)
+
+**Files:** `crates/dhruva-plugin-api/wit/reserved.wit` (the `fields` interface), `docs/plugins/` notes.
+
+**Interfaces — Produces** (WIT only; the store is stage 5): a fixed `field-quantity` enum with units (no strings); height or level (`height-m` above surface, `level-hpa`); a `dataset` id grouping the fields of one file; no publisher field (the engine stamps it); longitudes −180…180 with the antimeridian rule written down; `replace` and `remove` for a field; stated limits (fields per plugin, cells per grid, bytes per plugin) and the per-call size rule (calls over `MAX_HOST_MSG_BODY` are split by the host, G1).
+
+- [ ] **Step 1:** WIT checks: `wasm-tools component wit` with `--features fields` parses; a stub guest that publishes and reads a field builds. **Step 2:** review against weather §5.1 and the routing draft's field use. **Step 3: Commit** `Plugins: fields interface shape for 1.0`.
+
+### Task 23: Engine rules for 1.0 (G9, G14)
+
+**Files:** `crates/dhruva-engine/src/plugins/{package.rs,net.rs}`, `crates/dhruva-engine/assets/plugin-keys/` (the project's public keys), tests in `plugin_package.rs` and `plugin_net.rs`.
+
+- G9: a package with a reserved `org.dhruva.*` id installs from a file only when signed by one of the project keys the app ships; any other signer, or unsigned, is refused as now ("This name is kept for Dhruva's own plugins."). The shipped keys live in the repo as public keys only; a key can be marked revoked.
+- G14: downloads to a file end only after 30 s with no bytes or 60 minutes in all (was 10 minutes). Replies kept in memory keep 2 minutes.
+
+- [ ] **Step 1: Failing tests:** `reserved_id_signed_by_project_key_installs`, `reserved_id_other_key_refused`, `reserved_id_revoked_key_refused`, `slow_download_continues_past_ten_minutes` (test clock or a shrunk-limit hook), `download_ends_at_sixty_minutes`, `stall_still_ends_after_30_s`.
+- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: project-signed reserved ids, downloads for slow links`.
+
+### Task 24: Test kit for plugin authors (G13)
+
+**Files:** Create `crates/dhruva-plugin-testkit/` (`Apache-2.0 OR MIT`, not a workspace member like the SDK, checked by `scripts/check-plugin-licences.sh`).
+
+**Interfaces — Produces:** run a plugin component in-process without the app (reuses the plugin host's runtime); fake `nav`, `routes`, `settings`, `fields` and `chart-query`; recorded network replies (a file of request → reply pairs; anything not recorded fails); checks on published layers, panels, notices and drafts; a fake clock.
+
+- [ ] **Step 1: Failing tests:** `range-rings` runs under the kit and its layer has the expected rings; an unrecorded fetch fails clearly; a `bad/*` plugin's fault is reported, not a panic. **Step 2–4.** **Step 5: Commit** `Plugins: test kit for plugin authors`. Docs: one section in `docs/plugins/writing-a-plugin.md`.
+
+---
+
 ## Self-review notes
 
 - Spec coverage: §6.1–6.7 → Tasks 5, 7, 9, 10, 14; §7 → Task 4; §8 → Tasks 8, 9, 16; §9.1–9.2 → Tasks 14, 17; §9.5 → Tasks 12, 18; §9.6 → Tasks 11, 18; §9.7 → Tasks 10, 11, 16, 17; §9.8 → Tasks 16–18; §10 → Tasks 10, 13; §11.6 → Tasks 2, 19; §13 spike → Task 1; §16 tests → spread as named; §9.3, §9.4, §7.5 → reserved WIT only (Task 4), per §12.
