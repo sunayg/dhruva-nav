@@ -188,7 +188,7 @@ fn wasm_v(n: u32) -> Vec<u8> {
 // ---------------------------------------------------------------- tests
 
 #[test]
-fn install_then_running_offers_layer() {
+fn install_lays_out_the_folder_and_keeps_the_cache() {
     let r = Rig::new();
     let b = pkg::package(ID, "1.0.0", &wasm_v(1), "", None);
     let o = r.inspect("rings.dhruvaplugin", &b);
@@ -211,29 +211,11 @@ fn install_then_running_offers_layer() {
     }
 }
 
-/// The real host compiles an installed component, the engine keeps the
-/// result, and the next load uses it. (`range-rings` needs the engine to
-/// answer its init requests, which come with the services of Tasks 10-13;
-/// `spin-quick` asks for nothing.)
-#[test]
-fn install_compiles_with_the_real_host() {
-    let wasm_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugins/spin-quick.wasm");
-    let wasm = std::fs::read(&wasm_path).unwrap_or_else(|_| {
-        panic!("build the test plugins first: scripts/build-plugins.sh ({wasm_path:?})")
-    });
-    let dir = scratch();
-    let clock = FakeClock::new();
-    let open = |dir: &TempDir| {
-        let mut cfg = common::config(dir.path(), &clock);
-        cfg.plugin_launcher = Some(Arc::new(InProcessLauncher::new()));
-        common::open(cfg)
-    };
-    let engine = open(&dir);
-    // Packed by the real script, as an author would.
+/// Pack `wasm` with the real `scripts/pack-plugin.sh`, as an author would.
+fn pack_with_script(dir: &TempDir, wasm: &[u8]) -> PathBuf {
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(src.join("plugin.wasm"), &wasm).unwrap();
+    std::fs::write(src.join("plugin.wasm"), wasm).unwrap();
     std::fs::write(
         src.join("plugin.toml"),
         format!(
@@ -258,6 +240,65 @@ fn install_compiles_with_the_real_host() {
         "pack-plugin.sh failed (needs zip and sha256sum): {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    p
+}
+
+#[test]
+fn install_then_running_offers_layer() {
+    // The real host and the real sample plugin: its `init` reads the fix and
+    // sets its layer and panel, and the engine answers while it loads.
+    let wasm_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugins/range-rings.wasm");
+    let wasm = std::fs::read(&wasm_path).unwrap_or_else(|_| {
+        panic!("build the test plugins first: scripts/build-plugins.sh ({wasm_path:?})")
+    });
+    let dir = scratch();
+    let clock = FakeClock::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(InProcessLauncher::new()));
+    let engine = common::open(cfg);
+    let p = pack_with_script(&dir, &wasm);
+    let offer = engine.plugin_inspect(&p).unwrap();
+    engine.plugin_install(offer.token, true, false).unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let ok = engine
+            .plugin_states()
+            .iter()
+            .any(|(i, s)| i == ID && *s == PluginState::Running);
+        if ok {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "never ran: {:?}",
+            engine.plugin_states()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(engine.plugin_offered_layers(ID), vec!["rings".to_string()]);
+}
+
+/// The real host compiles an installed component, the engine keeps the
+/// result, and the next load uses it. (`range-rings` needs the engine to
+/// answer its init requests, which come with the services of Tasks 10-13;
+/// `spin-quick` asks for nothing.)
+#[test]
+fn install_compiles_with_the_real_host() {
+    let wasm_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugins/spin-quick.wasm");
+    let wasm = std::fs::read(&wasm_path).unwrap_or_else(|_| {
+        panic!("build the test plugins first: scripts/build-plugins.sh ({wasm_path:?})")
+    });
+    let dir = scratch();
+    let clock = FakeClock::new();
+    let open = |dir: &TempDir| {
+        let mut cfg = common::config(dir.path(), &clock);
+        cfg.plugin_launcher = Some(Arc::new(InProcessLauncher::new()));
+        common::open(cfg)
+    };
+    let engine = open(&dir);
+    let p = pack_with_script(&dir, &wasm);
     let offer = engine.plugin_inspect(&p).unwrap();
     engine.plugin_install(offer.token, true, false).unwrap();
     let running = |e: &Engine| {

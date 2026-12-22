@@ -749,14 +749,10 @@ fn jit_failure_leaves_plugins_off_with_one_notice() {
     r.advance(1000);
     assert_eq!(r.launcher.launches(), 0, "no host is started");
     assert_eq!(r.launcher.jit_calls(), 1, "the probe runs once");
-    let notices: Vec<_> = r
-        .events()
-        .into_iter()
-        .filter(|e| matches!(e, PluginEvent::Notice(_)))
-        .collect();
-    assert_eq!(notices.len(), 1);
-    assert!(
-        matches!(&notices[0], PluginEvent::Notice(n) if n.text == "Plugins need a newer phone system")
+    // The reason is kept: a UI that subscribes late still finds it.
+    assert_eq!(
+        r.engine.plugins_off_reason().as_deref(),
+        Some("Plugins need a newer phone system")
     );
     // The rest of the engine runs normally.
     r.fix();
@@ -901,49 +897,80 @@ fn load_failed_alone_is_stopped_without_a_strike() {
 }
 
 #[test]
-fn requests_during_init_wait_for_loaded_then_are_checked_against_offers() {
+fn requests_during_init_are_answered_at_once_and_content_is_checked_at_loaded() {
     let r = Rig::new(vec![plug(A, &[Permission::Position])]);
     let h = r.host();
     h.wait_for(WAIT, is_load).expect("load");
-    // During init: a read the plugin may make, a layer it will not offer.
-    h.send(&FromHost::Request {
-        plugin: PluginId(A.into()),
-        req: ReqId(10),
-        request: Request::ReadFix,
-    });
-    h.send(&FromHost::Request {
-        plugin: PluginId(A.into()),
-        req: ReqId(11),
-        request: Request::RemoveLayer("not-offered".into()),
-    });
-    r.engine.plugins_barrier();
-    assert!(
-        h.wait_for(Duration::from_millis(200), |m| matches!(
-            m,
-            ToHost::Reply { .. }
-        ))
-        .is_none(),
-        "no answer before Loaded"
-    );
-    h.send(&loaded(A));
+    let ask = |n: u64, request| {
+        h.send(&FromHost::Request {
+            plugin: PluginId(A.into()),
+            req: ReqId(n),
+            request,
+        })
+    };
+    // During init: a read the plugin may make, a layer it will not offer,
+    // and a layer it will.
+    ask(10, Request::ReadFix);
+    ask(11, Request::RemoveLayer("not-offered".into()));
+    ask(12, Request::RemoveLayer("ring".into()));
+    // `init` waits for these answers, so they come before `Loaded`.
     let mut replies = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let Some(ToHost::Reply { req, result }) =
             h.wait_for(WAIT, |m| matches!(m, ToHost::Reply { .. }))
         else {
-            panic!("reply")
+            panic!("no answer before Loaded")
         };
         replies.push((req, result));
     }
     replies.sort_by_key(|(r, _)| r.0);
-    assert_eq!(replies[0].0, ReqId(10));
     assert!(
         matches!(replies[0].1, Ok(Reply::Fix(_))),
         "{:?}",
         replies[0]
     );
-    assert_eq!(replies[1].0, ReqId(11));
-    assert!(replies[1].1.is_err(), "{:?}", replies[1]);
+    assert_eq!(replies[1].1, Ok(Reply::Done), "provisional ok");
+    assert_eq!(replies[2].1, Ok(Reply::Done), "provisional ok");
+    h.send(&loaded(A));
+    r.wait_state(A, |s| *s == PluginState::Running);
+    r.settle();
+    // The unoffered one is dropped: nobody is struck, nothing is killed,
+    // and no second answer comes.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(h.count(is_reply), 3);
+}
+
+#[test]
+fn a_permission_gated_read_during_init_is_refused_at_once() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    h.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(5),
+        request: Request::ReadFix,
+    });
+    let Some(ToHost::Reply { result, .. }) =
+        h.wait_for(WAIT, |m| matches!(m, ToHost::Reply { .. }))
+    else {
+        panic!("no answer")
+    };
+    assert_eq!(result, Err(HostError::NotAllowed));
+}
+
+#[test]
+fn held_content_is_dropped_if_the_load_fails() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    h.send(&request(A, Request::RemoveLayer("ring".into())));
+    h.wait_for(WAIT, is_reply).expect("provisional answer");
+    h.send(&FromHost::LoadFailed {
+        plugin: PluginId(A.into()),
+        text: "no".into(),
+    });
+    r.wait_state(A, |s| matches!(s, PluginState::Stopped { .. }));
     assert_eq!(r.strikes(A), 0);
 }
 
@@ -956,7 +983,7 @@ fn too_many_requests_during_init_is_a_bad_message() {
         h.send(&FromHost::Request {
             plugin: PluginId(A.into()),
             req: ReqId(i),
-            request: Request::ReadFix,
+            request: Request::RemoveLayer("x".into()),
         });
     }
     wait_until("killed", || r.launcher.kills() == 1);

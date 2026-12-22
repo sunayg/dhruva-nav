@@ -122,6 +122,17 @@ impl Engine {
         }
     }
 
+    /// Why plugins are off as a whole, if they are: no host, a bad plugin
+    /// database, a phone that cannot run generated code, plugins turned off
+    /// after repeated host deaths. Kept here so a screen that opens after the
+    /// notice was sent still finds it.
+    pub fn plugins_off_reason(&self) -> Option<String> {
+        self.plugin_manager().and_then(|p| {
+            let s = p.status();
+            s.error.or(s.notice)
+        })
+    }
+
     /// Layer ids a running plugin offers. Test hook.
     #[doc(hidden)]
     pub fn plugin_offered_layers(&self, id: &str) -> Vec<String> {

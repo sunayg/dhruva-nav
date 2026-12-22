@@ -1331,8 +1331,11 @@ impl Sup {
         };
         self.set_state(id, PluginState::Running);
         let now = self.now();
-        for (req, request) in held {
-            self.answer(kind, id, req, request, now);
+        // Already answered "done"; now they are checked against the offers.
+        for (_req, request) in held {
+            if let Err(HostError::InvalidInput(why)) = self.serve(id, request, now) {
+                eprintln!("dhruva: plugin {id}: dropped something it set during init: {why}");
+            }
         }
     }
 
@@ -1907,6 +1910,23 @@ impl Sup {
             return;
         };
         match p.state {
+            // `init` waits for the answers to what it asks, so during load
+            // everything is answered at once. What needs the offers (layers
+            // and panels) gets a provisional "done"; its content is held and
+            // checked when `Loaded` brings the offers. Permissions are known
+            // already.
+            PluginState::Starting
+                if p.load_sent_at.is_some()
+                    && !matches!(
+                        request,
+                        Request::SetLayer(_)
+                            | Request::RemoveLayer(_)
+                            | Request::SetPanel { .. }
+                            | Request::UpdateNode { .. }
+                    ) =>
+            {
+                self.answer(kind, id, req, request, now)
+            }
             PluginState::Starting if p.load_sent_at.is_some() => {
                 if p.held.len() >= HELD_MAX || p.held_bytes.saturating_add(cost) > HELD_BYTES {
                     self.bad_message(kind, Some(id), "too many requests while loading");
@@ -1919,6 +1939,13 @@ impl Sup {
                 }
                 p.held_bytes += cost;
                 p.held.push_back((req, request));
+                self.send(
+                    kind,
+                    ToHost::Reply {
+                        req,
+                        result: Ok(Reply::Done),
+                    },
+                );
             }
             PluginState::Running => self.answer(kind, id, req, request, now),
             // Stopped, off, or waiting for a host: a late message.
