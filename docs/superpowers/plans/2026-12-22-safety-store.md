@@ -23,14 +23,22 @@ point into it.
 
 ## Before you start
 
-- **Wait for #40.** It is being built now and changes `gpx.rs`, `store.rs` and the import
-  tests in `tests/gpx.rs`. Start this plan only after #40 merges. Then rebase onto
-  `origin/main`.
+- **#40 is merged (#44, 4e6b5e6).** What it changed, and what this plan keeps:
+  - The GPX import's own connection uses `synchronous = NORMAL` and syncs the WAL itself
+    after each commit. Every other connection stays `FULL`: the safety store, the `data`
+    slot's `Store`, and the track writer's `Store` (Task 5). Don't change the import.
+  - `Engine::store_synchronous()` (test hook) reads the connection that saves the anchor
+    and the MOB. From Task 3 on that is the safety connection, so point the hook at
+    `core.safety`. `import_syncs_its_commits_outside_the_lock_and_the_watch_stays_full`
+    in `tests/gpx.rs` must keep passing.
+  - The timing helpers now live in `tests/common/timing.rs`: `real_clock_engine`,
+    `write_big_track`, `timed`, `Ticker`, `watched_import_locked`. Use them; don't move
+    or copy them.
+  - The strict lock-hold tests are in `tests/gpx_speed.rs` (`#[ignore]`, `--release`).
+    Keep them compiling (`dhruva-build cargo test -p dhruva-engine --test gpx_speed --no-run`).
+    The `timed("arm_anchor" | "mark_mob" | "push_fix")` checks in
+    `watched_import_locked` must keep passing; after Task 4 they hold by design.
 - **Do not change the GPX import's batching, its own connection, or its timing tests.**
-  This plan makes the safety side independent of the main file. How long the import holds
-  the main file's lock is #40's business.
-  - The `timed("arm_anchor" | "mark_mob" | "push_fix")` checks in `watched_import_locked`
-    must keep passing; after Task 4 they hold by design.
 - **Commands.** Run every local build and test through `dhruva-build`, which is in
   `~/.local/bin`. For example:
   - `dhruva-build cargo test -p dhruva-engine --test safety`
@@ -374,8 +382,8 @@ named `track_store`. Task 5 removes it.
 Update the lock section of the `engine.rs` module docs for the new rule.
 
 - [ ] **Step 1: Write the failing tests** in `tests/safety.rs`:
-  - `safety_calls_on_time_while_main_locked_5s`: open with the tick thread (move
-    `real_clock_engine` from `tests/gpx.rs` into `tests/common`) and no track recording. A second
+  - `safety_calls_on_time_while_main_locked_5s`: open with the tick thread
+    (`real_clock_engine` from `tests/common/timing.rs`) and no track recording. A second
     connection holds `BEGIN IMMEDIATE` on main for 5 s. Meanwhile each of these returns
     in under 250 ms:
     - `mark_mob`, `move_mob_mark`, `silence_mob`, `set_mob_target`;
@@ -435,7 +443,7 @@ Update the lock section of the `engine.rs` module docs for the new rule.
     Lock main, press MOB, push 100 fixes, drop the engine, reopen. The MOB is active, and
     `track_points_dropped` was at least 50 before the drop.
   - `realistic_import_with_recording_keeps_safety_on_time`: import a 100,000-point GPX
-    track (write the file with the `tests/gpx.rs` helpers) while recording and with the
+    track (write the file with `write_big_track` from `tests/common/timing.rs`) while recording and with the
     tick running. Every safety call from Task 4's list stays under 250 ms. Afterwards the
     recorded points are all in main.
   - `#[ignore] perf_two_million_point_import_safety_on_time`: the same with 2,000,000
