@@ -190,6 +190,28 @@ void main() {
             expect(mb.width, greaterThanOrEqualTo(48));
             expect(mb.height, greaterThanOrEqualTo(48));
 
+            // The other map buttons stay whole and tappable too, with MOB
+            // pinned: where the chart is narrow they sit in a column that
+            // scrolls, never cut off. (Out of scope: windows under about 560
+            // px wide in landscape; Android's smallest landscape is 640 dp.)
+            for (final k in const [
+              'groupButton',
+              'menuButton',
+              'colourModeButton',
+              'centreButton',
+            ]) {
+              final b = find.byKey(Key(k));
+              expect(b, findsOneWidget, reason: k);
+              await tester.ensureVisible(b);
+              await tester.pumpAndSettle();
+              final br = tester.getRect(b);
+              expect(screen.contains(br.topLeft), isTrue, reason: '$k $br');
+              expect(screen.contains(br.bottomRight), isTrue, reason: '$k $br');
+              expect(br.height, greaterThanOrEqualTo(floor), reason: k);
+              expect(b.hitTestable(), findsOneWidget, reason: k);
+              expect(mobButton.hitTestable(), findsOneWidget, reason: k);
+            }
+
             // If the lines below the numbers are cut to a sliver, the cue
             // still says so in words, inside what is painted.
             for (final c in find.byKey(const Key('moreBelowCue')).evaluate()) {

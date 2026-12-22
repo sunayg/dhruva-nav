@@ -1586,6 +1586,10 @@ class _ChartScreenState extends State<ChartScreen> {
                       if (_edit == null)
                         Positioned(
                           key: const ValueKey('mapButtons'),
+                          // Full width, so the buttons know how much room
+                          // there is (see [MapButtons]); they sit at the
+                          // right edge.
+                          left: 0,
                           right: MapButtons.inset(context),
                           bottom: MapButtons.inset(context),
                           // Bounded height, so the buttons wrap into another

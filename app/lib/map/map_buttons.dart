@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -73,14 +75,49 @@ class MapButtons extends StatelessWidget {
       ),
     ];
     return LayoutBuilder(
-      builder: (context, box) => _build(context, buttons, box.maxHeight),
+      builder: (context, box) =>
+          _build(context, buttons, box.maxHeight, box.maxWidth),
     );
+  }
+
+  /// The width the buttons take when they wrap into columns of [height]:
+  /// each column holds what fits (as the Wrap packs them), and is as wide as
+  /// its widest button.
+  static double _columnsWidth(
+    DhruvaSizes sizes,
+    double height,
+    double spacing,
+    double gap,
+    int toolbar,
+  ) {
+    final small = sizes.isCompact ? sizes.fab : sizes.squeezedButton;
+    final items = <(double, double)>[
+      (sizes.mobButton, sizes.mobButton),
+      if (sizes.isCompact) ...[
+        (small, small),
+        (toolbar * sizes.fab, sizes.fab),
+      ] else ...[
+        for (var i = 0; i < toolbar + 1; i++) (small, small),
+      ],
+    ];
+    var width = 0.0, runWidth = 0.0, used = 0.0;
+    for (final (h, w) in items) {
+      if (used > 0 && used + spacing + h > height) {
+        width += runWidth + gap;
+        runWidth = 0;
+        used = 0;
+      }
+      used += (used > 0 ? spacing : 0) + h;
+      runWidth = math.max(runWidth, w);
+    }
+    return width + runWidth;
   }
 
   Widget _build(
     BuildContext context,
     List<(Key, String, IconData, VoidCallback)> buttons,
     double height,
+    double width,
   ) {
     final sizes = DhruvaSizes.of(context);
     final gap = sizes.mapButtonGap;
@@ -116,7 +153,9 @@ class MapButtons extends StatelessWidget {
       onPressed: onGroup,
       marked: groupMarked,
       // In two or more columns the name would push the rest off screen.
-      iconOnly: height < oneColumn,
+      // Also when the named button (up to groupButtonMaxWidth wide) would
+      // not fit the chart's width.
+      iconOnly: height < oneColumn || width < sizes.groupButtonMaxWidth,
     );
     final groupFit = fit(group);
     // The runs go from the right edge to the left, so MOB, first, is in the
@@ -135,50 +174,119 @@ class MapButtons extends StatelessWidget {
       runSpacing: gap,
       children: children,
     );
-    if (!sizes.isCompact) {
-      return column(spacing, [
-        mob,
-        groupFit,
-        for (final (key, tip, icon, onTap) in buttons)
-          fit(
-            FloatingActionButton(
-              key: key,
-              heroTag: null,
-              tooltip: tip,
-              onPressed: onTap,
-              child: Icon(icon),
-            ),
-          ),
-      ]);
-    }
+    // The buttons under MOB: Comfortable, the group button and four round
+    // ones; Compact, the group button and the toolbar of three.
     final theme = Theme.of(context);
-    return column(gap, [
-      mob,
-      group,
-      Material(
-        color: theme.extension<DhruvaColors>()!.panel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: theme.colorScheme.onSurface, width: 2),
-        ),
-        clipBehavior: Clip.antiAlias,
-        // A Wrap too, so even the toolbar splits on a very short screen.
-        child: column(0, [
-          for (final (key, tip, icon, onTap) in buttons)
-            IconButton(
-              key: key,
-              tooltip: tip,
-              constraints: BoxConstraints.tightFor(
-                width: sizes.fab,
-                height: sizes.fab,
+    final rest = sizes.isCompact
+        ? [
+            group,
+            Material(
+              color: theme.extension<DhruvaColors>()!.panel,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(color: theme.colorScheme.onSurface, width: 2),
               ),
-              padding: EdgeInsets.zero,
-              iconSize: sizes.fabIcon,
-              onPressed: onTap,
-              icon: Icon(icon),
+              clipBehavior: Clip.antiAlias,
+              // A Wrap too, so even the toolbar splits on a very short
+              // screen.
+              child: column(0, [
+                for (final (key, tip, icon, onTap) in buttons)
+                  IconButton(
+                    key: key,
+                    tooltip: tip,
+                    constraints: BoxConstraints.tightFor(
+                      width: sizes.fab,
+                      height: sizes.fab,
+                    ),
+                    padding: EdgeInsets.zero,
+                    iconSize: sizes.fabIcon,
+                    onPressed: onTap,
+                    icon: Icon(icon),
+                  ),
+              ]),
             ),
-        ]),
-      ),
-    ]);
+          ]
+        : [
+            groupFit,
+            for (final (key, tip, icon, onTap) in buttons)
+              fit(
+                FloatingActionButton(
+                  key: key,
+                  heroTag: null,
+                  tooltip: tip,
+                  onPressed: onTap,
+                  child: Icon(icon),
+                ),
+              ),
+          ];
+    // Too short for one column and too narrow for two (a chart squeezed
+    // between the strips and the screen's insets): MOB stays pinned at the
+    // top and the others scroll in one column under it, each whole and
+    // tappable, never cut off at the edge.
+    final runGap = sizes.isCompact ? gap : spacing;
+    if (height < oneColumn &&
+        width < _columnsWidth(sizes, height, spacing, runGap, buttons.length)) {
+      return Align(
+        alignment: Alignment.topRight,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            mob,
+            SizedBox(height: spacing),
+            Flexible(
+              child: _ScrollColumn(spacing: spacing, children: rest),
+            ),
+          ],
+        ),
+      );
+    }
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: column(sizes.isCompact ? gap : spacing, [mob, ...rest]),
+    );
   }
+}
+
+/// The map buttons under MOB, in one column that scrolls when it is taller
+/// than the room. The scroll bar is not interactive, so it never takes a tap
+/// from a button.
+class _ScrollColumn extends StatefulWidget {
+  const _ScrollColumn({required this.spacing, required this.children});
+
+  final double spacing;
+  final List<Widget> children;
+
+  @override
+  State<_ScrollColumn> createState() => _ScrollColumnState();
+}
+
+class _ScrollColumnState extends State<_ScrollColumn> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scrollbar(
+    controller: _scroll,
+    thumbVisibility: true,
+    interactive: false,
+    child: SingleChildScrollView(
+      controller: _scroll,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < widget.children.length; i++) ...[
+            if (i > 0) SizedBox(height: widget.spacing),
+            widget.children[i],
+          ],
+        ],
+      ),
+    ),
+  );
 }
