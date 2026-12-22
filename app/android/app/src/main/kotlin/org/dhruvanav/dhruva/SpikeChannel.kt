@@ -107,10 +107,11 @@ class SpikeChannel(private val ctx: Context, messenger: BinaryMessenger) {
         "info" -> info()
         "prepare" -> prepare()
         "bind" -> {
-            val r = shim.bind(a.optInt("mode"), a.optInt("workers", 2), a.optBoolean("pulley"))
+            val r = shim.bind(a.optInt("mode"), a.optInt("workers", 2))
             hostPid = r.optInt("pid", -1)
             r
         }
+        "probeJit" -> shim.probeJit(a.optBoolean("force"))
         "unbind" -> { shim.unbind(); JSONObject() }
         "killCycles" -> shim.killCycles(a.optInt("n", 10), a.optInt("mode"), a.optInt("workers", 2), a.optLong("pace_ms", 0))
         "selfKill" -> shim.selfKill()

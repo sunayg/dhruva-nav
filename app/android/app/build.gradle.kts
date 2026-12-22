@@ -29,7 +29,7 @@ android {
         applicationId = "org.dhruvanav.dhruva"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 26
+        minSdk = 29
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -98,7 +98,7 @@ val buildRust by tasks.registering(Exec::class) {
         listOf("cargo", "ndk") +
             rustAbis.flatMap { listOf("-t", it) } +
             listOf(
-                "--platform", "26",
+                "--platform", "29",
                 "-o", rustJniLibs.absolutePath,
                 "build", "--release", "-p", "dhruva_bridge",
             ),
@@ -120,7 +120,7 @@ val buildSpikeRust by tasks.registering(Exec::class) {
         listOf("cargo", "ndk") +
             rustAbis.flatMap { listOf("-t", it) } +
             listOf(
-                "--platform", "26",
+                "--platform", "29",
                 "-o", rustJniLibs.absolutePath,
                 "build", "--release", "-p", "spike_android_host", "-p", "spike_android_client",
             ),

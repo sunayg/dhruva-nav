@@ -70,6 +70,13 @@
             android:process=":pluginhost"
             android:isolatedProcess="true"
             android:exported="false" />
+        <!-- Android spike: a throwaway isolated process that probes whether
+             the JIT can make code executable, before the host is started. -->
+        <service
+            android:name=".plugins.JitProbeService"
+            android:process=":jitprobe"
+            android:isolatedProcess="true"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

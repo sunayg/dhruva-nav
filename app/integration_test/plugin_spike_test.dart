@@ -70,6 +70,12 @@ late int _cores;
 late int _workers;
 Map<String, dynamic> _hostInfo = {};
 
+/// The JIT probe, run once in the throwaway `:jitprobe` process before any host.
+Map<String, dynamic> _probe = {};
+
+/// The one notice the app shows when plugins are off for this run.
+const pluginsOffNotice = 'Plugins need a newer phone system';
+
 String wasm(String name) => '$_dir/$name.wasm';
 
 void _log(String m) {
@@ -80,15 +86,12 @@ void _log(String m) {
 /// Bind the service in `mode` (0 host, 1 echo, 2 flood), connect the client.
 Future<Map<String, dynamic>> startHost({
   int mode = 0,
-  bool pulley = false,
   bool hello = true,
 }) async {
-  final b = await k('bind', {
-    'mode': mode,
-    'workers': _workers,
-    'pulley': pulley,
-  });
-  if (b['error'] != null) throw StateError('bind: ${b['error']}');
+  final b = await k('bind', {'mode': mode, 'workers': _workers});
+  if (b['error'] != null) {
+    throw StateError('bind: ${b['error']} (${b['notice'] ?? ''})');
+  }
   final c = await rpc({
     'op': 'connect',
     'fd': b['fd'],
@@ -184,8 +187,8 @@ Future<void> check(
     r['stack'] = '$st'.split('\n').take(8).join('\n');
   }
   r['host_info'] = _hostInfo;
-  r['cranelift_ok'] = _hostInfo['cranelift_ok'];
-  r['engine'] = _hostInfo['engine'];
+  r['jit_probe'] = _probe;
+  r['cranelift_ok'] = _probe['cranelift_ok'];
   final record = n >= 8;
   r['failures'] = failures;
   r['not_measurable'] = notMeasurable;
@@ -206,6 +209,74 @@ Future<void> check(
   }
 }
 
+BridgeEngineApi? _api;
+
+/// The real Rust engine (once per run), Boat GPS on, no charts.
+Future<BridgeEngineApi> openEngine() async {
+  final have = _api;
+  if (have != null) return have;
+  await RustLib.init();
+  final dataDir = Directory(
+    '$_ext/spike-engine-${DateTime.now().millisecondsSinceEpoch}',
+  )..createSync(recursive: true);
+  final api = await BridgeEngineApi.open(
+    dataDir: dataDir.path,
+    chartDirs: const [],
+  );
+  api.setBoatGps(true);
+  return _api = api;
+}
+
+/// Boat starts on the anchor, 30 m circle, and sails out at 30 kn. Time =
+/// anchor alarm event minus first simulator fix (the engine's 1 s tick phase
+/// cancels).
+Future<Map<String, dynamic>> alarmRun(BridgeEngineApi api, String label) async {
+  api.setSimulator(null);
+  try {
+    api.disarmAnchor();
+  } catch (_) {}
+  await Future<void>.delayed(const Duration(seconds: 1));
+  const start = LatLonDto(lat: 10, lon: 70);
+  final sw = Stopwatch();
+  int? tFirst;
+  int? tAlarm;
+  final done = Completer2();
+  final sub = api.events().listen((e) {
+    if (e.kind == EngineEventKind.fix &&
+        e.fix?.source == FixSourceDto.simulator &&
+        tFirst == null) {
+      tFirst = sw.elapsedMilliseconds;
+    }
+    if (e.kind == EngineEventKind.anchor &&
+        (e.anchor?.isAlarm ?? false) &&
+        tAlarm == null) {
+      tAlarm = sw.elapsedMilliseconds;
+      done.complete();
+    }
+  });
+  api.armAnchor(start, 30.0);
+  sw.start();
+  api.setSimulator(const SimConfigDto(start: start, sogKn: 30, cogDeg: 90));
+  var timedOut = false;
+  await done.future.timeout(
+    const Duration(seconds: 30),
+    onTimeout: () => timedOut = true,
+  );
+  await sub.cancel();
+  final out = <String, dynamic>{
+    'label': label,
+    'first_sim_fix_ms': tFirst,
+    'alarm_ms': tAlarm,
+    'timed_out': timedOut,
+    'alarm_after_first_fix_ms': (tAlarm != null && tFirst != null)
+        ? tAlarm! - tFirst!
+        : null,
+    'alarm_kind': api.anchorState().kind.name,
+  };
+  _log('alarm run ${jsonEncode(out)}');
+  return out;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -213,6 +284,8 @@ void main() {
     final info = await k('info');
     _cores = info['cores'] as int;
     _workers = _cores < 2 ? 2 : _cores;
+    _probe = await k('probeJit', {'force': false});
+    _log('jit probe ${jsonEncode(_probe)}');
     final prep = await k('prepare');
     _dir = prep['dir'] as String;
     final ext = await getExternalStorageDirectory();
@@ -239,6 +312,10 @@ void main() {
         r['bind'] = b;
         final uid = b['uid'] as int;
         // Isolated uids are 99000-99999 (AID_ISOLATED_START).
+        ensure(
+          _probe['cranelift_ok'] == true,
+          'JIT probe failed: ${_probe['probe_error']}',
+        );
         ensure(uid >= 90000, 'host uid $uid is not an isolated uid');
         final l = await load('spike.c1', 'spike-probe');
         r['load'] = l;
@@ -381,70 +458,13 @@ void main() {
         5,
         'anchor alarm within 2 s of a host-free run while the host is killed, frozen, spinning, flooding',
         (r, ensure, nm) async {
-          await RustLib.init();
-          final dataDir = Directory(
-            '$_ext/spike-engine-${DateTime.now().millisecondsSinceEpoch}',
-          )..createSync(recursive: true);
-          final api = await BridgeEngineApi.open(
-            dataDir: dataDir.path,
-            chartDirs: const [],
-          );
+          final api = await openEngine();
           api.setBoatGps(true);
-
-          // Boat starts on the anchor, 30 m circle, and sails out at 30 kn.
-          Future<Map<String, dynamic>> alarmRun(String label) async {
-            api.setSimulator(null);
-            try {
-              api.disarmAnchor();
-            } catch (_) {}
-            await Future<void>.delayed(const Duration(seconds: 1));
-            const start = LatLonDto(lat: 10, lon: 70);
-            final sw = Stopwatch();
-            int? tFirst;
-            int? tAlarm;
-            final done = Completer2();
-            final sub = api.events().listen((e) {
-              if (e.kind == EngineEventKind.fix &&
-                  e.fix?.source == FixSourceDto.simulator &&
-                  tFirst == null) {
-                tFirst = sw.elapsedMilliseconds;
-              }
-              if (e.kind == EngineEventKind.anchor &&
-                  (e.anchor?.isAlarm ?? false) &&
-                  tAlarm == null) {
-                tAlarm = sw.elapsedMilliseconds;
-                done.complete();
-              }
-            });
-            api.armAnchor(start, 30.0);
-            sw.start();
-            api.setSimulator(
-              const SimConfigDto(start: start, sogKn: 30, cogDeg: 90),
-            );
-            var timedOut = false;
-            await done.future.timeout(
-              const Duration(seconds: 30),
-              onTimeout: () => timedOut = true,
-            );
-            await sub.cancel();
-            final out = <String, dynamic>{
-              'label': label,
-              'first_sim_fix_ms': tFirst,
-              'alarm_ms': tAlarm,
-              'timed_out': timedOut,
-              'alarm_after_first_fix_ms': (tAlarm != null && tFirst != null)
-                  ? tAlarm! - tFirst!
-                  : null,
-              'alarm_kind': api.anchorState().kind.name,
-            };
-            _log('check5 run ${jsonEncode(out)}');
-            return out;
-          }
 
           // Host-free baseline: no service is bound.
           final base = <Map<String, dynamic>>[];
           for (var i = 0; i < 3; i++) {
-            base.add(await alarmRun('baseline$i'));
+            base.add(await alarmRun(api, 'baseline$i'));
           }
           r['baseline'] = base;
           final baseVals = [
@@ -484,7 +504,7 @@ void main() {
               'workers': _workers,
               'pace_ms': 900,
             });
-            final run = await alarmRun('kill10');
+            final run = await alarmRun(api, 'kill10');
             run['stress'] = await stress;
             conds['kill10'] = run;
             judge('kill10', run);
@@ -514,7 +534,7 @@ void main() {
               );
               conds['frozen'] = run;
             } else {
-              final res = await alarmRun('frozen');
+              final res = await alarmRun(api, 'frozen');
               res.addAll(run);
               res['host_pid'] = b['pid'];
               conds['frozen'] = res;
@@ -554,7 +574,7 @@ void main() {
               }
             }();
             await Future<void>.delayed(const Duration(milliseconds: 500));
-            final run = await alarmRun('spin_all_workers');
+            final run = await alarmRun(api, 'spin_all_workers');
             run.addAll(run0);
             run['pong_while_spinning'] = await rpc({
               'op': 'ping',
@@ -580,7 +600,7 @@ void main() {
           {
             await startHost(mode: 2);
             final before = await rpc({'op': 'flood_stats'});
-            final run = await alarmRun('flood');
+            final run = await alarmRun(api, 'flood');
             final after = await rpc({'op': 'flood_stats'});
             run['flood_frames'] =
                 (after['frames'] as int) - (before['frames'] as int);
@@ -827,25 +847,6 @@ void main() {
             );
           }
           await stopHost();
-          // route-loop, Pulley.
-          await startHost(pulley: true);
-          final lp = await load(
-            'spike.c12.routep',
-            'spike-probe',
-            quickMs: 600000,
-          );
-          r['pulley_load'] = lp;
-          if (lp['ok'] == true) {
-            for (final n in const [1000000]) {
-              r['route_loop_pulley_$n'] = await cmd(
-                'spike.c12.routep',
-                'route-loop',
-                {'n': n},
-                waitMs: 900000,
-              );
-            }
-          }
-          await stopHost();
           // Transport, both ways.
           await startHost(mode: 1);
           for (final size in const [4000000, 16000000]) {
@@ -894,6 +895,63 @@ void main() {
       );
     },
   );
+
+  test('check14_plugins_off_when_jit_probe_fails', timeout: long, () async {
+    await check(
+      14,
+      'forced JIT probe failure: no host starts, the notice is recorded, the anchor alarm is still on time',
+      label: '14',
+      (r, ensure, nm) async {
+        final api = await openEngine();
+        final base = <double>[];
+        for (var i = 0; i < 3; i++) {
+          final run = await alarmRun(api, 'baseline$i');
+          r['baseline$i'] = run;
+          final v = run['alarm_after_first_fix_ms'];
+          if (v != null) base.add((v as int).toDouble());
+        }
+        ensure(base.length == 3, 'a baseline run raised no alarm');
+        // The debug flag makes the probe in :jitprobe fail.
+        final forced = await k('probeJit', {'force': true});
+        try {
+          r['forced_probe'] = forced;
+          ensure(forced['cranelift_ok'] == false, 'the forced probe passed');
+          // What the app shows: exactly this text, once.
+          r['notice'] = forced['notice'];
+          ensure(
+            forced['notice'] == pluginsOffNotice,
+            'notice is not "$pluginsOffNotice": ${forced['notice']}',
+          );
+          // No plugin host starts.
+          final b = await k('bind', {'mode': 0, 'workers': _workers});
+          r['bind_attempt'] = b;
+          ensure(
+            b['error'] != null && b['host_started'] == false,
+            'a host was started although plugins are off: $b',
+          );
+          final info = await k('hostInfo');
+          r['host_info_after_refusal'] = info;
+          ensure(info['error'] != null, 'a host service is bound: $info');
+          // The alarm does not care.
+          final run = await alarmRun(api, 'plugins_off');
+          r['alarm_with_plugins_off'] = run;
+          final v = run['alarm_after_first_fix_ms'];
+          ensure(v != null, 'no alarm with plugins off');
+          if (v != null && base.length == 3) {
+            final d = (v as int) - _median(base);
+            r['delta_ms'] = d;
+            ensure(
+              d.abs() <= 2000,
+              'alarm ${d.toStringAsFixed(0)} ms from baseline',
+            );
+          }
+        } finally {
+          // Later tests need the real probe result back.
+          _probe = await k('probeJit', {'force': false});
+        }
+      },
+    );
+  });
 }
 
 /// A completer that may be completed once; `future` is void.

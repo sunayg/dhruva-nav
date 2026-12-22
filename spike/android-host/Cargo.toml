@@ -16,3 +16,4 @@ crate-type = ["cdylib", "rlib"]
 dhruva-plugin-host = { path = "../../crates/dhruva-plugin-host" }
 dhruva-plugin-protocol = { path = "../../crates/dhruva-plugin-protocol" }
 libc = "0.2"
+wasmtime = { version = "48", default-features = false, features = ["cranelift", "runtime", "std"] }

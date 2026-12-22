@@ -37,6 +37,15 @@ class PluginHostShim(private val ctx: Context) {
         true
     })
 
+    companion object {
+        /** The one notice the app shows when plugins are off for this run. */
+        const val NOTICE = "Plugins need a newer phone system"
+    }
+
+    /** Result of the last JIT probe (null: not probed yet). */
+    @Volatile var jitOk: Boolean? = null
+        private set
+
     @Volatile private var conn: Conn? = null
     @Volatile var lastDisconnectAt = 0L
         private set
@@ -80,8 +89,17 @@ class PluginHostShim(private val ctx: Context) {
     }
 
     /** Bind, make the socket pair, start the host in `mode`. */
-    fun bind(mode: Int, workers: Int, pulley: Boolean): JSONObject {
+    fun bind(mode: Int, workers: Int): JSONObject {
         unbind()
+        // The plugin host (mode 0) only starts after a good JIT probe. Echo and
+        // flood modes do not compile anything.
+        if (mode == 0 && jitOk != true) {
+            return JSONObject()
+                .put("error", "plugins are off for this run")
+                .put("notice", NOTICE)
+                .put("host_started", false)
+                .put("jit_probed", jitOk != null)
+        }
         val t0 = SystemClock.elapsedRealtime()
         val c = Conn()
         val intent = Intent(ctx, PluginHostService::class.java)
@@ -103,7 +121,6 @@ class PluginHostShim(private val ctx: Context) {
             putParcelable("sock", hostEnd)
             putInt("mode", mode)
             putInt("workers", workers)
-            putInt("pulley", if (pulley) 1 else 0)
         }
         val r = ask(PluginHostService.MSG_INIT, data)
         hostEnd.close() // the service has its own copy
@@ -129,7 +146,7 @@ class PluginHostShim(private val ctx: Context) {
             putInt("lport", lport)
         }, 30000)
 
-    /** Kernel and engine kind (Cranelift or Pulley) as the host process sees them. */
+    /** Kernel and seccomp status as the host process sees them. */
     fun hostInfo(): JSONObject = ask(PluginHostService.MSG_INFO)
 
     fun memory(): JSONObject = ask(PluginHostService.MSG_MEMORY)
@@ -185,7 +202,7 @@ class PluginHostShim(private val ctx: Context) {
         for (i in 0 until n) {
             val t0 = SystemClock.elapsedRealtime()
             val k = selfKill()
-            val b = bind(mode, workers, false)
+            val b = bind(mode, workers)
             val fd = b.optInt("fd", -1)
             if (fd >= 0) {
                 // The Rust side is not told: this stress only churns the process.
@@ -208,5 +225,73 @@ class PluginHostShim(private val ctx: Context) {
         JSONObject().put("sent", true)
     } catch (e: android.system.ErrnoException) {
         JSONObject().put("sent", false).put("errno", e.errno).put("text", e.message)
+    }
+
+    /**
+     * Bind the throwaway `:jitprobe` isolated service, let it compile and run a
+     * tiny module, and unbind it. A death (SIGSYS, crash) or silence is "not
+     * ok". `force` is a debug switch that makes the probe fail on purpose.
+     */
+    fun probeJit(force: Boolean): JSONObject {
+        val t0 = SystemClock.elapsedRealtime()
+        val connected = CountDownLatch(1)
+        val svc = java.util.concurrent.atomic.AtomicReference<Messenger?>(null)
+        val died = java.util.concurrent.atomic.AtomicBoolean(false)
+        val c = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, b: IBinder?) {
+                svc.set(Messenger(b))
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                died.set(true)
+            }
+            override fun onBindingDied(name: ComponentName?) {
+                died.set(true)
+            }
+        }
+        val out = JSONObject().put("forced", force)
+        replies.clear()
+        val ok = ctx.bindService(
+            Intent(ctx, JitProbeService::class.java), c,
+            Context.BIND_AUTO_CREATE or Context.BIND_WAIVE_PRIORITY,
+        )
+        try {
+            if (!ok || !connected.await(30, TimeUnit.SECONDS)) {
+                out.put("cranelift_ok", false).put("probe_error", "the probe service did not start")
+            } else {
+                val m = Message.obtain(null, JitProbeService.MSG_PROBE_JIT)
+                m.data = Bundle().apply { putInt("force", if (force) 1 else 0) }
+                m.replyTo = replyMessenger
+                svc.get()!!.send(m)
+                var reply: JSONObject? = null
+                val end = SystemClock.elapsedRealtime() + 30000
+                while (reply == null && !died.get() && SystemClock.elapsedRealtime() < end) {
+                    reply = replies.poll(50, TimeUnit.MILLISECONDS)
+                }
+                if (reply != null) {
+                    out.put("cranelift_ok", reply.optBoolean("cranelift_ok", false))
+                    out.put("probe_error", reply.optString("probe_error", ""))
+                    out.put("probe_pid", reply.optInt("pid", -1))
+                    out.put("probe_uid", reply.optInt("uid", -1))
+                } else if (died.get()) {
+                    out.put("cranelift_ok", false)
+                    out.put("probe_error", "the probe process died while probing (SIGSYS or crash)")
+                } else {
+                    out.put("cranelift_ok", false).put("probe_error", "no answer from the probe in 30 s")
+                }
+                out.put("probe_process_died", died.get())
+            }
+        } catch (e: Exception) {
+            out.put("cranelift_ok", false).put("probe_error", "probe failed: $e")
+        } finally {
+            try {
+                ctx.unbindService(c)
+            } catch (_: Exception) {
+            }
+        }
+        out.put("probe_ms", SystemClock.elapsedRealtime() - t0)
+        jitOk = out.optBoolean("cranelift_ok", false)
+        if (jitOk != true) out.put("notice", NOTICE)
+        return out
     }
 }

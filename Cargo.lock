@@ -2130,6 +2130,7 @@ dependencies = [
  "dhruva-plugin-host",
  "dhruva-plugin-protocol",
  "libc",
+ "wasmtime",
 ]
 
 [[package]]

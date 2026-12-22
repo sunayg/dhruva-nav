@@ -9,7 +9,10 @@ object PluginHostNative {
     }
 
     /** Blocks until the session ends. mode: 0 host, 1 echo, 2 flood. */
-    external fun runHost(fd: Int, mode: Int, workers: Int, pulley: Int): Int
+    external fun runHost(fd: Int, mode: Int, workers: Int): Int
+
+    /** Compile and run a tiny module (the :jitprobe process only). force != 0 fails on purpose. 0 = ok. */
+    external fun jitProbe(force: Int): Int
 
     external fun abortSelf()
 

@@ -69,7 +69,6 @@ class PluginHostService : Service() {
                 val fd = pfd?.detachFd() ?: -1
                 val mode = data.getInt("mode")
                 val workers = data.getInt("workers", 2)
-                val pulley = data.getInt("pulley", 0)
                 val out = JSONObject().put("pid", Os.getpid()).put("uid", Os.getuid())
                 if (fd < 0) {
                     out.put("error", "no socket")
@@ -77,7 +76,7 @@ class PluginHostService : Service() {
                     // The host blocks for the whole session: own thread.
                     Thread({
                         val code = try {
-                            PluginHostNative.runHost(fd, mode, workers, pulley)
+                            PluginHostNative.runHost(fd, mode, workers)
                         } catch (e: Throwable) {
                             -1
                         }
@@ -90,19 +89,7 @@ class PluginHostService : Service() {
             MSG_PROBE -> reply(m, probe(data.getString("marker") ?: "", data.getString("dbdir") ?: "", data.getInt("lport")))
             MSG_INFO -> {
                 val out = JSONObject().put("kernel", Os.uname().release).put("pid", Os.getpid())
-                val e = Os.getenv("SPIKE_ENGINE")
-                try {
-                    if (e != null) {
-                        val j = JSONObject(e)
-                        out.put("engine", j.getString("engine"))
-                        out.put("cranelift_ok", j.getBoolean("cranelift_ok"))
-                        out.put("probe_error", j.getString("probe_error"))
-                    } else {
-                        out.put("engine", "unknown (host not started yet)")
-                    }
-                } catch (ex: Exception) {
-                    out.put("engine_raw", e ?: "")
-                }
+                out.put("seccomp", Os.getenv("SPIKE_SECCOMP") ?: "not installed (host not started in mode 0)")
                 reply(m, out)
             }
             MSG_SELF_KILL -> Os.kill(Os.getpid(), OsConstants.SIGKILL)
