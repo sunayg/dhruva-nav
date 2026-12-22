@@ -94,6 +94,7 @@ struct Rig {
     clock: FakeClock,
     time: PluginTime,
     hosts: Receiver<FakeHost>,
+    launcher: FakeLauncher,
     engine: Engine,
     next_req: Mutex<u64>,
 }
@@ -131,6 +132,7 @@ impl Rig {
             clock,
             time,
             hosts,
+            launcher,
             engine,
             next_req: Mutex::new(1),
         }
@@ -155,8 +157,10 @@ impl Rig {
     /// healthy host and the test fails for the wrong reason.
     fn advance_alive(&self, h: &FakeHost, secs: u64) {
         let pings = h.count(|m| matches!(m, ToHost::Ping { .. })) as u64;
+        // A host the engine has stopped answers nothing more: then there is
+        // no heartbeat to keep.
         wait_until("the host answered its pings", || {
-            self.engine.plugin_pongs() >= pings
+            self.engine.plugin_pongs() >= pings || self.launcher.kills() > 0
         });
         self.advance(secs);
     }
