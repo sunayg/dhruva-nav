@@ -401,7 +401,20 @@ impl layers::Host for PluginState {
             layer: data.layer,
             features: data.features.into_iter().map(Into::into).collect(),
         };
-        self.ask_done(p::Request::SetLayer(layer))
+        // One message if it fits, else numbered parts and a commit (the
+        // plugin still makes one call). The sizes are all checked before
+        // the first part goes, so a refusal sends nothing.
+        let requests = match caps::layer_requests(layer) {
+            Ok(r) => r,
+            Err(e) => return Ok(Err(e.into())),
+        };
+        for r in requests {
+            match self.ask_done(r)? {
+                Ok(()) => {}
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        Ok(Ok(()))
     }
 
     fn remove_layer(&mut self, layer: String) -> Hosted<()> {

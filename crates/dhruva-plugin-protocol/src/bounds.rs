@@ -39,6 +39,15 @@ use std::marker::PhantomData;
 
 /// Features per layer (§6.6).
 pub const MAX_FEATURES: usize = 200_000;
+/// Encoded size of one whole layer, in bytes (§6.6: 32 MiB). Over it a
+/// layer is refused, whether it came in one message or in parts.
+pub const MAX_LAYER_BYTES: usize = 32 * 1024 * 1024;
+/// Most wire bytes of one `LayerPart` body (well under `MAX_HOST_MSG_BODY`,
+/// with room for the envelope).
+pub const MAX_LAYER_PART_WIRE: usize = 1024 * 1024;
+/// Most [`feature_cost`](crate::feature_cost) of one `LayerPart`, under the
+/// engine's 4 MiB per message (wire plus decode budget).
+pub const MAX_LAYER_PART_COST: usize = 3 * 1024 * 1024;
 /// Points per layer feature (§6.6).
 pub const MAX_FEATURE_POINTS: usize = 10_000;
 /// Points in a route or track a plugin proposes or reads (choice).

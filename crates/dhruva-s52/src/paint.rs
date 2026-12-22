@@ -61,6 +61,26 @@ pub fn paint(
     px_per_mm: f32,
     canvas: &mut Pixmap,
 ) {
+    let palette: Vec<[u8; 4]> = lib
+        .colour_tokens()
+        .iter()
+        .map(|t| lib.colour(t, mode))
+        .collect();
+    paint_with_palette(list, &palette, lib, mode, px_per_mm, canvas);
+}
+
+/// [`paint`] with the colour table given: a colour id is an index into
+/// `palette` (an id past its end paints [`UNKNOWN_COLOUR`]). Plugin layers
+/// use it with [`crate::plugin_palette`]; symbols still come from `lib`'s
+/// atlas for `mode`.
+pub fn paint_with_palette(
+    list: &DrawList,
+    palette: &[[u8; 4]],
+    lib: &Library,
+    mode: ColourMode,
+    px_per_mm: f32,
+    canvas: &mut Pixmap,
+) {
     let (w, h) = (canvas.width(), canvas.height());
     if w == 0 || h == 0 {
         return;
@@ -70,11 +90,7 @@ pub fn paint(
         size: [f64::from(w), f64::from(h)],
         scale: f64::from(w) / TILE_UNITS,
         ppm: sane_px_per_mm(px_per_mm),
-        colours: lib
-            .colour_tokens()
-            .iter()
-            .map(|t| lib.colour(t, mode))
-            .collect(),
+        colours: palette.to_vec(),
         lib,
         atlas_png: lib.atlas_png(mode),
         visible: None,

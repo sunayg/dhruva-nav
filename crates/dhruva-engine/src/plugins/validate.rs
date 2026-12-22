@@ -96,10 +96,6 @@ fn label(s: &str, what: &str) -> R {
     Ok(())
 }
 
-fn opt_label(s: &Option<String>, what: &str) -> R {
-    s.as_deref().map_or(Ok(()), |s| label(s, what))
-}
-
 fn finite(x: f64, what: &str) -> R {
     if x.is_finite() {
         Ok(())
@@ -144,22 +140,19 @@ fn check_offers(o: &Offers) -> R {
 fn check_request(r: &Request) -> R {
     match r {
         Request::Log(_) | Request::ReadFix | Request::ReadRoutes | Request::Notice(_) => Ok(()),
+        // What is *in* a layer (numbers, labels, ranges) is not checked
+        // here: a plugin that sends a NaN loses that feature, not the host
+        // (plan Task 14, `layers.rs`). Only what could hurt the reader of
+        // the message is refused.
         Request::SetLayer(d) => {
             id(&d.layer, "layer")?;
-            if d.features.len() > dhruva_plugin_protocol::MAX_FEATURES {
-                return bad("too many features");
-            }
-            for f in &d.features {
-                opt_label(&f.id, "feature id")?;
-                if let Some(t) = &f.details
-                    && t.chars().count() > MAX_DETAILS_CHARS
-                {
-                    return bad("feature details are too long");
-                }
-                check_geometry(&f.geometry)?;
-            }
-            Ok(())
+            check_features_shape(&d.features)
         }
+        Request::LayerPart(d) => {
+            id(&d.layer, "layer")?;
+            check_features_shape(&d.features)
+        }
+        Request::LayerCommit { layer, .. } => id(layer, "layer"),
         Request::RemoveLayer(l) => id(l, "layer"),
         Request::SetPanel { panel, tree } => {
             id(panel, "panel")?;
@@ -233,46 +226,20 @@ fn check_request(r: &Request) -> R {
     }
 }
 
-fn check_geometry(g: &Geometry) -> R {
-    match g {
-        Geometry::Point {
-            at,
-            rotation_deg,
-            label: l,
-            ..
-        } => {
-            pos(at, "point")?;
-            finite32(*rotation_deg, "rotation")?;
-            opt_label(l, "label")
-        }
-        Geometry::Polyline {
-            points,
-            width_mm,
-            label: l,
-            ..
-        } => {
-            finite32(*width_mm, "line width")?;
-            opt_label(l, "label")?;
-            check_points(points)
-        }
-        Geometry::Polygon {
-            points, width_mm, ..
-        } => {
-            finite32(*width_mm, "line width")?;
-            check_points(points)
-        }
-        Geometry::Text { at, text } => {
-            pos(at, "text")?;
-            label(text, "text")
+fn check_features_shape(features: &[dhruva_plugin_protocol::Feature]) -> R {
+    if features.len() > dhruva_plugin_protocol::MAX_FEATURES {
+        return bad("too many features");
+    }
+    for f in features {
+        let n = match &f.geometry {
+            Geometry::Polyline { points, .. } | Geometry::Polygon { points, .. } => points.len(),
+            Geometry::Point { .. } | Geometry::Text { .. } => 0,
+        };
+        if n > MAX_FEATURE_POINTS {
+            return bad("too many points in a feature");
         }
     }
-}
-
-fn check_points(points: &[LatLon]) -> R {
-    if points.len() > MAX_FEATURE_POINTS {
-        return bad("too many points in a feature");
-    }
-    points.iter().try_for_each(|p| pos(p, "point"))
+    Ok(())
 }
 
 fn check_proposal(_d: &DraftProposal) -> R {
@@ -461,36 +428,38 @@ mod tests {
     }
 
     #[test]
-    fn layers_with_bad_numbers_are_refused() {
+    fn layers_with_bad_numbers_are_not_a_bad_message() {
+        // Task 14: a bad number loses its feature in `layers.rs`; it does not
+        // kill the host or strike the plugin.
         for bad in [f64::NAN, f64::INFINITY, 91.0, -91.0] {
-            assert!(refused(&req(layer(line(vec![ll(bad, 0.0)])))), "{bad}");
+            assert!(!refused(&req(layer(line(vec![ll(bad, 0.0)])))), "{bad}");
         }
         for bad in [f64::NAN, f64::NEG_INFINITY, 181.0] {
-            assert!(refused(&req(layer(line(vec![ll(0.0, bad)])))), "{bad}");
+            assert!(!refused(&req(layer(line(vec![ll(0.0, bad)])))), "{bad}");
         }
-        assert!(refused(&req(layer(Geometry::Point {
+        assert!(!refused(&req(layer(Geometry::Point {
             at: ll(f64::NAN, 0.0),
             symbol: Symbol::Plugin(PluginSymbol::Dot),
             rotation_deg: 0.0,
             label: None
         }))));
-        assert!(refused(&req(layer(Geometry::Point {
+        assert!(!refused(&req(layer(Geometry::Point {
             at: ll(0.0, 0.0),
             symbol: Symbol::Plugin(PluginSymbol::Dot),
             rotation_deg: f32::NAN,
             label: None
         }))));
-        assert!(refused(&req(layer(Geometry::Text {
+        assert!(!refused(&req(layer(Geometry::Text {
             at: ll(0.0, f64::INFINITY),
             text: "x".into()
         }))));
-        assert!(refused(&req(layer(Geometry::Polygon {
+        assert!(!refused(&req(layer(Geometry::Polygon {
             points: vec![ll(0.0, 0.0), ll(1.0, f64::NAN)],
             width_mm: 0.3,
             style: LineStyle::Solid,
             fill_alpha: 10
         }))));
-        assert!(refused(&req(layer(Geometry::Polyline {
+        assert!(!refused(&req(layer(Geometry::Polyline {
             points: vec![ll(0.0, 0.0)],
             width_mm: f32::NAN,
             style: LineStyle::Solid,
@@ -523,7 +492,8 @@ mod tests {
             style: LineStyle::Solid,
             label: Some("x".repeat(MAX_LABEL_CHARS + 1)),
         }));
-        assert!(refused(&long_label));
+        // Cut to 100 chars by `layers.rs`, not a reason to kill the host.
+        assert!(!refused(&long_label));
     }
 
     fn chain(depth: usize) -> UiNode {

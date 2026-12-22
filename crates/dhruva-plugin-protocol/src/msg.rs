@@ -264,6 +264,18 @@ pub enum Request {
         fraction: Option<f32>,
         text: String,
     },
+    /// One part of a layer too big for one message (spec §6.6 allows
+    /// 32 MiB; one message holds under 2 MiB). Part 0 opens the layer and
+    /// drops any half-sent one; parts follow in order; nothing is shown
+    /// until [`Request::LayerCommit`]. `SetLayer` stays the form for a layer
+    /// that fits in one message.
+    LayerPart(LayerPart),
+    /// The last message of a layer sent in parts: `parts` is how many were
+    /// sent. The engine checks the count, then replaces the layer.
+    LayerCommit {
+        layer: String,
+        parts: u32,
+    },
 }
 
 /// The engine's answer to a [`Request`].
@@ -655,6 +667,30 @@ pub struct LayerData {
     pub layer: String,
     #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
     pub features: Vec<Feature>,
+}
+
+/// One part of a layer sent in parts (see [`Request::LayerPart`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerPart {
+    pub layer: String,
+    /// 0 for the first part, then 1, 2, … with no gap.
+    pub seq: u32,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
+    pub features: Vec<Feature>,
+}
+
+/// What a feature costs the engine's reader of one message: its wire size
+/// plus the memory the decode budget is charged for (the feature itself and
+/// its points). The host keeps each part under [`MAX_LAYER_PART_COST`] by
+/// this measure, so the engine's reader (4 MiB per message) accepts it.
+pub fn feature_cost(f: &Feature, wire_bytes: usize) -> usize {
+    let points = match &f.geometry {
+        Geometry::Polyline { points, .. } | Geometry::Polygon { points, .. } => points.len(),
+        Geometry::Point { .. } | Geometry::Text { .. } => 0,
+    };
+    wire_bytes
+        .saturating_add(std::mem::size_of::<Feature>())
+        .saturating_add(points.saturating_mul(std::mem::size_of::<LatLon>()))
 }
 
 // ---- panels

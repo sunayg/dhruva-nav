@@ -11,8 +11,8 @@ use dhruva_plugin_protocol::{
 
 use super::panels::ActionError;
 use super::{
-    InstallOffer, NoticeView, PluginInfo, PluginState, PluginStore, PluginsStatus, UI_QUEUE_MAX,
-    files, install, services,
+    InstallOffer, NoticeView, PluginEvent, PluginInfo, PluginLayerInfo, PluginState, PluginStore,
+    PluginsStatus, UI_QUEUE_MAX, files, install, services,
 };
 use crate::engine::Engine;
 use crate::error::EngineError;
@@ -273,6 +273,199 @@ impl Engine {
         self.plugin_manager()
             .and_then(|m| super::lock(&m.shared.offered_layers).get(id).cloned())
             .unwrap_or_default()
+    }
+
+    /// Every plugin layer: what the Overlays rows show. A plugin stopped by
+    /// a fault keeps its layers, marked `stopped`; one turned off has none.
+    pub fn plugin_layers(&self) -> Vec<PluginLayerInfo> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let states = super::lock(&m.shared.states).clone();
+        m.shared
+            .layers
+            .list()
+            .into_iter()
+            .map(|(plugin, layer, name)| {
+                let pref = m
+                    .store()
+                    .map(|s| s.layer_pref(&plugin, &layer))
+                    .unwrap_or_default();
+                let stopped = matches!(
+                    states.get(&plugin),
+                    Some(PluginState::Stopped { .. } | PluginState::TurnedOff { .. })
+                );
+                PluginLayerInfo {
+                    plugin,
+                    layer,
+                    name,
+                    on: pref.on,
+                    opacity: pref.opacity,
+                    stopped,
+                }
+            })
+            .collect()
+    }
+
+    /// One tile of a plugin layer as a `DDL2` draw list whose colour ids
+    /// index [`Engine::plugin_palette`], for the colour mode the app last
+    /// told the plugins of. `None`: nothing in the tile, the layer is off or
+    /// not there, or the tile took over 500 ms (it is then logged, not
+    /// kept). Never touches the chart's caches, and never waits for a
+    /// plugin: the layer is already in the engine.
+    pub fn plugin_layer_tile(
+        &self,
+        plugin: &str,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+        let night = self
+            .plugin_manager()
+            .is_some_and(|m| m.shared.layers.night());
+        self.plugin_layer_tile_mode(plugin, layer, z, x, y, px_per_mm, night)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_layer_tile_mode(
+        &self,
+        plugin: &str,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        night: bool,
+    ) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+        let tile = crate::engine::checked_tile(z, x, y)?;
+        let Some(m) = self.plugin_manager() else {
+            return Ok(None);
+        };
+        let pref = m
+            .store()
+            .map(|s| s.layer_pref(plugin, layer))
+            .unwrap_or_default();
+        if !pref.on {
+            return Ok(None);
+        }
+        let log = |line: &str| m.log_line(line);
+        Ok(m.shared
+            .layers
+            .tile(plugin, layer, tile, px_per_mm, night, pref.opacity, &log))
+    }
+
+    /// The colour of each plugin colour id in `mode`: 16 roles (primary,
+    /// secondary, muted, good, caution, danger, ramp 0 to 9), RGBA, 4 bytes
+    /// each. Night is red on black.
+    pub fn plugin_palette(&self, mode: dhruva_core::ColourMode) -> Vec<u8> {
+        dhruva_s52::plugin_palette(mode)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The Overlays row of a plugin layer: on or off, and how opaque (0.1
+    /// to 1.0). Kept by the engine, over restarts.
+    pub fn set_plugin_layer(
+        &self,
+        plugin: &str,
+        layer: &str,
+        on: bool,
+        opacity: f32,
+    ) -> Result<()> {
+        if !opacity.is_finite() || !(0.1..=1.0).contains(&opacity) {
+            return Err(EngineError::InvalidInput(
+                "opacity must be between 0.1 and 1".into(),
+            ));
+        }
+        let m = self.plugin_mgr()?;
+        if !m.shared.layers.is_offered(plugin, layer) {
+            return Err(EngineError::NotFound);
+        }
+        self.plugin_store()?
+            .set_layer_pref(plugin, layer, super::LayerPref { on, opacity })?;
+        self.emit_engine(crate::engine::EngineEvent::Plugins(
+            PluginEvent::LayerChanged {
+                id: plugin.to_string(),
+                layer: layer.to_string(),
+            },
+        ));
+        Ok(())
+    }
+
+    /// The chart tile (`render_tile_with_vectors`, which is unchanged) with
+    /// the plugin layers that are on painted above it, in `mode`. For
+    /// headless use and tests: the app paints plugin lists itself.
+    pub fn render_tile_with_plugin_layers(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: dhruva_core::ColourMode,
+        px_per_mm: f32,
+    ) -> Result<Vec<u8>> {
+        let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
+        let night = mode == dhruva_core::ColourMode::Night;
+        let mut lists = Vec::new();
+        for l in self.plugin_layers() {
+            if let Some(b) =
+                self.plugin_layer_tile_mode(&l.plugin, &l.layer, z, x, y, px_per_mm, night)?
+            {
+                lists.push(b);
+            }
+        }
+        if lists.is_empty() {
+            return Ok(png);
+        }
+        let bad = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
+        let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
+        let palette = dhruva_s52::plugin_palette(mode);
+        for bytes in lists {
+            let list = dhruva_s52::DrawList::decode(&bytes).map_err(bad)?;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dhruva_s52::paint_with_palette(
+                    &list,
+                    &palette,
+                    dhruva_s52::Library::builtin(),
+                    mode,
+                    px_per_mm,
+                    &mut canvas,
+                )
+            }))
+            .map_err(|_| bad("painting a plugin layer failed".into()))?;
+        }
+        canvas.encode_png().map_err(|e| bad(e.to_string()))
+    }
+
+    /// Test hook: what is held of a layer.
+    #[doc(hidden)]
+    pub fn plugin_layer_stats(&self, plugin: &str, layer: &str) -> Option<super::LayerStats> {
+        self.plugin_manager()?.shared.layers.stats(plugin, layer)
+    }
+
+    /// Test hook: the time one tile may take, in ms.
+    #[doc(hidden)]
+    pub fn plugin_set_tile_budget_ms(&self, ms: u64) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.layers.set_budget_ms(ms);
+        }
+    }
+
+    /// Test hook: bytes of plugin layer data held (all plugins).
+    #[doc(hidden)]
+    pub fn plugin_layer_bytes(&self) -> usize {
+        self.plugin_manager()
+            .map_or(0, |m| m.shared.layers.used_bytes())
+    }
+
+    /// Test hook: set the engine-side plugin data cap, in bytes.
+    #[doc(hidden)]
+    pub fn plugin_set_data_cap(&self, bytes: usize) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.layers.set_data_cap(bytes);
+        }
     }
 
     fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {

@@ -673,29 +673,14 @@ fn request(plugin: &str, request: Request) -> FromHost {
     }
 }
 
-fn nan_layer() -> Request {
+/// A layer message the engine refuses outright: a layer id that is empty.
+/// (A layer with NaN points is no longer one: since plan Task 14 the engine
+/// drops those features and counts them, and neither the host nor the plugin
+/// pays for it; see `bad_feature_dropped_and_counted` in `plugin_layers.rs`.)
+fn bad_layer_id() -> Request {
     Request::SetLayer(LayerData {
-        layer: "ring".into(),
-        features: vec![Feature {
-            id: None,
-            details: None,
-            role: ColourRole::Primary,
-            geometry: Geometry::Polyline {
-                points: vec![
-                    LatLon {
-                        lat_deg: 1.0,
-                        lon_deg: 2.0,
-                    },
-                    LatLon {
-                        lat_deg: f64::NAN,
-                        lon_deg: 2.0,
-                    },
-                ],
-                width_mm: 0.3,
-                style: LineStyle::Solid,
-                label: None,
-            },
-        }],
+        layer: String::new(),
+        features: vec![],
     })
 }
 
@@ -703,7 +688,7 @@ fn nan_layer() -> Request {
 fn bad_message_kills_host_and_strikes_named_plugin() {
     let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
     let h = r.up(&[A, B]);
-    h.send(&request(A, nan_layer()));
+    h.send(&request(A, bad_layer_id()));
     wait_until("killed", || r.launcher.kills() == 1);
     wait_until("strike", || r.strikes(A) == 1);
     assert_eq!(r.strikes(B), 0);
@@ -1199,8 +1184,8 @@ fn hostile_host_never_delays_anchor() {
     h.send(&loaded(B));
     r.wait_state(A, |s| *s == PluginState::Running);
 
-    // 3. A layer with NaN points.
-    h.send(&request(A, nan_layer()));
+    // 3. A layer with no id (a NaN layer is only dropped now: Task 14).
+    h.send(&request(A, bad_layer_id()));
     for _ in 0..3 {
         r.tick();
     }

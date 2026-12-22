@@ -536,16 +536,43 @@ fn turning_off_drops_drafts_layers_and_late_messages() {
     r.made(&h, A, route("Passage", 3), None);
     r.made(&h, A, marks(&["x"]), None);
     let kept = r.made(&h, B, marks(&["b"]), None);
-    // A layer it is drawing (layers arrive with Task 14; until then the
-    // request is answered "not available" and holds nothing).
-    let _ = r.ask(
-        &h,
-        A,
-        Request::SetLayer(LayerData {
-            layer: "ring".into(),
-            features: vec![],
-        }),
+    // A layer it is drawing, with a real feature in it.
+    let feature = Feature {
+        id: None,
+        details: None,
+        role: ColourRole::Primary,
+        geometry: Geometry::Point {
+            at: LatLon {
+                lat_deg: 10.0,
+                lon_deg: 10.0,
+            },
+            symbol: Symbol::Plugin(PluginSymbol::Dot),
+            rotation_deg: 0.0,
+            label: None,
+        },
+    };
+    assert_eq!(
+        r.ask(
+            &h,
+            A,
+            Request::SetLayer(LayerData {
+                layer: "ring".into(),
+                features: vec![feature.clone()],
+            }),
+        ),
+        Ok(Reply::Done)
     );
+    // 6/36/28 holds (10 N, 10 E).
+    let tile = |r: &Rig| {
+        r.engine
+            .plugin_layer_tile(A, "ring", 6, 33, 30, 3.78)
+            .unwrap()
+    };
+    assert!(
+        r.engine.plugin_layers().iter().any(|l| l.plugin == A),
+        "the layer is served before the plugin is turned off"
+    );
+    assert!(tile(&r).is_some(), "and drawn");
     // A job that ignores its cancel flag (the `spin-job` test plugin) is
     // running.
     r.engine.plugin_test_start_job(A, 7, "spin");
@@ -590,9 +617,19 @@ fn turning_off_drops_drafts_layers_and_late_messages() {
     let left = r.engine.drafts();
     assert_eq!(left.len(), 1, "only B's draft is left");
     assert_eq!(left[0].id, kept.id);
-    assert!(events(&rx).contains(&PluginEvent::DraftsChanged));
-    // Task 14: layer gone (assert that A's layer is no longer served)
+    let seen = events(&rx);
+    assert!(seen.contains(&PluginEvent::DraftsChanged));
+    // Its layer is gone: not listed, no tile, nothing held.
     assert!(r.engine.plugin_offered_layers(A).is_empty());
+    assert!(r.engine.plugin_layers().iter().all(|l| l.plugin != A));
+    assert!(tile(&r).is_none());
+    assert!(r.engine.plugin_layer_stats(A, "ring").is_none());
+    assert_eq!(r.engine.plugin_layer_bytes(), 0);
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, PluginEvent::LayerChanged { id, .. } if id == A)),
+        "the app is told the layer is gone"
+    );
 
     // Late messages from the plugin are dropped quietly: no draft, no reply,
     // no strike, and the host is not restarted.

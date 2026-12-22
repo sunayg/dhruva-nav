@@ -735,6 +735,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
         panels: super::panels::Panels::default(),
+        layers: super::layers::Layers::new(),
         notices: super::notices::Notices::default(),
         drafts,
         ui: Mutex::new(BTreeMap::new()),
@@ -1036,6 +1037,10 @@ impl Sup {
         if let Some(t) = self.shared.notices.next_due() {
             due(t);
         }
+        // A layer update held back by the one-second rule.
+        if let Some(t) = self.shared.layers.next_due() {
+            due(t);
+        }
         next.max(MIN_WAIT)
     }
 
@@ -1067,6 +1072,9 @@ impl Sup {
         }
         for s in self.shared.notices.due(now) {
             self.show_notice(s);
+        }
+        for (id, layer) in self.shared.layers.due(now) {
+            self.emit(PluginEvent::LayerChanged { id, layer });
         }
         self.settle_drafts();
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
@@ -1259,6 +1267,17 @@ impl Sup {
         (self.emit)(ev);
     }
 
+    /// A plugin's layers go (it is off, removed or updated); the app is told
+    /// of each.
+    fn clear_layers(&self, id: &str) {
+        for layer in self.shared.layers.clear_plugin(id) {
+            self.emit(PluginEvent::LayerChanged {
+                id: id.to_string(),
+                layer,
+            });
+        }
+    }
+
     fn set_state(&mut self, id: &str, state: PluginState) {
         let Some(p) = self.plugs.get_mut(id) else {
             return;
@@ -1273,10 +1292,14 @@ impl Sup {
             // What people did in its panels is not for a plugin that is
             // not running.
             lock(&self.shared.ui).remove(id);
+            // A layer it was in the middle of sending is not finished by a
+            // plugin that is not running. (What the app already sees stays.)
+            self.shared.layers.stop_plugin(id);
         }
         if state == PluginState::Off {
-            // Switched off: its panels and waiting notices go. (After a
-            // fault they stay, marked stopped; spec §6.4.)
+            // Switched off: its panels, layers and waiting notices go.
+            // (After a fault they stay, marked stopped; spec §6.4.)
+            self.clear_layers(id);
             self.shared.panels.clear_plugin(id);
             self.shared.notices.clear_plugin(id);
             self.drop_drafts(id);
@@ -1939,6 +1962,12 @@ impl Sup {
         }
         let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
         lock(&self.shared.offered_layers).insert(id.to_string(), layers);
+        let named: Vec<(String, String)> = offers
+            .layers
+            .iter()
+            .map(|l| (l.id.clone(), l.name.clone()))
+            .collect();
+        self.shared.layers.set_offered(id, &named);
         let colour = self.colour;
         let held = {
             let p = self.plugs.get_mut(id).expect("checked above");
@@ -2426,7 +2455,8 @@ impl Sup {
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         p.clear_halt();
-        // The old version's panels and drafts are not the new one's.
+        // The old version's panels, layers and drafts are not the new one's.
+        self.clear_layers(id);
         self.shared.panels.clear_plugin(id);
         self.drop_drafts(id);
         if let Some(old) = old {
@@ -2484,6 +2514,7 @@ impl Sup {
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.ui).remove(id);
+        self.clear_layers(id);
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
         self.drop_drafts(id);
@@ -2737,6 +2768,7 @@ impl Sup {
                     && !matches!(
                         request,
                         Request::SetLayer(_)
+                            | Request::LayerCommit { .. }
                             | Request::RemoveLayer(_)
                             | Request::SetPanel { .. }
                             | Request::UpdateNode { .. }
@@ -2901,42 +2933,28 @@ impl Sup {
         ) {
             return self.serve_ui(id, request, now);
         }
+        if matches!(
+            request,
+            Request::SetLayer(_)
+                | Request::LayerPart(_)
+                | Request::LayerCommit { .. }
+                | Request::RemoveLayer(_)
+        ) {
+            return self.serve_layers(id, request, now);
+        }
         // Drafts past their 24 hours go before a new one is counted.
         if matches!(request, Request::Propose(_)) {
             self.settle_drafts();
         }
-        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
-        let offers = p.offers.as_ref();
-        let offered = |what: &str, ok: bool| {
-            if ok {
-                Ok(())
-            } else {
-                Err(HostError::InvalidInput(format!(
-                    "that {what} was not offered"
-                )))
-            }
-        };
-        let soon = || Err(HostError::Unavailable("not available yet".into()));
+        if !self.plugs.contains_key(id) {
+            return Err(HostError::NotAllowed);
+        }
         match &request {
             // Written above.
             Request::Log(_) => Ok(Reply::Done),
             Request::ReadFix => {
                 self.may(id, Permission::Position)?;
                 Ok(Reply::Fix(lock(&self.shared.snapshot).fix))
-            }
-            Request::SetLayer(d) => {
-                offered(
-                    "layer",
-                    offers.is_some_and(|o| o.layers.iter().any(|l| l.id == d.layer)),
-                )?;
-                soon()
-            }
-            Request::RemoveLayer(l) => {
-                offered(
-                    "layer",
-                    offers.is_some_and(|o| o.layers.iter().any(|x| x.id == *l)),
-                )?;
-                soon()
             }
             Request::Propose(d) => {
                 self.may(id, Permission::Propose)?;
@@ -2948,6 +2966,91 @@ impl Sup {
             }
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
+        }
+    }
+
+    /// Layers (plan Task 14): stored under the layer store's own short
+    /// lock; the supervisor builds no tile. A layer over its cap is refused
+    /// with a strike and the old one stays; one that does not fit because
+    /// other plugins hold a lot, or that is mostly bad numbers, is an error
+    /// only. Parts may come during init (they are staged, not held); what
+    /// is applied waits for `Loaded` like everything else.
+    fn serve_layers(
+        &mut self,
+        id: &str,
+        request: Request,
+        now: Duration,
+    ) -> Result<Reply, HostError> {
+        let (starting, offered) = self.plugs.get(id).map_or((false, None), |p| {
+            (
+                p.state == PluginState::Starting,
+                p.offers
+                    .as_ref()
+                    .map(|o| o.layers.iter().map(|l| l.id.clone()).collect::<Vec<_>>()),
+            )
+        });
+        let check = |layer: &str, may_be_early: bool| {
+            let ok = offered
+                .as_ref()
+                .is_some_and(|o| o.iter().any(|l| l == layer))
+                || (may_be_early && starting);
+            if ok {
+                Ok(())
+            } else {
+                Err(HostError::InvalidInput("that layer was not offered".into()))
+            }
+        };
+        let (layer, result) = match request {
+            Request::SetLayer(d) => {
+                check(&d.layer, false)?;
+                let r = self.shared.layers.set(id, &d.layer, d.features, now);
+                (d.layer, r)
+            }
+            Request::LayerPart(d) => {
+                check(&d.layer, true)?;
+                let r = self.shared.layers.part(id, &d.layer, d.seq, d.features);
+                (d.layer, r)
+            }
+            Request::LayerCommit { layer, parts } => {
+                check(&layer, false)?;
+                let r = self.shared.layers.commit(id, &layer, parts, now);
+                (layer, r)
+            }
+            Request::RemoveLayer(layer) => {
+                check(&layer, false)?;
+                if self.shared.layers.remove(id, &layer) {
+                    self.emit(PluginEvent::LayerChanged {
+                        id: id.to_string(),
+                        layer,
+                    });
+                }
+                return Ok(Reply::Done);
+            }
+            _ => return Err(HostError::Failed("not handled here".into())),
+        };
+        match result {
+            Ok(super::layers::Outcome::Changed { dropped }) => {
+                if dropped > 0 {
+                    self.log_line(&format!(
+                        "dhruva: plugin {id}: layer {layer:?}: {dropped} features with bad numbers left out"
+                    ));
+                }
+                self.emit(PluginEvent::LayerChanged {
+                    id: id.to_string(),
+                    layer,
+                });
+                Ok(Reply::Done)
+            }
+            Ok(super::layers::Outcome::Held) => Ok(Reply::Done),
+            Err(e) => {
+                self.log_line(&format!(
+                    "dhruva: plugin {id}: layer {layer:?} refused: {e:?}"
+                ));
+                if e.is_strike() {
+                    self.strike_for(id, now, "its layers were too large 3 times");
+                }
+                Err(e.host_error())
+            }
         }
     }
 

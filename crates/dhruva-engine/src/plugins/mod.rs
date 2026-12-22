@@ -42,6 +42,7 @@ mod engine_api;
 pub mod files;
 pub(crate) mod install;
 mod launcher;
+pub mod layers;
 pub mod net;
 pub mod notices;
 mod outbox;
@@ -67,6 +68,7 @@ pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
+pub use layers::{LayerStats, PluginLayerInfo};
 pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 #[cfg(test)]
 pub(crate) use supervisor::MSG_COST_MAX;
@@ -351,6 +353,10 @@ pub(crate) struct Shared {
     /// The panels plugins sent. Read by the app's calls; written by the
     /// supervisor, each under the store's own short lock (never `core`).
     pub panels: panels::Panels,
+    /// The vector layers plugins sent, with their own draw-list cache and
+    /// tile workers (plan Task 14). The supervisor stores into it; tiles
+    /// are built on the workers; nothing here takes `core`.
+    pub layers: layers::Layers,
     /// Notice rates and the latest notices shown.
     pub notices: notices::Notices,
     /// Changes plugins propose, waiting for a person (plan Task 12).
@@ -420,6 +426,7 @@ impl PluginManager {
     }
 
     pub fn set_colour_mode(&self, mode: ColourModeKind) {
+        self.shared.layers.set_night(mode == ColourModeKind::Night);
         self.shared.inbox.push_ctl(supervisor::Cmd::Colour(mode));
     }
 
@@ -517,6 +524,16 @@ impl PluginManager {
     /// Pongs the supervisor has handled. Test hook.
     pub fn pongs(&self) -> u64 {
         self.shared.pongs.load(Ordering::SeqCst)
+    }
+
+    /// A line to standard error and the test sink (for callers that are not
+    /// the supervisor).
+    pub(crate) fn log_line(&self, line: &str) {
+        eprintln!("{line}");
+        let sink = lock(&self.shared.log_sink).clone();
+        if let Some(f) = sink {
+            f(line);
+        }
     }
 
     pub(crate) fn store(&self) -> Option<&Arc<PluginStore>> {

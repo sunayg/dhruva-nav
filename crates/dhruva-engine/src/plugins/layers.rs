@@ -1,0 +1,1240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Plugin vector layers (spec §9.2, plan Task 14).
+//!
+//! A plugin gives features in lat/lon with colour roles; the engine keeps
+//! them, cuts them into tiles of the `DDL2` draw list (the format the chart
+//! uses, so the app's painter draws both) and caches the lists in a cache of
+//! its own. The chart path never calls in here: `render_tile_with_vectors`
+//! and the chart's draw-list cache do not know plugin layers exist.
+//!
+//! # Threads and locks
+//!
+//! The supervisor stores what a plugin sends (`part`, `commit`, `set`,
+//! `remove`) under one short mutex and never builds a tile. Tiles are built
+//! on a pool of two worker threads (`dhruva-plugin-tile`) with a budget of
+//! 500 ms each; a tile over budget is `None`, not an error, and is not
+//! cached. Nothing here takes the engine's `core` lock.
+//!
+//! # What is held
+//!
+//! Per layer: the live features (validated: a feature with a bad number is
+//! dropped and counted), at most one newer set waiting out the one-second
+//! rule (a layer is replaced at most once a second; the latest of the faster
+//! ones wins), and at most one layer being received in parts. All three
+//! count against the engine-side plugin data cap (128 MiB, 64 MiB on
+//! Android); a layer is also capped at 32 MiB encoded and 200,000 features.
+//! A layer over its own cap is refused with a strike; one that does not fit
+//! because other plugins hold a lot is refused without one. In both cases
+//! the old layer stays.
+//!
+//! # Tiling
+//!
+//! Coordinates are Web Mercator world pixels at the tile's zoom, then tile
+//! units (16 per pixel). A feature that crosses ±180° is unwrapped along its
+//! points (a jump of more than 180° is a crossing, not a trip round the
+//! world) and drawn in each world copy that meets the tile. Latitude is
+//! clamped to the Web Mercator limit by `lonlat_to_world_px`. A per-layer
+//! grid of zoom-8 tiles (built the first time a tile is asked for, on a
+//! worker) says which features may touch a tile; a feature that would
+//! touch more than 64 buckets is in a list every tile checks.
+
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use dhruva_core::{LatLon as Geo, TileId, lonlat_to_world_px, wrap_offsets};
+use dhruva_plugin_protocol::{
+    ColourRole, Feature, Geometry, LatLon, LineStyle, MAX_FEATURES, MAX_LAYER_BYTES,
+    MAX_OFFER_ITEMS, PluginSymbol, Symbol,
+};
+use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
+use dhruva_s52::{CacheKey, DrawListCache, LOGICAL_PX_PER_MM, tile_clip_line, tile_clip_polygon};
+
+use super::lock;
+use super::services::strip_text;
+use super::validate::{MAX_DETAILS_CHARS, MAX_LABEL_CHARS};
+
+/// Engine-side plugin data, all plugins together (spec §6.6).
+#[cfg(not(target_os = "android"))]
+pub const DATA_BYTES: usize = 128 << 20;
+#[cfg(target_os = "android")]
+pub const DATA_BYTES: usize = 64 << 20;
+
+/// The draw lists of plugin layers (spec §6.6).
+#[cfg(not(target_os = "android"))]
+pub const CACHE_BYTES: usize = 16 << 20;
+#[cfg(target_os = "android")]
+pub const CACHE_BYTES: usize = 8 << 20;
+
+/// One tile may take this long to build.
+pub const TILE_BUDGET: Duration = Duration::from_millis(500);
+/// A layer is replaced at most this often.
+pub const MIN_GAP: Duration = Duration::from_secs(1);
+/// Longest label on the chart, in chars.
+pub const LABEL_CHARS: usize = 100;
+/// Area fills never cover more than this of what is under them: 50% in Day
+/// and Dusk, 35% at Night (as a draw-list alpha).
+pub const FILL_ALPHA_CAP: u8 = 128;
+pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
+/// The size of a plugin symbol, in millimetres.
+const SYMBOL_MM: f64 = 6.0;
+/// Tile units per pixel (4096 / 256).
+const UNITS_PER_PX: f64 = 16.0;
+/// Bucket zoom of the grid index.
+const INDEX_ZOOM: u8 = 8;
+/// A feature touching more buckets than this is checked by every tile.
+const MAX_BUCKETS_PER_FEATURE: usize = 64;
+/// Most tile jobs waiting for a worker.
+const QUEUE_MAX: usize = 32;
+const WORKERS: usize = 2;
+
+/// One plugin layer as the Overlays row and the painter see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginLayerInfo {
+    pub plugin: String,
+    pub layer: String,
+    pub name: String,
+    pub on: bool,
+    pub opacity: f32,
+    /// The plugin was stopped by a fault: its layer is kept, not updated.
+    pub stopped: bool,
+}
+
+/// What the engine holds of one layer. Test hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayerStats {
+    pub features: usize,
+    /// Features of the last set that were left out (bad numbers).
+    pub dropped: u32,
+    pub bytes: usize,
+}
+
+/// Why a layer change was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayerError {
+    /// Over 32 MiB or 200,000 features. The plugin is struck.
+    TooLarge,
+    /// The engine's plugin data is full. No strike.
+    Budget,
+    /// Parts out of order, nothing to commit, wrong count. No strike.
+    Order(&'static str),
+    /// More than half of the features were bad. No strike.
+    MostlyBad,
+}
+
+impl LayerError {
+    pub fn is_strike(&self) -> bool {
+        matches!(self, LayerError::TooLarge)
+    }
+
+    pub fn host_error(&self) -> dhruva_plugin_protocol::HostError {
+        use dhruva_plugin_protocol::HostError;
+        match self {
+            LayerError::TooLarge => HostError::TooLarge,
+            LayerError::Budget => HostError::Unavailable("plugin data is full".into()),
+            LayerError::Order(t) => HostError::InvalidInput((*t).into()),
+            LayerError::MostlyBad => {
+                HostError::InvalidInput("most of the layer has bad coordinates".into())
+            }
+        }
+    }
+}
+
+/// What a change did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The layer the app sees changed (`dropped` features were left out).
+    Changed { dropped: u32 },
+    /// Kept for later: the one-second rule, or a part of a bigger layer.
+    Held,
+}
+
+// ------------------------------------------------------------ features
+
+fn good_pos(p: &LatLon) -> bool {
+    p.lat_deg.is_finite()
+        && p.lon_deg.is_finite()
+        && p.lat_deg.abs() <= 90.0
+        && p.lon_deg.abs() <= 180.0
+}
+
+fn clip_text(s: &str, max: usize) -> String {
+    strip_text(&s.chars().take(max).collect::<String>())
+}
+
+fn clean_label(l: Option<String>) -> Option<String> {
+    l.map(|s| clip_text(&s, LABEL_CHARS))
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// The feature as the engine keeps it, or `None` if it cannot be drawn: a
+/// number that is not finite, a position off the globe, a shape with too
+/// few points. Text is plain and cut short.
+fn clean_feature(mut f: Feature) -> Option<Feature> {
+    f.id = f.id.map(|s| clip_text(&s, MAX_LABEL_CHARS));
+    f.details = f.details.map(|s| clip_text(&s, MAX_DETAILS_CHARS));
+    match &mut f.geometry {
+        Geometry::Point {
+            at,
+            rotation_deg,
+            label,
+            ..
+        } => {
+            if !good_pos(at) || !rotation_deg.is_finite() {
+                return None;
+            }
+            *label = clean_label(label.take());
+        }
+        Geometry::Polyline {
+            points,
+            width_mm,
+            label,
+            ..
+        } => {
+            if points.len() < 2 || !width_mm.is_finite() || !points.iter().all(good_pos) {
+                return None;
+            }
+            *label = clean_label(label.take());
+        }
+        Geometry::Polygon {
+            points, width_mm, ..
+        } => {
+            if points.len() < 3 || !width_mm.is_finite() || !points.iter().all(good_pos) {
+                return None;
+            }
+        }
+        Geometry::Text { at, text } => {
+            if !good_pos(at) {
+                return None;
+            }
+            *text = clip_text(text, LABEL_CHARS);
+            if text.trim().is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(f)
+}
+
+/// What a feature costs in memory.
+fn feature_mem(f: &Feature) -> usize {
+    let strings = f.id.as_ref().map_or(0, String::len) + f.details.as_ref().map_or(0, String::len);
+    let geometry = match &f.geometry {
+        Geometry::Point { label, .. } => label.as_ref().map_or(0, String::len),
+        Geometry::Polyline { points, label, .. } => {
+            points.len() * size_of::<LatLon>() + label.as_ref().map_or(0, String::len)
+        }
+        Geometry::Polygon { points, .. } => points.len() * size_of::<LatLon>(),
+        Geometry::Text { text, .. } => text.len(),
+    };
+    size_of::<Feature>() + strings + geometry
+}
+
+fn clean_all(features: Vec<Feature>) -> (Vec<Feature>, u32, usize) {
+    let total = features.len();
+    let kept: Vec<Feature> = features.into_iter().filter_map(clean_feature).collect();
+    let dropped = u32::try_from(total - kept.len()).unwrap_or(u32::MAX);
+    let mem = kept.iter().map(feature_mem).sum();
+    (kept, dropped, mem)
+}
+
+// -------------------------------------------------------------- storage
+
+/// A layer's features, checked, with their index (made on first use).
+struct Stored {
+    version: u64,
+    features: Vec<Feature>,
+    mem: usize,
+    dropped: u32,
+    index: OnceLock<Index>,
+}
+
+#[derive(Default)]
+struct Staging {
+    next_seq: u32,
+    features: Vec<Feature>,
+    /// Features received, bad ones included.
+    received: usize,
+    dropped: u32,
+    wire: usize,
+    mem: usize,
+}
+
+#[derive(Default)]
+struct Slot {
+    name: String,
+    offered: bool,
+    live: Option<Arc<Stored>>,
+    pending: Option<Arc<Stored>>,
+    last_applied: Option<Duration>,
+    staged: Option<Staging>,
+}
+
+impl Slot {
+    fn mem(&self) -> usize {
+        self.live.as_ref().map_or(0, |s| s.mem)
+            + self.pending.as_ref().map_or(0, |s| s.mem)
+            + self.staged.as_ref().map_or(0, |s| s.mem)
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    slots: BTreeMap<(String, String), Slot>,
+    /// Bytes of everything held: live, pending and staged.
+    used: usize,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Plugin layers of all plugins.
+pub struct Layers {
+    inner: Mutex<Inner>,
+    cache: Arc<Mutex<DrawListCache>>,
+    pool: OnceLock<Option<SyncSender<Job>>>,
+    budget_ms: AtomicU64,
+    version: AtomicU64,
+    data_max: AtomicUsize,
+    night: AtomicBool,
+}
+
+impl Default for Layers {
+    fn default() -> Self {
+        Layers::new()
+    }
+}
+
+impl Layers {
+    pub fn new() -> Layers {
+        Layers {
+            inner: Mutex::new(Inner::default()),
+            cache: Arc::new(Mutex::new(DrawListCache::new(CACHE_BYTES))),
+            pool: OnceLock::new(),
+            budget_ms: AtomicU64::new(TILE_BUDGET.as_millis() as u64),
+            version: AtomicU64::new(1),
+            data_max: AtomicUsize::new(DATA_BYTES),
+            night: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_night(&self, night: bool) {
+        self.night.store(night, Ordering::Relaxed);
+    }
+
+    pub fn night(&self) -> bool {
+        self.night.load(Ordering::Relaxed)
+    }
+
+    /// Test hook.
+    pub fn set_budget_ms(&self, ms: u64) {
+        self.budget_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Test hook.
+    pub fn set_data_cap(&self, bytes: usize) {
+        self.data_max.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Bytes held (live, waiting and being received), all plugins.
+    pub fn used_bytes(&self) -> usize {
+        lock(&self.inner).used
+    }
+
+    /// The layers a plugin offers (replaces its list). A layer it no longer
+    /// offers, and anything half sent for a layer it never offered, goes.
+    pub fn set_offered(&self, plugin: &str, offers: &[(String, String)]) {
+        let mut g = lock(&self.inner);
+        let gone: Vec<(String, String)> = g
+            .slots
+            .keys()
+            .filter(|(p, l)| p == plugin && !offers.iter().any(|(id, _)| id == l))
+            .cloned()
+            .collect();
+        for k in gone {
+            if let Some(s) = g.slots.remove(&k) {
+                g.used -= s.mem();
+            }
+        }
+        for (id, name) in offers {
+            let s = g.slots.entry((plugin.to_string(), id.clone())).or_default();
+            s.offered = true;
+            s.name = clip_text(name, MAX_LABEL_CHARS);
+        }
+    }
+
+    /// Every offered layer: plugin, layer id, name.
+    pub fn list(&self) -> Vec<(String, String, String)> {
+        lock(&self.inner)
+            .slots
+            .iter()
+            .filter(|(_, s)| s.offered)
+            .map(|((p, l), s)| (p.clone(), l.clone(), s.name.clone()))
+            .collect()
+    }
+
+    pub fn stats(&self, plugin: &str, layer: &str) -> Option<LayerStats> {
+        let g = lock(&self.inner);
+        let s = g.slots.get(&(plugin.to_string(), layer.to_string()))?;
+        let live = s.live.as_ref()?;
+        Some(LayerStats {
+            features: live.features.len(),
+            dropped: live.dropped,
+            bytes: live.mem,
+        })
+    }
+
+    pub fn is_offered(&self, plugin: &str, layer: &str) -> bool {
+        lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .is_some_and(|s| s.offered)
+    }
+
+    fn new_stored(&self, features: Vec<Feature>, dropped: u32, mem: usize) -> Arc<Stored> {
+        Arc::new(Stored {
+            version: self.version.fetch_add(1, Ordering::Relaxed),
+            features,
+            mem,
+            dropped,
+            index: OnceLock::new(),
+        })
+    }
+
+    fn slot_for<'a>(
+        g: &'a mut Inner,
+        plugin: &str,
+        layer: &str,
+    ) -> Result<&'a mut Slot, LayerError> {
+        let key = (plugin.to_string(), layer.to_string());
+        if !g.slots.contains_key(&key) {
+            // Parts may arrive before the offers are known (during init).
+            let mine = g.slots.keys().filter(|(p, _)| p == plugin).count();
+            if mine >= MAX_OFFER_ITEMS {
+                return Err(LayerError::Order("too many layers"));
+            }
+        }
+        Ok(g.slots.entry(key).or_default())
+    }
+
+    /// Drop what is being received for a layer.
+    fn free_staging(g: &mut Inner, key: &(String, String)) {
+        if let Some(s) = g.slots.get_mut(key)
+            && let Some(st) = s.staged.take()
+        {
+            g.used -= st.mem;
+        }
+    }
+
+    /// One part of a layer in parts. Part 0 starts the layer over.
+    pub fn part(
+        &self,
+        plugin: &str,
+        layer: &str,
+        seq: u32,
+        features: Vec<Feature>,
+    ) -> Result<Outcome, LayerError> {
+        let mut g = lock(&self.inner);
+        let key = (plugin.to_string(), layer.to_string());
+        let max = self.data_max.load(Ordering::Relaxed);
+        Self::slot_for(&mut g, plugin, layer)?;
+        if seq == 0 {
+            Self::free_staging(&mut g, &key);
+            if let Some(s) = g.slots.get_mut(&key) {
+                s.staged = Some(Staging::default());
+            }
+        } else {
+            let ok = g
+                .slots
+                .get(&key)
+                .and_then(|s| s.staged.as_ref())
+                .is_some_and(|st| st.next_seq == seq);
+            if !ok {
+                Self::free_staging(&mut g, &key);
+                return Err(LayerError::Order("parts of a layer must come in order"));
+            }
+        }
+        let wire = postcard::experimental::serialized_size(&features).unwrap_or(usize::MAX);
+        let received = features.len();
+        let (kept, dropped, mem) = clean_all(features);
+        let over = {
+            let st = g
+                .slots
+                .get_mut(&key)
+                .and_then(|s| s.staged.as_mut())
+                .expect("staging was just made or checked");
+            st.wire = st.wire.saturating_add(wire);
+            st.received += received;
+            st.wire > MAX_LAYER_BYTES || st.received > MAX_FEATURES
+        };
+        if over {
+            Self::free_staging(&mut g, &key);
+            return Err(LayerError::TooLarge);
+        }
+        if g.used.saturating_add(mem) > max {
+            Self::free_staging(&mut g, &key);
+            return Err(LayerError::Budget);
+        }
+        if let Some(st) = g.slots.get_mut(&key).and_then(|s| s.staged.as_mut()) {
+            st.features.extend(kept);
+            st.dropped = st.dropped.saturating_add(dropped);
+            st.mem += mem;
+            st.next_seq += 1;
+        }
+        g.used += mem;
+        Ok(Outcome::Held)
+    }
+
+    /// The end of a layer in parts: `parts` is how many were sent.
+    pub fn commit(
+        &self,
+        plugin: &str,
+        layer: &str,
+        parts: u32,
+        now: Duration,
+    ) -> Result<Outcome, LayerError> {
+        let mut g = lock(&self.inner);
+        let key = (plugin.to_string(), layer.to_string());
+        let st = g.slots.get_mut(&key).and_then(|s| s.staged.take());
+        let Some(st) = st else {
+            return Err(LayerError::Order("no parts were sent for that layer"));
+        };
+        g.used -= st.mem;
+        if st.next_seq != parts {
+            return Err(LayerError::Order("the number of parts is wrong"));
+        }
+        let (features, dropped, received) = (st.features, st.dropped, st.received);
+        self.finish(&mut g, &key, features, dropped, received, now)
+    }
+
+    /// A whole layer in one message.
+    pub fn set(
+        &self,
+        plugin: &str,
+        layer: &str,
+        features: Vec<Feature>,
+        now: Duration,
+    ) -> Result<Outcome, LayerError> {
+        let mut g = lock(&self.inner);
+        let key = (plugin.to_string(), layer.to_string());
+        Self::slot_for(&mut g, plugin, layer)?;
+        // A whole layer replaces whatever was half sent.
+        Self::free_staging(&mut g, &key);
+        let received = features.len();
+        let (kept, dropped, _) = clean_all(features);
+        self.finish(&mut g, &key, kept, dropped, received, now)
+    }
+
+    /// Checked features become the layer, now or when the second is over.
+    fn finish(
+        &self,
+        g: &mut Inner,
+        key: &(String, String),
+        features: Vec<Feature>,
+        dropped: u32,
+        received: usize,
+        now: Duration,
+    ) -> Result<Outcome, LayerError> {
+        if received > 0 && u64::from(dropped) * 2 > received as u64 {
+            return Err(LayerError::MostlyBad);
+        }
+        let mem: usize = features.iter().map(feature_mem).sum();
+        let max = self.data_max.load(Ordering::Relaxed);
+        let used = g.used;
+        let slot = g
+            .slots
+            .get_mut(key)
+            .ok_or(LayerError::Order("no such layer"))?;
+        let now_ok = slot
+            .last_applied
+            .is_none_or(|t| now.saturating_sub(t) >= MIN_GAP);
+        let pending = slot.pending.as_ref().map_or(0, |s| s.mem);
+        let freed = pending
+            + if now_ok {
+                slot.live.as_ref().map_or(0, |s| s.mem)
+            } else {
+                0
+            };
+        if used - freed + mem > max {
+            return Err(LayerError::Budget);
+        }
+        let stored = self.new_stored(features, dropped, mem);
+        let outcome = if now_ok {
+            slot.pending = None;
+            slot.live = Some(stored);
+            slot.last_applied = Some(now);
+            Outcome::Changed { dropped }
+        } else {
+            slot.pending = Some(stored);
+            Outcome::Held
+        };
+        g.used = used - freed + mem;
+        Ok(outcome)
+    }
+
+    /// Remove a layer's data. True if the app saw one.
+    pub fn remove(&self, plugin: &str, layer: &str) -> bool {
+        let mut g = lock(&self.inner);
+        let key = (plugin.to_string(), layer.to_string());
+        let Some(s) = g.slots.get_mut(&key) else {
+            return false;
+        };
+        let had = s.live.is_some();
+        let freed = s.mem();
+        s.live = None;
+        s.pending = None;
+        s.staged = None;
+        g.used -= freed;
+        had
+    }
+
+    /// The layers whose held update is due: each is applied now.
+    pub fn due(&self, now: Duration) -> Vec<(String, String)> {
+        let mut g = lock(&self.inner);
+        let mut applied = Vec::new();
+        let mut freed = 0;
+        for (k, s) in g.slots.iter_mut() {
+            let due = s
+                .last_applied
+                .is_none_or(|t| now.saturating_sub(t) >= MIN_GAP);
+            if due && let Some(p) = s.pending.take() {
+                freed += s.live.as_ref().map_or(0, |l| l.mem);
+                s.live = Some(p);
+                s.last_applied = Some(now);
+                applied.push(k.clone());
+            }
+        }
+        g.used -= freed;
+        applied
+    }
+
+    /// When the next held update is due.
+    pub fn next_due(&self) -> Option<Duration> {
+        lock(&self.inner)
+            .slots
+            .values()
+            .filter(|s| s.pending.is_some())
+            .filter_map(|s| s.last_applied.map(|t| t + MIN_GAP))
+            .min()
+    }
+
+    /// The plugin stopped running: what it was in the middle of goes. What
+    /// the app already sees stays (marked stopped by the caller).
+    pub fn stop_plugin(&self, plugin: &str) {
+        let mut g = lock(&self.inner);
+        let mut freed = 0;
+        for ((p, _), s) in g.slots.iter_mut() {
+            if p == plugin {
+                freed += s.staged.take().map_or(0, |st| st.mem);
+                freed += s.pending.take().map_or(0, |st| st.mem);
+            }
+        }
+        g.used -= freed;
+    }
+
+    /// Everything of a plugin goes (off, removed, updated). The layers the
+    /// app saw are returned so it can be told.
+    pub fn clear_plugin(&self, plugin: &str) -> Vec<String> {
+        let mut g = lock(&self.inner);
+        let keys: Vec<(String, String)> = g
+            .slots
+            .keys()
+            .filter(|(p, _)| p == plugin)
+            .cloned()
+            .collect();
+        let mut seen = Vec::new();
+        for k in keys {
+            if let Some(s) = g.slots.remove(&k) {
+                g.used -= s.mem();
+                if s.offered {
+                    seen.push(k.1);
+                }
+            }
+        }
+        seen
+    }
+
+    // ------------------------------------------------------------ tiles
+
+    fn pool(&self) -> Option<&SyncSender<Job>> {
+        self.pool
+            .get_or_init(|| {
+                let (tx, rx) = sync_channel::<Job>(QUEUE_MAX);
+                let rx = Arc::new(Mutex::new(rx));
+                for i in 0..WORKERS {
+                    let rx: Arc<Mutex<Receiver<Job>>> = rx.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name(format!("dhruva-plugin-tile-{i}"))
+                        .spawn(move || {
+                            loop {
+                                // The lock is held only while waiting for a job.
+                                let job = lock(&rx).recv();
+                                match job {
+                                    Ok(j) => j(),
+                                    Err(_) => return,
+                                }
+                            }
+                        });
+                    if spawned.is_err() && i == 0 {
+                        return None;
+                    }
+                }
+                Some(tx)
+            })
+            .as_ref()
+    }
+
+    /// One tile of a layer: a `DDL2` draw list whose colour ids index
+    /// [`dhruva_s52::plugin_palette`]; `None` if there is nothing in the
+    /// tile, the layer is not there, the pool is busy, or the tile took
+    /// longer than its budget. `log` gets a line for the last of those.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tile(
+        &self,
+        plugin: &str,
+        layer: &str,
+        tile: TileId,
+        px_per_mm: f32,
+        night: bool,
+        opacity: f32,
+        log: &dyn Fn(&str),
+    ) -> Option<Arc<Vec<u8>>> {
+        let stored = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))?
+            .live
+            .clone()?;
+        let key = CacheKey {
+            tile,
+            settings_hash: u64::from(night) | (u64::from(opacity.to_bits()) << 1),
+            px_per_mm_bits: ppm(px_per_mm).to_bits(),
+            generation: stored.version,
+        };
+        if let Some(hit) = lock(&self.cache).get(&key) {
+            return (!hit.is_empty()).then_some(hit);
+        }
+        let budget = Duration::from_millis(self.budget_ms.load(Ordering::Relaxed));
+        let (tx, rx) = channel::<Option<Arc<Vec<u8>>>>();
+        let cache = self.cache.clone();
+        let job: Job = Box::new(move || {
+            let start = Instant::now();
+            let built = catch_unwind(AssertUnwindSafe(|| {
+                build_tile(
+                    &stored,
+                    tile,
+                    f64::from(ppm(px_per_mm)),
+                    night,
+                    opacity,
+                    start + budget,
+                )
+            }));
+            let out = match built {
+                Ok(Ok(bytes)) => {
+                    let bytes = Arc::new(bytes);
+                    lock(&cache).insert(key, bytes.clone());
+                    Some(bytes)
+                }
+                // Over budget, or a panic: no list, nothing cached.
+                _ => None,
+            };
+            let _ = tx.send(out);
+        });
+        let pool = self.pool()?;
+        match pool.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                log(&format!(
+                    "dhruva: plugin {plugin}: layer {layer}: tile {}/{}/{} skipped, tiling is busy",
+                    tile.z, tile.x, tile.y
+                ));
+                return None;
+            }
+        }
+        match rx.recv_timeout(budget + Duration::from_secs(2)) {
+            Ok(Some(bytes)) => (!bytes.is_empty()).then_some(bytes),
+            Ok(None) | Err(_) => {
+                log(&format!(
+                    "dhruva: plugin {plugin}: layer {layer}: tile {}/{}/{} left out, it took over {} ms",
+                    tile.z,
+                    tile.x,
+                    tile.y,
+                    budget.as_millis()
+                ));
+                None
+            }
+        }
+    }
+}
+
+/// The density a list is built with: a bad value is the app's default, and
+/// it is kept within the chart builder's range.
+fn ppm(v: f32) -> f32 {
+    let v = if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        LOGICAL_PX_PER_MM
+    };
+    v.clamp(0.5, 50.0)
+}
+
+// ---------------------------------------------------------------- index
+
+/// Which features may touch each zoom-8 tile.
+struct Index {
+    buckets: HashMap<(i64, i64), Vec<u32>>,
+    big: Vec<u32>,
+}
+
+/// World pixel coordinates of a feature's points at `z`, longitude
+/// unwrapped: a jump of more than 180° between two points is the line
+/// crossing ±180°, so the points go on from the far side.
+fn project(points: &[LatLon], z: u8) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(points.len());
+    let mut shift = 0.0;
+    let mut prev: Option<f64> = None;
+    for p in points {
+        if let Some(q) = prev {
+            let d = p.lon_deg - q;
+            if d > 180.0 {
+                shift -= 360.0;
+            } else if d < -180.0 {
+                shift += 360.0;
+            }
+        }
+        prev = Some(p.lon_deg);
+        let (x, y) = lonlat_to_world_px(
+            Geo {
+                lat: p.lat_deg,
+                lon: p.lon_deg + shift,
+            },
+            z,
+        );
+        out.push([x, y]);
+    }
+    out
+}
+
+fn points_of(g: &Geometry) -> std::slice::Iter<'_, LatLon> {
+    match g {
+        Geometry::Polyline { points, .. } | Geometry::Polygon { points, .. } => points.iter(),
+        Geometry::Point { .. } | Geometry::Text { .. } => [].iter(),
+    }
+}
+
+fn anchor_of(g: &Geometry) -> Option<&LatLon> {
+    match g {
+        Geometry::Point { at, .. } | Geometry::Text { at, .. } => Some(at),
+        _ => None,
+    }
+}
+
+impl Index {
+    fn build(features: &[Feature]) -> Index {
+        let mut idx = Index {
+            buckets: HashMap::new(),
+            big: Vec::new(),
+        };
+        let world = 256.0 * f64::from(1u32 << INDEX_ZOOM);
+        for (i, f) in features.iter().enumerate() {
+            let pts: Vec<LatLon> = match anchor_of(&f.geometry) {
+                Some(a) => vec![*a],
+                None => points_of(&f.geometry).copied().collect(),
+            };
+            let w = project(&pts, INDEX_ZOOM);
+            let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for p in &w {
+                x0 = x0.min(p[0]);
+                x1 = x1.max(p[0]);
+                y0 = y0.min(p[1]);
+                y1 = y1.max(p[1]);
+            }
+            if w.is_empty() {
+                continue;
+            }
+            let (c0, c1) = ((x0 / 256.0).floor() as i64, (x1 / 256.0).floor() as i64);
+            let last = (world / 256.0) as i64 - 1;
+            let r0 = ((y0 / 256.0).floor() as i64).clamp(0, last);
+            let r1 = ((y1 / 256.0).floor() as i64).clamp(0, last);
+            let cells = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+            let i = i as u32;
+            if cells > MAX_BUCKETS_PER_FEATURE as i64 {
+                idx.big.push(i);
+                continue;
+            }
+            for c in c0..=c1 {
+                for r in r0..=r1 {
+                    idx.buckets
+                        .entry((c.rem_euclid(last + 1), r))
+                        .or_default()
+                        .push(i);
+                }
+            }
+        }
+        idx
+    }
+
+    /// Features that may touch the tile (a few pixels of margin), in layer
+    /// order, each once.
+    fn query(&self, t: TileId, margin_px: f64) -> Vec<u32> {
+        let n = i64::from(1u32 << INDEX_ZOOM);
+        // The tile in zoom-8 world pixels.
+        let s = 2f64.powi(i32::from(INDEX_ZOOM) - i32::from(t.z));
+        let span = |v: u32| {
+            (
+                (f64::from(v) * 256.0 - margin_px) * s / 256.0,
+                ((f64::from(v) + 1.0) * 256.0 + margin_px) * s / 256.0,
+            )
+        };
+        let (xa, xb) = span(t.x);
+        let (ya, yb) = span(t.y);
+        let (c0, c1) = (xa.floor() as i64, xb.floor() as i64);
+        let r0 = (ya.floor() as i64).clamp(0, n - 1);
+        let r1 = (yb.floor() as i64).clamp(0, n - 1);
+        let all_cols = c1 - c0 + 1 >= n;
+        let cells = if all_cols { n } else { c1 - c0 + 1 }.saturating_mul(r1 - r0 + 1);
+        let mut out: Vec<u32> = self.big.clone();
+        if cells as usize > self.buckets.len() {
+            for ((c, r), v) in &self.buckets {
+                let in_col = all_cols || (c - c0).rem_euclid(n) <= c1 - c0;
+                if in_col && (r0..=r1).contains(r) {
+                    out.extend_from_slice(v);
+                }
+            }
+        } else {
+            let cols: Vec<i64> = if all_cols {
+                (0..n).collect()
+            } else {
+                (c0..=c1).map(|c| c.rem_euclid(n)).collect()
+            };
+            for c in cols {
+                for r in r0..=r1 {
+                    if let Some(v) = self.buckets.get(&(c, r)) {
+                        out.extend_from_slice(v);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+// --------------------------------------------------------------- tiling
+
+struct Over;
+
+fn colour_id(r: ColourRole) -> u16 {
+    match r {
+        ColourRole::Primary => 0,
+        ColourRole::Secondary => 1,
+        ColourRole::Muted => 2,
+        ColourRole::Good => 3,
+        ColourRole::Caution => 4,
+        ColourRole::Danger => 5,
+        ColourRole::Ramp0 => 6,
+        ColourRole::Ramp1 => 7,
+        ColourRole::Ramp2 => 8,
+        ColourRole::Ramp3 => 9,
+        ColourRole::Ramp4 => 10,
+        ColourRole::Ramp5 => 11,
+        ColourRole::Ramp6 => 12,
+        ColourRole::Ramp7 => 13,
+        ColourRole::Ramp8 => 14,
+        ColourRole::Ramp9 => 15,
+    }
+}
+
+fn dash_of(s: LineStyle) -> LineKind {
+    match s {
+        LineStyle::Solid => LineKind::Solid,
+        LineStyle::Dash => LineKind::Dash,
+        LineStyle::Dot => LineKind::Dot,
+    }
+}
+
+struct Ctx {
+    tx0: f64,
+    ty0: f64,
+    world: f64,
+    ppm: f64,
+    night: bool,
+    opacity: f32,
+}
+
+impl Ctx {
+    /// A world pixel, with the copy offset, in tile units.
+    fn unit(&self, p: [f64; 2], o: f64) -> [f64; 2] {
+        [
+            (p[0] + o - self.tx0) * UNITS_PER_PX,
+            (p[1] - self.ty0) * UNITS_PER_PX,
+        ]
+    }
+
+    /// The copies of a span of world x that meet the tile (plus a margin).
+    fn copies(&self, w: &[[f64; 2]]) -> Vec<f64> {
+        let (mut a, mut b) = (f64::MAX, f64::MIN);
+        for p in w {
+            a = a.min(p[0]);
+            b = b.max(p[0]);
+        }
+        wrap_offsets(a, b, self.world, self.tx0 - 6.0, self.tx0 + 262.0)
+    }
+
+    fn fill_alpha(&self, asked: u8) -> u8 {
+        let cap = if self.night {
+            FILL_ALPHA_CAP_NIGHT
+        } else {
+            FILL_ALPHA_CAP
+        };
+        (f32::from(asked.min(cap)) * self.opacity).round() as u8
+    }
+
+    fn width_px(&self, mm: f32) -> f32 {
+        (f64::from(mm.clamp(0.05, 10.0)) * self.ppm) as f32
+    }
+}
+
+fn in_tile(u: [f64; 2]) -> bool {
+    (0.0..4096.0).contains(&u[0]) && (0.0..4096.0).contains(&u[1])
+}
+
+fn build_tile(
+    st: &Stored,
+    t: TileId,
+    ppm: f64,
+    night: bool,
+    opacity: f32,
+    deadline: Instant,
+) -> Result<Vec<u8>, Over> {
+    let index = st.index.get_or_init(|| Index::build(&st.features));
+    let ctx = Ctx {
+        tx0: f64::from(t.x) * 256.0,
+        ty0: f64::from(t.y) * 256.0,
+        world: 256.0 * (1u64 << t.z) as f64,
+        ppm,
+        night,
+        opacity,
+    };
+    let mut items: Vec<DrawItem> = Vec::new();
+    let mut labels: Vec<DrawItem> = Vec::new();
+    for (n, &i) in index.query(t, 6.0).iter().enumerate() {
+        if n % 32 == 0 && Instant::now() >= deadline {
+            return Err(Over);
+        }
+        let Some(f) = st.features.get(i as usize) else {
+            continue;
+        };
+        draw_feature(f, t.z, &ctx, &mut items, &mut labels);
+    }
+    items.append(&mut labels);
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(DrawList { items }.encode())
+}
+
+fn draw_feature(
+    f: &Feature,
+    z: u8,
+    c: &Ctx,
+    items: &mut Vec<DrawItem>,
+    labels: &mut Vec<DrawItem>,
+) {
+    let colour = colour_id(f.role);
+    match &f.geometry {
+        Geometry::Polyline {
+            points,
+            width_mm,
+            style,
+            label,
+        } => {
+            let w = project(points, z);
+            for o in c.copies(&w) {
+                let pts: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
+                for part in tile_clip_line(&pts) {
+                    items.push(DrawItem::Line {
+                        colour,
+                        width_px: c.width_px(*width_mm),
+                        dash: dash_of(*style),
+                        points: part,
+                    });
+                }
+                if let (Some(l), Some(m)) = (label, pts.get(pts.len() / 2))
+                    && in_tile(*m)
+                {
+                    labels.push(label_item(l, *m, colour, 3.0 * c.ppm + 2.0, 3));
+                }
+            }
+        }
+        Geometry::Polygon {
+            points,
+            width_mm,
+            style,
+            fill_alpha,
+        } => {
+            let w = project(points, z);
+            let alpha = c.fill_alpha(*fill_alpha);
+            for o in c.copies(&w) {
+                let ring: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
+                if alpha > 0 {
+                    let tri = tile_clip_polygon(&ring);
+                    if !tri.is_empty() {
+                        items.push(DrawItem::Triangles {
+                            colour,
+                            alpha,
+                            vertices: tri,
+                        });
+                    }
+                }
+                if *width_mm > 0.0 {
+                    let mut closed = ring.clone();
+                    closed.push(ring[0]);
+                    for part in tile_clip_line(&closed) {
+                        items.push(DrawItem::Line {
+                            colour,
+                            width_px: c.width_px(*width_mm),
+                            dash: dash_of(*style),
+                            points: part,
+                        });
+                    }
+                }
+            }
+        }
+        Geometry::Point {
+            at,
+            symbol,
+            rotation_deg,
+            label,
+        } => {
+            let w = project(std::slice::from_ref(at), z);
+            for o in c.copies(&w) {
+                let u = c.unit(w[0], o);
+                if !in_tile(u) {
+                    continue;
+                }
+                symbol_items(*symbol, u, *rotation_deg, colour, c, items);
+                if let Some(l) = label {
+                    labels.push(label_item(l, u, colour, SYMBOL_MM / 2.0 * c.ppm + 2.0, 3));
+                }
+            }
+        }
+        Geometry::Text { at, text } => {
+            let w = project(std::slice::from_ref(at), z);
+            for o in c.copies(&w) {
+                let u = c.unit(w[0], o);
+                if in_tile(u) {
+                    labels.push(label_item(text, u, colour, 0.0, 2));
+                }
+            }
+        }
+    }
+}
+
+fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) -> DrawItem {
+    DrawItem::Text {
+        text: text.to_string(),
+        at: [at[0] as f32, at[1] as f32],
+        offset_px: [0.0, offset_px as f32],
+        size_px: 12.0,
+        colour,
+        hjust: 1,
+        vjust,
+        important: false,
+    }
+}
+
+// -------------------------------------------------------------- symbols
+
+/// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
+/// clockwise. The plugin set is drawn at 6 mm from lines and triangles.
+fn symbol_items(
+    sym: Symbol,
+    at: [f64; 2],
+    rot_deg: f32,
+    colour: u16,
+    c: &Ctx,
+    out: &mut Vec<DrawItem>,
+) {
+    let plugin = match sym {
+        Symbol::S52(id) => {
+            out.push(DrawItem::Symbol {
+                id,
+                at: [at[0] as f32, at[1] as f32],
+                rotation_deg: rot_deg,
+            });
+            return;
+        }
+        Symbol::Plugin(p) => p,
+    };
+    let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
+    let (s, co) = f64::from(rot_deg).to_radians().sin_cos();
+    // A point of the unit shape (x right, y down, 1 = 6 mm), turned and placed.
+    let at_ = |p: [f64; 2]| -> [f32; 2] {
+        let (x, y) = (p[0] * size, p[1] * size);
+        [
+            (at[0] + x * co - y * s) as f32,
+            (at[1] + x * s + y * co) as f32,
+        ]
+    };
+    let stroke = (0.4 * c.ppm) as f32;
+    let line = |pts: &[[f64; 2]]| DrawItem::Line {
+        colour,
+        width_px: stroke,
+        dash: LineKind::Solid,
+        points: pts.iter().map(|p| at_(*p)).collect(),
+    };
+    let fill = |pts: &[[f64; 2]]| DrawItem::Triangles {
+        colour,
+        alpha: 255,
+        vertices: pts.iter().map(|p| at_(*p)).collect(),
+    };
+    match plugin {
+        PluginSymbol::Dot => {
+            let n = 12;
+            let ring = |k: usize| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                [0.22 * a.cos(), 0.22 * a.sin()]
+            };
+            let mut v = Vec::with_capacity(n * 3);
+            for k in 0..n {
+                v.extend([[0.0, 0.0], ring(k), ring(k + 1)].map(&at_));
+            }
+            out.push(DrawItem::Triangles {
+                colour,
+                alpha: 255,
+                vertices: v,
+            });
+        }
+        PluginSymbol::Cross => {
+            out.push(line(&[[-0.4, 0.0], [0.4, 0.0]]));
+            out.push(line(&[[0.0, -0.4], [0.0, 0.4]]));
+        }
+        PluginSymbol::Arrow => {
+            out.push(line(&[[0.0, 0.5], [0.0, -0.2]]));
+            out.push(fill(&[[0.0, -0.5], [-0.2, -0.12], [0.2, -0.12]]));
+        }
+        PluginSymbol::Barb => {
+            out.push(line(&[[0.0, 0.5], [0.0, -0.5]]));
+            out.push(line(&[[0.0, -0.5], [0.3, -0.35]]));
+            out.push(line(&[[0.0, -0.3], [0.3, -0.15]]));
+        }
+        PluginSymbol::Flag => {
+            out.push(line(&[[-0.25, 0.5], [-0.25, -0.5]]));
+            out.push(fill(&[[-0.25, -0.5], [0.3, -0.3], [-0.25, -0.1]]));
+        }
+        PluginSymbol::Boat => {
+            out.push(line(&[
+                [0.0, -0.5],
+                [0.2, -0.1],
+                [0.2, 0.4],
+                [-0.2, 0.4],
+                [-0.2, -0.1],
+                [0.0, -0.5],
+            ]));
+        }
+    }
+}

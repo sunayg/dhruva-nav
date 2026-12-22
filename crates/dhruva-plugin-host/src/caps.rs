@@ -40,6 +40,63 @@ pub fn check_layer(l: &w::LayerData) -> Result<(), HostError> {
     Ok(())
 }
 
+/// The requests that carry one layer: a single `SetLayer` if it fits in one
+/// message, else `LayerPart`s in order and a `LayerCommit`. Refused as
+/// `too-large` if the layer is over 32 MiB encoded, or one feature is too
+/// big for a part. Nothing is sent here; the caller sends them in order.
+pub fn layer_requests(data: p::LayerData) -> Result<Vec<p::Request>, HostError> {
+    // Room in each part for the envelope (plugin id, request id, layer id,
+    // counts).
+    const HEADROOM: usize = 1024;
+    let p::LayerData { layer, features } = data;
+    let wire = |f: &p::Feature| postcard::experimental::serialized_size(f).map_err(|_| too_large());
+    let mut parts: Vec<Vec<p::Feature>> = Vec::new();
+    let mut cur: Vec<p::Feature> = Vec::new();
+    let (mut cur_wire, mut cur_cost, mut total) = (0usize, 0usize, 0usize);
+    for f in features {
+        let w = wire(&f)?;
+        let c = p::feature_cost(&f, w);
+        if w > p::MAX_LAYER_PART_WIRE - HEADROOM || c > p::MAX_LAYER_PART_COST - HEADROOM {
+            return Err(too_large());
+        }
+        total = total.saturating_add(w);
+        if total > p::MAX_LAYER_BYTES {
+            return Err(too_large());
+        }
+        if cur_wire + w > p::MAX_LAYER_PART_WIRE - HEADROOM
+            || cur_cost + c > p::MAX_LAYER_PART_COST - HEADROOM
+        {
+            parts.push(std::mem::take(&mut cur));
+            cur_wire = 0;
+            cur_cost = 0;
+        }
+        cur_wire += w;
+        cur_cost += c;
+        cur.push(f);
+    }
+    if parts.is_empty() {
+        return Ok(vec![p::Request::SetLayer(p::LayerData {
+            layer,
+            features: cur,
+        })]);
+    }
+    parts.push(cur);
+    let n = u32::try_from(parts.len()).map_err(|_| too_large())?;
+    let mut out: Vec<p::Request> = parts
+        .into_iter()
+        .zip(0u32..)
+        .map(|(features, seq)| {
+            p::Request::LayerPart(p::LayerPart {
+                layer: layer.clone(),
+                seq,
+                features,
+            })
+        })
+        .collect();
+    out.push(p::Request::LayerCommit { layer, parts: n });
+    Ok(out)
+}
+
 /// Turn the flat pre-order list a plugin gives into a tree, refusing one that
 /// is over the node or depth limit or that is not one complete tree. Never
 /// recurses.
@@ -397,6 +454,131 @@ mod tests {
         });
         assert!(check_request(&mut l).is_ok());
         assert!(frame_decodes(&l));
+    }
+
+    fn dot(i: usize) -> p::Feature {
+        p::Feature {
+            id: None,
+            details: None,
+            role: p::ColourRole::Primary,
+            geometry: p::Geometry::Point {
+                at: p::LatLon {
+                    lat_deg: (i % 1000) as f64 * 0.01,
+                    lon_deg: (i / 1000) as f64 * 0.01,
+                },
+                symbol: p::Symbol::Plugin(p::PluginSymbol::Dot),
+                rotation_deg: 0.0,
+                label: None,
+            },
+        }
+    }
+
+    fn polyline(points: usize) -> p::Feature {
+        p::Feature {
+            geometry: p::Geometry::Polyline {
+                points: vec![
+                    p::LatLon {
+                        lat_deg: 1.0,
+                        lon_deg: 2.0
+                    };
+                    points
+                ],
+                width_mm: 0.3,
+                style: p::LineStyle::Solid,
+                label: None,
+            },
+            ..dot(0)
+        }
+    }
+
+    /// Each request as the engine's reader gets it: written as a frame the
+    /// size of `fit_body`'s limit, read back with its 4 MiB per message.
+    fn reaches_the_engine(req: &p::Request) -> bool {
+        use std::os::unix::net::UnixStream;
+        let msg = p::FromHost::Request {
+            plugin: p::PluginId("org.example.a-long-plugin-id".into()),
+            req: p::ReqId(1),
+            request: req.clone(),
+        };
+        if fit_body(msg.clone()) != Some(msg.clone()) {
+            return false;
+        }
+        let (a, b) = UnixStream::pair().unwrap();
+        let w = std::thread::spawn(move || {
+            let mut a = a;
+            p::write_frame(&mut a, &msg).is_ok()
+        });
+        let got = p::read_frame_no_fds_measured::<p::FromHost>(&b, 4 << 20);
+        w.join().unwrap() && got.is_ok()
+    }
+
+    #[test]
+    fn a_layer_that_fits_goes_in_one_message() {
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: (0..100).map(dot).collect(),
+        })
+        .unwrap();
+        assert!(matches!(r.as_slice(), [p::Request::SetLayer(l)] if l.features.len() == 100));
+    }
+
+    #[test]
+    fn a_big_layer_goes_in_parts_each_of_which_the_engine_reads() {
+        // The most features: 200,000, which no single message can hold.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: (0..p::MAX_FEATURES).map(dot).collect(),
+        })
+        .unwrap();
+        let Some((p::Request::LayerCommit { layer, parts }, body)) = r.split_last() else {
+            panic!("no commit")
+        };
+        assert_eq!((layer.as_str(), *parts as usize), ("l", body.len()));
+        assert!(body.len() > 1);
+        let mut n = 0;
+        for (i, q) in body.iter().enumerate() {
+            let p::Request::LayerPart(part) = q else {
+                panic!("not a part")
+            };
+            assert_eq!(part.seq as usize, i, "in order, from 0");
+            n += part.features.len();
+            assert!(reaches_the_engine(q), "part {i}");
+        }
+        assert_eq!(n, p::MAX_FEATURES, "nothing lost");
+    }
+
+    #[test]
+    fn the_worst_parts_for_the_readers_cost_still_get_through() {
+        // Features that are small on the wire and large in memory (empty
+        // lines), and ones that are long (10,000 points).
+        for f in [polyline(0), polyline(2), polyline(10_000)] {
+            let n = if f == polyline(10_000) { 150 } else { 200_000 };
+            let r = layer_requests(p::LayerData {
+                layer: "l".into(),
+                features: vec![f; n],
+            })
+            .unwrap();
+            for q in &r {
+                assert!(reaches_the_engine(q), "{} requests", r.len());
+            }
+        }
+    }
+
+    #[test]
+    fn over_32_mib_or_one_feature_too_big_for_a_part_is_too_large() {
+        // 220 features of 10,000 points are about 35 MB.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: vec![polyline(10_000); 220],
+        });
+        assert_eq!(r, Err(HostError::TooLarge));
+        let mut big = dot(0);
+        big.details = Some("x".repeat(p::MAX_LAYER_PART_WIRE));
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: vec![big],
+        });
+        assert_eq!(r, Err(HostError::TooLarge));
     }
 
     fn offers() -> p::Offers {

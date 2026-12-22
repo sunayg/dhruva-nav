@@ -1401,7 +1401,7 @@ fn prune(catalog: &Catalog, complete: bool, options: &ScanOptions) {
 }
 
 /// The tile, if it is on the world at a zoom the renderers draw.
-fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
+pub(crate) fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
     if z > MAX_ZOOM || u64::from(x) >= 1u64 << z || u64::from(y) >= 1u64 << z {
         return Err(EngineError::InvalidInput(format!(
             "tile {z}/{x}/{y} is off the world"
