@@ -57,6 +57,15 @@ abstract class SettingsPlatform {
   /// when [PickedPluginFile.read] is called.
   Future<PickedPluginFile?> pickPluginFile();
 
+  /// Ask the user for one file a plugin asked for, as a real path. [title]
+  /// already carries the plugin's name. [extensions] limit the choice (no
+  /// dot); empty means any file. Null if cancelled. Throws
+  /// [PickerUnavailable] if no picker can be shown.
+  Future<String?> pickPluginDataFile({
+    required String title,
+    List<String> extensions = const [],
+  });
+
   /// True on Android, where charts outside app storage need "All files
   /// access" before the engine can read them by path.
   bool get needsAllFilesAccess;
@@ -201,6 +210,24 @@ class DefaultSettingsPlatform implements SettingsPlatform {
         return out.takeBytes();
       },
     );
+  }
+
+  @override
+  Future<String?> pickPluginDataFile({
+    required String title,
+    List<String> extensions = const [],
+  }) async {
+    // Any failure means "no picker here", as for pickDirectory.
+    try {
+      final custom = extensions.isNotEmpty;
+      return (await FilePicker.pickFile(
+        dialogTitle: title,
+        type: custom ? FileType.custom : FileType.any,
+        allowedExtensions: custom ? extensions : null,
+      ))?.path;
+    } catch (e) {
+      throw PickerUnavailable('$e');
+    }
   }
 
   @override

@@ -20,6 +20,8 @@ import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
 import 'mob/mob_strip.dart';
 import 'mob/mob_watch.dart';
+import 'plugins/notice_sound.dart';
+import 'settings/settings_platform.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
@@ -47,10 +49,17 @@ class DhruvaApp extends StatefulWidget {
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
+    this.noticeSound,
+    this.settingsPlatform,
   });
 
   /// The files GPX needs (picker, cache); the real ones when null.
   final GpxFiles? gpxFiles;
+
+  /// The sound of a plugin notice and the file picker for a plugin's file
+  /// request; the real ones when null.
+  final NoticeSound? noticeSound;
+  final SettingsPlatform? settingsPlatform;
 
   /// Paths of GPX files opened from outside ("Open with"), already copied
   /// to the cache. Each opens the import preview.
@@ -343,6 +352,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         tidePrefs: widget.tidePrefs,
         gpxFiles: widget.gpxFiles,
         openedGpx: widget.openedGpx,
+        noticeSound: widget.noticeSound,
+        settingsPlatform: widget.settingsPlatform,
       ),
     ),
   );

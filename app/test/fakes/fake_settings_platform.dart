@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dhruva/settings/settings_platform.dart';
@@ -71,6 +72,27 @@ class FakeSettingsPlatform implements SettingsPlatform {
     calls.add('pickPlugin');
     if (pickerMissing) throw const PickerUnavailable('no portal');
     return pickedPlugin;
+  }
+
+  /// What the plugin file picker returns (null = cancelled), the titles and
+  /// extensions it was opened with, and a completer that holds it open.
+  String? pickedDataFile;
+  final dataFileTitles = <String>[];
+  final dataFileExtensions = <List<String>>[];
+  Completer<void>? holdDataFile;
+
+  @override
+  Future<String?> pickPluginDataFile({
+    required String title,
+    List<String> extensions = const [],
+  }) async {
+    calls.add('pickDataFile');
+    dataFileTitles.add(title);
+    dataFileExtensions.add(extensions);
+    final hold = holdDataFile;
+    if (hold != null) await hold.future;
+    if (pickerMissing) throw const PickerUnavailable('no portal');
+    return pickedDataFile;
   }
 
   @override

@@ -1512,6 +1512,9 @@ class FakeEngineApi extends EngineApi {
   ColourModeDto? pluginColourMode;
   List<DraftDto> draftList = [];
   final approvedDrafts = <String>[];
+
+  /// The hash each approved draft was approved with.
+  final approvedHashes = <String, Uint8List>{};
   final pickedFiles = <(int, String?)>[];
   final cancelledJobs = <(String, int)>[];
   bool foreground = true;
@@ -1793,6 +1796,7 @@ class FakeEngineApi extends EngineApi {
     }
     draftList = List.of(draftList)..removeAt(i);
     approvedDrafts.add(id);
+    approvedHashes[id] = Uint8List.fromList(hash);
     _draftsChanged();
   }
 

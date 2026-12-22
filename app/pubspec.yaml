@@ -76,6 +76,7 @@ flutter:
 
   assets:
     - assets/sounds/alarm.ogg
+    - assets/sounds/notice.wav
     # The licence of the chart font, shown on the licences page.
     - assets/fonts/DejaVuSans-LICENSE.txt
 

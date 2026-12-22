@@ -18,6 +18,7 @@ import '../gpx/gpx_actions.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/chart_view.dart';
+import '../settings/settings_platform.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
@@ -29,7 +30,12 @@ import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/marks_screen.dart';
+import '../plugins/draft_sheet.dart';
+import '../plugins/drafts_strip.dart';
+import '../plugins/notice_banner.dart';
+import '../plugins/notice_sound.dart';
 import '../plugins/panel_view.dart';
+import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
@@ -79,6 +85,8 @@ class ChartScreen extends StatefulWidget {
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
+    this.noticeSound,
+    this.settingsPlatform,
   });
 
   /// Where the chart opens when there is no fix: the place it was last
@@ -91,6 +99,13 @@ class ChartScreen extends StatefulWidget {
 
   /// The files GPX needs (picker, cache); the real ones when null.
   final GpxFiles? gpxFiles;
+
+  /// The sound of a plugin notice (its own player, never the alarm's); the
+  /// real one when null.
+  final NoticeSound? noticeSound;
+
+  /// The file picker a plugin's file request opens; the real one when null.
+  final SettingsPlatform? settingsPlatform;
 
   /// GPX files opened from outside, already copied to the cache.
   final Stream<OpenedFile>? openedGpx;
@@ -242,9 +257,35 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
 
+  /// Plugin notices and drafts (plan stage 4, Task 18). None of it is in the
+  /// way of an alarm, the chart or route following: they only show here.
+  late final NoticeCenter _notices;
+  late final PluginFilePicks _filePicks;
+
+  /// Proposals waiting for a yes, newest first.
+  List<DraftDto> _drafts = const [];
+
+  /// The draft drawn on the chart while its sheet is open.
+  final _draftOnChart = ValueNotifier<DraftDto?>(null);
+
   @override
   void initState() {
     super.initState();
+    _notices = NoticeCenter(
+      api: widget.api,
+      sound: widget.noticeSound ?? defaultNoticeSound(),
+      // Fail-safe: a sound that may still be on counts as sounding.
+      alarmSounding: () =>
+          widget.watch.sounding ||
+          widget.watch.soundMayBeOn ||
+          widget.mob.sounding ||
+          widget.mob.soundMayBeOn,
+      alarmChanges: Listenable.merge([widget.watch, widget.mob]),
+    );
+    _filePicks = PluginFilePicks(
+      api: widget.api,
+      platform: widget.settingsPlatform ?? DefaultSettingsPlatform(),
+    );
     // There is no initial event for the current state, so it is read
     // directly; events() then only brings changes. Subscribe FIRST, then
     // read: the bridge's events() registers the engine subscription
@@ -276,6 +317,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
+    _readDrafts();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -534,6 +576,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _cm93Outline.dispose();
+    _notices.dispose();
+    _draftOnChart.dispose();
     _hover.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -601,13 +645,42 @@ class _ChartScreenState extends State<ChartScreen> {
         _tides.refreshNow();
       case EngineEventKind.plugins:
         // Layers and panels follow their own events; the Menu's rows follow
-        // a plugin starting or stopping. The drafts strip is plan Task 18.
+        // a plugin starting or stopping.
         final k = e.plugin?.kind;
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
+        if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.notice) {
+          if (e.plugin?.notice case final n?) _notices.raise(n);
+        }
+        if (k == PluginEventKind.pickFile) {
+          if (e.plugin case final p?) unawaited(_filePicks.handle(p));
+        }
     }
+  }
+
+  void _readDrafts() {
+    try {
+      final list = widget.api.drafts();
+      if (mounted) setState(() => _drafts = list);
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the drafts: $e');
+    }
+  }
+
+  void _showDraft(DraftDto d) {
+    unawaited(
+      showDraftSheet(
+        context,
+        api: widget.api,
+        draft: d,
+        onChart: (d) => _draftOnChart.value = d,
+        say: _say,
+      ),
+    );
   }
 
   /// The panels the Menu lists and the names of their plugins. The newest
@@ -1491,6 +1564,7 @@ class _ChartScreenState extends State<ChartScreen> {
             widget.mob,
             widget.gpsOff,
             widget.api.simulating,
+            _notices,
           ]),
           builder: (context, page) => _SafetyStrips(
             simulating: widget.api.simulating.value,
@@ -1549,6 +1623,16 @@ class _ChartScreenState extends State<ChartScreen> {
               // side column it is reached by scrolling.
               if (_dataStoreError case final err?)
                 DataStoreStrip(error: err, onStartNew: _startNewDataFile),
+              // Plugins, after everything above: they never push a safety
+              // strip or the SIMULATOR banner away.
+              if (_drafts.isNotEmpty)
+                DraftsStrip(
+                  draft: _drafts.first,
+                  more: _drafts.length - 1,
+                  onShow: () => _showDraft(_drafts.first),
+                ),
+              if (_notices.current case final n?)
+                NoticeBanner(notice: n, onClose: _notices.dismiss),
             ],
           ),
           child: Scaffold(
@@ -1677,6 +1761,12 @@ class _ChartScreenState extends State<ChartScreen> {
                                 route: _activeRoute!,
                                 nextIndex: _follow?.nextIndex,
                               ),
+                            ValueListenableBuilder<DraftDto?>(
+                              valueListenable: _draftOnChart,
+                              builder: (context, d, _) => d == null
+                                  ? const SizedBox.shrink()
+                                  : DraftChartLayer(draft: d),
+                            ),
                             MobLayer(mob: widget.mob, onTapMark: _openMobMark),
                             if (widget.watch.config case final cfg?)
                               ...anchorLayers(
