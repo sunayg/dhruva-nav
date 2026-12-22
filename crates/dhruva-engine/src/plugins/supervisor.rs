@@ -10,17 +10,19 @@
 //! All durations come from [`PluginTime`], so tests move the clock by hand.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FrameError,
-    FromHost, HostError, LatLon, Limits, MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission,
-    PluginId, Reply, ReqId, Request, ToHost, read_frame_no_fds_measured, write_frame,
+    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FdIndex, FixData,
+    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Limits, MAX_FRAME_BYTES,
+    Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request, ToHost,
+    read_frame_no_fds_measured, write_frame, write_frame_with_fds,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -28,6 +30,11 @@ use sha2::{Digest as _, Sha256};
 use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::outbox::Outbox;
+use super::perms;
+use super::services::{
+    self, LogGate, NavPub, NavSource, NavView, QuotaCell, SCAN_EVERY, SCAN_MAX_DEPTH,
+    SCAN_MAX_ENTRIES,
+};
 use super::validate::{self, MAX_TEXT_CHARS};
 use super::{
     Emitter, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView, PluginCode,
@@ -330,6 +337,7 @@ struct PQueue {
     fix: Option<FixData>,
     route: Option<Option<String>>,
     colour: Option<ColourModeKind>,
+    follow: Option<FollowState>,
     fifo: VecDeque<Event>,
 }
 
@@ -347,7 +355,16 @@ struct Plug {
     rate_start: Option<Duration>,
     rate_count: u32,
     last_fix_sent: Option<Duration>,
+    /// The fix generation of the snapshot last looked at.
     snap_seen: u64,
+    /// What this plugin was last told (or starts with) about the route.
+    active_sent: Option<String>,
+    follow_sent: FollowState,
+    /// Log lines in the current second.
+    log: LogGate,
+    /// What the last scan of the data folder said.
+    quota: Arc<QuotaCell>,
+    last_scan: Option<Duration>,
     /// An update came while the old version was loading: wait for its
     /// answer, throw it away, then load the new one. (One load at a time
     /// per plugin, so a late `Loaded` is never taken for the next one's.)
@@ -371,6 +388,11 @@ impl Plug {
             rate_count: 0,
             last_fix_sent: None,
             snap_seen: 0,
+            active_sent: None,
+            follow_sent: FollowState::Off,
+            log: LogGate::default(),
+            quota: Arc::new(QuotaCell::default()),
+            last_scan: None,
             reload_pending: false,
             wasm_sha: None,
         }
@@ -419,6 +441,9 @@ impl Plug {
         self.queue = PQueue::default();
         self.last_fix_sent = None;
         self.snap_seen = 0;
+        self.active_sent = None;
+        self.follow_sent = FollowState::Off;
+        self.last_scan = None;
         self.reload_pending = false;
     }
 }
@@ -508,6 +533,37 @@ struct Sup {
     /// dropped quietly (no strike, no kill).
     gone: std::collections::BTreeSet<(usize, String)>,
     barriers: Vec<Sender<()>>,
+    /// Navigation reads run on their own thread: a slow query never holds
+    /// up the supervisor, and the supervisor never waits for one.
+    nav: Option<SyncSender<NavJob>>,
+    /// Data-folder scans run on their own thread too.
+    scans: Option<SyncSender<ScanJob>>,
+}
+
+/// A navigation read, handed to the nav thread. The answer goes straight
+/// into the host's outbox.
+struct NavJob {
+    outbox: Arc<Outbox>,
+    req: ReqId,
+    request: Request,
+    view: NavView,
+}
+
+struct ScanJob {
+    dir: std::path::PathBuf,
+    limit_bytes: u64,
+    cell: Arc<QuotaCell>,
+}
+
+/// Jobs waiting for the nav thread; more are answered "busy".
+const NAV_QUEUE: usize = 64;
+const SCAN_QUEUE: usize = 16;
+
+/// What `serve` did with a request.
+enum Served {
+    Now(Result<Reply, HostError>),
+    /// Handed to the nav thread, which answers.
+    Queued,
 }
 
 fn fix_data(f: &crate::position::PositionFix) -> FixData {
@@ -534,6 +590,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         hooks,
         events,
         emit,
+        nav,
+        nav_pub,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     let mut status = PluginsStatus::default();
@@ -568,6 +626,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         offers: Mutex::new(std::collections::VecDeque::new()),
         install_lock: Mutex::new(()),
         offered_layers: Mutex::new(BTreeMap::new()),
+        schemas: Mutex::new(BTreeMap::new()),
+        nav,
+        log_sink: Mutex::new(None),
     });
     {
         let s = shared.clone();
@@ -595,7 +656,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let sh = shared.clone();
     let spawned = std::thread::Builder::new()
         .name("dhruva-plugin-events".into())
-        .spawn(move || events_loop(events, sh));
+        .spawn(move || events_loop(events, sh, nav_pub));
     let sup = Sup::new(
         shared.clone(),
         launcher,
@@ -621,23 +682,68 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     manager
 }
 
-/// Drains the engine's events and publishes the latest fix. Never waits on
-/// anything but its channel and a mutex held for a few instructions.
-fn events_loop(rx: Receiver<EngineEvent>, shared: Arc<Shared>) {
+/// Drains the engine's events and publishes what plugins may read: the
+/// latest fix, the follow status and the id of the active route. Never waits
+/// on anything but its channel and mutexes held for a few instructions; it
+/// publishes a new snapshot only when something in it changed.
+fn events_loop(rx: Receiver<EngineEvent>, shared: Arc<Shared>, nav_pub: Arc<NavPub>) {
     while let Ok(ev) = rx.recv() {
-        if let EngineEvent::Fix { fix, .. } = ev {
-            let data = fix_data(&fix);
-            {
-                let mut s = lock(&shared.snapshot);
-                let generation = s.generation + 1;
-                *s = Arc::new(Snapshot {
-                    fix: Some(data),
-                    generation,
+        match ev {
+            EngineEvent::Fix { fix, .. } => {
+                if fix.source != FixSource::Simulator {
+                    nav_pub.set_device_time(fix.time);
+                }
+                let data = fix_data(&fix);
+                publish(&shared, |s| {
+                    s.fix = Some(data);
+                    s.fix_gen += 1;
                 });
             }
-            shared.inbox.wake();
+            EngineEvent::Follow(st) => {
+                let active = nav_pub.active().map(|a| a.id.clone());
+                let (follow, state) = match &st {
+                    None => (None, FollowState::Off),
+                    Some(f) => (
+                        Some(FollowStatus {
+                            leg: u32::try_from(f.next_index).unwrap_or(u32::MAX),
+                            to_wp: f.next_name.clone(),
+                            dist_nm: f.dtw_nm,
+                            brg_deg: f.btw_deg,
+                            xte_nm: f.xte_nm,
+                        }),
+                        if f.finished {
+                            FollowState::Arrived
+                        } else {
+                            FollowState::Following
+                        },
+                    ),
+                };
+                publish(&shared, |s| {
+                    s.follow = follow;
+                    if s.follow_state != state {
+                        s.follow_state = state;
+                        s.follow_gen += 1;
+                    }
+                    if s.active_id != active {
+                        s.active_id = active;
+                        s.active_gen += 1;
+                    }
+                });
+            }
+            _ => {}
         }
     }
+}
+
+/// Change the snapshot: a new `Arc`, swapped in for a few instructions.
+fn publish(shared: &Shared, f: impl FnOnce(&mut Snapshot)) {
+    let mut g = lock(&shared.snapshot);
+    let mut next = (**g).clone();
+    f(&mut next);
+    next.generation += 1;
+    *g = Arc::new(next);
+    drop(g);
+    shared.inbox.wake();
 }
 
 // ---------------------------------------------------------------- the thread
@@ -652,6 +758,22 @@ impl Sup {
         emit: Emitter,
         wall_base_ms: i64,
     ) -> Sup {
+        let nav_tx = shared.nav.clone().and_then(|nav| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<NavJob>(NAV_QUEUE);
+            std::thread::Builder::new()
+                .name("dhruva-plugin-nav".into())
+                .spawn(move || nav_thread(nav, rx))
+                .ok()
+                .map(|_| tx)
+        });
+        let scans = {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<ScanJob>(SCAN_QUEUE);
+            std::thread::Builder::new()
+                .name("dhruva-plugin-scan".into())
+                .spawn(move || scan_thread(rx))
+                .ok()
+                .map(|_| tx)
+        };
         let mut sup = Sup {
             shared,
             launcher,
@@ -671,6 +793,8 @@ impl Sup {
             unclear: VecDeque::new(),
             gone: Default::default(),
             barriers: Vec::new(),
+            nav: nav_tx,
+            scans,
         };
         let (list, skipped) = sup.store.list_with_errors();
         for (id, why) in &skipped {
@@ -775,6 +899,11 @@ impl Sup {
                 {
                     due(t + FIX_EVERY);
                 }
+                if p.state == PluginState::Running
+                    && let Some(t) = p.last_scan
+                {
+                    due(t + SCAN_EVERY);
+                }
             }
         }
         next.max(MIN_WAIT)
@@ -790,9 +919,59 @@ impl Sup {
             self.maybe_launch(k, now);
         }
         self.dispatch_snapshot();
+        self.scan_due(now);
+        // A second of dropped log lines is told once, even if the plugin
+        // says nothing more.
+        let told: Vec<(String, u32)> = self
+            .plugs
+            .iter_mut()
+            .filter_map(|(id, p)| p.log.flush(now).map(|n| (id.clone(), n)))
+            .collect();
+        for (id, n) in told {
+            self.log_dropped(&id, n);
+        }
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
             self.pump(&id, now);
+        }
+    }
+
+    /// Start a scan of the data folder of each running plugin that has not
+    /// been measured for 5 seconds (and has no scan running).
+    fn scan_due(&mut self, now: Duration) {
+        if self.scans.is_none() {
+            return;
+        }
+        let due: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| {
+                p.state == PluginState::Running
+                    && p.last_scan
+                        .is_none_or(|t| now.saturating_sub(t) >= SCAN_EVERY)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let dir = self.data_dir_path(&id);
+            let (Some(p), Some(tx)) = (self.plugs.get_mut(&id), &self.scans) else {
+                continue;
+            };
+            let Some(dir) = dir else {
+                continue;
+            };
+            if !p.quota.begin() {
+                continue;
+            }
+            p.last_scan = Some(now);
+            let job = ScanJob {
+                dir,
+                limit_bytes: p.info.storage_bytes,
+                cell: p.quota.clone(),
+            };
+            if tx.try_send(job).is_err() {
+                p.quota.abort();
+            }
         }
     }
 
@@ -812,9 +991,37 @@ impl Sup {
         p.state = state.clone();
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
+            lock(&self.shared.schemas).remove(id);
         }
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
+    }
+
+    /// Open the plugin's data folder (made if it is not there). A link in
+    /// its place is refused: the folder is the plugin's whole file system.
+    fn open_data_dir(&self, id: &str) -> std::io::Result<Option<OwnedFd>> {
+        let Some(files) = &self.shared.files else {
+            return Ok(None);
+        };
+        let dir = files.folder(id)?.join("data");
+        std::fs::create_dir_all(&dir)?;
+        let md = std::fs::symlink_metadata(&dir)?;
+        if !md.is_dir() {
+            return Err(std::io::Error::other("the data folder is not a folder"));
+        }
+        Ok(Some(OwnedFd::from(std::fs::File::open(&dir)?)))
+    }
+
+    fn data_dir_path(&self, id: &str) -> Option<std::path::PathBuf> {
+        let files = self.shared.files.as_ref()?;
+        Some(files.folder(id).ok()?.join("data"))
+    }
+
+    fn send_fds(&self, kind: HostKind, msg: ToHost, fds: Vec<OwnedFd>) -> bool {
+        match &self.slots[si(kind)].conn {
+            Some(c) if !self.slots[si(kind)].closing => c.outbox.push_with_fds(msg, fds).is_ok(),
+            _ => false,
+        }
     }
 
     fn send(&self, kind: HostKind, msg: ToHost) -> bool {
@@ -1054,8 +1261,14 @@ impl Sup {
             std::thread::Builder::new()
                 .name("dhruva-plugin-write".into())
                 .spawn(move || {
-                    while let Some(m) = outbox.pop() {
-                        match write_frame(&mut write, &m) {
+                    while let Some((m, fds)) = outbox.pop_with_fds() {
+                        let sent = if fds.is_empty() {
+                            write_frame(&mut write, &m)
+                        } else {
+                            let borrowed: Vec<_> = fds.iter().map(|f| f.as_fd()).collect();
+                            write_frame_with_fds(&write, &m, &borrowed)
+                        };
+                        match sent {
                             Ok(()) => {}
                             // Refused before anything was written.
                             Err(FrameError::TooLarge(n)) => {
@@ -1131,6 +1344,19 @@ impl Sup {
             .filter(|c| wasm.len() + c.len() < MAX_FRAME_BYTES as usize - (1 << 20));
         let first_run = compiled.is_none();
         let settings_json = self.store.settings(id).unwrap_or_else(|| "{}".to_string());
+        let data_fd = match self.open_data_dir(id) {
+            Ok(fd) => fd,
+            Err(e) => {
+                eprintln!("dhruva: plugin {id}: cannot open its data folder: {e}");
+                self.set_state(
+                    id,
+                    PluginState::Stopped {
+                        reason: "The plugin's data folder could not be opened".into(),
+                    },
+                );
+                return;
+            }
+        };
         let p = &self.plugs[id];
         let msg = ToHost::Load {
             plugin: PluginId(id.to_string()),
@@ -1144,9 +1370,10 @@ impl Sup {
             first_run,
             settings_json,
             permissions: p.perms(),
-            data_dir: None,
+            data_dir: data_fd.as_ref().map(|_| FdIndex(0)),
         };
-        if !self.send(kind, msg) {
+        let fds: Vec<OwnedFd> = data_fd.into_iter().collect();
+        if !self.send_fds(kind, msg, fds) {
             eprintln!("dhruva: plugin {id}: the host queue is full; load not sent");
             return;
         }
@@ -1328,6 +1555,31 @@ impl Sup {
         if let (Some(bytes), Some(sha)) = (&compiled, p.wasm_sha) {
             self.code.store_compiled(id, &sha, bytes);
         }
+        // Its settings description must be one we can check values against.
+        if let Some(schema) = &offers.settings_schema
+            && let Err(why) = services::check_schema(schema)
+        {
+            eprintln!("dhruva: plugin {id}: bad settings schema: {why}");
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.reset_runtime();
+            }
+            self.unload(kind, id);
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: "Its settings page is not valid".into(),
+                },
+            );
+            return;
+        }
+        match &offers.settings_schema {
+            Some(schema) => {
+                lock(&self.shared.schemas).insert(id.to_string(), schema.clone());
+            }
+            None => {
+                lock(&self.shared.schemas).remove(id);
+            }
+        }
         let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
         lock(&self.shared.offered_layers).insert(id.to_string(), layers);
         let colour = self.colour;
@@ -1336,6 +1588,7 @@ impl Sup {
             p.load_sent_at = None;
             p.offers = Some(offers);
             p.snap_seen = 0;
+            p.last_scan = None;
             if let Some(m) = colour
                 && p.wants(EventKind::ColourMode)
             {
@@ -1348,7 +1601,9 @@ impl Sup {
         let now = self.now();
         // Already answered "done"; now they are checked against the offers.
         for (_req, request) in held {
-            if let Err(HostError::InvalidInput(why)) = self.serve(id, request, now) {
+            if let Served::Now(Err(HostError::InvalidInput(why))) =
+                self.serve(kind, id, None, request, now)
+            {
                 eprintln!("dhruva: plugin {id}: dropped something it set during init: {why}");
             }
         }
@@ -1848,17 +2103,29 @@ impl Sup {
 
     fn dispatch_snapshot(&mut self) {
         let snap = lock(&self.shared.snapshot).clone();
-        let Some(fix) = snap.fix else {
-            return;
-        };
         for p in self.plugs.values_mut() {
-            if p.state == PluginState::Running
-                && p.snap_seen != snap.generation
+            if p.state != PluginState::Running {
+                continue;
+            }
+            // The cached grant is the first look; the store is asked again
+            // just before anything is sent (`pump`).
+            if let Some(fix) = snap.fix
+                && p.snap_seen != snap.fix_gen
                 && p.has(Permission::Position)
                 && p.wants(EventKind::Fix)
             {
                 p.queue.fix = Some(fix);
-                p.snap_seen = snap.generation;
+                p.snap_seen = snap.fix_gen;
+            }
+            if p.has(Permission::RoutesRead) {
+                if p.wants(EventKind::ActiveRoute) && p.active_sent != snap.active_id {
+                    p.active_sent = snap.active_id.clone();
+                    p.queue.route = Some(snap.active_id.clone());
+                }
+                if p.wants(EventKind::Follow) && p.follow_sent != snap.follow_state {
+                    p.follow_sent = snap.follow_state;
+                    p.queue.follow = Some(snap.follow_state);
+                }
             }
         }
     }
@@ -1876,24 +2143,44 @@ impl Sup {
         let Some(conn) = slot.conn.as_ref().filter(|_| slot.hello && !slot.closing) else {
             return;
         };
+        // What a plugin may see is asked of the store each time, so a
+        // revoked permission stops events at once. A store that cannot be
+        // read gives nothing.
+        let mut denied = false;
         let event = if let Some(e) = p.queue.fifo.pop_front() {
             e
         } else if let Some(r) = p.queue.route.take() {
+            if !perms::allowed(&self.store, id, Permission::RoutesRead) {
+                denied = true;
+            }
             Event::ActiveRoute(r)
         } else if let Some(c) = p.queue.colour.take() {
             Event::ColourMode(c)
+        } else if let Some(f) = p.queue.follow.take() {
+            if !perms::allowed(&self.store, id, Permission::RoutesRead) {
+                denied = true;
+            }
+            Event::Follow(f)
         } else if p.queue.fix.is_some()
             && p.last_fix_sent
                 .is_none_or(|t| now.saturating_sub(t) >= FIX_EVERY)
         {
             p.last_fix_sent = Some(now);
             match p.queue.fix.take() {
-                Some(f) => Event::Fix(f),
+                Some(f) => {
+                    if !perms::allowed(&self.store, id, Permission::Position) {
+                        denied = true;
+                    }
+                    Event::Fix(f)
+                }
                 None => return,
             }
         } else {
             return;
         };
+        if denied {
+            return;
+        }
         let call_id = CallId(self.next_call);
         let msg = ToHost::Call {
             id: call_id,
@@ -1909,6 +2196,7 @@ impl Sup {
                 Event::Fix(f) => p.queue.fix = Some(f),
                 Event::ActiveRoute(r) => p.queue.route = Some(r),
                 Event::ColourMode(c) => p.queue.colour = Some(c),
+                Event::Follow(f) => p.queue.follow = Some(f),
                 e => p.queue.fifo.push_front(e),
             }
         }
@@ -1979,17 +2267,76 @@ impl Sup {
     }
 
     fn answer(&mut self, kind: HostKind, id: &str, req: ReqId, request: Request, now: Duration) {
-        let result = self.serve(id, request, now);
-        self.send(kind, ToHost::Reply { req, result });
+        if let Served::Now(result) = self.serve(kind, id, Some(req), request, now) {
+            self.send(kind, ToHost::Reply { req, result });
+        }
+    }
+
+    /// One line of a plugin's log, to standard error and the test sink.
+    fn log_line(&self, line: &str) {
+        eprintln!("{line}");
+        let sink = lock(&self.shared.log_sink).clone();
+        if let Some(f) = sink {
+            f(line);
+        }
+    }
+
+    fn log_dropped(&self, id: &str, n: u32) {
+        self.log_line(&format!(
+            "dhruva: plugin {id}: {n} log lines dropped (more than {} a second)",
+            services::LOG_LINES_PER_SECOND
+        ));
+    }
+
+    /// Ask the store whether `id` may use `perm` now. The store, not this
+    /// thread's copy of the record: a revoke takes effect on the next
+    /// request, and a store that cannot be read refuses.
+    fn may(&self, id: &str, perm: Permission) -> Result<(), HostError> {
+        if perms::allowed(&self.store, id, perm) {
+            Ok(())
+        } else {
+            Err(HostError::NotAllowed)
+        }
     }
 
     /// What the plugin may do, checked here whatever the host checked
-    /// (spec §6.7). The services themselves come with plan Tasks 10 to 13.
-    fn serve(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
-        let snap = lock(&self.shared.snapshot).clone();
-        let Some(p) = self.plugs.get_mut(id) else {
-            return Err(HostError::NotAllowed);
+    /// (spec §6.7). `req` is `None` for what was held during init (only
+    /// layers and panels, which are never queued).
+    fn serve(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: Option<ReqId>,
+        request: Request,
+        now: Duration,
+    ) -> Served {
+        let perm = match &request {
+            Request::ReadRoutes
+            | Request::ReadRoute(_)
+            | Request::ReadMarksInBox { .. }
+            | Request::ReadMark(_)
+            | Request::ReadTracks { .. }
+            | Request::ReadTrack { .. }
+            | Request::ReadActive { .. } => Some(Permission::RoutesRead),
+            Request::ReadVariation(_) => Some(Permission::Position),
+            _ => None,
         };
+        let Some(perm) = perm else {
+            return Served::Now(self.serve_now(id, request, now));
+        };
+        // Navigation reads: checked here, answered by the nav thread.
+        if let Err(e) = self.rate_ok(id, now).and_then(|()| self.may(id, perm)) {
+            return Served::Now(Err(e));
+        }
+        match self.queue_nav(kind, req, request) {
+            Ok(()) => Served::Queued,
+            Err(e) => Served::Now(Err(e)),
+        }
+    }
+
+    /// The per-plugin limit of 100 requests a second.
+    fn rate_ok(&mut self, id: &str, now: Duration) -> Result<(), HostError> {
+        let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
         match p.rate_start {
             Some(t) if now.saturating_sub(t) < Duration::from_secs(1) => p.rate_count += 1,
             _ => {
@@ -2000,78 +2347,154 @@ impl Sup {
         if p.rate_count > REQUESTS_PER_SECOND {
             return Err(HostError::RateLimited);
         }
+        Ok(())
+    }
+
+    fn serve_now(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
+        // Log lines have a limit of their own: over it they are dropped and
+        // counted, and the plugin is told nothing (it is not an error). A
+        // dropped line does not spend the request budget.
+        if let Request::Log(l) = &request {
+            let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
+            let admit = p.log.admit(now);
+            if let Some(n) = admit.summary {
+                self.log_dropped(id, n);
+            }
+            if !admit.write {
+                return Ok(Reply::Done);
+            }
+            self.log_line(&format!(
+                "dhruva: plugin {id}: [{:?}] {}",
+                l.level,
+                services::clean_log_text(&l.text)
+            ));
+        }
+        self.rate_ok(id, now)?;
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let over_quota = p.quota.over();
         let offers = p.offers.as_ref();
-        let soon = || Err(HostError::Unavailable("not available yet".into()));
-        let need = |perm: Permission| {
-            if p.has(perm) {
+        let offered = |what: &str, ok: bool| {
+            if ok {
                 Ok(())
             } else {
-                Err(HostError::NotAllowed)
+                Err(HostError::InvalidInput(format!(
+                    "that {what} was not offered"
+                )))
             }
         };
-        match request {
-            Request::Log(l) => {
-                eprintln!(
-                    "dhruva: plugin {id}: [{:?}] {}",
-                    l.level,
-                    validate::clip(&l.text, MAX_TEXT_CHARS)
-                );
-                Ok(Reply::Done)
-            }
-            Request::Progress { .. } => Ok(Reply::Done),
+        let soon = || Err(HostError::Unavailable("not available yet".into()));
+        match &request {
+            // Written above.
+            Request::Log(_) | Request::Progress { .. } => Ok(Reply::Done),
             Request::ReadFix => {
-                need(Permission::Position)?;
-                Ok(Reply::Fix(snap.fix))
+                self.may(id, Permission::Position)?;
+                Ok(Reply::Fix(lock(&self.shared.snapshot).fix))
             }
             Request::SetLayer(d) => {
-                if !offers.is_some_and(|o| o.layers.iter().any(|l| l.id == d.layer)) {
-                    return Err(HostError::InvalidInput("that layer was not offered".into()));
-                }
+                offered(
+                    "layer",
+                    offers.is_some_and(|o| o.layers.iter().any(|l| l.id == d.layer)),
+                )?;
                 soon()
             }
             Request::RemoveLayer(l) => {
-                if !offers.is_some_and(|o| o.layers.iter().any(|x| x.id == l)) {
-                    return Err(HostError::InvalidInput("that layer was not offered".into()));
-                }
+                offered(
+                    "layer",
+                    offers.is_some_and(|o| o.layers.iter().any(|x| x.id == *l)),
+                )?;
                 soon()
             }
             Request::SetPanel { panel, .. } | Request::UpdateNode { panel, .. } => {
-                if !offers.is_some_and(|o| o.panels.iter().any(|x| x.id == panel)) {
-                    return Err(HostError::InvalidInput("that panel was not offered".into()));
-                }
+                offered(
+                    "panel",
+                    offers.is_some_and(|o| o.panels.iter().any(|x| x.id == *panel)),
+                )?;
                 soon()
             }
             Request::Notice(_) => {
-                need(Permission::Notices)?;
+                self.may(id, Permission::Notices)?;
                 soon()
             }
             Request::Propose(_) => {
-                need(Permission::Propose)?;
+                self.may(id, Permission::Propose)?;
                 soon()
             }
-            Request::ReadRoutes
-            | Request::ReadRoute(_)
-            | Request::ReadMarksInBox { .. }
-            | Request::ReadMark(_)
-            | Request::ReadTracks { .. }
-            | Request::ReadTrack { .. }
-            | Request::ReadActive { .. } => {
-                need(Permission::RoutesRead)?;
-                soon()
-            }
-            Request::ReadVariation(_) => {
-                need(Permission::Position)?;
-                soon()
-            }
-            Request::Fetch(_) => {
-                need(Permission::Network)?;
+            Request::Fetch(f) => {
+                self.may(id, Permission::Network)?;
+                // The one request the engine sees that writes to the data
+                // folder: over its limit, it is refused. (What the plugin
+                // writes itself between scans is not stopped; see
+                // `services::scan_folder`.)
+                if f.to_file.is_some() && over_quota {
+                    return Err(HostError::TooLarge);
+                }
                 soon()
             }
             Request::PickFile { .. } => {
-                need(Permission::Files)?;
+                self.may(id, Permission::Files)?;
                 soon()
             }
+            // Handled by `serve`.
+            _ => Err(HostError::Failed("not handled here".into())),
         }
+    }
+
+    /// Hand a navigation read to the nav thread, which answers into the
+    /// host's outbox.
+    fn queue_nav(
+        &self,
+        kind: HostKind,
+        req: Option<ReqId>,
+        request: Request,
+    ) -> Result<(), HostError> {
+        let unavailable = || HostError::Unavailable("not available".into());
+        let (Some(tx), Some(req)) = (&self.nav, req) else {
+            return Err(unavailable());
+        };
+        let Some(conn) = self.slots[si(kind)].conn.as_ref() else {
+            return Err(unavailable());
+        };
+        let snap = lock(&self.shared.snapshot).clone();
+        let job = NavJob {
+            outbox: conn.outbox.clone(),
+            req,
+            request,
+            view: NavView {
+                follow: snap.follow.clone(),
+                active_id: snap.active_id.clone(),
+            },
+        };
+        tx.try_send(job).map_err(|_| HostError::Busy)
+    }
+}
+
+/// Answers navigation reads, one at a time, into the host's outbox. Ends
+/// when the supervisor is gone.
+fn nav_thread(nav: Arc<dyn NavSource>, rx: Receiver<NavJob>) {
+    while let Ok(job) = rx.recv() {
+        let NavJob {
+            outbox,
+            req,
+            request,
+            view,
+        } = job;
+        let result = match catch_unwind(AssertUnwindSafe(|| {
+            services::serve_nav(&request, nav.as_ref(), &view)
+        })) {
+            Ok(r) => r,
+            Err(_) => Err(HostError::Failed("the read failed".into())),
+        };
+        // A full or closed outbox: the host is gone or not reading; the
+        // plugin's wait ends with it.
+        let _ = outbox.push(ToHost::Reply { req, result });
+    }
+}
+
+/// Measures data folders, one at a time.
+fn scan_thread(rx: Receiver<ScanJob>) {
+    while let Ok(job) = rx.recv() {
+        let scan = services::scan_folder(&job.dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH);
+        job.cell.finish(scan, job.limit_bytes);
     }
 }
 

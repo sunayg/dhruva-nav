@@ -1236,6 +1236,9 @@ struct Inner {
     /// The plugin supervisor, if plugins are not switched off. Set once, at
     /// the end of `open`. No alarm, chart or route path reads it.
     plugins: std::sync::OnceLock<Arc<crate::plugins::PluginManager>>,
+    /// What plugins may read without `core`: the active route, the variation
+    /// setting. Written where `core` changes them, a few instructions each.
+    nav_pub: Arc<crate::plugins::services::NavPub>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -1773,8 +1776,13 @@ impl Engine {
 
         let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
+        // A third one, for plugin reads only: a plugin can never hold the
+        // connection a route, chart or MOB path waits for.
+        let nav_db = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
+        let nav_pub = Arc::new(crate::plugins::services::NavPub::default());
+        nav_pub.set_variation_source(variation_source);
         let inner = Arc::new(Inner {
             clock,
             db_path,
@@ -1892,6 +1900,7 @@ impl Engine {
             import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
             plugins: std::sync::OnceLock::new(),
+            nav_pub,
         });
 
         // The track writer, with a connection of its own.
@@ -1990,6 +1999,12 @@ impl Engine {
                 hooks: cfg.plugin_hooks,
                 events,
                 emit,
+                nav: Some(Arc::new(EngineNav {
+                    db: Mutex::new(nav_db),
+                    inner: Arc::downgrade(&inner),
+                    publ: inner.nav_pub.clone(),
+                })),
+                nav_pub: inner.nav_pub.clone(),
             });
             let _ = inner.plugins.set(manager);
         }
@@ -3396,6 +3411,7 @@ impl Engine {
         let mut data = lock_data(&self.inner.data);
         data.store()?.set_setting(KEY_VARIATION, &json)?;
         lock_core(&self.inner.core).variation_source = s;
+        self.inner.nav_pub.set_variation_source(s);
         Ok(())
     }
 
@@ -3605,10 +3621,12 @@ impl Engine {
             core.follow_status = None;
             core.follow_note = None;
             core.follow_last = None;
+            self.inner.nav_pub.set_active(None);
             self.inner.emit(EngineEvent::Follow(None));
         }
         if suspended {
             core.suspended = None;
+            self.inner.nav_pub.drop_suspended();
         }
         Ok(())
     }
@@ -3619,6 +3637,7 @@ impl Engine {
         // Read the route on `aux` first and let go of it: `core` is never
         // taken while `aux` is held.
         let route = self.get_route(id)?;
+        let info = active_info(&route);
         let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
@@ -3629,6 +3648,7 @@ impl Engine {
         core.follow_note = None;
         core.follow_last = None;
         save_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.set_active(Some(info));
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
@@ -3696,6 +3716,7 @@ impl Engine {
             core.follow_touched = true;
             core.suspended = core.follower.take();
             core.follow_status = None;
+            self.inner.nav_pub.suspend_active();
         }
         let state = self.inner.mob_view(&core, now);
         self.inner.send_mob(&mut core, now, true);
@@ -3891,6 +3912,7 @@ impl Engine {
         core.follower = Some(follower);
         core.follow_status = None;
         resume_saved_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.resume_active();
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
@@ -3902,6 +3924,7 @@ impl Engine {
         core.suspended = None;
         // Also removes a `follow` the press could not move.
         reconcile_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.drop_suspended();
     }
 
     pub fn mob_state(&self) -> MobState {
@@ -3998,6 +4021,7 @@ impl Engine {
         core.follow_note = None;
         core.follow_last = None;
         reconcile_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.set_active(None);
         self.inner.emit(EngineEvent::Follow(None));
     }
 
@@ -6585,6 +6609,201 @@ impl Engine {
     #[doc(hidden)]
     pub fn wait_for_tides(&self, timeout: std::time::Duration) -> bool {
         self.inner.tides.wait(timeout)
+    }
+}
+
+/// What a plugin reads of the active route, built when it is activated.
+fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
+    let points: Vec<dhruva_plugin_protocol::LatLon> = route
+        .points
+        .iter()
+        .map(|w| dhruva_plugin_protocol::LatLon {
+            lat_deg: w.pos.lat,
+            lon_deg: w.pos.lon,
+        })
+        .collect();
+    let length_nm = route
+        .points
+        .windows(2)
+        .map(|w| dhruva_core::distance_nm(w[0].pos, w[1].pos))
+        .sum();
+    crate::plugins::services::ActiveInfo {
+        id: route.id.to_string(),
+        name: route.name.clone(),
+        legs: u32::try_from(route.points.len().saturating_sub(1)).unwrap_or(u32::MAX),
+        length_nm,
+        points,
+    }
+}
+
+/// Navigation reads for plugins. Marks, routes and tracks come from the
+/// second database connection (`aux`), the variation from the model; none
+/// of it takes `core`, and `aux` is held for one bounded query at a time.
+struct EngineNav {
+    /// Only the plugin nav thread uses it.
+    db: Mutex<Store>,
+    inner: Weak<Inner>,
+    publ: Arc<crate::plugins::services::NavPub>,
+}
+
+impl EngineNav {
+    fn inner(&self) -> std::result::Result<Arc<Inner>, String> {
+        self.inner
+            .upgrade()
+            .ok_or_else(|| "the engine is closing".to_string())
+    }
+}
+
+fn mark_data(w: &Waypoint) -> dhruva_plugin_protocol::MarkData {
+    dhruva_plugin_protocol::MarkData {
+        id: w.id.to_string(),
+        name: crate::plugins::services::short(&w.name),
+        at: dhruva_plugin_protocol::LatLon {
+            lat_deg: w.pos.lat,
+            lon_deg: w.pos.lon,
+        },
+    }
+}
+
+impl crate::plugins::services::NavSource for EngineNav {
+    fn marks_in_box(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        limit: usize,
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::MarkData>, String> {
+        let (marks, _) = lock(&self.db)
+            .marks_in_box(south, west, north, east, limit)
+            .map_err(|e| e.to_string())?;
+        Ok(marks.iter().map(mark_data).collect())
+    }
+
+    fn mark(
+        &self,
+        id: Uuid,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::MarkData>, String> {
+        let w = lock(&self.db).get_waypoint(id).map_err(|e| e.to_string())?;
+        Ok(w.as_ref().map(mark_data))
+    }
+
+    fn routes(
+        &self,
+        limit: usize,
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::RouteSummary>, String> {
+        let (list, _) = lock(&self.db)
+            .list_routes_page(0, limit)
+            .map_err(|e| e.to_string())?;
+        Ok(list
+            .into_iter()
+            .map(|r| dhruva_plugin_protocol::RouteSummary {
+                id: r.id.to_string(),
+                name: crate::plugins::services::short(&r.name),
+                length_nm: r.length_nm,
+            })
+            .collect())
+    }
+
+    fn route(
+        &self,
+        id: Uuid,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::RouteData>, String> {
+        let r = lock(&self.db).get_route(id);
+        match r {
+            Ok(r) => Ok(Some(dhruva_plugin_protocol::RouteData {
+                name: crate::plugins::services::short(&r.name),
+                points: r
+                    .points
+                    .iter()
+                    .take(dhruva_plugin_protocol::MAX_ROUTE_POINTS)
+                    .map(|w| dhruva_plugin_protocol::LatLon {
+                        lat_deg: w.pos.lat,
+                        lon_deg: w.pos.lon,
+                    })
+                    .collect(),
+            })),
+            Err(EngineError::NotFound) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn tracks(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> std::result::Result<(Vec<dhruva_plugin_protocol::TrackInfo>, u32), String> {
+        let (list, total) = lock(&self.db)
+            .list_tracks_page(offset, limit)
+            .map_err(|e| e.to_string())?;
+        Ok((
+            list.into_iter()
+                .map(|t| dhruva_plugin_protocol::TrackInfo {
+                    id: t.id.to_string(),
+                    name: crate::plugins::services::short(&t.name),
+                    points: u32::try_from(t.points).unwrap_or(u32::MAX),
+                    length_nm: t.length_nm,
+                })
+                .collect(),
+            u32::try_from(total).unwrap_or(u32::MAX),
+        ))
+    }
+
+    fn track(
+        &self,
+        id: Uuid,
+        from_utc_ms: Option<i64>,
+        to_utc_ms: Option<i64>,
+        max_points: usize,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::TrackData>, String> {
+        let t = lock(&self.db)
+            .track_thinned(id, from_utc_ms, to_utc_ms, max_points)
+            .map_err(|e| e.to_string())?;
+        Ok(t.map(|t| dhruva_plugin_protocol::TrackData {
+            name: crate::plugins::services::short(&t.name),
+            points: t
+                .points
+                .into_iter()
+                .map(|(ms, p)| {
+                    (
+                        ms,
+                        dhruva_plugin_protocol::LatLon {
+                            lat_deg: p.lat,
+                            lon_deg: p.lon,
+                        },
+                    )
+                })
+                .collect(),
+        }))
+    }
+
+    fn variation_deg_east(
+        &self,
+        at: dhruva_plugin_protocol::LatLon,
+    ) -> std::result::Result<f64, String> {
+        let inner = self.inner()?;
+        // The model lock only: `core` is never taken here.
+        let model = inner
+            .model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone();
+        let v = variation::compute(
+            &model,
+            self.publ.variation_source(),
+            LatLon {
+                lat: at.lat_deg,
+                lon: at.lon_deg,
+            },
+            (inner.clock)(),
+            self.publ.device_time(),
+        );
+        Ok(v.var_deg)
+    }
+
+    fn active(&self) -> Option<Arc<crate::plugins::services::ActiveInfo>> {
+        self.publ.active()
     }
 }
 

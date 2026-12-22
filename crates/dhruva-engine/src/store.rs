@@ -418,6 +418,13 @@ pub struct Store {
     fail_setting_writes: std::cell::Cell<bool>,
 }
 
+/// A track read for a plugin: its name and the points kept, as
+/// `(utc_ms, position)`.
+pub struct ThinnedTrack {
+    pub name: String,
+    pub points: Vec<(i64, LatLon)>,
+}
+
 impl Store {
     /// The connection, for the GPX import and export, which keep their own
     /// SQL in `gpx.rs`.
@@ -697,6 +704,20 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// One mark by id (hidden import rows are not found).
+    pub fn get_waypoint(&self, id: Uuid) -> Result<Option<Waypoint>> {
+        self.conn
+            .query_row(
+                "SELECT id, name, lat, lon, sym, note, created FROM waypoints
+                 WHERE id = ?1 AND import_id IS NULL",
+                [id.to_string()],
+                waypoint_row,
+            )
+            .optional()?
+            .map(WaypointRow::into_waypoint)
+            .transpose()
     }
 
     /// Marks inside the box, nearest the box centre first, at most `limit`,
@@ -1213,6 +1234,154 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// One page of tracks (oldest first) and how many there are. Only the
+    /// stored length and count are used: a track without them (made before
+    /// schema v3) shows zeros here until the list has worked them out.
+    pub fn list_tracks_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<TrackSummary>, usize)> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tracks WHERE import_id IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, started, length_nm, points FROM tracks
+             WHERE import_id IS NULL ORDER BY rowid LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64, offset as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut out = Vec::new();
+        for (key, name, started, length, points) in rows {
+            out.push(TrackSummary {
+                id: parse_uuid(&key)?,
+                name,
+                started: parse_time(&started)?,
+                length_nm: length.unwrap_or(0.0),
+                points: points.unwrap_or(0).max(0) as usize,
+            });
+        }
+        Ok((out, usize::try_from(total).unwrap_or(0)))
+    }
+
+    /// A track's name and at most `max_points` of its points between the
+    /// two times (both ends of the range kept, the rest evenly spread), as
+    /// `(utc_ms, position)`; a point without a time has 0. Rows are read one
+    /// at a time and only the kept ones are held, so a track of a million
+    /// points costs time, not memory. `None` if there is no such track.
+    pub fn track_thinned(
+        &self,
+        id: Uuid,
+        from_utc_ms: Option<i64>,
+        to_utc_ms: Option<i64>,
+        max_points: usize,
+    ) -> Result<Option<ThinnedTrack>> {
+        let key = id.to_string();
+        let Some(name) = self
+            .conn
+            .query_row(
+                "SELECT name FROM tracks WHERE id = ?1 AND import_id IS NULL",
+                [&key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let max_points = max_points.max(1);
+        let in_range =
+            |ms: i64| from_utc_ms.is_none_or(|f| ms >= f) && to_utc_ms.is_none_or(|t| ms <= t);
+        let row_ms = |time: Option<String>| -> Result<i64> {
+            Ok(time
+                .as_deref()
+                .map(parse_time)
+                .transpose()?
+                .map_or(0, |t| t.timestamp_millis()))
+        };
+        // Pass 1: how many points are in range.
+        let mut count = 0usize;
+        for table in ["track_points", "track_points2"] {
+            if from_utc_ms.is_none() && to_utc_ms.is_none() {
+                let n: i64 = self.conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE track_id = ?1"),
+                    [&key],
+                    |r| r.get(0),
+                )?;
+                count += usize::try_from(n).unwrap_or(0);
+                continue;
+            }
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT time FROM {table} WHERE track_id = ?1 ORDER BY seq"
+            ))?;
+            let mut rows = stmt.query([&key])?;
+            while let Some(r) = rows.next()? {
+                if in_range(row_ms(r.get::<_, Option<String>>(0)?)?) {
+                    count += 1;
+                }
+            }
+        }
+        // Pass 2: keep point `i * (count - 1) / (max - 1)` of the range.
+        let keep = max_points.min(count);
+        let mut wanted = (0..keep).map(|i| {
+            if keep == 1 {
+                0
+            } else {
+                i * (count - 1) / (keep - 1)
+            }
+        });
+        let mut next_wanted = wanted.next();
+        let mut out = Vec::with_capacity(keep);
+        let mut index = 0usize;
+        'tables: for table in ["track_points", "track_points2"] {
+            if next_wanted.is_none() {
+                break;
+            }
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT lat, lon, time FROM {table} WHERE track_id = ?1 ORDER BY seq"
+            ))?;
+            let mut rows = stmt.query([&key])?;
+            while let Some(r) = rows.next()? {
+                let ms = row_ms(r.get::<_, Option<String>>(2)?)?;
+                if !in_range(ms) {
+                    continue;
+                }
+                // Several wanted indexes can fall on one point (a short
+                // range): keep each point once.
+                let mut took = false;
+                while next_wanted == Some(index) {
+                    if !took {
+                        out.push((
+                            ms,
+                            LatLon {
+                                lat: r.get(0)?,
+                                lon: r.get(1)?,
+                            },
+                        ));
+                        took = true;
+                    }
+                    next_wanted = wanted.next();
+                }
+                index += 1;
+                if next_wanted.is_none() {
+                    break 'tables;
+                }
+            }
+        }
+        Ok(Some(ThinnedTrack { name, points: out }))
     }
 
     /// Length, count and last point of a track's points after `after_seq`,

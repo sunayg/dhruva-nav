@@ -39,6 +39,8 @@ pub struct Ctl {
     pub hello_version: AtomicU16,
     gate: Mutex<bool>,
     gate_cv: Condvar,
+    /// Handles that came with the last frame that had any.
+    pub fds: Mutex<Vec<std::os::fd::OwnedFd>>,
 }
 
 impl Ctl {
@@ -121,6 +123,7 @@ impl HostLauncher for FakeLauncher {
             hello_version: AtomicU16::new(PROTOCOL_VERSION),
             gate: Mutex::new(false),
             gate_cv: Condvar::new(),
+            fds: Mutex::new(Vec::new()),
         });
         *self.st.live.lock().unwrap() = Some(ctl.clone());
         let (tx, rx) = channel();
@@ -181,9 +184,12 @@ fn pump(stream: UnixStream, ctl: Arc<Ctl>, tx: Sender<ToHost>, seen: Arc<Mutex<V
                 paused = ctl.gate_cv.wait(paused).unwrap();
             }
         }
-        let Ok((msg, _fds)) = read_frame_with_fds::<ToHost>(&stream) else {
+        let Ok((msg, fds)) = read_frame_with_fds::<ToHost>(&stream) else {
             return;
         };
+        if !fds.is_empty() {
+            *ctl.fds.lock().unwrap() = fds;
+        }
         match &msg {
             ToHost::Hello { .. } if ctl.answer_hello.load(Ordering::SeqCst) => {
                 let v = ctl.hello_version.load(Ordering::SeqCst);

@@ -18,6 +18,15 @@
 //!   wakes the supervisor. This is the only link from the engine to plugins:
 //!   `push_fix` and the simulator do what they always did (a `send` on an
 //!   unbounded channel).
+//! - **nav** (`dhruva-plugin-nav`): answers a plugin's reads of marks, routes,
+//!   tracks and variation, one at a time, straight into the host's outbox.
+//!   It reads the engine's second database connection (`aux`) and the
+//!   magnetic model, and what the engine published for plugins
+//!   ([`services::NavPub`]: the active route and the variation setting,
+//!   written where `core` changes them). It never takes `core`. The
+//!   supervisor only hands it a job (a bounded queue; full means "busy").
+//! - **scan** (`dhruva-plugin-scan`): measures plugin data folders every 5 s
+//!   (bounded by entries and depth; a limit hit counts as over quota).
 //! - per host connection: a **reader** (`dhruva-plugin-read`; reads frames,
 //!   hands them to the supervisor through a bounded inbox, then asks the
 //!   launcher why the host ended) and a **writer** (`dhruva-plugin-write`;
@@ -34,6 +43,8 @@ pub(crate) mod install;
 mod launcher;
 mod outbox;
 pub mod package;
+pub mod perms;
+pub mod services;
 mod store;
 mod supervisor;
 pub mod validate;
@@ -46,7 +57,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use dhruva_plugin_protocol::{ColourModeKind, FixData};
+use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus};
 
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
@@ -227,6 +238,11 @@ pub struct StartArgs {
     /// A subscription to the engine's own events.
     pub events: Receiver<EngineEvent>,
     pub emit: Emitter,
+    /// Reads of marks, routes, tracks and variation. `None`: those reads
+    /// are "not available" (tests of the plugin system alone).
+    pub nav: Option<Arc<dyn services::NavSource>>,
+    /// What the engine publishes outside its `core` lock.
+    pub nav_pub: Arc<services::NavPub>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -234,12 +250,42 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// What the engine last said about the boat, published for the supervisor.
-#[derive(Debug, Clone, Default)]
+///
+/// Each part has its own counter, so a change of one never makes a plugin
+/// see another again. Only the events thread writes it; it publishes a new
+/// `Arc` when something changed.
+#[derive(Debug, Clone)]
 pub(crate) struct Snapshot {
     pub fix: Option<FixData>,
-    /// Bumped on every change.
+    pub fix_gen: u64,
+    /// The follow status of the route being followed, if it has one.
+    pub follow: Option<FollowStatus>,
+    pub follow_state: FollowState,
+    pub follow_gen: u64,
+    /// Id of the route being followed.
+    pub active_id: Option<String>,
+    pub active_gen: u64,
+    /// Bumped on every change of any part.
     pub generation: u64,
 }
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            fix: None,
+            fix_gen: 0,
+            follow: None,
+            follow_state: FollowState::Off,
+            follow_gen: 0,
+            active_id: None,
+            active_gen: 0,
+            generation: 0,
+        }
+    }
+}
+
+/// Where plugin log lines go besides standard error (tests).
+pub(crate) type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// State the API reads without waiting for the supervisor.
 pub(crate) struct Shared {
@@ -263,6 +309,13 @@ pub(crate) struct Shared {
     pub install_lock: Mutex<()>,
     /// Layer ids each running plugin offers. Test hook.
     pub offered_layers: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Each running plugin's settings schema, for the settings the person
+    /// saves while it runs.
+    pub schemas: Mutex<BTreeMap<String, String>>,
+    /// Reads of marks, routes, tracks and variation (the engine's).
+    pub nav: Option<Arc<dyn services::NavSource>>,
+    /// Test hook: a second place for plugin log lines.
+    pub log_sink: Mutex<Option<LogSink>>,
 }
 
 /// The plugin system. `Send + Sync`; every method returns without waiting

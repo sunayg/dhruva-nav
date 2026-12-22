@@ -6,7 +6,7 @@ use std::path::Path;
 
 use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES, Permission};
 
-use super::{InstallOffer, PluginInfo, PluginState, PluginStore, PluginsStatus, install};
+use super::{InstallOffer, PluginInfo, PluginState, PluginStore, PluginsStatus, install, services};
 use crate::engine::Engine;
 use crate::error::EngineError;
 
@@ -47,11 +47,22 @@ impl Engine {
         if store.get(id)?.is_none() {
             return Err(EngineError::NotFound);
         }
-        store.set_settings(id, json)?;
+        // A plugin that described its settings gets only what fits the
+        // description, saved in its normal form (defaults filled in).
+        let schema = self
+            .plugin_manager()
+            .and_then(|p| super::lock(&p.shared.schemas).get(id).cloned());
+        let json = match schema {
+            Some(schema) => {
+                services::validate_settings(&schema, json).map_err(EngineError::InvalidInput)?
+            }
+            None => json.to_string(),
+        };
+        store.set_settings(id, &json)?;
         if let Some(p) = self.plugin_manager() {
             // A full command queue only means the running plugin hears of
             // the change at its next load: the store has it.
-            p.settings_changed(id, json.to_string());
+            p.settings_changed(id, json);
         }
         Ok(())
     }
@@ -151,6 +162,21 @@ impl Engine {
         self.plugin_manager()
             .and_then(|p| p.store().cloned())
             .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))
+    }
+
+    /// Changes of the boat's published state seen so far. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_snapshot_generation(&self) -> u64 {
+        self.plugin_manager()
+            .map_or(0, |m| super::lock(&m.shared.snapshot).generation)
+    }
+
+    /// Where plugin log lines go besides standard error. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_set_log_sink(&self, sink: std::sync::Arc<dyn Fn(&str) + Send + Sync>) {
+        if let Some(m) = self.plugin_manager() {
+            *super::lock(&m.shared.log_sink) = Some(sink);
+        }
     }
 
     /// Returns once the supervisor has seen everything sent before and

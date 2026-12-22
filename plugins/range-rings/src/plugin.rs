@@ -22,7 +22,7 @@ const SETTINGS_SCHEMA: &str = r#"{
     "ring_step_nm": {
       "type": "number",
       "title": "Ring step",
-      "unit": "nm",
+      "x-unit": "nm",
       "minimum": 0.1,
       "maximum": 10,
       "default": 1

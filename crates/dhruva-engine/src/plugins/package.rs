@@ -639,7 +639,7 @@ struct RawNetwork {
 /// isolates, soft hyphen, BOM, tags, ...) and the line and paragraph
 /// separators. They would let a name look like a reserved one, or reorder
 /// the text on the install screen.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
         | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
