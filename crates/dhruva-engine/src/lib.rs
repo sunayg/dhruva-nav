@@ -38,7 +38,9 @@ pub use model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, Track, TrackPoint,
     TrackSummary, Waypoint,
 };
-pub use plugins::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
+pub use plugins::{
+    HostKind, InstallOffer, InstallSource, InstalledPlugin, LayerPref, PluginInfo, PluginStore,
+};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 #[doc(hidden)]
 pub use safety_split::SplitStep;

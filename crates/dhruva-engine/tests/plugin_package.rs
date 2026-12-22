@@ -1323,3 +1323,69 @@ fn empty_zip_is_refused() {
         Err(PackageError::BadManifest(_))
     ));
 }
+
+// ---- streaming from a file ----
+
+#[test]
+fn package_file_opens_like_the_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = good("org.example.f", "1.0.0");
+    let p = dir.path().join("a.dhruvaplugin");
+    std::fs::write(&p, &bytes).unwrap();
+    let from_file = dhruva_engine::plugins::package::open_package_file(&p).unwrap();
+    let from_bytes = open_package(&bytes).unwrap();
+    assert_eq!(from_file.manifest, from_bytes.manifest);
+    assert_eq!(from_file.files, from_bytes.files);
+    assert!(dhruva_engine::plugins::package::open_package_file(&dir.path().join("none")).is_err());
+}
+
+#[test]
+fn package_file_refuses_what_the_bytes_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut z = good("org.example.f", "1.0.0");
+    let at = z.len() - 22;
+    z.splice(at..at, [0u8; 7]);
+    let p = dir.path().join("b.dhruvaplugin");
+    std::fs::write(&p, &z).unwrap();
+    assert!(matches!(
+        dhruva_engine::plugins::package::open_package_file(&p),
+        Err(PackageError::BadManifest(_))
+    ));
+    let d = directory_only_zip(100_000, 0);
+    std::fs::write(&p, &d).unwrap();
+    assert_eq!(
+        dhruva_engine::plugins::package::open_package_file(&p).unwrap_err(),
+        PackageError::TooManyEntries
+    );
+}
+
+#[test]
+fn big_listed_files_are_hashed_not_kept() {
+    // A 20 MiB listed file: checked, and not in `files`.
+    let big = vec![7u8; 20 << 20];
+    let m = manifest(
+        "org.example.big",
+        "Big",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT), ("data/big.bin", &big)],
+    );
+    let z = zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("data/big.bin", &big),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("c.dhruvaplugin");
+    std::fs::write(&p, &z).unwrap();
+    let pkg = dhruva_engine::plugins::package::open_package_file(&p).unwrap();
+    assert_eq!(pkg.files.len(), 1);
+    assert!(pkg.files.contains_key("plugin.wasm"));
+    // A flipped byte in it is refused.
+    let mut bad = z.clone();
+    let at = bad.windows(4).position(|w| w == [7, 7, 7, 7]).unwrap();
+    bad[at] = 8;
+    std::fs::write(&p, &bad).unwrap();
+    // (The zip's own checksum or the manifest's hash catches it.)
+    assert!(dhruva_engine::plugins::package::open_package_file(&p).is_err());
+}

@@ -28,7 +28,9 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+mod code;
 mod engine_api;
+pub(crate) mod install;
 mod launcher;
 mod outbox;
 pub mod package;
@@ -36,7 +38,7 @@ mod store;
 mod supervisor;
 pub mod validate;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{ColourModeKind, FixData};
 
+pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
@@ -122,34 +125,23 @@ pub struct PluginsStatus {
     pub skipped: Vec<String>,
 }
 
-/// Gives the supervisor the plugin's code. Task 9 replaces the default with
-/// the package folder and the checked compile cache.
+/// Gives the supervisor the plugin's code and keeps its compile cache
+/// (`code.rs`).
 pub trait PluginCode: Send + Sync {
     /// The component bytes.
     fn wasm(&self, id: &str) -> io::Result<Vec<u8>>;
-    /// Compiled bytes that passed their check, if any.
-    fn compiled(&self, _id: &str) -> Option<Vec<u8>> {
+    /// Compiled bytes that passed their check, for the component with this
+    /// sha256, if any.
+    fn compiled(&self, _id: &str, _wasm_sha256: &[u8; 32]) -> Option<Vec<u8>> {
         None
     }
-    /// The host compiled the plugin; keep the bytes if you can check them.
-    fn store_compiled(&self, _id: &str, _bytes: &[u8]) {}
-}
-
-/// `<root>/<id>/plugin.wasm`.
-pub(crate) struct FolderCode(pub PathBuf);
-
-impl PluginCode for FolderCode {
-    fn wasm(&self, id: &str) -> io::Result<Vec<u8>> {
-        let ok = !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
-            && !id.starts_with('.');
-        if !ok {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad plugin id"));
-        }
-        std::fs::read(self.0.join(id).join("plugin.wasm"))
-    }
+    /// The host compiled the component with this sha256; keep the bytes if
+    /// you can check them later.
+    fn store_compiled(&self, _id: &str, _wasm_sha256: &[u8; 32], _bytes: &[u8]) {}
+    /// Throw the cache of this plugin away (the host died while it loaded).
+    fn discard_compiled(&self, _id: &str) {}
+    /// Throw every cache away.
+    fn clear_compiled(&self) {}
 }
 
 /// Time for the supervisor: monotonic, and in tests moved by hand. Every
@@ -260,6 +252,15 @@ pub(crate) struct Shared {
     /// Pongs handled, for tests.
     pub pongs: AtomicU64,
     pub store: Option<Arc<PluginStore>>,
+    pub time: PluginTime,
+    /// The plugin folders (install, remove, the compile cache).
+    pub files: Option<Arc<code::PackageCode>>,
+    /// Install offers waiting for a yes (`install.rs`).
+    pub offers: Mutex<VecDeque<install::Held>>,
+    /// One install, update or remove at a time.
+    pub install_lock: Mutex<()>,
+    /// Layer ids each running plugin offers. Test hook.
+    pub offered_layers: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 /// The plugin system. `Send + Sync`; every method returns without waiting
@@ -322,6 +323,38 @@ impl PluginManager {
         self.shared
             .inbox
             .push_ctl(supervisor::Cmd::Settings(id.to_string(), json))
+    }
+
+    /// An installed or updated plugin: unload the old one, load the new.
+    pub(crate) fn reload(&self, id: &str) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::Reload(id.to_string()))
+    }
+
+    pub(crate) fn forget(&self, id: &str) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::Remove(id.to_string()))
+    }
+
+    pub(crate) fn turn_off(&self, id: &str) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::TurnOff(id.to_string()))
+    }
+
+    pub(crate) fn set_master(&self, on: bool) -> bool {
+        self.shared.inbox.push_ctl(supervisor::Cmd::Master(on))
+    }
+
+    /// The store changed (a permission was revoked): look again.
+    pub(crate) fn sync(&self) -> bool {
+        self.shared.inbox.push_ctl(supervisor::Cmd::Sync)
+    }
+
+    pub(crate) fn host_memory(&self, kind: HostKind) -> Option<HostMemory> {
+        self.launcher.as_ref().and_then(|l| l.memory(kind))
     }
 
     /// Wait until the supervisor has handled everything sent to it before

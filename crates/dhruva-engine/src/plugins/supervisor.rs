@@ -23,13 +23,16 @@ use dhruva_plugin_protocol::{
     PluginId, Reply, ReqId, Request, ToHost, read_frame_no_fds_measured, write_frame,
 };
 
+use sha2::{Digest as _, Sha256};
+
+use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::outbox::Outbox;
 use super::validate::{self, MAX_TEXT_CHARS};
 use super::{
-    Emitter, FolderCode, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView,
-    PluginCode, PluginEvent, PluginManager, PluginState, PluginStore, PluginTime, PluginsStatus,
-    Shared, Snapshot, StartArgs, lock,
+    Emitter, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView, PluginCode,
+    PluginEvent, PluginManager, PluginState, PluginStore, PluginTime, PluginsStatus, Shared,
+    Snapshot, StartArgs, lock,
 };
 use crate::engine::EngineEvent;
 use crate::position::FixSource;
@@ -116,7 +119,17 @@ fn si(k: HostKind) -> usize {
 pub(crate) enum Cmd {
     Colour(ColourModeKind),
     TurnOn(String),
+    /// The user turned it off (the record already says so).
+    TurnOff(String),
     Settings(String, String),
+    /// Installed or updated: the store has the new record.
+    Reload(String),
+    /// Removed: the store no longer has it.
+    Remove(String),
+    /// The master switch (the store already has its value).
+    Master(bool),
+    /// The store changed (a permission was revoked).
+    Sync,
     /// Answered once everything before it has been handled and the timers
     /// have been looked at. Tests.
     Barrier(Sender<()>),
@@ -335,6 +348,12 @@ struct Plug {
     rate_count: u32,
     last_fix_sent: Option<Duration>,
     snap_seen: u64,
+    /// An update came while the old version was loading: wait for its
+    /// answer, throw it away, then load the new one. (One load at a time
+    /// per plugin, so a late `Loaded` is never taken for the next one's.)
+    reload_pending: bool,
+    /// The sha256 of the component the last `Load` carried.
+    wasm_sha: Option<[u8; 32]>,
 }
 
 impl Plug {
@@ -352,6 +371,8 @@ impl Plug {
             rate_count: 0,
             last_fix_sent: None,
             snap_seen: 0,
+            reload_pending: false,
+            wasm_sha: None,
         }
     }
 
@@ -379,7 +400,7 @@ impl Plug {
 
     /// Should a host be running it?
     fn wanted(&self) -> bool {
-        self.info.on && !matches!(self.state, PluginState::TurnedOff { .. })
+        self.info.on && !matches!(self.state, PluginState::TurnedOff { .. } | PluginState::Off)
     }
 
     /// Does it have a call running (a call in flight, or a load: init runs
@@ -398,6 +419,7 @@ impl Plug {
         self.queue = PQueue::default();
         self.last_fix_sent = None;
         self.snap_seen = 0;
+        self.reload_pending = false;
     }
 }
 
@@ -477,6 +499,8 @@ struct Sup {
     next_call: u64,
     next_generation: u64,
     foreground: bool,
+    /// The master switch.
+    master: bool,
     colour: Option<ColourModeKind>,
     unclear: VecDeque<Duration>,
     barriers: Vec<Sender<()>>,
@@ -522,6 +546,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
             }
         },
     }
+    let files = store
+        .as_ref()
+        .map(|s| Arc::new(PackageCode::new(data_dir.join("plugins"), s.clone())));
     let shared = Arc::new(Shared {
         inbox: Inbox::new(),
         states: Mutex::new(BTreeMap::new()),
@@ -532,6 +559,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         supervised: AtomicBool::new(false),
         pongs: AtomicU64::new(0),
         store: store.clone(),
+        time: time.clone(),
+        files: files.clone(),
+        offers: Mutex::new(std::collections::VecDeque::new()),
+        install_lock: Mutex::new(()),
+        offered_layers: Mutex::new(BTreeMap::new()),
     });
     {
         let s = shared.clone();
@@ -542,9 +574,19 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         // `events` is dropped: the engine stops sending to it.
         return manager;
     };
-    let code: Arc<dyn PluginCode> = hooks
-        .code
-        .unwrap_or_else(|| Arc::new(FolderCode(data_dir.join("plugins"))));
+    let code: Arc<dyn PluginCode> = match (hooks.code, &files) {
+        (Some(c), _) => c,
+        (None, Some(f)) => f.clone(),
+        (None, None) => return manager,
+    };
+
+    // Finish or undo an install that a crash cut short. No install runs
+    // yet, so nothing is being written.
+    if let Some(f) = &files {
+        for row in store.list() {
+            f.recover(&row.id);
+        }
+    }
 
     let sh = shared.clone();
     let spawned = std::thread::Builder::new()
@@ -620,6 +662,7 @@ impl Sup {
             next_call: 1,
             next_generation: 0,
             foreground: true,
+            master: true,
             colour: None,
             unclear: VecDeque::new(),
             barriers: Vec::new(),
@@ -630,6 +673,7 @@ impl Sup {
         }
         lock(&sup.shared.status).skipped = skipped.into_iter().map(|(id, _)| id).collect();
         let master = sup.store.master_on();
+        sup.master = master;
         for info in list {
             let state = if info.on && master {
                 PluginState::Starting
@@ -761,6 +805,9 @@ impl Sup {
             return;
         }
         p.state = state.clone();
+        if state != PluginState::Running {
+            lock(&self.shared.offered_layers).remove(id);
+        }
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
@@ -1071,7 +1118,8 @@ impl Sup {
                 return;
             }
         };
-        let compiled = self.code.compiled(id);
+        let wasm_sha: [u8; 32] = Sha256::digest(&wasm).into();
+        let compiled = self.code.compiled(id, &wasm_sha);
         let first_run = compiled.is_none();
         let settings_json = self.store.settings(id).unwrap_or_else(|| "{}".to_string());
         let p = &self.plugs[id];
@@ -1096,6 +1144,7 @@ impl Sup {
         if let Some(p) = self.plugs.get_mut(id) {
             p.reset_runtime();
             p.load_sent_at = Some(now);
+            p.wasm_sha = Some(wasm_sha);
         }
         self.set_state(id, PluginState::Starting);
     }
@@ -1244,6 +1293,12 @@ impl Sup {
         let Some(p) = self.plugs.get(id) else {
             return;
         };
+        if p.reload_pending && p.load_sent_at.is_some() {
+            // The answer for the version that was replaced: nothing in it
+            // (the compiled bytes least of all) belongs to the new one.
+            self.reload_after_stale_answer(kind, id);
+            return;
+        }
         match (&p.state, p.load_sent_at) {
             (PluginState::Starting, Some(_)) => {}
             // A plugin that was turned off or stopped meanwhile: late.
@@ -1255,9 +1310,11 @@ impl Sup {
                 return;
             }
         }
-        if let Some(bytes) = &compiled {
-            self.code.store_compiled(id, bytes);
+        if let (Some(bytes), Some(sha)) = (&compiled, p.wasm_sha) {
+            self.code.store_compiled(id, &sha, bytes);
         }
+        let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
+        lock(&self.shared.offered_layers).insert(id.to_string(), layers);
         let colour = self.colour;
         let held = {
             let p = self.plugs.get_mut(id).expect("checked above");
@@ -1283,6 +1340,10 @@ impl Sup {
         let Some(p) = self.plugs.get(id) else {
             return;
         };
+        if p.reload_pending && p.load_sent_at.is_some() {
+            self.reload_after_stale_answer(kind, id);
+            return;
+        }
         match p.state {
             PluginState::Starting => {}
             // After a `Fault` (already stopped), or late: nothing to add.
@@ -1468,6 +1529,17 @@ impl Sup {
             s.closing = false;
             s.hello = false;
         }
+        // The host ended while it compiled or loaded these: their cache may be
+        // what killed it. It is thrown away and rebuilt on the next load.
+        let loading_now: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.kind() == kind && p.load_sent_at.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &loading_now {
+            self.code.discard_compiled(id);
+        }
         for p in self.plugs.values_mut().filter(|p| p.kind() == kind) {
             p.reset_runtime();
         }
@@ -1590,6 +1662,120 @@ impl Sup {
                 }
             }
             Cmd::TurnOn(id) => self.turn_on(&id),
+            Cmd::TurnOff(id) => self.user_off(&id),
+            Cmd::Reload(id) => self.reload(&id),
+            Cmd::Remove(id) => self.forget(&id),
+            Cmd::Master(on) => self.set_master(on),
+            Cmd::Sync => self.sync_plugins(),
+        }
+    }
+
+    /// Tell the host to drop a plugin, if one is up.
+    fn unload(&self, kind: HostKind, id: &str) {
+        if self.slots[si(kind)].hello {
+            self.send(
+                kind,
+                ToHost::Unload {
+                    plugin: PluginId(id.to_string()),
+                },
+            );
+        }
+    }
+
+    /// An install or an update: the old version goes first, then the new
+    /// one loads (both messages take the same queue, so in this order).
+    fn reload(&mut self, id: &str) {
+        let old = self.plugs.get(id).map(|p| p.kind());
+        self.sync_plugins();
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        if p.load_sent_at.is_some() {
+            p.reload_pending = true;
+            return;
+        }
+        let new_kind = p.kind();
+        let wanted = p.info.on && self.master;
+        p.reset_runtime();
+        if let Some(old) = old {
+            self.unload(old, id);
+        }
+        if !wanted {
+            self.set_state(id, PluginState::Off);
+            return;
+        }
+        self.set_state(id, PluginState::Starting);
+        self.slots[si(new_kind)].loading_deaths = 0;
+        if self.slots[si(new_kind)].hello {
+            let now = self.now();
+            self.send_load(id, now);
+        }
+    }
+
+    /// The answer of a replaced version arrived: drop it, load the new one.
+    fn reload_after_stale_answer(&mut self, kind: HostKind, id: &str) {
+        let wanted = self.plugs.get(id).is_some_and(|p| p.info.on) && self.master;
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.reset_runtime();
+        }
+        self.unload(kind, id);
+        if !wanted {
+            self.set_state(id, PluginState::Off);
+            return;
+        }
+        let now = self.now();
+        self.send_load(id, now);
+    }
+
+    fn forget(&mut self, id: &str) {
+        let Some(p) = self.plugs.remove(id) else {
+            return;
+        };
+        self.unload(p.kind(), id);
+        lock(&self.shared.states).remove(id);
+        lock(&self.shared.offered_layers).remove(id);
+        self.emit(PluginEvent::StateChanged { id: id.to_string() });
+    }
+
+    fn user_off(&mut self, id: &str) {
+        self.sync_plugins();
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let kind = p.kind();
+        p.info.on = false;
+        p.reset_runtime();
+        self.unload(kind, id);
+        self.set_state(id, PluginState::Off);
+    }
+
+    fn set_master(&mut self, on: bool) {
+        self.master = on;
+        self.sync_plugins();
+        let ids: Vec<String> = self.plugs.keys().cloned().collect();
+        for id in ids {
+            let Some(p) = self.plugs.get_mut(&id) else {
+                continue;
+            };
+            let kind = p.kind();
+            if !on {
+                let was = matches!(
+                    p.state,
+                    PluginState::Starting | PluginState::Running | PluginState::Stopped { .. }
+                );
+                if was {
+                    p.reset_runtime();
+                    self.unload(kind, &id);
+                    self.set_state(&id, PluginState::Off);
+                }
+            } else if p.info.on && p.state == PluginState::Off {
+                p.reset_runtime();
+                self.set_state(&id, PluginState::Starting);
+                if self.slots[si(kind)].hello {
+                    let now = self.now();
+                    self.send_load(&id, now);
+                }
+            }
         }
     }
 
@@ -1615,6 +1801,11 @@ impl Sup {
         if let Some(p) = self.plugs.get_mut(id) {
             p.info.on = true;
             p.reset_runtime();
+        }
+        if !self.master {
+            // Saved as on; it starts when the master switch is turned on.
+            self.set_state(id, PluginState::Off);
+            return;
         }
         self.set_state(id, PluginState::Starting);
         let s = &mut self.slots[si(kind)];

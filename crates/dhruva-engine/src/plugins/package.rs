@@ -23,7 +23,9 @@
 //! key has to come with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read};
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::path::Path;
 
 use base64::Engine as _;
 use blake2::{Blake2b512, Digest};
@@ -203,8 +205,8 @@ pub struct Package {
     pub manifest: Manifest,
     /// The exact bytes of `plugin.toml` (what the signature covers).
     pub manifest_bytes: Vec<u8>,
-    /// Every file but `plugin.toml` and the signature files; includes
-    /// `plugin.wasm`.
+    /// The files kept in memory: only `plugin.wasm`. Every other listed
+    /// file was hashed as it streamed and dropped.
     pub files: BTreeMap<String, Vec<u8>>,
     /// `plugin.toml.minisig`, if present.
     pub signature: Option<Vec<u8>>,
@@ -288,20 +290,31 @@ const MAX_DIRECTORY_BYTES: u64 = 1024 * 1024;
 
 /// Read the end-of-central-directory record ourselves before the zip crate
 /// loads the whole directory: no comment, no zip64, at most 64 entries, a
-/// directory of at most 1 MiB that ends exactly at the record.
-fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
-    const EOCD: usize = 22;
-    let Some(start) = bytes.len().checked_sub(EOCD) else {
+/// directory of at most 1 MiB that ends exactly at the record. Reads only
+/// the last 64 KiB and a few bytes at the directory offset, by seeking.
+/// Returns the directory's offset and size.
+fn check_end_record<R: Read + Seek>(r: &mut R, len: u64) -> Result<(u64, u64), PackageError> {
+    const EOCD: u64 = 22;
+    let io = |e: std::io::Error| bad(format!("cannot read the package: {e}"));
+    let Some(start) = len.checked_sub(EOCD) else {
         return Err(bad("not a valid package file: too short"));
     };
-    let r = &bytes[start..];
-    if r[..4] != [0x50, 0x4b, 0x05, 0x06] {
+    // The zip crate falls back to an earlier end record when ours does not
+    // check out, and a fake zip64 one there would make it load millions of
+    // entries. Any other end record or zip64 signature near the end is
+    // refused, wherever it sits.
+    let tail_from = len.saturating_sub(64 * 1024 + EOCD);
+    let mut tail = vec![0u8; (len - tail_from) as usize];
+    r.seek(SeekFrom::Start(tail_from)).map_err(io)?;
+    r.read_exact(&mut tail).map_err(io)?;
+    let rec = &tail[(start - tail_from) as usize..];
+    if rec[..4] != [0x50, 0x4b, 0x05, 0x06] {
         return Err(bad(
             "not a valid package file: no end record (a zip comment is not allowed)",
         ));
     }
-    let u16_at = |i: usize| u16::from_le_bytes([r[i], r[i + 1]]);
-    let u32_at = |i: usize| u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+    let u16_at = |i: usize| u16::from_le_bytes([rec[i], rec[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes([rec[i], rec[i + 1], rec[i + 2], rec[i + 3]]);
     let (disk, cd_disk, on_disk, total) = (u16_at(4), u16_at(6), u16_at(8), u16_at(10));
     let (size, offset, comment) = (u32_at(12), u32_at(16), u16_at(20));
     if total as usize > MAX_ENTRIES || on_disk as usize > MAX_ENTRIES {
@@ -319,24 +332,21 @@ fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
     if u64::from(size) > MAX_DIRECTORY_BYTES {
         return Err(PackageError::TooBig);
     }
-    if u64::from(offset) + u64::from(size) != start as u64 {
+    if u64::from(offset) + u64::from(size) != start {
         return Err(bad(
             "not a valid package file: the directory does not end at the end record",
         ));
     }
-    if bytes.get(offset as usize..offset as usize + 4) != Some(&[0x50, 0x4b, 0x01, 0x02][..]) {
+    let mut sig = [0u8; 4];
+    r.seek(SeekFrom::Start(u64::from(offset))).map_err(io)?;
+    if r.read_exact(&mut sig).is_err() || sig != [0x50, 0x4b, 0x01, 0x02] {
         return Err(bad(
             "not a valid package file: no directory at the directory offset",
         ));
     }
-    // The zip crate falls back to an earlier end record when ours does not
-    // check out, and a fake zip64 one there would make it load millions of
-    // entries. Any other end record or zip64 signature near the end is
-    // refused, wherever it sits.
-    let tail_from = bytes.len().saturating_sub(64 * 1024 + EOCD);
-    for (i, w) in bytes[tail_from..].windows(4).enumerate() {
+    for (i, w) in tail.windows(4).enumerate() {
         let hit = match w {
-            [0x50, 0x4b, 0x05, 0x06] => tail_from + i != start,
+            [0x50, 0x4b, 0x05, 0x06] => tail_from + i as u64 != start,
             [0x50, 0x4b, 0x06, 0x07] | [0x50, 0x4b, 0x06, 0x06] => true,
             _ => false,
         };
@@ -346,28 +356,79 @@ fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
             ));
         }
     }
-    Ok(())
+    Ok((u64::from(offset), u64::from(size)))
 }
 
-/// Check a package and read it into memory. The signature is not checked
-/// here: see [`verify`].
+/// The central directory, for the duplicate-name message only.
+fn read_directory<R: Read + Seek>(r: &mut R, offset: u64, size: u64) -> Vec<u8> {
+    let mut buf = vec![0u8; size as usize];
+    if r.seek(SeekFrom::Start(offset)).is_ok() && r.read_exact(&mut buf).is_ok() {
+        buf
+    } else {
+        Vec::new()
+    }
+}
+
+/// Hash `limit` bytes at most from a zip entry without keeping them. Returns
+/// the digest and the byte count; more than `limit` is an error.
+fn hash_bounded<R: Read>(mut r: R, limit: u64) -> Result<([u8; 32], u64), PackageError> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n: u64 = 0;
+    loop {
+        let k = r
+            .read(&mut buf)
+            .map_err(|e| bad(format!("cannot read the package: {e}")))?;
+        if k == 0 {
+            break;
+        }
+        n += k as u64;
+        if n > limit {
+            return Err(PackageError::TooBig);
+        }
+        h.update(&buf[..k]);
+    }
+    Ok((h.finalize().into(), n))
+}
+
+/// Check a package held in memory (tests, small files). Same checks as
+/// [`open_package_file`].
 pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
     if bytes.len() > MAX_PACKAGE_BYTES {
         return Err(PackageError::TooBig);
     }
-    check_end_record(bytes)?;
-    let mut zip = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| bad(format!("not a valid package file: {e}")))?;
+    open_reader(Cursor::new(bytes), bytes.len() as u64)
+}
+
+/// Check a package file without reading it whole: the end record is read by
+/// seeking, every listed file is hashed as it streams, and only the manifest,
+/// the signature files and `plugin.wasm` stay in memory. The signature is
+/// not checked here: see [`verify`].
+pub fn open_package_file(path: &Path) -> Result<Package, PackageError> {
+    let f = File::open(path).map_err(|e| bad(format!("cannot open the package: {e}")))?;
+    let len = f
+        .metadata()
+        .map_err(|e| bad(format!("cannot read the package: {e}")))?
+        .len();
+    if len > MAX_PACKAGE_BYTES as u64 {
+        return Err(PackageError::TooBig);
+    }
+    open_reader(f, len)
+}
+
+fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, PackageError> {
+    let (dir_offset, dir_size) = check_end_record(&mut file, len)?;
+    let mut zip =
+        ZipArchive::new(file).map_err(|e| bad(format!("not a valid package file: {e}")))?;
     if zip.len() > MAX_ENTRIES {
         return Err(PackageError::TooManyEntries);
     }
     // The reader keeps one of two entries with the same name and drops the
     // other; another unzip tool might keep the other one. Refuse the file.
     if zip.has_duplicate_names() {
-        return Err(PackageError::Duplicate(duplicate_name(
-            bytes,
-            zip.central_directory_start(),
-        )));
+        let mut inner = zip.into_inner();
+        let dir = read_directory(&mut inner, dir_offset, dir_size);
+        return Err(PackageError::Duplicate(duplicate_name(&dir, 0)));
     }
 
     // Pass 1: names, kinds and declared sizes. Nothing is decompressed.
@@ -412,13 +473,10 @@ pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
     }
 
     // Everything read below counts against what is left of the budget.
-    let mut budget = MAX_UNPACKED_BYTES;
-    let mut read = |zip: &mut ZipArchive<Cursor<&[u8]>>,
-                    name: &str,
-                    cap: u64|
-     -> Result<Vec<u8>, PackageError> {
+    let budget = std::cell::Cell::new(MAX_UNPACKED_BYTES);
+    let read = |zip: &mut ZipArchive<R>, name: &str, cap: u64| -> Result<Vec<u8>, PackageError> {
         let e = &entries[name];
-        let limit = e.size.min(cap).min(budget);
+        let limit = e.size.min(cap).min(budget.get());
         let f = zip
             .by_index(e.index)
             .map_err(|er| bad(format!("cannot read {name}: {er}")))?;
@@ -427,7 +485,7 @@ pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
         if data.len() as u64 != e.size {
             return Err(bad(format!("{name} is shorter than its header says")));
         }
-        budget -= data.len() as u64;
+        budget.set(budget.get() - data.len() as u64);
         Ok(data)
     };
 
@@ -469,17 +527,29 @@ pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
 
     let mut files = BTreeMap::new();
     for (name, want) in &manifest.files {
-        let cap = if name == WASM {
-            MAX_WASM_BYTES
-        } else {
-            MAX_UNPACKED_BYTES
-        };
-        let data = read(&mut zip, name, cap)?;
-        let got: [u8; 32] = Sha256::digest(&data).into();
+        if name == WASM {
+            let data = read(&mut zip, name, MAX_WASM_BYTES)?;
+            let got: [u8; 32] = Sha256::digest(&data).into();
+            if &got != want {
+                return Err(PackageError::HashMismatch(name.clone()));
+            }
+            files.insert(name.clone(), data);
+            continue;
+        }
+        // Any other file is hashed as it streams and dropped.
+        let e = &entries[name.as_str()];
+        let limit = e.size.min(budget.get());
+        let f = zip
+            .by_index(e.index)
+            .map_err(|er| bad(format!("cannot read {name}: {er}")))?;
+        let (got, n) = hash_bounded(f, limit)?;
+        if n != e.size {
+            return Err(bad(format!("{name} is shorter than its header says")));
+        }
+        budget.set(budget.get() - n);
         if &got != want {
             return Err(PackageError::HashMismatch(name.clone()));
         }
-        files.insert(name.clone(), data);
     }
 
     if manifest.api.major != SUPPORTED_API.major {
@@ -622,6 +692,11 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
         out[i] = (hi * 16 + lo) as u8;
     }
     Some(out)
+}
+
+/// Parse a `plugin.toml` the engine kept from an install.
+pub fn read_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
+    parse_manifest(bytes)
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {

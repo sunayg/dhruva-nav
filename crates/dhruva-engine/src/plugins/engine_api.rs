@@ -2,9 +2,11 @@
 
 //! The plugin methods of [`Engine`].
 
-use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES};
+use std::path::Path;
 
-use super::{PluginState, PluginStore, PluginsStatus};
+use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES, Permission};
+
+use super::{InstallOffer, PluginInfo, PluginState, PluginStore, PluginsStatus, install};
 use crate::engine::Engine;
 use crate::error::EngineError;
 
@@ -64,6 +66,74 @@ impl Engine {
             Some(p) if p.turn_on(id) => Ok(()),
             _ => Err(EngineError::InvalidInput("plugins are busy".into())),
         }
+    }
+
+    /// Check a package file and describe it for the install screen. The
+    /// file is read in a stream and never held whole. The offer waits
+    /// 10 minutes; at most 4 wait at once.
+    pub fn plugin_inspect(&self, path: &Path) -> Result<InstallOffer> {
+        let mgr = self.plugin_mgr()?;
+        install::inspect(&mgr, path)
+    }
+
+    /// Install or update what `plugin_inspect` offered. A different author
+    /// key installs only with `accept_new_key`; a version that is not newer
+    /// never installs.
+    pub fn plugin_install(&self, token: u64, turn_on: bool, accept_new_key: bool) -> Result<()> {
+        let mgr = self.plugin_mgr()?;
+        install::install(&mgr, token, turn_on, accept_new_key)
+    }
+
+    /// Delete a plugin, its settings, its files and its compiled code. Its
+    /// author key is kept.
+    pub fn plugin_remove(&self, id: &str) -> Result<()> {
+        let mgr = self.plugin_mgr()?;
+        install::remove(&mgr, id)
+    }
+
+    pub fn plugin_set_on(&self, id: &str, on: bool) -> Result<()> {
+        let mgr = self.plugin_mgr()?;
+        install::set_on(&mgr, id, on)
+    }
+
+    /// Every installed plugin, for Settings → Plugins.
+    pub fn plugins(&self) -> Vec<PluginInfo> {
+        self.plugin_mgr()
+            .map(|m| install::list(&m))
+            .unwrap_or_default()
+    }
+
+    /// The master switch.
+    pub fn plugins_set_master(&self, on: bool) {
+        if let Ok(m) = self.plugin_mgr() {
+            install::set_master(&m, on);
+        }
+    }
+
+    pub fn plugin_revoke(&self, id: &str, p: Permission, revoked: bool) -> Result<()> {
+        let mgr = self.plugin_mgr()?;
+        install::revoke(&mgr, id, p, revoked)
+    }
+
+    /// Delete every compile cache; plugins compile again at their next load.
+    pub fn plugins_clear_compiled(&self) {
+        if let Ok(m) = self.plugin_mgr() {
+            install::clear_compiled(&m);
+        }
+    }
+
+    /// Layer ids a running plugin offers. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_offered_layers(&self, id: &str) -> Vec<String> {
+        self.plugin_manager()
+            .and_then(|m| super::lock(&m.shared.offered_layers).get(id).cloned())
+            .unwrap_or_default()
+    }
+
+    fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {
+        self.plugin_manager()
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))
     }
 
     fn plugin_store(&self) -> Result<std::sync::Arc<PluginStore>> {
