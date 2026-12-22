@@ -638,6 +638,69 @@ mod tests {
     }
 
     #[test]
+    fn the_new_widgets_are_checked_like_the_old_ones() {
+        let node = |kind| panel(UiNode::new("v", kind, vec![]));
+        let row = |c: Cell| UiKind::DataTable {
+            columns: vec!["a".into()],
+            rows: vec![vec![c]],
+        };
+        // A table of good cells passes; a cell with NaN or off the globe
+        // does not.
+        for good in [
+            Cell::Number(1.5, Quantity::SpeedMs),
+            Cell::Time(5),
+            Cell::Position(ll(10.0, -179.0)),
+            Cell::Text("x".into()),
+        ] {
+            assert!(!refused(&node(row(good))));
+        }
+        assert!(refused(&node(row(Cell::Number(f64::NAN, Quantity::Count)))));
+        assert!(refused(&node(row(Cell::Position(ll(91.0, 0.0))))));
+        assert!(refused(&node(row(Cell::Position(ll(0.0, f64::INFINITY))))));
+        // Too many rows or columns, for a tree built another way.
+        assert!(refused(&node(UiKind::DataTable {
+            columns: vec![],
+            rows: vec![vec![]; MAX_TABLE_ROWS + 1],
+        })));
+        assert!(refused(&node(UiKind::DataTable {
+            columns: vec![String::new(); MAX_TABLE_COLUMNS + 1],
+            rows: vec![],
+        })));
+        assert!(refused(&node(UiKind::DataChart {
+            kind: ChartKind::Line,
+            x: Axis::Time,
+            y: Quantity::HeightM,
+            series: vec![Series {
+                name: "s".into(),
+                points: vec![(f64::NAN, 0.0)]
+            }]
+        })));
+        // A box: any west and east on the globe, even west above east (it
+        // crosses 180 degrees); south above north, NaN or off the globe, no.
+        let area = |s, w, n, e| {
+            node(UiKind::Area {
+                label: "a".into(),
+                at: Some(GeoBox {
+                    south_deg: s,
+                    west_deg: w,
+                    north_deg: n,
+                    east_deg: e,
+                }),
+            })
+        };
+        assert!(!refused(&area(-1.0, 10.0, 1.0, 20.0)));
+        assert!(!refused(&area(-1.0, 179.0, 1.0, -179.0)));
+        assert!(refused(&area(2.0, 0.0, 1.0, 1.0)));
+        assert!(refused(&area(0.0, 0.0, 91.0, 1.0)));
+        assert!(refused(&area(0.0, -181.0, 1.0, 1.0)));
+        assert!(refused(&area(f64::NAN, 0.0, 1.0, 1.0)));
+        assert!(!refused(&node(UiKind::Area {
+            label: "a".into(),
+            at: None
+        })));
+    }
+
+    #[test]
     fn reads_have_finite_positions_and_proposals_are_left_to_drafts() {
         let route = |p| {
             req(Request::Propose(DraftProposal {

@@ -932,3 +932,62 @@ fn data_table_limits_hold_on_decode() {
         ));
     }
 }
+
+#[test]
+fn every_permission_and_event_kind_fits_the_caps() {
+    // A plugin granted everything and wanting every event must decode: the
+    // caps (16) leave room for the cases added before 1.0.
+    let all_perms = vec![
+        Permission::Position,
+        Permission::RoutesRead,
+        Permission::Notices,
+        Permission::Propose,
+        Permission::Files,
+        Permission::Network,
+        Permission::FieldsRead,
+        Permission::ChartQuery,
+    ];
+    let all_wants = vec![
+        EventKind::Fix,
+        EventKind::ActiveRoute,
+        EventKind::Follow,
+        EventKind::ColourMode,
+        EventKind::SettingsChanged,
+        EventKind::Paused,
+        EventKind::Resumed,
+        EventKind::DraftResult,
+        EventKind::ChartTime,
+        EventKind::FieldsChanged,
+    ];
+    assert!(all_perms.len() <= MAX_PERMISSIONS && all_wants.len() <= MAX_WANTS);
+    let ToHost::Load {
+        plugin,
+        wasm,
+        compiled,
+        limits,
+        first_run,
+        settings_json,
+        data_dir,
+        ..
+    } = load_msg(None)
+    else {
+        unreachable!()
+    };
+    round_trip(ToHost::Load {
+        plugin,
+        wasm,
+        compiled,
+        limits,
+        first_run,
+        settings_json,
+        permissions: all_perms,
+        data_dir,
+    });
+    let mut o = offers();
+    o.wants = all_wants;
+    round_trip(FromHost::Loaded {
+        plugin: id("org.example.rings"),
+        offers: o,
+        compiled: None,
+    });
+}

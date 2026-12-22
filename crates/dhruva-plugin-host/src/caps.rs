@@ -439,6 +439,38 @@ mod tests {
         };
         assert!(check_request(&mut r).is_ok());
         assert!(frame_decodes(&r));
+        // A data table at its limits, of the cheapest cells on the wire and
+        // the dearest in memory.
+        for cell in [p::Cell::Time(0), p::Cell::Text(String::new())] {
+            let table = p::UiNode::new(
+                "t",
+                p::UiKind::DataTable {
+                    columns: vec![String::new(); p::MAX_TABLE_COLUMNS],
+                    rows: vec![vec![cell.clone(); p::MAX_TABLE_COLUMNS]; p::MAX_TABLE_ROWS],
+                },
+                vec![],
+            );
+            let mut r = p::Request::SetPanel {
+                panel: "main".into(),
+                tree: table,
+            };
+            assert!(check_request(&mut r).is_ok());
+            assert!(frame_decodes(&r), "500 x 64 data table of {cell:?}");
+        }
+        // One row over is refused here, before anything is sent, as a
+        // plain error for the plugin (no strike).
+        let data_table = |rows: usize| {
+            vec![w::UiFlatNode {
+                id: "t".into(),
+                kind: w::UiKind::DataTable(w::UiDataTable {
+                    columns: vec![],
+                    rows: vec![vec![]; rows],
+                }),
+                child_count: 0,
+            }]
+        };
+        assert!(flat_to_tree(data_table(p::MAX_TABLE_ROWS)).is_ok());
+        assert!(flat_to_tree(data_table(p::MAX_TABLE_ROWS + 1)).is_err());
         // A layer with the most features.
         let feature = p::Feature {
             id: None,

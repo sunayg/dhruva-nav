@@ -809,5 +809,76 @@ void main() {
       expect(find.text('Panel body'), findsOneWidget);
       expect(find.text('Range rings'), findsWidgets);
     });
+
+    // The chart is really drawn on: beside the chart the panel stays; in a
+    // sheet it closes while the box is drawn and the answer still reaches
+    // the plugin.
+    for (final wide in [true, false]) {
+      testWidgets(
+        'drawing an area on the chart sends the box, ${wide ? 'beside the chart' : 'from a sheet'}',
+        (tester) async {
+          await pumpChart(
+            tester,
+            wide ? const Size(1000, 800) : const Size(500, 900),
+            UiSize.compact,
+          );
+          api.panels[(ringsId, _panel)] = n(
+            'root',
+            UiKindDto.column,
+            children: [n('a', UiKindDto.area, label: 'Routing area')],
+          );
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Range rings'));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(Key(wide ? 'pluginSidePanel' : 'pluginPanelSheet')),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const Key('areaDraw_a')));
+          await tester.pumpAndSettle();
+          // The chart shows the box with its two corners, and the bar.
+          expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
+          expect(find.byKey(const Key('areaCorner1')), findsOneWidget);
+          expect(find.byKey(const Key('areaEditCorners')), findsOneWidget);
+          if (!wide) {
+            expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+          }
+          await tester.tap(find.byKey(const Key('areaDoneButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('areaCorner0')), findsNothing);
+          final sent = api.uiActions.last;
+          expect(sent.node, 'a');
+          expect(sent.action.kind, UiActionKind.setArea);
+          final box = sent.action.area!;
+          expect(box.south, lessThan(box.north));
+          expect(box.west.abs(), lessThanOrEqualTo(180));
+          expect(box.east.abs(), lessThanOrEqualTo(180));
+          // The sheet is back, and the panel with it.
+          if (!wide) {
+            expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+          }
+        },
+      );
+    }
+
+    testWidgets('Cancel while drawing an area sends nothing', (tester) async {
+      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Routing area')],
+      );
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaCancelButton')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('areaCorner0')), findsNothing);
+      expect(api.uiActions, isEmpty);
+    });
   });
 }
