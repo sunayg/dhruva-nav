@@ -17,8 +17,9 @@ const _warningTitle = 'Nobody vouches for this file';
 const _warningBody =
     'This plugin is not signed. Install it only if you trust where it came '
     'from. It will be able to:';
-const _differentAuthor =
-    'This is signed by a different author than the version you have.';
+const _differentBody =
+    'This update is signed by a different author than the version you have. '
+    'Install it only if you trust where it came from. It will be able to:';
 const _fingerprint = 'a1b2 c3d4 e5f6 0718 293a 4b5c 6d7e 8f90';
 
 void main() {
@@ -77,7 +78,7 @@ void main() {
 
     expect(find.text(_warningTitle), findsOneWidget);
     expect(find.text(_warningBody), findsOneWidget);
-    expect(find.text(_differentAuthor), findsNothing);
+    expect(find.text(_differentBody), findsNothing);
     // The permissions, in plain words with the plugin's reason.
     expect(find.text('Know where your boat is'), findsOneWidget);
     expect(find.text('Reason for position'), findsOneWidget);
@@ -185,7 +186,7 @@ void main() {
     );
     await show(tester, v, offer);
     expect(find.text(_warningTitle), findsOneWidget);
-    expect(find.text(_differentAuthor), findsNothing);
+    expect(find.text(_differentBody), findsNothing);
     expect(find.text('Show notices'), findsOneWidget);
     expect(find.text('Know where your boat is'), findsNothing);
     expectFloor(tester, v.floor, 'unsigned update');
@@ -206,7 +207,9 @@ void main() {
       await api.pluginInspect(Uint8List(3));
       await show(tester, v, offer);
       expect(find.text(_warningTitle), findsOneWidget);
-      expect(find.text(_differentAuthor), findsOneWidget);
+      expect(find.text(_differentBody), findsOneWidget);
+      expect(find.text(_warningBody), findsNothing);
+      expect(find.textContaining('not signed'), findsNothing);
       expect(find.textContaining(_fingerprint), findsOneWidget);
       expect(
         api.installs,
@@ -225,6 +228,42 @@ void main() {
       expect(result, InstallResult.installed);
     },
   );
+
+  eachVariant('a different author update lists every permission and host', (
+    tester,
+    v,
+  ) async {
+    // Nothing is "new", but the new author gets all of it.
+    final offer = offerOf(
+      trust: TrustDto.differentKey,
+      signed: true,
+      fingerprint: _fingerprint,
+      manifest: manifestOf(
+        permissions: [PermissionDto.position, PermissionDto.network],
+        hosts: ['api.example.org'],
+      ),
+      newPermissions: [],
+      newHosts: [],
+    );
+    await show(tester, v, offer);
+    expect(find.text('No new permissions.'), findsNothing);
+    expect(find.text('Know where your boat is'), findsOneWidget);
+    expect(find.text('Reason for position'), findsOneWidget);
+    expect(find.text('Use the internet'), findsOneWidget);
+    expect(find.text('api.example.org'), findsOneWidget);
+    expect(
+      find.text("It can send your boat's position to: api.example.org"),
+      findsOneWidget,
+    );
+    final install = find.byKey(const Key('installButton'));
+    await tester.scrollUntilVisible(install, 200);
+    expect(
+      tester.getTopLeft(find.text('Know where your boat is')).dy,
+      lessThan(tester.getTopLeft(install).dy),
+    );
+    expectFloor(tester, v.floor, 'different key, all permissions');
+    await expectNoWhite(tester, v);
+  });
 
   eachVariant('position and network line shown', (tester, v) async {
     await show(tester, v, offerOf(signed: true, fingerprint: _fingerprint));

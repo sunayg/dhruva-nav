@@ -27,8 +27,9 @@ const unsignedTitle = 'Nobody vouches for this file';
 const unsignedBody =
     'This plugin is not signed. Install it only if you trust where it came '
     'from. It will be able to:';
-const differentAuthor =
-    'This is signed by a different author than the version you have.';
+const differentAuthorBody =
+    'This update is signed by a different author than the version you have. '
+    'Install it only if you trust where it came from. It will be able to:';
 
 class InstallScreen extends StatefulWidget {
   const InstallScreen({super.key, required this.api, required this.offer});
@@ -89,7 +90,13 @@ class _InstallScreenState extends State<InstallScreen> {
     final downgrade = _offer.trust == TrustDto.downgrade;
     final update = _offer.trust != TrustDto.newPlugin;
     final reasons = {for (final p in m.permissions) p.permission: p.reason};
-    final hosts = _offer.newHosts;
+    // A new author takes over everything the manifest asks for, so a
+    // different-key update lists all of it, not only what is new.
+    final other = _offer.trust == TrustDto.differentKey;
+    final permissions = other
+        ? [for (final p in m.permissions) p.permission]
+        : _offer.newPermissions;
+    final hosts = other ? m.hosts : _offer.newHosts;
     final fingerprint = _offer.keyFingerprint;
     final cancel = pluginButton(
       context,
@@ -152,18 +159,17 @@ class _InstallScreenState extends State<InstallScreen> {
                       ),
                     ),
                     SizedBox(height: sizes.gapSmall),
-                    Text(unsignedBody, style: title),
-                    if (_offer.trust == TrustDto.differentKey) ...[
-                      SizedBox(height: sizes.gapSmall),
-                      Text(differentAuthor, style: title),
-                    ],
+                    Text(
+                      other ? differentAuthorBody : unsignedBody,
+                      style: title,
+                    ),
                   ],
                 )
               else
                 PluginHeading(update ? 'New in this version:' : 'It asks to:'),
-              if (_offer.newPermissions.isEmpty)
+              if (permissions.isEmpty)
                 Text('No new permissions.', style: detail),
-              for (final p in _offer.newPermissions)
+              for (final p in permissions)
                 PermissionEntry(permission: p, reason: reasons[p]),
               if (hosts.isNotEmpty) ...[
                 SizedBox(height: sizes.gapSmall),

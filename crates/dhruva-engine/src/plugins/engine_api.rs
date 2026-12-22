@@ -246,15 +246,16 @@ impl Engine {
         }
     }
 
-    /// Whether the master switch is on. On by default, and while plugins
-    /// have no database (nothing is saved then).
+    /// Whether the master switch is on (on by default). Off when plugins
+    /// have no database: none can run then.
     pub fn plugins_master_on(&self) -> bool {
-        self.plugin_store().map_or(true, |s| s.master_on())
+        self.plugin_store().is_ok_and(|s| s.master_on())
     }
 
-    /// Whether "Plugins may use the internet" is on (on by default).
+    /// Whether "Plugins may use the internet" is on (on by default). Off
+    /// when the plugin database is missing or unreadable.
     pub fn plugins_internet_on(&self) -> bool {
-        self.plugin_store().map_or(true, |s| s.internet_on())
+        self.plugin_store().is_ok_and(|s| s.internet_on())
     }
 
     /// "Plugins may use the internet" (spec §10.2). Off, every plugin

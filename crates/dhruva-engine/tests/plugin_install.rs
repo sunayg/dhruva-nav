@@ -1007,3 +1007,16 @@ fn offer_shows_the_same_key_fingerprint_as_the_installed_row() {
     let o = r.inspect("unsigned.dhruvaplugin", &unsigned);
     assert_eq!(o.key_fingerprint(), None);
 }
+
+#[test]
+fn switches_read_off_when_there_is_no_plugin_store() {
+    // Plugins disabled: no store to read. Neither switch claims "on": a
+    // screen that shows it must not suggest plugins or the internet work.
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugins_disabled = true;
+    let e = common::open(cfg);
+    assert!(!e.plugins_master_on());
+    assert!(!e.plugins_internet_on());
+}
