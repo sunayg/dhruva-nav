@@ -580,7 +580,7 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 
 The user decided 1.0 ships the plugin system with the weather and routing plugins, and the plugin API (WIT) freezes at 1.0, after both have used it. The weather design (`docs/superpowers/specs/2026-12-22-weather-plugin-design.md` §6, branch `claude/stage5-design-2ff963`) and the routing design (`docs/superpowers/specs/2026-12-22-routing-plugin-design.md` §12, branch `claude/routing-design-4aa518`) list what stage 4 must still change. Rule from spec §7.1: after the freeze an existing enum, variant or record never changes, so every new **case** must land before it. These tasks run after Task 20; the routing design may add more.
 
-Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host boundary — host and protocol, like `LayerPart`), G15 (field store budget). After 1.0, not planned here: G7 (route drafts with a time per point), G10 (timers and self-started jobs), G11 (one job on several instances), G12 (a plugin sets the chart time), G16 (servers the user adds), G19 (long jobs in the Android background).
+Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host boundary — host and protocol, like `LayerPart`), G15 (field store budget). In 1.0 but not blocking the freeze tasks: G7 (Task 26). After 1.0, not planned here: G10 (timers and self-started jobs), G11 (one job on several instances), G12 (a plugin sets the chart time), G16 (servers the user adds), G19 (long jobs in the Android background).
 
 ### Task 21: New cases before the freeze (G2, G3, G6, G8, G18, G20) ⚠ shared files (`types.wit`, protocol `msg.rs`, `api.rs` + generated, panel renderer)
 
@@ -632,6 +632,14 @@ G17, `chart-query` (WIT only; the service is stage 5), per routing §6.1 and §1
 **Interfaces — Produces:** `set-timed-layer(id, name, features: list<timed-feature>)` with `record timed-feature { feature, from-ms: s64, to-ms: s64 }`, sent in parts like `set-layer` and held to the same caps; the engine draws only the features whose range holds the chart time (now, when chart time is off) and adds the distinct `from-ms` times to the time bar's steps (capped, e.g. 500). Uses the chart-time engine work from stage 5 if it lands first; otherwise draws at now and the time-bar part waits for it.
 
 - [ ] **Step 1: Failing tests:** `timed_layer_shows_only_features_at_chart_time`, `timed_layer_times_join_the_time_bar` (capped), `timed_layer_in_parts_counts_against_caps`, `bad_time_range_dropped_and_counted` (`to-ms < from-ms`, out of 1970–9999). **Step 2–4.** **Step 5: Commit** `Plugins: time-based layers`.
+
+### Task 26: Route drafts with named points, notes and ETAs (G7)
+
+**Files:** a new WIT interface (`route-drafts`, `@since` 1.0), protocol, `crates/dhruva-engine/src/drafts.rs`, `crates/dhruva-engine/src/model.rs` (route point note and ETA, if not already stored), the app's draft review sheet.
+
+**Interfaces — Produces:** `propose-route(name, points: list<route-point>, note)` with `record route-point { at: lat-lon, name: option<string>, note: option<string>, eta-ms: option<s64> }` (routing §8.5: a multi-day trip's stops become named points). Same draft rules as Task 12: in memory, ≤ 20 per source, 24 h, the engine writes the summary, the hash covers what is shown, approval saves with fresh ids; names and notes go through `clean_name` and the length caps; ETAs range-checked (1970–9999) and may be absent; the existing `route-data` draft stays as it is. The review sheet shows each point's name, note and ETA (user's time zone), in both sizes and every colour mode.
+
+- [ ] **Step 1: Failing tests:** `route_draft_keeps_point_names_notes_and_etas`, `route_draft_eta_out_of_range_refused`, `route_draft_hash_covers_names_notes_and_etas`, `old_route_data_draft_still_works`, widget `draft_sheet_shows_point_etas_in_local_time` (both sizes, Night: no white). **Step 2–4.** **Step 5: Commit** `Plugins: route drafts with named points and ETAs`.
 
 ---
 
