@@ -81,7 +81,8 @@ GPLv3. This allows reusing OpenCPN code (GPLv2+) and the author's `weather_routi
 ### 5.3 Platforms
 
 - Computer: Linux.
-- Phone/tablet: Android. First usable target is an Android tablet.
+- Phone/tablet: Android 10 (API 29) or later (raised from 26 on 2026-12-22,
+  user's decision: plugins need it, see the plugin design). First usable target is an Android tablet.
 - Watch: Amazfit (Zepp OS, apps in JavaScript). The author's existing Zepp app
   (Kinetic Skipper, T-Rex 3) gives prior experience: 480 px round screen, four buttons,
   big-number UI. Direct Bluetooth to the watch crashed it there; the supported path is the

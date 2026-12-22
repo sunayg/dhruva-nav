@@ -1076,7 +1076,7 @@ kinds, MCP access to plugin commands, panels and fields.
 ## 13. Spikes and measurements before the plan
 
 1. **Android plugin host (blocking).** On a real arm64 phone and the
-   emulator, API 26 and the newest: an **isolated-process** service
+   emulator, API 29 and the newest: an **isolated-process** service
    (`android:isolatedProcess="true"`) loading the host's own small native
    library; Wasmtime LTS with Cranelift JIT working inside an isolated
    process; a socket and file handles passed in from the engine; compile
@@ -1105,7 +1105,19 @@ kinds, MCP access to plugin commands, panels and fields.
    Android (decision 1).
 2. **Copy cost:** a 4 MB and a 16 MB grid over the socket, both ways.
 3. **Pulley versus Cranelift** speed for a routing-like loop, in case
-   Cranelift misbehaves on some Android devices.
+   Cranelift misbehaves on some Android devices. **Dropped (2026-12-22):**
+   there is no Pulley fallback; see the decision below.
+
+**Decision, 2026-12-22 (user's): the minimum Android is 10 (API 29), raised
+from 26 for the whole app.** Wasmtime's Cranelift compiler, which runs
+plugins, cannot run on Android 8–9. Android 9's app seccomp filter blocks
+the `membarrier` system call it needs; Android 8 devices have kernels too
+old to have it. Measured in Firebase Test Lab: a physical Android 9 phone
+killed the host with SIGSYS; an Android 8 image (kernel 3.18) had no
+membarrier; every API 29+ image passed, and so did physical phones at API
+31, 34, 35 and 36. There is no Pulley fallback. The JIT probe (§6.3) runs
+in a throwaway process; if it fails on some phone, plugins are turned off
+there with the notice "Plugins need a newer phone system" (a later task).
 
 Wasmtime on Android is Tier 3 (no upstream CI, R2.1, verified), so Android
 CI of our own runs the host's tests on an emulator from stage 4 on.

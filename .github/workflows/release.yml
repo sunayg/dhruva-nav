@@ -100,7 +100,7 @@ jobs:
             echo
             echo "Files:"
             echo "- Linux (x86_64): unpack the .tar.gz and run dhruva/dhruva."
-            echo "- Android (arm64, Android 8 or later): install the .apk."
+            echo "- Android (arm64, Android 10 or later): install the .apk."
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Create the draft release

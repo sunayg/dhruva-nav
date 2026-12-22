@@ -126,7 +126,7 @@ Tasks 7 and 19.
 - Create (this branch, kept): `docs/superpowers/plans/2026-12-21-plugin-system-spike-report.md`.
 
 - [ ] **Step 1: Build the spike** — the service is declared `android:isolatedProcess="true" android:process=":pluginhost" android:exported="false"`; the app binds with `BIND_AUTO_CREATE or BIND_WAIVE_PRIORITY`; a socket pair end (or `ParcelFileDescriptor`) and a directory fd are passed through the binder interface. The host library is a separate `.so`, not the app's bridge library. The `Application` class used by the spike app is a stub that does nothing when `Application.getProcessName()` ends in `:pluginhost`.
-- [ ] **Step 2: Run on CI emulator** (API 26 x86_64 and newest x86_64) via an androidTest, and **ask the user to run the APK on one real arm64 phone** (send the APK with SendUserFile; local Android builds stay off the desktop). Record each check below as PASS / FAIL with numbers.
+- [ ] **Step 2: Run on CI emulator** (API 29 x86_64 and newest x86_64; minimum raised from 26 to 29 on 2026-12-22, see the plugin design §13) via an androidTest, and **ask the user to run the APK on one real arm64 phone** (send the APK with SendUserFile; local Android builds stay off the desktop). Record each check below as PASS / FAIL with numbers.
 
 Must pass:
 1. The isolated service starts, loads its `.so`, and Cranelift JIT runs the component (`spin(10)` returns).
@@ -140,7 +140,7 @@ Must pass:
 Check and record (decide the fallback in the report):
 8. `write-file` through the passed directory fd: works, or is refused by SELinux (then Task 9 serves storage over the socket).
 9. Can the app read the host's memory freshly (`/proc/<pid>/status` VmRSS, `Debug.getMemoryInfo` via the host itself, `ActivityManager.getProcessMemoryInfo` age)? Record which works; fallback is the host capping its own allocator.
-10. Exit reason: `ActivityManager.getHistoricalProcessExitReasons` on API ≥ 30 distinguishes LMK from crash; on API 26–29 record what is available.
+10. Exit reason: `ActivityManager.getHistoricalProcessExitReasons` on API ≥ 30 distinguishes LMK from crash; on API 29 record what is available.
 11. 16 KB page build: the `.so` linked with `-z max-page-size=16384` loads.
 12. Numbers: APK size growth (host `.so` per ABI), compile time of a 5 MB and 10 MB component on the phone, idle host RSS, round-trip time of a 4 MB and a 16 MB message both ways, `route-loop` time under Cranelift and Pulley (spec §13 items 2 and 3).
 
@@ -551,7 +551,7 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 - Modify: `app/android/app/src/main/AndroidManifest.xml` — two services, `:pluginhost` and `:pluginhost2`, both `isolatedProcess="true" exported="false"`
 - Modify: `crates/dhruva-plugin-host/src/lib.rs` — `#[no_mangle] extern "system" fn Java_org_dhruvanav_dhruva_plugins_PluginHostService_runHost(env, class, fd: jint)` (the `jni` crate is MIT/Apache)
 - Modify: `app/rust/src/api.rs` — an `AndroidLauncher` (`HostLauncher`) calling `PluginHostShim.launch(kind): Int` / `kill(kind)` / `exitReason(kind)` through the shim chosen in Task 1
-- Modify: `.github/workflows/flutter.yml` — an `android-emulator` job (API 26 and newest, x86_64) running `app/integration_test/plugins_test.dart`; `.github/workflows/release.yml` checks that the tarball contains `lib/dhruva-plugin-host` and the APK contains `libdhruva_plugin_host.so` for each ABI
+- Modify: `.github/workflows/flutter.yml` — an `android-emulator` job (API 29 and newest, x86_64; minimum is API 29 since 2026-12-22: Cranelift needs membarrier, which Android 8–9 lack or block) running `app/integration_test/plugins_test.dart`; `.github/workflows/release.yml` checks that the tarball contains `lib/dhruva-plugin-host` and the APK contains `libdhruva_plugin_host.so` for each ABI
 
 - [ ] **Step 1: Failing integration test** `app/integration_test/plugins_test.dart`: install the packed `range-rings` from test assets, turn on, its layer appears in `pluginLayers()`; kill the host (`PluginHostShim.killForTest`) while the anchor watch is armed with the simulator: anchor events keep arriving and `HostRestarted` names no plugin as struck (system kill); Android: the host process has no network (`PluginHostShim.probeNetworkForTest` returns false).
 - [ ] **Step 2:** CI run — FAIL. **Step 3:** implement. **Step 4:** CI PASS (Linux `flutter build linux`, `flutter build apk --debug`, emulator job). Ask the user to install the debug APK on their phone and confirm the range rings show and the anchor alarm still works with plugins on (send the APK with SendUserFile).

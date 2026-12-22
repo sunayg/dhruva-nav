@@ -116,7 +116,7 @@ def main():
     bg, fg = MODES[LAUNCHER]
     write(os.path.join(LOGO, "android-foreground.svg"), svg(fill(small, fg)))
 
-    # Android adaptive icon (min API 26, so this is always used).
+    # Android adaptive icon (min API 29, so this is always used).
     vector = (
         '<?xml version="1.0" encoding="utf-8"?>\n' + SPDX_XML
         + '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'

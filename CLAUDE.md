@@ -48,7 +48,7 @@ any large change. Later designs and plans sit next to it in
   (`app/test/fakes/`).
 
 ## Scope
-- Platforms: Linux desktop and Android (min API 26), plus the Zepp OS
+- Platforms: Linux desktop and Android (min API 29, Android 10: Wasmtime needs membarrier, which Android 8–9 lack or block), plus the Zepp OS
   watch. No Windows, macOS or iOS work.
 - On hold until there is a boat with NMEA: NMEA 0183/2000, Signal K,
   instruments, AIS. Leave room for them (position sources are pluggable),
