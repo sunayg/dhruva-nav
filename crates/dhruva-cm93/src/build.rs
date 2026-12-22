@@ -51,9 +51,9 @@ const LAT_MAX_DEG: f64 = 79.99999;
 /// Most points one cell may give out: area rings, lines, stroked runs,
 /// soundings, points and coverage rings, counted per edge reference before
 /// any is copied. An edge can be referenced many times, so a small file
-/// could otherwise grow to billions of points. About 20 times the largest
+/// could otherwise grow to billions of points. About 5 times the largest
 /// real cell (780,000 points in the 2015 set).
-pub const MAX_POINTS_PER_CELL: usize = 16_000_000;
+pub const MAX_POINTS_PER_CELL: usize = 4_000_000;
 /// Most coverage (`M_COVR`) areas in one cell (18 at most in the 2015 set).
 pub const MAX_AREAS_PER_CELL: usize = 1024;
 /// Most points in all the coverage areas' outer rings of one cell (1,949 at
