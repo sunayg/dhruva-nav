@@ -624,9 +624,31 @@ and via points in 1.0; choosing the stops automatically comes later.
   widget, shown in the user's time zone). If the boat arrives after that
   time, it leaves on arrival and the result says "Arrived at Horta after
   the planned 07:00 departure".
-- **A via point** is a point to pass through without stopping: a channel
-  mouth, a headland to round, the start of a traffic lane. It is a stop
-  with no stay.
+- **A via point** is a place to pass without stopping, of one of three
+  kinds (from the user, 2026-12-23; the shapes are my calls). Racing and
+  cruising routers do the same: qtVlm "can route around a course of
+  marks, or through specific gateways", and Expedition keeps a side for
+  each mark ([David Burch on qtVlm](https://davidburchnavigation.blogspot.com/2021/02/qtVlm-routing.html);
+  [Expedition forum](https://expedition.boardhost.com/viewtopic.php?id=1875)).
+  - **Pass through** a point (a channel mouth): a stop with no stay.
+  - **Leave to port** or **leave to starboard** a mark (a buoy, a rock, a
+    headland), **with a clearance** (default 0.2 nm, set per mark). The
+    mark gets a no-go circle of that radius for the legs before and after
+    it, checked like land. A **gate line** runs out from the edge of that
+    circle on the side the boat must pass, square to the mean of the
+    course in and the course out, for 20 nm or to the first land; the leg
+    ends where the route first crosses that line in the right direction.
+    So "leave Cape X to port at 1 nm" keeps the route at least 1 nm off
+    and on the seaward side, whatever way the wind pushes it.
+  - **Pass between** two points (a channel with two buoys, a gap between
+    an island and the mainland): the gate line is the segment between
+    them, less the clearance at each end.
+- The gate line and clearance circle are drawn on the chart as soon as a
+  via point is set, so the user sees which way round it goes before
+  computing, and can flip the side. The next leg starts where the route
+  crossed the gate.
+- Clearance is also a single **trip-wide setting** for every via mark
+  (§6.4 keeps its own clearance from charted dangers).
 - **Each leg is routed in turn**: leg 2 starts at the stop at leg 1's
   arrival time plus the stay (or at the departure time). Each leg is a
   normal run, with its own isochrones, adaptive step (§3.3) and safety
@@ -746,7 +768,10 @@ point higher than 45°, a dead-upwind leg tacks and is √2 longer.
 - **Trips** (§8.5): a two-leg trip with a 12 h stay equals two single
   runs, the second starting 12 h after the first arrives; a departure
   time earlier than the arrival leaves on arrival and warns; a via point
-  is passed exactly; a leg past the forecast is not routed; a night
+  is passed exactly; a mark left to port is passed on that side at no
+  less than its clearance, even when the wind favours the other side; a
+  route never crosses a gate the wrong way; a gate between two points is
+  crossed between them; a leg past the forecast is not routed; a night
   arrival is warned.
 
 - **Power boats** (§5.2): a wave table that halves speed above 2 m makes
@@ -939,7 +964,9 @@ Asked one at a time.
    warning); minimum-fuel routing and motion-comfort models later.
 
 4. **Multi-leg trips** (§8.5). **Decided 2026-12-23:** stops (with a
-   stay or a departure time) and via points in 1.0, legs routed in turn,
+   stay or a departure time) and via points (pass through, leave to port
+   or starboard with a clearance, pass between two points) in 1.0, legs
+   routed in turn,
    night arrivals warned; choosing stops automatically later.
 
 Raised by the user on 2026-12-23 and designed in: the time step follows
