@@ -26,9 +26,3 @@ quick-xml = "0.38"
 log = "0.4"
 lyon_tessellation = "1"
 fontdue = "0.9"
-
-# Dependencies are built optimised even in dev and test builds, so tests and
-# timing checks run faster. Our own crates stay at opt-level 0 and rebuild
-# quickly.
-[profile.dev.package."*"]
-opt-level = 2
