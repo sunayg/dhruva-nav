@@ -436,8 +436,11 @@ pub struct MobClearReport {
 
 /// Test hooks for `Engine::open_with_hooks`.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct OpenHooks {
+    /// Called on the data-open thread just before the split starts, so a
+    /// test can let another engine finish its open first.
+    pub before_split: Option<InstallPause>,
     /// Make the split from the old single file stop after this step, as a
     /// crash there would.
     pub stop_after: Option<crate::safety_split::SplitStep>,
@@ -447,6 +450,16 @@ pub struct OpenHooks {
     /// The data-open thread cannot use the safety file (as if it were
     /// locked just for that thread): it cannot tell the safety state is new.
     pub data_thread_blind_to_safety: bool,
+}
+
+impl std::fmt::Debug for OpenHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenHooks")
+            .field("stop_after", &self.stop_after)
+            .field("bad_then_locked", &self.bad_then_locked)
+            .field("before_split", &self.before_split.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 struct Recording {
@@ -1579,6 +1592,14 @@ impl Engine {
             }
             Err(SafetyWait::Fatal(e)) => return Err(e),
         };
+        // Whether this open found the safety file new, so that it restored
+        // nothing from it. The split may be won by another engine; this one
+        // must then still take up what the split copied (`restore_late`). A
+        // read error counts as new: `restore_late` is safe to repeat.
+        let core_new = match &safety {
+            SafetySlot::Open(s) => s.is_new().unwrap_or(true),
+            SafetySlot::Waiting => true,
+        };
         // A crash test makes the split stop part way, so it runs here, on
         // this thread, and the open fails with it. Otherwise the split runs
         // on the data-open thread, once main is open.
@@ -1855,9 +1876,19 @@ impl Engine {
         let (data_stop, data_rx) = mpsc::channel::<()>();
         let weak = Arc::downgrade(&inner);
         let (main_path, data_safety_path) = (inner.db_path.clone(), cfg.data_dir.join(SAFETY_FILE));
+        let before_split = hooks.before_split.clone();
         let data_thread = std::thread::Builder::new()
             .name("dhruva-data-open".into())
-            .spawn(move || data_open_loop(weak, data_rx, main_path, data_safety_path))
+            .spawn(move || {
+                data_open_loop(
+                    weak,
+                    data_rx,
+                    main_path,
+                    data_safety_path,
+                    before_split,
+                    core_new,
+                )
+            })
             .map_err(|e| EngineError::Store(format!("cannot start the data-open thread: {e}")))?;
         // A locked safety file is tried again in the background.
         let (safety_stop, safety_rx) = mpsc::channel::<()>();
@@ -4202,7 +4233,14 @@ impl Drop for DataThreadEnd {
 /// rest of what needs main. A damaged file is never retried; a locked one is
 /// tried again every `DATA_RETRY`. It holds no engine reference while it
 /// waits, so dropping the engine is not delayed by it.
-fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safety_path: PathBuf) {
+fn data_open_loop(
+    weak: Weak<Inner>,
+    stop: Receiver<()>,
+    db_path: PathBuf,
+    safety_path: PathBuf,
+    before_split: Option<InstallPause>,
+    core_new: bool,
+) {
     let _end = DataThreadEnd(weak.clone());
     let mut first = true;
     let mut opened = false;
@@ -4242,7 +4280,10 @@ fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safet
             }
         }
         if opened && !split_done {
-            split_done = run_split(&weak, &safety_path, &mut safety);
+            if let Some(pause) = &before_split {
+                pause();
+            }
+            split_done = run_split(&weak, &safety_path, &mut safety, core_new);
         }
         if opened && first {
             if let Some(inner) = weak.upgrade() {
@@ -4307,7 +4348,12 @@ fn ensure_safety<'a>(
 /// Bring the safety file and main into step. True when done; false when it
 /// must be tried again (the error is logged). Takes `data`, never `core`,
 /// while it writes; `core` is taken after, to restore what the split copied.
-fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyStore>) -> bool {
+fn run_split(
+    weak: &Weak<Inner>,
+    safety_path: &Path,
+    safety: &mut Option<SafetyStore>,
+    core_new: bool,
+) -> bool {
     let Some(inner) = weak.upgrade() else {
         return true;
     };
@@ -4315,13 +4361,6 @@ fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyS
         return false;
     };
     let now = (inner.clock)();
-    let was_new = match safety.is_new() {
-        Ok(new) => new,
-        Err(e) => {
-            eprintln!("dhruva: the safety file could not be read for the split: {e}");
-            return false;
-        }
-    };
     let outcome = {
         let mut data = lock(&inner.data);
         let Ok(store) = data.store() else {
@@ -4330,13 +4369,15 @@ fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyS
         // Waits as long as the open does, not as a write does.
         safety.with_open_wait(|s| split(s, Some(store), now, None))
     };
-    match outcome {
+    let dropped_mob = match outcome {
         Ok(Ok(out)) => {
+            let dropped = out.dropped_mob;
             if out.safety_lost {
                 eprintln!("dhruva: the data file was paired with a safety file that is gone");
                 // Never waits for main: only `core` is taken.
                 inner.safety_lost_late();
             }
+            dropped
         }
         Ok(Err(e)) | Err(e) => {
             eprintln!(
@@ -4344,9 +4385,12 @@ fn run_split(weak: &Weak<Inner>, safety_path: &Path, safety: &mut Option<SafetyS
             );
             return false;
         }
-    }
-    if was_new {
-        inner.restore_late();
+    };
+    // What `core` restored at open is what the file held then. Another
+    // engine may have migrated the file since, so the split's own view of
+    // "new" is not used.
+    if core_new {
+        inner.restore_late(dropped_mob);
     }
     true
 }
@@ -4661,7 +4705,11 @@ impl Inner {
     /// The split has copied the old keys into a new safety file: take up
     /// what this run has not already got (a watch armed, a MOB pressed or
     /// Boat GPS set meanwhile is newer and stays).
-    fn restore_late(&self) {
+    ///
+    /// `dropped_mob` is the v4 `mob` the split did not copy because a MOB
+    /// pressed meanwhile had been saved first (the split kept its text in a
+    /// `mob_unreadable*` key). Its marks join the live MOB.
+    fn restore_late(&self, dropped_mob: Option<String>) {
         let now = (self.clock)();
         let mut core = lock(&self.core);
         let c = &mut *core;
@@ -4752,6 +4800,27 @@ impl Inner {
                 Ok(_) => {}
                 Err(e) => eprintln!("dhruva: the MOB could not be read after the split: {e}"),
             }
+        }
+        let mut merged = false;
+        if let Some(old) = dropped_mob
+            && c.mob.has_marks()
+        {
+            // The same rule as `merge_safety`: no duplicates, oldest press
+            // first, each mark keeps its press time. The old text stays in
+            // its copy key. One that cannot be read is only kept.
+            let stored = serde_json::from_str::<SavedMob>(&old)
+                .ok()
+                .filter(saved_mob_is_usable);
+            if let Some(st) = stored {
+                let marks = merge_marks(st.marks, c.mob.saved().marks);
+                c.mob.replace_marks(marks);
+                c.mob_gen += 1;
+                merged = true;
+            }
+        }
+        if merged {
+            // Saved now; a failure is shown and tried again by the tick.
+            self.save_mob(&mut core, now);
         }
         self.send_anchor(&mut core, false);
         self.send_mob(&mut core, now, false);

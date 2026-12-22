@@ -91,6 +91,20 @@ fn mob_json_after(presses: usize) -> String {
     safety_value(&dir, "mob").expect("the MOB was saved")
 }
 
+/// The saved MOB JSON after one press and after a second press of the same
+/// MOB (the marks share ids, as an old and a newer copy do).
+fn mob_json_pair() -> (String, String) {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(pos(), &clock));
+    clock.advance(5);
+    e.mark_mob();
+    let older = safety_value(&dir, "mob").expect("the MOB was saved");
+    clock.advance(5);
+    e.mark_mob();
+    let newer = safety_value(&dir, "mob").expect("the MOB was saved");
+    (older, newer)
+}
+
 /// The saved anchor JSON of an armed engine.
 fn anchor_json() -> String {
     let (dir, clock, e) = setup();
@@ -259,8 +273,7 @@ fn crash_at_each_split_step_keeps_watch_and_mob() {
 
 #[test]
 fn old_sidecar_is_restored_then_removed() {
-    let older = mob_json_after(1);
-    let newer = mob_json_after(2);
+    let (older, newer) = mob_json_pair();
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     v4_folder(dir.path(), None, Some(&older));
@@ -291,8 +304,7 @@ fn old_sidecar_is_restored_then_removed() {
 
 #[test]
 fn old_sidecar_is_removed_by_the_open_save() {
-    let older = mob_json_after(1);
-    let newer = mob_json_after(2);
+    let (older, newer) = mob_json_pair();
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     v4_folder(dir.path(), None, Some(&older));
@@ -339,8 +351,7 @@ fn second_engine_sees_disarm() {
 
 #[test]
 fn failed_clear_of_a_restored_mob_keeps_the_backup_file() {
-    let older = mob_json_after(1);
-    let newer = mob_json_after(2);
+    let (older, newer) = mob_json_pair();
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     v4_folder(dir.path(), None, Some(&older));
@@ -2632,4 +2643,110 @@ fn placeholder_track_stop_keeps_the_users_recording_when_main_opens_late() {
         main_setting(&dir, "recording_track"),
         Some(mine.to_string())
     );
+}
+
+/// An engine whose split is held back until `go` is sent.
+fn open_held(dir: &TempDir, clock: &FakeClock) -> (Engine, std::sync::mpsc::Sender<()>) {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let hooks = OpenHooks {
+        before_split: Some(std::sync::Arc::new(move || {
+            // A closed channel (the test ended) also lets it go.
+            let _ = wait.lock().unwrap().recv();
+        })),
+        ..OpenHooks::default()
+    };
+    let e = Engine::open_with_hooks(config(dir.path(), clock), hooks).unwrap();
+    (e, go)
+}
+
+#[test]
+fn engine_that_loses_the_migration_race_still_restores_watch_and_mob() {
+    // X opens the v4 folder (its safety file is new, so it restores
+    // nothing), then Y's split migrates before X's split runs. X must still
+    // take up the watch and the MOB that the file now holds.
+    let anchor = anchor_json();
+    let mob = mob_json_after(2);
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), Some(&anchor), Some(&mob));
+    let (x, go) = open_held(&dir, &clock);
+    let y = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(y.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(!matches!(y.anchor_state(), AnchorState::Disarmed));
+    go.send(()).unwrap();
+    assert!(x.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert!(
+        !matches!(x.anchor_state(), AnchorState::Disarmed),
+        "X is armed"
+    );
+    assert_eq!(active(x.mob_state()).marks.len(), 2, "X has the MOB");
+}
+
+#[test]
+fn several_engines_opening_a_v4_folder_together_all_restore() {
+    let anchor = anchor_json();
+    let mob = mob_json_after(1);
+    for round in 0..5 {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        v4_folder(dir.path(), Some(&anchor), Some(&mob));
+        let n = 4;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (b, cfg) = (barrier.clone(), config(dir.path(), &clock));
+                std::thread::spawn(move || {
+                    b.wait();
+                    Engine::open(cfg).unwrap()
+                })
+            })
+            .collect();
+        let engines: Vec<Engine> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for (i, e) in engines.iter().enumerate() {
+            assert!(
+                e.wait_for_data_open(std::time::Duration::from_secs(20)),
+                "round {round} engine {i}"
+            );
+            assert!(
+                !matches!(e.anchor_state(), AnchorState::Disarmed),
+                "round {round} engine {i}: armed"
+            );
+            assert_eq!(
+                active(e.mob_state()).marks.len(),
+                1,
+                "round {round} engine {i}: MOB"
+            );
+        }
+    }
+}
+
+#[test]
+fn mob_pressed_before_the_split_is_merged_with_the_v4_mob() {
+    let older = mob_json_after(1);
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), None, Some(&older));
+    let (e, go) = open_held(&dir, &clock);
+    e.push_fix(fix_at(pos(), &clock));
+    clock.advance(60);
+    e.mark_mob();
+    assert_eq!(active(e.mob_state()).marks.len(), 1);
+    go.send(()).unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 2, "the stored mark joins the live one");
+    assert!(
+        a.marks[0].pressed_at < a.marks[1].pressed_at,
+        "oldest first"
+    );
+    assert!(a.sounding, "still sounding");
+    drop(e);
+    // The v4 JSON is kept in an unreadable key, and `mob` holds both marks.
+    assert_eq!(
+        safety_value(&dir, "mob_unreadable").as_deref(),
+        Some(older.as_str())
+    );
+    let saved = safety_value(&dir, "mob").unwrap();
+    assert_eq!(saved.matches("\"pressed_at\"").count(), 2, "{saved}");
 }

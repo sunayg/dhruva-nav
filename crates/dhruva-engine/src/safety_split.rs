@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::error::EngineError;
-use crate::safety_store::{META_LOST, SafetyStore};
+use crate::safety_store::{KEY_MOB, KEY_MOB_UNREADABLE, META_LOST, SafetyStore};
 use crate::store::Store;
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -29,9 +29,11 @@ pub(crate) struct SplitOutcome {
     /// old one held is gone (or an earlier open found that and nobody has
     /// cleared the `lost` marker yet). The caller fails safe.
     pub safety_lost: bool,
-    /// Both files were migrated but carried different store ids.
-    #[allow(dead_code)] // the engine reports it in a later task
-    pub ids_differed: bool,
+    /// Main's `mob` was not copied because the safety file already held a
+    /// different one (a MOB pressed before the split). Its text has been
+    /// copied to a free `mob_unreadable*` key; the engine merges its marks
+    /// into the live MOB.
+    pub dropped_mob: Option<String>,
 }
 
 /// Bring the two files into step. See the table in the plan (Task 2) and
@@ -58,19 +60,19 @@ pub(crate) fn split(
             // tries again.
             return Ok(SplitOutcome {
                 safety_lost: true,
-                ids_differed: false,
+                dropped_mob: None,
             });
         };
         let paired = main.schema_version()? >= 5 || main.safety_store_id()?.is_some();
         // If another engine migrated first, this finds out inside the
         // transaction and carries on as for a migrated store.
-        if let Copied::Done = copy_into_new(safety, main, paired, now)? {
+        if let Copied::Done(dropped_mob) = copy_into_new(safety, main, paired, now)? {
             stop(SplitStep::KeysCopied)?;
             main.finish_safety_split(store_id(safety)?)?;
             stop(SplitStep::MainTidied)?;
             return Ok(SplitOutcome {
                 safety_lost: paired,
-                ids_differed: false,
+                dropped_mob,
             });
         }
         return pair_main(safety, Some(main));
@@ -83,7 +85,7 @@ fn pair_main(safety: &SafetyStore, main: Option<&mut Store>) -> Result<SplitOutc
     let Some(main) = main else {
         return Ok(SplitOutcome {
             safety_lost: false,
-            ids_differed: false,
+            dropped_mob: None,
         });
     };
     let id = store_id(safety)?;
@@ -97,12 +99,13 @@ fn pair_main(safety: &SafetyStore, main: Option<&mut Store>) -> Result<SplitOutc
     Ok(SplitOutcome {
         // Set by the engine that saw the loss, until its MOB is cleared.
         safety_lost: safety.meta(META_LOST)?.is_some(),
-        ids_differed,
+        dropped_mob: None,
     })
 }
 
 enum Copied {
-    Done,
+    /// Copied; holds main's `mob` text if the safety file's own `mob` won.
+    Done(Option<String>),
     AlreadyMigrated,
 }
 
@@ -124,8 +127,19 @@ fn copy_into_new(
     if migrated.is_some() {
         return Ok(Copied::AlreadyMigrated);
     }
+    let mut dropped_mob = None;
     if !paired {
         for (k, v) in main.safety_keys()? {
+            if k == KEY_MOB {
+                let there: Option<String> = tx
+                    .query_row("SELECT value FROM state WHERE key = ?1", [KEY_MOB], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if there.is_some_and(|t| t != v) {
+                    dropped_mob = Some(v.clone());
+                }
+            }
             // A key already here was written by this run, while main was not
             // yet open: it is newer than main's, so it stays.
             tx.execute(
@@ -133,6 +147,29 @@ fn copy_into_new(
                  ON CONFLICT(key) DO NOTHING",
                 params![k, v],
             )?;
+        }
+    }
+    if let Some(json) = &dropped_mob {
+        // Kept, never overwritten: the first free `mob_unreadable*` key.
+        let keys = std::iter::once(KEY_MOB_UNREADABLE.to_string())
+            .chain((2..=99).map(|n| format!("{KEY_MOB_UNREADABLE}_{n}")));
+        for key in keys {
+            let there: Option<String> = tx
+                .query_row("SELECT value FROM state WHERE key = ?1", [&key], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            match there {
+                None => {
+                    tx.execute(
+                        "INSERT INTO state (key, value) VALUES (?1, ?2)",
+                        params![key, json],
+                    )?;
+                    break;
+                }
+                Some(t) if &t == json => break,
+                Some(_) => {}
+            }
         }
     }
     tx.execute(
@@ -154,7 +191,7 @@ fn copy_into_new(
         )?;
     }
     tx.commit()?;
-    Ok(Copied::Done)
+    Ok(Copied::Done(dropped_mob))
 }
 
 fn store_id(safety: &SafetyStore) -> Result<Uuid> {
@@ -227,7 +264,7 @@ mod tests {
         let d = v4_folder();
         let (mut safety, mut main) = open_both(d.path());
         let out = split(&mut safety, Some(&mut main), now(), None).unwrap();
-        assert!(!out.safety_lost && !out.ids_differed);
+        assert!(!out.safety_lost);
         for (k, v) in KEYS {
             assert_eq!(safety.get(k).unwrap().as_deref(), Some(v), "{k}");
             assert_eq!(main.get_setting(k).unwrap(), None, "{k} left in main");
@@ -492,7 +529,7 @@ mod tests {
         split(&mut safety, Some(&mut main), now(), None).unwrap();
         let before = dump(&d.path().join(SAFETY_FILE), "meta");
         let out = split(&mut safety, None, now(), None).unwrap();
-        assert!(!out.safety_lost && !out.ids_differed);
+        assert!(!out.safety_lost);
         assert_eq!(dump(&d.path().join(SAFETY_FILE), "meta"), before);
     }
 
@@ -504,7 +541,7 @@ mod tests {
         let other = Uuid::new_v4();
         main.finish_safety_split(other).unwrap();
         let out = split(&mut safety, Some(&mut main), now(), None).unwrap();
-        assert!(out.ids_differed && !out.safety_lost);
+        assert!(!out.safety_lost);
         let id: Uuid = safety.meta("store_id").unwrap().unwrap().parse().unwrap();
         assert_eq!(main.safety_store_id().unwrap(), Some(id));
     }
