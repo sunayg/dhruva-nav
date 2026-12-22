@@ -2389,10 +2389,15 @@ fn wire__crate__api__DhruvaEngine_open_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_data_dir = <String>::sse_decode(&mut deserializer);
             let api_chart_dirs = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_storage_limited = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
-                    let output_ok = crate::api::DhruvaEngine::open(api_data_dir, api_chart_dirs)?;
+                    let output_ok = crate::api::DhruvaEngine::open(
+                        api_data_dir,
+                        api_chart_dirs,
+                        api_storage_limited,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }

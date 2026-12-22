@@ -277,6 +277,7 @@ abstract class RustLibApi extends BaseApi {
   Future<DhruvaEngine> crateApiDhruvaEngineOpen({
     required String dataDir,
     required List<String> chartDirs,
+    required bool storageLimited,
   });
 
   void crateApiDhruvaEnginePushFix({
@@ -2061,6 +2062,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<DhruvaEngine> crateApiDhruvaEngineOpen({
     required String dataDir,
     required List<String> chartDirs,
+    required bool storageLimited,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2068,6 +2070,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(dataDir, serializer);
           sse_encode_list_String(chartDirs, serializer);
+          sse_encode_bool(storageLimited, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2081,7 +2084,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineOpenConstMeta,
-        argValues: [dataDir, chartDirs],
+        argValues: [dataDir, chartDirs, storageLimited],
         apiImpl: this,
       ),
     );
@@ -2089,7 +2092,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiDhruvaEngineOpenConstMeta => const TaskConstMeta(
     debugName: "DhruvaEngine_open",
-    argNames: ["dataDir", "chartDirs"],
+    argNames: ["dataDir", "chartDirs", "storageLimited"],
   );
 
   @override

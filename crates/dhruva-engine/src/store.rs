@@ -356,6 +356,8 @@ const MOB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2
 /// `Send` but not `Sync`: the engine keeps it behind a `Mutex`.
 pub struct Store {
     conn: Connection,
+    /// Test hook: `set_setting` and `delete_setting` fail while set.
+    fail_setting_writes: std::cell::Cell<bool>,
 }
 
 impl Store {
@@ -381,7 +383,10 @@ impl Store {
         // the `anchor` setting after a crash or power loss, so a lost commit
         // could leave the boat unwatched.
         conn.pragma_update(None, "synchronous", "FULL")?;
-        let mut store = Store { conn };
+        let mut store = Store {
+            conn,
+            fail_setting_writes: std::cell::Cell::new(false),
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -1395,6 +1400,7 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.check_setting_writes()?;
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = ?2",
@@ -1493,7 +1499,21 @@ impl Store {
         Ok(())
     }
 
+    /// Test hook: while on, saving or deleting any setting fails.
+    #[doc(hidden)]
+    pub fn fail_store_writes(&self, on: bool) {
+        self.fail_setting_writes.set(on);
+    }
+
+    fn check_setting_writes(&self) -> Result<()> {
+        if self.fail_setting_writes.get() {
+            return Err(EngineError::Store("writes switched off for a test".into()));
+        }
+        Ok(())
+    }
+
     pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.check_setting_writes()?;
         self.conn
             .execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(())

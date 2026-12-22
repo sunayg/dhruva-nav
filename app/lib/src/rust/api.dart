@@ -179,12 +179,16 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
+  /// `storage_limited` is true when the platform limits what the app may
+  /// read (Android before all-files access).
   static Future<DhruvaEngine> open({
     required String dataDir,
     required List<String> chartDirs,
+    required bool storageLimited,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
     dataDir: dataDir,
     chartDirs: chartDirs,
+    storageLimited: storageLimited,
   );
 
   /// A fix from the device GPS (the source is always Device). Accepted

@@ -44,6 +44,7 @@ pub fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         // No background tide load: its `TidesChanged` would land among
         // the events a test counts.
         no_tides: true,
+        storage_limited: false,
     }
 }
 

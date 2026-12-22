@@ -242,6 +242,10 @@ pub struct EngineConfig {
     /// empty and no `TidesChanged` is sent.
     #[doc(hidden)]
     pub no_tides: bool,
+    /// The platform limits what the app may read (Android before
+    /// all-files access): a chart folder with no chart in it may be one it
+    /// cannot see, so an active automatic group there is kept, not dropped.
+    pub storage_limited: bool,
 }
 
 impl EngineConfig {
@@ -253,8 +257,19 @@ impl EngineConfig {
             no_tick_thread: false,
             prepared_cache_bytes: None,
             no_tides: false,
+            storage_limited: false,
         }
     }
+}
+
+/// Why the active automatic chart group was dropped for All charts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupNotice {
+    /// Its folder is no longer a chart folder or holds no charts.
+    Gone { name: String },
+    /// Its folder could not be read; the group is kept and comes back with
+    /// the next good scan.
+    Unreadable { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -414,6 +429,14 @@ struct Charts {
     /// One group per chart folder, rebuilt on each install; empty while
     /// `auto_on` is off.
     auto: Vec<ChartGroup>,
+    /// The platform limits what the app may read (`EngineConfig`).
+    storage_limited: bool,
+    /// The saved automatic group that is not active because its folder
+    /// could not be read. Made active again by the next scan that has it.
+    /// Cleared by any pick.
+    pending_auto: Option<String>,
+    /// The last group notice, until taken.
+    notice: Option<GroupNotice>,
     hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped), its event has
     /// been sent and its prepared cells pruned.
@@ -486,14 +509,112 @@ impl Charts {
         self.vectors.clear();
     }
 
-    /// Install a scan's result.
-    fn install(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
+    /// Install a scan's result and settle the active group against it.
+    /// `unreadable` are the folders the scan could not read. Called with
+    /// `core` (`store`) and `charts` both held. Returns what could not be
+    /// saved (also listed in `errors`).
+    fn install(
+        &mut self,
+        catalog: Arc<Catalog>,
+        errors: Vec<(PathBuf, String)>,
+        unreadable: &[PathBuf],
+        store: &Store,
+        db_path: &Path,
+    ) -> Vec<(PathBuf, String)> {
         self.catalog = catalog;
         self.errors = errors;
         self.failed_cells.clear();
         self.scanned = true;
         self.rebuild_auto();
+        let extra = self.settle_auto_group(unreadable, store, db_path);
+        self.errors.extend(extra.iter().cloned());
         self.rebuild();
+        extra
+    }
+
+    /// Whether the scan could not see folder `folder`: a folder it could
+    /// not read is at, above or below it, or the platform limits reading
+    /// and nothing of it was found.
+    fn folder_unreadable(&self, folder: &Path, unreadable: &[PathBuf]) -> bool {
+        let folder = normalise(folder);
+        unreadable
+            .iter()
+            .map(|u| normalise(u))
+            .any(|u| folder.starts_with(&u) || u.starts_with(&folder))
+            || (self.storage_limited
+                && !self
+                    .catalog
+                    .charts()
+                    .iter()
+                    .any(|c| c.kind != ChartKind::Basemap && c.path.starts_with(&folder)))
+    }
+
+    /// After an install: an active automatic group whose folder could not
+    /// be read is put aside (kept saved) and one that is gone is dropped
+    /// (saved); a group put aside comes back when the scan has it again.
+    /// A hand-made group or All charts is left alone.
+    fn settle_auto_group(
+        &mut self,
+        unreadable: &[PathBuf],
+        store: &Store,
+        db_path: &Path,
+    ) -> Vec<(PathBuf, String)> {
+        let mut extra = Vec::new();
+        if !self.auto_on {
+            return extra;
+        }
+        let active_auto = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .map(|g| (g.id.clone(), g.name.clone()));
+        if let Some((id, name)) = active_auto {
+            let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
+                return extra;
+            };
+            if self.folder_unreadable(&folder, unreadable) {
+                self.group = None;
+                self.pending_auto = Some(id);
+                self.notice = Some(GroupNotice::Unreadable { name });
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+                // Still there: use the freshly built group.
+                self.group = Some(g.clone());
+            } else {
+                self.group = None;
+                self.pending_auto = None;
+                self.notice = Some(GroupNotice::Gone { name });
+                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+                    extra.push((
+                        db_path.to_path_buf(),
+                        format!("could not save the chart group: {e}"),
+                    ));
+                }
+            }
+        } else if self.group.is_none()
+            && let Some(id) = self.pending_auto.clone()
+        {
+            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+                self.group = Some(g.clone());
+                self.pending_auto = None;
+            } else if auto_group_ids::auto_group_folder(&id)
+                .is_some_and(|f| self.folder_unreadable(&f, unreadable))
+            {
+                // Still out of reach: wait for a better scan.
+            } else {
+                self.pending_auto = None;
+                let name = auto_group_ids::auto_group_folder(&id)
+                    .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| id.clone());
+                self.notice = Some(GroupNotice::Gone { name });
+                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+                    extra.push((
+                        db_path.to_path_buf(),
+                        format!("could not save the chart group: {e}"),
+                    ));
+                }
+            }
+        }
+        extra
     }
 
     /// Work out the automatic groups from the chart folders and the
@@ -662,6 +783,8 @@ struct Scanned {
     errors: Vec<(PathBuf, String)>,
     /// Every chart folder was read (see `ScanReport::complete`).
     complete: bool,
+    /// Folders that could not be read (see `ScanReport::unreadable`).
+    unreadable: Vec<PathBuf>,
 }
 
 /// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
@@ -683,6 +806,7 @@ fn scan(dirs: &[PathBuf], options: &ScanOptions, builtin_dir: &Path) -> Scanned 
         catalog: Arc::new(report.catalog),
         errors,
         complete: report.complete,
+        unreadable: report.unreadable,
     }
 }
 
@@ -1087,6 +1211,9 @@ impl Engine {
                 group,
                 auto_on,
                 auto: Vec::new(),
+                storage_limited: cfg.storage_limited,
+                pending_auto: None,
+                notice: None,
                 hidden,
                 first_scan_done: false,
                 s52,
@@ -1520,6 +1647,17 @@ impl Engine {
         canvas.encode_png().map_err(|e| chart(e.to_string()))
     }
 
+    /// The last group notice, cleared by reading it.
+    pub fn take_group_notice(&self) -> Option<GroupNotice> {
+        lock(&self.inner.charts).notice.take()
+    }
+
+    /// Test hook: while on, saving or deleting any setting fails.
+    #[doc(hidden)]
+    pub fn fail_store_writes(&self, on: bool) {
+        lock(&self.inner.core).store.fail_store_writes(on);
+    }
+
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
         lock(&self.inner.charts).dirs.clone()
     }
@@ -1546,9 +1684,17 @@ impl Engine {
         let scanned = scan(&dirs, &self.inner.scan_options, &self.inner.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
         let renderer = {
+            // `core` first, then `charts`: the install may save the group.
+            let core = lock(&self.inner.core);
             let mut c = lock(&self.inner.charts);
             c.dirs = dirs;
-            c.install(scanned.catalog.clone(), scanned.errors);
+            errors.extend(c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                &scanned.unreadable,
+                &core.store,
+                &self.inner.db_path,
+            ));
             c.renderer.clone()
         };
         // `rescan` is still held: no other scan is writing cells meanwhile.
@@ -1607,6 +1753,7 @@ impl Engine {
             c.rebuild_auto();
             if drop_active {
                 c.group = None;
+                c.pending_auto = None;
                 c.rebuild();
             }
         }
@@ -1739,6 +1886,7 @@ impl Engine {
         {
             let mut c = lock(&self.inner.charts);
             c.group = group;
+            c.pending_auto = None;
             c.rebuild();
         }
         self.inner.emit(EngineEvent::ChartsChanged);
@@ -2557,13 +2705,21 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     let scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
     let installed = {
+        // `core` first, then `charts`: the install may save the group.
+        let core = lock(&inner.core);
         let mut c = lock(&inner.charts);
         // A `set_chart_dirs` since `open` has installed newer charts. Other
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
         if fresh {
-            c.install(scanned.catalog.clone(), scanned.errors);
+            c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                &scanned.unreadable,
+                &core.store,
+                &inner.db_path,
+            );
         }
         fresh.then(|| c.renderer.clone())
     };

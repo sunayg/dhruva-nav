@@ -47,6 +47,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         no_tick_thread: true,
         prepared_cache_bytes: None,
         no_tides: true,
+        storage_limited: false,
     }
 }
 
@@ -1457,6 +1458,230 @@ mod groups {
         e.set_chart_hidden(&f.a.join("pack.mbtiles"), true).unwrap();
         assert!(!e.group_covers(Some(&auto_id(&f.a)), at));
         assert!(e.group_covers(Some(&auto_id(&f.b)), at));
+    }
+
+    // When the active automatic group goes away.
+
+    use dhruva_engine::GroupNotice;
+
+    fn stored_active(f: &Fixture) -> Option<String> {
+        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        db.query_row(
+            "SELECT value FROM settings WHERE key = 'chart_group_active'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn removed_folder_falls_back_to_all_and_saves() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+            assert_eq!(e.take_group_notice(), None);
+            assert!(e.set_chart_dirs(vec![f.b.clone()]).is_empty());
+            assert_eq!(e.active_chart_group(), None);
+            assert_eq!(
+                e.take_group_notice(),
+                Some(GroupNotice::Gone { name: "a".into() })
+            );
+            // Read once: cleared.
+            assert_eq!(e.take_group_notice(), None);
+            assert_eq!(centre_pixel(&e), GREEN);
+        }
+        assert_eq!(stored_active(&f), None);
+        let e = open(config(f.dir.path(), &f.clock));
+        assert_eq!(e.active_chart_group(), None);
+    }
+
+    /// Mode 0o000 on a folder, put back on drop so the temp dir can go.
+    #[cfg(unix)]
+    struct Locked(PathBuf);
+
+    #[cfg(unix)]
+    impl Locked {
+        fn new(p: &Path) -> Locked {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Locked(p.to_path_buf())
+        }
+        fn unlock(&self) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            self.unlock();
+        }
+    }
+
+    /// Root reads folders of mode 0o000, so the tests below cannot run.
+    #[cfg(unix)]
+    fn running_as_root() -> bool {
+        let out = std::process::Command::new("id").arg("-u").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim() == "0"
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folder_keeps_saved_group_and_returns() {
+        if running_as_root() {
+            eprintln!("skipped: root can read a folder of mode 0o000");
+            return;
+        }
+        let f = fixture();
+        let id = auto_id(&f.a);
+        let e = open_fx(&f);
+        e.set_active_chart_group(Some(&id)).unwrap();
+        let lock = Locked::new(&f.a);
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(!errs.is_empty());
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Unreadable { name: "a".into() })
+        );
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
+        // Back: the next good scan makes it active again.
+        lock.unlock();
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(centre_pixel(&e), RED);
+        assert_eq!(e.take_group_notice(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_counts_as_unreadable() {
+        if running_as_root() {
+            eprintln!("skipped: root can read a folder of mode 0o000");
+            return;
+        }
+        let f = fixture();
+        // The group of the parent folder; the unreadable one is below it.
+        let id = auto_id(&f.charts);
+        let e = open_fx(&f);
+        e.set_active_chart_group(Some(&id)).unwrap();
+        let _lock = Locked::new(&f.b);
+        e.set_chart_dirs(vec![f.charts.clone()]);
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Unreadable {
+                name: "charts".into()
+            })
+        );
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn storage_limited_empty_folder_counts_as_unreadable() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        // The folder is there but shows no chart (no all-files access).
+        std::fs::remove_file(f.a.join("pack.mbtiles")).unwrap();
+        let mut cfg = config(f.dir.path(), &f.clock);
+        cfg.storage_limited = true;
+        let e = open(cfg);
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Unreadable { name: "a".into() })
+        );
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
+        // Without the limit the same folder is simply gone.
+        drop(e);
+        let e = open(config(f.dir.path(), &f.clock));
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Gone { name: "a".into() })
+        );
+        assert_eq!(stored_active(&f), None);
+    }
+
+    #[test]
+    fn bad_basemap_in_folder_is_not_unreadable() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        let e = open_fx(&f);
+        e.set_active_chart_group(Some(&id)).unwrap();
+        // A base map that does not load is an error, not an unreadable folder.
+        std::fs::write(f.a.join("basemap_low.shp"), b"not a shapefile").unwrap();
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(!errs.is_empty(), "the bad base map is reported");
+        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(e.take_group_notice(), None);
+        assert_eq!(centre_pixel(&e), RED);
+    }
+
+    #[test]
+    fn fallback_save_failure_still_shows_all_and_reports() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        let e = open_fx(&f);
+        e.set_active_chart_group(Some(&id)).unwrap();
+        e.fail_store_writes(true);
+        e.set_chart_dirs(vec![f.b.clone()]);
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(centre_pixel(&e), GREEN);
+        assert_eq!(
+            e.take_group_notice(),
+            Some(GroupNotice::Gone { name: "a".into() })
+        );
+        let errors = e.chart_errors();
+        assert!(
+            errors
+                .iter()
+                .any(|(_, why)| why.contains("could not save the chart group")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn pick_during_install_is_not_wiped() {
+        let f = fixture();
+        let e = open_fx(&f);
+        e.save_chart_group(&group("gh", "Hand", &f.b)).unwrap();
+        e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
+        // A folder whose scan blocks until the test lets it go.
+        let other = f.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let fifo = other.join("slow.kap");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::thread::scope(|s| {
+            let install = s.spawn(|| e.set_chart_dirs(vec![other.clone()]));
+            // The pick lands while the scan is still reading; the install
+            // then drops group `a` (its folder is gone) but must leave the
+            // pick alone.
+            let picker = s.spawn(|| e.set_active_chart_group(Some("gh")));
+            picker.join().unwrap().unwrap();
+            release_fifo(&fifo);
+            install.join().unwrap();
+        });
+        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
+        assert_eq!(e.take_group_notice(), None);
+        drop(e);
+        assert_eq!(stored_active(&f).as_deref(), Some("gh"));
+        // The FIFO would block the scan of a reopen.
+        std::fs::remove_file(&fifo).unwrap();
+        let e = open(config(f.dir.path(), &f.clock));
+        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
     }
 
     #[test]

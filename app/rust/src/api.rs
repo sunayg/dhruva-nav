@@ -1364,11 +1364,18 @@ pub struct DhruvaEngine {
 impl DhruvaEngine {
     /// Open the engine with its database in `data_dir`. `chart_dirs` is used
     /// until the user saves chart folders with `set_chart_dirs`.
-    pub fn open(data_dir: String, chart_dirs: Vec<String>) -> Result<DhruvaEngine, BridgeError> {
-        let cfg = EngineConfig::new(
+    /// `storage_limited` is true when the platform limits what the app may
+    /// read (Android before all-files access).
+    pub fn open(
+        data_dir: String,
+        chart_dirs: Vec<String>,
+        storage_limited: bool,
+    ) -> Result<DhruvaEngine, BridgeError> {
+        let mut cfg = EngineConfig::new(
             PathBuf::from(data_dir),
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
+        cfg.storage_limited = storage_limited;
         Ok(DhruvaEngine {
             engine: Engine::open(cfg)?,
         })
@@ -2675,7 +2682,7 @@ mod tests {
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("dhruva-api-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![]).unwrap();
+        let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false).unwrap();
         (e, dir)
     }
 
@@ -2988,8 +2995,8 @@ mod tests {
     #[test]
     fn prediction_error_for_a_year_outside_the_data_is_exact() {
         let dir = tempfile::TempDir::new().unwrap();
-        let eng =
-            DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![]).unwrap();
+        let eng = DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![], false)
+            .unwrap();
         assert!(
             eng.engine
                 .wait_for_tides(std::time::Duration::from_secs(120))

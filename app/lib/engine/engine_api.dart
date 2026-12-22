@@ -277,8 +277,13 @@ class BridgeEngineApi extends EngineApi {
   static Future<BridgeEngineApi> open({
     required String dataDir,
     required List<String> chartDirs,
+    bool storageLimited = false,
   }) async => BridgeEngineApi._(
-    await DhruvaEngine.open(dataDir: dataDir, chartDirs: chartDirs),
+    await DhruvaEngine.open(
+      dataDir: dataDir,
+      chartDirs: chartDirs,
+      storageLimited: storageLimited,
+    ),
   );
 
   /// If the engine cannot start forwarding events (a BridgeError, or a

@@ -16,6 +16,7 @@ import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
 import 'gpx/gpx_actions.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
@@ -84,9 +85,14 @@ typedef _Started = ({
 Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
   final dataDir = (await getApplicationSupportDirectory()).path;
+  // Android before all-files access: a chart folder may look empty.
+  final files = DefaultSettingsPlatform();
+  final storageLimited =
+      files.needsAllFilesAccess && !await files.hasAllFilesAccess();
   final api = await BridgeEngineApi.open(
     dataDir: dataDir,
     chartDirs: _defaultChartDirs(),
+    storageLimited: storageLimited,
   );
   // The chart folders are scanned in the background after open; the
   // charts arrive with a ChartsChanged event (the chart screen redraws
