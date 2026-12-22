@@ -61,6 +61,8 @@ impl From<EngineError> for BridgeError {
             EngineError::NoFix => BridgeErrorKind::NoFix,
             // A tide error is shown to the user as the engine wrote it.
             EngineError::Tide(_) => BridgeErrorKind::InvalidInput,
+            // Shown as the engine wrote it.
+            EngineError::DataUnavailable(_) => BridgeErrorKind::Store,
         };
         BridgeError {
             kind,

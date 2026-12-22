@@ -3,16 +3,27 @@
 //! The engine facade: one object the app talks to.
 //!
 //! # Threads and locks
-//! * `core` (one `Mutex`) holds the store, anchor watch, simulator, route
-//!   follower, track recorder, latest fix and the cached Boat GPS answer.
-//!   Every fix and tick runs under it, so they are handled one at a time in
-//!   order.
-//! * `aux` (a `Mutex<Store>`) is a second connection to the same file. Track
+//! * `core` (one `Mutex`) holds the safety store (anchor watch, Boat GPS and
+//!   MOB are saved there), the anchor watch, simulator, route follower,
+//!   track recorder, latest fix and the cached Boat GPS answer. Every fix
+//!   and tick runs under it, so they are handled one at a time in order.
+//!   `core` never waits on the main data file. (Until the track writer of a
+//!   later task, `core` also holds `track_store`, a connection to main used
+//!   only for track point appends and the MOB track start, with a 250 ms
+//!   wait.)
+//! * `data` (a `Mutex<DataSlot>`) is the main data file `dhruva.sqlite`:
+//!   marks, routes, tracks, chart and other settings. It may wait up to 5 s
+//!   on the file, and so may block its callers, but never the tick, a fix or
+//!   an alarm.
+//! * `aux` (a `Mutex<Store>`) is another connection to the main file. Track
 //!   reads, lists and deletes and the track-length backfill (thread
 //!   `dhruva-backfill`, a `Weak` like the tick thread) run on it, so a big
-//!   track never holds `core`, which runs the anchor alarm. Never take
-//!   `core` while holding `aux`. The recorder appends points on `core`'s
-//!   connection and keeps each track's length and count up to date.
+//!   track never holds `data`.
+//! * Lock rule: the order is `data`, then `core`. Code holding `core` never
+//!   takes `data`, `aux` or any other main connection. `data` and `aux` are
+//!   never held together. `data` is taken before `charts` (settings) and
+//!   `core` before `charts`. The GPX import takes `import_lock`, then
+//!   `core` only to send an event, and uses a connection of its own.
 //! * `charts` (a `Mutex`) only guards a swap of the chart set, the S-52
 //!   settings and the draw-list cache. Tiles are rendered with no engine
 //!   lock held: the method clones the `Arc<TileRenderer>` and lets go.
@@ -102,6 +113,7 @@ use dhruva_s57::{
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
+use crate::data_slot::DataSlot;
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, SavedMob};
@@ -360,7 +372,10 @@ struct Recording {
 struct Core {
     /// Anchor watch, Boat GPS and MOB are kept here, never in `store`.
     safety: SafetyStore,
-    store: Store,
+    /// Temporary (until the track writer of a later task): a connection to
+    /// main for the track point appends and the MOB track start, which wait
+    /// only briefly. Nothing else on `core` touches main.
+    track_store: Store,
     boat_gps: Option<bool>,
     anchor: AnchorWatch,
     /// Last anchor state sent as an event.
@@ -774,7 +789,7 @@ impl Charts {
 
     /// After `install`: settle the active group against the new scan (see
     /// `settle_auto_group`), and rebuild if that changed it. Called with
-    /// `core` (`store`) and `charts` both held, `core` first. Reads the
+    /// `data` (`store`) and `charts` both held, `data` first. Reads the
     /// active group now, so a pick made since the install is left alone.
     /// Returns what could not be saved (also listed in `errors`).
     fn settle_after_install(
@@ -989,6 +1004,9 @@ struct Inner {
     /// Where the built-in base map's files are written.
     builtin_dir: PathBuf,
     core: Mutex<Core>,
+    /// The main data file. Lock order: `data`, then `core`. `core` is never
+    /// held while this is taken, and `data` is never held with `aux`.
+    data: Mutex<DataSlot>,
     /// A second connection to the same file, for track reads, lists and
     /// deletes and the length backfill, so they never hold `core`. Never
     /// take `core` while holding this guard.
@@ -1541,6 +1559,7 @@ impl Engine {
         let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         // Opened after `core`'s store, so the migration has already run.
         let aux = Store::open(&db_path)?;
+        let track_store = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
         let inner = Arc::new(Inner {
@@ -1553,7 +1572,7 @@ impl Engine {
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
             core: Mutex::new(Core {
                 safety,
-                store,
+                track_store,
                 boat_gps,
                 anchor,
                 anchor_sent,
@@ -1592,6 +1611,7 @@ impl Engine {
                 mob_track_pending,
                 mob: restored.watch,
             }),
+            data: Mutex::new(DataSlot::Open(store)),
             aux: Mutex::new(aux),
             model: RwLock::new(model),
             model_path,
@@ -1700,7 +1720,7 @@ impl Engine {
         }
         inner
             .tides
-            .start(&CoreSettings(&inner.core), tide_notify(&inner));
+            .start(&DataSettings(&inner.data), tide_notify(&inner));
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
@@ -2069,14 +2089,14 @@ impl Engine {
     fn save_s52(&self, s: S52Settings, depths_confirmed: bool) -> Result<()> {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
-        let core = lock(&self.inner.core);
+        let mut data = lock(&self.inner.data);
         let confirmed = {
             let c = lock(&self.inner.charts);
             let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
             c.s52_restore_error.is_none() || depths_confirmed || depths(&s) != depths(&c.s52)
         };
         if confirmed {
-            core.store.set_setting(KEY_S52, &json)?;
+            data.store()?.set_setting(KEY_S52, &json)?;
         }
         {
             let mut c = lock(&self.inner.charts);
@@ -2152,7 +2172,10 @@ impl Engine {
     /// Test hook: while on, saving or deleting any setting fails.
     #[doc(hidden)]
     pub fn fail_store_writes(&self, on: bool) {
-        lock(&self.inner.core).store.fail_store_writes(on);
+        if let Ok(s) = lock(&self.inner.data).store() {
+            s.fail_store_writes(on);
+        }
+        lock(&self.inner.core).track_store.fail_store_writes(on);
     }
 
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
@@ -2168,8 +2191,8 @@ impl Engine {
         let saved = serde_json::to_string(&dirs)
             .map_err(|e| EngineError::Store(e.to_string()))
             .and_then(|json| {
-                lock(&self.inner.core)
-                    .store
+                lock(&self.inner.data)
+                    .store()?
                     .set_setting(KEY_CHART_DIRS, &json)
             });
         if let Err(e) = saved {
@@ -2190,14 +2213,17 @@ impl Engine {
             c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
         }
         let renderer = {
-            // `core` first, then `charts`: settling may save the group.
-            let core = lock(&self.inner.core);
+            // `data` first, then `charts`: settling may save the group.
+            let mut data = lock(&self.inner.data);
             let mut c = lock(&self.inner.charts);
-            errors.extend(c.settle_after_install(
-                &scanned.unreadable,
-                &core.store,
-                &self.inner.db_path,
-            ));
+            match data.store() {
+                Ok(store) => errors.extend(c.settle_after_install(
+                    &scanned.unreadable,
+                    store,
+                    &self.inner.db_path,
+                )),
+                Err(e) => errors.push((self.inner.db_path.clone(), e.to_string())),
+            }
             c.renderer.clone()
         };
         // `rescan` is still held: no other scan is writing cells meanwhile.
@@ -2221,7 +2247,7 @@ impl Engine {
     // Chart groups and quilt settings.
 
     pub fn list_chart_groups(&self) -> Result<Vec<ChartGroup>> {
-        lock(&self.inner.core).store.list_chart_groups()
+        lock(&self.inner.data).store()?.list_chart_groups()
     }
 
     /// Automatic groups, one per chart folder (empty while the switch is
@@ -2249,7 +2275,8 @@ impl Engine {
     /// Switch automatic groups on or off, saved. Turning them off while
     /// one is active makes all charts active.
     pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<()> {
-        let core = lock(&self.inner.core);
+        let mut data = lock(&self.inner.data);
+        let store = data.store()?;
         let drop_active = !on
             && lock(&self.inner.charts)
                 .group
@@ -2257,10 +2284,9 @@ impl Engine {
                 .is_some_and(|g| auto_group_ids::is_auto(&g.id));
         if drop_active {
             // First, so a failure leaves the switch as it was.
-            core.store.delete_setting(KEY_GROUP_ACTIVE)?;
+            store.delete_setting(KEY_GROUP_ACTIVE)?;
         }
-        core.store
-            .set_setting(KEY_GROUPS_AUTO, if on { "true" } else { "false" })?;
+        store.set_setting(KEY_GROUPS_AUTO, if on { "true" } else { "false" })?;
         {
             let mut c = lock(&self.inner.charts);
             c.auto_on = on;
@@ -2322,8 +2348,8 @@ impl Engine {
             )));
         }
         let g = normalise_group(g);
-        let mut core = lock(&self.inner.core);
-        core.store.save_chart_group(&g)?;
+        let mut data = lock(&self.inner.data);
+        data.store()?.save_chart_group(&g)?;
         let changed = {
             let mut c = lock(&self.inner.charts);
             if c.group.as_ref().is_some_and(|a| a.id == g.id) {
@@ -2347,16 +2373,17 @@ impl Engine {
                 "{id:?} is an automatic group id"
             )));
         }
-        let core = lock(&self.inner.core);
+        let mut data = lock(&self.inner.data);
+        let store = data.store()?;
         let was_active = lock(&self.inner.charts)
             .group
             .as_ref()
             .is_some_and(|a| a.id == id);
         if was_active {
             // First, so a failure leaves everything as it was.
-            core.store.delete_setting(KEY_GROUP_ACTIVE)?;
+            store.delete_setting(KEY_GROUP_ACTIVE)?;
         }
-        core.store.delete_chart_group(id)?;
+        store.delete_chart_group(id)?;
         if was_active {
             let mut c = lock(&self.inner.charts);
             c.group = None;
@@ -2377,7 +2404,8 @@ impl Engine {
 
     /// `None` makes all charts active; an unknown id is `InvalidInput`.
     pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
-        let core = lock(&self.inner.core);
+        let mut data = lock(&self.inner.data);
+        let store = data.store()?;
         let group = match id {
             Some(id) if auto_group_ids::is_auto(id) => {
                 let c = lock(&self.inner.charts);
@@ -2398,14 +2426,14 @@ impl Engine {
                     }
                 }
             }
-            Some(id) => Some(core.store.get_chart_group(id)?.ok_or_else(|| {
+            Some(id) => Some(store.get_chart_group(id)?.ok_or_else(|| {
                 EngineError::InvalidInput(format!("no chart group with id {id:?}"))
             })?),
             None => None,
         };
         match id {
-            Some(id) => core.store.set_setting(KEY_GROUP_ACTIVE, id)?,
-            None => core.store.delete_setting(KEY_GROUP_ACTIVE)?,
+            Some(id) => store.set_setting(KEY_GROUP_ACTIVE, id)?,
+            None => store.delete_setting(KEY_GROUP_ACTIVE)?,
         }
         {
             let mut c = lock(&self.inner.charts);
@@ -2428,8 +2456,8 @@ impl Engine {
                 "chart detail {d} is outside -5..=5"
             )));
         }
-        let core = lock(&self.inner.core);
-        core.store.set_setting(KEY_DETAIL, &d.to_string())?;
+        let mut data = lock(&self.inner.data);
+        data.store()?.set_setting(KEY_DETAIL, &d.to_string())?;
         {
             let mut c = lock(&self.inner.charts);
             c.detail = d;
@@ -2450,7 +2478,7 @@ impl Engine {
     /// (normalised lexically before use).
     pub fn set_chart_hidden(&self, path: &Path, hidden: bool) -> Result<()> {
         let path = normalise(path);
-        let core = lock(&self.inner.core);
+        let mut data = lock(&self.inner.data);
         let mut set = lock(&self.inner.charts).hidden.clone();
         if hidden {
             set.insert(path);
@@ -2460,7 +2488,7 @@ impl Engine {
         let mut list: Vec<&PathBuf> = set.iter().collect();
         list.sort();
         let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
-        core.store.set_setting(KEY_HIDDEN, &json)?;
+        data.store()?.set_setting(KEY_HIDDEN, &json)?;
         {
             let mut c = lock(&self.inner.charts);
             c.hidden = set;
@@ -2482,7 +2510,10 @@ impl Engine {
                     None => return false,
                 }
             }
-            Some(id) => match lock(&self.inner.core).store.get_chart_group(id) {
+            Some(id) => match lock(&self.inner.data)
+                .store()
+                .and_then(|s| s.get_chart_group(id))
+            {
                 Ok(Some(g)) => Some(g),
                 _ => return false,
             },
@@ -2624,8 +2655,9 @@ impl Engine {
         {
             // Saved and applied under one store lock, so two saves do not
             // lose each other's change.
-            let core = lock(&self.inner.core);
-            let mut offsets = Inner::load_cm93_offsets(&core, set.set_id())?;
+            let mut data = lock(&self.inner.data);
+            let store = data.store()?;
+            let mut offsets = Inner::load_cm93_offsets(store, set.set_id())?;
             if offset == (0.0, 0.0) {
                 offsets.remove(area_key);
             } else {
@@ -2633,13 +2665,13 @@ impl Engine {
             }
             let key = format!("{KEY_CM93_OFFSETS}{}", set.set_id());
             if offsets.is_empty() {
-                core.store.delete_setting(&key)?;
+                store.delete_setting(&key)?;
             } else {
                 let json: HashMap<&String, [f64; 2]> =
                     offsets.iter().map(|(k, v)| (k, [v.0, v.1])).collect();
                 let json =
                     serde_json::to_string(&json).map_err(|e| EngineError::Store(e.to_string()))?;
-                core.store.set_setting(&key, &json)?;
+                store.set_setting(&key, &json)?;
             }
             // The set first, then the generation: a draw that read the old
             // offsets is then older than the new generation.
@@ -2653,7 +2685,7 @@ impl Engine {
             && !Arc::ptr_eq(&now, &source)
             && let Some(current) = now.as_cm93()
         {
-            let offsets = Inner::read_cm93_offsets(&lock(&self.inner.core), current.set_id());
+            let offsets = Inner::read_cm93_offsets(&mut lock(&self.inner.data), current.set_id());
             current.set_offsets(offsets);
             lock(&self.inner.charts).drawing_changed();
         }
@@ -2796,8 +2828,8 @@ impl Engine {
         let Some(set) = source.as_cm93() else {
             return 0;
         };
-        let core = lock(&self.inner.core);
-        u32::try_from(Inner::read_cm93_offsets(&core, set.set_id()).len()).unwrap_or(u32::MAX)
+        let mut data = lock(&self.inner.data);
+        u32::try_from(Inner::read_cm93_offsets(&mut data, set.set_id()).len()).unwrap_or(u32::MAX)
     }
 
     // Position.
@@ -2919,9 +2951,10 @@ impl Engine {
             ));
         }
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
-        let mut core = lock(&self.inner.core);
-        core.store.set_setting(KEY_VARIATION, &json)?;
-        core.variation_source = s;
+        // `data` across both, so two setters cannot interleave.
+        let mut data = lock(&self.inner.data);
+        data.store()?.set_setting(KEY_VARIATION, &json)?;
+        lock(&self.inner.core).variation_source = s;
         Ok(())
     }
 
@@ -3001,7 +3034,7 @@ impl Engine {
     // Waypoints and routes.
 
     pub fn save_waypoint(&self, w: &Waypoint) -> Result<()> {
-        lock(&self.inner.core).store.save_waypoint(w)
+        lock(&self.inner.data).store()?.save_waypoint(w)
     }
 
     /// Reads on the second connection: `core` is not held, so a list of
@@ -3053,11 +3086,11 @@ impl Engine {
     }
 
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
-        lock(&self.inner.core).store.delete_waypoint(id)
+        lock(&self.inner.data).store()?.delete_waypoint(id)
     }
 
     pub fn save_route(&self, r: &Route) -> Result<()> {
-        lock(&self.inner.core).store.save_route(r)
+        lock(&self.inner.data).store()?.save_route(r)
     }
 
     /// Reads on the second connection: `core` is not held.
@@ -3073,8 +3106,9 @@ impl Engine {
     /// Delete a route; deleting the one being followed stops following it
     /// (after the delete succeeded).
     pub fn delete_route(&self, id: Uuid) -> Result<()> {
+        let mut data = lock(&self.inner.data);
+        data.store()?.delete_route(id)?;
         let mut core = lock(&self.inner.core);
-        core.store.delete_route(id)?;
         if core.follower.as_ref().is_some_and(|f| f.route_id() == id) {
             core.follower = None;
             core.follow_status = None;
@@ -3231,6 +3265,9 @@ impl Engine {
     /// `discard_suspended_route`.
     pub fn clear_mob(&self) -> Result<MobClearReport> {
         let now = (self.inner.clock)();
+        // `data` first, then `core` (until the Clear of a later task writes
+        // main with `core` released).
+        let mut data = lock(&self.inner.data);
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         let MobState::Active(active) = core.mob.state() else {
@@ -3292,13 +3329,16 @@ impl Engine {
             .map_err(|e| EngineError::Store(format!("cannot remove the MOB backup file: {e}")))?;
         // The marks go into main (by id, so a repeat is harmless), then the
         // MOB leaves the safety file together with the unreadable copy.
-        let cleared = core.store.clear_mob(&waypoints).and_then(|()| {
-            let set: Vec<(&str, &str)> = extra
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            core.safety.write(&set, &[KEY_MOB])
-        });
+        let cleared = data
+            .store()
+            .and_then(|s| s.clear_mob(&waypoints))
+            .and_then(|()| {
+                let set: Vec<(&str, &str)> = extra
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                core.safety.write(&set, &[KEY_MOB])
+            });
         cleared?;
         report.resume_route = core
             .suspended
@@ -3396,17 +3436,18 @@ impl Engine {
 
     /// Start recording a new track (stopping any running one).
     pub fn start_track(&self, name: &str) -> Result<Uuid> {
-        let mut core = lock(&self.inner.core);
-        let id = core.store.start_track(name)?;
-        core.store.set_setting(KEY_RECORDING, &id.to_string())?;
-        core.recording = Some(Recording { id, last: None });
+        let mut data = lock(&self.inner.data);
+        let store = data.store()?;
+        let id = store.start_track(name)?;
+        store.set_setting(KEY_RECORDING, &id.to_string())?;
+        lock(&self.inner.core).recording = Some(Recording { id, last: None });
         Ok(id)
     }
 
     pub fn stop_track(&self) -> Result<()> {
-        let mut core = lock(&self.inner.core);
-        core.store.delete_setting(KEY_RECORDING)?;
-        core.recording = None;
+        let mut data = lock(&self.inner.data);
+        data.store()?.delete_setting(KEY_RECORDING)?;
+        lock(&self.inner.core).recording = None;
         Ok(())
     }
 
@@ -3430,9 +3471,10 @@ impl Engine {
     /// taken per chunk so reads on it (the track list) get in between.
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
         {
+            let mut data = lock(&self.inner.data);
             let mut core = lock(&self.inner.core);
             if core.recording.as_ref().is_some_and(|r| r.id == id) {
-                core.store.delete_setting(KEY_RECORDING)?;
+                data.store()?.delete_setting(KEY_RECORDING)?;
                 core.recording = None;
             }
         }
@@ -3572,10 +3614,12 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
         fresh
     };
     let installed = fresh.then(|| {
-        // `core` first, then `charts`: settling may save the group.
-        let core = lock(&inner.core);
+        // `data` first, then `charts`: settling may save the group.
+        let mut data = lock(&inner.data);
         let mut c = lock(&inner.charts);
-        c.settle_after_install(&scanned.unreadable, &core.store, &inner.db_path);
+        if let Ok(store) = data.store() {
+            c.settle_after_install(&scanned.unreadable, store, &inner.db_path);
+        }
         c.renderer.clone()
     });
     if let Some(renderer) = installed {
@@ -3872,7 +3916,7 @@ impl Inner {
         let result = if self.fail_mob_track.swap(false, Ordering::SeqCst) {
             Err(EngineError::Store("injected busy file".into()))
         } else {
-            core.store.start_recording_quick(&name, KEY_RECORDING)
+            core.track_store.start_recording_quick(&name, KEY_RECORDING)
         };
         match result {
             Ok(id) => {
@@ -4076,9 +4120,9 @@ impl Inner {
     /// or a value that is not readable is an error (a save must never
     /// overwrite what it could not read). Non-finite numbers are dropped
     /// and the rest clamped.
-    fn load_cm93_offsets(core: &Core, set_id: &str) -> Result<HashMap<String, (f64, f64)>> {
+    fn load_cm93_offsets(store: &Store, set_id: &str) -> Result<HashMap<String, (f64, f64)>> {
         let key = format!("{KEY_CM93_OFFSETS}{set_id}");
-        let Some(json) = core.store.get_setting(&key)? else {
+        let Some(json) = store.get_setting(&key)? else {
             return Ok(HashMap::new());
         };
         let m = serde_json::from_str::<HashMap<String, [f64; 2]>>(&json).map_err(|e| {
@@ -4095,11 +4139,13 @@ impl Inner {
 
     /// [`Inner::load_cm93_offsets`] for drawing: what cannot be read counts
     /// as no offsets (and is logged), so the chart still draws.
-    fn read_cm93_offsets(core: &Core, set_id: &str) -> HashMap<String, (f64, f64)> {
-        Self::load_cm93_offsets(core, set_id).unwrap_or_else(|e| {
-            eprintln!("dhruva: CM93 offsets of {set_id} not used: {e}");
-            HashMap::new()
-        })
+    fn read_cm93_offsets(data: &mut DataSlot, set_id: &str) -> HashMap<String, (f64, f64)> {
+        data.store()
+            .and_then(|s| Self::load_cm93_offsets(s, set_id))
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: CM93 offsets of {set_id} not used: {e}");
+                HashMap::new()
+            })
     }
 
     /// Give every CM93 set of `catalog` its saved offsets. Done before a
@@ -4108,7 +4154,7 @@ impl Inner {
     fn apply_cm93_offsets(&self, catalog: &Catalog) {
         for s in catalog.cm93_sets() {
             if let Some(set) = s.as_cm93() {
-                let offsets = Self::read_cm93_offsets(&lock(&self.core), set.set_id());
+                let offsets = Self::read_cm93_offsets(&mut lock(&self.data), set.set_id());
                 set.set_offsets(offsets);
             }
         }
@@ -4367,13 +4413,13 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
         time: Some(fix.time),
         segment: 0,
     };
-    match core.store.append_track_point_quick(rec.id, p.clone()) {
+    match core.track_store.append_track_point_quick(rec.id, p.clone()) {
         Ok(()) => rec.last = Some(p),
         Err(EngineError::NotFound) => {
             // The track was deleted under us: stop recording.
             eprintln!("dhruva: recording track {} no longer exists", rec.id);
             core.recording = None;
-            if let Err(e) = core.store.delete_setting(KEY_RECORDING) {
+            if let Err(e) = core.track_store.delete_setting(KEY_RECORDING) {
                 eprintln!("dhruva: could not clear recording track: {e}");
             }
         }
@@ -4397,14 +4443,14 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
 // Tides: the logic is in `tides.rs`.
 
 /// The settings store, for `tides.rs`.
-struct CoreSettings<'a>(&'a Mutex<Core>);
+struct DataSettings<'a>(&'a Mutex<DataSlot>);
 
-impl crate::tides::Settings for CoreSettings<'_> {
+impl crate::tides::Settings for DataSettings<'_> {
     fn get(&self, key: &str) -> Result<Option<String>> {
-        lock(self.0).store.get_setting(key)
+        lock(self.0).store()?.get_setting(key)
     }
     fn set(&self, key: &str, value: &str) -> Result<()> {
-        lock(self.0).store.set_setting(key, value)
+        lock(self.0).store()?.set_setting(key, value)
     }
 }
 
@@ -4430,7 +4476,7 @@ impl Engine {
     pub fn add_tide_files(&self, paths: &[PathBuf]) -> Result<()> {
         self.inner.tides.add_files(
             paths,
-            &CoreSettings(&self.inner.core),
+            &DataSettings(&self.inner.data),
             tide_notify(&self.inner),
         )
     }
@@ -4439,7 +4485,7 @@ impl Engine {
     pub fn remove_tide_source(&self, key: &str) -> Result<()> {
         self.inner.tides.remove(
             key,
-            &CoreSettings(&self.inner.core),
+            &DataSettings(&self.inner.data),
             tide_notify(&self.inner),
         )
     }
@@ -4449,7 +4495,7 @@ impl Engine {
         self.inner.tides.move_source(
             key,
             up,
-            &CoreSettings(&self.inner.core),
+            &DataSettings(&self.inner.data),
             tide_notify(&self.inner),
         )
     }
@@ -4458,7 +4504,7 @@ impl Engine {
         self.inner.tides.set_builtin_enabled(
             key,
             on,
-            &CoreSettings(&self.inner.core),
+            &DataSettings(&self.inner.data),
             tide_notify(&self.inner),
         )
     }

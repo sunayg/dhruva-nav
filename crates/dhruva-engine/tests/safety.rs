@@ -409,3 +409,80 @@ fn unreadable_copy_and_new_mob_land_together_or_not_at_all() {
     let e = open(config(dir.path(), &clock));
     assert_eq!(active(e.mob_state()).marks.len(), 1, "the new MOB is back");
 }
+
+// Task 4: the main file is out of the `core` lock.
+
+#[test]
+fn safety_calls_on_time_while_main_locked_5s() {
+    use common::timing::{Ticker, live_fix, real_clock_engine, timed_within};
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let quick = std::time::Duration::from_millis(250);
+    let here = pos();
+    // Set up before the lock: Boat GPS and a fix.
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here));
+    let ticker = Ticker::start(&e);
+    // Main stays locked for the whole run (and well past it).
+    let main_lock = lock(&main_path(&dir));
+    timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
+    timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
+    timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
+    // The press still starts its MOB track in main (250 ms wait) until the
+    // track queue of Task 5; Task 5 tightens this to 250 ms.
+    let st = timed_within("mark_mob", std::time::Duration::from_secs(1), || {
+        e.mark_mob()
+    });
+    let id = active(st).marks[0].id;
+    timed_within("move_mob_mark", quick, || {
+        e.move_mob_mark(id, here).unwrap()
+    });
+    timed_within("set_mob_target", quick, || e.set_mob_target(id).unwrap());
+    timed_within("silence_mob", quick, e_silence(&e));
+    timed_within("deactivate_route", quick, || e.deactivate_route());
+    timed_within("disarm_anchor", quick, || e.disarm_anchor().unwrap());
+    // Keep main locked for 5 s in all, fixes arriving all the while. The
+    // 50 ms is the beat of the test's own clock, not a wait for a job.
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while Instant::now() < until {
+        timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (worst, ticks) = ticker.finish();
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
+    // A gap between ticks is the 100 ms beat plus the tick itself.
+    assert!(
+        worst.as_secs_f64() + 0.1 < 1.2,
+        "a tick took {worst:?} with main locked"
+    );
+}
+
+fn e_silence(e: &Engine) -> impl FnOnce() + '_ {
+    move || e.silence_mob()
+}
+
+#[test]
+fn chart_setting_while_main_locked_does_not_block_tick() {
+    use common::timing::{Ticker, real_clock_engine};
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let ticker = Ticker::start(&e);
+    let main_lock = lock(&main_path(&dir));
+    // Waits for main's 5 s busy timeout, then fails.
+    let setter = {
+        let e = e.clone();
+        std::thread::spawn(move || e.set_chart_detail(2))
+    };
+    assert!(
+        setter.join().unwrap().is_err(),
+        "the setting cannot be saved while main is locked"
+    );
+    let (worst, ticks) = ticker.finish();
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
+    assert!(
+        worst.as_secs_f64() + 0.1 < 1.2,
+        "a tick took {worst:?} while a chart setting waited for main"
+    );
+}

@@ -28,6 +28,10 @@ pub enum EngineError {
     /// the user as it is.
     #[error("{0}")]
     Tide(String),
+    /// The main data file (marks, routes, tracks, settings) cannot be used
+    /// now. The text is meant to be shown to the user as it is.
+    #[error("{0}")]
+    DataUnavailable(String),
 }
 
 impl From<rusqlite::Error> for EngineError {

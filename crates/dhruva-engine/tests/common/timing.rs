@@ -115,6 +115,14 @@ pub fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// Like `timed`, with the limit given.
+pub fn timed_within<T>(what: &str, limit: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let r = f();
+    assert!(t.elapsed() < limit, "{what} took {:?}", t.elapsed());
+    r
+}
+
 /// Spin until the import has written `rows` rows, or ends.
 pub fn wait_for_rows(e: &Engine, rows: usize, imp: &std::thread::JoinHandle<()>) {
     let deadline = Instant::now() + std::time::Duration::from_secs(120);

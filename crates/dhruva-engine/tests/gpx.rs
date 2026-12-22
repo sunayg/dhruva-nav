@@ -967,9 +967,11 @@ fn mob_pressed_during_import_sounds_at_once() {
         MobState::Inactive => panic!("MOB is not active"),
     }
 
-    // If the file is busy at that moment (an import commit holds the lock)
-    // the press still sounds, and the tick's retry saves it.
-    let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+    // If the safety file is busy at that moment the press still sounds, and
+    // the tick's retry saves it. (The import never touches the safety file;
+    // a second connection stands in for a busy one.)
+    let c =
+        rusqlite::Connection::open(db_path(&dir).with_file_name("dhruva-safety.sqlite")).unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     let st = e.mark_mob();
     assert!(matches!(st, MobState::Active(_)));

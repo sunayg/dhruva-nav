@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod anchor;
+mod data_slot;
 pub mod engine;
 pub mod error;
 pub mod follow;
@@ -17,6 +18,7 @@ pub mod tides;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
+pub use data_slot::DataStoreError;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
 pub use engine::{
