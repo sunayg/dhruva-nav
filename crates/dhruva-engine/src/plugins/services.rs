@@ -472,18 +472,29 @@ pub const LOG_LINES_PER_SECOND: u32 = 100;
 /// another's, or reorder what a person reads.
 pub fn clean_log_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(LOG_LINE_BYTES));
-    for c in s.chars() {
-        let c = if c.is_control() || is_invisible(c) {
-            ' '
-        } else {
-            c
-        };
+    for c in s.chars().map(plain_char) {
         if out.len() + c.len_utf8() > LOG_LINE_BYTES {
             break;
         }
         out.push(c);
     }
     out
+}
+
+/// One character of untrusted text as it may be shown: a control character,
+/// line break or invisible format (bidi) character becomes a space.
+pub fn plain_char(c: char) -> char {
+    if c.is_control() || is_invisible(c) {
+        ' '
+    } else {
+        c
+    }
+}
+
+/// Untrusted text as plain one-line text, with no limit on length (the
+/// caller cuts it): the strip of [`clean_log_text`] for panels and notices.
+pub fn strip_text(s: &str) -> String {
+    s.chars().map(plain_char).collect()
 }
 
 /// The count of log lines in the current second, for one plugin.

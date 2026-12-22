@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FdIndex, FixData,
-    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Limits, MAX_FRAME_BYTES,
-    Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request, ToHost,
+    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
+    MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request, ToHost,
     read_frame_no_fds_measured, write_frame, write_frame_with_fds,
 };
 
@@ -677,6 +677,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
+        panels: super::panels::Panels::default(),
+        notices: super::notices::Notices::default(),
+        ui: Mutex::new(BTreeMap::new()),
     });
     {
         let s = shared.clone();
@@ -962,6 +965,14 @@ impl Sup {
         {
             due(t + DISK_EVERY);
         }
+        // A panel change the app was not told of yet (10 a second), and a
+        // notice waiting for its minute.
+        if let Some(t) = self.shared.panels.next_due() {
+            due(t);
+        }
+        if let Some(t) = self.shared.notices.next_due() {
+            due(t);
+        }
         next.max(MIN_WAIT)
     }
 
@@ -987,6 +998,12 @@ impl Sup {
             .collect();
         for (id, n) in told {
             self.log_dropped(&id, n);
+        }
+        for (id, panel) in self.shared.panels.due(now) {
+            self.emit(PluginEvent::PanelChanged { id, panel });
+        }
+        for s in self.shared.notices.due(now) {
+            self.show_notice(s);
         }
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
@@ -1187,6 +1204,15 @@ impl Sup {
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
             lock(&self.shared.schemas).remove(id);
+            // What people did in its panels is not for a plugin that is
+            // not running.
+            lock(&self.shared.ui).remove(id);
+        }
+        if state == PluginState::Off {
+            // Switched off: its panels and waiting notices go. (After a
+            // fault they stay, marked stopped; spec §6.4.)
+            self.shared.panels.clear_plugin(id);
+            self.shared.notices.clear_plugin(id);
         }
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
@@ -1232,13 +1258,60 @@ impl Sup {
 
     fn set_notice(&self, text: &str) {
         lock(&self.shared.status).notice = Some(text.to_string());
-        self.emit(PluginEvent::Notice(NoticeView {
+        let view = self.shared.notices.publish(|id| NoticeView {
+            id,
             plugin: String::new(),
+            plugin_name: "Plugins".into(),
             title: "Plugins".into(),
             text: text.to_string(),
-            warning: true,
+            level: Level::Warning,
             sound: false,
-        }));
+            folded: 0,
+        });
+        self.emit(PluginEvent::Notice(view));
+    }
+
+    /// The name of a plugin for its notices: the one in its manifest, or its
+    /// id if there is none (it is plain text, 80 characters at most).
+    fn plugin_name(&self, id: &str) -> String {
+        let name = self
+            .shared
+            .files
+            .as_ref()
+            .and_then(|f| f.folder(id).ok())
+            .and_then(|d| std::fs::read(d.join(super::code::MANIFEST)).ok())
+            .and_then(|b| super::package::read_manifest(&b).ok())
+            .map(|m| m.name)
+            .filter(|n| !n.trim().is_empty());
+        super::notices::clean_title(name.as_deref().unwrap_or(id))
+    }
+
+    /// Show a notice: it is told to the app and kept among the latest. The
+    /// sound is a wish that the person's mute (read from the store each time,
+    /// so it holds over a restart) and the Notices permission can both turn
+    /// off. Nothing here can raise an alarm, and the level has no step above
+    /// Warning.
+    fn show_notice(&mut self, s: super::notices::Show) {
+        if !perms::allowed(&self.store, &s.plugin, Permission::Notices) {
+            return;
+        }
+        let muted = match self.store.get(&s.plugin) {
+            Ok(Some(row)) => row.notices_muted,
+            // Cannot tell: quiet.
+            _ => true,
+        };
+        let name = self.plugin_name(&s.plugin);
+        let view = self.shared.notices.publish(|id| NoticeView {
+            id,
+            plugin: s.plugin.clone(),
+            plugin_name: name,
+            title: s.title,
+            text: s.text,
+            level: s.level,
+            sound: s.wants_sound && !muted,
+            folded: s.folded,
+        });
+        self.emit(PluginEvent::Notice(view));
     }
 
     fn kill_host(&mut self, kind: HostKind, cause: Cause) {
@@ -1922,6 +1995,11 @@ impl Sup {
 
     /// Count a strike; three in ten minutes turn the plugin off.
     fn strike(&mut self, id: &str, now: Duration) {
+        self.strike_for(id, now, "it crashed 3 times");
+    }
+
+    /// A strike with the reason shown if it is the third in ten minutes.
+    fn strike_for(&mut self, id: &str, now: Duration, why: &str) {
         let wall = self.wall_ms(now);
         if let Err(e) = self.store.add_strike(id, wall) {
             eprintln!("dhruva: plugin {id}: cannot record a strike: {e}");
@@ -1934,7 +2012,7 @@ impl Sup {
             .filter(|t| wall.saturating_sub(*t) < window)
             .count();
         if recent >= STRIKES_TO_TURN_OFF {
-            let reason = format!("{id} was turned off: it crashed 3 times. Turn on again?");
+            let reason = format!("{id} was turned off: {why}. Turn on again?");
             self.turn_off(id, reason, true);
         }
     }
@@ -2189,6 +2267,8 @@ impl Sup {
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         p.clear_halt();
+        // The old version's panels are not the new one's.
+        self.shared.panels.clear_plugin(id);
         if let Some(old) = old {
             self.unload(old, id);
             if moved {
@@ -2234,6 +2314,9 @@ impl Sup {
         }
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
+        lock(&self.shared.ui).remove(id);
+        self.shared.panels.clear_plugin(id);
+        self.shared.notices.clear_plugin(id);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
 
@@ -2365,6 +2448,33 @@ impl Sup {
         let Some(conn) = slot.conn.as_ref().filter(|_| slot.hello && !slot.closing) else {
             return;
         };
+        // What a person did in a panel goes first (they are waiting for it).
+        let ui_next = lock(&self.shared.ui)
+            .get_mut(id)
+            .and_then(|q| q.pop_front());
+        if let Some((panel, node, action)) = ui_next {
+            let call_id = CallId(self.next_call);
+            let msg = ToHost::Call {
+                id: call_id,
+                plugin: PluginId(id.to_string()),
+                call: Call::Ui {
+                    panel: panel.clone(),
+                    node: node.clone(),
+                    action: action.clone(),
+                },
+            };
+            if conn.outbox.push(msg).is_ok() {
+                self.next_call += 1;
+                p.inflight = Some(call_id);
+            } else {
+                // Not sent: keep it for the next pass.
+                lock(&self.shared.ui)
+                    .entry(id.to_string())
+                    .or_default()
+                    .push_front((panel, node, action));
+            }
+            return;
+        }
         // What a plugin may see is asked of the store each time, so a
         // revoked permission stops events at once. A store that cannot be
         // read gives nothing.
@@ -2599,7 +2709,20 @@ impl Sup {
                 services::clean_log_text(&l.text)
             ));
         }
-        self.rate_ok(id, now)?;
+        if let Err(e) = self.rate_ok(id, now) {
+            // A notice over the rate is not shown, but it is counted with
+            // the ones folded into the next.
+            if matches!(request, Request::Notice(_)) {
+                self.shared.notices.fold_refused(id);
+            }
+            return Err(e);
+        }
+        if matches!(
+            request,
+            Request::SetPanel { .. } | Request::UpdateNode { .. } | Request::Notice(_)
+        ) {
+            return self.serve_ui(id, request, now);
+        }
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
         let over_quota = p.quota.over();
         let offers = p.offers.as_ref();
@@ -2634,17 +2757,6 @@ impl Sup {
                 )?;
                 soon()
             }
-            Request::SetPanel { panel, .. } | Request::UpdateNode { panel, .. } => {
-                offered(
-                    "panel",
-                    offers.is_some_and(|o| o.panels.iter().any(|x| x.id == *panel)),
-                )?;
-                soon()
-            }
-            Request::Notice(_) => {
-                self.may(id, Permission::Notices)?;
-                soon()
-            }
             Request::Propose(_) => {
                 self.may(id, Permission::Propose)?;
                 soon()
@@ -2666,6 +2778,72 @@ impl Sup {
             }
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
+        }
+    }
+
+    /// Panels and notices (plan Task 11).
+    fn serve_ui(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
+        match request {
+            Request::SetPanel { panel, tree } => {
+                self.panel_offered(id, &panel)?;
+                let r = self.shared.panels.set(id, &panel, tree, now);
+                self.panel_done(id, panel, r, now)
+            }
+            Request::UpdateNode { panel, node } => {
+                self.panel_offered(id, &panel)?;
+                let r = self.shared.panels.update_node(id, &panel, node, now);
+                self.panel_done(id, panel, r, now)
+            }
+            Request::Notice(n) => {
+                self.may(id, Permission::Notices)?;
+                if let Some(s) = self.shared.notices.raise(id, &n, now) {
+                    self.show_notice(s);
+                }
+                Ok(Reply::Done)
+            }
+            _ => Err(HostError::Failed("not handled here".into())),
+        }
+    }
+
+    fn panel_offered(&self, id: &str, panel: &str) -> Result<(), HostError> {
+        let offered = self
+            .plugs
+            .get(id)
+            .and_then(|p| p.offers.as_ref())
+            .is_some_and(|o| o.panels.iter().any(|x| x.id == panel));
+        if offered {
+            Ok(())
+        } else {
+            Err(HostError::InvalidInput("that panel was not offered".into()))
+        }
+    }
+
+    /// A panel too deep or too big is refused with a strike and the previous
+    /// one stays. Other refusals are errors only.
+    fn panel_done(
+        &mut self,
+        id: &str,
+        panel: String,
+        r: Result<bool, super::panels::PanelError>,
+        now: Duration,
+    ) -> Result<Reply, HostError> {
+        match r {
+            Ok(tell_now) => {
+                if tell_now {
+                    self.emit(PluginEvent::PanelChanged {
+                        id: id.to_string(),
+                        panel,
+                    });
+                }
+                Ok(Reply::Done)
+            }
+            Err(e) => {
+                if e.is_strike() {
+                    eprintln!("dhruva: plugin {id}: panel {panel:?} refused: {}", e.text());
+                    self.strike_for(id, now, &format!("its panels were {} 3 times", e.text()));
+                }
+                Err(HostError::InvalidInput(e.text().into()))
+            }
         }
     }
 

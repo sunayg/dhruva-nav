@@ -4,9 +4,13 @@
 
 use std::path::Path;
 
-use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES, Permission};
+use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode};
 
-use super::{InstallOffer, PluginInfo, PluginState, PluginStore, PluginsStatus, install, services};
+use super::panels::ActionError;
+use super::{
+    InstallOffer, NoticeView, PluginInfo, PluginState, PluginStore, PluginsStatus, UI_QUEUE_MAX,
+    install, services,
+};
 use crate::engine::Engine;
 use crate::error::EngineError;
 
@@ -142,6 +146,60 @@ impl Engine {
             let s = p.status();
             s.error.or(s.notice)
         })
+    }
+
+    /// The current tree of one of a plugin's panels. The app asks for it
+    /// when it gets `PluginEvent::PanelChanged`.
+    pub fn plugin_panel(&self, id: &str, panel: &str) -> Option<UiNode> {
+        self.plugin_manager()?.shared.panels.get(id, panel)
+    }
+
+    /// A person acted in a panel: it reaches the plugin as a call (`on-ui`),
+    /// one at a time after what the plugin is doing. Refused if the plugin is
+    /// not running, the panel or node is not there, the action does not fit
+    /// the widget, or the plugin has 64 waiting ("plugin busy").
+    pub fn plugin_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        match super::lock(&m.shared.states).get(id) {
+            Some(PluginState::Running) => {}
+            Some(_) => return Err(EngineError::InvalidInput("plugin is not running".into())),
+            None => return Err(EngineError::NotFound),
+        }
+        m.shared
+            .panels
+            .check_action(id, panel, node, &action)
+            .map_err(|e| match e {
+                ActionError::NoPanel | ActionError::NoNode => EngineError::NotFound,
+                ActionError::Misfit(why) => EngineError::InvalidInput(why.into()),
+            })?;
+        {
+            let mut ui = super::lock(&m.shared.ui);
+            let q = ui.entry(id.to_string()).or_default();
+            if q.len() >= UI_QUEUE_MAX {
+                return Err(EngineError::InvalidInput("plugin busy".into()));
+            }
+            q.push_back((panel.to_string(), node.to_string(), action));
+        }
+        m.shared.inbox.wake();
+        Ok(())
+    }
+
+    /// Mute (or not) the sound of one plugin's notices. Saved in the plugin
+    /// store, so it holds over a restart; the next notice reads it.
+    pub fn plugin_mute_notices(&self, id: &str, muted: bool) -> Result<()> {
+        let store = self.plugin_store()?;
+        let mut row = store.get(id)?.ok_or(EngineError::NotFound)?;
+        row.notices_muted = muted;
+        store.upsert(&row)?;
+        Ok(())
+    }
+
+    /// The latest notices shown (at most 50, oldest first), for a screen
+    /// that opens after they were sent.
+    pub fn plugin_notices(&self) -> Vec<NoticeView> {
+        self.plugin_manager()
+            .map(|m| m.shared.notices.latest())
+            .unwrap_or_default()
     }
 
     /// Layer ids a running plugin offers. Test hook.

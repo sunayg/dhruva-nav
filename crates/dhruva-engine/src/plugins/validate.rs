@@ -309,11 +309,10 @@ fn check_tree(root: &UiNode) -> R {
         check_kind(&n.kind)?;
         todo.extend(n.children.iter());
     }
-    match postcard::experimental::serialized_size(root) {
-        Ok(n) if n <= MAX_PANEL_BYTES => Ok(()),
-        Ok(_) => bad("panel is over 256 KiB"),
-        Err(_) => bad("panel cannot be encoded"),
-    }
+    // The 256 KiB limit is not checked here: a panel over it is the plugin's
+    // doing (the host does not stop it), so `panels.rs` refuses it with a
+    // strike instead of killing the host for everyone.
+    Ok(())
 }
 
 fn check_kind(k: &UiKind) -> R {
@@ -592,7 +591,9 @@ mod tests {
             },
             vec![],
         );
-        assert!(refused(&panel(fat)));
+        // Over 256 KiB is not a bad message: the panel store refuses it with
+        // an error and a strike (`panels.rs`), and the host lives on.
+        assert!(check(&panel(fat), owns).is_ok());
     }
 
     #[test]

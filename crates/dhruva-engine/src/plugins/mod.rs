@@ -41,8 +41,10 @@ mod code;
 mod engine_api;
 pub(crate) mod install;
 mod launcher;
+pub mod notices;
 mod outbox;
 pub mod package;
+pub mod panels;
 pub mod perms;
 pub mod services;
 mod store;
@@ -57,7 +59,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus};
+use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus, Level, UiAction};
 
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
@@ -93,14 +95,25 @@ pub enum PluginState {
 }
 
 /// A notice for the banner (spec §9.6). `plugin` is empty for one from the
-/// plugin system itself.
+/// plugin system itself. `level` is the protocol's [`Level`], which has no
+/// step above Warning, so a plugin notice can never be an alarm.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoticeView {
+    /// Counts up from 1 for each notice shown, for the life of the engine.
+    pub id: u64,
     pub plugin: String,
+    pub plugin_name: String,
+    /// At most 80 characters, plain text.
     pub title: String,
+    /// At most 300 characters, plain text.
     pub text: String,
-    pub warning: bool,
+    pub level: Level,
+    /// False if the plugin is muted or its Notices permission is off. Never
+    /// the alarm sound, whatever it is (spec §9.6).
     pub sound: bool,
+    /// How many more it raised since the last one shown (rate limit of one
+    /// a minute).
+    pub folded: u32,
 }
 
 /// Sent as `EngineEvent::Plugins`.
@@ -319,7 +332,21 @@ pub(crate) struct Shared {
     pub log_sink: Mutex<Option<LogSink>>,
     /// Test hook: the free space, in bytes, in place of the disk's.
     pub free_space: Mutex<Option<FreeSpace>>,
+    /// The panels plugins sent. Read by the app's calls; written by the
+    /// supervisor, each under the store's own short lock (never `core`).
+    pub panels: panels::Panels,
+    /// Notice rates and the latest notices shown.
+    pub notices: notices::Notices,
+    /// What people did in panels, waiting for each plugin (at most
+    /// [`UI_QUEUE_MAX`] each); sent as `Call::Ui`, one call at a time.
+    pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
 }
+
+/// A person's action in a panel: panel, node, what they did.
+pub(crate) type UiCall = (String, String, UiAction);
+
+/// Actions waiting for one plugin (spec §6.6: the event queue is 64).
+pub(crate) const UI_QUEUE_MAX: usize = 64;
 
 /// The plugin system. `Send + Sync`; every method returns without waiting
 /// for a host.
