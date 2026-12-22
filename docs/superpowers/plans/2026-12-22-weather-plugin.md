@@ -519,3 +519,25 @@ The SDK and test kit are pinned to the git commit of the Part B branch (spec §7
   - §6 gaps: G1 and G15 → B1; G3 → B2; G5, G6, G8, G9, G13 and G14 are stage 4 Tasks 21–24.
   - §7 → A1, C4; §8 → B1–B5; §9 → C2, C3 tests.
 - **Not in this plan** (spec "later"): user-added servers (G16), Saildocs requests, auto-refresh (G10), regional fixed files, and temperatures, CAPE and cloud.
+
+## Build ledger (Part A, 2026-12-22/23)
+
+Small decisions taken while building, in `~/code/dhruva-weather` (local, no remote).
+
+- **A2:** `RawMessage` gained `index`. `quantity()` ignores the level; A6 filters wind to 10 m.
+- **A3:** no `wgrib2` here. Values are checked by hand calculation and, from A4 on, against GDAL (`gdallocationinfo`, installed) as an independent decoder.
+- **A4:** CCSDS uses `fieldglass-aec` 0.6.2; JPEG2000 uses `hayro-jpeg2000` 0.6.0 (no default features). Both are pure Rust, MIT OR Apache-2.0, with no `unsafe`, so there was no libaec or OpenJPEG port. The fallback for CCSDS is `tensogram-szip`. Speed on a large area is not measured yet.
+- **A5:** GRIB1 decodes into the same `Grib2Meta`, with parameters mapped to GRIB2 codes. ECMWF GRIB1 rain is converted from m to kg m⁻². Wave direction and period are table 2 codes 107/108. The reduced-Gaussian GRIB1 path is untested on a real file.
+- **A6:**
+  - Rain: each total becomes a mean rate over its own period; where several totals end at the same time, the shortest period wins.
+  - ECMWF GRIB2 rain (0.1.193, centre 98) is in metres, so it is multiplied by 1000.
+  - ECMWF wave codes 10.0.14 and 10.0.15 map to wave direction and period.
+  - Ensemble members are not told apart.
+  - Fuzzing runs in CI (nightly with cargo-fuzz, 60 s). Locally, proptest stands in.
+- **A7:**
+  - `check_reply` takes the `Server`. `RunInfo` carries the server's `maxlength`.
+  - GFS-Wave is part of the `gfs` entry.
+  - grib.bosun.io `lastrun` is `YYYYMMDDHH`, and `0000000000` means no run.
+  - Model lengths come from the real `/models` reply (ECMWF 0.1° 360 h, SMOC 239 h).
+  - ECMWF 0.1° and SMOC area × hours limits are not published, so the server's own 400 text is shown instead.
+- **Untested against the live servers:** the NOMADS gust and rain level filters, and a NOMADS area split at ±180°. Both are checked in C3.
