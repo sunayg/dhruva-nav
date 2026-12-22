@@ -107,9 +107,9 @@ mid-passage to depend on one volunteer's server, so:
 - **ECMWF IFS 0.25° from grib.bosun.io, labelled as a community server**:
   "ECMWF via grib.bosun.io (community server, best effort)". Only the
   ECMWF models are used from it in the first release. Host:
-  `grib.bosun.io`. **Before release, the project writes to its operator**
-  (as the server asks) and gets an OK; without it, the first release
-  ships NOAA only.
+  `grib.bosun.io`. **The operator was told on 2026-12-22**, as the
+  server asks ("please first let me know"), so they can warn the project
+  of API changes. If they ask us not to use it, 1.0 ships NOAA only.
 - **When grib.bosun.io fails** (no answer, an error, or the model marked
   "outdated"), the panel says so plainly and offers GFS from NOAA in one
   tap. The forecast already on the device stays on the chart, with its
