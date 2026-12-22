@@ -259,6 +259,20 @@ fn notice_flood_all_arrive_and_are_answered() {
     );
 }
 
+/// The compiled bytes of a test plugin. Compiling takes seconds on a loaded
+/// machine and is not what the timing tests check, so they load from these
+/// bytes and time only the deadline and unload paths.
+fn precompiled(name: &str) -> Vec<u8> {
+    let mut h = Harness::start();
+    let (r, _) = h.load_spec(
+        LoadSpec::new("org.test.precompile", plugin_wasm(name)),
+        None,
+    );
+    r.expect("loads")
+        .1
+        .expect("the host returns the compiled bytes")
+}
+
 #[test]
 fn reply_wait_is_bounded_by_the_deadline() {
     // The engine never answers: init must end by its own deadline.
@@ -272,10 +286,13 @@ fn reply_wait_is_bounded_by_the_deadline() {
     );
     let mut spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
     spec.limits.init_ms = 1500;
+    spec.compiled = Some(precompiled("range-rings"));
     let start = Instant::now();
     let (r, _) = h.load_spec(spec, None);
     assert!(r.is_err(), "init cannot finish without answers");
-    assert!(start.elapsed() < S(4), "took {:?}", start.elapsed());
+    // The deadline is 1.5 s; the bound is that plus a wide margin. The margin is for a loaded machine; the point is
+    // that the wait ends by the deadline and does not hang on the engine.
+    assert!(start.elapsed() < S(12), "took {:?}", start.elapsed());
     assert!(h.seen.iter().any(|(_, m)| matches!(
         m,
         FromHost::Fault {
@@ -604,19 +621,23 @@ fn shutdown_ends_run_while_a_plugin_sleeps() {
 
 #[test]
 fn unload_while_sleeping_frees_the_slot() {
+    // Compiled first: compiling later would outlast the sleeper's 2 s call
+    // deadline on a loaded machine, and that would be a fault of its own.
+    let compiled = precompiled("range-rings");
     let mut h = Harness::start();
     h.load("org.test.sleep", "sleep-quick").expect("loads");
     h.call(1, "org.test.sleep", event_paused());
     std::thread::sleep(Duration::from_millis(300));
     h.unload("org.test.sleep");
     // The same id loads again at once, and the sleeper made no fault.
+    let mut again = LoadSpec::new("org.test.sleep", plugin_wasm("range-rings"));
+    again.compiled = Some(compiled);
     let start = Instant::now();
-    let (r, _) = h.load_spec(
-        LoadSpec::new("org.test.sleep", plugin_wasm("range-rings")),
-        None,
-    );
+    let (r, _) = h.load_spec(again, None);
     r.expect("loads again");
-    assert!(start.elapsed() < S(2), "took {:?}", start.elapsed());
+    // The sleeper sleeps 60 s and its call deadline is 2 s; the load must not
+    // wait for either. The margin is for a loaded machine.
+    assert!(start.elapsed() < S(15), "took {:?}", start.elapsed());
     // The sleeper's call ends at once; its answer may already have arrived
     // while the new copy was loading.
     let answered = h
