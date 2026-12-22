@@ -291,6 +291,10 @@ pub enum EngineEvent {
     DataChanged,
 }
 
+/// Test hook: runs inside a chart install while `charts` is held.
+#[doc(hidden)]
+pub type InstallPause = Arc<dyn Fn() + Send + Sync>;
+
 /// A stage of the once-a-second tick that can be made to panic once, to
 /// test that one stage cannot stop another.
 #[doc(hidden)]
@@ -606,18 +610,19 @@ impl Charts {
         self.vectors.clear();
     }
 
-    /// Install a scan's result and settle the active group against it.
-    /// `unreadable` are the folders the scan could not read. Called with
-    /// `core` (`store`) and `charts` both held. Returns what could not be
-    /// saved (also listed in `errors`).
+    /// Install a scan's result: swap the catalog and rebuild the quilts
+    /// and the automatic groups. Slow on a large chart set, so called with
+    /// `charts` held and NOT `core` (the anchor tick and `push_fix` take
+    /// `core`). An active automatic group that is still there is refreshed
+    /// to its new charts; deciding about one that is not is
+    /// `settle_after_install`. `pause` is the test hook that stalls the
+    /// install here.
     fn install(
         &mut self,
         catalog: Arc<Catalog>,
         errors: Vec<(PathBuf, String)>,
-        unreadable: &[PathBuf],
-        store: &Store,
-        db_path: &Path,
-    ) -> Vec<(PathBuf, String)> {
+        pause: Option<&(dyn Fn() + Send + Sync)>,
+    ) {
         self.catalog = catalog;
         self.errors = errors;
         self.failed_cells.clear();
@@ -631,9 +636,37 @@ impl Charts {
         self.overlay_on.retain(|p| known.contains(p));
         self.scanned = true;
         self.rebuild_auto();
+        if let Some(g) = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .and_then(|g| self.auto.iter().find(|a| a.id == g.id))
+        {
+            self.group = Some(g.clone());
+        }
+        if let Some(pause) = pause {
+            pause();
+        }
+        self.rebuild();
+    }
+
+    /// After `install`: settle the active group against the new scan (see
+    /// `settle_auto_group`), and rebuild if that changed it. Called with
+    /// `core` (`store`) and `charts` both held, `core` first. Reads the
+    /// active group now, so a pick made since the install is left alone.
+    /// Returns what could not be saved (also listed in `errors`).
+    fn settle_after_install(
+        &mut self,
+        unreadable: &[PathBuf],
+        store: &Store,
+        db_path: &Path,
+    ) -> Vec<(PathBuf, String)> {
+        let before = self.group.clone();
         let extra = self.settle_auto_group(unreadable, store, db_path);
         self.errors.extend(extra.iter().cloned());
-        self.rebuild();
+        if self.group != before {
+            self.rebuild();
+        }
         extra
     }
 
@@ -854,6 +887,8 @@ struct Inner {
     subscribers: Mutex<Vec<Sender<EngineEvent>>>,
     /// Test hook: the next run of this tick stage panics.
     tick_panic: Mutex<Option<TickStage>>,
+    /// Test hook: called inside a chart install, with `charts` held.
+    install_pause: Mutex<Option<InstallPause>>,
     /// Test hook: the next MOB track start fails.
     fail_mob_track: AtomicBool,
     /// Held for a whole GPX import, so two imports never run together.
@@ -1395,6 +1430,7 @@ impl Engine {
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
+            install_pause: Mutex::new(None),
             fail_mob_track: AtomicBool::new(false),
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
@@ -1852,14 +1888,19 @@ impl Engine {
         }
         let scanned = scan(&dirs, &self.inner.scan_options, &self.inner.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
-        let renderer = {
-            // `core` first, then `charts`: the install may save the group.
-            let core = lock(&self.inner.core);
+        let pause = lock(&self.inner.install_pause).clone();
+        // The install holds `charts` only: it is slow, and `core` serves
+        // the anchor tick and `push_fix`.
+        {
             let mut c = lock(&self.inner.charts);
             c.dirs = dirs;
-            errors.extend(c.install(
-                scanned.catalog.clone(),
-                scanned.errors,
+            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+        }
+        let renderer = {
+            // `core` first, then `charts`: settling may save the group.
+            let core = lock(&self.inner.core);
+            let mut c = lock(&self.inner.charts);
+            errors.extend(c.settle_after_install(
                 &scanned.unreadable,
                 &core.store,
                 &self.inner.db_path,
@@ -2888,6 +2929,13 @@ impl Engine {
         self.inner.fail_mob_track.store(true, Ordering::SeqCst);
     }
 
+    /// Test hook: `pause` runs inside the next chart installs, with `charts`
+    /// held and `core` not.
+    #[doc(hidden)]
+    pub fn set_install_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.inner.install_pause) = pause;
+    }
+
     /// Test hook: the next run of tick stage `stage` panics once, with the
     /// engine lock held.
     #[doc(hidden)]
@@ -3066,25 +3114,26 @@ impl Drop for Engine {
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
     let scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
-    let installed = {
-        // `core` first, then `charts`: the install may save the group.
-        let core = lock(&inner.core);
+    let pause = lock(&inner.install_pause).clone();
+    let fresh = {
+        // The install holds `charts` only (see `set_chart_dirs`).
         let mut c = lock(&inner.charts);
         // A `set_chart_dirs` since `open` has installed newer charts. Other
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
         if fresh {
-            c.install(
-                scanned.catalog.clone(),
-                scanned.errors,
-                &scanned.unreadable,
-                &core.store,
-                &inner.db_path,
-            );
+            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
         }
-        fresh.then(|| c.renderer.clone())
+        fresh
     };
+    let installed = fresh.then(|| {
+        // `core` first, then `charts`: settling may save the group.
+        let core = lock(&inner.core);
+        let mut c = lock(&inner.charts);
+        c.settle_after_install(&scanned.unreadable, &core.store, &inner.db_path);
+        c.renderer.clone()
+    });
     if let Some(renderer) = installed {
         warm(renderer);
         inner.emit(EngineEvent::ChartsChanged);

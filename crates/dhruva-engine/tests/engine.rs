@@ -1854,6 +1854,47 @@ mod groups {
     }
 
     #[test]
+    fn tick_and_push_fix_do_not_wait_for_a_slow_install() {
+        use std::sync::mpsc;
+        use std::time::Duration as Wait;
+        let f = fixture();
+        let e = open_fx(&f);
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        // The install stalls here, with the chart lock held.
+        e.set_install_pause(Some(Arc::new(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        })));
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        let (fix_ok, tick_ok) = std::thread::scope(|s| {
+            let install = s.spawn(|| e.set_chart_dirs(vec![f.b.clone()]));
+            entered_rx
+                .recv_timeout(Wait::from_secs(10))
+                .expect("the install started");
+            let tx = done_tx.clone();
+            s.spawn(|| {
+                let tx = tx;
+                e.push_fix(fix_at(start(), &f.clock));
+                let _ = tx.send("push_fix");
+                e.tick();
+                let _ = tx.send("tick");
+            });
+            let fix_ok = done_rx.recv_timeout(Wait::from_secs(1)).is_ok();
+            let tick_ok = done_rx.recv_timeout(Wait::from_secs(1)).is_ok();
+            // Always let the install go, so a failure cannot hang the test.
+            release_tx.send(()).unwrap();
+            install.join().unwrap();
+            (fix_ok, tick_ok)
+        });
+        assert!(fix_ok, "push_fix waited for the install");
+        assert!(tick_ok, "the tick waited for the install");
+        e.set_install_pause(None);
+        assert_eq!(centre_pixel(&e), GREEN);
+    }
+
+    #[test]
     fn hidden_chart_persists_and_is_not_drawn() {
         let f = fixture();
         let a_pack = f.a.join("pack.mbtiles");
