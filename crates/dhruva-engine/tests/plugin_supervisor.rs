@@ -1373,3 +1373,76 @@ fn memory_kill_without_a_per_plugin_report_strikes_nobody() {
     assert_eq!(r.strikes(A), 0);
     assert_eq!(r.strikes(B), 0);
 }
+
+// ---------------------------------------------------------------- fix round 3
+
+const C: &str = "org.c";
+
+fn other(id: &str) -> InstalledPlugin {
+    let mut p = plug(id, &[]);
+    p.host = HostKind::Other;
+    p
+}
+
+fn is_reply(m: &ToHost) -> bool {
+    matches!(m, ToHost::Reply { .. })
+}
+
+#[test]
+fn held_bytes_over_the_host_total_strike_nobody() {
+    // Three plugins of the Other host never finish loading and each holds
+    // about 6 MiB. Each is under its own cap, but together they are over the
+    // total for the host: the host is killed (an unclear death) and no
+    // plugin is struck, least of all the one whose request came last.
+    let r = Rig::new(vec![other(A), other(B), other(C)]);
+    let ho = r.host();
+    ho.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    for _ in 0..3 {
+        ho.wait_for(WAIT, is_load).expect("load");
+    }
+    for id in [A, B, C] {
+        for _ in 0..5 {
+            ho.send(&request(id, big_layer()));
+        }
+    }
+    wait_until("killed", || r.launcher.kills() == 1);
+    r.settle();
+    for id in [A, B, C] {
+        assert_eq!(r.strikes(id), 0, "{id} is not to blame");
+    }
+}
+
+#[test]
+fn over_budget_held_bytes_on_the_other_host_never_touch_the_gpl_host() {
+    let r = Rig::new(vec![plug(A, &[]), other(B), other(C)]);
+    let hg = r.host();
+    let ho = r.host();
+    hg.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    ho.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    hg.wait_for(WAIT, is_load).expect("load a");
+    for _ in 0..2 {
+        ho.wait_for(WAIT, is_load).expect("load");
+    }
+    // The GPL plugin holds about 6 MiB, under its cap.
+    for _ in 0..5 {
+        hg.send(&request(A, big_layer()));
+    }
+    for id in [B, C] {
+        for _ in 0..5 {
+            ho.send(&request(id, big_layer()));
+        }
+    }
+    wait_until("other host killed", || r.launcher.kills() == 1);
+    r.settle();
+    for id in [A, B, C] {
+        assert_eq!(r.strikes(id), 0, "{id} is not to blame");
+    }
+    // The GPL host and its plugin are as they were: load finishes and the
+    // held requests are answered.
+    hg.send(&loaded(A));
+    r.wait_state(A, |s| *s == PluginState::Running);
+    wait_until("held requests answered", || hg.count(is_reply) == 5);
+}

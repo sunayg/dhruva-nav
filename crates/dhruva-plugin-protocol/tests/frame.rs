@@ -663,7 +663,7 @@ fn measured_read_counts_what_the_decoder_charged() {
     let (a, mut b) = UnixStream::pair().unwrap();
     let small = FromHost::Pong { n: 7 };
     write_frame(&mut b, &small).unwrap();
-    let (m, mem): (FromHost, usize) = read_frame_no_fds_measured(&a).unwrap();
+    let (m, mem): (FromHost, usize) = read_frame_no_fds_measured(&a, usize::MAX).unwrap();
     assert_eq!(m, small);
     assert!((1..64).contains(&mem), "{mem}");
 
@@ -696,10 +696,52 @@ fn measured_read_counts_what_the_decoder_charged() {
         b.write_all(&wire).unwrap();
         wire.len()
     });
-    let (_, mem): (FromHost, usize) = read_frame_no_fds_measured(&a).unwrap();
+    let (_, mem): (FromHost, usize) = read_frame_no_fds_measured(&a, usize::MAX).unwrap();
     let wire_len = writer.join().unwrap();
     assert!(
         mem >= wire_len - 4 + 50_000 * std::mem::size_of::<Feature>(),
         "{mem} for a frame of {wire_len}"
     );
+}
+
+#[test]
+fn measured_read_refuses_what_would_cost_more_than_the_cap() {
+    let features: Vec<Feature> = (0..50_000)
+        .map(|_| Feature {
+            id: None,
+            details: None,
+            role: ColourRole::Primary,
+            geometry: Geometry::Polyline {
+                points: vec![],
+                width_mm: 0.3,
+                style: LineStyle::Solid,
+                label: None,
+            },
+        })
+        .collect();
+    let big = FromHost::Request {
+        plugin: id("org.a"),
+        req: ReqId(1),
+        request: Request::SetLayer(LayerData {
+            layer: "ring".into(),
+            features,
+        }),
+    };
+    // Decoded cost is about 6 MB: a 1 MB cap stops the decode (`Decode`).
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &big).unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = b.write_all(&wire);
+    });
+    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 1 << 20);
+    assert!(matches!(r, Err(FrameError::Decode(_))), "{r:?}");
+    drop(a);
+    writer.join().unwrap();
+
+    // A body bigger than the cap is refused before it is read (`TooLarge`).
+    let (a, mut b) = UnixStream::pair().unwrap();
+    b.write_all(&(2u32 << 20).to_le_bytes()).unwrap();
+    let r: Result<(FromHost, usize), _> = read_frame_no_fds_measured(&a, 1 << 20);
+    assert!(matches!(r, Err(FrameError::TooLarge(_))), "{r:?}");
 }

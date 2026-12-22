@@ -37,16 +37,24 @@ use crate::position::FixSource;
 /// Most messages from hosts waiting for the supervisor. A reader that finds
 /// it full waits: that slows only that host.
 pub(crate) const INBOX_HOST_CAP: usize = 512;
-/// Most bytes of decoded messages waiting from hosts. The cost of a message
-/// is the memory it can use: its wire size plus every byte the decoder
-/// charged for its collections (`read_frame_no_fds_measured`), so this is a
-/// true bound and not an estimate. One decoded message can use many times its
-/// wire size, so a count alone is no bound. 32 MiB leaves room, inside the
-/// 64 MiB engine budget of spec §6.6 (the Android figure), for the held
-/// requests ([`HELD_TOTAL_BYTES`]) and the plugins' own queues. A message
-/// bigger than this is taken when the inbox is empty, so it never waits for
-/// ever.
-pub(crate) const INBOX_HOST_BYTES: usize = 32 << 20;
+/// Most memory one message from a host may use: its wire size plus every
+/// byte the decoder charged for its collections
+/// (`read_frame_no_fds_measured`). Decoding stops at once when it would go
+/// over; the message is dropped and the host is told it sent a bad message.
+/// Big layers come in numbered parts, each under this (plan Task 14).
+pub(crate) const MSG_COST_MAX: usize = 8 << 20;
+/// Most bytes of decoded messages waiting from hosts, both hosts together.
+/// The cost of a message is the memory it can use, so this is a true bound,
+/// and not an estimate; a count alone is no bound, because one decoded
+/// message can use many times its wire size.
+///
+/// Worst case of host input, against the 64 MiB engine budget of spec §6.6
+/// (the Android figure):
+///   inbox                      24 MiB
+///   one message in each reader's hand, waiting for room: 2 x 8 = 16 MiB
+///   held requests, one total per host kind:              2 x 8 = 16 MiB
+///   sum                        56 MiB, which is 64 MiB or less.
+pub(crate) const INBOX_HOST_BYTES: usize = 24 << 20;
 
 /// Most control commands waiting.
 pub(crate) const INBOX_CTL_CAP: usize = 256;
@@ -62,14 +70,13 @@ const LOADING_DEATHS_FOR_SAFE_START: u32 = 3;
 /// Requests a plugin may make while it is still loading.
 const HELD_MAX: usize = 64;
 /// Most bytes of such requests held for one plugin (same measure as the
-/// inbox): 8 MiB. Over it is a bad message.
+/// inbox): 8 MiB. Over it is a bad message that strikes that plugin.
 const HELD_BYTES: usize = 8 << 20;
-/// Most bytes held for all loading plugins together: 16 MiB. The per-plugin
-/// cap alone would let the total grow with the number of plugins loading.
-/// With the inbox (32 MiB) this is 48 MiB, inside the 64 MiB engine budget
-/// of spec §6.6 (Android), leaving 16 MiB for everything else. Over it is a
-/// bad message for the plugin that made the request.
-const HELD_TOTAL_BYTES: usize = 16 << 20;
+/// Most bytes held for all the loading plugins of one host kind: 8 MiB (see
+/// the sum at [`INBOX_HOST_BYTES`]). The per-plugin cap alone would let the
+/// total grow with the number of plugins loading. Over it is a bad message
+/// that names no plugin: the host is killed, and nobody is struck.
+const HELD_TOTAL_BYTES: usize = 8 << 20;
 /// Events waiting for one plugin (spec §6.6).
 const QUEUE_MAX: usize = 64;
 /// Calls from one plugin to the engine per second (spec §6.6).
@@ -182,7 +189,7 @@ impl Inbox {
         let mut q = lock(&self.q);
         let cost = h.cost();
         while (q.host.len() >= INBOX_HOST_CAP
-            || (!q.host.is_empty() && q.host_bytes.saturating_add(cost) > INBOX_HOST_BYTES))
+            || q.host_bytes.saturating_add(cost) > INBOX_HOST_BYTES)
             && !q.closed
         {
             q = self.not_full.wait(q).unwrap_or_else(|e| e.into_inner());
@@ -1686,17 +1693,24 @@ impl Sup {
         cost: usize,
         now: Duration,
     ) {
-        let total_held: usize = self.plugs.values().map(|p| p.held_bytes).sum();
+        let total_held: usize = self
+            .plugs
+            .values()
+            .filter(|p| p.kind() == kind)
+            .map(|p| p.held_bytes)
+            .sum();
         let Some(p) = self.plugs.get_mut(id) else {
             return;
         };
         match p.state {
             PluginState::Starting if p.load_sent_at.is_some() => {
-                if p.held.len() >= HELD_MAX
-                    || p.held_bytes.saturating_add(cost) > HELD_BYTES
-                    || total_held.saturating_add(cost) > HELD_TOTAL_BYTES
-                {
+                if p.held.len() >= HELD_MAX || p.held_bytes.saturating_add(cost) > HELD_BYTES {
                     self.bad_message(kind, Some(id), "too many requests while loading");
+                    return;
+                }
+                if total_held.saturating_add(cost) > HELD_TOTAL_BYTES {
+                    // Not this plugin's fault alone: nobody is struck.
+                    self.bad_message(kind, None, "too many requests held while loading");
                     return;
                 }
                 p.held_bytes += cost;
@@ -1809,7 +1823,7 @@ impl Sup {
 /// was closed.
 fn read_host_frames(stream: &UnixStream, inbox: &Inbox, kind: HostKind, conn_gen: u64) -> bool {
     loop {
-        match read_frame_no_fds_measured::<FromHost>(stream) {
+        match read_frame_no_fds_measured::<FromHost>(stream, MSG_COST_MAX) {
             Ok((msg, cost)) => {
                 let input = HostInput::Msg {
                     kind,
@@ -1912,14 +1926,6 @@ mod tests {
         assert!(done.load(Ordering::SeqCst));
     }
 
-    #[test]
-    fn inbox_takes_one_oversized_message_when_empty() {
-        let inbox = Inbox::new();
-        assert!(inbox.push_host(msg(INBOX_HOST_BYTES * 3)));
-        assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
-        assert_eq!(lock(&inbox.q).host_bytes, 0);
-    }
-
     /// A `SetLayer` of 200,000 empty polylines: about 1.6 MB on the wire, and
     /// 200,000 `Feature`s (tens of MB) once decoded.
     fn empty_polyline_frame() -> Vec<u8> {
@@ -2020,5 +2026,29 @@ mod tests {
             real >> 20,
             INBOX_HOST_BYTES >> 20
         );
+    }
+
+    #[test]
+    fn a_message_over_the_cost_cap_is_refused_while_decoding_and_never_queued() {
+        use std::io::Write;
+        let inbox = Inbox::new();
+        let (mut host_end, engine_end) = UnixStream::pair().unwrap();
+        let frame = empty_polyline_frame();
+        let writer = std::thread::spawn(move || {
+            let _ = host_end.write_all(&frame);
+        });
+        read_host_frames(&engine_end, &inbox, HostKind::Gpl, 1);
+        drop(engine_end);
+        let _ = writer.join();
+        let q = lock(&inbox.q);
+        assert!(
+            !q.host.iter().any(|h| matches!(h, HostInput::Msg { .. })),
+            "a message over the cap was queued"
+        );
+        assert!(
+            q.host.iter().any(|h| matches!(h, HostInput::Bad { .. })),
+            "the host is told it sent a bad message"
+        );
+        assert_eq!(q.host_bytes, 0);
     }
 }

@@ -82,14 +82,19 @@ fn encode<M: Serialize>(m: &M) -> Result<Vec<u8>, FrameError> {
 }
 
 fn decode<M: DeserializeOwned>(body: &[u8]) -> Result<M, FrameError> {
-    decode_measured(body).map(|(m, _)| m)
+    decode_measured(body, usize::MAX).map(|(m, _)| m)
 }
 
 /// Decode, and say how much memory the message can use: the body (strings
 /// are held as they came) plus every byte the decoder charged for a
-/// collection ([`crate::bounds`]).
-fn decode_measured<M: DeserializeOwned>(body: &[u8]) -> Result<(M, usize), FrameError> {
-    let budget = BudgetGuard::new(decode_budget(body.len()));
+/// collection ([`crate::bounds`]). Decoding stops, with an error, as soon as
+/// that sum would go over `max_cost`.
+fn decode_measured<M: DeserializeOwned>(
+    body: &[u8],
+    max_cost: usize,
+) -> Result<(M, usize), FrameError> {
+    let ceiling = max_cost.saturating_sub(body.len());
+    let budget = BudgetGuard::new(decode_budget(body.len()).min(ceiling));
     let (m, rest) =
         postcard::take_from_bytes::<M>(body).map_err(|e| FrameError::Decode(e.to_string()))?;
     if !rest.is_empty() {
@@ -204,14 +209,20 @@ pub fn write_frame_with_fds<M: Serialize>(
 pub fn read_frame_with_fds<M: DeserializeOwned>(
     s: &UnixStream,
 ) -> Result<(M, Vec<OwnedFd>), FrameError> {
-    read_frame_with_fds_measured(s).map(|(m, fds, _)| (m, fds))
+    read_frame_with_fds_measured(s, usize::MAX).map(|(m, fds, _)| (m, fds))
 }
 
 /// Like [`read_frame_with_fds`], and also says how much memory the decoded
 /// message can use: the frame body plus the bytes the decoder charged for
 /// collections. An upper bound, not an estimate: use it to cap what is queued.
+///
+/// `max_cost` caps that figure. A frame whose body alone is over it gives
+/// `TooLarge` before the body is read; one that would decode to more gives
+/// `Decode` as soon as the decoder's charge passes the cap, so memory is
+/// bounded during the decode too. Both are fatal for the connection.
 pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
     s: &UnixStream,
+    max_cost: usize,
 ) -> Result<(M, Vec<OwnedFd>, usize), FrameError> {
     let mut fds: Vec<OwnedFd> = Vec::new();
     let mut head = [0u8; 4];
@@ -254,9 +265,12 @@ pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
     }
     let len = u32::from_le_bytes(head);
     check_len(len)?;
+    if len as usize > max_cost {
+        return Err(FrameError::TooLarge(len));
+    }
     let mut r = s;
     let body = read_body(&mut r, len)?;
-    let (m, mem) = decode_measured(&body)?;
+    let (m, mem) = decode_measured(&body, max_cost)?;
     Ok((m, fds, mem))
 }
 
@@ -278,8 +292,9 @@ pub fn read_frame_no_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<M, Frame
 /// [`read_frame_with_fds_measured`]).
 pub fn read_frame_no_fds_measured<M: DeserializeOwned>(
     s: &UnixStream,
+    max_cost: usize,
 ) -> Result<(M, usize), FrameError> {
-    let (m, fds, mem) = read_frame_with_fds_measured(s)?;
+    let (m, fds, mem) = read_frame_with_fds_measured(s, max_cost)?;
     if fds.is_empty() {
         Ok((m, mem))
     } else {
