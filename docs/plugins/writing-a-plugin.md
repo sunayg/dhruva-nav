@@ -148,14 +148,27 @@ Without the permission the event is never sent, and nothing tells you.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
 
-**Panel data.** The host refuses a panel, or a call, that carries bad data,
-with `invalid-input`; nothing else happens to your plugin (no strike), so
-send the panel again with good data. Bad data is a number that is not finite
-(NaN, infinity), a position off the globe (latitude beyond ±90, longitude
-beyond ±180), a box with a south above its north, a time outside 1970 to
-9999, a `progress` fraction outside 0 to 1 (a float overshoot of up to
-0.000001 is clamped), and the same in `magnetic-variation` and
-`read-marks-in-box`. For "no data" in a table, send a text cell.
+**Bad data.** The host refuses a call that carries bad data with
+`invalid-input`; nothing else happens to your plugin (no strike), so send it
+again with good data. Bad data is:
+
+- a number that is not finite (NaN, infinity);
+- a position off the globe (latitude beyond ±90, longitude beyond ±180);
+- a box with its south above its north, or off the globe (a box whose west
+  is above its east is fine: it crosses 180°);
+- a time outside 1970 to 9999;
+- a `progress` fraction outside 0 to 1, both for a job's `progress` call and
+  for a panel's progress bar (one rule: a float overshoot of up to 0.000001
+  is clamped to 0 or 1, more is refused);
+- an id (layer, panel, node, command) that is empty, longer than 128 bytes
+  or has a control character; a route, mark or track id over 128 bytes;
+- a label, name or title over 200 characters; a fetch with a URL over 2048
+  bytes, a header name over 256 or value over 4096 bytes, or a file name over
+  255 bytes; a file-picker extension over 16 bytes.
+
+The same applies to `magnetic-variation` and `read-marks-in-box`. A plugin
+that offers a bad id or name in `init` is stopped at load (no strike). For
+"no data" in a table, send a text cell.
 
 **Times and chart axes.** Every time is **UTC milliseconds since 1970**:
 `time` cells, a `time-utc` quantity, a date-time widget, and the x values of

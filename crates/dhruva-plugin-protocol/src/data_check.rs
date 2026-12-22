@@ -6,7 +6,107 @@
 //! is that plugin's mistake: it is refused with `invalid-input`, and neither
 //! side stops the shared host for it.
 
-use crate::msg::{Axis, Cell, GeoBox, LatLon, Quantity, UiKind};
+use crate::msg::{Axis, Cell, FetchRequest, GeoBox, LatLon, Offers, Quantity, UiKind};
+use crate::{MAX_ID_BYTES, MAX_LABEL_CHARS};
+
+/// Longest URL a plugin may ask for, in bytes.
+pub const MAX_URL_BYTES: usize = 2048;
+/// Longest request header name, in bytes.
+pub const MAX_HEADER_NAME_BYTES: usize = 256;
+/// Longest request header value, in bytes.
+pub const MAX_HEADER_VALUE_BYTES: usize = 4096;
+/// Longest file name in the plugin's data folder, in bytes.
+pub const MAX_FILE_NAME_BYTES: usize = 255;
+/// Longest file extension a picker asks for, in bytes.
+pub const MAX_EXTENSION_BYTES: usize = 16;
+
+/// An id a plugin chooses (layer, panel, node, command): not empty, at most
+/// [`MAX_ID_BYTES`] bytes, no control character.
+pub fn check_id(s: &str, what: &str) -> Result<(), String> {
+    if s.is_empty() || s.len() > MAX_ID_BYTES {
+        return Err(format!(
+            "{what}: id is empty or longer than {MAX_ID_BYTES} bytes"
+        ));
+    }
+    if s.chars().any(char::is_control) {
+        return Err(format!("{what}: id has a control character"));
+    }
+    Ok(())
+}
+
+/// The id of something to read (route, mark, track): at most
+/// [`MAX_ID_BYTES`] bytes.
+pub fn check_short_id(s: &str, what: &str) -> Result<(), String> {
+    if s.len() > MAX_ID_BYTES {
+        return Err(format!("{what} is longer than {MAX_ID_BYTES} bytes"));
+    }
+    Ok(())
+}
+
+/// A label, name or title: at most [`MAX_LABEL_CHARS`] chars.
+pub fn check_label(s: &str, what: &str) -> Result<(), String> {
+    if s.chars().take(MAX_LABEL_CHARS + 1).count() > MAX_LABEL_CHARS {
+        return Err(format!("{what} is longer than {MAX_LABEL_CHARS} chars"));
+    }
+    Ok(())
+}
+
+/// The strings of a fetch: URL, header names and values, file name.
+pub fn check_fetch(f: &FetchRequest) -> Result<(), String> {
+    if f.url.len() > MAX_URL_BYTES {
+        return Err("url is too long".into());
+    }
+    for (k, v) in &f.headers {
+        if k.len() > MAX_HEADER_NAME_BYTES || v.len() > MAX_HEADER_VALUE_BYTES {
+            return Err("header is too long".into());
+        }
+    }
+    if f.to_file
+        .as_ref()
+        .is_some_and(|n| n.len() > MAX_FILE_NAME_BYTES)
+    {
+        return Err("file name is too long".into());
+    }
+    Ok(())
+}
+
+/// The strings of a file picker: title and extensions.
+pub fn check_pick_file(title: &str, extensions: &[String]) -> Result<(), String> {
+    check_label(title, "picker title")?;
+    if extensions.iter().any(|e| e.len() > MAX_EXTENSION_BYTES) {
+        return Err("extension is too long".into());
+    }
+    Ok(())
+}
+
+/// The ids and names a plugin offers in `Loaded`.
+pub fn check_offer_strings(o: &Offers) -> Result<(), String> {
+    for l in &o.layers {
+        check_id(&l.id, "layer")?;
+        check_label(&l.name, "layer name")?;
+    }
+    for p in &o.panels {
+        check_id(&p.id, "panel")?;
+        check_label(&p.title, "panel title")?;
+    }
+    for c in &o.commands {
+        check_id(&c.name, "command")?;
+        check_label(&c.title, "command title")?;
+    }
+    Ok(())
+}
+
+/// A progress bar widget's fraction, clamped like a job's (see
+/// [`check_progress`]); the rest of the widget is left alone.
+pub fn clamp_progress(k: &mut UiKind) -> Result<(), String> {
+    if let UiKind::Progress {
+        fraction: Some(f), ..
+    } = k
+    {
+        *f = check_progress(*f)?;
+    }
+    Ok(())
+}
 
 /// Earliest time a panel may show: 1970-01-01T00:00:00Z, in ms.
 pub const MIN_PANEL_TIME_MS: i64 = 0;
@@ -32,8 +132,8 @@ pub fn check_position(p: &LatLon, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Four box sides: finite and on the globe. South above north is not
-/// looked at, and west above east is fine (it crosses 180 degrees).
+/// Four box sides: finite, on the globe, south not above north. West above
+/// east is fine (the box crosses 180 degrees).
 pub fn check_corners(
     south_deg: f64,
     west_deg: f64,
@@ -55,17 +155,16 @@ pub fn check_corners(
     if west_deg.abs() > 180.0 || east_deg.abs() > 180.0 {
         return Err(format!("{what} is off the globe"));
     }
+    if south_deg > north_deg {
+        return Err(format!("{what} has south above north"));
+    }
     Ok(())
 }
 
 /// A box the person draws: finite, on the globe, south not above north.
 /// West above east is fine: the box crosses 180 degrees.
 pub fn check_box(b: &GeoBox, what: &str) -> Result<(), String> {
-    check_corners(b.south_deg, b.west_deg, b.north_deg, b.east_deg, what)?;
-    if b.south_deg > b.north_deg {
-        return Err(format!("{what} has south above north"));
-    }
-    Ok(())
+    check_corners(b.south_deg, b.west_deg, b.north_deg, b.east_deg, what)
 }
 
 fn series_numbers(series: &[crate::msg::Series]) -> Result<(), String> {

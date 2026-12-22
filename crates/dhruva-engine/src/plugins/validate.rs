@@ -13,9 +13,8 @@
 //! `Debug` and `PartialEq` recurse).
 
 use dhruva_plugin_protocol::{
-    DraftProposal, FromHost, GeoBox, Geometry, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
-    MAX_PANEL_NODES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, Offers, PluginId, Request, UiKind, UiNode,
-    tree_depth,
+    FromHost, GeoBox, Geometry, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH, MAX_PANEL_NODES,
+    MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, Offers, PluginId, Request, UiKind, UiNode, tree_depth,
 };
 
 /// Why a message was refused (text for the log).
@@ -35,7 +34,7 @@ pub const MAX_NOTE_CHARS: usize = 300;
 /// Encoded size of one panel (spec §6.6).
 pub const MAX_PANEL_BYTES: usize = 256 * 1024;
 /// Longest URL a plugin may ask for.
-pub const MAX_URL_BYTES: usize = 2048;
+pub const MAX_URL_BYTES: usize = dhruva_plugin_protocol::MAX_URL_BYTES;
 
 type R = Result<(), Invalid>;
 
@@ -57,10 +56,8 @@ pub fn check(msg: &FromHost, owner_of: impl Fn(&PluginId) -> bool) -> R {
     };
     match msg {
         FromHost::Hello { .. } | FromHost::Pong { .. } | FromHost::CallDone { .. } => Ok(()),
-        FromHost::Loaded { plugin, offers, .. } => {
-            owner(plugin)?;
-            check_offers(offers)
-        }
+        // The strings of the offers are the plugin's: `offers_data`.
+        FromHost::Loaded { plugin, .. } => owner(plugin),
         FromHost::LoadFailed { plugin, .. } | FromHost::Fault { plugin, .. } => owner(plugin),
         FromHost::Request {
             plugin, request, ..
@@ -71,112 +68,28 @@ pub fn check(msg: &FromHost, owner_of: impl Fn(&PluginId) -> bool) -> R {
     }
 }
 
-fn id(s: &str, what: &str) -> R {
-    if s.is_empty() || s.len() > MAX_ID_BYTES {
-        return bad(format!(
-            "{what}: id is empty or longer than {MAX_ID_BYTES} bytes"
-        ));
-    }
-    if s.chars().any(char::is_control) {
-        return bad(format!("{what}: id has a control character"));
-    }
-    Ok(())
-}
-
-fn short_id(s: &str, what: &str) -> R {
-    if s.len() > MAX_ID_BYTES {
-        return bad(format!("{what} is too long"));
-    }
-    Ok(())
-}
-
-fn label(s: &str, what: &str) -> R {
-    if s.chars().count() > MAX_LABEL_CHARS {
-        return bad(format!("{what} is longer than {MAX_LABEL_CHARS} chars"));
-    }
-    Ok(())
-}
-
 /// A box the person draws: finite, on the globe, south not above north.
 /// West above east is fine: the box crosses 180 degrees.
 pub fn geo_box(b: &GeoBox, what: &str) -> R {
     dhruva_plugin_protocol::check_box(b, what).map_err(Invalid)
 }
 
-fn check_offers(o: &Offers) -> R {
-    for l in &o.layers {
-        id(&l.id, "layer")?;
-        label(&l.name, "layer name")?;
-    }
-    for p in &o.panels {
-        id(&p.id, "panel")?;
-        label(&p.title, "panel title")?;
-    }
-    for c in &o.commands {
-        id(&c.name, "command")?;
-        label(&c.title, "command title")?;
-    }
-    Ok(())
+/// The ids and names a plugin offers in `Loaded`. A bad one stops that
+/// plugin's load (no strike); the host is not touched.
+pub fn offers_data(o: &Offers) -> R {
+    dhruva_plugin_protocol::check_offer_strings(o).map_err(Invalid)
 }
 
+/// What a working host never sends: counts and sizes the host holds to
+/// itself. The strings a plugin chooses (ids, URLs, titles) are
+/// `request_data`'s: one message refused.
 fn check_request(r: &Request) -> R {
     match r {
-        Request::Log(_) | Request::ReadFix | Request::ReadRoutes | Request::Notice(_) => Ok(()),
-        // What is *in* a layer (numbers, labels, ranges) is not checked
-        // here: a plugin that sends a NaN loses that feature, not the host
-        // (plan Task 14, `layers.rs`). Only what could hurt the reader of
-        // the message is refused.
-        Request::SetLayer(d) => {
-            id(&d.layer, "layer")?;
-            check_features_shape(&d.features)
-        }
-        Request::LayerPart(d) => {
-            id(&d.layer, "layer")?;
-            check_features_shape(&d.features)
-        }
-        Request::LayerCommit { layer, .. } => id(layer, "layer"),
-        Request::RemoveLayer(l) => id(l, "layer"),
-        Request::SetPanel { panel, tree } => {
-            id(panel, "panel")?;
-            check_tree(tree)
-        }
-        Request::UpdateNode { panel, node } => {
-            id(panel, "panel")?;
-            check_tree(node)
-        }
-        Request::Propose(d) => check_proposal(d),
-        Request::ReadRoute(s) | Request::ReadMark(s) => short_id(s, "id"),
-        Request::ReadTracks { .. } | Request::ReadActive { .. } | Request::Reserved(_) => Ok(()),
-        // Bad values in these are `request_data`'s: one message refused.
-        Request::ReadMarksInBox { .. } | Request::ReadVariation(_) | Request::Progress { .. } => {
-            Ok(())
-        }
-        Request::ReadTrack { id: t, .. } => short_id(t, "track id"),
-        Request::Fetch(f) => {
-            if f.url.len() > MAX_URL_BYTES {
-                return bad("url is too long");
-            }
-            for (k, v) in &f.headers {
-                if k.len() > 256 || v.len() > 4096 {
-                    return bad("header is too long");
-                }
-            }
-            if let Some(n) = &f.to_file
-                && n.len() > 255
-            {
-                return bad("file name is too long");
-            }
-            Ok(())
-        }
-        Request::PickFile { title, extensions } => {
-            label(title, "picker title")?;
-            for e in extensions {
-                if e.len() > 16 {
-                    return bad("extension is too long");
-                }
-            }
-            Ok(())
-        }
+        Request::SetLayer(d) => check_features_shape(&d.features),
+        Request::LayerPart(d) => check_features_shape(&d.features),
+        Request::SetPanel { tree, .. } => check_tree(tree),
+        Request::UpdateNode { node, .. } => check_tree(node),
+        _ => Ok(()),
     }
 }
 
@@ -196,14 +109,6 @@ fn check_features_shape(features: &[dhruva_plugin_protocol::Feature]) -> R {
     Ok(())
 }
 
-fn check_proposal(_d: &DraftProposal) -> R {
-    // Nothing is refused here. A bad position, a wrong count or a long name
-    // is the plugin's mistake, not the host's: `drafts::build` answers the
-    // plugin with an error, and nobody is struck or killed for it. Counts
-    // are bounded by the decoder already.
-    Ok(())
-}
-
 /// A panel tree: depth first, before anything walks it.
 fn check_tree(root: &UiNode) -> R {
     if tree_depth(root) > MAX_PANEL_DEPTH {
@@ -216,7 +121,6 @@ fn check_tree(root: &UiNode) -> R {
         if count > MAX_PANEL_NODES {
             return bad("panel has too many nodes");
         }
-        id(&n.id, "node")?;
         check_kind(&n.kind)?;
         todo.extend(n.children.iter());
     }
@@ -251,14 +155,33 @@ fn check_kind(k: &UiKind) -> R {
 /// this is the second wall for a host that did not). Times are left to the
 /// app, which shows "—" for one it cannot show.
 pub fn request_data(request: &Request) -> R {
+    use dhruva_plugin_protocol as p;
     match request {
-        Request::SetPanel { tree: root, .. } | Request::UpdateNode { node: root, .. } => {
+        Request::SetPanel {
+            panel, tree: root, ..
+        }
+        | Request::UpdateNode {
+            panel, node: root, ..
+        } => {
+            p::check_id(panel, "panel").map_err(Invalid)?;
             let mut todo = vec![root];
             while let Some(n) = todo.pop() {
-                dhruva_plugin_protocol::kind_numbers(&n.kind).map_err(Invalid)?;
+                p::check_id(&n.id, "node").map_err(Invalid)?;
+                p::kind_numbers(&n.kind).map_err(Invalid)?;
                 todo.extend(n.children.iter());
             }
             Ok(())
+        }
+        Request::SetLayer(d) => p::check_id(&d.layer, "layer").map_err(Invalid),
+        Request::LayerPart(d) => p::check_id(&d.layer, "layer").map_err(Invalid),
+        Request::LayerCommit { layer, .. } | Request::RemoveLayer(layer) => {
+            p::check_id(layer, "layer").map_err(Invalid)
+        }
+        Request::ReadRoute(s) | Request::ReadMark(s) => p::check_short_id(s, "id").map_err(Invalid),
+        Request::ReadTrack { id, .. } => p::check_short_id(id, "track id").map_err(Invalid),
+        Request::Fetch(f) => p::check_fetch(f).map_err(Invalid),
+        Request::PickFile { title, extensions } => {
+            p::check_pick_file(title, extensions).map_err(Invalid)
         }
         Request::ReadVariation(at) => {
             dhruva_plugin_protocol::check_position(at, "position").map_err(Invalid)
@@ -470,10 +393,68 @@ mod tests {
             }))
         };
         assert!(check(&bad_layer("ring"), owns).is_ok());
-        assert!(refused(&bad_layer("")));
-        assert!(refused(&bad_layer(&"x".repeat(MAX_ID_BYTES + 1))));
-        assert!(refused(&bad_layer("a\u{0}b")));
-        assert!(refused(&req(Request::RemoveLayer("x".repeat(129)))));
+        assert!(!data_refused(&bad_layer("ring")));
+        // A bad id the plugin chose refuses that one message: it is not a
+        // message a working host could not send, so the host is not stopped.
+        for id in ["", &"x".repeat(MAX_ID_BYTES + 1), "a\u{0}b", "a\nb"] {
+            assert!(!refused(&bad_layer(id)), "{id:?}");
+            assert!(data_refused(&bad_layer(id)), "{id:?}");
+            assert!(data_refused(&req(Request::RemoveLayer(id.into()))));
+            assert!(data_refused(&req(Request::LayerCommit {
+                layer: id.into(),
+                parts: 1
+            })));
+            assert!(data_refused(&req(Request::LayerPart(LayerPart {
+                layer: id.into(),
+                seq: 0,
+                features: vec![]
+            }))));
+            let tree = UiNode::new("n", UiKind::Divider, vec![]);
+            assert!(data_refused(&req(Request::SetPanel {
+                panel: id.into(),
+                tree
+            })));
+        }
+        // An empty or bad node id, deep in a tree.
+        let with_id = |id: &str| {
+            panel(UiNode::new(
+                "root",
+                UiKind::Column,
+                vec![UiNode::new(id, UiKind::Divider, vec![])],
+            ))
+        };
+        assert!(!data_refused(&with_id("ok")));
+        for id in ["", "a\tb", &"n".repeat(129)] {
+            assert!(!refused(&with_id(id)));
+            assert!(data_refused(&with_id(id)));
+        }
+        // Read ids.
+        let long = "x".repeat(129);
+        assert!(data_refused(&req(Request::ReadRoute(long.clone()))));
+        assert!(data_refused(&req(Request::ReadMark(long.clone()))));
+        assert!(!refused(&req(Request::ReadMark(long))));
+        // Offers: a control character or a long id stops that plugin's load,
+        // not the host.
+        let offers = |layer: &str| Offers {
+            layers: vec![LayerInfo {
+                id: layer.into(),
+                name: "L".into(),
+            }],
+            panels: vec![],
+            commands: vec![],
+            settings_schema: None,
+            wants: vec![],
+        };
+        assert!(offers_data(&offers("ring")).is_ok());
+        for bad in ["", "r\u{7}g", &"r".repeat(129)] {
+            assert!(offers_data(&offers(bad)).is_err());
+            let loaded = FromHost::Loaded {
+                plugin: me(),
+                offers: offers(bad),
+                compiled: None,
+            };
+            assert!(!refused(&loaded), "check() leaves it to offers_data");
+        }
         let long_label = req(layer(Geometry::Polyline {
             points: vec![ll(0.0, 0.0)],
             width_mm: 0.3,
@@ -696,6 +677,10 @@ mod tests {
                 max: 10,
             })
         };
+        assert!(
+            data_refused(&marks(2.0, 0.0, 1.0, 1.0)),
+            "south above north"
+        );
         assert!(!refused(&marks(f64::NAN, 0.0, 1.0, 1.0)));
         assert!(data_refused(&marks(f64::NAN, 0.0, 1.0, 1.0)));
         assert!(data_refused(&marks(0.0, 0.0, 1.0, 181.0)));
@@ -718,10 +703,43 @@ mod tests {
             }))
         };
         assert!(check(&f("https://example.org/".into()), owns).is_ok());
-        assert!(refused(&f(format!(
-            "https://example.org/{}",
-            "a".repeat(3000)
-        ))));
+        assert!(!data_refused(&f("https://example.org/".into())));
+        let long = f(format!("https://example.org/{}", "a".repeat(3000)));
+        assert!(!refused(&long), "one message, not the host");
+        assert!(data_refused(&long));
+        let hdr = |k: usize, v: usize| {
+            req(Request::Fetch(FetchRequest {
+                method: HttpMethod::Get,
+                url: "https://e.org/".into(),
+                headers: vec![("k".repeat(k), "v".repeat(v))],
+                body: vec![],
+                to_file: None,
+            }))
+        };
+        assert!(!data_refused(&hdr(256, 4096)));
+        assert!(data_refused(&hdr(257, 1)));
+        assert!(data_refused(&hdr(1, 4097)));
+        let file = |n: usize| {
+            req(Request::Fetch(FetchRequest {
+                method: HttpMethod::Get,
+                url: "https://e.org/".into(),
+                headers: vec![],
+                body: vec![],
+                to_file: Some("f".repeat(n)),
+            }))
+        };
+        assert!(!data_refused(&file(255)));
+        assert!(data_refused(&file(256)));
+        let pick = |t: usize, e: usize| {
+            req(Request::PickFile {
+                title: "t".repeat(t),
+                extensions: vec!["e".repeat(e)],
+            })
+        };
+        assert!(!data_refused(&pick(200, 16)));
+        assert!(data_refused(&pick(201, 1)));
+        assert!(data_refused(&pick(1, 17)));
+        assert!(!refused(&pick(201, 17)));
     }
 
     #[test]

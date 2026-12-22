@@ -135,8 +135,10 @@ pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
                 "more nodes after the tree is complete".into(),
             ));
         }
-        let kind: p::UiKind = n.kind.into();
+        p::check_id(&n.id, "node").map_err(HostError::InvalidInput)?;
+        let mut kind: p::UiKind = n.kind.into();
         check_kind(&kind)?;
+        p::clamp_progress(&mut kind).map_err(HostError::InvalidInput)?;
         check_data(&kind)?;
         stack.push((p::UiNode::new(n.id, kind, Vec::new()), n.child_count));
         if stack.len() > p::MAX_PANEL_DEPTH {
@@ -233,18 +235,41 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         } => {
             *f = p::check_progress(*f).map_err(HostError::InvalidInput)?;
         }
-        p::Request::ReadTrack { max_points, .. } | p::Request::ReadActive { max_points } => {
+        p::Request::ReadTrack { id, max_points, .. } => {
+            p::check_short_id(id, "track id").map_err(HostError::InvalidInput)?;
             *max_points = (*max_points).min(p::MAX_READ_POINTS as u32);
         }
-        p::Request::PickFile { extensions, .. } => {
+        p::Request::ReadActive { max_points } => {
+            *max_points = (*max_points).min(p::MAX_READ_POINTS as u32);
+        }
+        p::Request::PickFile { title, extensions } => {
             if extensions.len() > p::MAX_EXTENSIONS {
                 return Err(too_large());
             }
+            p::check_pick_file(title, extensions).map_err(HostError::InvalidInput)?;
         }
         p::Request::Fetch(f) => {
             if f.headers.len() > p::MAX_REQUEST_HEADERS || f.body.len() > p::MAX_FETCH_BODY {
                 return Err(too_large());
             }
+            p::check_fetch(f).map_err(HostError::InvalidInput)?;
+        }
+        // The ids a plugin chooses. The engine answers a bad one with
+        // `invalid-input` too; the host says so before anything is sent.
+        p::Request::SetLayer(d) => {
+            p::check_id(&d.layer, "layer").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::LayerPart(d) => {
+            p::check_id(&d.layer, "layer").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::LayerCommit { layer, .. } | p::Request::RemoveLayer(layer) => {
+            p::check_id(layer, "layer").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::SetPanel { panel, .. } | p::Request::UpdateNode { panel, .. } => {
+            p::check_id(panel, "panel").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::ReadRoute(id) | p::Request::ReadMark(id) => {
+            p::check_short_id(id, "id").map_err(HostError::InvalidInput)?;
         }
         p::Request::Notice(n) => {
             if n.title.chars().count() > p::MAX_NOTICE_TITLE_CHARS
@@ -282,20 +307,9 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
 
 /// `Offers` the decoders accept: the engine's `Loaded` must not be refused.
 pub fn check_offers(o: &p::Offers) -> Result<(), String> {
-    // The engine refuses longer ids and labels (its `validate`); the
-    // limits are the protocol's, so the two cannot differ.
-    let id = |s: &str| !s.is_empty() && s.len() <= p::MAX_ID_BYTES;
-    let label = |s: &str| s.chars().take(p::MAX_LABEL_CHARS + 1).count() <= p::MAX_LABEL_CHARS;
-    let strings = o.layers.iter().all(|l| id(&l.id) && label(&l.name))
-        && o.panels.iter().all(|x| id(&x.id) && label(&x.title))
-        && o.commands.iter().all(|c| id(&c.name) && label(&c.title));
-    if !strings {
-        return Err(format!(
-            "an id is longer than {} bytes or a name or title is longer than {} characters",
-            p::MAX_ID_BYTES,
-            p::MAX_LABEL_CHARS
-        ));
-    }
+    // The engine refuses these too (and stops that plugin); the checks are
+    // the protocol's, so the two cannot differ.
+    p::check_offer_strings(o)?;
     let ok = o.layers.len() <= p::MAX_OFFER_ITEMS
         && o.panels.len() <= p::MAX_OFFER_ITEMS
         && o.commands.len() <= p::MAX_OFFER_COMMANDS
@@ -390,7 +404,15 @@ pub fn shrink(m: p::FromHost) -> Option<p::FromHost> {
 pub fn clean_text(s: &str, n: usize) -> String {
     truncate_chars(s, n)
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -661,10 +683,10 @@ mod tests {
         ] {
             assert!(invalid(check_request(&mut bad)));
         }
-        // West above east crosses 180 degrees; south above north is not
-        // refused here (the engine answers it with no marks).
+        // West above east crosses 180 degrees; south above north is never a
+        // box.
         assert!(check_request(&mut marks(-1.0, 179.0, 1.0, -179.0)).is_ok());
-        assert!(check_request(&mut marks(2.0, 0.0, 1.0, 1.0)).is_ok());
+        assert!(invalid(check_request(&mut marks(2.0, 0.0, 1.0, 1.0))));
         let progress = |f: Option<f32>| p::Request::Progress {
             job: 1,
             fraction: f,
@@ -687,6 +709,171 @@ mod tests {
         }
     }
 
+    fn fetch(url: &str, headers: Vec<(String, String)>, to_file: Option<String>) -> p::Request {
+        p::Request::Fetch(p::FetchRequest {
+            method: p::HttpMethod::Get,
+            url: url.into(),
+            headers,
+            body: vec![],
+            to_file,
+        })
+    }
+
+    #[test]
+    fn bad_ids_and_strings_in_requests_are_invalid_input() {
+        let feature_layer = |id: &str| {
+            p::Request::SetLayer(p::LayerData {
+                layer: id.into(),
+                features: vec![],
+            })
+        };
+        let long = "x".repeat(p::MAX_ID_BYTES + 1);
+        for bad in ["", long.as_str(), "a\nb", "a\u{0}b"] {
+            for mut r in [
+                feature_layer(bad),
+                p::Request::RemoveLayer(bad.into()),
+                p::Request::LayerCommit {
+                    layer: bad.into(),
+                    parts: 1,
+                },
+                p::Request::LayerPart(p::LayerPart {
+                    layer: bad.into(),
+                    seq: 0,
+                    features: vec![],
+                }),
+                p::Request::SetPanel {
+                    panel: bad.into(),
+                    tree: p::UiNode::new("n", p::UiKind::Divider, vec![]),
+                },
+                p::Request::UpdateNode {
+                    panel: bad.into(),
+                    node: p::UiNode::new("n", p::UiKind::Divider, vec![]),
+                },
+            ] {
+                assert!(invalid(check_request(&mut r)), "{bad:?}: {r:?}");
+            }
+        }
+        assert!(check_request(&mut feature_layer("rings")).is_ok());
+        // Read ids: only the length.
+        assert!(invalid(check_request(&mut p::Request::ReadRoute(
+            long.clone()
+        ))));
+        assert!(invalid(check_request(&mut p::Request::ReadMark(
+            long.clone()
+        ))));
+        assert!(invalid(check_request(&mut p::Request::ReadTrack {
+            id: long,
+            from_utc_ms: None,
+            to_utc_ms: None,
+            max_points: 10
+        })));
+        assert!(check_request(&mut p::Request::ReadRoute("r1".into())).is_ok());
+        // Fetch: URL, header name and value, file name.
+        let url = format!("https://example.org/{}", "a".repeat(2048));
+        assert!(invalid(check_request(&mut fetch(&url, vec![], None))));
+        let h = |k: usize, v: usize| vec![("k".repeat(k), "v".repeat(v))];
+        assert!(invalid(check_request(&mut fetch(
+            "https://e.org/",
+            h(257, 1),
+            None
+        ))));
+        assert!(invalid(check_request(&mut fetch(
+            "https://e.org/",
+            h(1, 4097),
+            None
+        ))));
+        assert!(invalid(check_request(&mut fetch(
+            "https://e.org/",
+            vec![],
+            Some("f".repeat(256))
+        ))));
+        assert!(
+            check_request(&mut fetch(
+                "https://e.org/",
+                h(256, 4096),
+                Some("f".repeat(255))
+            ))
+            .is_ok()
+        );
+        // A file picker: title and extensions.
+        let pick = |t: String, e: Vec<String>| p::Request::PickFile {
+            title: t,
+            extensions: e,
+        };
+        assert!(invalid(check_request(&mut pick("t".repeat(201), vec![]))));
+        assert!(invalid(check_request(&mut pick(
+            "t".into(),
+            vec!["e".repeat(17)]
+        ))));
+        assert!(check_request(&mut pick("t".repeat(200), vec!["e".repeat(16)])).is_ok());
+    }
+
+    #[test]
+    fn a_node_id_must_be_a_good_id() {
+        let at = |id: &str| {
+            vec![w::UiFlatNode {
+                id: id.into(),
+                kind: w::UiKind::Divider,
+                child_count: 0,
+            }]
+        };
+        for bad in ["", "a\tb", &"n".repeat(129)] {
+            refused_flat(at(bad));
+        }
+        assert!(flat_to_tree(at("ok")).is_ok());
+    }
+
+    fn refused_flat(f: Vec<w::UiFlatNode>) {
+        let r = flat_to_tree(f);
+        assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
+    }
+
+    #[test]
+    fn offers_with_a_control_character_are_refused() {
+        let with = |layer: &str, panel: &str, command: &str| p::Offers {
+            layers: vec![p::LayerInfo {
+                id: layer.into(),
+                name: "L".into(),
+            }],
+            panels: vec![p::PanelInfo {
+                id: panel.into(),
+                title: "P".into(),
+            }],
+            commands: vec![p::CommandInfo {
+                name: command.into(),
+                title: "C".into(),
+                effect: p::EffectClass::Computes,
+                is_job: false,
+                takes_position: false,
+            }],
+            settings_schema: None,
+            wants: vec![],
+        };
+        assert!(check_offers(&with("l", "p", "c")).is_ok());
+        for (l, pn, c) in [("l\n", "p", "c"), ("l", "p\u{7}", "c"), ("l", "p", "c\r")] {
+            assert!(check_offers(&with(l, pn, c)).is_err(), "{l:?} {pn:?} {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_panel_progress_bar_is_clamped_like_a_job_progress() {
+        let bar = |f: f32| {
+            one(w::UiKind::Progress(w::UiProgress {
+                job: None,
+                fraction: Some(f),
+                text: String::new(),
+            }))
+        };
+        let got = |f: f32| match &flat_to_tree(bar(f)).unwrap().kind {
+            p::UiKind::Progress { fraction, .. } => *fraction,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(got(1.000_000_1), Some(1.0));
+        assert_eq!(got(-0.000_000_1), Some(0.0));
+        assert_eq!(got(0.25), Some(0.25));
+        assert!(flat_to_tree(bar(1.01)).is_err());
+    }
+
     #[test]
     fn plugin_text_in_a_log_line_has_no_control_characters() {
         assert_eq!(clean_text("a\nb\r\x1b[31mc\td", 100), "a b  [31mc d");
@@ -695,6 +882,11 @@ mod tests {
             !clean_text("x\u{85}y\u{7f}z", 10)
                 .chars()
                 .any(char::is_control)
+        );
+        // Line and paragraph separators and bidi overrides too.
+        assert_eq!(
+            clean_text("a\u{2028}b\u{2029}c\u{202e}d\u{2066}e", 20),
+            "a b c d e"
         );
     }
 

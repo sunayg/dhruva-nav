@@ -1891,8 +1891,8 @@ impl Sup {
             self.bad_message(kind, named.as_deref(), &inv.0);
             return;
         }
-        // Bad values in a panel or in one of a few requests are that
-        // plugin's mistake, and the host should have refused them. If it did
+        // Bad values and strings (ids, URLs, titles, numbers) in a request
+        // are that plugin's mistake, and the host should have refused them. If it did
         // not, only this message is refused: the shared host and the other
         // plugins are not touched, nobody is struck. It is not counted in
         // the plugin's request rate (it is cheap to refuse, and a host that
@@ -1901,12 +1901,7 @@ impl Sup {
         if let FromHost::Request {
             plugin,
             req,
-            request:
-                request @ (Request::SetPanel { .. }
-                | Request::UpdateNode { .. }
-                | Request::ReadVariation(_)
-                | Request::ReadMarksInBox { .. }
-                | Request::Progress { .. }),
+            request,
         } = &msg
             && let Err(inv) = validate::request_data(request)
         {
@@ -2016,6 +2011,25 @@ impl Sup {
                 self.bad_message(kind, Some(id), "Loaded for a plugin that is not loading");
                 return;
             }
+        }
+        // The ids and names it offers are its own. A bad one stops this
+        // plugin (no strike); the host and the others go on.
+        if let Err(inv) = validate::offers_data(&offers) {
+            eprintln!(
+                "dhruva: plugin {id}: bad offers: {}",
+                validate::clip(&inv.0, 200)
+            );
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.reset_runtime();
+            }
+            self.unload(kind, id);
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: "An id or name it offers is not valid".into(),
+                },
+            );
+            return;
         }
         if let (Some(bytes), Some(sha)) = (&compiled, p.wasm_sha) {
             self.code.store_compiled(id, &sha, bytes);
@@ -2873,13 +2887,19 @@ impl Sup {
                 self.answer(kind, id, req, request, now)
             }
             PluginState::Starting if p.load_sent_at.is_some() => {
-                if p.held.len() >= HELD_MAX || p.held_bytes.saturating_add(cost) > HELD_BYTES {
-                    self.bad_message(kind, Some(id), "too many requests while loading");
-                    return;
-                }
-                if total_held.saturating_add(cost) > HELD_TOTAL_BYTES {
-                    // Not this plugin's fault alone: nobody is struck.
-                    self.bad_message(kind, None, "too many requests held while loading");
+                // A plugin that sends more than can be held while it loads is
+                // told so; the host and the others are not touched.
+                if p.held.len() >= HELD_MAX
+                    || p.held_bytes.saturating_add(cost) > HELD_BYTES
+                    || total_held.saturating_add(cost) > HELD_TOTAL_BYTES
+                {
+                    self.send(
+                        kind,
+                        ToHost::Reply {
+                            req,
+                            result: Err(HostError::Busy),
+                        },
+                    );
                     return;
                 }
                 // A layer in parts: what was staged waits for its own commit,

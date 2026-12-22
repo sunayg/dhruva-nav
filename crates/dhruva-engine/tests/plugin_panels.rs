@@ -628,6 +628,112 @@ fn bad_request_values_are_refused_without_ending_the_host() {
     assert_eq!(r.engine.plugin_panel(B, "main"), Some(again));
 }
 
+/// The ids and strings a plugin chooses: a bad one refuses that one message.
+/// The host is not stopped, nobody is struck, the other plugin is untouched.
+#[test]
+fn bad_ids_and_strings_are_refused_without_ending_the_host() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.up(&[A, B], &["main"]);
+    let good = col("root", vec![text("a", "fine")]);
+    assert_eq!(r.set_panel(&h, B, "main", good.clone()), Ok(Reply::Done));
+    let long = "x".repeat(MAX_ID_BYTES + 1);
+    let bad = [
+        // An empty node id, a node id with a control character.
+        Request::SetPanel {
+            panel: "main".into(),
+            tree: col("root", vec![text("", "x")]),
+        },
+        Request::UpdateNode {
+            panel: "main".into(),
+            node: text("a\nb", "x"),
+        },
+        // Panel and layer ids: empty, long.
+        Request::SetPanel {
+            panel: String::new(),
+            tree: col("root", vec![]),
+        },
+        Request::RemoveLayer(String::new()),
+        Request::RemoveLayer(long.clone()),
+        Request::LayerCommit {
+            layer: "a\u{7}".into(),
+            parts: 1,
+        },
+        // Read ids.
+        Request::ReadRoute(long.clone()),
+        // A fetch with a URL over 2048 bytes, a header over its limit.
+        Request::Fetch(FetchRequest {
+            method: HttpMethod::Get,
+            url: format!("https://example.org/{}", "a".repeat(2048)),
+            headers: vec![],
+            body: vec![],
+            to_file: None,
+        }),
+        Request::Fetch(FetchRequest {
+            method: HttpMethod::Get,
+            url: "https://example.org/".into(),
+            headers: vec![("k".into(), "v".repeat(4097))],
+            body: vec![],
+            to_file: None,
+        }),
+        // A file picker with a long title or extension.
+        Request::PickFile {
+            title: "t".repeat(201),
+            extensions: vec![],
+        },
+        Request::PickFile {
+            title: "t".into(),
+            extensions: vec!["e".repeat(17)],
+        },
+    ];
+    for request in bad {
+        let res = r.ask(&h, A, request.clone());
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{request:?}: {res:?}"
+        );
+    }
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+    assert!(r.hosts.try_recv().is_err(), "the host was not restarted");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(r.state(B), Some(PluginState::Running));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(good));
+    let again = col("root", vec![text("a", "two")]);
+    assert_eq!(r.set_panel(&h, B, "main", again.clone()), Ok(Reply::Done));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(again));
+}
+
+/// A plugin that offers an id with a control character is stopped (no
+/// strike); the other plugin in the same host loads and runs.
+#[test]
+fn bad_offers_stop_only_that_plugin() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.hosts.recv_timeout(WAIT).expect("a host was launched");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    for _ in 0..2 {
+        let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+            panic!("no load")
+        };
+        let bad = plugin.0 == A;
+        h.send(&FromHost::Loaded {
+            plugin,
+            offers: offers_panels(&[if bad { "ma\nin" } else { "main" }]),
+            compiled: None,
+        });
+    }
+    wait_until("B running", || r.state(B) == Some(PluginState::Running));
+    wait_until("A stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+    assert!(r.hosts.try_recv().is_err(), "the host was not restarted");
+    let tree = col("root", vec![text("a", "fine")]);
+    assert_eq!(r.set_panel(&h, B, "main", tree.clone()), Ok(Reply::Done));
+    assert_eq!(r.engine.plugin_panel(B, "main"), Some(tree));
+}
+
 #[test]
 fn over_256_kib_panel_refused_and_struck() {
     let r = Rig::new(vec![plug(A, &[])]);
