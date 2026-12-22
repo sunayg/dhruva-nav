@@ -1182,6 +1182,8 @@ struct Inner {
     /// take `core` while holding this guard. It is closed, and refuses with
     /// `DataUnavailable`, while `data` is unavailable.
     aux: Aux,
+    /// The plugins' connection to main (see `EngineNav`).
+    nav_db: Arc<Aux>,
     /// What the app is told about `data`, kept apart so that asking never
     /// waits for `data`. A leaf lock: nothing is taken under it.
     data_state: Mutex<DataState>,
@@ -1780,9 +1782,9 @@ impl Engine {
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
         // A third one, for plugin reads only: a plugin can never hold the
         // connection a route, chart or MOB path waits for.
-        let mut nav_db = Store::open(&db_path)?;
-        // Plugin reads must end in time (`EngineNav::budgeted`).
-        nav_db.limit_reads()?;
+        // Plugin reads must end in time (`EngineNav::budgeted`). Opened when
+        // first needed and closed while main is unavailable, like `aux`.
+        let nav_db = Arc::new(Aux::for_plugins(db_path.clone(), OPENING_MESSAGE));
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
         let nav_pub = Arc::new(crate::plugins::services::NavPub::default());
@@ -1850,6 +1852,7 @@ impl Engine {
             }),
             data: Mutex::new(DataSlot::Unavailable(opening_error())),
             aux,
+            nav_db: nav_db.clone(),
             data_state: Mutex::new(DataState {
                 error: Some(opening_error()),
                 tried: false,
@@ -1974,6 +1977,9 @@ impl Engine {
         } else {
             None
         };
+        // A followed or suspended route restored from the safety file is
+        // what plugins read too.
+        publish_follow(&inner.nav_pub, &lock(&inner.core));
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
@@ -2005,7 +2011,7 @@ impl Engine {
                 events,
                 emit,
                 nav: Some(Arc::new(EngineNav {
-                    db: Mutex::new(nav_db),
+                    db: nav_db,
                     inner: Arc::downgrade(&inner),
                     publ: inner.nav_pub.clone(),
                 })),
@@ -4809,8 +4815,14 @@ impl Inner {
         drop(slot);
         self.data_cv.notify_all();
         match &error {
-            Some(e) => self.aux.set_down(&e.message),
-            None => self.aux.set_up(),
+            Some(e) => {
+                self.aux.set_down(&e.message);
+                self.nav_db.set_down(&e.message);
+            }
+            None => {
+                self.aux.set_up();
+                self.nav_db.set_up();
+            }
         }
         if changed {
             self.emit(EngineEvent::DataStore(error));
@@ -5327,6 +5339,7 @@ impl Inner {
             c.follow_note = f.note;
             c.follow_last = f.last;
             c.follow_status = None;
+            publish_follow(&self.nav_pub, c);
         }
         c.deleted_routes.clear();
         c.safety_lost = lost.is_some();
@@ -6639,6 +6652,13 @@ impl Engine {
     }
 }
 
+/// Tell plugins which route is followed and which one a MOB suspended, as
+/// `core` has them (after a restore).
+fn publish_follow(nav: &crate::plugins::services::NavPub, core: &Core) {
+    nav.set_active(core.follower.as_ref().map(|f| active_info(f.route())));
+    nav.set_suspended(core.suspended.as_ref().map(|f| active_info(f.route())));
+}
+
 /// What a plugin reads of the active route, built when it is activated.
 fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
     let points: Vec<dhruva_plugin_protocol::LatLon> = route
@@ -6668,7 +6688,7 @@ fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
 /// of it takes `core`, and `aux` is held for one bounded query at a time.
 struct EngineNav {
     /// Only the plugin nav thread uses it.
-    db: Mutex<Store>,
+    db: Arc<Aux>,
     inner: Weak<Inner>,
     publ: Arc<crate::plugins::services::NavPub>,
 }
@@ -6689,7 +6709,10 @@ impl EngineNav {
         read: impl FnOnce(&Store) -> Result<T>,
     ) -> std::result::Result<T, crate::plugins::services::NavError> {
         use crate::plugins::services::NAV_BUDGET;
-        let db = lock(&self.db);
+        let db = match self.db.get() {
+            Ok(db) => db,
+            Err(e) => return Err(NavError::Failed(e.to_string())),
+        };
         db.set_read_budget(Some(NAV_BUDGET));
         self.publ.test_delay();
         let out = read(&db);
@@ -6699,6 +6722,19 @@ impl EngineNav {
             _ if late => Err(NavError::TooBig),
             Ok(v) => Ok(v),
             Err(e) => Err(NavError::Failed(e.to_string())),
+        }
+    }
+
+    /// Write the track points and recording changes queued so far, as the
+    /// engine's own track reads do. The recording id is only right once
+    /// they are written, so a queue that does not drain in time refuses
+    /// the read rather than show a track being recorded.
+    fn tracks_written(&self) -> std::result::Result<(), NavError> {
+        let inner = self.inner().map_err(NavError::Failed)?;
+        if inner.tracks.flush(crate::plugins::services::NAV_BUDGET) {
+            Ok(())
+        } else {
+            Err(NavError::Failed("track writes still queued".into()))
         }
     }
 
@@ -6792,6 +6828,7 @@ impl crate::plugins::services::NavSource for EngineNav {
         limit: usize,
         hide_recording: bool,
     ) -> std::result::Result<(Vec<dhruva_plugin_protocol::TrackInfo>, u32), NavError> {
+        self.tracks_written()?;
         let (list, total) = self.budgeted(|db| {
             let skip = if hide_recording {
                 Self::recording(db)?
@@ -6821,6 +6858,7 @@ impl crate::plugins::services::NavSource for EngineNav {
         max_points: usize,
         hide_recording: bool,
     ) -> std::result::Result<Option<dhruva_plugin_protocol::TrackData>, NavError> {
+        self.tracks_written()?;
         let t = self.budgeted(|db| {
             if hide_recording && Self::recording(db)? == Some(id) {
                 return Ok(None);

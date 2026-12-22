@@ -1359,7 +1359,7 @@ fn item_bytes(i: &DrawItem) -> usize {
     match i {
         DrawItem::Triangles { vertices, .. } => 16 + vertices.len() * 8,
         DrawItem::Line { points, .. } => 16 + points.len() * 8,
-        DrawItem::Symbol { .. } => 16,
+        DrawItem::Symbol { .. } | DrawItem::PatternMark { .. } => 16,
         DrawItem::Text { text, .. } => 40 + text.len(),
         DrawItem::ClipOut { rings } => rings.iter().map(|r| 8 + r.len() * 8).sum(),
         DrawItem::ClipReset => 1,

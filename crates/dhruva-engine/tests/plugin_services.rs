@@ -1395,3 +1395,47 @@ fn what_shows_the_live_position_needs_position_as_well_as_routes_read() {
     assert!(hidden.is_err(), "{hidden:?}");
     assert_eq!(hidden, track(A, &missing));
 }
+
+// ------------------------------------------------------------ after the safety-store rebase
+
+#[test]
+fn a_followed_route_restored_at_start_is_seen_by_plugins() {
+    let route = Route {
+        id: uuid::Uuid::new_v4(),
+        name: "Out".into(),
+        points: vec![wp("w1", 15.0, 73.8), wp("w2", 15.5, 73.8)],
+    };
+    let r = Rig::prepared(vec![plug(A, &nav_perms())], |data| {
+        // An earlier run followed the route.
+        let clock = FakeClock::new();
+        let mut cfg = common::config(data.parent().unwrap(), &clock);
+        cfg.plugins_disabled = true;
+        let e = common::open(cfg);
+        e.save_route(&route).unwrap();
+        e.activate_route(route.id).unwrap();
+    });
+    assert_eq!(r.engine.active_route_id(), Some(route.id));
+    let h = r.up(&[A]);
+    let Ok(Reply::Active {
+        route: got, points, ..
+    }) = r.ask(&h, A, Request::ReadActive { max_points: 100 })
+    else {
+        panic!()
+    };
+    assert_eq!(got.map(|g| g.id), Some(route.id.to_string()));
+    assert_eq!(points.len(), 2);
+}
+
+#[test]
+fn plugins_start_and_reads_fail_cleanly_when_the_main_file_is_broken() {
+    let r = Rig::prepared(vec![plug(A, &nav_perms())], |data| {
+        std::fs::write(data.join("dhruva.sqlite"), vec![0x5a_u8; 20_000]).unwrap();
+    });
+    let h = r.up(&[A]);
+    let got = r.ask(&h, A, Request::ReadMark(uuid::Uuid::new_v4().to_string()));
+    assert!(
+        !matches!(got, Ok(Reply::Mark(Some(_)))),
+        "no mark from a broken file: {got:?}"
+    );
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}

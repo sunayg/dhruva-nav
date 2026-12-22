@@ -813,6 +813,11 @@ impl NavPub {
         s.active = s.suspended.take();
     }
 
+    /// The route a MOB press suspended, as restored at start.
+    pub fn set_suspended(&self, a: Option<ActiveInfo>) {
+        lock(&self.s).suspended = a.map(Arc::new);
+    }
+
     pub fn drop_suspended(&self) {
         lock(&self.s).suspended = None;
     }

@@ -104,6 +104,11 @@ impl RouteFollower {
         self.route.id
     }
 
+    /// The route being followed.
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     /// Name of the route being followed.
     pub fn route_name(&self) -> &str {
         &self.route.name
