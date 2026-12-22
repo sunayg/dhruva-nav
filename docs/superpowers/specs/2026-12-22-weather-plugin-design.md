@@ -328,9 +328,13 @@ As designed in stage 4 §9.4, built in stage 5 in the main repo:
   `.grb`, `.grb2`, `.grib`, `.grib2`, and the same with `.gz` or `.bz2`.
 - **Size before download:** the panel shows the estimated download size
   (grid points × parameters × steps × bytes per point for the source's
-  packing, with a 25% margin) before the user taps Download, and refuses
-  above a hard ceiling the user sets (default 25 MB; my call), so nobody
-  runs up a satellite bill by mistake.
+  packing, with a 25% margin) before the user taps Download. Above a
+  limit the user sets (default **10 MB**; decided by the user,
+  2026-12-22) Download asks once more: "This download is about 34 MB.
+  Download anyway?" Nothing is blocked, so a boat on Starlink or marina
+  Wi-Fi is not held back, and nobody runs up a satellite bill by
+  mistake. The estimate is rough for grib.bosun.io, which sends the
+  model's whole set; the panel says "about".
 
 ### 5.5 Choosing a download
 
@@ -533,7 +537,9 @@ as they come.
 2. **What shows on the chart** in the first version (§5.2). **Decided
    2026-12-22:** the sailing set (wind, gusts, pressure, waves, rain,
    currents from opened files); temperatures, CAPE and cloud later.
-3. **How big a download may be** by default (§5.4). (to ask)
+3. **How big a download may be** (§5.4). **Decided 2026-12-22:** always
+   show the size; ask once more above 10 MB (the user can change the
+   limit); never block.
 4. **Bundled or installed:** is the weather plugin bundled with the app
    or installed from its repo's releases? (pending; recommended:
    installed, with the app accepting the reserved id when signed by a
