@@ -37,6 +37,7 @@ import '../widgets/position_panel.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
+import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
@@ -448,6 +449,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _sub?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
+    _cm93Outline.dispose();
     _hover.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -816,6 +818,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _addEditPoint(LatLng at) => _edit?.add(at);
 
+  /// A context under the Scaffold, for sheets that sit on it.
+  final _bodyKey = GlobalKey();
+
+  /// The outline of the CM93 area being adjusted; null when none is.
+  final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
+
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
@@ -845,7 +853,17 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    await showChartObjectsSheet(context, found);
+    await showChartObjectsSheet(
+      context,
+      found,
+      onAdjust: (area) {
+        // Close the modal sheet first: nothing modal stays over the chart.
+        Navigator.of(context).pop();
+        final at = _bodyKey.currentContext;
+        if (at == null) return;
+        unawaited(showCm93OffsetSheet(at, widget.api, area, _cm93Outline));
+      },
+    );
   }
 
   Future<void> _tapEditPoint(int i) async {
@@ -1160,6 +1178,7 @@ class _ChartScreenState extends State<ChartScreen> {
         child: Scaffold(
           backgroundColor: theme.scaffoldBackgroundColor,
           body: Column(
+            key: _bodyKey,
             children: [
               ValueListenableBuilder<bool>(
                 valueListenable: widget.api.simulating,
@@ -1290,6 +1309,22 @@ class _ChartScreenState extends State<ChartScreen> {
                               maxNativeZoom: 20,
                               tileDisplay: const TileDisplay.instantaneous(),
                             ),
+                          ValueListenableBuilder<List<LatLng>?>(
+                            valueListenable: _cm93Outline,
+                            builder: (context, pts, _) => pts == null
+                                ? const SizedBox.shrink()
+                                : PolylineLayer(
+                                    polylines: [
+                                      Polyline(
+                                        points: _closed(pts),
+                                        strokeWidth: 3,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      ),
+                                    ],
+                                  ),
+                          ),
                           if (_shownTrack != null)
                             TrackLayer(track: _shownTrack!),
                           TideStationsLayer(
@@ -1806,3 +1841,7 @@ class _CrossPainter extends CustomPainter {
   @override
   bool shouldRepaint(_CrossPainter o) => o.color != color || o.width != width;
 }
+
+/// The outline as a closed ring: the first point is repeated at the end.
+List<LatLng> _closed(List<LatLng> pts) =>
+    pts.length > 1 && pts.first != pts.last ? [...pts, pts.first] : pts;
