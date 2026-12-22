@@ -63,7 +63,20 @@ abstract class AlarmPlayer {
   /// Throws if the sound cannot be started.
   Future<void> play();
   Future<void> stop();
+
+  /// Why this player cannot make the alarm sound, or null if it can.
+  /// Asked when a watch is armed, so the crew hears of it long before an
+  /// alarm. Never silent about a failed check: a throw counts as a warning.
+  Future<String?> soundProblem();
 }
+
+/// Told on the anchor page and chart when no sound player is installed
+/// (Linux).
+const noSoundPlayerText =
+    'NO ALARM SOUND PLAYER — install pw-play, paplay or gst-launch-1.0';
+
+/// Told when the check for a sound player itself failed.
+const soundCheckFailedText = "CAN'T CHECK THE ALARM SOUND — it may be silent";
 
 const alarmAsset = 'assets/sounds/alarm.ogg';
 
@@ -844,6 +857,10 @@ class _Held {
 ///   disposes every player that may sound. If any may still sound, it
 ///   throws, so the screen can say so and Stop can be tapped again.
 class AndroidAlarmPlayer implements AlarmPlayer {
+  /// The app plays the tone itself: nothing to look for.
+  @override
+  Future<String?> soundProblem() async => null;
+
   AndroidAlarmPlayer({
     AlarmAudio? audio,
     this.checkEvery = const Duration(seconds: 3),
@@ -1139,6 +1156,41 @@ class DesktopAlarmService implements AlarmService {
 /// Loops the tone through a sound player found on the system (PipeWire,
 /// PulseAudio or GStreamer's command-line tools).
 class DesktopAlarmPlayer implements AlarmPlayer {
+  /// [onPath] says whether a program is installed; tests give their own.
+  DesktopAlarmPlayer({Future<bool> Function(String program)? onPath})
+    : _onPath = onPath ?? programOnPath;
+
+  final Future<bool> Function(String program) _onPath;
+
+  /// The programs [play] tries, in order.
+  static const players = ['pw-play', 'paplay', 'gst-launch-1.0'];
+
+  /// A program with an execute bit in a folder of PATH.
+  static Future<bool> programOnPath(String program) async {
+    final path = Platform.environment['PATH'] ?? '';
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      final stat = await FileStat.stat('$dir/$program');
+      if (stat.type == FileSystemEntityType.file && stat.mode & 0x49 != 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  Future<String?> soundProblem() async {
+    try {
+      for (final p in players) {
+        if (await _onPath(p)) return null;
+      }
+      return noSoundPlayerText;
+    } catch (e) {
+      debugPrint('Alarm player: the check for a sound player failed: $e');
+      return soundCheckFailedText;
+    }
+  }
+
   static List<List<String>> _commands(String file) => [
     ['pw-play', file],
     ['paplay', file],

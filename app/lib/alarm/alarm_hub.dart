@@ -56,6 +56,11 @@ class AlarmHub extends ChangeNotifier {
   /// Why the alarm cannot show as a notification (e.g. notifications off).
   String? notificationWarning;
 
+  /// Why the alarm sound cannot play (no sound player on Linux), checked
+  /// when a watch is armed and at start-up while one is armed. Null when
+  /// it can, or while nothing is armed.
+  String? soundPlayerWarning;
+
   // The service.
 
   final _active = <AlarmKind>{};
@@ -129,6 +134,7 @@ class AlarmHub extends ChangeNotifier {
           debugPrint('Alarm hub: notification check failed: $e');
           warning = notificationWarning;
         }
+        final sound = await _soundCheck();
         if (!_anyActive) continue; // stopped meanwhile: the stop clears these
         if (err == null) {
           // A restarted service keeps its old notification: say again what
@@ -139,14 +145,18 @@ class AlarmHub extends ChangeNotifier {
             }),
           );
         }
-        if (err != serviceError || warning != notificationWarning) {
+        if (err != serviceError ||
+            warning != notificationWarning ||
+            sound != soundPlayerWarning) {
           serviceError = err;
           notificationWarning = warning;
+          soundPlayerWarning = sound;
           _notify();
         }
       } else {
         _serviceOn = false;
         serviceError = null;
+        soundPlayerWarning = null;
         _notify();
         final stop = service.stop();
         try {
@@ -158,6 +168,17 @@ class AlarmHub extends ChangeNotifier {
           unawaited(stop.then((_) => _afterLateStop(), onError: (_) {}));
         }
       }
+    }
+  }
+
+  /// Whether the alarm sound can play. A check that fails, hangs or throws
+  /// is a warning, never silence.
+  Future<String?> _soundCheck() async {
+    try {
+      return await player.soundProblem().timeout(serviceCallTimeout);
+    } catch (e) {
+      debugPrint('Alarm hub: sound player check failed: $e');
+      return soundCheckFailedText;
     }
   }
 

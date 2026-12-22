@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// How big the controls are, whether the instrument strip is folded, and
-/// which bearings are shown. All are kept across launches, like the colour mode.
+/// How big the controls are, whether the instrument strip is folded, which
+/// bearings are shown and where the chart was last looking. All are kept
+/// across launches, like the colour mode.
 library;
 
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+
+import 'chart_view.dart';
 
 /// The user's Size choice.
 enum UiSize { auto, comfortable, compact }
@@ -36,6 +39,7 @@ abstract class UiPrefsStore {
   Future<void> saveSize(UiSize size);
   Future<void> saveBearings(BearingMode mode);
   Future<void> saveInstrumentsFolded(bool folded);
+  Future<void> saveChartView(ChartView view);
 }
 
 /// Each value in a small file of its own in the app's data folder.
@@ -49,13 +53,23 @@ class FileUiPrefsStore implements UiPrefsStore {
   static File _foldedFile(Directory dir) =>
       File('${dir.path}/instruments_folded');
 
-  /// The saved values; Auto and unfolded for any missing, unreadable or
-  /// unknown value. Never throws.
-  static Future<({UiSize size, bool instrumentsFolded, BearingMode bearings})>
+  static File _viewFile(Directory dir) => File('${dir.path}/chart_view');
+
+  /// The saved values; Auto, unfolded and no last view for any missing,
+  /// unreadable or unknown value. Never throws.
+  static Future<
+    ({
+      UiSize size,
+      bool instrumentsFolded,
+      BearingMode bearings,
+      ChartView? lastView,
+    })
+  >
   load(Directory dataDir) async {
     final size = await _read(_sizeFile(dataDir));
     final folded = await _read(_foldedFile(dataDir));
     final bearings = await _read(_bearingsFile(dataDir));
+    final view = await _read(_viewFile(dataDir));
     return (
       size:
           UiSize.values.where((s) => s.name == size).firstOrNull ?? UiSize.auto,
@@ -63,6 +77,7 @@ class FileUiPrefsStore implements UiPrefsStore {
       bearings:
           BearingMode.values.where((b) => b.name == bearings).firstOrNull ??
           BearingMode.trueOnly,
+      lastView: ChartView.parse(view),
     );
   }
 
@@ -86,6 +101,10 @@ class FileUiPrefsStore implements UiPrefsStore {
   @override
   Future<void> saveInstrumentsFolded(bool folded) =>
       _write(_foldedFile(dataDir), '$folded');
+
+  @override
+  Future<void> saveChartView(ChartView view) =>
+      _write(_viewFile(dataDir), view.encode());
 
   /// Written to a temporary file first, so a crash never leaves half a
   /// value behind.

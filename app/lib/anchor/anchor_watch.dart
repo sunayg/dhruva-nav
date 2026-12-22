@@ -161,6 +161,9 @@ class AnchorWatch extends ChangeNotifier {
   /// Why the alarm cannot show as a notification (e.g. notifications off).
   String? get notificationWarning => hub.notificationWarning;
 
+  /// Why the alarm sound cannot play (no sound player), or null.
+  String? get soundPlayerWarning => hub.soundPlayerWarning;
+
   /// Shown after Stop alarm: the watch is off, offer to re-arm.
   bool offerRearm = false;
 

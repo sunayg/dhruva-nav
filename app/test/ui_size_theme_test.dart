@@ -2,6 +2,7 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/chart_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -14,12 +15,15 @@ class FakeUiPrefsStore implements UiPrefsStore {
   final sizes = <UiSize>[];
   final bearings = <BearingMode>[];
   final folds = <bool>[];
+  final views = <ChartView>[];
   @override
   Future<void> saveSize(UiSize size) async => sizes.add(size);
   @override
   Future<void> saveBearings(BearingMode mode) async => bearings.add(mode);
   @override
   Future<void> saveInstrumentsFolded(bool folded) async => folds.add(folded);
+  @override
+  Future<void> saveChartView(ChartView view) async => views.add(view);
 }
 
 DhruvaSizes sizesAt(WidgetTester tester, Key key) =>

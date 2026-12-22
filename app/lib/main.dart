@@ -15,6 +15,7 @@ import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
 import 'gpx/gpx_actions.dart';
+import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
@@ -37,13 +38,15 @@ Stream<LicenseEntry> _fontLicence() async* {
   yield LicenseEntryWithLineBreaks(const ['DejaVu Sans'], text);
 }
 
-/// Developer switch: `DHRUVA_SIM=1` in the environment (Linux) or
-/// `--dart-define=DHRUVA_SIM=1` (any platform) starts the simulator at
-/// launch: 6 kn heading 250° off Mumbai. The settings screen has the
-/// everyday simulator controls.
-bool get _simRequested =>
-    const bool.fromEnvironment('DHRUVA_SIM') ||
-    Platform.environment['DHRUVA_SIM'] == '1';
+/// Developer switch: `DHRUVA_SIM` in the environment (Linux) or
+/// `--dart-define=DHRUVA_SIM=...` (any platform) starts the simulator at
+/// launch, 6 kn heading 250°. `1` starts at the chart's centre (the last
+/// viewed place, else the world view's centre); `lat,lon` starts there.
+/// The settings screen has the everyday simulator controls.
+String? get _simSwitch {
+  const defined = String.fromEnvironment('DHRUVA_SIM');
+  return defined.isNotEmpty ? defined : Platform.environment['DHRUVA_SIM'];
+}
 
 /// Chart folders used until the user saves their own: `DHRUVA_CHART_DIRS`
 /// (colon-separated), else `~/Documents/Charts` on Linux if it exists.
@@ -76,7 +79,13 @@ typedef _Started = ({
   DeviceGps gps,
   ColourModeDto mode,
   ColourModeStore modeStore,
-  ({UiSize size, bool instrumentsFolded, BearingMode bearings}) ui,
+  ({
+    UiSize size,
+    bool instrumentsFolded,
+    BearingMode bearings,
+    ChartView? lastView,
+  })
+  ui,
   UiPrefsStore uiStore,
   TidePrefsController tidePrefs,
   Stream<OpenedFile> openedGpx,
@@ -98,10 +107,12 @@ Future<_Started> _openEngine() async {
   // charts arrive with a ChartsChanged event (the chart screen redraws
   // its tiles then).
   debugPrint('Dhruva: engine open; scanning chart folders');
-  if (_simRequested) {
+  final ui = await FileUiPrefsStore.load(Directory(dataDir));
+  final simAt = simStartFromSwitch(_simSwitch, ui.lastView);
+  if (simAt != null) {
     api.setSimulator(
-      const SimConfigDto(
-        start: LatLonDto(lat: 18.92, lon: 72.83),
+      SimConfigDto(
+        start: LatLonDto(lat: simAt.lat, lon: simAt.lon),
         sogKn: 6,
         cogDeg: 250,
       ),
@@ -120,7 +131,6 @@ Future<_Started> _openEngine() async {
   // Read before the first frame, so a launch at night never flashes Day.
   final modeFile = File('$dataDir/colour_mode');
   final mode = await FileColourModeStore.load(modeFile) ?? ColourModeDto.day;
-  final ui = await FileUiPrefsStore.load(Directory(dataDir));
   final tidePrefs = TidePrefsController(
     initial: await FileTidePrefsStore.load(Directory(dataDir)),
     store: FileTidePrefsStore(Directory(dataDir)),
@@ -162,6 +172,7 @@ class _BootAppState extends State<BootApp> {
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
           initialBearings: started.ui.bearings,
+          initialChartView: started.ui.lastView,
           uiPrefsStore: started.uiStore,
           tidePrefs: started.tidePrefs,
           openedGpx: started.openedGpx,

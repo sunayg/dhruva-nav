@@ -20,6 +20,7 @@ import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
 import 'mob/mob_strip.dart';
 import 'mob/mob_watch.dart';
+import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
@@ -41,6 +42,7 @@ class DhruvaApp extends StatefulWidget {
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
     this.initialBearings = BearingMode.trueOnly,
+    this.initialChartView,
     this.uiPrefsStore,
     this.tidePrefs,
     this.gpxFiles,
@@ -58,6 +60,9 @@ class DhruvaApp extends StatefulWidget {
   final UiSize initialSize;
   final bool initialInstrumentsFolded;
   final BearingMode initialBearings;
+
+  /// Where the chart was looking last time; the whole world when null.
+  final ChartView? initialChartView;
 
   /// Where those are saved; none in tests.
   final UiPrefsStore? uiPrefsStore;
@@ -169,6 +174,9 @@ class _DhruvaAppState extends State<DhruvaApp> {
       'Instrument fold',
     );
   }
+
+  void _setChartView(ChartView v) =>
+      _save(widget.uiPrefsStore?.saveChartView(v), 'Chart view');
 
   void _save(Future<void>? saving, String what) {
     if (saving == null) return;
@@ -329,6 +337,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         foldedListenable: _foldedNotifier,
         onSetFolded: _setFolded,
         mapController: widget.mapController,
+        initialView: widget.initialChartView,
+        onViewChanged: _setChartView,
         gpsOff: widget.gpsOff,
         tidePrefs: widget.tidePrefs,
         gpxFiles: widget.gpxFiles,

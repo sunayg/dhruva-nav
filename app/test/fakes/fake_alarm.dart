@@ -134,6 +134,23 @@ class FakeAlarmPlayer implements AlarmPlayer {
   /// When set, [play] throws it.
   Object? failPlay;
 
+  /// What [soundProblem] reports (no problem by default).
+  String? soundWarning;
+
+  /// When set, [soundProblem] throws it.
+  Object? failCheck;
+
+  /// How many times the sound player was checked.
+  int checks = 0;
+
+  @override
+  Future<String?> soundProblem() async {
+    checks++;
+    final fail = failCheck;
+    if (fail != null) throw fail;
+    return soundWarning;
+  }
+
   final _interrupted = StreamController<void>.broadcast();
 
   /// The player reports it stopped by itself (e.g. lost audio focus).

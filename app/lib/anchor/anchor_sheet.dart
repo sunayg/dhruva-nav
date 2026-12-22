@@ -157,6 +157,11 @@ class _AnchorSheetState extends State<AnchorSheet> {
         if (_watch.serviceError != null) notice(_watch.serviceError!),
         if (_watch.notificationWarning != null)
           notice(_watch.notificationWarning!),
+        if (_watch.soundPlayerWarning != null)
+          notice(
+            _watch.soundPlayerWarning!,
+            key: const Key('soundPlayerNotice'),
+          ),
         if (widget.limitation != null) notice(widget.limitation!),
         Container(
           key: const Key('anchorStatus'),

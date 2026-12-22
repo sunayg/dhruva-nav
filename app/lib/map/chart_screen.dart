@@ -16,6 +16,7 @@ import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../settings/chart_view.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
@@ -69,11 +70,21 @@ class ChartScreen extends StatefulWidget {
     required this.foldedListenable,
     required this.onSetFolded,
     this.mapController,
+    this.initialView,
+    this.onViewChanged,
     this.gpsOff,
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
   });
+
+  /// Where the chart opens when there is no fix: the place it was last
+  /// looking at. The whole world when null (a first run).
+  final ChartView? initialView;
+
+  /// Told (a moment after the chart stops moving) where it is looking, to
+  /// be saved for the next launch.
+  final ValueChanged<ChartView>? onViewChanged;
 
   /// The files GPX needs (picker, cache); the real ones when null.
   final GpxFiles? gpxFiles;
@@ -117,9 +128,11 @@ class ChartScreen extends StatefulWidget {
   /// The tide preferences (the app owns them); defaults if none.
   final TidePrefsController? tidePrefs;
 
-  /// Where the chart opens before any fix: Mumbai.
-  static const home = LatLng(18.92, 72.83);
-  static const homeZoom = 9.0;
+  /// The zoom when the chart opens on a fix.
+  static const fixZoom = 9.0;
+
+  /// How long the chart rests before its view is saved.
+  static const viewSaveDelay = Duration(seconds: 1);
 
   @override
   State<ChartScreen> createState() => _ChartScreenState();
@@ -331,7 +344,7 @@ class _ChartScreenState extends State<ChartScreen> {
       bounds = cam.visibleBounds;
       zoom = cam.zoom.round();
     } else {
-      centre = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
+      centre = _startCentre;
       bounds = LatLngBounds(
         LatLng(centre.latitude - 0.1, centre.longitude - 0.1),
         LatLng(centre.latitude + 0.1, centre.longitude + 0.1),
@@ -382,9 +395,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return;
     setState(_readGroups);
-    final at = _mapReady
-        ? _map.camera.center
-        : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos));
+    final at = _mapReady ? _map.camera.center : _startCentre;
     bool covered;
     try {
       covered = await widget.api.groupCovers(id, at.latitude, at.longitude);
@@ -494,6 +505,7 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
+    _viewTimer?.cancel();
     _sub?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
@@ -674,7 +686,41 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onMapMoved(MapCamera camera, bool hasGesture) {
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
+    _saveViewSoon(camera);
   }
+
+  Timer? _viewTimer;
+
+  /// Save where the chart looks once it rests, not on every frame.
+  void _saveViewSoon(MapCamera camera) {
+    if (widget.onViewChanged == null) return;
+    _viewTimer?.cancel();
+    _viewTimer = Timer(ChartScreen.viewSaveDelay, () {
+      final c = camera.center;
+      final view = ChartView(
+        c.latitude,
+        c.longitude,
+        camera.zoom.clamp(ChartView.minZoom, ChartView.maxZoom),
+      );
+      // A view the next launch could not read back is not worth saving.
+      if (ChartView.parse(view.encode()) != null) {
+        widget.onViewChanged?.call(view);
+      }
+    });
+  }
+
+  /// Where the chart opens: on the boat if there is a fix, else the last
+  /// viewed place, else the whole world.
+  LatLng get _startCentre {
+    final fix = _fix;
+    if (fix != null) return toLatLng(fix.pos);
+    final v = widget.initialView ?? ChartView.world;
+    return LatLng(v.lat, v.lon);
+  }
+
+  double get _startZoom => _fix != null
+      ? ChartScreen.fixZoom
+      : (widget.initialView ?? ChartView.world).zoom;
 
   // Marks.
 
@@ -1160,9 +1206,7 @@ class _ChartScreenState extends State<ChartScreen> {
           bearings: widget.bearingsListenable,
           onBearingsChanged: widget.onSetBearings,
           tidePrefs: _tidePrefs,
-          mapCentre: () => _mapReady
-              ? _map.camera.center
-              : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos)),
+          mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
         ),
       ),
     );
@@ -1303,7 +1347,7 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final initial = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
+    final initial = _startCentre;
     return PopScope(
       // Back is decided in _onBack, never by a canPop that could be stale.
       canPop: false,
@@ -1328,6 +1372,8 @@ class _ChartScreenState extends State<ChartScreen> {
                   children: [
                     if (widget.watch.soundMayBeOn)
                       SoundMayBeOnStrip(watch: widget.watch),
+                    if (widget.watch.soundPlayerWarning case final why?)
+                      SoundPlayerStrip(text: why),
                     if (widget.gpsOff?.value case final why?)
                       GpsOffBanner(why: why),
                     if (widget.watch.restoreError != null)
@@ -1396,7 +1442,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                 mapController: _map,
                                 options: MapOptions(
                                   initialCenter: initial,
-                                  initialZoom: ChartScreen.homeZoom,
+                                  initialZoom: _startZoom,
                                   minZoom: 2,
                                   maxZoom: 20,
                                   backgroundColor:
@@ -1810,6 +1856,49 @@ class GpsOffBanner extends StatelessWidget {
             Expanded(
               child: Text(
                 'NO DEVICE GPS — $why',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// No sound player for the alarm (Linux): told across the top of the
+/// chart while a watch is armed, so it is known before an alarm.
+class SoundPlayerStrip extends StatelessWidget {
+  const SoundPlayerStrip({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final short = isShortScreen(context);
+    return Material(
+      key: const Key('soundPlayerStrip'),
+      color: scheme.surface,
+      child: Container(
+        constraints: BoxConstraints(
+          minHeight: short ? 0 : DhruvaSizes.of(context).bannerMin,
+        ),
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: short ? 4 : 8),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.volume_off, color: scheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                text,
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: scheme.primary,
                   fontWeight: FontWeight.w800,
