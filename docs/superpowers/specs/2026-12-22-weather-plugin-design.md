@@ -394,7 +394,7 @@ Whether the freeze is at app 1.0 or at the end of stage 5 is **pending**
 | G5 | **The `fields` interface itself**, before it is made stable: a fixed quantity list with units (today a string); height or level (10 m wind, 2 m air); dataset id grouping fields of one file; the publisher stamped by the engine, not sent by the plugin; longitudes −180…180 and antimeridian handling; replacing and removing a field; limits (fields per plugin, cells per grid, bytes per plugin in the store). | both | Change the reserved `fields` interface (it is `@unstable`, so it may change). | Stage 5, before `fields` leaves `@unstable` |
 | G6 | **Panel units.** The panel `quantity` enum has no wind angle relative to the boat (TWA must not be shown as a true bearing, and must never be converted to magnetic), no height in m (waves), no rain rate, no percent, no m/s. | both | Cases `angle-rel-deg`, `height-m`, `rain-mm-h`, `percent`, `speed-ms`. | **Before 1.0** (changes an enum) |
 | G8 | **Picking an area on the chart.** The panel can pick a point (`ui-position`) but not a box, and a plugin cannot read the visible chart area. | weather | A `ui-area` widget case and a `set-area` action, or a `view` interface with the visible box. | **Before 1.0** for the widget (changes `ui-kind` and `ui-action`); a `view` interface can wait |
-| G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). If the project's plugins install from files (pending choice), the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | Can wait for the app release before weather ships; not a WIT change |
+| G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). The project's plugins install from files (decided 2026-12-22), so the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | Can wait for the app release before weather ships; not a WIT change |
 | G10 | **Jobs a plugin starts itself, and timers.** Jobs start only from a person's command. Auto-refresh of forecasts and "re-route when a new forecast arrives" need a timer and a self-started job. | weather (later), routing (later) | A `timers` interface and `jobs.start`, bounded (one timer per plugin, at least 15 min apart). | Can wait (additive; not needed for the first release) |
 | G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
 | G14 | **Downloads on slow links.** The broker ends any download after 10 minutes; one grib.bosun.io file can take 30 minutes on a satellite phone (§5.4). | weather | Broker rule for downloads to a file: end only after 30 s with no bytes, or 60 minutes in all. Engine policy, no WIT change. | Can wait (engine only); wanted before the weather release |
@@ -494,12 +494,14 @@ test host (G13). A fuzz run of the GRIB reader (§4).
   leaked key affects one plugin only. Trust on first use (stage 4 §8.3)
   means a key change later shows the "different author" warning, so keys
   are kept for the long run, with an offline backup.
-- If the app is to accept the reserved `org.dhruva.*` ids from a file
-  (G9), the app ships these two public keys.
-- How users get the packages (installed from a file, or bundled with the
-  app) is **pending** with the user (recommended: from the repos' GitHub
-  Releases until the stage 8 catalogue; not bundled, so F-Droid builds the
-  app alone and the plugins update on their own schedule).
+- **Users install the plugin from the repo's GitHub Releases** (decided by
+  the user, 2026-12-22): download the `.dhruvaplugin` file and open it in
+  Settings → Plugins. It is not bundled with the app, so F-Droid builds
+  the app alone and weather fixes ship on their own schedule. The stage 8
+  catalogue may list it later.
+- So the app accepts the reserved `org.dhruva.*` ids from a file only
+  when the package is signed by a project key the app ships (G9). The
+  app ships the public key of each project plugin repo.
 
 ---
 ## 8. Main-repo work in stage 5
@@ -540,10 +542,9 @@ as they come.
 3. **How big a download may be** (§5.4). **Decided 2026-12-22:** always
    show the size; ask once more above 10 MB (the user can change the
    limit); never block.
-4. **Bundled or installed:** is the weather plugin bundled with the app
-   or installed from its repo's releases? (pending; recommended:
-   installed, with the app accepting the reserved id when signed by a
-   shipped project key, G9)
+4. **Bundled or installed** (§7.6). **Decided 2026-12-22:** installed
+   from the repo's GitHub Releases, not bundled; the app accepts the
+   reserved id when signed by a shipped project key (G9).
 5. **When the plugin API freezes:** at app 1.0 (with G3, G6, G8 and
    routing's G2 done in stage 4 first) or at the end of stage 5?
    (pending; recommended: at app 1.0)
