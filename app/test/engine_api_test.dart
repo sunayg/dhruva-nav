@@ -610,6 +610,8 @@ void main() {
     await api.pluginsSetInternet(true);
     expect(api.masterOn, isFalse);
     expect(api.internetOn, isTrue);
+    expect(await api.pluginsMasterOn(), isFalse);
+    expect(await api.pluginsInternetOn(), isTrue);
 
     // Settings.
     api.settingsSchemas['org.example.rings'] = '{"type":"object"}';

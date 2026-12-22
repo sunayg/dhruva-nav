@@ -364,6 +364,13 @@ abstract class EngineApi {
   /// Turn a plugin on again after strikes or a safe start.
   Future<void> pluginTurnOn(String id);
 
+  /// Whether the master switch is on. Reads the plugin database.
+  Future<bool> pluginsMasterOn();
+
+  /// Whether "Plugins may use the internet" is on. Reads the plugin
+  /// database.
+  Future<bool> pluginsInternetOn();
+
   /// The master switch: off, no plugin runs.
   Future<void> pluginsSetMaster(bool on);
 
@@ -890,6 +897,12 @@ class BridgeEngineApi extends EngineApi {
       _engine.pluginSetOn(id: id, on_: on);
   @override
   Future<void> pluginTurnOn(String id) => _engine.pluginTurnOn(id: id);
+  @override
+  Future<bool> pluginsMasterOn() => _engine.pluginsMasterOn();
+
+  @override
+  Future<bool> pluginsInternetOn() => _engine.pluginsInternetOn();
+
   @override
   Future<void> pluginsSetMaster(bool on) => _engine.pluginsSetMaster(on_: on);
   @override

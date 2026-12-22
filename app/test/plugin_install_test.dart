@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The install screen: what it says before Install, for a new plugin, an
+// update, an unsigned file and a different author, in both sizes, Linux and
+// Android density, Day and Night.
+
+import 'dart:typed_data';
+
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/install_screen.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'plugin_ui_support.dart';
+
+const _warningTitle = 'Nobody vouches for this file';
+const _warningBody =
+    'This plugin is not signed. Install it only if you trust where it came '
+    'from. It will be able to:';
+const _differentAuthor =
+    'This is signed by a different author than the version you have.';
+const _fingerprint = 'a1b2 c3d4 e5f6 0718 293a 4b5c 6d7e 8f90';
+
+void main() {
+  late RecordingApi api;
+  InstallResult? result;
+
+  setUp(() {
+    api = RecordingApi();
+    result = null;
+  });
+  tearDown(() => api.close());
+
+  /// A page with a button that opens the install screen, as the Plugins
+  /// screen does, and keeps what the screen answers.
+  Future<void> show(
+    WidgetTester tester,
+    Variant v,
+    InstallOfferDto offer,
+  ) async {
+    await pumpPage(
+      tester,
+      v,
+      Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              key: const Key('open'),
+              onPressed: () async {
+                result = await Navigator.of(context).push(
+                  MaterialPageRoute<InstallResult>(
+                    builder: (_) => InstallScreen(api: api, offer: offer),
+                  ),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('open')));
+    await tester.pumpAndSettle();
+  }
+
+  double y(WidgetTester tester, Finder f) => tester.getTopLeft(f).dy;
+
+  eachVariant('unsigned install shows warning and permissions before Install', (
+    tester,
+    v,
+  ) async {
+    final offer = offerOf();
+    api.nextOffer = offer;
+    await api.pluginInspect(Uint8List(3));
+    await show(tester, v, offer);
+    expect(tester.takeException(), isNull);
+
+    expect(find.text(_warningTitle), findsOneWidget);
+    expect(find.text(_warningBody), findsOneWidget);
+    expect(find.text(_differentAuthor), findsNothing);
+    // The permissions, in plain words with the plugin's reason.
+    expect(find.text('Know where your boat is'), findsOneWidget);
+    expect(find.text('Reason for position'), findsOneWidget);
+    expect(find.text('Use the internet'), findsOneWidget);
+    expect(find.text('Reason for network'), findsOneWidget);
+    expect(find.text('Show notices'), findsOneWidget);
+    // And they come before the Install button.
+    final install = find.byKey(const Key('installButton'));
+    await tester.scrollUntilVisible(install, 200);
+    expect(y(tester, find.text(_warningTitle)), lessThan(y(tester, install)));
+    expect(
+      y(tester, find.text('Know where your boat is')),
+      lessThan(y(tester, install)),
+    );
+    expect(find.text('Not signed'), findsOneWidget);
+
+    expect(tester.takeException(), isNull);
+    expectFloor(tester, v.floor, 'unsigned install');
+    await expectNoWhite(tester, v);
+
+    // "Turn on now" is on by default; Install does not accept a new key.
+    expect(
+      tester.widget<Switch>(find.byKey(const Key('turnOnNowSwitch'))).value,
+      isTrue,
+    );
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    expect(api.installs.single.turnOn, isTrue);
+    expect(api.installs.single.acceptNewKey, isFalse);
+    expect(result, InstallResult.installed);
+  });
+
+  eachVariant('turn on now can be left off', (tester, v) async {
+    final offer = offerOf(signed: true, fingerprint: _fingerprint);
+    api.nextOffer = offer;
+    await api.pluginInspect(Uint8List(3));
+    await show(tester, v, offer);
+    final sw = find.byKey(const Key('turnOnNowSwitch'));
+    await tester.scrollUntilVisible(sw, 200);
+    await tester.tap(sw);
+    await tester.pump();
+    final install = find.byKey(const Key('installButton'));
+    await tester.scrollUntilVisible(install, 200);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    expect(api.installs.single.turnOn, isFalse);
+    expect((await api.plugins()).single.state, PluginStateDto.off);
+  });
+
+  eachVariant('signed install shows the key and no warning', (tester, v) async {
+    final offer = offerOf(signed: true, fingerprint: _fingerprint);
+    await show(tester, v, offer);
+    expect(find.text(_warningTitle), findsNothing);
+    expect(find.text(_warningBody), findsNothing);
+    expect(find.textContaining(_fingerprint), findsOneWidget);
+    expect(find.text('Range rings'), findsWidgets);
+    expect(find.textContaining('1.2.0'), findsWidgets);
+    expect(find.textContaining('Ana Author'), findsWidgets);
+    expect(find.textContaining('MIT'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    expectFloor(tester, v.floor, 'signed install');
+    await expectNoWhite(tester, v);
+  });
+
+  eachVariant('update shows only new permissions', (tester, v) async {
+    final offer = offerOf(
+      signed: true,
+      fingerprint: _fingerprint,
+      trust: TrustDto.sameKey,
+      newPermissions: [PermissionDto.network],
+      newHosts: ['tiles.example.org'],
+    );
+    await show(tester, v, offer);
+    expect(find.text('New in this version:'), findsOneWidget);
+    expect(find.text('Use the internet'), findsOneWidget);
+    expect(find.text('Reason for network'), findsOneWidget);
+    expect(find.text('Know where your boat is'), findsNothing);
+    expect(find.text('Show notices'), findsNothing);
+    expect(find.textContaining('tiles.example.org'), findsWidgets);
+    expect(find.text(_warningTitle), findsNothing);
+    expect(tester.takeException(), isNull);
+    expectFloor(tester, v.floor, 'update');
+    await expectNoWhite(tester, v);
+  });
+
+  eachVariant('update with nothing new says so', (tester, v) async {
+    final offer = offerOf(
+      signed: true,
+      fingerprint: _fingerprint,
+      trust: TrustDto.sameKey,
+      newPermissions: [],
+      newHosts: [],
+      positionAndNetwork: false,
+    );
+    await show(tester, v, offer);
+    expect(find.text('No new permissions.'), findsOneWidget);
+    expect(find.text('Know where your boat is'), findsNothing);
+  });
+
+  eachVariant('unsigned update gets the same warning', (tester, v) async {
+    final offer = offerOf(
+      trust: TrustDto.unsignedUpdate,
+      newPermissions: [PermissionDto.notices],
+      newHosts: [],
+    );
+    await show(tester, v, offer);
+    expect(find.text(_warningTitle), findsOneWidget);
+    expect(find.text(_differentAuthor), findsNothing);
+    expect(find.text('Show notices'), findsOneWidget);
+    expect(find.text('Know where your boat is'), findsNothing);
+    expectFloor(tester, v.floor, 'unsigned update');
+    await expectNoWhite(tester, v);
+  });
+
+  eachVariant(
+    'a different author is warned about and accepted only on Install',
+    (tester, v) async {
+      final offer = offerOf(
+        trust: TrustDto.differentKey,
+        signed: true,
+        fingerprint: _fingerprint,
+        newPermissions: [PermissionDto.notices],
+        newHosts: [],
+      );
+      api.nextOffer = offer;
+      await api.pluginInspect(Uint8List(3));
+      await show(tester, v, offer);
+      expect(find.text(_warningTitle), findsOneWidget);
+      expect(find.text(_differentAuthor), findsOneWidget);
+      expect(find.textContaining(_fingerprint), findsOneWidget);
+      expect(
+        api.installs,
+        isEmpty,
+        reason: 'seeing the warning installs nothing',
+      );
+      expect(tester.takeException(), isNull);
+      expectFloor(tester, v.floor, 'different key');
+      await expectNoWhite(tester, v);
+
+      final install = find.byKey(const Key('installButton'));
+      await tester.scrollUntilVisible(install, 200);
+      await tester.tap(install);
+      await tester.pumpAndSettle();
+      expect(api.installs.single.acceptNewKey, isTrue);
+      expect(result, InstallResult.installed);
+    },
+  );
+
+  eachVariant('position and network line shown', (tester, v) async {
+    await show(tester, v, offerOf(signed: true, fingerprint: _fingerprint));
+    expect(
+      find.text(
+        "It can send your boat's position to: api.example.org, "
+        'tiles.example.org',
+      ),
+      findsOneWidget,
+    );
+    expectFloor(tester, v.floor, 'position line');
+    await expectNoWhite(tester, v);
+  });
+
+  eachVariant('no position and network line without both', (tester, v) async {
+    await show(
+      tester,
+      v,
+      offerOf(
+        signed: true,
+        fingerprint: _fingerprint,
+        positionAndNetwork: false,
+      ),
+    );
+    expect(find.textContaining("boat's position to"), findsNothing);
+    // The hosts it asks for are still listed.
+    expect(find.textContaining('api.example.org'), findsWidgets);
+  });
+
+  eachVariant('a version that is not newer cannot be installed', (
+    tester,
+    v,
+  ) async {
+    await show(
+      tester,
+      v,
+      offerOf(
+        signed: true,
+        fingerprint: _fingerprint,
+        trust: TrustDto.downgrade,
+      ),
+    );
+    expect(
+      find.text('This version is not newer than the one you have.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('installButton')), findsNothing);
+    expectFloor(tester, v.floor, 'downgrade');
+    await expectNoWhite(tester, v);
+    await tester.tap(find.byKey(const Key('installCancelButton')));
+    await tester.pumpAndSettle();
+    expect(result, InstallResult.cancelled);
+  });
+
+  eachVariant('Cancel installs nothing', (tester, v) async {
+    await show(tester, v, offerOf());
+    final cancel = find.byKey(const Key('installCancelButton'));
+    await tester.scrollUntilVisible(cancel, 200);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(api.installs, isEmpty);
+    expect(result, InstallResult.cancelled);
+  });
+
+  eachVariant('a failed install is not tried again with the same offer', (
+    tester,
+    v,
+  ) async {
+    final offer = offerOf(signed: true, fingerprint: _fingerprint);
+    api.nextOffer = offer;
+    await api.pluginInspect(Uint8List(3));
+    api.failNext = const BridgeError(
+      kind: BridgeErrorKind.invalidInput,
+      message: 'The plugin could not be installed.',
+    );
+    await show(tester, v, offer);
+    final install = find.byKey(const Key('installButton'));
+    await tester.scrollUntilVisible(install, 200);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    expect(find.text('The plugin could not be installed.'), findsOneWidget);
+    // No Install any more: the offer is used up.
+    expect(find.byKey(const Key('installButton')), findsNothing);
+    expect(api.installs, hasLength(1));
+    final again = find.byKey(const Key('chooseAgainButton'));
+    expect(again, findsOneWidget);
+    expectFloor(tester, v.floor, 'install failed');
+    await expectNoWhite(tester, v);
+    await tester.scrollUntilVisible(again, 200);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(result, InstallResult.again);
+    expect(api.installs, hasLength(1));
+  });
+}

@@ -351,6 +351,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// data folders, so it is async.
   Future<List<PluginInfoDto>> plugins();
 
+  /// Whether "Plugins may use the internet" is on. Reads the plugin
+  /// database, so it is async.
+  Future<bool> pluginsInternetOn();
+
+  /// Whether the master switch is on. Reads the plugin database, so it
+  /// is async.
+  Future<bool> pluginsMasterOn();
+
   /// Why plugins are off as a whole (no host, a bad plugin database, a
   /// phone that cannot run plugins), if they are.
   String? pluginsOffReason();

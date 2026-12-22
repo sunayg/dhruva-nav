@@ -641,9 +641,11 @@ fn master_off_unloads_everything() {
     r.install(ID, "1.0.0", &wasm_v(1), "", true);
     r.install("org.example.two", "1.0.0", &wasm_v(5), "", true);
     let h = r.up(&[ID, "org.example.two"], None);
+    assert!(r.engine.plugins_master_on() && r.engine.plugins_internet_on());
     r.engine.plugins_set_master(false);
     r.wait_state(ID, PluginState::Off);
     r.wait_state("org.example.two", PluginState::Off);
+    assert!(!r.engine.plugins_master_on());
     wait_until("two unloads", || h.count(is_unload) == 2);
     // The plugins stay "on" in their records: the master is a separate switch.
     let st = PluginStore::open(&r.data()).unwrap();

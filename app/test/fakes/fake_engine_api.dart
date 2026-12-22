@@ -1486,7 +1486,7 @@ class FakeEngineApi extends EngineApi {
   final _offers = <int, InstallOfferDto>{};
   final _plugins = <String, _FakePlugin>{};
   bool masterOn = true;
-  bool internetOn = false;
+  bool internetOn = true; // the engine's default
   String? pluginsOffReasonText;
 
   /// The settings pages the "plugins" describe (JSON schema text).
@@ -1591,6 +1591,15 @@ class FakeEngineApi extends EngineApi {
     _changed(m.id);
   }
 
+  /// Put a plugin in a state the engine would (a fault, strikes), with the
+  /// engine's reason text.
+  void setPluginState(String id, PluginStateDto state, {String? reason}) {
+    _plugin(id)
+      ..state = state
+      ..stateReason = reason;
+    _changed(id);
+  }
+
   @override
   Future<void> pluginRemove(String id) async {
     _plugin(id);
@@ -1601,12 +1610,20 @@ class FakeEngineApi extends EngineApi {
 
   @override
   Future<void> pluginSetOn(String id, bool on) async {
-    _plugin(id).state = on ? PluginStateDto.running : PluginStateDto.off;
+    _plugin(id)
+      ..state = on ? PluginStateDto.running : PluginStateDto.off
+      ..stateReason = null;
     _changed(id);
   }
 
   @override
   Future<void> pluginTurnOn(String id) => pluginSetOn(id, true);
+
+  @override
+  Future<bool> pluginsMasterOn() async => masterOn;
+
+  @override
+  Future<bool> pluginsInternetOn() async => internetOn;
 
   @override
   Future<void> pluginsSetMaster(bool on) async => masterOn = on;
@@ -1815,6 +1832,7 @@ class _FakePlugin {
   final bool signed;
   final String? keyFingerprint;
   PluginStateDto state;
+  String? stateReason;
   bool noticesMuted = false;
 
   /// Permission to (reason, granted).
@@ -1831,6 +1849,7 @@ class _FakePlugin {
     signed: signed,
     keyFingerprint: keyFingerprint,
     state: state,
+    stateReason: stateReason,
     permissions: [
       for (final e in permissions.entries)
         PluginPermissionDto(

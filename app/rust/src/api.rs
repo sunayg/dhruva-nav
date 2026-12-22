@@ -3761,6 +3761,18 @@ impl DhruvaEngine {
         self.engine.plugins_set_master(on);
     }
 
+    /// Whether the master switch is on. Reads the plugin database, so it
+    /// is async.
+    pub fn plugins_master_on(&self) -> bool {
+        self.engine.plugins_master_on()
+    }
+
+    /// Whether "Plugins may use the internet" is on. Reads the plugin
+    /// database, so it is async.
+    pub fn plugins_internet_on(&self) -> bool {
+        self.engine.plugins_internet_on()
+    }
+
     /// "Plugins may use the internet". Off, every plugin request and
     /// download under way stops.
     pub fn plugins_set_internet(&self, on: bool) -> Result<(), BridgeError> {

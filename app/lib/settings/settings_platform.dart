@@ -5,6 +5,7 @@
 library;
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -16,6 +17,26 @@ import 'package:permission_handler/permission_handler.dart';
 class PickerUnavailable implements Exception {
   const PickerUnavailable([this.detail = '']);
   final String detail;
+}
+
+/// The biggest plugin file: 256 MiB unpacked plus 16 MiB of zip, the
+/// engine's `MAX_PACKAGE_BYTES`. A bigger file is never read.
+const pluginPackageMaxBytes = (256 + 16) * 1024 * 1024;
+
+/// The bytes of a file are more than [pluginPackageMaxBytes].
+class PluginFileTooBig implements Exception {
+  const PluginFileTooBig();
+}
+
+/// A plugin file the person chose. [size] is null when the picker could not
+/// say; [read] then stops at the maximum.
+class PickedPluginFile {
+  const PickedPluginFile({required this.name, this.size, required this.read});
+  final String name;
+  final int? size;
+
+  /// The bytes. Throws [PluginFileTooBig] past [pluginPackageMaxBytes].
+  final Future<Uint8List> Function() read;
 }
 
 abstract class SettingsPlatform {
@@ -30,6 +51,11 @@ abstract class SettingsPlatform {
   /// Ask the user for one or more files; real paths. Null if cancelled.
   /// Throws [PickerUnavailable] if no picker can be shown.
   Future<List<String>?> pickFiles();
+
+  /// Ask the user for a plugin file. Null if cancelled. Throws
+  /// [PickerUnavailable] if no picker can be shown. The bytes are read only
+  /// when [PickedPluginFile.read] is called.
+  Future<PickedPluginFile?> pickPluginFile();
 
   /// True on Android, where charts outside app storage need "All files
   /// access" before the engine can read them by path.
@@ -53,6 +79,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     Future<bool> Function(Permission)? request,
     this._picker,
     this._filesPicker,
+    this._pluginPicker,
   }) : _android = isAndroid ?? Platform.isAndroid,
        _sdkInt = sdkInt ?? _deviceSdk,
        _isGranted = isGranted ?? ((p) => p.isGranted),
@@ -60,6 +87,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
 
   final bool _android;
   final Future<String?> Function()? _picker;
+  final Future<PickedPluginFile?> Function()? _pluginPicker;
 
   /// The picked paths (null where a file has none); for tests.
   final Future<List<String?>> Function()? _filesPicker;
@@ -138,6 +166,41 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     }
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Chart folder');
     return uri != null && uri.scheme == 'file' ? uri.toFilePath() : null;
+  }
+
+  @override
+  Future<PickedPluginFile?> pickPluginFile() async {
+    // Any failure means "no picker here", as for pickDirectory. Android
+    // hands over a copy in the app's cache (the system picker, no storage
+    // permission); Linux the file itself.
+    try {
+      final f = await (_pluginPicker ?? _pluginPick)();
+      return f;
+    } catch (e) {
+      throw PickerUnavailable('$e');
+    }
+  }
+
+  static Future<PickedPluginFile?> _pluginPick() async {
+    final f = await FilePicker.pickFile(
+      dialogTitle: 'Plugin file',
+      type: FileType.any,
+    );
+    if (f == null) return null;
+    return PickedPluginFile(
+      name: f.name,
+      size: f.lengthSync(),
+      read: () async {
+        final out = BytesBuilder(copy: false);
+        await for (final chunk in f.readAsByteStream()) {
+          out.add(chunk);
+          if (out.length > pluginPackageMaxBytes) {
+            throw const PluginFileTooBig();
+          }
+        }
+        return out.takeBytes();
+      },
+    );
   }
 
   @override

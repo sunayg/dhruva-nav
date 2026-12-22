@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
+import '../plugins/plugins_screen.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
@@ -482,6 +483,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 platform: _platform,
               ),
             ),
+          ),
+          const SizedBox(height: 32),
+          Text('Plugins', style: heading),
+          const SizedBox(height: 8),
+          _pageButton(
+            key: const Key('pluginsButton'),
+            icon: Icons.extension,
+            label: 'Plugins',
+            onPressed: () =>
+                _open(() => PluginsScreen(api: _api, platform: _platform)),
           ),
           const SizedBox(height: 32),
           Text('About', key: const Key('aboutSection'), style: heading),
