@@ -7,10 +7,13 @@
 //!   MOB are saved there), the anchor watch, simulator, route follower,
 //!   track recorder, latest fix and the cached Boat GPS answer. Every fix
 //!   and tick runs under it, so they are handled one at a time in order.
-//!   `core` never waits on the main data file. (Until the track writer of a
-//!   later task, `core` also holds `track_store`, a connection to main used
-//!   only for track point appends and the MOB track start, with a 250 ms
-//!   wait.)
+//!   `core` never waits on the main data file. Track points and the MOB
+//!   track start go on `tracks` (a `TrackQueue`: its own short lock, no
+//!   file); the thread `dhruva-tracks` writes them to main on a connection
+//!   of its own. The writer takes no engine lock. A track it finds deleted
+//!   is reported by `take_gone`, which code under `core` checks. Pushes
+//!   happen under `core`, so the queue holds the changes in the order
+//!   `core` made them, and main sees that order.
 //! * `data` (a `Mutex<DataSlot>`) is the main data file `dhruva.sqlite`:
 //!   marks, routes, tracks, chart and other settings. It may wait up to 5 s
 //!   on the file, and so may block its callers, but never the tick, a fix or
@@ -21,7 +24,8 @@
 //!   track never holds `data`.
 //! * Lock rule: the order is `data`, then `core`. Code holding `core` never
 //!   takes `data`, `aux` or any other main connection. `data` and `aux` are
-//!   never held together. `data` is taken before `charts` (settings) and
+//!   never held together. The queue's lock is a leaf: nothing is taken
+//!   under it. `data` is taken before `charts` (settings) and
 //!   `core` before `charts`. The GPX import takes `import_lock`, then
 //!   `core` only to send an event, and uses a connection of its own.
 //! * `charts` (a `Mutex`) only guards a swap of the chart set, the S-52
@@ -86,7 +90,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -126,6 +130,7 @@ use crate::safety_store::{
     SafetyStore,
 };
 use crate::store::Store;
+use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -245,8 +250,9 @@ const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
-/// After a failed MOB save, or a failed start of the MOB track, the tick
-/// tries again no sooner than this.
+/// How long a track read waits for queued points to reach main.
+const TRACK_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// After a failed MOB save, the tick tries again no sooner than this.
 const MOB_SAVE_RETRY: Duration = Duration::seconds(10);
 const MOB_STATE_LOST_TEXT: &str = "MOB STATE LOST ON RESTART \u{2014} mark again if still needed";
 const KEY_VARIATION: &str = "variation";
@@ -372,10 +378,6 @@ struct Recording {
 struct Core {
     /// Anchor watch, Boat GPS and MOB are kept here, never in `store`.
     safety: SafetyStore,
-    /// Temporary (until the track writer of a later task): a connection to
-    /// main for the track point appends and the MOB track start, which wait
-    /// only briefly. Nothing else on `core` touches main.
-    track_store: Store,
     boat_gps: Option<bool>,
     anchor: AnchorWatch,
     /// Last anchor state sent as an event.
@@ -413,15 +415,10 @@ struct Core {
     /// The variation at the boat's latest MOB-path position, so a MOB state
     /// can be built under `core` without the model lock.
     mob_var: Option<(LatLon, Variation)>,
-    /// The MOB track could not be started; retried on the next MOB-path fix
-    /// or tick while the MOB lasts.
-    mob_track_pending: bool,
-    /// The MOB track is not started again before this time.
-    mob_next_track_retry: Option<DateTime<Utc>>,
+    /// How many MOB tracks have been started (see `start_track`).
+    mob_track_seq: u64,
     /// Why the last MOB save failed (shown by the app); `None` when saved.
     mob_save_error: Option<String>,
-    /// When a dropped track point (busy file) was last logged.
-    track_drop_logged_at: Option<DateTime<Utc>>,
     /// The tick does not try the failed save again before this time.
     mob_next_save_retry: Option<DateTime<Utc>>,
     /// Counts MOB ticks (see `MobActive::tick_seq`); only `tick_mob` moves it.
@@ -461,7 +458,6 @@ impl Core {
                 *received_at -= step;
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
-            self.mob_next_track_retry = self.mob_next_track_retry.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
         }
         self.clock_seen = now;
@@ -1029,8 +1025,10 @@ struct Inner {
     tick_panic: Mutex<Option<TickStage>>,
     /// Test hook: called inside a chart install, with `charts` held.
     install_pause: Mutex<Option<InstallPause>>,
-    /// Test hook: the next MOB track start fails.
-    fail_mob_track: AtomicBool,
+    /// Track points and starts on their way to main (see the module docs).
+    tracks: Arc<TrackQueue>,
+    /// Test hook: runs in `start_track` between the track row and `core`.
+    start_track_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Held for a whole GPX import, so two imports never run together.
     /// Never held while `aux` is taken; `core` is taken under it only to
     /// send `DataChanged` (no path takes this lock while holding `core`).
@@ -1045,6 +1043,9 @@ pub struct Engine {
     inner: Arc<Inner>,
     stop: Option<Sender<()>>,
     ticker: Option<JoinHandle<()>>,
+    /// Closing it tells the track writer to finish and stop.
+    writer_stop: Option<Sender<()>>,
+    writer: Option<JoinHandle<()>>,
 }
 
 /// Lock, recovering from a poisoned mutex: a panic elsewhere must not stop
@@ -1451,8 +1452,20 @@ impl Engine {
             None => None,
         };
 
-        // A restored MOB with no track starts one (retried like a press's).
-        let mob_track_pending = restored.watch.is_active() && recording.is_none();
+        // A restored MOB with no track starts one, queued for main.
+        let tracks = Arc::new(TrackQueue::new());
+        let mut recording = recording;
+        let mut mob_track_seq = 0;
+        if restored.watch.is_active() && recording.is_none() {
+            let id = Uuid::new_v4();
+            tracks.push(TrackOp::Start {
+                id,
+                name: mob_track_name(now),
+                started: now,
+            });
+            recording = Some(Recording { id, last: None });
+            mob_track_seq += 1;
+        }
 
         let dirs = match store.get_setting(KEY_CHART_DIRS)? {
             Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json).unwrap_or_else(|e| {
@@ -1559,7 +1572,6 @@ impl Engine {
         let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         // Opened after `core`'s store, so the migration has already run.
         let aux = Store::open(&db_path)?;
-        let track_store = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
         let inner = Arc::new(Inner {
@@ -1572,7 +1584,6 @@ impl Engine {
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
             core: Mutex::new(Core {
                 safety,
-                track_store,
                 boat_gps,
                 anchor,
                 anchor_sent,
@@ -1592,8 +1603,7 @@ impl Engine {
                 device_since_sim_start: false,
                 suspended: None,
                 mob_var: None,
-                mob_next_track_retry: None,
-                track_drop_logged_at: None,
+                mob_track_seq,
                 // Restored from the old backup file: not in the safety file yet.
                 mob_save_error: restored.from_sidecar.then(|| {
                     "restored from the backup file; not yet saved to the safety file".to_string()
@@ -1608,7 +1618,6 @@ impl Engine {
                 mob_unreadable_copied: restored.copied,
                 mob_sidecar: sidecar,
                 mob_sidecar_pending: restored.from_sidecar,
-                mob_track_pending,
                 mob: restored.watch,
             }),
             data: Mutex::new(DataSlot::Open(store)),
@@ -1647,11 +1656,17 @@ impl Engine {
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
             install_pause: Mutex::new(None),
-            fail_mob_track: AtomicBool::new(false),
+            tracks: tracks.clone(),
+            start_track_pause: Mutex::new(None),
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
         });
+
+        // The track writer, with a connection of its own.
+        let (writer_stop, rx) = mpsc::channel::<()>();
+        let writer = spawn_writer(tracks, inner.db_path.clone(), rx)
+            .map_err(|e| EngineError::Store(format!("cannot start track writer: {e}")))?;
 
         let (stop, ticker) = if cfg.no_tick_thread {
             (None, None)
@@ -1731,6 +1746,8 @@ impl Engine {
             inner,
             stop,
             ticker,
+            writer_stop: Some(writer_stop),
+            writer: Some(writer),
         })
     }
 
@@ -2175,7 +2192,6 @@ impl Engine {
         if let Ok(s) = lock(&self.inner.data).store() {
             s.fail_store_writes(on);
         }
-        lock(&self.inner.core).track_store.fail_store_writes(on);
     }
 
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
@@ -3144,7 +3160,7 @@ impl Engine {
     /// a device fix received in the last 30 s, else from the simulator (on
     /// land, with no device fix since it started), else it stays pending.
     /// The first press suspends the route being followed and starts a track
-    /// if none records; a track that cannot be started is logged only.
+    /// if none records; the track goes to main through the track queue.
     pub fn mark_mob(&self) -> MobState {
         let now = (self.inner.clock)();
         self.inner.refresh_mob_var(now);
@@ -3204,18 +3220,12 @@ impl Engine {
         if suspended_now {
             self.inner.emit(EngineEvent::Follow(None));
         }
-        // Store writes come last, each with a short wait for a busy file.
-        // A failed save is sent again with its error and retried by the
-        // tick; a failed track start is retried by the next MOB-path fix
-        // or tick.
-        let save_failed = self.inner.save_mob(&mut core, now);
+        // The safety save comes last, with a short wait for a busy file. A
+        // failed save is sent again with its error and retried by the tick.
+        // The track start is only queued for main, so it cannot fail.
+        self.inner.save_mob(&mut core, now);
         self.inner.send_mob(&mut core, now, false);
-        if save_failed {
-            // The file is busy: not a second wait for it now.
-            self.inner.defer_mob_track(&mut core, now);
-        } else {
-            self.inner.try_start_mob_track(&mut core, now);
-        }
+        self.inner.start_mob_track(&mut core, now);
         // The event above is the state the press made; the track is not part
         // of it, so it is returned as sent.
         state
@@ -3347,8 +3357,6 @@ impl Engine {
         core.mob = MobWatch::new();
         core.mob_sim_latched_out = false;
         core.mob_var = None;
-        core.mob_track_pending = false;
-        core.mob_next_track_retry = None;
         core.mob_save_error = None;
         core.mob_next_save_retry = None;
         core.mob_restored = false;
@@ -3392,10 +3400,36 @@ impl Engine {
         self.inner.mob_view(&core, now)
     }
 
-    /// Test hook: the next start of the MOB track fails (as a busy file would).
+    /// Test hook: wait until every track op queued so far is in the main
+    /// file. False on timeout.
     #[doc(hidden)]
-    pub fn inject_mob_track_failure(&self) {
-        self.inner.fail_mob_track.store(true, Ordering::SeqCst);
+    pub fn flush_tracks(&self, timeout: std::time::Duration) -> bool {
+        self.inner.tracks.flush(timeout)
+    }
+
+    /// Test hook: track points dropped because the queue was full.
+    #[doc(hidden)]
+    pub fn track_points_dropped(&self) -> u64 {
+        self.inner.tracks.dropped()
+    }
+
+    /// Test hook: the most ops the track queue holds.
+    #[doc(hidden)]
+    pub fn set_track_queue_max(&self, n: usize) {
+        self.inner.tracks.set_max(n);
+    }
+
+    /// Test hook: how long the track writer waits after a failed write.
+    #[doc(hidden)]
+    pub fn set_track_retry(&self, d: std::time::Duration) {
+        self.inner.tracks.set_retry(d);
+    }
+
+    /// Test hook: `pause` runs in `start_track` after the track row is made
+    /// and before `core` is taken.
+    #[doc(hidden)]
+    pub fn set_start_track_pause(&self, pause: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *lock(&self.inner.start_track_pause) = pause;
     }
 
     /// Test hook: `pause` runs inside the next chart installs, with `charts`
@@ -3434,20 +3468,53 @@ impl Engine {
 
     // Tracks.
 
-    /// Start recording a new track (stopping any running one).
+    /// Start recording a new track (stopping any running one). The track
+    /// row is written to main now, under `data`; the recording setting goes
+    /// through the track queue, in order with the MOB track start.
+    ///
+    /// A man overboard press that starts its own track while this runs wins:
+    /// that track keeps recording and this call fails (the empty track it
+    /// made is removed).
     pub fn start_track(&self, name: &str) -> Result<Uuid> {
         let mut data = lock(&self.inner.data);
         let store = data.store()?;
+        let seq = lock(&self.inner.core).mob_track_seq;
         let id = store.start_track(name)?;
-        store.set_setting(KEY_RECORDING, &id.to_string())?;
-        lock(&self.inner.core).recording = Some(Recording { id, last: None });
-        Ok(id)
+        let pause = lock(&self.inner.start_track_pause).clone();
+        if let Some(pause) = pause {
+            pause();
+        }
+        {
+            let mut core = lock(&self.inner.core);
+            if core.mob_track_seq == seq {
+                core.recording = Some(Recording { id, last: None });
+                self.inner.tracks.push(TrackOp::Start {
+                    id,
+                    name: name.to_string(),
+                    started: (self.inner.clock)(),
+                });
+                return Ok(id);
+            }
+        }
+        // `core` is let go: the empty row is removed under `data` only.
+        let removed = store
+            .delete_track_begin(id)
+            .and_then(|()| store.delete_track_chunk(id, 1).map(|_| ()))
+            .and_then(|()| store.delete_track_finish(id));
+        if let Err(e) = removed {
+            eprintln!("dhruva: could not remove the unused track: {e}");
+        }
+        Err(EngineError::Store(
+            "a man overboard track started; it keeps recording".into(),
+        ))
     }
 
+    /// Stop recording. Only `core` is taken: the setting goes through the
+    /// track queue.
     pub fn stop_track(&self) -> Result<()> {
-        let mut data = lock(&self.inner.data);
-        data.store()?.delete_setting(KEY_RECORDING)?;
-        lock(&self.inner.core).recording = None;
+        let mut core = lock(&self.inner.core);
+        core.recording = None;
+        self.inner.tracks.push(TrackOp::Stop);
         Ok(())
     }
 
@@ -3455,13 +3522,17 @@ impl Engine {
         lock(&self.inner.core).recording.as_ref().map(|r| r.id)
     }
 
-    /// Reads on the second connection: `core` is not held.
+    /// Reads on the second connection: `core` is not held. Points queued
+    /// before the call are written first (for up to a second).
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
+        self.inner.tracks.flush(TRACK_READ_WAIT);
         lock(&self.inner.aux).get_track(id)
     }
 
-    /// Reads on the second connection: `core` is not held.
+    /// Reads on the second connection: `core` is not held. Points queued
+    /// before the call are written first (for up to a second).
     pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
+        self.inner.tracks.flush(TRACK_READ_WAIT);
         lock(&self.inner.aux).list_tracks()
     }
 
@@ -3470,23 +3541,16 @@ impl Engine {
     /// long for a big track) runs on the second connection, and `aux` is
     /// taken per chunk so reads on it (the track list) get in between.
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
+        // The first write is the one that can fail on a busy main file; a
+        // failure keeps the recording.
+        lock(&self.inner.aux).delete_track_begin(id)?;
         {
-            let mut data = lock(&self.inner.data);
-            // Peek, let go of `core`, write main under `data`, then take
-            // `core` again: `core` never waits on main.
-            let recording_it = lock(&self.inner.core)
-                .recording
-                .as_ref()
-                .is_some_and(|r| r.id == id);
-            if recording_it {
-                data.store()?.delete_setting(KEY_RECORDING)?;
-                let mut core = lock(&self.inner.core);
-                if core.recording.as_ref().is_some_and(|r| r.id == id) {
-                    core.recording = None;
-                }
+            let mut core = lock(&self.inner.core);
+            if core.recording.as_ref().is_some_and(|r| r.id == id) {
+                core.recording = None;
+                self.inner.tracks.push(TrackOp::Stop);
             }
         }
-        lock(&self.inner.aux).delete_track_begin(id)?;
         let mut batch = crate::store::Batcher::new(crate::store::DELETE_CHUNK);
         loop {
             let t = std::time::Instant::now();
@@ -3598,6 +3662,12 @@ impl Drop for Engine {
         self.stop.take();
         if let Some(t) = self.ticker.take() {
             let _ = t.join();
+        }
+        // Then the track writer: it writes what it can in a second.
+        self.writer_stop.take();
+        self.inner.tracks.wake();
+        if let Some(w) = self.writer.take() {
+            let _ = w.join();
         }
     }
 }
@@ -3815,15 +3885,11 @@ impl Inner {
         let retry_due = (core.mob_save_error.is_some()
             || (core.mob_state_lost && !core.mob_unreadable_copied))
             && core.mob_next_save_retry.is_none_or(|t| now >= t);
-        let mut save_failed = false;
         if retry_due {
-            save_failed = self.save_mob(&mut core, now);
+            self.save_mob(&mut core, now);
             self.send_mob(&mut core, now, false);
         }
-        // Never a second wait for a busy file in the same tick.
-        if core.mob_track_pending && !save_failed {
-            self.try_start_mob_track(&mut core, now);
-        }
+        track_gone(&mut core, &self.tracks);
     }
 
     fn handle_fix(
@@ -3866,18 +3932,12 @@ impl Inner {
                 // The event first, then the store writes.
                 self.send_mob(core, now, false);
                 // A pending mark was filled: save it (only then).
-                let mut save_failed = false;
                 if filled {
-                    save_failed = self.save_mob(core, now);
+                    self.save_mob(core, now);
                     self.send_mob(core, now, false);
                 }
-                // A busy file is not waited for again: the track point is
-                // dropped and the track start waits for its retry.
-                if usable && !save_failed {
-                    if core.mob_track_pending {
-                        self.try_start_mob_track(core, now);
-                    }
-                    record_track_point(core, &fix, now);
+                if usable {
+                    record_track_point(core, &self.tracks, &fix);
                 }
             }
         }
@@ -3904,42 +3964,24 @@ impl Inner {
             core.follow_status = Some(st.clone());
             self.emit(EngineEvent::Follow(Some(st)));
         }
-        record_track_point(core, &fix, now);
+        record_track_point(core, &self.tracks, &fix);
     }
 
-    /// Start the MOB track if none records and the MOB is active (or the
-    /// start is being retried). A failure is logged once and retried.
-    fn try_start_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
+    /// Start the MOB track if none records and the MOB is active. The track
+    /// row and the recording setting are queued for main; the id is known at
+    /// once, so the points follow without waiting.
+    fn start_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
         if core.recording.is_some() || !core.mob.is_active() {
-            core.mob_track_pending = false;
-            core.mob_next_track_retry = None;
             return;
         }
-        // Each try can wait up to 250 ms with `core` held: after a failure
-        // wait before the next one.
-        if core.mob_next_track_retry.is_some_and(|t| now < t) {
-            return;
-        }
-        let name = format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"));
-        let result = if self.fail_mob_track.swap(false, Ordering::SeqCst) {
-            Err(EngineError::Store("injected busy file".into()))
-        } else {
-            core.track_store.start_recording_quick(&name, KEY_RECORDING)
-        };
-        match result {
-            Ok(id) => {
-                core.recording = Some(Recording { id, last: None });
-                core.mob_track_pending = false;
-                core.mob_next_track_retry = None;
-            }
-            Err(e) => {
-                if !core.mob_track_pending {
-                    eprintln!("dhruva: could not start the MOB track (will retry): {e}");
-                }
-                core.mob_track_pending = true;
-                core.mob_next_track_retry = Some(now + MOB_SAVE_RETRY);
-            }
-        }
+        let id = Uuid::new_v4();
+        core.recording = Some(Recording { id, last: None });
+        core.mob_track_seq += 1;
+        self.tracks.push(TrackOp::Start {
+            id,
+            name: mob_track_name(now),
+            started: now,
+        });
     }
 
     /// Save the MOB (the `mob` key of the safety file) with a short wait for
@@ -4044,14 +4086,6 @@ impl Inner {
         core.mob_save_error = None;
         core.mob_next_save_retry = None;
         false
-    }
-
-    /// The store was just found busy: leave the track start to a later try.
-    fn defer_mob_track(&self, core: &mut Core, now: DateTime<Utc>) {
-        if core.recording.is_none() && core.mob.is_active() {
-            core.mob_track_pending = true;
-            core.mob_next_track_retry = Some(now + MOB_SAVE_RETRY);
-        }
     }
 
     /// The user changed the MOB: send it, save it straight away, and send it
@@ -4397,10 +4431,27 @@ fn sidecar_lost(detail: String, now: DateTime<Utc>) -> MobRestore {
     }
 }
 
-/// Add a point to the recording track. Called with `core` held, so a busy
-/// file is waited for only briefly: the point is dropped (logged at most
-/// once in 10 s) and never retried.
-fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
+/// The name of the track a MOB press starts.
+fn mob_track_name(now: DateTime<Utc>) -> String {
+    format!("MOB {}", now.format("%Y-%m-%d %H:%MZ"))
+}
+
+/// Stop recording a track the writer found deleted.
+fn track_gone(core: &mut Core, q: &TrackQueue) {
+    while let Some(gone) = q.take_gone() {
+        if core.recording.as_ref().is_some_and(|r| r.id == gone) {
+            eprintln!("dhruva: recording track {gone} no longer exists");
+            core.recording = None;
+            q.push(TrackOp::Stop);
+        }
+    }
+}
+
+/// Queue a point for the recording track. Called with `core` held: it only
+/// takes the queue's lock, never the file. A point the full queue refuses is
+/// dropped (the queue counts and logs it).
+fn record_track_point(core: &mut Core, q: &TrackQueue, fix: &PositionFix) {
+    track_gone(core, q);
     let Some(rec) = core.recording.as_mut() else {
         return;
     };
@@ -4421,31 +4472,11 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
         time: Some(fix.time),
         segment: 0,
     };
-    match core.track_store.append_track_point_quick(rec.id, p.clone()) {
-        Ok(()) => rec.last = Some(p),
-        Err(EngineError::NotFound) => {
-            // The track was deleted under us: stop recording.
-            eprintln!("dhruva: recording track {} no longer exists", rec.id);
-            core.recording = None;
-            // Quick: `core` is held. (`track_store` goes with Task 5.)
-            if let Err(e) = core.track_store.delete_setting_quick(KEY_RECORDING) {
-                eprintln!("dhruva: could not clear recording track: {e}");
-            }
-        }
-        Err(e) => {
-            let busy =
-                matches!(&e, EngineError::Store(m) if m.contains("locked") || m.contains("busy"));
-            let quiet = busy
-                && core
-                    .track_drop_logged_at
-                    .is_some_and(|t| now - t < Duration::seconds(10));
-            if !quiet {
-                eprintln!("dhruva: could not save track point: {e}");
-                if busy {
-                    core.track_drop_logged_at = Some(now);
-                }
-            }
-        }
+    if q.push(TrackOp::Point {
+        id: rec.id,
+        p: p.clone(),
+    }) {
+        rec.last = Some(p);
     }
 }
 

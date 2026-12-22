@@ -519,23 +519,6 @@ fn last_known_is_device_not_sim() {
     assert_eq!(lk.pos, dev());
 }
 
-#[test]
-fn mob_track_retried_after_busy_start() {
-    let (_d, clock, e) = setup();
-    e.inject_mob_track_failure();
-    e.mark_mob();
-    assert_eq!(e.recording_track(), None, "the first start failed");
-    // Retries wait 10 s after a failed start.
-    clock.advance(10);
-    e.tick();
-    let id = e.recording_track().expect("the tick retried");
-    assert!(e.get_track(id).unwrap().name.starts_with("MOB "));
-    assert_eq!(e.list_tracks().unwrap().len(), 1, "no orphan row");
-    // Done: no further tracks are started.
-    tick_for(&e, &clock, 3);
-    assert_eq!(e.list_tracks().unwrap().len(), 1);
-}
-
 // ---- Saving, restore and clear (Task 9) ----
 
 /// The safety file: it holds the MOB (`state` table) and its unreadable
@@ -683,26 +666,6 @@ fn failed_retry_waits_another_10s() {
     tick_for(&e, &clock, 1);
     assert!(read_setting(&dir, "mob").is_some());
     assert_eq!(active(e.mob_state()).save_error, None);
-}
-
-#[test]
-fn mob_track_start_is_not_retried_between_10s_windows() {
-    let (_d, clock, e) = setup();
-    e.inject_mob_track_failure();
-    e.mark_mob();
-    assert_eq!(e.recording_track(), None);
-    // The hook is used up, so any retry inside the window would succeed.
-    for i in 1..=9 {
-        clock.advance(1);
-        e.tick();
-        if i == 3 {
-            e.push_fix(fix_at(dev(), &clock));
-        }
-        assert_eq!(e.recording_track(), None, "retried at +{i} s");
-    }
-    clock.advance(1);
-    e.tick();
-    assert!(e.recording_track().is_some(), "retried at +10 s");
 }
 
 #[test]
@@ -1169,25 +1132,16 @@ fn restart_during_mob_has_no_route_to_resume() {
 }
 
 #[test]
-fn clear_resets_track_retry_and_keeps_recording() {
-    let (_d, clock, e) = setup();
-    // A track start that failed is forgotten by the clear.
-    e.inject_mob_track_failure();
+fn mob_track_keeps_recording_after_a_clear() {
+    let (_d, _clock, e) = setup();
     e.mark_mob();
-    e.clear_mob().unwrap();
-    tick_for(&e, &clock, 15);
-    assert_eq!(e.recording_track(), None, "no track after the MOB");
-    // And its retry wait is reset: a new press tries at once.
-    e.inject_mob_track_failure();
-    e.mark_mob();
-    assert_eq!(e.recording_track(), None);
-    e.clear_mob().unwrap();
-    e.mark_mob();
-    assert!(e.recording_track().is_some(), "the wait was not reset");
-    // The MOB track keeps recording after a clear.
-    let id = e.recording_track().unwrap();
+    let id = e.recording_track().expect("the press starts a track");
     e.clear_mob().unwrap();
     assert_eq!(e.recording_track(), Some(id));
+    // A new press while it records starts no second track.
+    e.mark_mob();
+    assert_eq!(e.recording_track(), Some(id));
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
 }
 
 #[test]
@@ -1359,15 +1313,22 @@ fn restore_does_not_overwrite_different_mob_unreadable() {
 #[test]
 fn restored_mob_starts_a_track_when_none_records() {
     let (dir, clock, e) = setup();
-    e.inject_mob_track_failure();
     e.mark_mob();
+    e.stop_track().unwrap();
     assert_eq!(e.recording_track(), None);
     let e = restart(&dir, &clock, e);
-    assert_eq!(e.recording_track(), None);
-    clock.advance(10);
-    e.tick();
     let id = e.recording_track().expect("a track records");
     assert!(e.get_track(id).unwrap().name.starts_with("MOB "));
+    assert_eq!(e.list_tracks().unwrap().len(), 2, "the first one is kept");
+}
+
+#[test]
+fn press_starts_one_named_track_in_main() {
+    let (_d, _clock, e) = setup();
+    e.mark_mob();
+    let id = e.recording_track().expect("a track records");
+    assert!(e.get_track(id).unwrap().name.starts_with("MOB "));
+    assert_eq!(e.list_tracks().unwrap().len(), 1, "no orphan row");
 }
 
 #[test]
@@ -1540,7 +1501,7 @@ fn clear_after_failed_numbered_copy_never_overwrites_older_copy() {
     );
 }
 
-// ---- A busy file drops a track point instead of stalling `core` ----
+// ---- A busy file holds track points in the queue, never stalls `core` ----
 
 #[test]
 fn track_point_on_locked_db_does_not_stall_ticks() {
@@ -1564,9 +1525,11 @@ fn track_point_on_locked_db_does_not_stall_ticks() {
     unlock(lock);
     clock.advance(20);
     e.push_fix(fix_at(dev(), &clock));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     let pts = e.get_track(id).unwrap().points;
-    assert_eq!(pts.len(), 2, "the dropped point is not stored later");
-    assert_eq!(pts[1].pos, dev());
+    assert_eq!(pts.len(), 3, "the queued point is stored after the lock");
+    assert_eq!(pts[1].pos, dev2());
+    assert_eq!(pts[2].pos, dev());
 }
 
 #[test]
@@ -1594,11 +1557,12 @@ fn mob_track_point_on_locked_db_does_not_stall_ticks() {
     unlock(lock);
     clock.advance(20);
     e.push_fix(fix_at(dev(), &clock));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     let pts = e.get_track(id).unwrap().points;
     assert_eq!(pts.last().map(|p| p.pos), Some(dev()));
     assert!(
-        !pts.iter().any(|p| p.pos == dev2()),
-        "a dropped point came back"
+        pts.iter().any(|p| p.pos == dev2()),
+        "the queued point was lost"
     );
 }
 

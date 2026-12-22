@@ -15,6 +15,7 @@ use crate::model::{
     TrackPoint, TrackSummary, Waypoint,
 };
 use crate::safety_store::{SAFETY_BUSY_TIMEOUT, is_safety_key};
+use crate::track_writer::TrackOp;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -236,6 +237,57 @@ impl WaypointRow {
             created: self.6.as_deref().map(parse_time).transpose()?,
         })
     }
+}
+
+/// Append one point to track `id` on `conn` (inside the caller's
+/// transaction) and keep the track's length and count up to date. `NotFound`
+/// if the track does not exist; nothing is written then.
+fn append_point_in(conn: &Connection, id: Uuid, p: &TrackPoint) -> Result<()> {
+    let key = id.to_string();
+    // The last point of the new table, else of the old one (a track made
+    // before v4 that has had no new point yet).
+    let mut prev: Option<LatLon> = None;
+    for table in TRACK_TABLES_NEWEST_FIRST {
+        prev = conn
+            .query_row(
+                &format!(
+                    "SELECT lat, lon FROM {table} WHERE track_id = ?1
+                     ORDER BY seq DESC LIMIT 1"
+                ),
+                [&key],
+                |r| {
+                    Ok(LatLon {
+                        lat: r.get(0)?,
+                        lon: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        if prev.is_some() {
+            break;
+        }
+    }
+    // INSERT..SELECT adds the row only when the track exists.
+    let n = conn.execute(
+        "INSERT INTO track_points2 (track_id, lat, lon, time, segment)
+         SELECT id, ?2, ?3, ?4, ?5 FROM tracks WHERE id = ?1",
+        params![
+            key,
+            p.pos.lat,
+            p.pos.lon,
+            p.time.as_ref().map(format_time),
+            p.segment
+        ],
+    )?;
+    if n == 0 {
+        return Err(EngineError::NotFound);
+    }
+    let step = prev.map_or(0.0, |q| distance_nm(q, p.pos));
+    conn.execute(
+        "UPDATE tracks SET points = points + 1, length_nm = length_nm + ?2 WHERE id = ?1",
+        params![key, step],
+    )?;
+    Ok(())
 }
 
 fn upsert_waypoint(conn: &Connection, w: &Waypoint) -> Result<()> {
@@ -987,67 +1039,52 @@ impl Store {
     /// whose length is still NULL (made before schema v3) stays NULL: the
     /// backfill fills it.
     pub fn append_track_point(&self, id: Uuid, p: TrackPoint) -> Result<()> {
-        let key = id.to_string();
         // IMMEDIATE: the write lock is taken first, so the previous point
         // read here is the one the new point follows.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        // The last point of the new table, else of the old one (a track
-        // made before v4 that has had no new point yet).
-        let mut prev: Option<LatLon> = None;
-        for table in TRACK_TABLES_NEWEST_FIRST {
-            prev = tx
-                .query_row(
-                    &format!(
-                        "SELECT lat, lon FROM {table} WHERE track_id = ?1
-                         ORDER BY seq DESC LIMIT 1"
-                    ),
-                    [&key],
-                    |r| {
-                        Ok(LatLon {
-                            lat: r.get(0)?,
-                            lon: r.get(1)?,
-                        })
-                    },
-                )
-                .optional()?;
-            if prev.is_some() {
-                break;
-            }
-        }
-        // INSERT..SELECT adds the row only when the track exists.
-        let n = tx.execute(
-            "INSERT INTO track_points2 (track_id, lat, lon, time, segment)
-             SELECT id, ?2, ?3, ?4, ?5 FROM tracks WHERE id = ?1",
-            params![
-                key,
-                p.pos.lat,
-                p.pos.lon,
-                p.time.as_ref().map(format_time),
-                p.segment
-            ],
-        )?;
-        if n == 0 {
-            return Err(EngineError::NotFound);
-        }
-        let step = prev.map_or(0.0, |q| distance_nm(q, p.pos));
-        tx.execute(
-            "UPDATE tracks SET points = points + 1, length_nm = length_nm + ?2 WHERE id = ?1",
-            params![key, step],
-        )?;
+        append_point_in(&tx, id, &p)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Like `append_track_point`, but gives up after `SAFETY_BUSY_TIMEOUT`,
-    /// because the engine calls it with its `core` lock held. The normal
-    /// timeout is put back on every path.
-    pub fn append_track_point_quick(&self, id: Uuid, p: TrackPoint) -> Result<()> {
-        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.append_track_point(id, p);
-        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+    /// Write queued track ops, in order, in one IMMEDIATE transaction (all or
+    /// none). A point for a track that does not exist is skipped; the id of
+    /// such a track is returned once.
+    pub(crate) fn apply_track_ops(&mut self, ops: &[TrackOp]) -> Result<Vec<Uuid>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut gone = Vec::new();
+        for op in ops {
+            match op {
+                TrackOp::Start { id, name, started } => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO tracks (id, name, started, length_nm, points)
+                         VALUES (?1, ?2, ?3, 0.0, 0)",
+                        params![id.to_string(), name, format_time(started)],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO settings (key, value) VALUES ('recording_track', ?1)
+                         ON CONFLICT(key) DO UPDATE SET value = ?1",
+                        [id.to_string()],
+                    )?;
+                }
+                TrackOp::Stop => {
+                    tx.execute("DELETE FROM settings WHERE key = 'recording_track'", [])?;
+                }
+                TrackOp::Point { id, p } => match append_point_in(&tx, *id, p) {
+                    Ok(()) => {}
+                    Err(EngineError::NotFound) => {
+                        if !gone.contains(id) {
+                            gone.push(*id);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                },
+            }
         }
-        result
+        tx.commit()?;
+        Ok(gone)
     }
 
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
@@ -1475,39 +1512,6 @@ impl Store {
         Ok(())
     }
 
-    /// Start a track and save its id under `key`, waiting for a busy file
-    /// only `SAFETY_BUSY_TIMEOUT`, because a press starts the track with the
-    /// engine's `core` lock held. The normal timeout is put back on every path.
-    pub fn start_recording_quick(&mut self, name: &str, key: &str) -> Result<Uuid> {
-        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.start_recording_tx(name, key);
-        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            eprintln!("dhruva: could not restore the database busy timeout: {e}");
-        }
-        result
-    }
-
-    /// The track row and the recording setting in one IMMEDIATE transaction:
-    /// both or neither, so a failure leaves no orphan track.
-    fn start_recording_tx(&mut self, name: &str, key: &str) -> Result<Uuid> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = Uuid::new_v4();
-        tx.execute(
-            "INSERT INTO tracks (id, name, started, length_nm, points)
-             VALUES (?1, ?2, ?3, 0.0, 0)",
-            params![id.to_string(), name, format_time(&Utc::now())],
-        )?;
-        tx.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = ?2",
-            params![key, id.to_string()],
-        )?;
-        tx.commit()?;
-        Ok(id)
-    }
-
     /// Save all `marks` (insert or update by id) in one IMMEDIATE
     /// transaction: all or none. The `mob` key itself lives in the safety
     /// store; the engine deletes it there after this succeeds. Saving by id
@@ -1545,17 +1549,6 @@ impl Store {
             return Err(EngineError::Store("writes switched off for a test".into()));
         }
         Ok(())
-    }
-
-    /// Like `delete_setting`, but gives up after `SAFETY_BUSY_TIMEOUT`,
-    /// because the engine calls it with its `core` lock held.
-    pub fn delete_setting_quick(&self, key: &str) -> Result<()> {
-        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.delete_setting(key);
-        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            eprintln!("dhruva: could not restore the database busy timeout: {e}");
-        }
-        result
     }
 
     pub fn delete_setting(&self, key: &str) -> Result<()> {
@@ -1901,35 +1894,6 @@ mod tests {
     }
 
     #[test]
-    fn start_recording_quick_is_atomic_and_restores_timeout() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open(&dir.path().join("dhruva.db")).unwrap();
-        s.conn
-            .execute_batch(
-                "CREATE TRIGGER refuse BEFORE INSERT ON settings
-                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-            )
-            .unwrap();
-        assert!(s.start_recording_quick("MOB", "recording_track").is_err());
-        let rows: i64 = s
-            .conn
-            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rows, 0, "an orphan track row was left");
-        let ms: i64 = s
-            .conn
-            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(ms, 5000);
-        s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
-        let id = s.start_recording_quick("MOB", "recording_track").unwrap();
-        assert_eq!(
-            s.get_setting("recording_track").unwrap(),
-            Some(id.to_string())
-        );
-    }
-
-    #[test]
     fn clear_mob_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dhruva.db");
@@ -1969,38 +1933,46 @@ mod tests {
     }
 
     #[test]
-    fn append_track_point_quick_gives_up_fast_and_restores_timeout() {
+    fn apply_track_ops_writes_in_order_and_reports_a_deleted_track() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dhruva.db");
-        let s = Store::open(&path).unwrap();
-        let id = s.start_track("t").unwrap();
-        let p = TrackPoint {
-            pos: LatLon { lat: 1.0, lon: 2.0 },
+        let mut s = Store::open(&dir.path().join("dhruva.db")).unwrap();
+        let id = Uuid::new_v4();
+        let gone = Uuid::new_v4();
+        let pt = |lat: f64| TrackPoint {
+            pos: LatLon { lat, lon: 2.0 },
             time: Some(Utc::now()),
             segment: 0,
         };
-        let other = lock_from_another_connection(&path);
-        let t = std::time::Instant::now();
-        assert!(s.append_track_point_quick(id, p.clone()).is_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
-        other.execute_batch("ROLLBACK").unwrap();
-        let ms: i64 = s
-            .conn
-            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(ms, 5000, "the normal timeout is back after a drop");
-        s.append_track_point_quick(id, p).unwrap();
-        assert_eq!(s.get_track(id).unwrap().points.len(), 1);
-        // A missing track is still NotFound.
-        let p = TrackPoint {
-            pos: LatLon { lat: 1.0, lon: 2.0 },
-            time: Some(Utc::now()),
-            segment: 0,
-        };
-        assert!(matches!(
-            s.append_track_point_quick(Uuid::new_v4(), p),
-            Err(EngineError::NotFound)
-        ));
+        let ops = vec![
+            TrackOp::Start {
+                id,
+                name: "T".into(),
+                started: Utc::now(),
+            },
+            TrackOp::Point { id, p: pt(1.0) },
+            TrackOp::Point {
+                id: gone,
+                p: pt(5.0),
+            },
+            TrackOp::Point { id, p: pt(1.5) },
+            TrackOp::Point {
+                id: gone,
+                p: pt(5.5),
+            },
+        ];
+        assert_eq!(s.apply_track_ops(&ops).unwrap(), vec![gone]);
+        let t = s.get_track(id).unwrap();
+        assert_eq!(t.points.len(), 2);
+        assert!(t.points[0].pos.lat < t.points[1].pos.lat);
+        assert_eq!(s.list_tracks().unwrap()[0].points, 2);
+        assert_eq!(
+            s.get_setting("recording_track").unwrap(),
+            Some(id.to_string())
+        );
+        // A start again is harmless; a stop clears the setting.
+        s.apply_track_ops(&[ops[0].clone(), TrackOp::Stop]).unwrap();
+        assert_eq!(s.list_tracks().unwrap().len(), 1);
+        assert_eq!(s.get_setting("recording_track").unwrap(), None);
     }
 
     #[test]
@@ -2251,7 +2223,7 @@ mod tests {
             segment: 0,
         };
         s.append_track_point(id, p.clone()).unwrap();
-        s.append_track_point_quick(id, new_pt(1.5, 0)).unwrap();
+        s.append_track_point(id, new_pt(1.5, 0)).unwrap();
         let t = s.get_track(id).unwrap();
         assert_eq!(t.points[0], p);
         assert!(t.points[1].time.is_some());
@@ -2556,7 +2528,7 @@ mod tests {
             },
             p2.pos,
         );
-        s.append_track_point_quick(track, p2).unwrap();
+        s.append_track_point(track, p2).unwrap();
         let after2 = s.list_tracks().unwrap()[0].length_nm;
         assert!((after2 - after - leg2).abs() < 1e-9);
     }

@@ -145,12 +145,9 @@ fn mob_press_with_main_locked_survives_kill() {
     let (dir, clock, e) = setup();
     e.push_fix(fix_at(pos(), &clock));
     let main_lock = lock(&main_path(&dir));
-    // The press also tries to start its track in the main file, which
-    // waits 250 ms for the lock until the track queue (a later task) takes
-    // that over; so the bound here is a second.
     let t = Instant::now();
     let st = active(e.mark_mob());
-    assert!(t.elapsed().as_secs_f64() < 1.0, "the press waited");
+    assert!(t.elapsed().as_secs_f64() < 0.25, "the press waited");
     assert_eq!(active(e.mob_state()).save_error, None, "saved at once");
     let id = st.marks[0].id;
     // The kill: the engine goes while main is still locked.
@@ -434,11 +431,7 @@ fn safety_calls_on_time_while_main_locked_5s() {
     timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
     timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
     timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
-    // The press still starts its MOB track in main (250 ms wait) until the
-    // track queue of Task 5; Task 5 tightens this to 250 ms.
-    let st = timed_within("mark_mob", std::time::Duration::from_secs(1), || {
-        e.mark_mob()
-    });
+    let st = timed_within("mark_mob", quick, || e.mark_mob());
     let id = active(st).marks[0].id;
     timed_within("move_mob_mark", quick, || {
         e.move_mob_mark(id, here).unwrap()
@@ -519,4 +512,245 @@ fn delete_recording_track_while_main_locked_does_not_block_tick() {
         Some(id),
         "a failed delete keeps recording"
     );
+}
+
+// Task 5: track points reach main through a queue, off the `core` lock.
+
+const STEP_15M_DEG: f64 = 1.35e-4;
+
+fn point_count(dir: &TempDir, track: uuid::Uuid) -> i64 {
+    Connection::open(main_path(dir))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM track_points2 WHERE track_id = ?1",
+            [track.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn mob_track_points_reach_main_after_lock() {
+    use common::timing::timed_within;
+    let (dir, clock, e) = setup();
+    // The writer's first try fails inside the lock; it tries again soon.
+    e.set_track_retry(std::time::Duration::from_millis(100));
+    e.push_fix(fix_at(pos(), &clock));
+    let main_lock = lock(&main_path(&dir));
+    let quick = std::time::Duration::from_millis(250);
+    timed_within("mark_mob", quick, || e.mark_mob());
+    let track = e.recording_track().expect("the press starts a track");
+    for i in 0..30 {
+        clock.advance(1);
+        let p = LatLon {
+            lat: pos().lat + f64::from(i) * STEP_15M_DEG,
+            lon: pos().lon,
+        };
+        timed_within("push_fix", quick, || e.push_fix(fix_at(p, &clock)));
+    }
+    // Main stays locked well past the writer's own wait for it. The 50 ms
+    // is the test's beat, not a wait for a job.
+    let until = Instant::now() + std::time::Duration::from_millis(1_500);
+    while Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(point_count(&dir, track), 0, "nothing got past the lock");
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let t = e.get_track(track).unwrap();
+    assert_eq!(t.points.len(), 30);
+    assert!(
+        t.points.windows(2).all(|w| w[0].pos.lat < w[1].pos.lat),
+        "in order"
+    );
+}
+
+#[test]
+fn mob_survives_kill_with_main_locked_and_full_queue() {
+    let (dir, clock, e) = setup();
+    e.set_track_queue_max(50);
+    e.push_fix(fix_at(pos(), &clock));
+    let main_lock = lock(&main_path(&dir));
+    let id = active(e.mark_mob()).marks[0].id;
+    for i in 0..100 {
+        clock.advance(1);
+        let p = LatLon {
+            lat: pos().lat + f64::from(i) * STEP_15M_DEG,
+            lon: pos().lon,
+        };
+        e.push_fix(fix_at(p, &clock));
+    }
+    assert!(
+        e.track_points_dropped() >= 50,
+        "{}",
+        e.track_points_dropped()
+    );
+    assert_eq!(active(e.mob_state()).save_error, None, "saved at once");
+    // The kill: the engine goes with the queue still full and main locked.
+    drop(e);
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(a.marks[0].id, id);
+    // Only queued points are lost; the restored MOB records a new track.
+    assert!(e.recording_track().is_some());
+}
+
+#[test]
+fn start_track_loses_to_a_mob_track_started_meanwhile() {
+    use common::timing::real_clock_engine;
+    use std::sync::mpsc;
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    e.push_fix(common::timing::live_fix(pos()));
+    let (in_pause_tx, in_pause_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    e.set_start_track_pause(Some(std::sync::Arc::new(move || {
+        in_pause_tx.send(()).unwrap();
+        go_rx.lock().unwrap().recv().unwrap();
+    })));
+    let user = {
+        let e = e.clone();
+        std::thread::spawn(move || e.start_track("Mine"))
+    };
+    // The user's track row exists; the press comes before `core` is taken.
+    in_pause_rx.recv().unwrap();
+    e.mark_mob();
+    let mob_track = e.recording_track().expect("the press starts a track");
+    go_tx.send(()).unwrap();
+    assert!(user.join().unwrap().is_err(), "the MOB track wins");
+    assert_eq!(e.recording_track(), Some(mob_track));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    // The file agrees with memory, and no empty track of the user's is left.
+    assert_eq!(
+        main_setting(&dir, "recording_track"),
+        Some(mob_track.to_string())
+    );
+    let list = e.list_tracks().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].id, mob_track);
+}
+
+/// The slow calls of the lock rule: with main locked, nothing under `core`
+/// may wait on it.
+#[test]
+fn core_never_waits_on_main() {
+    use common::timing::timed_within;
+    let (dir, clock, e) = setup();
+    let quick = std::time::Duration::from_millis(250);
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    let track = e.start_track("T").unwrap();
+    let route = dhruva_engine::Route {
+        id: uuid::Uuid::new_v4(),
+        name: "R".into(),
+        points: (0..2)
+            .map(|i| dhruva_engine::Waypoint {
+                id: uuid::Uuid::new_v4(),
+                name: format!("W{i}"),
+                pos: LatLon {
+                    lat: pos().lat + f64::from(i) * 0.1,
+                    lon: pos().lon,
+                },
+                sym: None,
+                note: None,
+                created: None,
+            })
+            .collect(),
+    };
+    e.save_route(&route).unwrap();
+    e.activate_route(route.id).unwrap();
+    let main_lock = lock(&main_path(&dir));
+    let fix_step = |i: i32| {
+        clock.advance(1);
+        let p = LatLon {
+            lat: pos().lat + f64::from(i) * STEP_15M_DEG,
+            lon: pos().lon,
+        };
+        timed_within("push_fix", quick, || e.push_fix(fix_at(p, &clock)));
+        timed_within("tick", quick, || e.tick());
+    };
+    // Following and recording.
+    for i in 0..30 {
+        fix_step(i);
+    }
+    // An active MOB (it suspends the route) and its track.
+    timed_within("mark_mob", quick, || e.mark_mob());
+    for i in 30..60 {
+        fix_step(i);
+    }
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.get_track(track).unwrap().points.len() >= 30);
+}
+
+/// Import a big GPX track while a track records and the tick runs: every
+/// safety call stays under 250 ms and every recorded point reaches main.
+fn import_with_recording(points: usize) {
+    use common::timing::{
+        Ticker, live_fix, one_timing_test_at_a_time, real_clock_engine, timed_within,
+        wait_for_rows, write_big_track,
+    };
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("big.gpx");
+    write_big_track(&file, points);
+    let quick = std::time::Duration::from_millis(250);
+    let here = pos();
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here));
+    let rec = e.start_track("Recording").unwrap();
+    let ticker = Ticker::start(&e);
+    let imp = {
+        let (e, f) = (e.clone(), file.clone());
+        std::thread::spawn(move || {
+            let sel = dhruva_engine::GpxSelection {
+                tracks: vec![0],
+                ..Default::default()
+            };
+            e.gpx_import(&f, &sel).unwrap();
+        })
+    };
+    wait_for_rows(&e, 6_000, &imp);
+    assert!(!imp.is_finished(), "the import ended before the test began");
+    let mut fixes = 0;
+    timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
+    timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
+    let st = timed_within("mark_mob", quick, || e.mark_mob());
+    let id = active(st).marks[0].id;
+    timed_within("move_mob_mark", quick, || {
+        e.move_mob_mark(id, here).unwrap()
+    });
+    timed_within("set_mob_target", quick, || e.set_mob_target(id).unwrap());
+    timed_within("silence_mob", quick, e_silence(&e));
+    timed_within("deactivate_route", quick, || e.deactivate_route());
+    timed_within("disarm_anchor", quick, || e.disarm_anchor().unwrap());
+    while !imp.is_finished() && fixes < 200 {
+        let p = LatLon {
+            lat: here.lat + f64::from(fixes + 1) * STEP_15M_DEG,
+            lon: here.lon,
+        };
+        timed_within("push_fix", quick, || e.push_fix(live_fix(p)));
+        fixes += 1;
+    }
+    imp.join().unwrap();
+    let (worst, ticks) = ticker.finish();
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(worst < quick, "a tick took {worst:?}");
+    assert!(fixes > 0, "no fix arrived during the import");
+    // Every recorded point is in main: one per fix.
+    let t = e.get_track(rec).unwrap();
+    assert_eq!(t.points.len(), fixes as usize);
+}
+
+#[test]
+fn realistic_import_with_recording_keeps_safety_on_time() {
+    import_with_recording(100_000);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_two_million_point_import_safety_on_time() {
+    import_with_recording(2_000_000);
 }

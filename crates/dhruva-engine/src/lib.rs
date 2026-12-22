@@ -15,6 +15,7 @@ mod safety_store;
 pub(crate) mod signal;
 pub mod store;
 pub mod tides;
+mod track_writer;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
