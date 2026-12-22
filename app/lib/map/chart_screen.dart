@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
@@ -1356,296 +1357,17 @@ class _ChartScreenState extends State<ChartScreen> {
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: DhruvaTheme.overlay(widget.mode),
-        child: Column(
-          children: [
-            Expanded(
-              child: ListenableBuilder(
-                listenable: Listenable.merge([
-                  widget.watch,
-                  widget.mob,
-                  widget.gpsOff,
-                  widget.api.simulating,
-                ]),
-                builder: (context, page) => _SafetyStrips(
-                  simulating: widget.api.simulating.value,
-                  page: page!,
-                  children: [
-                    if (widget.watch.soundMayBeOn)
-                      SoundMayBeOnStrip(watch: widget.watch),
-                    if (widget.watch.soundPlayerWarning case final why?)
-                      SoundPlayerStrip(text: why),
-                    if (widget.gpsOff?.value case final why?)
-                      GpsOffBanner(why: why),
-                    if (widget.watch.restoreError != null)
-                      RestoreErrorBanner(
-                        watch: widget.watch,
-                        onOpen: _openAnchor,
-                      ),
-                    if (_s52RestoreError != null)
-                      S52RestoreStrip(onOpen: _openSettings),
-                    if (widget.watch.monitorLost)
-                      Material(
-                        color: Theme.of(context).colorScheme.primary,
-                        child: Padding(
-                          padding: EdgeInsets.all(
-                            isShortScreen(context) ? 6 : 12,
-                          ),
-                          child: Text(
-                            monitorLostText,
-                            key: const Key('monitorLost'),
-                            style:
-                                (isShortScreen(context)
-                                        ? Theme.of(context)
-                                              .textTheme
-                                              .titleMedium
-                                        : Theme.of(context)
-                                              .textTheme
-                                              .titleLarge)
-                                    ?.copyWith(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onPrimary,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                          ),
-                        ),
-                      ),
-                    if (widget.watch.armed)
-                      AnchorStrip(watch: widget.watch, onTap: _openAnchor),
-                    // Last: under every safety strip, which keep priority. In the
-                    // side column it is reached by scrolling.
-                    if (_dataStoreError case final err?)
-                      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
-                  ],
-                ),
-                child: Scaffold(
-                  backgroundColor: theme.scaffoldBackgroundColor,
-                  body: Column(
-                    key: _bodyKey,
-                    children: [
-                      TideBeside(
-                        api: widget.api,
-                        prefs: _tidePrefs,
-                        stationId: _tidePanelId,
-                        onClose: () => setState(() => _tidePanelId = null),
-                        child: Stack(
-                          children: [
-                            MouseRegion(
-                              onHover: (e) {
-                                if (_mapReady) {
-                                  _hover.value = _map.camera
-                                      .screenOffsetToLatLng(e.localPosition);
-                                }
-                              },
-                              onExit: (_) => _hover.value = null,
-                              child: FlutterMap(
-                                mapController: _map,
-                                options: MapOptions(
-                                  initialCenter: initial,
-                                  initialZoom: _startZoom,
-                                  minZoom: 2,
-                                  maxZoom: 20,
-                                  backgroundColor:
-                                      theme.scaffoldBackgroundColor,
-                                  interactionOptions: const InteractionOptions(
-                                    flags:
-                                        InteractiveFlag.all &
-                                        ~InteractiveFlag.rotate,
-                                  ),
-                                  onMapReady: () {
-                                    _mapReady = true;
-                                    _tides.viewChanged(
-                                      TideView.fromCamera(_map.camera),
-                                    );
-                                  },
-                                  onPositionChanged: _onMapMoved,
-                                  onTap: (_, at) => _onMapTap(at),
-                                  onLongPress: (_, at) => _dropMark(at),
-                                ),
-                                children: [
-                                  TileLayer(
-                                    // A new layer per mode and chart set: no tile of the
-                                    // old mode or old charts stays on screen.
-                                    key: ValueKey((
-                                      widget.mode,
-                                      _chartsGeneration,
-                                    )),
-                                    tileProvider: _tiles,
-                                    maxNativeZoom: 20,
-                                    tileDisplay:
-                                        const TileDisplay.instantaneous(),
-                                  ),
-                                  // Vector charts (S-57), above the raster tiles and
-                                  // below every overlay. Not keyed: it keeps its tile
-                                  // cache across mode changes and drops it itself when
-                                  // the generation changes.
-                                  VectorChartLayer(
-                                    api: widget.api,
-                                    mode: widget.mode,
-                                    generation: _chartsGeneration,
-                                  ),
-                                  // See-through packs (type=overlay) above the vector
-                                  // charts and below the tide and other overlays. Not
-                                  // in the tree while no overlay pack is on.
-                                  if (_overlayPacksOn)
-                                    TileLayer(
-                                      key: ValueKey((
-                                        'overlayPacks',
-                                        widget.mode,
-                                        _chartsGeneration,
-                                      )),
-                                      tileProvider: _overlayTiles,
-                                      maxNativeZoom: 20,
-                                      tileDisplay:
-                                          const TileDisplay.instantaneous(),
-                                    ),
-                                  ValueListenableBuilder<List<LatLng>?>(
-                                    valueListenable: _cm93Outline,
-                                    builder: (context, pts, _) => pts == null
-                                        ? const SizedBox.shrink()
-                                        : PolylineLayer(
-                                            polylines: [
-                                              Polyline(
-                                                points: _closed(pts),
-                                                strokeWidth: DhruvaSizes.of(
-                                                  context,
-                                                ).outlineWidth,
-                                                color: Theme.of(context)
-                                                    .colorScheme
-                                                    .primary,
-                                              ),
-                                            ],
-                                          ),
-                                  ),
-                                  if (_shownTrack != null)
-                                    TrackLayer(track: _shownTrack!),
-                                  TideStationsLayer(
-                                    controller: _tides,
-                                    onTap: (id) => showTidePanel(
-                                      context,
-                                      api: widget.api,
-                                      prefs: _tidePrefs,
-                                      id: id,
-                                      openSide: (id) =>
-                                          setState(() => _tidePanelId = id),
-                                    ),
-                                  ),
-                                  MarksLayer(
-                                    api: widget.api,
-                                    version: _marksVersion,
-                                    onTap: _openMark,
-                                    onError: (e) => _say(
-                                      'Could not read the marks: ${errorText(e)}',
-                                    ),
-                                  ),
-                                  // The followed route is above the marks and their
-                                  // clusters: a badge never covers a route point.
-                                  if (_activeRoute != null)
-                                    ActiveRouteLayer(
-                                      route: _activeRoute!,
-                                      nextIndex: _follow?.nextIndex,
-                                    ),
-                                  MobLayer(
-                                    mob: widget.mob,
-                                    onTapMark: _openMobMark,
-                                  ),
-                                  if (widget.watch.config case final cfg?)
-                                    ...anchorLayers(
-                                      context,
-                                      cfg,
-                                      alarm: widget.watch.state.isAlarm,
-                                    ),
-                                  if (_edit != null)
-                                    ListenableBuilder(
-                                      listenable: _edit!,
-                                      builder: (context, _) => RouteEditLayer(
-                                        edit: _edit!,
-                                        onTapPoint: _tapEditPoint,
-                                      ),
-                                    ),
-                                  BoatLayer(fix: _fix),
-                                ],
-                              ),
-                            ),
-                            if (_fix != null)
-                              Positioned(
-                                left: DhruvaSizes.of(context).gap,
-                                top: DhruvaSizes.of(context).gap,
-                                child: IgnorePointer(
-                                  child: ValueListenableBuilder<LatLng?>(
-                                    valueListenable: _hover,
-                                    builder: (context, at, _) => at == null
-                                        ? const SizedBox.shrink()
-                                        : _PointerReadout(
-                                            api: widget.api,
-                                            boat: _fix!.pos,
-                                            at: LatLonDto(
-                                              lat: at.latitude,
-                                              lon: at.longitude,
-                                            ),
-                                            bearings: widget.bearingsListenable,
-                                          ),
-                                  ),
-                                ),
-                              ),
-                            if (_edit == null)
-                              Positioned(
-                                key: const ValueKey('mapButtons'),
-                                right: MapButtons.inset(context),
-                                bottom: MapButtons.inset(context),
-                                // Bounded height, so the buttons wrap into another
-                                // column on a short screen instead of going off it.
-                                top: 0,
-                                child: SafeArea(
-                                  child: MapButtons(
-                                    mode: widget.mode,
-                                    following: _following,
-                                    groupName: _groupName,
-                                    onGroup: _openGroups,
-                                    groupMarked: _chartsSwitched,
-                                    onMenu: _openMenu,
-                                    onCycleMode: widget.onCycleMode,
-                                    onCentre: _onCentrePressed,
-                                    onMob: widget.mob.press,
-                                  ),
-                                ),
-                              )
-                            else
-                              // Route editing has no map buttons, but MOB stays, in
-                              // a place of its own.
-                              Positioned(
-                                key: const ValueKey('mobEdit'),
-                                right: MapButtons.inset(context),
-                                bottom: MapButtons.inset(context),
-                                child: SafeArea(
-                                  child: MobButton(onPressed: widget.mob.press),
-                                ),
-                              ),
-                            _PickMode(
-                              mob: widget.mob,
-                              onPlace: _placePicked,
-                              onCancel: widget.mob.cancelPlacing,
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_edit != null)
-                        _withBearings(
-                          (mode) => RouteEditBar(
-                            edit: _edit!,
-                            api: widget.api,
-                            bearings: mode,
-                            onDone: _finishEdit,
-                            onCancel: _cancelEdit,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            // Under the chart and the strips' column alike.
-            Material(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            widget.watch,
+            widget.mob,
+            widget.gpsOff,
+            widget.api.simulating,
+          ]),
+          builder: (context, page) => _SafetyStrips(
+            simulating: widget.api.simulating.value,
+            page: page!,
+            bottom: Material(
               color: theme.scaffoldBackgroundColor,
               child: ValueListenableBuilder<bool>(
                 valueListenable: widget.foldedListenable,
@@ -1664,7 +1386,257 @@ class _ChartScreenState extends State<ChartScreen> {
                 ),
               ),
             ),
-          ],
+            children: [
+              if (widget.watch.soundMayBeOn)
+                SoundMayBeOnStrip(watch: widget.watch),
+              if (widget.watch.soundPlayerWarning case final why?)
+                SoundPlayerStrip(text: why),
+              if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
+              if (widget.watch.restoreError != null)
+                RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
+              if (_s52RestoreError != null)
+                S52RestoreStrip(onOpen: _openSettings),
+              if (widget.watch.monitorLost)
+                Material(
+                  color: Theme.of(context).colorScheme.primary,
+                  child: Padding(
+                    padding: EdgeInsets.all(isShortScreen(context) ? 6 : 12),
+                    child: Text(
+                      monitorLostText,
+                      key: const Key('monitorLost'),
+                      style:
+                          (isShortScreen(context)
+                                  ? Theme.of(context).textTheme.titleMedium
+                                  : Theme.of(context).textTheme.titleLarge)
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.onPrimary,
+                                fontWeight: FontWeight.w900,
+                              ),
+                    ),
+                  ),
+                ),
+              if (widget.watch.armed)
+                AnchorStrip(watch: widget.watch, onTap: _openAnchor),
+              // Last: under every safety strip, which keep priority. In the
+              // side column it is reached by scrolling.
+              if (_dataStoreError case final err?)
+                DataStoreStrip(error: err, onStartNew: _startNewDataFile),
+            ],
+          ),
+          child: Scaffold(
+            backgroundColor: theme.scaffoldBackgroundColor,
+            body: Column(
+              key: _bodyKey,
+              children: [
+                TideBeside(
+                  api: widget.api,
+                  prefs: _tidePrefs,
+                  stationId: _tidePanelId,
+                  onClose: () => setState(() => _tidePanelId = null),
+                  child: Stack(
+                    children: [
+                      MouseRegion(
+                        onHover: (e) {
+                          if (_mapReady) {
+                            _hover.value = _map.camera.screenOffsetToLatLng(
+                              e.localPosition,
+                            );
+                          }
+                        },
+                        onExit: (_) => _hover.value = null,
+                        child: FlutterMap(
+                          mapController: _map,
+                          options: MapOptions(
+                            initialCenter: initial,
+                            initialZoom: _startZoom,
+                            minZoom: 2,
+                            maxZoom: 20,
+                            backgroundColor: theme.scaffoldBackgroundColor,
+                            interactionOptions: const InteractionOptions(
+                              flags:
+                                  InteractiveFlag.all & ~InteractiveFlag.rotate,
+                            ),
+                            onMapReady: () {
+                              _mapReady = true;
+                              _tides.viewChanged(
+                                TideView.fromCamera(_map.camera),
+                              );
+                            },
+                            onPositionChanged: _onMapMoved,
+                            onTap: (_, at) => _onMapTap(at),
+                            onLongPress: (_, at) => _dropMark(at),
+                          ),
+                          children: [
+                            TileLayer(
+                              // A new layer per mode and chart set: no tile of the
+                              // old mode or old charts stays on screen.
+                              key: ValueKey((widget.mode, _chartsGeneration)),
+                              tileProvider: _tiles,
+                              maxNativeZoom: 20,
+                              tileDisplay: const TileDisplay.instantaneous(),
+                            ),
+                            // Vector charts (S-57), above the raster tiles and
+                            // below every overlay. Not keyed: it keeps its tile
+                            // cache across mode changes and drops it itself when
+                            // the generation changes.
+                            VectorChartLayer(
+                              api: widget.api,
+                              mode: widget.mode,
+                              generation: _chartsGeneration,
+                            ),
+                            // See-through packs (type=overlay) above the vector
+                            // charts and below the tide and other overlays. Not
+                            // in the tree while no overlay pack is on.
+                            if (_overlayPacksOn)
+                              TileLayer(
+                                key: ValueKey((
+                                  'overlayPacks',
+                                  widget.mode,
+                                  _chartsGeneration,
+                                )),
+                                tileProvider: _overlayTiles,
+                                maxNativeZoom: 20,
+                                tileDisplay: const TileDisplay.instantaneous(),
+                              ),
+                            ValueListenableBuilder<List<LatLng>?>(
+                              valueListenable: _cm93Outline,
+                              builder: (context, pts, _) => pts == null
+                                  ? const SizedBox.shrink()
+                                  : PolylineLayer(
+                                      polylines: [
+                                        Polyline(
+                                          points: _closed(pts),
+                                          strokeWidth: DhruvaSizes.of(context)
+                                              .outlineWidth,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary,
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                            if (_shownTrack != null)
+                              TrackLayer(track: _shownTrack!),
+                            TideStationsLayer(
+                              controller: _tides,
+                              onTap: (id) => showTidePanel(
+                                context,
+                                api: widget.api,
+                                prefs: _tidePrefs,
+                                id: id,
+                                openSide: (id) =>
+                                    setState(() => _tidePanelId = id),
+                              ),
+                            ),
+                            MarksLayer(
+                              api: widget.api,
+                              version: _marksVersion,
+                              onTap: _openMark,
+                              onError: (e) => _say(
+                                'Could not read the marks: ${errorText(e)}',
+                              ),
+                            ),
+                            // The followed route is above the marks and their
+                            // clusters: a badge never covers a route point.
+                            if (_activeRoute != null)
+                              ActiveRouteLayer(
+                                route: _activeRoute!,
+                                nextIndex: _follow?.nextIndex,
+                              ),
+                            MobLayer(mob: widget.mob, onTapMark: _openMobMark),
+                            if (widget.watch.config case final cfg?)
+                              ...anchorLayers(
+                                context,
+                                cfg,
+                                alarm: widget.watch.state.isAlarm,
+                              ),
+                            if (_edit != null)
+                              ListenableBuilder(
+                                listenable: _edit!,
+                                builder: (context, _) => RouteEditLayer(
+                                  edit: _edit!,
+                                  onTapPoint: _tapEditPoint,
+                                ),
+                              ),
+                            BoatLayer(fix: _fix),
+                          ],
+                        ),
+                      ),
+                      if (_fix != null)
+                        Positioned(
+                          left: DhruvaSizes.of(context).gap,
+                          top: DhruvaSizes.of(context).gap,
+                          child: IgnorePointer(
+                            child: ValueListenableBuilder<LatLng?>(
+                              valueListenable: _hover,
+                              builder: (context, at, _) => at == null
+                                  ? const SizedBox.shrink()
+                                  : _PointerReadout(
+                                      api: widget.api,
+                                      boat: _fix!.pos,
+                                      at: LatLonDto(
+                                        lat: at.latitude,
+                                        lon: at.longitude,
+                                      ),
+                                      bearings: widget.bearingsListenable,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      if (_edit == null)
+                        Positioned(
+                          key: const ValueKey('mapButtons'),
+                          right: MapButtons.inset(context),
+                          bottom: MapButtons.inset(context),
+                          // Bounded height, so the buttons wrap into another
+                          // column on a short screen instead of going off it.
+                          top: 0,
+                          child: SafeArea(
+                            child: MapButtons(
+                              mode: widget.mode,
+                              following: _following,
+                              groupName: _groupName,
+                              onGroup: _openGroups,
+                              groupMarked: _chartsSwitched,
+                              onMenu: _openMenu,
+                              onCycleMode: widget.onCycleMode,
+                              onCentre: _onCentrePressed,
+                              onMob: widget.mob.press,
+                            ),
+                          ),
+                        )
+                      else
+                        // Route editing has no map buttons, but MOB stays, in
+                        // a place of its own.
+                        Positioned(
+                          key: const ValueKey('mobEdit'),
+                          right: MapButtons.inset(context),
+                          bottom: MapButtons.inset(context),
+                          child: SafeArea(
+                            child: MobButton(onPressed: widget.mob.press),
+                          ),
+                        ),
+                      _PickMode(
+                        mob: widget.mob,
+                        onPlace: _placePicked,
+                        onCancel: widget.mob.cancelPlacing,
+                      ),
+                    ],
+                  ),
+                ),
+                if (_edit != null)
+                  _withBearings(
+                    (mode) => RouteEditBar(
+                      edit: _edit!,
+                      api: widget.api,
+                      bearings: mode,
+                      onDone: _finishEdit,
+                      onCancel: _cancelEdit,
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1685,6 +1657,7 @@ class _SafetyStrips extends StatelessWidget {
     required this.simulating,
     required this.children,
     required this.page,
+    required this.bottom,
   });
 
   final bool simulating;
@@ -1693,13 +1666,18 @@ class _SafetyStrips extends StatelessWidget {
   /// The page with the chart: takes the room the strips leave.
   final Widget page;
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => _build(context, box.maxWidth, box.maxHeight),
-  );
+  /// The instrument strip, under the chart and the strips alike. The
+  /// strips have priority: when they want more room than there is, this
+  /// keeps [DhruvaSizes.instrumentFloor] and scrolls (see [_SafetyLayout]).
+  final Widget bottom;
 
-  Widget _build(BuildContext context, double pageWidth, double pageHeight) {
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+
+  Widget _build(BuildContext context, double pageWidth) {
     final beside = stripsBeside(context);
+    final sizes = DhruvaSizes.of(context);
     final strips = [if (simulating) const SimulatorBanner(), ...children];
     final inset = SideStripsScope.maybeOf(context);
     inset?.value = 0;
@@ -1708,7 +1686,6 @@ class _SafetyStrips extends StatelessWidget {
     if (strips.isEmpty) {
       top = const SizedBox.shrink();
     } else if (beside) {
-      final sizes = DhruvaSizes.of(context);
       final left = MediaQuery.paddingOf(context).left;
       top = Material(
         key: const Key('sideStrips'),
@@ -1733,37 +1710,39 @@ class _SafetyStrips extends StatelessWidget {
       );
     } else {
       // On a short, narrow window the strips can be taller than the
-      // screen: they scroll, with a cue, and the last (the data-file
-      // strip, with its button) is reached by scrolling. Never cut.
+      // room: they scroll, with a cue, in all the room the instrument
+      // strip's floor leaves, and each is reached whole by scrolling.
+      // Never cut.
       top = Material(
         key: const Key('topStrips'),
         color: theme.scaffoldBackgroundColor,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: pageHeight),
-          child: SafeArea(
-            // The banner keeps clear of the status bar itself.
-            top: !simulating,
-            bottom: false,
-            child: ScrollWithCue(
-              shrinkWrap: true,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: strips,
-              ),
+        child: SafeArea(
+          // The banner keeps clear of the status bar itself.
+          top: !simulating,
+          bottom: false,
+          child: ScrollWithCue(
+            shrinkWrap: true,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: strips,
             ),
           ),
         ),
       );
     }
-    // One Flex either way round, with the page always its last child, so
+    // One layout either way round, with the same three children, so
     // turning the phone keeps the page's state.
-    return Flex(
-      direction: beside ? Axis.horizontal : Axis.vertical,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return CustomMultiChildLayout(
+      delegate: _SafetyLayout(
+        beside: beside,
+        instrumentFloor: sizes.instrumentFloor,
+        hasStrips: strips.isNotEmpty,
+      ),
       children: [
-        top,
-        Expanded(
+        LayoutId(id: _SafetyPart.top, child: top),
+        LayoutId(
+          id: _SafetyPart.page,
           child: MediaQuery.removePadding(
             context: context,
             removeTop: strips.isNotEmpty && !beside,
@@ -1771,9 +1750,87 @@ class _SafetyStrips extends StatelessWidget {
             child: page,
           ),
         ),
+        LayoutId(
+          id: _SafetyPart.bottom,
+          // Shown whole when there is room; otherwise it scrolls, with the
+          // cue.
+          child: ScrollWithCue(shrinkWrap: true, child: bottom),
+        ),
       ],
     );
   }
+}
+
+enum _SafetyPart { top, page, bottom }
+
+/// Lays out the strips, the chart page and the instrument strip. Across
+/// the top (portrait): the strips first, in up to all the height but the
+/// instruments' floor; then the instruments, in what is left; the page
+/// gets the rest. Beside (landscape): the instruments first, full width;
+/// then the strips' column at the left, and the page beside it.
+class _SafetyLayout extends MultiChildLayoutDelegate {
+  _SafetyLayout({
+    required this.beside,
+    required this.instrumentFloor,
+    required this.hasStrips,
+  });
+
+  final bool beside;
+  final double instrumentFloor;
+  final bool hasStrips;
+
+  @override
+  void performLayout(Size size) {
+    final w = size.width;
+    final h = size.height;
+    if (beside) {
+      final b = layoutChild(
+        _SafetyPart.bottom,
+        BoxConstraints(maxWidth: w, maxHeight: h),
+      );
+      final room = h - b.height;
+      positionChild(_SafetyPart.bottom, Offset(0, room));
+      final t = layoutChild(
+        _SafetyPart.top,
+        BoxConstraints(
+          maxWidth: w,
+          minHeight: hasStrips ? room : 0,
+          maxHeight: room,
+        ),
+      );
+      positionChild(_SafetyPart.top, Offset.zero);
+      layoutChild(
+        _SafetyPart.page,
+        BoxConstraints.tight(Size(math.max(0, w - t.width), room)),
+      );
+      positionChild(_SafetyPart.page, Offset(t.width, 0));
+    } else {
+      final t = layoutChild(
+        _SafetyPart.top,
+        BoxConstraints(
+          maxWidth: w,
+          maxHeight: hasStrips ? math.max(0, h - instrumentFloor) : 0,
+        ),
+      );
+      positionChild(_SafetyPart.top, Offset.zero);
+      final b = layoutChild(
+        _SafetyPart.bottom,
+        BoxConstraints(maxWidth: w, maxHeight: h - t.height),
+      );
+      positionChild(_SafetyPart.bottom, Offset(0, h - b.height));
+      layoutChild(
+        _SafetyPart.page,
+        BoxConstraints.tight(Size(w, math.max(0, h - t.height - b.height))),
+      );
+      positionChild(_SafetyPart.page, Offset(0, t.height));
+    }
+  }
+
+  @override
+  bool shouldRelayout(_SafetyLayout old) =>
+      beside != old.beside ||
+      instrumentFloor != old.instrumentFloor ||
+      hasStrips != old.hasStrips;
 }
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so

@@ -180,6 +180,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideStripsBelow,
     required this.sideChartMin,
     required this.sideChartFloor,
+    required this.instrumentFloor,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -243,6 +244,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
+    instrumentFloor: 80,
   );
 
   static const compact = DhruvaSizes._(
@@ -306,6 +308,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
+    instrumentFloor: 64,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -455,6 +458,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideStripsBelow;
   final double sideChartMin;
   final double sideChartFloor;
+
+  /// The least height the instrument strip keeps (about one row of
+  /// numbers) when the safety strips want more room than the screen has.
+  /// The strips come first: the instruments then scroll in what is left.
+  final double instrumentFloor;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
