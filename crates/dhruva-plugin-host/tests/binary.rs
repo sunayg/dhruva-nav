@@ -40,7 +40,16 @@ fn ip_sockets_are_denied_and_unix_sockets_are_not() {
     let (out, code) = run_with(&["--self-test-socket"]);
     assert_eq!(code, Some(0), "{out}");
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines, ["inet=EACCES", "inet6=EACCES", "unix=ok"], "{out}");
+    assert_eq!(
+        &lines[..3],
+        ["inet=EACCES", "inet6=EACCES", "unix=ok"],
+        "{out}"
+    );
+    // io_uring could make network calls without socket(): refused too. (A
+    // kernel without io_uring says ENOSYS before the filter is asked; this
+    // one is checked with the line printed below.)
+    eprintln!("{}", lines.get(3).unwrap_or(&"(no io_uring line)"));
+    assert_eq!(lines.get(3).copied(), Some("io_uring=EPERM"), "{out}");
 }
 
 #[test]

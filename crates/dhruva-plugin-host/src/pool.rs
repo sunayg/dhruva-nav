@@ -13,6 +13,7 @@ use crate::store::{PluginShared, lock};
 use dhruva_plugin_protocol::{CallId, PluginId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -41,6 +42,8 @@ pub struct Task {
     pub load: bool,
     /// The plugin, for the watchdog.
     pub shared: Option<Arc<PluginShared>>,
+    /// Set by whoever answers this call first: the worker or the watchdog.
+    pub claim: Arc<AtomicBool>,
     pub run: Box<dyn FnOnce() + Send>,
 }
 
@@ -51,6 +54,7 @@ struct Running {
     call: Option<CallId>,
     load: bool,
     shared: Option<Arc<PluginShared>>,
+    claim: Arc<AtomicBool>,
 }
 
 /// A worker the watchdog gave up on: the engine still has to be told.
@@ -60,6 +64,8 @@ pub struct Abandoned {
     pub load: bool,
     /// The plugin was already unloaded: no fault, just the answer.
     pub was_dead: bool,
+    /// The worker had already answered the call: say nothing more.
+    pub answered: bool,
 }
 
 struct Slot {
@@ -263,11 +269,10 @@ impl Watch {
                 }
                 let was_dead = r.shared.as_ref().is_some_and(|s| s.is_dead());
                 if let Some(s) = &r.shared {
-                    // Before the lock is gone: a worker that returns now
-                    // finds the answer already given.
                     s.kill(now);
-                    s.abandon();
                 }
+                // Claim the call; if the worker has it, it answered.
+                let answered = r.claim.swap(true, Ordering::SeqCst);
                 if st.abandoned.len() > max_abandoned {
                     over = true;
                 } else {
@@ -278,6 +283,7 @@ impl Watch {
                     call: r.call,
                     load: r.load,
                     was_dead,
+                    answered,
                 });
             }
         }
@@ -334,6 +340,7 @@ fn worker_loop(inner: &Inner, me: usize) {
                             call: p.2.call,
                             load: p.2.load,
                             shared: p.2.shared.clone(),
+                            claim: p.2.claim.clone(),
                         },
                     );
                     break p;
@@ -347,7 +354,8 @@ fn worker_loop(inner: &Inner, me: usize) {
         let mut st = lock(&inner.st);
         if st.running.remove(&me).is_none() {
             // The watchdog gave up on this worker and did the bookkeeping;
-            // a new worker has its place.
+            // a new worker has its place. This thread is no longer stuck.
+            st.abandoned.remove(&me);
             return;
         }
         if class == Class::Job {
@@ -362,5 +370,164 @@ fn worker_loop(inner: &Inner, me: usize) {
         drop(st);
         // A slot freed and a job slot freed: either may let others run.
         inner.cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    /// A task that is running, past its deadline, and stays inside "host
+    /// code" until released. Returns (release, started).
+    fn stuck_task(pool: &Pool, name: &str) -> (Sender<()>, Receiver<()>) {
+        let id = PluginId(name.to_string());
+        let shared = Arc::new(PluginShared::new(id.clone(), "{}".into()));
+        shared.begin_exec(Duration::ZERO, Some(Duration::ZERO));
+        let (release, wait) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
+        let task = Task {
+            class: Class::Quick,
+            job: None,
+            call: Some(CallId(1)),
+            load: false,
+            shared: Some(shared),
+            claim: Arc::new(AtomicBool::new(false)),
+            run: Box::new(move || {
+                let _ = started_tx.send(());
+                let _ = wait.recv();
+            }),
+        };
+        pool.submit(&id, task).ok().expect("queued");
+        (release, started)
+    }
+
+    fn live_abandoned(watch: &Watch) -> usize {
+        lock(&watch.inner.st).abandoned.len()
+    }
+
+    fn give_up_on(pool: &Pool, watch: &Watch, name: &str) -> (Sender<()>, bool) {
+        let (release, started) = stuck_task(pool, name);
+        started.recv_timeout(LONG).expect("the task started");
+        let (found, over) = watch.pass(Duration::from_secs(100), Duration::ZERO, 4);
+        assert_eq!(found.len(), 1);
+        (release, over)
+    }
+
+    /// The cap counts threads that are still stuck, not every abandonment
+    /// there ever was: workers that came back no longer count.
+    #[test]
+    fn threads_that_came_back_do_not_count_toward_the_cap() {
+        let pool = Pool::start(2).unwrap();
+        let watch = pool.watch();
+        let mut releases = Vec::new();
+        for i in 0..4 {
+            let (r, over) = give_up_on(&pool, &watch, &format!("p{i}"));
+            assert!(!over);
+            releases.push(r);
+        }
+        // Two of the stuck threads come back.
+        for r in releases.drain(..2) {
+            r.send(()).unwrap();
+        }
+        let end = Instant::now() + LONG;
+        while live_abandoned(&watch) > 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(live_abandoned(&watch), 2);
+        // A fifth abandonment, but only three are still stuck: fine.
+        let (_r, over) = give_up_on(&pool, &watch, "p4");
+        assert!(!over, "only 3 threads are stuck");
+        for r in releases {
+            let _ = r.send(());
+        }
+        pool.shutdown();
+    }
+
+    #[test]
+    fn five_threads_still_stuck_are_over_the_cap() {
+        let pool = Pool::start(2).unwrap();
+        let watch = pool.watch();
+        let mut releases = Vec::new();
+        for i in 0..4 {
+            let (r, over) = give_up_on(&pool, &watch, &format!("q{i}"));
+            assert!(!over);
+            releases.push(r);
+        }
+        let (r, over) = give_up_on(&pool, &watch, "q4");
+        assert!(over, "five stuck threads");
+        releases.push(r);
+        for r in releases {
+            let _ = r.send(());
+        }
+        pool.shutdown();
+    }
+
+    /// A stuck task whose closure, when released, tries to claim the call the
+    /// way a worker does before it answers, and reports whether it won.
+    fn claiming_task(pool: &Pool, name: &str) -> (Sender<()>, Receiver<()>, Receiver<bool>) {
+        let id = PluginId(name.to_string());
+        let shared = Arc::new(PluginShared::new(id.clone(), "{}".into()));
+        shared.begin_exec(Duration::ZERO, Some(Duration::ZERO));
+        let claim = Arc::new(AtomicBool::new(false));
+        let claim2 = claim.clone();
+        let (release, wait) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
+        let (won_tx, won) = channel::<bool>();
+        let task = Task {
+            class: Class::Quick,
+            job: None,
+            call: Some(CallId(1)),
+            load: false,
+            shared: Some(shared),
+            claim,
+            run: Box::new(move || {
+                let _ = started_tx.send(());
+                let _ = wait.recv();
+                // The worker's side of the claim.
+                let first = !claim2.swap(true, Ordering::SeqCst);
+                let _ = won_tx.send(first);
+            }),
+        };
+        pool.submit(&id, task).ok().expect("queued");
+        (release, started, won)
+    }
+
+    /// The watchdog claims the call first: the stuck call, when it returns,
+    /// finds it taken and says nothing.
+    #[test]
+    fn watchdog_first_means_the_late_worker_stays_silent() {
+        let pool = Pool::start(2).unwrap();
+        let watch = pool.watch();
+        let (release, started, won) = claiming_task(&pool, "r0");
+        started.recv_timeout(LONG).unwrap();
+        let (found, _) = watch.pass(Duration::from_secs(100), Duration::ZERO, 4);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].answered, "the watchdog answers this one");
+        release.send(()).unwrap();
+        assert!(
+            !won.recv_timeout(LONG).unwrap(),
+            "the worker lost the claim"
+        );
+        pool.shutdown();
+    }
+
+    /// The worker answers first: the watchdog, though it gives up on the
+    /// thread, says nothing more.
+    #[test]
+    fn worker_first_means_the_watchdog_stays_silent() {
+        let pool = Pool::start(2).unwrap();
+        let watch = pool.watch();
+        let (release, started, won) = claiming_task(&pool, "r1");
+        started.recv_timeout(LONG).unwrap();
+        release.send(()).unwrap();
+        assert!(won.recv_timeout(LONG).unwrap(), "the worker won the claim");
+        // Between its claim and its return the worker still counts as running
+        // only if the watchdog gets the lock first; either way it is silent.
+        let (found, _) = watch.pass(Duration::from_secs(100), Duration::ZERO, 4);
+        assert!(found.iter().all(|a| a.answered), "{}", found.len());
+        pool.shutdown();
     }
 }

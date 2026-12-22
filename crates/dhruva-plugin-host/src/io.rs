@@ -16,6 +16,7 @@ use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -131,6 +132,10 @@ pub fn watchdog_loop(
         }
         let (given_up, over) = watch.pass(host.clock.now(), host.stuck_grace, crate::MAX_ABANDONED);
         for a in given_up {
+            // The worker answered first: nothing to add.
+            if a.answered {
+                continue;
+            }
             let text = if a.was_dead {
                 "the plugin was unloaded".to_string()
             } else {
@@ -264,13 +269,16 @@ pub fn reader_loop(
                     data_dir,
                 };
                 let rt2 = rt.clone();
+                let claim = Arc::new(AtomicBool::new(false));
+                let claim2 = claim.clone();
                 let task = Task {
                     class: Class::Quick,
                     job: None,
                     call: None,
                     load: true,
                     shared: Some(entry.shared.clone()),
-                    run: Box::new(move || rt2.load(&entry, args)),
+                    claim,
+                    run: Box::new(move || rt2.load(&entry, args, &claim2)),
                 };
                 if pool.submit(&plugin, task).is_err() {
                     plugins.remove(&plugin);
@@ -298,13 +306,16 @@ pub fn reader_loop(
                     _ => (Class::Quick, None),
                 };
                 let (rt2, entry2) = (rt.clone(), entry.clone());
+                let claim = Arc::new(AtomicBool::new(false));
+                let claim2 = claim.clone();
                 let task = Task {
                     class,
                     job,
                     call: Some(id),
                     load: false,
                     shared: Some(entry.shared.clone()),
-                    run: Box::new(move || rt2.run_call(&entry2, id, call)),
+                    claim,
+                    run: Box::new(move || rt2.run_call(&entry2, id, call, &claim2)),
                 };
                 if pool.submit(&plugin, task).is_err() {
                     call_done(id, "the plugin has too many calls waiting");

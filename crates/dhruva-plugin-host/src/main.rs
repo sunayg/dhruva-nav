@@ -43,7 +43,8 @@ fn mode_from_args() -> Option<Mode> {
 /// Deny the creation of IPv4 and IPv6 sockets for the rest of the life of
 /// this process (and its threads), whatever a plugin or a bug in the host
 /// might try: a seccomp filter that answers `socket(AF_INET | AF_INET6, ..)`
-/// with EACCES. Everything else is allowed, Unix sockets included (the
+/// with EACCES. `io_uring_setup()` is refused too (EPERM): a ring can make
+/// network calls without ever calling `socket()`. Everything else is allowed, Unix sockets included (the
 /// engine's socket is one). Wasm plugins already have no network in WASI;
 /// this stands behind that (spec §6.3, ruling of 2026-12-22).
 ///
@@ -82,13 +83,15 @@ fn deny_ip_sockets() -> Result<(), String> {
         /* 3 */ ins(LD_W_ABS, 0, 0, OFF_NR),
         /* 4 */ ins(JGE_K, 0, 1, X32_BIT),
         /* 5 */ ins(RET_K, 0, 0, RET_KILL_PROCESS),
-        /* 6 */ ins(JEQ_K, 0, 5, libc::SYS_socket as u32), // not socket(): allow
-        /* 7 */ ins(LD_W_ABS, 0, 0, OFF_ARG0), // the domain
-        /* 8 */ ins(JEQ_K, 2, 0, libc::AF_INET as u32), // -> deny
-        /* 9 */ ins(JEQ_K, 1, 0, libc::AF_INET6 as u32), // -> deny
-        /* 10 */ ins(RET_K, 0, 0, RET_ALLOW),
-        /* 11 */ ins(RET_K, 0, 0, RET_ERRNO | libc::EACCES as u32),
-        /* 12 */ ins(RET_K, 0, 0, RET_ALLOW),
+        /* 6 */ ins(JEQ_K, 6, 0, libc::SYS_io_uring_setup as u32), // -> deny EPERM
+        /* 7 */ ins(JEQ_K, 0, 6, libc::SYS_socket as u32), // not socket(): allow
+        /* 8 */ ins(LD_W_ABS, 0, 0, OFF_ARG0), // the domain
+        /* 9 */ ins(JEQ_K, 2, 0, libc::AF_INET as u32), // -> deny EACCES
+        /* 10 */ ins(JEQ_K, 1, 0, libc::AF_INET6 as u32), // -> deny EACCES
+        /* 11 */ ins(RET_K, 0, 0, RET_ALLOW),
+        /* 12 */ ins(RET_K, 0, 0, RET_ERRNO | libc::EACCES as u32),
+        /* 13 */ ins(RET_K, 0, 0, RET_ERRNO | libc::EPERM as u32),
+        /* 14 */ ins(RET_K, 0, 0, RET_ALLOW),
     ];
     let prog = libc::sock_fprog {
         len: filter.len() as u16,
@@ -144,6 +147,26 @@ fn socket_result(domain: libc::c_int) -> &'static str {
     }
 }
 
+/// What a raw `io_uring_setup(1, &params)` gives: `ok` or the error name.
+/// (A ring would let a process make network calls without `socket()`.)
+fn io_uring_result() -> &'static str {
+    // struct io_uring_params is 120 bytes, all zero is a valid request.
+    let mut params = [0u8; 120];
+    // SAFETY: a plain system call with a valid, large enough buffer.
+    let fd = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1u32, params.as_mut_ptr()) };
+    if fd >= 0 {
+        // SAFETY: `fd` is open and ours.
+        unsafe { libc::close(fd as libc::c_int) };
+        return "ok";
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::EPERM) => "EPERM",
+        Some(libc::EACCES) => "EACCES",
+        Some(libc::ENOSYS) => "ENOSYS",
+        _ => "other error",
+    }
+}
+
 fn self_test_socket() -> ExitCode {
     if let Err(e) = deny_ip_sockets() {
         eprintln!("dhruva-plugin-host: {e}");
@@ -152,6 +175,7 @@ fn self_test_socket() -> ExitCode {
     println!("inet={}", socket_result(libc::AF_INET));
     println!("inet6={}", socket_result(libc::AF_INET6));
     println!("unix={}", socket_result(libc::AF_UNIX));
+    println!("io_uring={}", io_uring_result());
     ExitCode::SUCCESS
 }
 

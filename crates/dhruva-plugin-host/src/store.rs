@@ -153,6 +153,9 @@ pub struct HostShared {
     /// Test only: called at the start of the `log` import (see
     /// `HostConfig::import_hook`).
     pub import_hook: Option<crate::TickHook>,
+    /// Test only: called before a plugin is compiled (see
+    /// `HostConfig::compile_hook`).
+    pub compile_hook: Option<crate::TickHook>,
     /// How long past its deadline a call may sit inside host code before the
     /// watchdog gives up on its worker.
     pub stuck_grace: Duration,
@@ -165,6 +168,7 @@ impl HostShared {
         out: Outbox,
         closing: Arc<AtomicBool>,
         import_hook: Option<crate::TickHook>,
+        compile_hook: Option<crate::TickHook>,
         stuck_grace: Duration,
     ) -> HostShared {
         HostShared {
@@ -172,6 +176,7 @@ impl HostShared {
             closing,
             clock: Clock::new(),
             import_hook,
+            compile_hook,
             stuck_grace,
             pending: Mutex::new(HashMap::new()),
             next_req: AtomicU64::new(1),
@@ -220,12 +225,17 @@ pub struct PluginShared {
     dead: AtomicBool,
     /// When (host clock) it was marked dead.
     dead_at: Mutex<Option<Duration>>,
-    /// Deadline (host clock) of the quick call that is running.
-    call_deadline: Mutex<Option<Duration>>,
-    /// The watchdog gave up on its worker and answered for it: the worker,
-    /// if it ever returns, must not answer again.
-    abandoned: AtomicBool,
+    /// The plugin code that is running now (a call or an init), from when
+    /// it started; `None` while the worker only compiles, instantiates or
+    /// waits. Only running code can be stuck in host code.
+    exec: Mutex<Option<Exec>>,
     job: Mutex<JobCtl>,
+}
+
+#[derive(Clone, Copy)]
+struct Exec {
+    started: Duration,
+    deadline: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -245,8 +255,7 @@ impl PluginShared {
             settings: Mutex::new(settings_json),
             dead: AtomicBool::new(false),
             dead_at: Mutex::new(None),
-            call_deadline: Mutex::new(None),
-            abandoned: AtomicBool::new(false),
+            exec: Mutex::new(None),
             job: Mutex::new(JobCtl::default()),
         }
     }
@@ -270,31 +279,34 @@ impl PluginShared {
         }
     }
 
-    pub fn set_call_deadline(&self, d: Option<Duration>) {
-        *lock(&self.call_deadline) = d;
+    /// Plugin code starts running (host clock `now`), with its deadline if
+    /// it has one.
+    pub fn begin_exec(&self, now: Duration, deadline: Option<Duration>) {
+        *lock(&self.exec) = Some(Exec {
+            started: now,
+            deadline,
+        });
     }
 
-    /// The watchdog gave up on the worker that runs this plugin.
-    pub fn abandon(&self) {
-        self.abandoned.store(true, Ordering::SeqCst);
+    pub fn end_exec(&self) {
+        *lock(&self.exec) = None;
     }
 
-    pub fn is_abandoned(&self) -> bool {
-        self.abandoned.load(Ordering::SeqCst)
-    }
-
-    /// The host-clock time after which a worker still running this plugin's
-    /// call is stuck in host code, past anything an epoch tick can stop:
-    /// the plugin's end (unload), its call deadline, or a job's cancel grace,
-    /// plus `grace`. `None` if nothing is due (a job nobody cancelled).
+    /// The host-clock time after which a worker running this plugin's code
+    /// is stuck in host code, past anything an epoch tick can stop, plus
+    /// `grace`: its call deadline, a job's cancel grace, or the unload
+    /// (counted from when the code started, if that was later). `None` if
+    /// no code is running or nothing is due (a job nobody cancelled).
     pub fn stuck_after(&self, grace: Duration) -> Option<Duration> {
-        let due = if let Some(t) = *lock(&self.dead_at) {
-            Some(t)
-        } else if let Some(d) = *lock(&self.call_deadline) {
-            Some(d)
-        } else {
-            self.cancel_deadline()
-        };
+        let ex = (*lock(&self.exec))?;
+        let mut due = ex.deadline;
+        let mut earlier = |t: Duration| due = Some(due.map_or(t, |d| d.min(t)));
+        if let Some(t) = *lock(&self.dead_at) {
+            earlier(t.max(ex.started));
+        }
+        if let Some(t) = self.cancel_deadline() {
+            earlier(t);
+        }
         due.map(|t| t + grace)
     }
 

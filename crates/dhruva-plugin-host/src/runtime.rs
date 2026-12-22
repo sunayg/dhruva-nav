@@ -11,6 +11,7 @@ use dhruva_plugin_protocol::{
     self as p, Call, CallId, CallOutput, FaultKind, FromHost, Limits, Permission,
 };
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasmtime::component::{Component, Linker, ResourceTable};
@@ -84,12 +85,15 @@ impl Runtime {
     // ------------------------------------------------------------ load
 
     /// Compile (or reload), instantiate and run `init`; tell the engine.
-    pub fn load(&self, entry: &PluginEntry, args: LoadArgs) {
+    pub fn load(&self, entry: &PluginEntry, args: LoadArgs, claim: &AtomicBool) {
         let id = entry.shared.id.clone();
         match self.try_load(entry, args) {
             Ok((offers, compiled)) => {
                 if entry.shared.is_dead() || self.host.is_closing() {
                     *lock(&entry.inst) = None;
+                    return;
+                }
+                if claim.swap(true, Ordering::SeqCst) {
                     return;
                 }
                 self.host.out.send(caps::fit_loaded(FromHost::Loaded {
@@ -101,6 +105,10 @@ impl Runtime {
             Err(e) => {
                 *lock(&entry.inst) = None;
                 if entry.shared.is_dead() || self.host.is_closing() {
+                    return;
+                }
+                // The watchdog may have answered for this load already.
+                if claim.swap(true, Ordering::SeqCst) {
                     return;
                 }
                 let text = match e {
@@ -228,6 +236,9 @@ impl Runtime {
                 return Ok((c, None));
             }
         }
+        if let Some(h) = &self.host.compile_hook {
+            (h.0)();
+        }
         let c = Component::new(&self.engine, wasm).map_err(|e| {
             LoadError::Plain(caps::truncate_chars(
                 &format!("cannot compile the plugin: {e:#}"),
@@ -243,11 +254,12 @@ impl Runtime {
     // ------------------------------------------------------------ calls
 
     /// Run one call to its end and tell the engine how it went.
-    pub fn run_call(&self, entry: &PluginEntry, id: CallId, call: Call) {
+    pub fn run_call(&self, entry: &PluginEntry, id: CallId, call: Call, claim: &AtomicBool) {
         let out = &self.host.out;
+        // Whoever answers first claims the call: this worker, or the
+        // watchdog if it gave up on the worker. The other stays silent.
         let done = |result: Result<CallOutput, String>| {
-            // The watchdog gave up on this call and has answered for it.
-            if !entry.shared.is_abandoned() {
+            if !claim.swap(true, Ordering::SeqCst) {
                 out.send(FromHost::CallDone { id, result });
             }
         };
@@ -316,6 +328,10 @@ impl Runtime {
                 // The store is dropped: the plugin is stopped for good.
                 *guard = None;
                 drop(guard);
+                // One claim for the fault and the answer together.
+                if claim.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 if !(entry.shared.is_dead() || self.host.is_closing()) {
                     out.send(FromHost::Fault {
                         plugin: entry.shared.id.clone(),
@@ -323,7 +339,10 @@ impl Runtime {
                         text: text.clone(),
                     });
                 }
-                done(Err(text));
+                out.send(FromHost::CallDone {
+                    id,
+                    result: Err(text),
+                });
             }
         }
     }
@@ -340,13 +359,13 @@ fn begin_call(
     let data = store.data_mut();
     data.limiter.hit = false;
     data.call = CallInfo { deadline, job };
-    data.shared.set_call_deadline(deadline);
+    data.shared.begin_exec(host.clock.now(), deadline);
     // The callback runs at every tick from here on and decides.
     store.set_epoch_deadline(1);
 }
 
 fn end_call(store: &mut Store<PluginState>) {
-    store.data().shared.set_call_deadline(None);
+    store.data().shared.end_exec();
     store.data_mut().call = CallInfo::default();
 }
 

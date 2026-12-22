@@ -880,6 +880,52 @@ fn job_stuck_in_host_code_is_abandoned_after_cancel_and_grace() {
     let_go(&release);
 }
 
+/// A plugin unloaded while it is being compiled (which cannot be stopped)
+/// is not a stuck worker: the call is not in host code, it has not started.
+#[test]
+fn unload_during_a_long_compile_is_not_a_stuck_worker() {
+    use std::sync::Arc;
+    let hook = dhruva_plugin_host::TickHook(Arc::new(|| {
+        std::thread::sleep(Duration::from_millis(900));
+    }));
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 8,
+            compile_hook: Some(hook),
+            stuck_grace: Duration::from_millis(200),
+            ..dhruva_plugin_host::HostConfig::default()
+        },
+        default_responder(),
+    );
+    let wasm = plugin_wasm("range-rings");
+    for i in 0..6 {
+        h.send(&ToHost::Load {
+            plugin: pid(&format!("org.test.c{i}")),
+            wasm: wasm.clone(),
+            compiled: None,
+            limits: limits(),
+            first_run: false,
+            settings_json: "{}".into(),
+            permissions: vec![],
+            data_dir: None,
+        });
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    for i in 0..6 {
+        h.unload(&format!("org.test.c{i}"));
+    }
+    // Past the unload plus the grace, with the compiles still going: six
+    // given-up workers would have ended the run (and sent faults).
+    std::thread::sleep(Duration::from_millis(1200));
+    h.ping_pong(1, S(2)).expect("the host still runs");
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "no fault for an unload"
+    );
+}
+
 /// Past 4 given-up workers the host ends so the engine restarts it.
 #[test]
 fn five_stuck_calls_end_run_with_stuck() {

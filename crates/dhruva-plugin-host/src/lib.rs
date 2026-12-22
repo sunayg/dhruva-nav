@@ -79,6 +79,10 @@ pub struct HostConfig {
     /// uses it to block inside host code. Leave `None`.
     #[doc(hidden)]
     pub import_hook: Option<TickHook>,
+    /// Test hook, called before a plugin is compiled: a test makes the
+    /// compile slow with it. Leave `None`.
+    #[doc(hidden)]
+    pub compile_hook: Option<TickHook>,
     /// How long after its deadline a call may stay inside host code before
     /// the watchdog abandons its worker. Tests shorten it; leave the default.
     #[doc(hidden)]
@@ -93,6 +97,7 @@ impl Default for HostConfig {
             epoch_tick: Duration::from_millis(10),
             tick_hook: None,
             import_hook: None,
+            compile_hook: None,
             stuck_grace: STUCK_GRACE,
         }
     }
@@ -157,6 +162,7 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
         out.clone(),
         closing,
         cfg.import_hook.clone(),
+        cfg.compile_hook.clone(),
         cfg.stuck_grace,
     ));
     let rt = Arc::new(runtime::Runtime::new(shared.clone()).map_err(|_| HostExit::Setup)?);
