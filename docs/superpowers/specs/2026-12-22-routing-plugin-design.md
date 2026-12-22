@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Routing plugin (stage 5, part 2): design
 
-Date: 2026-12-22. Status: **draft for review**; its one question was
+Date: 2026-12-22. Status: **draft for review**; its questions were
 answered on 2026-12-23. No code until approved (CLAUDE.md, "Design docs and notes").
 
 This replaces the parked first draft,
@@ -58,7 +58,7 @@ A sailor can:
 4. save the best route as a **draft**, approve it, and then use it as any
    other saved route.
 
-Not in 1.0 (each is its own later decision, §3.3): climatology,
+Not in 1.0 (each is its own later decision, §3.4): climatology,
 departure-time optimisation, several routes compared side by side,
 re-routing on a timer, ensembles, comfort routes, the newer engines.
 
@@ -116,7 +116,7 @@ The newer engines, the vendor copy among them, are not ported.
 |---|---|---|
 | Isochrone propagation: headings by true wind angle `From`…`To` by `By` on both tacks (or the polar's best-VMG angles), polar speed, current added, Newton (great circle) or Runge-Kutta step | `Position.cpp`, `RouteMap.cpp`, `RoutePoint.cpp` | Yes |
 | Isochrone merging (polygon union with skip lists, `Normalize`, close-point reduction), inverted regions | `IsoRoute.cpp` | Yes: the hard part |
-| Adaptive time step near start and end (10% within 40 nm, at least 60 s; first step 0.1 × dt) | `RouteMap.cpp` | Yes |
+| Adaptive time step near start and end (10% within 40 nm, at least 60 s; first step 0.1 × dt) | `RouteMap.cpp` | Yes, and extended by region (§3.4) |
 | Constraints: max true wind, max apparent wind, max swell, max latitude, max course angle, max diverted course, max search angle, wind against current | `ConstraintChecker.cpp`, `Position.cpp` | Yes |
 | Tacking, jibing and sail-plan-change time; upwind, downwind and night efficiency; motor below a speed threshold | `RoutePoint.cpp` | Yes |
 | Polars: text tables, bilinear interpolation, best VMG angles; boat XML with several polars and cross-over by TWS/TWA | `Polar.cpp`, `Boat.cpp` | Yes (§5) |
@@ -125,7 +125,7 @@ The newer engines, the vendor copy among them, are not ported.
 | Weather by plugin messages and memory pointers | `WeatherDataProvider.cpp` | Replaced by fields (§4) |
 | Configuration dialogs, plotting, report windows | `RouteMapOverlay.cpp`, `WeatherRouting.cpp` | No: Dhruva's own panel and layers (§8) |
 
-Defaults are the classic plugin's (W2 §3): time step 1 h, Newton, true
+Defaults are the classic plugin's (W2 §3), except the step (§3.3): Newton, true
 wind angles 40…160 by 10 (24 headings a point), max diverted course 120°,
 max course angle 180°, max search angle 120°, max true and apparent wind
 50 kn, max swell 20 m, penalties 0, motor off, currents off.
@@ -134,7 +134,45 @@ Licence: the port is GPL-3.0-or-later. Files ported from GPLv2+ or GPLv3+
 sources keep their notices; any Apache-2.0 SuperCPN code that is ported
 keeps its notice (main design §8; W2 §1).
 
-### 3.3 Left for later
+### 3.3 New: the time step follows the water (not in the classic plugin)
+
+**From the user (2026-12-23):** the classic plugin uses one time step for
+the whole passage, shrinking it only within 40 nm of the start and end.
+In open water a long step would do; near a harbour or in a narrow
+passage a short one is needed, or the route cannot turn round a headland
+or thread a channel within one step. LuckGrib does this: its solver
+starts at 5 to 20 minutes depending on how close the start is to land,
+keeps the step small while many candidates hit land, and lengthens it in
+open water ([LuckGrib manual, time
+step](https://routing.luckgrib.com/manual/settings/time-step.html)).
+
+So each step's length is chosen from the water ahead (my calls; the
+spike tunes the numbers):
+- At the start of a run the plugin turns the safety mask (§6.2) into a
+  **distance-to-hazard grid**: for each open cell, the distance to the
+  nearest `land` or `check` cell (one pass over the grid; about 8 MB for
+  4 million cells).
+- Before each step it finds the smallest distance to a hazard, *d*, over
+  the newest isochrone's points, and the fastest the boat can go in this
+  step's wind and current, *v*. The step is
+  **dt = 0.5 × d / v**, held between a **shortest step** (default
+  5 min) and a **longest step** (default 3 h). In words: no boat can
+  cover more than half the gap to the nearest hazard in one step.
+- The classic rule near the start and the end still applies on top.
+- **Near hazards the fan of headings gets finer**: where *d* is less than
+  two longest steps' sailing, headings go by 5° instead of 10°.
+- A step never jumps a thin spit or islet: each candidate segment is
+  checked whole by `chart-query` (§6), whatever its length. The short
+  step is what lets the route bend round it.
+- Isochrones are then not evenly spaced in time; each is labelled with
+  its time, and the time bar steps through them.
+
+Settings: **"Step: follow the water"** (default) or **"Fixed step"**
+(the classic behaviour, with its own step length). The golden tests
+(§9) run in Fixed step, since the reference has no such rule; the
+adaptive rule has its own tests (§9.4).
+
+### 3.4 Left for later
 
 What other routers do (R3) shaped this list. Nearly every product has
 isochrones from GRIB wind and a polar, land avoidance with a clearance,
@@ -294,7 +332,7 @@ check is, in two passes so the engine is not flooded:
    cell marked **open** (all water, all charted, deeper than the asked
    depth), **land**, or **check**. A segment whose cells are all open
    needs no engine call. Cell size: about 1/100 of the area's width,
-   between 0.005° and 0.05° (my call; the plan's spike tunes it).
+   between 0.005° and 0.05° (my call; the plan's spike tunes it). The mask only filters; it never decides that a segment hits land (§6.3).
 2. **Then `check-segments`** in batches of up to 10,000 for the rest. One
    answer each.
 
@@ -311,7 +349,34 @@ check is, in two passes so the engine is not flooded:
 - The panel says plainly: "Checked against the charts on this device, at
   chart depth 3.0 m. Not for primary navigation."
 
-### 6.3 Limits of the check
+### 6.3 How fine the land is
+
+**From the user (2026-12-23):** the classic plugin's land detection is
+very coarse. It asks OpenCPN's GSHHS base map (W2 §4), and users report
+routes cutting across land near shore and GSHHS not matching the charts
+(R3 §2). Dhruva's check differs in three ways (my calls):
+- **The finest chart on the device decides.** For each part of a
+  segment the engine uses the most detailed vector chart covering it, as
+  chart quilting picks cells: an ENC harbour cell (metres), then
+  approach, coastal and general cells, then CM93 (worldwide for those who
+  have it), and only then the base map.
+- **Exact shapes, not a grid.** The safety mask (§6.2) only says where
+  no check is needed. Any segment that touches a `land` or `check` cell
+  is tested against the chart's own polygons and lines, so a narrow
+  channel stays open and a small islet is still hit.
+- **Base-map coasts get a wide berth.** Where only the base map covers a
+  coast, the clearance from its land is raised to 2 nm (my call; Natural
+  Earth 1:50m is good to a few km), the leg is reported as unknown depth,
+  and the panel says "Coast from the world map only: keep well off."
+
+**Finer land where there is no vector chart** (decided by the user,
+2026-12-23): **no new land data in 1.0.** Vector charts are used where
+present; elsewhere the world map with the 2 nm berth and the "unknown"
+warning above. An optional download of finer land (OpenStreetMap land
+polygons, ODbL, or GSHHG full, LGPL) is a later main-repo decision; it
+would serve the chart as well as routing.
+
+### 6.4 Limits of the check
 
 - It is a check against installed charts, nothing more: a missing chart,
   an old edition, an uncharted rock or a raster-only area is not seen.
@@ -345,9 +410,9 @@ What that means (R2 §2–3):
 
 | Case | Time on the reference tablet | Plugin memory |
 |---|---|---|
-| Coastal, 60 nm, 1 day, 1 h step | under 15 s | under 64 MiB |
-| Passage, 300 nm, 3 days, 1 h step | under 90 s | under 128 MiB |
-| Ocean, 1,500 nm, 10 days, 3 h step | under 5 min | under 192 MiB |
+| Coastal, 60 nm, 1 day, step follows the water | under 15 s | under 64 MiB |
+| Passage, 300 nm, 3 days, step follows the water | under 90 s | under 128 MiB |
+| Ocean, 1,500 nm, 10 days, step follows the water (up to 3 h) | under 5 min | under 192 MiB |
 
 The first task of the plan is a **spike** (§16) that ports the merge and
 measures these on the reference tablet. If a target is missed by more
@@ -550,6 +615,12 @@ point higher than 45°, a dead-upwind leg tacks and is √2 longer.
 
 ### 9.4 What has no reference
 
+- **The step that follows the water** (§3.3), with the fake
+  `chart-query`: a channel 0.3 nm wide that a fixed 1 h step cannot
+  thread is found; near a harbour the first steps are under 20 minutes;
+  in open water the run takes fewer steps than a fixed 1 h step, with
+  the arrival time within 1% of it.
+
 - **Land and depth** use the testkit's fake `chart-query` (G13) with
   drawn islands and shoals: the route goes round; a shoal shallower than
   the asked depth is avoided; `unknown` is listed and drawn; a gap
@@ -668,7 +739,7 @@ file is enough).
 | # | Gap | What to add | When |
 |---|---|---|---|
 | G4 | **Time-based layers.** Stage 4 §9.2 says features may carry a time range; `feature` has none. Isochrones and the boat-on-route need it. | A new `set-timed-layer` function in a new interface, taking a new record (feature plus `from-ms`, `to-ms`); the engine shows the features at the chart time and adds their times to the time bar's steps. | In 1.0 (additive; main repo, stage 5) |
-| G17 | **`chart-query` shape before it leaves `@unstable`.** The reserved interface (stage 4 `reserved.wit`) cannot express what §6 needs, and once frozen its records and enums can't change. | (a) `check-segments` takes an options record: `min-depth-m` and `clearance-m`; (b) it returns, per segment, the class **and the first point where it failed** (`option<lat-lon>`), so the final check can say where; (c) `land-mask` becomes a **safety mask**: it takes `min-depth-m` and returns two bits a cell: `open`, `land`, `check` (a land-only mask still needs a depth check for every segment); (d) a `safety-depth-m()` call returning the chart's S-52 safety depth, so the route check and the safety contour agree; (e) the rules written in the WIT docs: worst class wins; chart datum; base-map-only water is `unknown`; at most 10,000 segments a call and a cap on mask cells (4 million) a call. | **Before the freeze** |
+| G17 | **`chart-query` shape before it leaves `@unstable`.** The reserved interface (stage 4 `reserved.wit`) cannot express what §6 needs, and once frozen its records and enums can't change. | (a) `check-segments` takes an options record: `min-depth-m` and `clearance-m`; (b) it returns, per segment, the class **and the first point where it failed** (`option<lat-lon>`), so the final check can say where; (c) `land-mask` becomes a **safety mask**: it takes `min-depth-m` and returns two bits a cell: `open`, `land`, `check` (a land-only mask still needs a depth check for every segment); (d) a `safety-depth-m()` call returning the chart's S-52 safety depth, so the route check and the safety contour agree; (e) the rules written in the WIT docs: worst class wins; chart datum; base-map-only water is `unknown` and its land gets at least a 2 nm clearance; the finest chart covering each part decides; at most 10,000 segments a call and a cap on mask cells (4 million) a call. | **Before the freeze** |
 | G18 | **Typed results in panels.** `ui-table` cells are strings, so a plugin must format speeds, positions and times itself, without knowing the user's units, position format or time zone; `ui-chart` has no unit for its y axis; there is no quantity for a time of day (ETA) or a short duration (tack penalty in seconds). | A `data-table` case in `ui-kind` whose cells are `number(f64, quantity)`, `time(utc-ms)`, `position(lat-lon)` or `text`; a `data-chart` case with a quantity for the y axis; `quantity` cases `time-utc` and `duration-min`. These are new cases in Task 21's enums, so they belong in Task 21. | **Before the freeze** |
 | G20 | **A "field replaced" event.** The reserved `time-event` variant has `chart-time-changed`, `chart-time-now` and `field-dropped`; Task 21 adds `fields-changed` to `event-kind` but no event says a field was replaced by a newer run. | A `field-replaced(string)` case in `time-event` (and in the protocol), sent to plugins that read that field. | **Before the freeze** (a variant case; add it to Task 21) |
 | G7 | **Route drafts with a time per point.** `route-data` is a name and points; a weather route has an ETA at each point. | A new draft function in a new interface with a richer record (points with name, note, ETA). Until then the ETAs stay in the plugin's result and the draft note. | After 1.0 |
@@ -718,6 +789,13 @@ Asked one at a time.
 1. **Legs with unknown depth** (§6.2). **Decided 2026-12-23:** keep them
    and warn: dashed in amber, listed in the result and the draft note; a
    setting avoids them instead.
+2. **Finer land where only raster charts exist** (§6.3). **Decided
+   2026-12-23:** no new land data in 1.0; the world map with a 2 nm berth
+   and a warning. A finer-land download is a later decision.
+
+Raised by the user on 2026-12-23 and designed in: the time step follows
+the water (§3.3), and the land check uses the finest chart on the device
+with exact shapes (§6.3).
 
 Settled without asking (my calls, can change at review): the reference is
 the classic code at tag `v1.15.45.7`, not the vendor copy (§3.1); no GRIB
