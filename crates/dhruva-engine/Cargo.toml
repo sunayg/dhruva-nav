@@ -11,6 +11,7 @@ dhruva-s52 = { path = "../dhruva-s52" }
 dhruva-s57 = { path = "../dhruva-s57" }
 dhruva-tides = { path = "../dhruva-tides" }
 dhruva-gpx = { path = "../dhruva-gpx" }
+dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
 tiny-skia.workspace = true
 serde_json.workspace = true
 serde.workspace = true

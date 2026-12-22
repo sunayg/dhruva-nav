@@ -744,6 +744,7 @@ dependencies = [
  "dhruva-cm93",
  "dhruva-core",
  "dhruva-gpx",
+ "dhruva-plugin-protocol",
  "dhruva-s52",
  "dhruva-s57",
  "dhruva-tides",

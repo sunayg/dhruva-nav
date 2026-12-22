@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `plugins.sqlite`: what the engine keeps about installed plugins.
+//!
+//! Its own file and its own connection behind its own `Mutex`, never the
+//! engine's `core` lock (the anchor watch uses that one). The file is not
+//! trusted: every value read back is checked, and a bad row is an error
+//! (or is skipped by `list`), never a panic.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use dhruva_plugin_protocol::Permission;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::error::EngineError;
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+/// Schema version stored in `PRAGMA user_version`.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Strikes kept per plugin (older ones are dropped; the rule only needs
+/// the last few minutes).
+const MAX_STRIKES: i64 = 64;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SCHEMA_V1: &str = "
+CREATE TABLE plugins (
+    id             TEXT PRIMARY KEY NOT NULL,
+    version        TEXT NOT NULL,
+    sha256         BLOB NOT NULL,
+    key            BLOB,
+    source         TEXT NOT NULL,
+    on_            INTEGER NOT NULL,
+    granted        TEXT NOT NULL,
+    revoked        TEXT NOT NULL,
+    memory_bytes   INTEGER NOT NULL,
+    storage_bytes  INTEGER NOT NULL,
+    licence        TEXT NOT NULL,
+    host           TEXT NOT NULL,
+    notices_muted  INTEGER NOT NULL
+);
+CREATE TABLE trusted_keys (
+    id  TEXT PRIMARY KEY NOT NULL,
+    key BLOB NOT NULL
+);
+CREATE TABLE plugin_settings (
+    id   TEXT PRIMARY KEY NOT NULL,
+    json TEXT NOT NULL
+);
+CREATE TABLE layer_prefs (
+    plugin  TEXT NOT NULL,
+    layer   TEXT NOT NULL,
+    on_     INTEGER NOT NULL,
+    opacity REAL NOT NULL,
+    PRIMARY KEY (plugin, layer)
+);
+CREATE TABLE strikes (
+    seq   INTEGER PRIMARY KEY AUTOINCREMENT,
+    id    TEXT NOT NULL,
+    at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_strikes_id ON strikes (id, seq);
+CREATE TABLE flags (
+    name  TEXT PRIMARY KEY NOT NULL,
+    value INTEGER NOT NULL
+);
+";
+
+/// Where a plugin came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallSource {
+    /// Shipped with the app.
+    Bundled,
+    /// A file the user picked.
+    File,
+    /// A download the user asked for.
+    Url,
+}
+
+impl InstallSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            InstallSource::Bundled => "bundled",
+            InstallSource::File => "file",
+            InstallSource::Url => "url",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "bundled" => Some(InstallSource::Bundled),
+            "file" => Some(InstallSource::File),
+            "url" => Some(InstallSource::Url),
+            _ => None,
+        }
+    }
+}
+
+/// Which host process runs the plugin (spec §6.1, §11.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    /// The host for plugins under GPL-compatible licences.
+    Gpl,
+    /// The second host, for all other licences.
+    Other,
+}
+
+impl HostKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            HostKind::Gpl => "gpl",
+            HostKind::Other => "other",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "gpl" => Some(HostKind::Gpl),
+            "other" => Some(HostKind::Other),
+            _ => None,
+        }
+    }
+}
+
+fn perm_str(p: Permission) -> &'static str {
+    match p {
+        Permission::Position => "position",
+        Permission::RoutesRead => "routes_read",
+        Permission::Notices => "notices",
+        Permission::Propose => "propose",
+        Permission::Files => "files",
+        Permission::Network => "network",
+    }
+}
+
+fn perm_parse(s: &str) -> Option<Permission> {
+    Some(match s {
+        "position" => Permission::Position,
+        "routes_read" => Permission::RoutesRead,
+        "notices" => Permission::Notices,
+        "propose" => Permission::Propose,
+        "files" => Permission::Files,
+        "network" => Permission::Network,
+        _ => return None,
+    })
+}
+
+fn perms_to_text(list: &[Permission]) -> String {
+    list.iter()
+        .map(|p| perm_str(*p))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn perms_from_text(s: &str) -> std::result::Result<Vec<Permission>, String> {
+    if s.is_empty() {
+        return Ok(Vec::new());
+    }
+    s.split(',')
+        .map(|t| perm_parse(t).ok_or_else(|| format!("unknown permission {t:?}")))
+        .collect()
+}
+
+/// One installed plugin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledPlugin {
+    pub id: String,
+    pub version: String,
+    pub sha256: [u8; 32],
+    /// The author key the package was signed with, if signed.
+    pub key: Option<[u8; 32]>,
+    pub source: InstallSource,
+    pub on: bool,
+    pub granted: Vec<Permission>,
+    pub revoked: Vec<Permission>,
+    pub memory_bytes: u64,
+    pub storage_bytes: u64,
+    pub licence: String,
+    pub host: HostKind,
+    pub notices_muted: bool,
+}
+
+/// What the user chose for one plugin layer. Default: on, full opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerPref {
+    pub on: bool,
+    pub opacity: f32,
+}
+
+impl Default for LayerPref {
+    fn default() -> Self {
+        LayerPref {
+            on: true,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// The plugin store. `Send + Sync`; every call takes the store's own lock.
+#[derive(Debug)]
+pub struct PluginStore {
+    conn: Mutex<Connection>,
+}
+
+fn bad(msg: impl Into<String>) -> EngineError {
+    EngineError::Store(msg.into())
+}
+
+fn blob32(v: &[u8], what: &str) -> Result<[u8; 32]> {
+    <[u8; 32]>::try_from(v).map_err(|_| bad(format!("{what} is {} bytes, not 32", v.len())))
+}
+
+fn to_u64(v: i64, what: &str) -> Result<u64> {
+    u64::try_from(v).map_err(|_| bad(format!("{what} is negative")))
+}
+
+fn to_i64(v: u64, what: &str) -> Result<i64> {
+    i64::try_from(v).map_err(|_| EngineError::InvalidInput(format!("{what} is too large")))
+}
+
+const PLUGIN_COLS: &str = "id, version, sha256, key, source, on_, granted, revoked, \
+     memory_bytes, storage_bytes, licence, host, notices_muted";
+
+/// Raw values of one row, checked afterwards (the file is not trusted).
+struct RawRow {
+    id: String,
+    version: String,
+    sha256: Vec<u8>,
+    key: Option<Vec<u8>>,
+    source: String,
+    on: i64,
+    granted: String,
+    revoked: String,
+    memory_bytes: i64,
+    storage_bytes: i64,
+    licence: String,
+    host: String,
+    notices_muted: i64,
+}
+
+fn raw_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
+    Ok(RawRow {
+        id: r.get(0)?,
+        version: r.get(1)?,
+        sha256: r.get(2)?,
+        key: r.get(3)?,
+        source: r.get(4)?,
+        on: r.get(5)?,
+        granted: r.get(6)?,
+        revoked: r.get(7)?,
+        memory_bytes: r.get(8)?,
+        storage_bytes: r.get(9)?,
+        licence: r.get(10)?,
+        host: r.get(11)?,
+        notices_muted: r.get(12)?,
+    })
+}
+
+impl RawRow {
+    fn check(self) -> Result<InstalledPlugin> {
+        let id = self.id;
+        let ctx = |e: EngineError| bad(format!("plugin {id:?}: {e}"));
+        let sha256 = blob32(&self.sha256, "sha256").map_err(ctx)?;
+        let key = match &self.key {
+            Some(k) => Some(blob32(k, "key").map_err(ctx)?),
+            None => None,
+        };
+        let source = InstallSource::parse(&self.source)
+            .ok_or_else(|| bad(format!("plugin {id:?}: unknown source {:?}", self.source)))?;
+        let host = HostKind::parse(&self.host)
+            .ok_or_else(|| bad(format!("plugin {id:?}: unknown host {:?}", self.host)))?;
+        let granted =
+            perms_from_text(&self.granted).map_err(|e| bad(format!("plugin {id:?}: {e}")))?;
+        let revoked =
+            perms_from_text(&self.revoked).map_err(|e| bad(format!("plugin {id:?}: {e}")))?;
+        let memory_bytes = to_u64(self.memory_bytes, "memory_bytes").map_err(ctx)?;
+        let storage_bytes = to_u64(self.storage_bytes, "storage_bytes").map_err(ctx)?;
+        Ok(InstalledPlugin {
+            id: id.clone(),
+            version: self.version,
+            sha256,
+            key,
+            source,
+            on: self.on != 0,
+            granted,
+            revoked,
+            memory_bytes,
+            storage_bytes,
+            licence: self.licence,
+            host,
+            notices_muted: self.notices_muted != 0,
+        })
+    }
+}
+
+impl PluginStore {
+    /// Open or create `<dir>/plugins.sqlite`, migrating the schema. A file
+    /// that is not a database, or is from a newer app, is an `Err`.
+    pub fn open(dir: &Path) -> Result<Self> {
+        let conn = Connection::open(dir.join("plugins.sqlite"))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Reading the header is where a non-SQLite file first fails.
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(bad(format!(
+                "could not enable WAL (journal mode is {mode})"
+            )));
+        }
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let mut conn = conn;
+        {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version > SCHEMA_VERSION {
+                return Err(bad(format!(
+                    "plugin database schema version {version} is newer than this app supports ({SCHEMA_VERSION})"
+                )));
+            }
+            if version < 1 {
+                tx.execute_batch(SCHEMA_V1)?;
+                tx.pragma_update(None, "user_version", 1)?;
+            }
+            tx.commit()?;
+        }
+        Ok(PluginStore {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic elsewhere must not take the store down with it.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// All installed plugins, by id. A row that fails its checks is
+    /// skipped (use `get` to see the error).
+    pub fn list(&self) -> Vec<InstalledPlugin> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare(&format!("SELECT {PLUGIN_COLS} FROM plugins ORDER BY id"))
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], raw_row) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok())
+            .filter_map(|r| r.check().ok())
+            .collect()
+    }
+
+    /// One plugin. A stored row that fails its checks is an `Err`.
+    pub fn get(&self, id: &str) -> Result<Option<InstalledPlugin>> {
+        let conn = self.lock();
+        let raw = conn
+            .query_row(
+                &format!("SELECT {PLUGIN_COLS} FROM plugins WHERE id = ?1"),
+                [id],
+                raw_row,
+            )
+            .optional()?;
+        raw.map(RawRow::check).transpose()
+    }
+
+    /// Insert or replace a plugin.
+    pub fn upsert(&self, p: &InstalledPlugin) -> Result<()> {
+        let mem = to_i64(p.memory_bytes, "memory_bytes")?;
+        let sto = to_i64(p.storage_bytes, "storage_bytes")?;
+        let conn = self.lock();
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO plugins ({PLUGIN_COLS}) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+            ),
+            params![
+                p.id,
+                p.version,
+                &p.sha256[..],
+                p.key.as_ref().map(|k| &k[..]),
+                p.source.as_str(),
+                p.on,
+                perms_to_text(&p.granted),
+                perms_to_text(&p.revoked),
+                mem,
+                sto,
+                p.licence,
+                p.host.as_str(),
+                p.notices_muted,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a plugin, its settings, layer choices and strikes. The
+    /// trusted author key stays, so reinstalling does not reset trust.
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM plugins WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM plugin_settings WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM layer_prefs WHERE plugin = ?1", [id])?;
+        tx.execute("DELETE FROM strikes WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The author key trusted for this plugin id. A wrong-length stored
+    /// key counts as none.
+    pub fn trusted_key(&self, id: &str) -> Option<[u8; 32]> {
+        let conn = self.lock();
+        let v: Option<Vec<u8>> = conn
+            .query_row("SELECT key FROM trusted_keys WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
+        v.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
+    }
+
+    pub fn set_trusted_key(&self, id: &str, key: [u8; 32]) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR REPLACE INTO trusted_keys (id, key) VALUES (?1, ?2)",
+            params![id, &key[..]],
+        )?;
+        Ok(())
+    }
+
+    /// The plugin's settings, as stored JSON text.
+    pub fn settings(&self, id: &str) -> Option<String> {
+        self.lock()
+            .query_row(
+                "SELECT json FROM plugin_settings WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_settings(&self, id: &str, json: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR REPLACE INTO plugin_settings (id, json) VALUES (?1, ?2)",
+            params![id, json],
+        )?;
+        Ok(())
+    }
+
+    /// The user's choice for a layer; on at full opacity when none, or
+    /// when the stored value is unusable.
+    pub fn layer_pref(&self, plugin: &str, layer: &str) -> LayerPref {
+        let row: Option<(i64, f64)> = self
+            .lock()
+            .query_row(
+                "SELECT on_, opacity FROM layer_prefs WHERE plugin = ?1 AND layer = ?2",
+                params![plugin, layer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match row {
+            Some((on, op)) if op.is_finite() && (0.0..=1.0).contains(&op) => LayerPref {
+                on: on != 0,
+                opacity: op as f32,
+            },
+            _ => LayerPref::default(),
+        }
+    }
+
+    pub fn set_layer_pref(&self, plugin: &str, layer: &str, pref: LayerPref) -> Result<()> {
+        if !pref.opacity.is_finite() || !(0.0..=1.0).contains(&pref.opacity) {
+            return Err(EngineError::InvalidInput(
+                "opacity must be between 0 and 1".into(),
+            ));
+        }
+        self.lock().execute(
+            "INSERT OR REPLACE INTO layer_prefs (plugin, layer, on_, opacity) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![plugin, layer, pref.on, f64::from(pref.opacity)],
+        )?;
+        Ok(())
+    }
+
+    /// Strike times (ms), oldest first.
+    pub fn strikes(&self, id: &str) -> Vec<i64> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT at_ms FROM strikes WHERE id = ?1 ORDER BY seq")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([id], |r| r.get::<_, i64>(0)) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    /// Record a strike. Only the newest 64 per plugin are kept.
+    pub fn add_strike(&self, id: &str, at_ms: i64) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO strikes (id, at_ms) VALUES (?1, ?2)",
+            params![id, at_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM strikes WHERE id = ?1 AND seq NOT IN \
+             (SELECT seq FROM strikes WHERE id = ?1 ORDER BY seq DESC LIMIT ?2)",
+            params![id, MAX_STRIKES],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_strikes(&self, id: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM strikes WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        // Unreadable means off: plugins are optional, so fail closed.
+        self.lock()
+            .query_row("SELECT value FROM flags WHERE name = ?1", [name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()
+            .map(|v| v.is_none_or(|v| v != 0))
+            .unwrap_or(false)
+    }
+
+    fn set_flag(&self, name: &str, on: bool) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR REPLACE INTO flags (name, value) VALUES (?1, ?2)",
+            params![name, on],
+        )?;
+        Ok(())
+    }
+
+    /// The "Plugins" master switch. On by default.
+    pub fn master_on(&self) -> bool {
+        self.flag("master")
+    }
+
+    pub fn set_master_on(&self, on: bool) -> Result<()> {
+        self.set_flag("master", on)
+    }
+
+    /// "Plugins may use the internet". On by default.
+    pub fn internet_on(&self) -> bool {
+        self.flag("internet")
+    }
+
+    pub fn set_internet_on(&self, on: bool) -> Result<()> {
+        self.set_flag("internet", on)
+    }
+}

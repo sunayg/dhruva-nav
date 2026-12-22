@@ -10,6 +10,7 @@ pub mod gpx;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;
+mod plugins;
 pub mod position;
 mod safety_split;
 mod safety_store;
@@ -37,6 +38,7 @@ pub use model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, Track, TrackPoint,
     TrackSummary, Waypoint,
 };
+pub use plugins::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 #[doc(hidden)]
 pub use safety_split::SplitStep;
