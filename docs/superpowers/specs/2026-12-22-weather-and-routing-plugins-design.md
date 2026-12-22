@@ -154,7 +154,7 @@ library is built into the component unless the plan shows it builds
 reproducibly with `wasi-sdk`.
 
 Tests: the upstream synthetic GRIB1 (W2 §7), small cut-outs of real
-NOMADS and ECMWF files (public domain and CC BY, attributed in
+NOMADS and ECMWF files (US government work and CC BY, attributed in
 `testdata/README`), and fuzzing of the decoder (no panics, bounded
 memory) in CI.
 
@@ -274,14 +274,19 @@ As designed in stage 4 §9.4, built in stage 5 in the main repo:
   (grid points × parameters × steps × bytes per point for the source's
   packing, with a 25% margin) before the user taps Download, and refuses
   above a hard ceiling the user sets (default 25 MB; my call), so nobody
-  runs up a satellite bill by mistake.
+  runs up a satellite bill by mistake. ECMWF cannot crop, so its default
+  request is 2 days at 6 h of wind and pressure (about 18 MB); a longer
+  one shows its size and asks the user to raise the ceiling or take fewer
+  steps or fields.
 
 ### 5.5 Choosing a download
 
 The weather panel has (all from the stage 4 widget set, except the area
 picker, gap G8):
-- **Area**: "Chart view" (default), "Around the active route" (the
-  route's box plus 2° on each side), or "Pick an area" on the chart.
+- **Area**: "Around the active route" (the route's box plus 2° on each
+  side; the default when a route is active) or "Pick an area" on the chart
+  (the default otherwise; needs the area widget, G8). "Chart view" comes
+  when a plugin can read the visible area (G8, `view` part).
 - **Model**: from the source list (§3), with resolution and licence shown.
 - **Forecast length**: 1 to 10 days (by model), and **step** 1, 3 or 6 h
   where the model offers it.
@@ -292,6 +297,22 @@ picker, gap G8):
   runs.
 - **Auto-refresh** (later, gap G10): fetch the same request again when a
   new model run is out.
+
+### 5.6 Manifest
+
+| | Weather (`org.dhruva.weather`) |
+|---|---|
+| Permissions | `network` (download forecasts), `files` (open a GRIB file), `routes-read` (area around the active route), `notices` (download finished or failed while the panel is closed) |
+| Not asked | `position`: the plugin never learns where the boat is |
+| Hosts | `nomads.ncep.noaa.gov`, `data.ecmwf.int` |
+| Memory | 256 MiB (decoding a large file) |
+| Storage | 256 MiB |
+
+Privacy: every NOMADS request sends the chosen area to NOAA, and an area
+around the active route says roughly where the boat is going. The panel
+says so under Download ("NOAA will see the area you ask for"). ECMWF
+downloads send no area (whole-globe fields). No user data goes in any
+header.
 
 ---
 
@@ -505,7 +526,7 @@ only (W2 §7). So the routing repo makes its own:
 2. **Scenarios** (about 15): uniform wind from 8 directions (the upstream
    synthetic `irish-sea-uniform-wind.grb` is one); wind turning with time;
    a wind-speed gradient; a light-wind hole; a current across the route;
-   one real GFS file (public domain) for a coastal and an ocean passage;
+   one real GFS file (US government work) for a coastal and an ocean passage;
    each with Newton and Runge-Kutta, with and without penalties and
    motor. Polars: the five upstream test polars and two of our own.
 3. **Golden files** are produced by a manual CI job and committed, with
@@ -531,6 +552,15 @@ only (W2 §7). So the routing repo makes its own:
 
 The port must pass 1–5 before the plugin is released (main design §8:
 "must match them within tolerance before it replaces anything").
+
+### 6.8 Manifest
+
+| | Routing (`org.dhruva.routing`) |
+|---|---|
+| Permissions | `fields-read` (wind, current, waves), `chart-query` (land and depth), `routes-read` (start and end from marks and routes), `position` (start at the boat), `propose` (save as route, as a draft), `files` (open a polar or boat file) |
+| Not asked | `network`: routing never goes online, so its install screen has no "can send your boat's position" line |
+| Memory | 384 MiB |
+| Storage | 64 MiB (polars, last results) |
 
 ---
 
