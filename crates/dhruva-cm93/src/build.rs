@@ -46,6 +46,64 @@ const RADIUS_M: f64 = 6_378_388.0;
 const LAT_MIN_DEG: f64 = -80.0;
 const LAT_MAX_DEG: f64 = 79.99999;
 
+/// Most points one cell may give out: area rings, lines, stroked runs,
+/// soundings, points and coverage rings, counted per edge reference before
+/// any is copied. An edge can be referenced many times, so a small file
+/// could otherwise grow to billions of points. About 20 times the largest
+/// real cell (780,000 points in the 2015 set).
+pub const MAX_POINTS_PER_CELL: usize = 16_000_000;
+/// Most coverage (`M_COVR`) areas in one cell (18 at most in the 2015 set).
+pub const MAX_AREAS_PER_CELL: usize = 1024;
+/// Most points in all the coverage areas' outer rings of one cell (1,949 at
+/// most in the 2015 set).
+pub const MAX_AREA_POINTS_PER_CELL: usize = 100_000;
+/// Most ring points one cell may test to find which area each object is
+/// in. Each object and sounding scans the rings, so many areas and many
+/// soundings could otherwise run for hours (14.4 million at most in the
+/// 2015 set).
+pub const MAX_AREA_TESTS_PER_CELL: usize = 500_000_000;
+
+/// What is left of a cell's limits while it is built.
+struct Budget {
+    points: usize,
+    tests: usize,
+}
+
+impl Budget {
+    fn new() -> Budget {
+        Budget {
+            points: MAX_POINTS_PER_CELL,
+            tests: MAX_AREA_TESTS_PER_CELL,
+        }
+    }
+
+    /// Take `n` points, or fail when the cell would give out too many.
+    fn take(&mut self, n: usize) -> Result<(), Cm93Error> {
+        match self.points.checked_sub(n) {
+            Some(left) => {
+                self.points = left;
+                Ok(())
+            }
+            None => Err(Cm93Error::Corrupt(format!(
+                "cell geometry is too large (over {MAX_POINTS_PER_CELL} points)"
+            ))),
+        }
+    }
+
+    /// Take `n` ring-point tests, or fail.
+    fn test(&mut self, n: usize) -> Result<(), Cm93Error> {
+        match self.tests.checked_sub(n) {
+            Some(left) => {
+                self.tests = left;
+                Ok(())
+            }
+            None => Err(Cm93Error::Corrupt(
+                "cell has too many coverage areas to place its objects".into(),
+            )),
+        }
+    }
+}
+
 /// What `read_cell` needs to know about where a cell sits in its set.
 pub struct ReadContext<'a> {
     pub dict: &'a Dictionary,
@@ -168,6 +226,9 @@ pub fn shifted_ring(area: &CellArea, east_m: f64, north_m: f64) -> Vec<LatLon> {
         .collect()
 }
 
+/// A run of points in file units.
+type Run = Vec<(u16, u16)>;
+
 /// The data areas of a cell, in cell units, with their Mercator shifts.
 struct AreaSet {
     rings: Vec<Vec<(u16, u16)>>,
@@ -177,12 +238,18 @@ struct AreaSet {
 impl AreaSet {
     /// The area an object belongs to (`FindM_COVR_InWorkingSet`, 3870-3890):
     /// with one area, every object; otherwise the first area holding `at`.
-    fn find(&self, at: Option<(f64, f64)>) -> Option<usize> {
+    fn find(&self, at: Option<(f64, f64)>, b: &mut Budget) -> Result<Option<usize>, Cm93Error> {
         if self.rings.len() == 1 {
-            return Some(0);
+            return Ok(Some(0));
         }
-        let (x, y) = at?;
-        self.rings.iter().position(|r| inside(r, x, y))
+        let Some((x, y)) = at else { return Ok(None) };
+        for (i, r) in self.rings.iter().enumerate() {
+            b.test(r.len())?;
+            if inside(r, x, y) {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
     }
 
     fn shift(&self, area: Option<usize>) -> (f64, f64) {
@@ -286,10 +353,26 @@ fn edge_points(cell: &RawCell, r: u16) -> Option<impl Iterator<Item = (u16, u16)
     Some(it)
 }
 
+/// The points an object's edge references give out, counted without
+/// copying any. `keep` picks the references counted.
+fn ref_points(cell: &RawCell, obj: &RawObject, keep: impl Fn(u16) -> bool) -> usize {
+    obj.edges
+        .iter()
+        .filter(|&&r| keep(r))
+        .filter_map(|&r| cell.edges.get(usize::from(r & 0x1fff)))
+        .map(Vec::len)
+        .fold(0usize, usize::saturating_add)
+}
+
 /// Closed rings of an area in file units, in file order (`BuildGeom`
 /// case 3). A ring is closed when its end meets its start; rings that
 /// never close are dropped.
-fn area_rings(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
+fn area_rings(
+    cell: &RawCell,
+    obj: &RawObject,
+    b: &mut Budget,
+) -> Result<Vec<Vec<(u16, u16)>>, Cm93Error> {
+    b.take(ref_points(cell, obj, |_| true))?;
     let mut rings = Vec::new();
     let mut cur: Vec<(u16, u16)> = Vec::new();
     for &r in &obj.edges {
@@ -311,12 +394,17 @@ fn area_rings(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
             }
         }
     }
-    rings
+    Ok(rings)
 }
 
 /// Lines in file units: edges in order, joined while each starts where the
 /// last ended.
-fn line_parts(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
+fn line_parts(
+    cell: &RawCell,
+    obj: &RawObject,
+    b: &mut Budget,
+) -> Result<Vec<Vec<(u16, u16)>>, Cm93Error> {
+    b.take(ref_points(cell, obj, |_| true))?;
     let mut parts: Vec<Vec<(u16, u16)>> = Vec::new();
     for &r in &obj.edges {
         let Some(it) = edge_points(cell, r) else {
@@ -330,7 +418,7 @@ fn line_parts(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
         }
     }
     parts.retain(|p| p.len() >= 2);
-    parts
+    Ok(parts)
 }
 
 /// The runs of an area's outline that are stroked, in file units: only
@@ -338,19 +426,26 @@ fn line_parts(cell: &RawCell, obj: &RawObject) -> Vec<Vec<(u16, u16)>> {
 /// Kept edges join while each starts where the last ended; a skipped edge
 /// breaks the run. `None` when no edge is skipped: the whole ring is
 /// stroked.
-fn stroke_runs(cell: &RawCell, obj: &RawObject) -> Option<Vec<Vec<(u16, u16)>>> {
-    let mut skipped = false;
+fn stroke_runs(
+    cell: &RawCell,
+    obj: &RawObject,
+    b: &mut Budget,
+) -> Result<Option<Vec<Run>>, Cm93Error> {
+    let owned = |r: u16| r & 0x2000 != 0 && cell.edges.get(usize::from(r & 0x1fff)).is_some();
+    if !obj.edges.iter().any(|&r| owned(r)) {
+        return Ok(None);
+    }
+    b.take(ref_points(cell, obj, |r| !owned(r)))?;
     let mut runs: Vec<Vec<(u16, u16)>> = Vec::new();
     let mut open = false;
     for &r in &obj.edges {
-        let Some(it) = edge_points(cell, r) else {
-            continue;
-        };
-        if r & 0x2000 != 0 {
-            skipped = true;
+        if owned(r) {
             open = false;
             continue;
         }
+        let Some(it) = edge_points(cell, r) else {
+            continue;
+        };
         let pts: Vec<(u16, u16)> = it.collect();
         let Some(&first) = pts.first() else { continue };
         match runs.last_mut() {
@@ -361,11 +456,8 @@ fn stroke_runs(cell: &RawCell, obj: &RawObject) -> Option<Vec<Vec<(u16, u16)>>> 
         }
         open = true;
     }
-    if !skipped {
-        return None;
-    }
     runs.retain(|p| p.len() >= 2);
-    Some(runs)
+    Ok(Some(runs))
 }
 
 /// A ring wound clockwise (outer) or counter-clockwise (hole).
@@ -378,8 +470,12 @@ fn wind(mut ring: Vec<LatLon>, clockwise: bool) -> Vec<LatLon> {
 }
 
 /// The outer ring of an area in file units, if it has one.
-fn outer_raw(cell: &RawCell, obj: &RawObject) -> Option<Vec<(u16, u16)>> {
-    area_rings(cell, obj).into_iter().next()
+fn outer_raw(
+    cell: &RawCell,
+    obj: &RawObject,
+    b: &mut Budget,
+) -> Result<Option<Vec<(u16, u16)>>, Cm93Error> {
+    Ok(area_rings(cell, obj, b)?.into_iter().next())
 }
 
 /// The centre of an object's raw box, in cell units.
@@ -398,33 +494,37 @@ fn build_feature(
     obj: &RawObject,
     class: String,
     attrs: BTreeMap<String, String>,
-) -> Option<Feature> {
+    b: &mut Budget,
+) -> Result<Option<Feature>, Cm93Error> {
     let member: Option<usize>;
     let mut strokes: Option<Vec<StrokePart>> = None;
     let (prim, geometry, all): (Prim, Geometry, Vec<LatLon>) = match obj.kind() {
         1 => {
-            let q = *cell.points2d.get(usize::from(obj.point?))?;
-            member = areas.find(Some((f64::from(q.0), f64::from(q.1))));
+            let Some(&q) = obj.point.and_then(|i| cell.points2d.get(usize::from(i))) else {
+                return Ok(None);
+            };
+            b.take(1)?;
+            member = areas.find(Some((f64::from(q.0), f64::from(q.1))), b)?;
             let p = tf.apply_shift(q, areas.shift(member));
             (Prim::Point, Geometry::Point(p), vec![p])
         }
         2 => {
-            member = areas.find(box_centre(obj));
+            member = areas.find(box_centre(obj), b)?;
             let sh = areas.shift(member);
-            let parts: Vec<Vec<LatLon>> = line_parts(cell, obj)
+            let parts: Vec<Vec<LatLon>> = line_parts(cell, obj, b)?
                 .into_iter()
                 .map(|p| p.into_iter().map(|q| tf.apply_shift(q, sh)).collect())
                 .collect();
             if parts.is_empty() {
-                return None;
+                return Ok(None);
             }
             let all = parts.iter().flatten().copied().collect();
             (Prim::Line, Geometry::Line(parts), all)
         }
         4 => {
-            member = areas.find(box_centre(obj));
+            member = areas.find(box_centre(obj), b)?;
             let sh = areas.shift(member);
-            let rings: Vec<Vec<LatLon>> = area_rings(cell, obj)
+            let rings: Vec<Vec<LatLon>> = area_rings(cell, obj, b)?
                 .into_iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -435,9 +535,9 @@ fn build_feature(
                 })
                 .collect();
             if rings.is_empty() {
-                return None;
+                return Ok(None);
             }
-            strokes = stroke_runs(cell, obj).map(|runs| {
+            strokes = stroke_runs(cell, obj, b)?.map(|runs| {
                 runs.into_iter()
                     .map(|r| StrokePart {
                         points: r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
@@ -449,42 +549,47 @@ fn build_feature(
             (Prim::Area, Geometry::Area(rings), all)
         }
         8 => {
-            let rec = cell.points3d.get(usize::from(obj.record3d?))?;
+            let Some(rec) = obj.record3d.and_then(|i| cell.points3d.get(usize::from(i))) else {
+                return Ok(None);
+            };
+            b.take(rec.len())?;
             // The feature keeps the first sounding's area; each sounding
             // moves by its own (3716-3727).
-            member = rec
-                .first()
-                .and_then(|&(x, y, _)| areas.find(Some((f64::from(x), f64::from(y)))));
-            let s: Vec<(LatLon, f64)> = rec
-                .iter()
-                .map(|&(x, y, z)| {
-                    let depth = if z >= 12000 {
-                        f64::from(z - 12000)
-                    } else {
-                        f64::from(z) / 10.0
-                    };
-                    let own = areas.find(Some((f64::from(x), f64::from(y))));
-                    (tf.apply_shift((x, y), areas.shift(own)), depth)
-                })
-                .collect();
+            member = match rec.first() {
+                Some(&(x, y, _)) => areas.find(Some((f64::from(x), f64::from(y))), b)?,
+                None => None,
+            };
+            let mut s: Vec<(LatLon, f64)> = Vec::with_capacity(rec.len());
+            for &(x, y, z) in rec {
+                let depth = if z >= 12000 {
+                    f64::from(z - 12000)
+                } else {
+                    f64::from(z) / 10.0
+                };
+                let own = areas.find(Some((f64::from(x), f64::from(y))), b)?;
+                s.push((tf.apply_shift((x, y), areas.shift(own)), depth));
+            }
             if s.is_empty() {
-                return None;
+                return Ok(None);
             }
             let all = s.iter().map(|(p, _)| *p).collect();
             (Prim::Point, Geometry::Soundings(s), all)
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(Feature {
+    let Some(bounds) = bounds_of(&all) else {
+        return Ok(None);
+    };
+    Ok(Some(Feature {
         class,
         prim,
         attrs,
         geometry,
-        bounds: bounds_of(&all)?,
+        bounds,
         scamin: None,
         strokes,
         area: member.and_then(|i| u16::try_from(i).ok()),
-    })
+    }))
 }
 
 fn to_polygon(ring: &[LatLon]) -> Option<Polygon<f64>> {
@@ -606,6 +711,8 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
         shifts: Vec::new(),
     };
     let mut date: Option<(u32, String)> = None;
+    let mut budget = Budget::new();
+    let mut area_points = 0usize;
     for (object_no, (o, m)) in raw.objects.iter().zip(&mapped).enumerate() {
         let Some((class, attrs)) = m else { continue };
         if class != "M_COVR" {
@@ -616,10 +723,21 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
         {
             date = Some(d);
         }
-        if o.kind() == 4
-            && areas.len() < usize::from(u16::MAX)
-            && let Some(cell_ring) = outer_raw(&raw, o)
-        {
+        if o.kind() != 4 {
+            continue;
+        }
+        if let Some(cell_ring) = outer_raw(&raw, o, &mut budget)? {
+            if areas.len() >= MAX_AREAS_PER_CELL {
+                return Err(Cm93Error::Corrupt(format!(
+                    "more than {MAX_AREAS_PER_CELL} coverage areas"
+                )));
+            }
+            area_points += cell_ring.len();
+            if area_points > MAX_AREA_POINTS_PER_CELL {
+                return Err(Cm93Error::Corrupt(format!(
+                    "more than {MAX_AREA_POINTS_PER_CELL} coverage area points"
+                )));
+            }
             let ring_raw = wind(cell_ring.iter().map(|&p| tf.apply(p)).collect(), true);
             let (lo, hi) = ring_raw.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
                 (lo.min(p.lat), hi.max(p.lat))
@@ -668,7 +786,7 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
     let mut features = Vec::with_capacity(raw.objects.len());
     for (o, m) in raw.objects.iter().zip(mapped) {
         let Some((class, attrs)) = m else { continue };
-        if let Some(f) = build_feature(&raw, &tf, &set, o, class, attrs) {
+        if let Some(f) = build_feature(&raw, &tf, &set, o, class, attrs, &mut budget)? {
             features.push(f);
         }
     }
