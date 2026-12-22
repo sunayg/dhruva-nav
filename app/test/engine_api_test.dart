@@ -194,6 +194,48 @@ void main() {
     ]);
   });
 
+  test('fake CM93: offsets recorded, outline moved, areas returned', () async {
+    final EngineApi engine = api;
+    expect(api.cm93OffsetCalls, isEmpty);
+    await engine.setCm93Offset('k', 30, 0);
+    expect(api.cm93OffsetCalls, [('k', 30.0, 0.0)]);
+
+    final flat = await engine.cm93AreaOutline('k', 0, 0);
+    final moved = await engine.cm93AreaOutline('k', 30, 0);
+    expect(flat, isNotNull);
+    expect(moved, isNotNull);
+    expect(moved!.length, flat!.length);
+    expect(moved.first.lon, greaterThan(flat.first.lon));
+    expect(moved.first.lat, flat.first.lat);
+    expect(api.cm93OutlineCalls, [('k', 0.0, 0.0), ('k', 30.0, 0.0)]);
+
+    const area = Cm93AreaDto(
+      key: 'set|1',
+      label: 'D 1234',
+      scale: 100000,
+      year: 2015,
+      eastM: 5,
+      northM: -2,
+      wgsEastM: 1.5,
+    );
+    api.objectsAtResult = const ObjectsAtDto(
+      objects: [
+        ChartObjectDto(
+          classAcronym: 'DEPARE',
+          className: 'Depth area',
+          prim: 'area',
+          attributes: [],
+          areaIndex: 0,
+        ),
+      ],
+      areas: [area],
+    );
+    final found = await engine.objectsAt(40, -74, 12, 20, 4);
+    expect(found.areas.single, area);
+    expect(found.objects.single.areaIndex, 0);
+    expect(area.wgsNorthM, isNull);
+  });
+
   test('fake_matches_rules: S-52 settings checked, saved, announced', () async {
     S52SettingsDto s(double shallow, double safety, double deep) =>
         S52SettingsDto(

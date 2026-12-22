@@ -90,6 +90,7 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
     ChartKindDto.mbTiles => 'MBTiles',
     ChartKindDto.basemap => 'Base map',
     ChartKindDto.enc => 'S-57 vector',
+    ChartKindDto.cm93 => 'CM93 (not official)',
   };
 
   @override

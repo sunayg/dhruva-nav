@@ -171,6 +171,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartObjectDto dco_decode_chart_object_dto(dynamic raw);
 
   @protected
+  Cm93AreaDto dco_decode_cm_93_area_dto(dynamic raw);
+
+  @protected
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
 
   @protected
@@ -252,7 +255,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChartObjectDto> dco_decode_list_chart_object_dto(dynamic raw);
 
   @protected
+  List<Cm93AreaDto> dco_decode_list_cm_93_area_dto(dynamic raw);
+
+  @protected
   List<GroupElementDto> dco_decode_list_group_element_dto(dynamic raw);
+
+  @protected
+  List<LatLonDto> dco_decode_list_lat_lon_dto(dynamic raw);
 
   @protected
   List<MarkItemDto> dco_decode_list_mark_item_dto(dynamic raw);
@@ -406,6 +415,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<LatLonDto>? dco_decode_opt_list_lat_lon_dto(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
@@ -667,6 +679,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartObjectDto sse_decode_chart_object_dto(SseDeserializer deserializer);
 
   @protected
+  Cm93AreaDto sse_decode_cm_93_area_dto(SseDeserializer deserializer);
+
+  @protected
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
 
   @protected
@@ -766,9 +781,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<Cm93AreaDto> sse_decode_list_cm_93_area_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<GroupElementDto> sse_decode_list_group_element_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<LatLonDto> sse_decode_list_lat_lon_dto(SseDeserializer deserializer);
 
   @protected
   List<MarkItemDto> sse_decode_list_mark_item_dto(SseDeserializer deserializer);
@@ -972,6 +995,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<LatLonDto>? sse_decode_opt_list_lat_lon_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -1297,6 +1325,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_cm_93_area_dto(Cm93AreaDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
 
   @protected
@@ -1426,8 +1457,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_cm_93_area_dto(
+    List<Cm93AreaDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_group_element_dto(
     List<GroupElementDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_lat_lon_dto(
+    List<LatLonDto> self,
     SseSerializer serializer,
   );
 
@@ -1694,6 +1737,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_lat_lon_dto(
+    List<LatLonDto>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_prim_u_8_strict(

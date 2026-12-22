@@ -150,6 +150,43 @@ class FakeEngineApi extends EngineApi {
     return Future.value(objectsAtResult);
   }
 
+  /// Every [setCm93Offset] and [cm93AreaOutline] call: (key, east, north).
+  final cm93OffsetCalls = <(String, double, double)>[];
+  final cm93OutlineCalls = <(String, double, double)>[];
+
+  @override
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  ) async {
+    cm93OutlineCalls.add((key, eastM, northM));
+    // A small square about (40, -74), moved by the offset in a flat way:
+    // 1 deg of latitude is 111,320 m, and a degree of longitude shrinks
+    // with the cosine of the latitude.
+    final dLat = northM / 111320;
+    final dLon = eastM / (111320 * math.cos(40 * math.pi / 180));
+    return [
+      for (final (lat, lon) in [
+        (40.0, -74.0),
+        (40.0, -73.99),
+        (40.01, -73.99),
+        (40.01, -74.0),
+      ])
+        LatLonDto(lat: lat + dLat, lon: lon + dLon),
+    ];
+  }
+
+  /// When set, [setCm93Offset] throws this.
+  Object? cm93OffsetError;
+
+  @override
+  Future<void> setCm93Offset(String key, double eastM, double northM) async {
+    cm93OffsetCalls.add((key, eastM, northM));
+    final e = cm93OffsetError;
+    if (e != null) throw e;
+  }
+
   /// Every [s52Colours] and [s52Atlas] call, by mode.
   final s52ColourRequests = <ColourModeDto>[];
   final s52AtlasRequests = <ColourModeDto>[];

@@ -50,6 +50,18 @@ abstract class EngineApi {
     double pxPerMm,
   );
 
+  /// The outline of the CM93 area [key] as it would lie with the offset
+  /// ([eastM], [northM]) metres; null when the area is not known.
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  );
+
+  /// Saves the offset of the CM93 area [key], in metres east and north
+  /// (each within ±10,000). Throws when it cannot be saved.
+  Future<void> setCm93Offset(String key, double eastM, double northM);
+
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
 
@@ -378,6 +390,17 @@ class BridgeEngineApi extends EngineApi {
     radiusPx: radiusPx,
     pxPerMm: pxPerMm,
   );
+
+  @override
+  Future<List<LatLonDto>?> cm93AreaOutline(
+    String key,
+    double eastM,
+    double northM,
+  ) => _engine.cm93AreaOutline(key: key, eastM: eastM, northM: northM);
+
+  @override
+  Future<void> setCm93Offset(String key, double eastM, double northM) =>
+      _engine.setCm93Offset(key: key, eastM: eastM, northM: northM);
 
   @override
   Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);

@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -62,6 +62,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   });
 
   MobClearReportDto clearMob();
+
+  /// The outline of the CM93 area `key` with the offset (`east_m`,
+  /// `north_m`) applied; null when the area is not known. Async: it may
+  /// load a cell.
+  Future<List<LatLonDto>?> cm93AreaOutline({
+    required String key,
+    required double eastM,
+    required double northM,
+  });
 
   /// Save a hand-made copy of an automatic group. An unknown id is
   /// InvalidInput.
@@ -312,6 +321,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double lon,
   });
 
+  /// Saves the offset of the CM93 area `key`, ground metres.
+  Future<void> setCm93Offset({
+    required String key,
+    required double eastM,
+    required double northM,
+  });
+
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
   void setManualVariation({double? varDeg});
@@ -518,6 +534,9 @@ class CellSummaryDto {
   final int? scale;
   final String? warning;
 
+  /// For a CM93 cell: "CM93 (not official), {level} {cell}, {year}".
+  final String? sourceLabel;
+
   const CellSummaryDto({
     required this.name,
     required this.edition,
@@ -525,6 +544,7 @@ class CellSummaryDto {
     required this.issueDate,
     this.scale,
     this.warning,
+    this.sourceLabel,
   });
 
   @override
@@ -534,7 +554,8 @@ class CellSummaryDto {
       update.hashCode ^
       issueDate.hashCode ^
       scale.hashCode ^
-      warning.hashCode;
+      warning.hashCode ^
+      sourceLabel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -546,7 +567,8 @@ class CellSummaryDto {
           update == other.update &&
           issueDate == other.issueDate &&
           scale == other.scale &&
-          warning == other.warning;
+          warning == other.warning &&
+          sourceLabel == other.sourceLabel;
 }
 
 /// A chart file or folder that could not be read.
@@ -631,6 +653,10 @@ class ChartInfoDto {
   /// Chart scale as 1:N; the base map uses the largest u32.
   final int scale;
 
+  /// For a CM93 set: how many of its areas have a position offset. 0 for
+  /// every other chart.
+  final int adjustedAreas;
+
   const ChartInfoDto({
     required this.path,
     required this.name,
@@ -640,6 +666,7 @@ class ChartInfoDto {
     required this.north,
     required this.east,
     required this.scale,
+    this.adjustedAreas = 0,
   });
 
   @override
@@ -651,7 +678,8 @@ class ChartInfoDto {
       west.hashCode ^
       north.hashCode ^
       east.hashCode ^
-      scale.hashCode;
+      scale.hashCode ^
+      adjustedAreas.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -665,7 +693,8 @@ class ChartInfoDto {
           west == other.west &&
           north == other.north &&
           east == other.east &&
-          scale == other.scale;
+          scale == other.scale &&
+          adjustedAreas == other.adjustedAreas;
 }
 
 enum ChartKindDto {
@@ -675,6 +704,9 @@ enum ChartKindDto {
 
   /// An S-57 vector chart (ENC base cell).
   enc,
+
+  /// A CM93 chart set (not official).
+  cm93,
 }
 
 /// One chart object under a point. `class_acronym` is the object class
@@ -688,6 +720,9 @@ class ChartObjectDto {
   final List<ObjectAttributeDto> attributes;
   final String? text;
 
+  /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
+  final int? areaIndex;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -695,6 +730,7 @@ class ChartObjectDto {
     required this.prim,
     required this.attributes,
     this.text,
+    this.areaIndex,
   });
 
   @override
@@ -704,7 +740,8 @@ class ChartObjectDto {
       name.hashCode ^
       prim.hashCode ^
       attributes.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      areaIndex.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -716,7 +753,58 @@ class ChartObjectDto {
           name == other.name &&
           prim == other.prim &&
           attributes == other.attributes &&
-          text == other.text;
+          text == other.text &&
+          areaIndex == other.areaIndex;
+}
+
+/// A CM93 data area: the unit a position offset is saved for. `wgs_east_m`
+/// and `wgs_north_m` are the chart's own WGS 84 shift, null when it gives
+/// none; it is shown, not applied.
+class Cm93AreaDto {
+  final String key;
+  final String label;
+  final int scale;
+  final int year;
+  final double eastM;
+  final double northM;
+  final double? wgsEastM;
+  final double? wgsNorthM;
+
+  const Cm93AreaDto({
+    required this.key,
+    required this.label,
+    required this.scale,
+    required this.year,
+    required this.eastM,
+    required this.northM,
+    this.wgsEastM,
+    this.wgsNorthM,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      label.hashCode ^
+      scale.hashCode ^
+      year.hashCode ^
+      eastM.hashCode ^
+      northM.hashCode ^
+      wgsEastM.hashCode ^
+      wgsNorthM.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Cm93AreaDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          label == other.label &&
+          scale == other.scale &&
+          year == other.year &&
+          eastM == other.eastM &&
+          northM == other.northM &&
+          wgsEastM == other.wgsEastM &&
+          wgsNorthM == other.wgsNorthM;
 }
 
 enum ColourModeDto { day, dusk, night }
@@ -1493,10 +1581,13 @@ class ObjectsAtDto {
   final CellSummaryDto? cell;
   final List<ChartObjectDto> objects;
 
-  const ObjectsAtDto({this.cell, required this.objects});
+  /// The CM93 areas the objects refer to (by `area_index`).
+  final List<Cm93AreaDto> areas;
+
+  const ObjectsAtDto({this.cell, required this.objects, this.areas = const []});
 
   @override
-  int get hashCode => cell.hashCode ^ objects.hashCode;
+  int get hashCode => cell.hashCode ^ objects.hashCode ^ areas.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1504,7 +1595,8 @@ class ObjectsAtDto {
       other is ObjectsAtDto &&
           runtimeType == other.runtimeType &&
           cell == other.cell &&
-          objects == other.objects;
+          objects == other.objects &&
+          areas == other.areas;
 }
 
 class PositionFixDto {

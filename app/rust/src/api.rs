@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Engine,
+    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo, Engine,
     EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, MarkItem,
     MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, ObjectAttribute,
     ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
@@ -402,8 +402,11 @@ pub enum ChartKindDto {
     Basemap,
     /// An S-57 vector chart (ENC base cell).
     Enc,
+    /// A CM93 chart set (not official).
+    Cm93,
 }
 
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ChartInfoDto {
     pub path: String,
@@ -415,6 +418,16 @@ pub struct ChartInfoDto {
     pub east: f64,
     /// Chart scale as 1:N; the base map uses the largest u32.
     pub scale: u32,
+    /// For a CM93 set: how many of its areas have a position offset. 0 for
+    /// every other chart.
+    #[frb(default = 0)]
+    pub adjusted_areas: u32,
+}
+
+/// `adjusted_areas` for a chart: only a CM93 set has any; `count` is not
+/// called for other charts.
+fn adjusted_areas_of(kind: ChartKind, count: impl FnOnce() -> u32) -> u32 {
+    if kind == ChartKind::Cm93 { count() } else { 0 }
 }
 
 impl From<ChartInfo> for ChartInfoDto {
@@ -426,15 +439,15 @@ impl From<ChartInfo> for ChartInfoDto {
                 ChartKind::Bsb => ChartKindDto::Bsb,
                 ChartKind::MbTiles => ChartKindDto::MbTiles,
                 ChartKind::Basemap => ChartKindDto::Basemap,
-                // A CM93 set is a vector chart; it gets its own DTO kind when
-                // the catalog and the app list it (a later task).
-                ChartKind::Enc | ChartKind::Cm93 => ChartKindDto::Enc,
+                ChartKind::Enc => ChartKindDto::Enc,
+                ChartKind::Cm93 => ChartKindDto::Cm93,
             },
             south: c.bounds.south,
             west: c.bounds.west,
             north: c.bounds.north,
             east: c.bounds.east,
             scale: c.scale,
+            adjusted_areas: 0,
         }
     }
 }
@@ -578,6 +591,8 @@ pub struct ChartObjectDto {
     pub prim: String,
     pub attributes: Vec<ObjectAttributeDto>,
     pub text: Option<String>,
+    /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
+    pub area_index: Option<u32>,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -594,6 +609,7 @@ impl From<ChartObject> for ChartObjectDto {
             .to_string(),
             attributes: o.attributes.into_iter().map(Into::into).collect(),
             text: o.text,
+            area_index: o.area.and_then(|i| u32::try_from(i).ok()),
         }
     }
 }
@@ -609,6 +625,8 @@ pub struct CellSummaryDto {
     pub issue_date: String,
     pub scale: Option<u32>,
     pub warning: Option<String>,
+    /// For a CM93 cell: "CM93 (not official), {level} {cell}, {year}".
+    pub source_label: Option<String>,
 }
 
 impl From<CellSummary> for CellSummaryDto {
@@ -620,15 +638,50 @@ impl From<CellSummary> for CellSummaryDto {
             issue_date: c.issue_date,
             scale: c.scale,
             warning: c.warning,
+            source_label: c.source_label,
+        }
+    }
+}
+
+/// A CM93 data area: the unit a position offset is saved for. `wgs_east_m`
+/// and `wgs_north_m` are the chart's own WGS 84 shift, null when it gives
+/// none; it is shown, not applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cm93AreaDto {
+    pub key: String,
+    pub label: String,
+    pub scale: u32,
+    pub year: u32,
+    pub east_m: f64,
+    pub north_m: f64,
+    pub wgs_east_m: Option<f64>,
+    pub wgs_north_m: Option<f64>,
+}
+
+impl From<Cm93AreaInfo> for Cm93AreaDto {
+    fn from(a: Cm93AreaInfo) -> Self {
+        Cm93AreaDto {
+            key: a.key,
+            label: a.label,
+            scale: a.scale,
+            year: a.year,
+            east_m: a.east_m,
+            north_m: a.north_m,
+            wgs_east_m: a.wgs_shift_m.map(|(e, _)| e),
+            wgs_north_m: a.wgs_shift_m.map(|(_, n)| n),
         }
     }
 }
 
 /// What a tap on a vector chart finds; `cell` is null when nothing was.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ObjectsAtDto {
     pub cell: Option<CellSummaryDto>,
     pub objects: Vec<ChartObjectDto>,
+    /// The CM93 areas the objects refer to (by `area_index`).
+    #[frb(default = "const []")]
+    pub areas: Vec<Cm93AreaDto>,
 }
 
 impl From<ObjectsAt> for ObjectsAtDto {
@@ -636,6 +689,7 @@ impl From<ObjectsAt> for ObjectsAtDto {
         ObjectsAtDto {
             cell: o.cell.map(Into::into),
             objects: o.objects.into_iter().map(Into::into).collect(),
+            areas: o.areas.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1609,7 +1663,41 @@ impl DhruvaEngine {
 
     #[frb(sync)]
     pub fn charts(&self) -> Vec<ChartInfoDto> {
-        self.engine.charts().into_iter().map(Into::into).collect()
+        self.engine
+            .charts()
+            .into_iter()
+            .map(|c| {
+                let adjusted =
+                    adjusted_areas_of(c.kind, || self.engine.cm93_adjusted_areas(&c.path));
+                let mut d = ChartInfoDto::from(c);
+                d.adjusted_areas = adjusted;
+                d
+            })
+            .collect()
+    }
+
+    /// The outline of the CM93 area `key` with the offset (`east_m`,
+    /// `north_m`) applied; null when the area is not known. Async: it may
+    /// load a cell.
+    pub fn cm93_area_outline(
+        &self,
+        key: String,
+        east_m: f64,
+        north_m: f64,
+    ) -> Option<Vec<LatLonDto>> {
+        self.engine
+            .cm93_area_outline(&key, east_m, north_m)
+            .map(|v| v.into_iter().map(Into::into).collect())
+    }
+
+    /// Saves the offset of the CM93 area `key`, ground metres.
+    pub fn set_cm93_offset(
+        &self,
+        key: String,
+        east_m: f64,
+        north_m: f64,
+    ) -> Result<(), BridgeError> {
+        Ok(self.engine.set_cm93_offset(&key, east_m, north_m)?)
     }
 
     #[frb(sync)]
@@ -2445,6 +2533,37 @@ impl DhruvaEngine {
 mod tests {
     use super::*;
     use dhruva_engine::{CauseState, MobActive};
+
+    #[test]
+    fn adjusted_areas_only_for_cm93() {
+        for k in [
+            ChartKind::Bsb,
+            ChartKind::MbTiles,
+            ChartKind::Basemap,
+            ChartKind::Enc,
+        ] {
+            assert_eq!(adjusted_areas_of(k, || panic!("asked for {k:?}")), 0);
+        }
+        assert_eq!(adjusted_areas_of(ChartKind::Cm93, || 3), 3);
+    }
+
+    #[test]
+    fn cm93_area_wgs_shift_splits_and_none_stays_none() {
+        let mut a = Cm93AreaInfo {
+            key: "s|1".into(),
+            label: "D 1".into(),
+            scale: 100_000,
+            year: 2015,
+            east_m: 1.0,
+            north_m: -2.0,
+            wgs_shift_m: Some((4.0, -5.0)),
+        };
+        let d = Cm93AreaDto::from(a.clone());
+        assert_eq!((d.wgs_east_m, d.wgs_north_m), (Some(4.0), Some(-5.0)));
+        a.wgs_shift_m = None;
+        let d = Cm93AreaDto::from(a);
+        assert_eq!((d.wgs_east_m, d.wgs_north_m), (None, None));
+    }
 
     #[test]
     fn unknown_poor_accuracy_is_none() {
