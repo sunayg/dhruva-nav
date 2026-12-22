@@ -177,9 +177,24 @@ that offers a bad id or name in `init` is stopped at load (no strike). For
 a chart whose `x` axis is `time`. The app shows them in the user's time zone.
 On a `distance-nm` axis the x values are nautical miles.
 
-**Reserved interfaces.** `fields` and `chart-query` are `@unstable` and not
-in the API yet. A plugin that imports one is refused at load ("does not fit
-the host"; stopped, no strike) until that interface is released.
+**Coming in a later version.** Two interfaces are written down but not
+released: `fields` (gridded data such as wind and waves, published by one
+plugin and read by another) and `chart-query` (land and depth checks along
+legs). They are `@unstable`, so a plugin that imports either is **refused at
+load** ("does not fit the host"; stopped, no strike) until the interface is
+released. Their shapes are fixed in `reserved.wit`; read the comments there.
+The main limits:
+
+- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 240 time
+  steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
+  are -180 to 180; data across the antimeridian goes in as two parts. The
+  engine says who published a field, not the plugin. You make one call; the
+  host splits a big one for you.
+- `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
+  cells a `safety-mask` call. Each leg is checked along the **great
+  circle** between its two ends, not a straight line on the chart. Worst
+  answer wins (land, shallow, unknown, clear); depths are chart depths with
+  no tide; `unknown` is never `clear`.
 
 ## The manifest, `plugin.toml`
 

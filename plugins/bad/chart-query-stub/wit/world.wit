@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A plugin world that also imports the reserved, unstable `chart-query`
+// interface. Stage 4 hosts refuse it at load.
+package dhruva:chart-query-stub-test;
+
+world chart-query-stub {
+    include dhruva:plugin/plugin@0.1.0;
+    import dhruva:plugin/chart-query@0.1.0;
+}

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "fields-stub"
+description = "Stub that publishes and reads a field through the unstable fields interface; it only has to build (the host refuses it at load in stage 4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "=0.64.1", default-features = false, features = ["macros", "realloc", "std"] }

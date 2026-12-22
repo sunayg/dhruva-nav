@@ -39,3 +39,6 @@ For the host's tests. Each does one thing, and nothing else.
 | `tcp-connect` | tries a TCP connection; the host must refuse | `run-command("go")` |
 | `fs-open` | opens the file named by `path` and reads it; refused without a data folder | `run-command("go")` |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
+| `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
+| `fields-stub` | publishes a field, samples it and reads its grid (`fields`, stage 5); only has to build, the host refuses it at load | load |
+| `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |

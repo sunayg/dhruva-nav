@@ -6,6 +6,42 @@
 
 /// Fields: gridded data such as wind and waves (spec §7.5, §9.3).
 /// Permission `fields-read` to read other plugins' fields. Stage 5.
+///
+/// Shapes are fixed here for 1.0; after the freeze an existing enum,
+/// variant or record never changes (spec §7.1).
+///
+/// **Grids.** A grid is a regular lat/lon grid of *points* (not cells).
+/// `columns >= 2`, `rows >= 2`. Point (row 0, column 0) is the north-west
+/// corner (`north-deg`, `west-deg`); rows run north to south, columns
+/// west to east; the last point sits on `south-deg` and `east-deg`. So the
+/// spacing is `(east-deg - west-deg) / (columns - 1)` and
+/// `(north-deg - south-deg) / (rows - 1)`. `values` is row-major. A vector
+/// quantity has `2 * columns * rows` values: all u values, then all v.
+/// NaN means "no data". All times are UTC milliseconds.
+///
+/// **Longitudes and the antimeridian.** Longitudes are -180 to 180 and
+/// `west-deg < east-deg` always; a grid never wraps. Data that crosses
+/// 180° is published as two fields, `part` 0 (the side with the smaller
+/// longitudes, ending at 180) and `part` 1 (the side starting at -180), with the same
+/// `dataset`, `quantity` and `level`. The engine joins parts when it draws or samples. `read-grid`
+/// takes an area that does not wrap either; a reader whose area crosses
+/// 180° makes two calls. A point at 180 and one at -180 are the same
+/// place.
+///
+/// **Who publishes.** The plugin never says who it is: the engine stamps
+/// the publisher on every field, and a plugin cannot publish as another.
+///
+/// **Limits** (an over-limit call returns `too-large` or `invalid-input`;
+/// nothing is stored): at most 64 fields a plugin; at most 4,000,000 points
+/// in a grid; at most 240 time steps a field; at most 128 MiB of grid data
+/// a plugin in the store (64 MiB on Android); at most 10,000 points and 16
+/// fields in one `sample`. All grids of one field have the same area,
+/// `columns` and `rows`, one grid per entry of `valid-times-ms`, in order.
+///
+/// **Big calls.** The guest always makes one call. A call whose
+/// message would pass `MAX_HOST_MSG_BODY` (about 1.9 MiB) is split into
+/// parts by the host and put together again by the engine, and a big reply
+/// comes back the same way. Only the limits above bound a call.
 @unstable(feature = fields)
 interface fields {
     @unstable(feature = fields)
@@ -20,74 +56,219 @@ interface fields {
     }
 
     @unstable(feature = fields)
-    /// Scalar, or a vector field as u (towards east) and v (towards north)
-    /// in m/s.
-    enum field-shape {
-        scalar,
-        vector-uv,
+    /// What a field holds, with its fixed unit. Wave directions are the
+    /// direction the waves come *from*, in degrees true, 0 to 360 (as GRIB
+    /// gives it); the engine interpolates them as angles. Wind and current
+    /// are vectors (`wind-ms`, `current-ms`): u towards
+    /// east, v towards north. Magnetic values are never stored.
+    ///
+    /// Vector quantities: `wind-ms` and `current-ms`. All others are
+    /// scalars.
+    enum field-quantity {
+        /// Wind u/v, m/s. Usually at `height-m(10)`.
+        wind-ms,
+        /// Wind gust, m/s.
+        gust-ms,
+        /// Mean sea level pressure, Pa.
+        pressure-msl-pa,
+        /// Surface current u/v, m/s.
+        current-ms,
+        /// Significant wave height of the total sea, m.
+        wave-height-m,
+        /// Mean direction of the total sea, degrees true, coming from.
+        wave-dir-mean-from-deg,
+        /// Peak direction of the total sea, degrees true, coming from.
+        wave-dir-peak-from-deg,
+        /// Mean period of the total sea, s.
+        wave-period-mean-s,
+        /// Peak period of the total sea, s.
+        wave-period-peak-s,
+        /// Wind-sea significant height, m.
+        wind-wave-height-m,
+        /// Wind-sea direction, degrees true, coming from.
+        wind-wave-dir-from-deg,
+        /// Wind-sea period, s.
+        wind-wave-period-s,
+        /// Swell significant height, m.
+        swell-height-m,
+        /// Swell direction, degrees true, coming from.
+        swell-dir-from-deg,
+        /// Swell period, s.
+        swell-period-s,
+        /// Rain rate, kg m^-2 s^-1 (1 kg m^-2 s^-1 = 3600 mm/h). A plugin
+        /// whose source gives accumulated rain turns it into a rate.
+        rain-rate-kg-m2-s,
+        /// Air temperature, K. Usually at `height-m(2)`.
+        air-temperature-k,
+        /// Sea surface temperature, K.
+        sea-temperature-k,
+        /// Convective available potential energy, J/kg.
+        cape-j-kg,
+        /// Total cloud cover, percent 0 to 100.
+        cloud-cover-pct,
     }
 
     @unstable(feature = fields)
-    /// Fixed now so GRIB and routing agree. All times are UTC. NaN means
-    /// "no data".
+    /// Where in the air a value is. Fixed now so 10 m wind and 2 m
+    /// temperature are told apart from other heights.
+    variant field-level {
+        /// At the surface or sea level (pressure, waves, sea
+        /// temperature, current, rain).
+        surface,
+        /// Metres above the surface (10 m wind, 2 m air).
+        height-m(f64),
+        /// A pressure level, hPa (for example 500).
+        level-hpa(f64),
+    }
+
+    @unstable(feature = fields)
+    /// What a plugin gives when it publishes. Identity of a field inside
+    /// one plugin: (`dataset`, `quantity`, `level`, `part`).
     record field-meta {
-        id: string,
-        quantity: string,
-        shape: field-shape,
-        /// Model run time and the valid time of each step.
+        /// Groups the fields of one file or one download (one model run).
+        /// A plugin-chosen id, at most 64 bytes of ASCII letters, digits,
+        /// `.`, `-` and `_`.
+        dataset: string,
+        quantity: field-quantity,
+        level: field-level,
+        /// 0, or 1 for the eastern part of data that crosses 180°.
+        part: u8,
+        /// Model run time (UTC ms).
         run-time-ms: s64,
+        /// The valid time of each grid, ascending.
         valid-times-ms: list<s64>,
-        /// The publishing plugin and the model name.
-        publisher: string,
+        /// The model or source name, for example "GFS 0.25°".
         source: string,
     }
 
     @unstable(feature = fields)
+    /// What `list-fields` returns for a field: its metadata and what the
+    /// engine added.
+    record field-info {
+        /// Made by the engine; stable until the field is removed or
+        /// replaced.
+        id: string,
+        /// Stamped by the engine: the plugin id that published it.
+        publisher: string,
+        meta: field-meta,
+        area: bbox,
+        columns: u32,
+        rows: u32,
+    }
+
+    @unstable(feature = fields)
     record grid {
-        bbox: bbox,
+        area: bbox,
         columns: u32,
         rows: u32,
         /// Row-major, `columns * rows` values (twice that for vectors:
-        /// u, then v).
+        /// u, then v), f32.
         values: list<f32>,
     }
 
-    list-fields: func() -> result<list<field-meta>, host-error>;
-    publish: func(meta: field-meta, data: list<grid>) -> result<_, host-error>;
+    /// Every field the plugin may see: its own, and with `fields-read`
+    /// those of other plugins. No silent winner: when two plugins publish
+    /// the same quantity the list shows both.
+    list-fields: func() -> result<list<field-info>, host-error>;
 
-    /// Samples in batches: one value per point.
+    /// Stores a new field and returns its id. `invalid-input` if the
+    /// identity already exists (use `replace`). One grid per valid time.
+    publish: func(meta: field-meta, data: list<grid>) -> result<string, host-error>;
+
+    /// Replaces the data of a field the plugin published, keeping its id.
+    /// Plugins that read it get a `field-replaced` time event.
+    replace: func(field-id: string, meta: field-meta, data: list<grid>) -> result<_, host-error>;
+
+    /// Removes a field the plugin published. Readers get `field-dropped`.
+    remove: func(field-id: string) -> result<_, host-error>;
+
+    /// Removes every field of a dataset the plugin published.
+    remove-dataset: func(dataset: string) -> result<_, host-error>;
+
+    /// Samples in batches at one chart time: bilinear in space, linear in
+    /// time between the two nearest steps. The result has one entry per
+    /// field id, in order. Each entry has one value per point (vector
+    /// fields: two, u then v, per point: `u0, v0, u1, v1, ...`). NaN means
+    /// no data (outside the area or the time range).
     sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
 
-    /// Copies a grid into the plugin once, so a routing run samples it in
-    /// its own memory.
+    /// Copies the grids of a field that fall in `area` and between
+    /// `from-ms` and `to-ms` (inclusive) into the plugin once, so a
+    /// routing run samples them in its own memory. Each grid is cut to the
+    /// source points inside `area`.
     read-grid: func(field-id: string, area: bbox, from-ms: s64, to-ms: s64) -> result<list<grid>, host-error>;
 }
 
 /// Land and depth checks along segments, in batches (spec §7.5).
 /// Permission `chart-query`. Stage 5.
+///
+/// **Rules for every call here:**
+/// - The worst class wins along a segment: `land`, then `shallow`, then
+///   `unknown`, then `clear`.
+/// - Depths are chart depths (chart datum). The tide is not added; this
+///   errs on the safe side.
+/// - Land is checked against the finest vector chart on the device that
+///   covers each part, with its exact shapes (not a grid).
+/// - A coast covered only by the built-in base map is coarse: it gets a
+///   clearance of at least 2 nm (or `clearance-m` if that is more). A
+///   segment that comes within that of base-map land is `land`; one that
+///   stays off it is `unknown` (the base map has no depths), never
+///   `clear`.
+/// - Every point is latitude -90 to 90, longitude -180 to 180.
+/// - At most 10,000 segments a call to `check-segments` and at most
+///   4,000,000 cells a call to `safety-mask`; more is `too-large`.
+/// - Only the charts on this device are checked: an old edition, a missing
+///   chart or an uncharted danger is not seen. Not for primary navigation.
 @unstable(feature = chart-query)
 interface chart-query {
     @unstable(feature = chart-query)
     use types.{lat-lon, host-error};
 
     @unstable(feature = chart-query)
+    /// A leg from `from` to `to`. It runs along the **great circle**
+    /// between the two points, not along a straight line on the chart (on
+    /// a 200 nm leg at 60°N the two paths differ by about 2.5 nm). A
+    /// segment across the antimeridian is fine. Endpoints that are exactly
+    /// opposite are `invalid-input`.
     record segment {
         %from: lat-lon,
         to: lat-lon,
     }
 
     @unstable(feature = chart-query)
-    /// `unknown` means no vector chart with depths there. It is never
-    /// reported as `clear`; the plugin must show it to the user.
-    enum segment-class {
-        land,
-        shallow,
-        clear,
-        unknown,
+    /// How close to a danger the check keeps, and how deep the water must
+    /// be.
+    record check-options {
+        /// Water shallower than this (m, chart datum) is `shallow`.
+        min-depth-m: f64,
+        /// Distance kept from land and from dangers shallower than
+        /// `min-depth-m`, in metres. 0 or more.
+        clearance-m: f64,
     }
 
     @unstable(feature = chart-query)
-    record land-mask-area {
+    /// Worst first. `unknown` means no vector chart with depths covers
+    /// some part of the segment. It is never reported as `clear`; the
+    /// plugin must show it to the user.
+    enum segment-class {
+        land,
+        shallow,
+        unknown,
+        clear,
+    }
+
+    @unstable(feature = chart-query)
+    record segment-result {
+        class: segment-class,
+        /// For `land`, `shallow` and `unknown`: the first point, going
+        /// from `from` along the great circle, where the segment fails
+        /// (where land is met or too-shallow water starts, or where the
+        /// chart has no depths). `none` for `clear`.
+        first-fail: option<lat-lon>,
+    }
+
+    @unstable(feature = chart-query)
+    record mask-area {
         south-deg: f64,
         west-deg: f64,
         north-deg: f64,
@@ -95,20 +276,49 @@ interface chart-query {
     }
 
     @unstable(feature = chart-query)
-    record land-grid {
-        area: land-mask-area,
+    /// The value of one safety-mask cell (2 bits). 3 is never used.
+    enum mask-cell {
+        /// All water, all charted, deeper than the asked depth, clear of
+        /// dangers by the clearance: a segment inside open cells needs no
+        /// call to `check-segments`.
+        open,
+        /// Land (or inside the clearance of it).
+        land,
+        /// Anything else: shallow, a danger, no depth data, base-map
+        /// coast. Needs the exact check.
+        check,
+    }
+
+    @unstable(feature = chart-query)
+    /// A coarse grid for fast first checks. The mask only says where no
+    /// check is needed; it never decides that a segment is clear or hits
+    /// land: a segment that touches a `land` or `check` cell goes to
+    /// `check-segments`.
+    record safety-grid {
+        area: mask-area,
         cell-deg: f64,
         columns: u32,
         rows: u32,
-        /// One bit per cell, row-major, 1 = land.
-        bits: list<u8>,
+        /// 2 bits a cell (see `mask-cell`), row-major, row 0 the
+        /// northernmost, column 0 the westernmost, 4 cells a byte with
+        /// the first cell in the lowest 2 bits. `ceil(columns * rows / 4)`
+        /// bytes. A cell is `open` only if every point of it is open.
+        cells: list<u8>,
     }
 
-    /// At most 10,000 segments a call.
-    check-segments: func(segments: list<segment>, min-depth-m: f64) -> result<list<segment-class>, host-error>;
+    /// Checks up to 10,000 segments, one result each, in order.
+    check-segments: func(segments: list<segment>, options: check-options) -> result<list<segment-result>, host-error>;
 
-    /// A coarse land grid the plugin can keep for fast first checks.
-    land-mask: func(area: land-mask-area, cell-deg: f64) -> result<land-grid, host-error>;
+    /// A safety mask over `area` (west < east, no antimeridian crossing;
+    /// make two calls for that) with square cells of `cell-deg`. `columns`
+    /// and `rows` are the area's width and height over `cell-deg`, rounded
+    /// up. Cells over 4,000,000 are `too-large`. Takes the same options
+    /// as `check-segments`, so `open` agrees with the check.
+    safety-mask: func(area: mask-area, cell-deg: f64, options: check-options) -> result<safety-grid, host-error>;
+
+    /// The chart's S-52 safety depth in metres, as the user set it, so a
+    /// route check and the safety contour on screen agree.
+    safety-depth-m: func() -> result<f64, host-error>;
 }
 
 /// Chart time events (the time bar, stage 5). A new interface, so the

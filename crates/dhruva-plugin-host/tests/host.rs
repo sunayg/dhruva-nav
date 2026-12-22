@@ -415,6 +415,16 @@ fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
         .load("org.test.fields", "needs-fields")
         .expect_err("a plugin that needs `fields` does not load");
     assert!(text.contains("dhruva:plugin/fields"), "{text}");
+    // The stage 5 stubs (publish and read a field; check segments) are
+    // refused the same way.
+    let text = h
+        .load("org.test.fields2", "fields-stub")
+        .expect_err("the fields stub does not load");
+    assert!(text.contains("dhruva:plugin/fields"), "{text}");
+    let text = h
+        .load("org.test.cq", "chart-query-stub")
+        .expect_err("the chart-query stub does not load");
+    assert!(text.contains("dhruva:plugin/chart-query"), "{text}");
     h.load("org.test.rings", "range-rings").expect("loads");
     h.call(1, "org.test.rings", event_paused());
     assert_eq!(h.wait_done(1, S(5)).expect("answers"), Ok(CallOutput::Done));
