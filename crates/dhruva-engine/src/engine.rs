@@ -416,6 +416,12 @@ struct Core {
     sim: Option<Simulator>,
     follower: Option<RouteFollower>,
     follow_status: Option<FollowStatus>,
+    /// The last `follow` value tried for the safety file (saved or not): a
+    /// new one is written only when the state differs, so a failed save is
+    /// tried again at the next change, not at every fix.
+    follow_last: Option<String>,
+    /// A note about a route that came back after a restart.
+    follow_note: Option<String>,
     recording: Option<Recording>,
     mob: MobWatch,
     /// Last MOB state sent as an event.
@@ -1463,6 +1469,7 @@ impl Engine {
 
         let sidecar = cfg.data_dir.join(mob_sidecar::SIDECAR_FILE);
         let restored = restore_mob(&safety, &sidecar, now)?;
+        let follow = restore_follow(&mut safety, restored.watch.is_active())?;
 
         let recording = match store.get_setting(KEY_RECORDING)? {
             Some(s) => match Uuid::parse_str(&s) {
@@ -1622,13 +1629,15 @@ impl Engine {
                 sim_latched_out: false,
                 anchor_restore_error,
                 sim: None,
-                follower: None,
+                follower: follow.follower,
                 follow_status: None,
+                follow_last: follow.last,
+                follow_note: follow.note,
                 recording,
                 mob_sent: MobState::Inactive,
                 mob_sim_latched_out: false,
                 device_since_sim_start: false,
-                suspended: None,
+                suspended: follow.suspended,
                 mob_var: None,
                 mob_track_seq,
                 // Restored from the old backup file: not in the safety file yet.
@@ -1766,6 +1775,7 @@ impl Engine {
         inner
             .tides
             .start(&DataSettings(&inner.data), tide_notify(&inner));
+        check_followed_route_exists(&inner);
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
@@ -3213,6 +3223,9 @@ impl Engine {
         }
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
         core.follow_status = None;
+        core.follow_note = None;
+        core.follow_last = None;
+        save_follow(&mut core);
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
@@ -3288,6 +3301,9 @@ impl Engine {
         // The safety save comes last, with a short wait for a busy file. A
         // failed save is sent again with its error and retried by the tick.
         // The track start is only queued for main, so it cannot fail.
+        if suspended_now {
+            suspend_saved_follow(&mut core);
+        }
         self.inner.save_mob(&mut core, now);
         self.inner.send_mob(&mut core, now, false);
         self.inner.start_mob_track(&mut core, now);
@@ -3440,13 +3456,19 @@ impl Engine {
         let follower = core.suspended.take().ok_or(EngineError::NotFound)?;
         core.follower = Some(follower);
         core.follow_status = None;
+        resume_saved_follow(&mut core);
         self.inner.emit(EngineEvent::Follow(None));
         Ok(())
     }
 
     /// Drop the route the MOB suspended.
     pub fn discard_suspended_route(&self) {
-        lock(&self.inner.core).suspended = None;
+        let mut core = lock(&self.inner.core);
+        if core.suspended.take().is_some()
+            && let Err(e) = core.safety.delete(KEY_FOLLOW_SUSPENDED)
+        {
+            eprintln!("dhruva: could not forget the suspended route: {e}");
+        }
     }
 
     pub fn mob_state(&self) -> MobState {
@@ -3518,18 +3540,31 @@ impl Engine {
 
     pub fn deactivate_route(&self) {
         let mut core = lock(&self.inner.core);
-        core.follower = None;
+        // A failed delete is only logged: following stops either way.
+        if core.follower.take().is_some()
+            && let Err(e) = core.safety.delete(KEY_FOLLOW)
+        {
+            eprintln!("dhruva: could not forget the followed route: {e}");
+        }
         core.follow_status = None;
+        core.follow_note = None;
+        core.follow_last = None;
         self.inner.emit(EngineEvent::Follow(None));
     }
 
-    /// Id of the route being followed, if any. Survives no restart: the
-    /// follower itself is not stored.
+    /// Id of the route being followed, if any. A copy of the route is kept
+    /// in the safety file, so following comes back after a restart.
     pub fn active_route_id(&self) -> Option<Uuid> {
         lock(&self.inner.core)
             .follower
             .as_ref()
             .map(RouteFollower::route_id)
+    }
+
+    /// A note about a followed route that came back after a restart, until
+    /// `deactivate_route` or a new `activate_route`.
+    pub fn follow_note(&self) -> Option<String> {
+        lock(&self.inner.core).follow_note.clone()
     }
 
     pub fn follow_status(&self) -> Option<FollowStatus> {
@@ -4039,6 +4074,7 @@ impl Inner {
             core.follow_status = Some(st.clone());
             self.emit(EngineEvent::Follow(Some(st)));
         }
+        save_follow(core);
         record_track_point(core, &self.tracks, &fix);
     }
 
@@ -4426,6 +4462,163 @@ fn state_lost_text(key: &str) -> String {
     format!(
         "{MOB_STATE_LOST_TEXT} (an older copy in {KEY_MOB_UNREADABLE} was not overwritten; this one is in {key})"
     )
+}
+
+/// Save the followed route's state under `core`, if it changed since the
+/// last try. Only the safety file is touched. A failure is logged and the
+/// save is tried again at the next change; following goes on.
+fn save_follow(core: &mut Core) {
+    let Some(f) = core.follower.as_ref() else {
+        return;
+    };
+    let json = match serde_json::to_string(&f.saved()) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("dhruva: cannot save the followed route: {e}");
+            return;
+        }
+    };
+    if core.follow_last.as_deref() == Some(json.as_str()) {
+        return;
+    }
+    if let Err(e) = core.safety.set(KEY_FOLLOW, &json) {
+        eprintln!("dhruva: could not save the followed route (will retry at the next change): {e}");
+    }
+    core.follow_last = Some(json);
+}
+
+/// The MOB's first press: `follow` moves to `follow_suspended` in one
+/// write. If that fails (logged), a `follow` left in the file is read as
+/// suspended on the next open while a MOB is saved.
+fn suspend_saved_follow(core: &mut Core) {
+    let Some(f) = core.suspended.as_ref() else {
+        return;
+    };
+    let json = match serde_json::to_string(&f.saved()) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("dhruva: cannot save the suspended route: {e}");
+            return;
+        }
+    };
+    if let Err(e) = core
+        .safety
+        .write(&[(KEY_FOLLOW_SUSPENDED, json.as_str())], &[KEY_FOLLOW])
+    {
+        eprintln!("dhruva: could not save the suspended route: {e}");
+    }
+    core.follow_last = None;
+}
+
+/// Resume after a MOB: `follow_suspended` moves back to `follow` in one
+/// write. A failure is logged; following goes on and the next change saves.
+fn resume_saved_follow(core: &mut Core) {
+    core.follow_last = None;
+    let Some(f) = core.follower.as_ref() else {
+        return;
+    };
+    let json = match serde_json::to_string(&f.saved()) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("dhruva: cannot save the followed route: {e}");
+            return;
+        }
+    };
+    match core
+        .safety
+        .write(&[(KEY_FOLLOW, json.as_str())], &[KEY_FOLLOW_SUSPENDED])
+    {
+        Ok(()) => core.follow_last = Some(json),
+        Err(e) => eprintln!("dhruva: could not save the resumed route: {e}"),
+    }
+}
+
+const FOLLOW_RESTORE_FAILED: &str = "Saved route following could not be restored";
+
+struct FollowRestore {
+    follower: Option<RouteFollower>,
+    suspended: Option<RouteFollower>,
+    note: Option<String>,
+    last: Option<String>,
+}
+
+/// Read `follow` and `follow_suspended` on open. An unreadable value is
+/// kept as it is, nothing is followed from it, and the note says so. A
+/// `follow` found while a MOB is saved is the route the press suspended
+/// (its move did not reach the file): it is suspended, not followed.
+fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRestore> {
+    fn parse(key: &str, json: &str) -> Option<RouteFollower> {
+        let f = serde_json::from_str::<crate::follow::SavedFollow>(json)
+            .ok()
+            .and_then(RouteFollower::from_saved);
+        if f.is_none() {
+            eprintln!("dhruva: saved {key} is unreadable and is kept as it is: {json}");
+        }
+        f
+    }
+    let mut out = FollowRestore {
+        follower: None,
+        suspended: None,
+        note: None,
+        last: None,
+    };
+    let mut unreadable = false;
+    if let Some(json) = safety.get(KEY_FOLLOW_SUSPENDED)? {
+        match parse(KEY_FOLLOW_SUSPENDED, &json) {
+            Some(f) => out.suspended = Some(f),
+            None => unreadable = true,
+        }
+    }
+    if let Some(json) = safety.get(KEY_FOLLOW)? {
+        match parse(KEY_FOLLOW, &json) {
+            Some(f) if mob_active => {
+                if out.suspended.is_none() && !unreadable {
+                    // Finish the move the press began.
+                    if let Ok(j) = serde_json::to_string(&f.saved())
+                        && let Err(e) =
+                            safety.write(&[(KEY_FOLLOW_SUSPENDED, j.as_str())], &[KEY_FOLLOW])
+                    {
+                        eprintln!("dhruva: could not move the saved route to suspended: {e}");
+                    }
+                    out.suspended = Some(f);
+                }
+            }
+            Some(f) => {
+                out.note = Some(format!("Following {} (restored)", f.route_name()));
+                out.last = serde_json::to_string(&f.saved()).ok();
+                out.follower = Some(f);
+            }
+            None => unreadable = true,
+        }
+    }
+    if unreadable {
+        out.note = Some(FOLLOW_RESTORE_FAILED.to_string());
+    }
+    Ok(out)
+}
+
+/// After main is open: a followed route that is gone from main is still
+/// followed from the saved copy, and the note says so. Main is read with
+/// `core` not held. A read error changes nothing.
+fn check_followed_route_exists(inner: &Inner) {
+    let Some(id) = lock(&inner.core)
+        .follower
+        .as_ref()
+        .map(RouteFollower::route_id)
+    else {
+        return;
+    };
+    let gone = matches!(
+        lock(&inner.data).store().and_then(|s| s.get_route(id)),
+        Err(EngineError::NotFound)
+    );
+    if gone {
+        let mut core = lock(&inner.core);
+        if core.follower.as_ref().is_some_and(|f| f.route_id() == id) && core.follow_note.is_some()
+        {
+            core.follow_note = Some("Route deleted; following the saved copy".to_string());
+        }
+    }
 }
 
 /// Read the saved MOB on open. An unreadable (or unusable) setting is copied

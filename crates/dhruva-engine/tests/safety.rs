@@ -1039,6 +1039,8 @@ fn delete_followed_route_crash_leaves_route_and_no_follow() {
     e.save_route(&r).unwrap();
     e.activate_route(r.id).unwrap();
     e.push_fix(fix_at(pos(), &clock));
+    // The copy is really in the safety file before the delete.
+    assert!(safety_value(&dir, "follow").is_some());
     e.stop_route_delete_after_follow(true);
     assert!(e.delete_route(r.id).is_err());
     // Following stopped first, the route is still there.
@@ -1075,4 +1077,263 @@ fn delete_route_with_main_locked_does_not_block_core() {
     );
     main_lock.execute_batch("ROLLBACK").unwrap();
     assert_eq!(e.get_route(r.id).unwrap().id, r.id, "the route is kept");
+}
+
+// Route following survives a restart.
+
+/// A route of three points, 6 nm apart, going north from `pos()`.
+fn trip(name: &str) -> dhruva_engine::Route {
+    let wp = |n: &str, lat: f64| dhruva_engine::Waypoint {
+        id: uuid::Uuid::new_v4(),
+        name: n.into(),
+        pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
+    };
+    dhruva_engine::Route {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        points: vec![wp("A", 15.5), wp("B", 15.6), wp("C", 15.7)],
+    }
+}
+
+fn at(lat: f64) -> LatLon {
+    LatLon { lat, lon: 73.8 }
+}
+
+/// A route followed and already at its second leg (next point B).
+fn following_leg_one() -> (TempDir, FakeClock, Engine, dhruva_engine::Route) {
+    let (dir, clock, e) = setup();
+    let r = trip("Harbour run");
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+    (dir, clock, e, r)
+}
+
+#[test]
+fn follow_resumes_after_reopen_at_same_leg() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Following Harbour run (restored)")
+    );
+    // A fresh follower would aim at A again.
+    e.push_fix(fix_at(at(15.55), &clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (1, "B"));
+    assert!(!st.finished);
+}
+
+#[test]
+fn restored_follow_keeps_leg_after_clock_step() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    let t = clock.now();
+    clock.set(t - chrono::Duration::hours(1));
+    e.push_fix(fix_at(at(15.52), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+    clock.set(t + chrono::Duration::hours(2));
+    e.push_fix(fix_at(at(15.55), &clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!(st.next_index, 1);
+    assert!(!st.finished);
+    // It still goes on when the boat gets there.
+    e.push_fix(fix_at(at(15.6), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 2);
+}
+
+#[test]
+fn suspended_route_survives_restart_and_resumes_after_clear() {
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(safety_value(&dir, "follow"), None);
+    assert!(safety_value(&dir, "follow_suspended").is_some());
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(
+        active(e.mob_state()).suspended_route.as_deref(),
+        Some("Harbour run")
+    );
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.resume_route.map(|(id, _)| id), Some(r.id));
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(safety_value(&dir, "follow_suspended"), None);
+    assert!(safety_value(&dir, "follow").is_some());
+    // Still on the second leg.
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+#[test]
+fn discarding_the_suspended_route_forgets_it_for_good() {
+    let (dir, clock, e, _r) = following_leg_one();
+    e.mark_mob();
+    e.clear_mob().unwrap();
+    e.discard_suspended_route();
+    assert_eq!(safety_value(&dir, "follow_suspended"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn mob_with_a_left_over_follow_treats_it_as_suspended() {
+    // The move to `follow_suspended` did not reach the file.
+    let (dir, clock, e, _r) = following_leg_one();
+    e.mark_mob();
+    drop(e);
+    let saved = safety_value(&dir, "follow_suspended").unwrap();
+    let c = Connection::open(safety_path(&dir)).unwrap();
+    c.execute("DELETE FROM state WHERE key = 'follow_suspended'", [])
+        .unwrap();
+    c.execute(
+        "INSERT INTO state (key, value) VALUES ('follow', ?1)",
+        [&saved],
+    )
+    .unwrap();
+    drop(c);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None, "not followed during a MOB");
+    assert_eq!(
+        active(e.mob_state()).suspended_route.as_deref(),
+        Some("Harbour run")
+    );
+}
+
+#[test]
+fn deleted_route_followed_from_copy_with_note() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    c.execute("DELETE FROM route_points", []).unwrap();
+    c.execute("DELETE FROM routes", []).unwrap();
+    drop(c);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.get_route(r.id).is_err());
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Route deleted; following the saved copy")
+    );
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+#[test]
+fn deactivate_forgets_the_follow_and_its_note() {
+    let (dir, clock, e, _r) = following_leg_one();
+    e.deactivate_route();
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn activating_again_clears_the_restored_note() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.follow_note().is_some());
+    e.activate_route(r.id).unwrap();
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn unreadable_follow_is_kept_and_nothing_is_followed() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "UPDATE state SET value = '{not json' WHERE key = 'follow'",
+            [],
+        )
+        .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Saved route following could not be restored")
+    );
+    assert_eq!(safety_value(&dir, "follow").as_deref(), Some("{not json"));
+    // Fixes are fine.
+    e.push_fix(fix_at(pos(), &clock));
+}
+
+#[test]
+fn follow_with_bad_values_is_not_restored() {
+    let (dir, clock, e, _r) = following_leg_one();
+    drop(e);
+    let json = safety_value(&dir, "follow").unwrap();
+    let bad = json.replace("\"next\":1", "\"next\":7");
+    assert_ne!(json, bad);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute("UPDATE state SET value = ?1 WHERE key = 'follow'", [&bad])
+        .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(
+        e.follow_note().as_deref(),
+        Some("Saved route following could not be restored")
+    );
+    assert_eq!(safety_value(&dir, "follow"), Some(bad));
+}
+
+#[test]
+fn failed_follow_save_never_stops_following_and_is_retried_on_the_next_change() {
+    let (dir, clock, e) = setup();
+    let r = trip("Harbour run");
+    e.save_route(&r).unwrap();
+    e.fail_safety_writes(true);
+    e.activate_route(r.id).unwrap();
+    assert_eq!(e.active_route_id(), Some(r.id));
+    e.push_fix(fix_at(pos(), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+    assert_eq!(safety_value(&dir, "follow"), None, "nothing could be saved");
+    // The file works again; the next change (arrival at B) saves it.
+    e.fail_safety_writes(false);
+    e.push_fix(fix_at(at(15.6), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 2);
+    let saved = safety_value(&dir, "follow").expect("saved after the retry");
+    assert!(saved.contains("\"next\":2"), "{saved}");
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), Some(r.id));
+}
+
+#[test]
+fn editing_route_does_not_change_followed_legs() {
+    let (dir, clock, e, r) = following_leg_one();
+    let mut edited = r.clone();
+    edited.points[1].pos = at(16.5);
+    edited.points[1].name = "Z".into();
+    e.save_route(&edited).unwrap();
+    e.push_fix(fix_at(at(15.55), &clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (1, "B"));
+    assert!(st.dtw_nm < 4.0, "still aims at the old B: {}", st.dtw_nm);
+    // And so after a restart.
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(fix_at(at(15.55), &clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!(st.next_name, "B");
+    assert!(st.dtw_nm < 4.0);
+    let _ = dir;
 }

@@ -35,7 +35,59 @@ pub struct RouteFollower {
     finished: bool,
 }
 
+/// What is kept in the safety file (`follow`, `follow_suspended`) so
+/// following survives a restart. A copy of the route: editing or deleting
+/// the route later changes nothing here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedFollow {
+    pub version: u32,
+    pub route: Route,
+    pub arrival_radius_nm: f64,
+    pub next: usize,
+    pub leg_start: Option<LatLon>,
+    pub finished: bool,
+}
+
+const SAVED_FOLLOW_VERSION: u32 = 1;
+
+fn valid_pos(p: LatLon) -> bool {
+    p.lat.is_finite() && p.lon.is_finite() && p.lat.abs() <= 90.0 && p.lon.abs() <= 180.0
+}
+
 impl RouteFollower {
+    /// The state to keep in the safety file.
+    pub(crate) fn saved(&self) -> SavedFollow {
+        SavedFollow {
+            version: SAVED_FOLLOW_VERSION,
+            route: self.route.clone(),
+            arrival_radius_nm: self.arrival_radius_nm,
+            next: self.next,
+            leg_start: self.leg_start,
+            finished: self.finished,
+        }
+    }
+
+    /// `None` unless the version is 1, every position is valid, the radius
+    /// is finite and positive, and `next` points at a waypoint (it never
+    /// reaches the end: the last waypoint is `len - 1`, and an empty route
+    /// has `next` 0).
+    pub(crate) fn from_saved(s: SavedFollow) -> Option<RouteFollower> {
+        let n = s.route.points.len();
+        let ok = s.version == SAVED_FOLLOW_VERSION
+            && s.arrival_radius_nm.is_finite()
+            && s.arrival_radius_nm > 0.0
+            && s.route.points.iter().all(|p| valid_pos(p.pos))
+            && s.leg_start.is_none_or(valid_pos)
+            && if n == 0 { s.next == 0 } else { s.next < n };
+        ok.then_some(RouteFollower {
+            route: s.route,
+            arrival_radius_nm: s.arrival_radius_nm,
+            next: s.next,
+            leg_start: s.leg_start,
+            finished: s.finished,
+        })
+    }
+
     pub fn new(route: Route, arrival_radius_nm: f64) -> Self {
         let finished = route.points.is_empty();
         Self {
@@ -163,6 +215,71 @@ mod tests {
     };
     fn north(nm: f64) -> LatLon {
         destination(O, 0.0, nm)
+    }
+
+    #[test]
+    fn saved_round_trip_mid_route() {
+        let r = route(&[("A", north(1.0)), ("B", north(2.0)), ("C", north(3.0))]);
+        let mut f = RouteFollower::new(r, 0.05);
+        f.update(&fix(O, Some(5.0)));
+        f.update(&fix(north(1.0), Some(5.0)));
+        let json = serde_json::to_string(&f.saved()).unwrap();
+        let back: SavedFollow = serde_json::from_str(&json).unwrap();
+        let mut g = RouteFollower::from_saved(back).unwrap();
+        let (a, b) = (f.saved(), g.saved());
+        // JSON may move a position by the last digit; nothing else changes.
+        assert_eq!((a.next, a.finished, a.version), (b.next, b.finished, 1));
+        assert_eq!(a.route.points.len(), b.route.points.len());
+        assert_eq!(a.route.id, b.route.id);
+        // Both go on the same way from the same fix.
+        let a = f.update(&fix(north(1.5), Some(5.0)));
+        let b = g.update(&fix(north(1.5), Some(5.0)));
+        assert_eq!((a.next_index, a.finished), (b.next_index, b.finished));
+        assert!((a.dtw_nm - b.dtw_nm).abs() < 1e-9);
+        assert_eq!(b.next_index, 1);
+        // A finished follower stays finished.
+        let mut h = RouteFollower::new(route(&[("A", north(1.0))]), 0.05);
+        h.update(&fix(O, Some(5.0)));
+        h.update(&fix(north(1.0), Some(5.0)));
+        assert!(h.saved().finished);
+        let mut h2 = RouteFollower::from_saved(h.saved()).unwrap();
+        assert!(h2.update(&fix(north(0.5), Some(5.0))).finished);
+    }
+
+    #[test]
+    fn from_saved_rejects_bad() {
+        let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
+        f.update(&fix(O, Some(5.0)));
+        let good = f.saved();
+        assert!(RouteFollower::from_saved(good.clone()).is_some());
+        let bad = |edit: &dyn Fn(&mut SavedFollow)| {
+            let mut s = good.clone();
+            edit(&mut s);
+            assert!(RouteFollower::from_saved(s).is_none());
+        };
+        bad(&|s| s.version = 2);
+        bad(&|s| s.version = 0);
+        bad(&|s| s.next = 2);
+        bad(&|s| s.next = 99);
+        bad(&|s| s.arrival_radius_nm = 0.0);
+        bad(&|s| s.arrival_radius_nm = -1.0);
+        bad(&|s| s.arrival_radius_nm = f64::NAN);
+        bad(&|s| s.arrival_radius_nm = f64::INFINITY);
+        bad(&|s| s.route.points[0].pos.lat = f64::NAN);
+        bad(&|s| s.route.points[1].pos.lon = 200.0);
+        bad(&|s| s.route.points[1].pos.lat = -91.0);
+        bad(&|s| {
+            s.leg_start = Some(LatLon {
+                lat: f64::INFINITY,
+                lon: 0.0,
+            })
+        });
+        // An empty route is followed as finished, with next 0 only.
+        let empty = RouteFollower::new(route(&[]), 0.05).saved();
+        assert!(RouteFollower::from_saved(empty.clone()).is_some());
+        let mut e = empty;
+        e.next = 1;
+        assert!(RouteFollower::from_saved(e).is_none());
     }
 
     #[test]

@@ -1118,18 +1118,20 @@ fn discard_suspended_route_drops_the_offer() {
 }
 
 #[test]
-fn restart_during_mob_has_no_route_to_resume() {
+fn restart_during_mob_keeps_the_route_to_resume() {
     let (dir, clock, e) = setup();
     let route = saved_route(&e);
     e.activate_route(route).unwrap();
     e.mark_mob();
     let e = restart(&dir, &clock, e);
     assert!(
-        active(e.mob_state()).suspended_route.is_none(),
-        "the follower is not persisted"
+        active(e.mob_state()).suspended_route.is_some(),
+        "the suspended route is saved in the safety file"
     );
     let report = e.clear_mob().unwrap();
-    assert_eq!(report.resume_route, None);
+    assert_eq!(report.resume_route.map(|(id, _)| id), Some(route));
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(route));
 }
 
 #[test]
