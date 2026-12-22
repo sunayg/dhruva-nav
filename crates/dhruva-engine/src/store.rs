@@ -448,6 +448,32 @@ impl Store {
         Ok(store)
     }
 
+    /// Open a main file that already exists and has been set up by the
+    /// engine (never creates it, never migrates), waiting `busy` at most for
+    /// any lock. For the track writer.
+    pub(crate) fn open_existing(path: &Path, busy: std::time::Duration) -> Result<Store> {
+        if !path.exists() {
+            return Err(EngineError::Store("the data file is missing".into()));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(busy)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        let mode = enable_wal(&conn, busy)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(EngineError::Store(format!(
+                "could not enable WAL (journal mode is {mode})"
+            )));
+        }
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        Ok(Store {
+            conn,
+            fail_setting_writes: std::cell::Cell::new(false),
+        })
+    }
+
     /// Read the schema version and upgrade it in one IMMEDIATE transaction
     /// (the write lock is taken first), so two processes opening a new file
     /// at once cannot both see version 0 and both create the tables.

@@ -587,7 +587,14 @@ fn mob_survives_kill_with_main_locked_and_full_queue() {
     );
     assert_eq!(active(e.mob_state()).save_error, None, "saved at once");
     // The kill: the engine goes with the queue still full and main locked.
+    // The writer drains for a second at most.
+    let t = Instant::now();
     drop(e);
+    assert!(
+        t.elapsed().as_secs_f64() < 1.5,
+        "drop took {:?}",
+        t.elapsed()
+    );
     main_lock.execute_batch("ROLLBACK").unwrap();
     let e = open(config(dir.path(), &clock));
     let a = active(e.mob_state());
@@ -638,6 +645,7 @@ fn start_track_loses_to_a_mob_track_started_meanwhile() {
 fn core_never_waits_on_main() {
     use common::timing::timed_within;
     let (dir, clock, e) = setup();
+    e.set_track_retry(std::time::Duration::from_millis(100));
     let quick = std::time::Duration::from_millis(250);
     e.set_boat_gps(true).unwrap();
     e.push_fix(fix_at(pos(), &clock));
@@ -681,6 +689,7 @@ fn core_never_waits_on_main() {
         fix_step(i);
     }
     main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     assert!(e.get_track(track).unwrap().points.len() >= 30);
 }
 
@@ -700,6 +709,7 @@ fn import_with_recording(points: usize) {
     let here = pos();
     e.set_boat_gps(true).unwrap();
     e.push_fix(live_fix(here));
+    e.set_track_retry(std::time::Duration::from_millis(100));
     let rec = e.start_track("Recording").unwrap();
     let ticker = Ticker::start(&e);
     let imp = {
@@ -740,6 +750,7 @@ fn import_with_recording(points: usize) {
     assert!(worst < quick, "a tick took {worst:?}");
     assert!(fixes > 0, "no fix arrived during the import");
     // Every recorded point is in main: one per fix.
+    assert!(e.flush_tracks(std::time::Duration::from_secs(60)));
     let t = e.get_track(rec).unwrap();
     assert_eq!(t.points.len(), fixes as usize);
 }

@@ -1454,6 +1454,9 @@ impl Engine {
 
         // A restored MOB with no track starts one, queued for main.
         let tracks = Arc::new(TrackQueue::new());
+        // Main is open here. Whoever changes the data slot later calls
+        // `set_available` (a new generation), so the writer follows it.
+        tracks.set_available(true);
         let mut recording = recording;
         let mut mob_track_seq = 0;
         if restored.watch.is_active() && recording.is_none() {
@@ -3608,6 +3611,8 @@ impl Engine {
     /// over `path`. Returns how many marks or points were left out because
     /// their position could not be written.
     pub fn gpx_export(&self, sel: &crate::gpx::ExportSelection, path: &Path) -> Result<usize> {
+        // Points queued so far are written first (no engine lock held).
+        self.inner.tracks.flush(TRACK_READ_WAIT);
         crate::gpx::export(&self.inner.aux, sel, path)
     }
 

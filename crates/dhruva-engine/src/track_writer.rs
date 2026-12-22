@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,6 +67,11 @@ struct State {
     /// Tracks a point was written for that no longer exist.
     gone: Vec<Uuid>,
     drop_logged_at: Option<Instant>,
+    /// Whether the main file may be written, and which "version" of it this
+    /// is: the engine bumps `generation` whenever the data slot changes, and
+    /// the writer then drops its connection and opens the file again.
+    available: bool,
+    generation: u64,
 }
 
 pub(crate) struct TrackQueue {
@@ -89,6 +94,8 @@ impl TrackQueue {
                 applied: 0,
                 gone: Vec::new(),
                 drop_logged_at: None,
+                available: true,
+                generation: 0,
             }),
             work: Condvar::new(),
             done: Condvar::new(),
@@ -154,6 +161,17 @@ impl TrackQueue {
             .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
     }
 
+    /// The data slot changed: `available` says whether main may be written.
+    /// Every call starts a new generation, so the writer opens the file
+    /// again. While unavailable, ops stay queued.
+    pub(crate) fn set_available(&self, available: bool) {
+        let mut st = self.state();
+        st.available = available;
+        st.generation += 1;
+        drop(st);
+        self.work.notify_all();
+    }
+
     /// Wait until every op accepted so far is written. False on timeout (the
     /// file is busy or unavailable).
     pub(crate) fn flush(&self, timeout: Duration) -> bool {
@@ -181,18 +199,24 @@ impl TrackQueue {
         self.work.notify_all();
     }
 
-    /// Up to `BATCH` ops from the front, left in the queue. With `wait`, blocks
-    /// (up to a second) while there are none.
-    fn peek_batch(&self, wait: bool) -> Vec<TrackOp> {
+    /// Up to `BATCH` ops from the front, left in the queue, with whether
+    /// main may be written and its generation. With `wait`, blocks (up to a
+    /// second) while there is nothing to do.
+    fn peek_batch(&self, wait: bool) -> (Vec<TrackOp>, bool, u64) {
         let mut st = self.state();
-        if st.ops.is_empty() && wait {
+        if wait && (st.ops.is_empty() || !st.available) {
             st = self
                 .work
                 .wait_timeout(st, Duration::from_secs(1))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        st.ops.iter().take(BATCH).cloned().collect()
+        let batch = if st.available {
+            st.ops.iter().take(BATCH).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        (batch, st.available, st.generation)
     }
 
     /// `n` ops from the front were written.
@@ -229,6 +253,7 @@ pub(crate) fn spawn_writer(
 
 fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
     let mut store: Option<Store> = None;
+    let mut store_gen = 0;
     let mut drain_until: Option<Instant> = None;
     loop {
         let stopping = !matches!(stop.try_recv(), Err(TryRecvError::Empty));
@@ -241,38 +266,43 @@ fn writer_loop(q: &TrackQueue, db_path: &Path, stop: &Receiver<()>) {
                 let _ = s.conn().busy_timeout(DRAIN_BUSY);
             }
         }
-        let batch = q.peek_batch(!stopping);
+        let (batch, available, generation) = q.peek_batch(!stopping);
+        if stopping && !available {
+            break;
+        }
+        // The slot changed (a new file, or main back): follow it.
+        if generation != store_gen {
+            store = None;
+            store_gen = generation;
+        }
         if batch.is_empty() {
             continue;
         }
-        match write_batch(&mut store, db_path, &batch) {
+        if store.is_none() {
+            // While closing, no new connection is made.
+            if stopping {
+                break;
+            }
+            match Store::open_existing(db_path, WRITE_BUSY) {
+                Ok(s) => store = Some(s),
+                Err(e) => {
+                    eprintln!("dhruva: track points not written (will retry): {e}");
+                    let _ = stop.recv_timeout(q.retry());
+                    continue;
+                }
+            }
+        }
+        let Some(s) = store.as_mut() else { continue };
+        match s.apply_track_ops(&batch) {
             Ok(gone) => q.applied(batch.len(), gone),
             Err(e) => {
                 if stopping {
                     break;
                 }
                 eprintln!("dhruva: track points not written (will retry): {e}");
-                match stop.recv_timeout(q.retry()) {
-                    Ok(()) | Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => {}
-                }
+                let _ = stop.recv_timeout(q.retry());
             }
         }
-    }
-}
-
-fn write_batch(
-    store: &mut Option<Store>,
-    db_path: &Path,
-    batch: &[TrackOp],
-) -> Result<Vec<Uuid>, crate::error::EngineError> {
-    if store.is_none() {
-        let s = Store::open(db_path)?;
-        s.conn().busy_timeout(WRITE_BUSY)?;
-        *store = Some(s);
-    }
-    match store.as_mut() {
-        Some(s) => s.apply_track_ops(batch),
-        None => Ok(Vec::new()),
     }
 }
 
@@ -359,6 +389,88 @@ mod tests {
         assert!(q.flush(std::time::Duration::from_secs(20)));
         assert_eq!(q.take_gone(), Some(gone));
         assert_eq!(q.take_gone(), None, "reported once");
+        drop(tx);
+        q.wake();
+        h.join().unwrap();
+    }
+
+    fn start_op(id: Uuid) -> TrackOp {
+        TrackOp::Start {
+            id,
+            name: "T".into(),
+            started: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn unavailable_keeps_ops_queued_until_available() {
+        let (_d, db) = setup();
+        let q = Arc::new(TrackQueue::new());
+        q.set_available(false);
+        let id = Uuid::new_v4();
+        q.push(start_op(id));
+        q.push(TrackOp::Point { id, p: pt(0) });
+        let (tx, rx) = mpsc::channel();
+        let h = spawn_writer(q.clone(), db.clone(), rx).unwrap();
+        assert!(!q.flush(std::time::Duration::from_millis(400)));
+        assert_eq!(q.len(), 2, "kept in the queue");
+        let s = crate::store::Store::open(&db).unwrap();
+        assert!(s.list_tracks().unwrap().is_empty(), "nothing written");
+        q.set_available(true);
+        assert!(q.flush(std::time::Duration::from_secs(20)));
+        assert_eq!(s.get_track(id).unwrap().points.len(), 1);
+        drop(tx);
+        q.wake();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn new_generation_reopens_the_file() {
+        let (d, db) = setup();
+        let q = Arc::new(TrackQueue::new());
+        let (tx, rx) = mpsc::channel();
+        let h = spawn_writer(q.clone(), db.clone(), rx).unwrap();
+        let first = Uuid::new_v4();
+        q.push(start_op(first));
+        assert!(q.flush(std::time::Duration::from_secs(20)));
+        // The file is moved aside and a new one made, as "start a new data
+        // file" does; the writer must follow the slot, not the old file.
+        q.set_available(false);
+        let old = d.path().join("old.sqlite");
+        for ext in ["", "-wal", "-shm"] {
+            let from = std::path::PathBuf::from(format!("{}{ext}", db.display()));
+            if from.exists() {
+                std::fs::rename(&from, format!("{}{ext}", old.display())).unwrap();
+            }
+        }
+        drop(crate::store::Store::open(&db).unwrap());
+        q.set_available(true);
+        let second = Uuid::new_v4();
+        q.push(start_op(second));
+        q.push(TrackOp::Point {
+            id: second,
+            p: pt(0),
+        });
+        assert!(q.flush(std::time::Duration::from_secs(20)));
+        let new = crate::store::Store::open(&db).unwrap();
+        assert_eq!(new.get_track(second).unwrap().points.len(), 1);
+        let old = crate::store::Store::open(&old).unwrap();
+        assert!(old.get_track(second).is_err(), "the old file is left alone");
+        drop(tx);
+        q.wake();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn writer_never_creates_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("dhruva.sqlite");
+        let q = Arc::new(TrackQueue::new());
+        q.push(start_op(Uuid::new_v4()));
+        let (tx, rx) = mpsc::channel();
+        let h = spawn_writer(q.clone(), db.clone(), rx).unwrap();
+        assert!(!q.flush(std::time::Duration::from_millis(400)));
+        assert!(!db.exists(), "main is made by the engine only");
         drop(tx);
         q.wake();
         h.join().unwrap();
