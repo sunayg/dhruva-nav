@@ -303,7 +303,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedGap: 6,
     clusterBadge: 44,
     clusterCellPx: 52,
-    sideStripWidth: 220,
+    sideStripWidth: 240,
     sideMobMax: 360,
     sideStripsBelow: 480,
     sideChartMin: 240,

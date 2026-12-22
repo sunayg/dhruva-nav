@@ -59,6 +59,10 @@ class InstrumentStrip extends StatelessWidget {
     return (d < 0 ? d + 360 : d).toString().padLeft(3, '0');
   }
 
+  /// The cells that must be in the first row, whole, however little room
+  /// the safety strips leave: SOG and COG (the first two).
+  static const firstRowCells = 2;
+
   static String distance(double nm) =>
       nm < 10 ? nm.toStringAsFixed(2) : nm.toStringAsFixed(1);
 
@@ -76,7 +80,6 @@ class InstrumentStrip extends StatelessWidget {
       );
     }
     final cells = <Widget>[
-      if (fix != null) _PositionCell(fix: fix!, onTap: onPositionTap),
       _Cell(
         label: 'SOG',
         value: sog(fix?.sogKn),
@@ -99,6 +102,9 @@ class InstrumentStrip extends StatelessWidget {
           unit: f.xteNm >= 0 ? 'nm R' : 'nm L',
         ),
       ],
+      // Last, so SOG and COG make the first row when the screen is narrow
+      // (the safety strips keep that row in view, see `firstRowCells`).
+      if (fix != null) _PositionCell(fix: fix!, onTap: onPositionTap),
     ];
     final note = bearings == BearingMode.trueOnly
         ? null

@@ -23,8 +23,12 @@ class FitWidth extends SingleChildRenderObjectWidget {
     required this.minWidth,
     required this.maxWidth,
     this.onWidth,
+    this.shrinkHeight = false,
     super.child,
   });
+
+  /// Take only the height the child needs (up to the room), not all of it.
+  final bool shrinkHeight;
 
   final double minWidth;
   final double maxWidth;
@@ -34,20 +38,33 @@ class FitWidth extends SingleChildRenderObjectWidget {
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      RenderFitWidth(minWidth, maxWidth, onWidth);
+      RenderFitWidth(minWidth, maxWidth, onWidth, shrinkHeight);
 
   @override
   void updateRenderObject(BuildContext context, RenderFitWidth renderObject) {
     renderObject
       ..minWidth = minWidth
       ..maxWidth = maxWidth
-      ..onWidth = onWidth;
+      ..onWidth = onWidth
+      ..shrinkHeight = shrinkHeight;
   }
 }
 
 /// The render object of [FitWidth].
 class RenderFitWidth extends RenderProxyBox {
-  RenderFitWidth(this._minWidth, this._maxWidth, this.onWidth);
+  RenderFitWidth(
+    this._minWidth,
+    this._maxWidth,
+    this.onWidth,
+    this._shrinkHeight,
+  );
+
+  bool _shrinkHeight;
+  set shrinkHeight(bool v) {
+    if (v == _shrinkHeight) return;
+    _shrinkHeight = v;
+    markNeedsLayout();
+  }
 
   /// Widths closer than this are not worth another try.
   static const _step = 8.0;
@@ -88,12 +105,17 @@ class RenderFitWidth extends RenderProxyBox {
     return hi;
   }
 
-  BoxConstraints _childConstraints(BoxConstraints constraints, double w) =>
-      BoxConstraints(
-        minWidth: w,
-        maxWidth: w,
-        maxHeight: constraints.maxHeight,
-      );
+  BoxConstraints _childConstraints(
+    BoxConstraints constraints,
+    double w,
+    RenderBox c,
+  ) => BoxConstraints(
+    minWidth: w,
+    maxWidth: w,
+    maxHeight: _shrinkHeight
+        ? math.min(constraints.maxHeight, c.getMaxIntrinsicHeight(w))
+        : constraints.maxHeight,
+  );
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
@@ -101,7 +123,7 @@ class RenderFitWidth extends RenderProxyBox {
     if (c == null) return constraints.smallest;
     final w = _width(constraints, c);
     return constraints.constrain(
-      c.getDryLayout(_childConstraints(constraints, w)),
+      c.getDryLayout(_childConstraints(constraints, w, c)),
     );
   }
 
@@ -112,11 +134,116 @@ class RenderFitWidth extends RenderProxyBox {
       size = constraints.smallest;
     } else {
       final w = _width(constraints, c);
-      c.layout(_childConstraints(constraints, w), parentUsesSize: true);
+      c.layout(_childConstraints(constraints, w, c), parentUsesSize: true);
       size = constraints.constrain(c.size);
     }
     onWidth?.call(size.width);
   }
+}
+
+/// Measures [child] after each layout with [measure] (told the child's
+/// render box) and reports the result through [onMeasured] once the frame is
+/// done, when it changed. For sizes that depend on real text layout (fonts,
+/// text scale), which no theme number can give.
+class MeasureProbe extends SingleChildRenderObjectWidget {
+  const MeasureProbe({
+    super.key,
+    required this.measure,
+    required this.onMeasured,
+    super.child,
+  });
+
+  final double Function(RenderBox child) measure;
+  final ValueChanged<double> onMeasured;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderMeasureProbe(measure, onMeasured);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderMeasureProbe renderObject,
+  ) {
+    renderObject
+      ..measure = measure
+      ..onMeasured = onMeasured;
+  }
+}
+
+/// The render object of [MeasureProbe].
+class RenderMeasureProbe extends RenderProxyBox {
+  RenderMeasureProbe(this.measure, this.onMeasured);
+
+  double Function(RenderBox child) measure;
+  ValueChanged<double> onMeasured;
+  double? _last;
+  bool _scheduled = false;
+
+  /// The sizes of descendants may only be read once layout is done, so the
+  /// measure is taken after the frame.
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!attached || debugNeedsLayout) return;
+      final v = measure(this);
+      if (v == _last) return;
+      _last = v;
+      onMeasured(v);
+    });
+  }
+}
+
+/// The height of the first row of an instrument strip, up to and including
+/// the row that holds its [through]th cell: the bottom of those cells,
+/// seen from the top of [root], plus [below] (the strip's bottom padding).
+/// Finds the strip's [RenderWrap]; with none (a folded bar) it is the
+/// whole height of [root].
+double wrapRowsHeight(RenderBox root, int through, double below) {
+  RenderWrap? wrap;
+  void find(RenderObject o) {
+    if (wrap != null) return;
+    if (o is RenderWrap) {
+      wrap = o;
+      return;
+    }
+    o.visitChildren(find);
+  }
+
+  root.visitChildren(find);
+  final w = wrap;
+  if (w == null) return root.size.height;
+  final kids = <RenderBox>[];
+  w.visitChildren((c) => kids.add(c as RenderBox));
+  if (kids.isEmpty) return root.size.height;
+  final i = through.clamp(0, kids.length - 1);
+  final base = w.localToGlobal(Offset.zero, ancestor: root).dy;
+  double top(RenderBox k) => (k.parentData! as WrapParentData).offset.dy;
+  final runTop = top(kids[i]);
+  var bottom = 0.0;
+  for (final k in kids) {
+    if ((top(k) - runTop).abs() < 0.5) {
+      bottom = math.max(bottom, top(k) + k.size.height);
+    }
+  }
+  return base + bottom + below;
+}
+
+/// The tallest of [root]'s children (a column's strips).
+double tallestChild(RenderBox root) {
+  var tallest = 0.0;
+  void visit(RenderObject o) {
+    if (o is RenderBox) tallest = math.max(tallest, o.size.height);
+  }
+
+  RenderObject? column;
+  root.visitChildren((c) => column ??= c);
+  column?.visitChildren(visit);
+  return tallest;
 }
 
 /// [child] in a scroll view that shows, while there is more below, a

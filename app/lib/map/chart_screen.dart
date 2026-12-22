@@ -1652,7 +1652,7 @@ class _ChartScreenState extends State<ChartScreen> {
 /// messages never cover them; modal sheets leave the column clear too (see
 /// [SideStripsInset]). Nothing at all when there are none, so the chart
 /// then reaches the top.
-class _SafetyStrips extends StatelessWidget {
+class _SafetyStrips extends StatefulWidget {
   const _SafetyStrips({
     required this.simulating,
     required this.children,
@@ -1668,8 +1668,23 @@ class _SafetyStrips extends StatelessWidget {
 
   /// The instrument strip, under the chart and the strips alike. The
   /// strips have priority: when they want more room than there is, this
-  /// keeps [DhruvaSizes.instrumentFloor] and scrolls (see [_SafetyLayout]).
+  /// keeps its first row, measured, and scrolls (see [_SafetyLayout]).
   final Widget bottom;
+
+  @override
+  State<_SafetyStrips> createState() => _SafetyStripsState();
+}
+
+class _SafetyStripsState extends State<_SafetyStrips> {
+  /// Measured from the real layout (null until the first frame is done):
+  /// the instruments' first row, and the tallest strip.
+  double? _floor;
+  double? _tallest;
+
+  bool get simulating => widget.simulating;
+  List<Widget> get children => widget.children;
+  Widget get page => widget.page;
+  Widget get bottom => widget.bottom;
 
   @override
   Widget build(BuildContext context) =>
@@ -1696,13 +1711,16 @@ class _SafetyStrips extends StatelessWidget {
             minWidth: sizes.sideStripWidth,
             maxWidth: pageWidth - left - sizes.sideChartFloor,
             onWidth: (w) => inset?.value = left + w,
+            shrinkHeight: true,
             // Past the widest the chart allows, the strips scroll, with a
             // cue: never cut.
             child: ScrollWithCue(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: strips,
+              child: _tallestProbe(
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: strips,
+                ),
               ),
             ),
           ),
@@ -1722,10 +1740,12 @@ class _SafetyStrips extends StatelessWidget {
           bottom: false,
           child: ScrollWithCue(
             shrinkWrap: true,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: strips,
+            child: _tallestProbe(
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: strips,
+              ),
             ),
           ),
         ),
@@ -1733,10 +1753,13 @@ class _SafetyStrips extends StatelessWidget {
     }
     // One layout either way round, with the same three children, so
     // turning the phone keeps the page's state.
-    return CustomMultiChildLayout(
+    final layout = CustomMultiChildLayout(
       delegate: _SafetyLayout(
         beside: beside,
-        instrumentFloor: sizes.instrumentFloor,
+        // Measured from the real layout; the theme's number until then.
+        floor: _floor ?? sizes.instrumentFloor,
+        minInstruments: sizes.instrumentFloor,
+        tallest: _tallest ?? 0,
         hasStrips: strips.isNotEmpty,
       ),
       children: [
@@ -1758,83 +1781,102 @@ class _SafetyStrips extends StatelessWidget {
             // No bar over the numbers: the first row stays whole at the top,
             // and the scroll bar says there is more.
             showCue: false,
-            child: bottom,
+            child: MeasureProbe(
+              // The row with SOG and COG, from the real fonts and text
+              // scale, in the current bearing mode.
+              measure: (box) => wrapRowsHeight(
+                box,
+                InstrumentStrip.firstRowCells - 1,
+                sizes.instrumentPadV,
+              ),
+              onMeasured: (v) {
+                if (mounted && _floor != v) setState(() => _floor = v);
+              },
+              child: bottom,
+            ),
           ),
         ),
       ],
     );
+    // Beside, under a short strip column there is only the app's colour.
+    return beside
+        ? ColoredBox(color: theme.scaffoldBackgroundColor, child: layout)
+        : layout;
   }
+
+  Widget _tallestProbe(Widget column) => MeasureProbe(
+    measure: tallestChild,
+    onMeasured: (v) {
+      if (mounted && _tallest != v) setState(() => _tallest = v);
+    },
+    child: column,
+  );
 }
 
 enum _SafetyPart { top, page, bottom }
 
-/// Lays out the strips, the chart page and the instrument strip. Across
-/// the top (portrait): the strips first, in up to all the height but the
-/// instruments' floor; then the instruments, in what is left; the page
-/// gets the rest. Beside (landscape): the instruments first, full width;
-/// then the strips' column at the left, and the page beside it.
+/// Lays out the strips, the chart page and the instrument strip, the same
+/// way round in portrait and landscape: the strips first, in up to all the
+/// height but the instruments' [floor] (their first row, measured), but never
+/// less than the [tallest] strip, so each can be seen whole: the strips win
+/// if both cannot fit. Then the instruments, scrolling in what is left; the
+/// page gets the rest. Across the top (portrait) the instruments span the
+/// bottom; beside (landscape) the strips are a column at the left and the
+/// instruments run under the column and the page.
 class _SafetyLayout extends MultiChildLayoutDelegate {
   _SafetyLayout({
     required this.beside,
-    required this.instrumentFloor,
+    required this.floor,
+    required this.minInstruments,
+    required this.tallest,
     required this.hasStrips,
   });
 
   final bool beside;
-  final double instrumentFloor;
+  final double floor;
+  final double minInstruments;
+  final double tallest;
   final bool hasStrips;
 
   @override
   void performLayout(Size size) {
     final w = size.width;
     final h = size.height;
-    if (beside) {
-      final b = layoutChild(
-        _SafetyPart.bottom,
-        BoxConstraints(maxWidth: w, maxHeight: h),
-      );
-      final room = h - b.height;
-      positionChild(_SafetyPart.bottom, Offset(0, room));
-      final t = layoutChild(
-        _SafetyPart.top,
-        BoxConstraints(
-          maxWidth: w,
-          minHeight: hasStrips ? room : 0,
-          maxHeight: room,
-        ),
-      );
-      positionChild(_SafetyPart.top, Offset.zero);
-      layoutChild(
-        _SafetyPart.page,
-        BoxConstraints.tight(Size(math.max(0, w - t.width), room)),
-      );
-      positionChild(_SafetyPart.page, Offset(t.width, 0));
-    } else {
-      final t = layoutChild(
-        _SafetyPart.top,
-        BoxConstraints(
-          maxWidth: w,
-          maxHeight: hasStrips ? math.max(0, h - instrumentFloor) : 0,
-        ),
-      );
-      positionChild(_SafetyPart.top, Offset.zero);
-      final b = layoutChild(
-        _SafetyPart.bottom,
-        BoxConstraints(maxWidth: w, maxHeight: h - t.height),
-      );
-      positionChild(_SafetyPart.bottom, Offset(0, h - b.height));
-      layoutChild(
-        _SafetyPart.page,
-        BoxConstraints.tight(Size(w, math.max(0, h - t.height - b.height))),
-      );
-      positionChild(_SafetyPart.page, Offset(0, t.height));
-    }
+    // Never so much that not even the least of the instruments shows.
+    final stripRoom = hasStrips
+        ? math.max(
+            0.0,
+            math.min(h - minInstruments, math.max(h - floor, tallest)),
+          )
+        : 0.0;
+    final t = layoutChild(
+      _SafetyPart.top,
+      BoxConstraints(maxWidth: w, maxHeight: stripRoom),
+    );
+    positionChild(_SafetyPart.top, Offset.zero);
+    // Beside, the strips are a column: the instruments go under it too.
+    final b = layoutChild(
+      _SafetyPart.bottom,
+      BoxConstraints(maxWidth: w, maxHeight: math.max(0, h - t.height)),
+    );
+    positionChild(_SafetyPart.bottom, Offset(0, h - b.height));
+    final room = math.max(0.0, h - b.height - (beside ? 0 : t.height));
+    layoutChild(
+      _SafetyPart.page,
+      BoxConstraints.tight(Size(math.max(0, w - (beside ? t.width : 0)), room)),
+    );
+    positionChild(
+      _SafetyPart.page,
+      Offset(beside ? t.width : 0, beside ? 0 : t.height),
+    );
   }
 
   @override
   bool shouldRelayout(_SafetyLayout old) =>
       beside != old.beside ||
-      instrumentFloor != old.instrumentFloor ||
+      floor != old.floor ||
+      minInstruments != old.minInstruments ||
+      tallest != old.tallest ||
       hasStrips != old.hasStrips;
 }
 
