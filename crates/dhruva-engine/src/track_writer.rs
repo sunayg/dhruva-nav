@@ -53,6 +53,9 @@ pub(crate) enum TrackOp {
     },
     /// No track is recording.
     Stop,
+    /// No track is recording, if `id` is still the recording one: a stop of
+    /// a track that something else has replaced meanwhile changes nothing.
+    StopIf(Uuid),
     Point {
         id: Uuid,
         p: TrackPoint,

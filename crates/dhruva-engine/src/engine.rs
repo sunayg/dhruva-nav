@@ -430,6 +430,9 @@ pub struct OpenHooks {
     /// A damaged safety file is moved aside as usual, but the new file then
     /// cannot be opened (locked), as if another program took it.
     pub bad_then_locked: bool,
+    /// The data-open thread cannot use the safety file (as if it were
+    /// locked just for that thread): it cannot tell the safety state is new.
+    pub data_thread_blind_to_safety: bool,
 }
 
 struct Recording {
@@ -1138,6 +1141,8 @@ struct Inner {
     /// A leaf lock.
     safety_up: Mutex<bool>,
     safety_up_cv: Condvar,
+    /// Test hook: the data-open thread cannot use the safety file.
+    data_thread_blind: bool,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -1752,6 +1757,7 @@ impl Engine {
             safety_retry_ms: AtomicU64::new(SAFETY_RETRY.as_millis() as u64),
             safety_up: Mutex::new(!safety_waiting),
             safety_up_cv: Condvar::new(),
+            data_thread_blind: hooks.data_thread_blind_to_safety,
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -1944,13 +1950,24 @@ impl Engine {
         };
         // A safety file that never saw the split (main was damaged before it
         // ran) is marked, so the next start does not alarm a second time.
-        {
+        let marked = {
             let mut core = lock(&inner.core);
-            if matches!(core.safety.meta("migrated"), Ok(None))
-                && let Err(e) = core.safety.mark_lost(now)
-            {
-                eprintln!("dhruva: could not record the loss of the safety state: {e}");
+            if matches!(core.safety.meta("migrated"), Ok(None)) {
+                match core.safety.mark_lost(now) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("dhruva: could not record the loss of the safety state: {e}");
+                        false
+                    }
+                }
+            } else {
+                false
             }
+        };
+        // No one has sounded this loss yet (the data thread could not tell):
+        // sound it now, never stay silent.
+        if marked {
+            inner.safety_lost_late();
         }
         // The new file is unpaired if the id cannot be read (the safety file
         // is locked) or the pairing fails. It is paired at the next open,
@@ -3373,6 +3390,11 @@ impl Engine {
     /// be written nothing changes and the delete fails.
     fn stop_following_route(&self, id: Uuid) -> Result<()> {
         let mut core = lock(&self.inner.core);
+        // While the safety file is locked the stored `follow` is unseen: a
+        // route deleted now must not be resumed from it when the file opens.
+        if !core.safety.is_open() {
+            core.follow_touched = true;
+        }
         let following = core.follower.as_ref().is_some_and(|f| f.route_id() == id);
         // A route the MOB suspended is no longer there to resume.
         let suspended = core.suspended.as_ref().is_some_and(|f| f.route_id() == id);
@@ -4213,6 +4235,9 @@ fn data_open_loop(weak: Weak<Inner>, stop: Receiver<()>, db_path: PathBuf, safet
 /// pairing a new main later does not alarm a second time) and sound.
 fn sound_if_safety_new(inner: &Arc<Inner>, path: &Path, safety: &mut Option<SafetyStore>) {
     // A read error or a locked file is covered by the open itself.
+    if inner.data_thread_blind {
+        return;
+    }
     let Some(s) = ensure_safety(path, safety) else {
         return;
     };
@@ -4530,6 +4555,16 @@ impl Inner {
             if let Some(id) = settings.recording {
                 if core.recording.is_none() {
                     core.recording = Some(Recording { id, last: None });
+                    if core.mob_track_seq > 0 {
+                        // A MOB track was queued before main opened and has
+                        // been stopped since: the queue is about to clear or
+                        // overwrite this setting, so it is set again after.
+                        self.tracks.push(TrackOp::Start {
+                            id,
+                            name: String::new(),
+                            started: (self.clock)(),
+                        });
+                    }
                 } else {
                     core.recording_deferred = Some(id);
                 }
@@ -4895,7 +4930,9 @@ impl Inner {
                     if c.mob_track_id.is_some()
                         && c.recording.as_ref().map(|r| r.id) == c.mob_track_id
                     {
-                        self.tracks.push(TrackOp::Stop);
+                        if let Some(id) = c.mob_track_id {
+                            self.tracks.push(TrackOp::StopIf(id));
+                        }
                         c.recording = None;
                         if let Some(id) = c.recording_deferred.take() {
                             self.tracks.push(TrackOp::Start {

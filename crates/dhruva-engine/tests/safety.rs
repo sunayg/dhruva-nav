@@ -2510,3 +2510,81 @@ fn two_engines_opening_together_after_a_loss_both_sound() {
         }
     }
 }
+
+#[test]
+fn v4_upgrade_with_a_damaged_main_sounds_state_lost() {
+    // Pinned ruling: we cannot tell whether the unreadable main held an
+    // armed watch or a MOB, so the engine fails safe.
+    let anchor = anchor_json();
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    v4_folder(dir.path(), Some(&anchor), None);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_sounds_lost(
+        &e,
+        &format!("{MOB_LOST} (the safety file could not be read)"),
+    );
+}
+
+#[test]
+fn new_data_file_sounds_when_the_data_thread_could_not_tell() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    corrupt_main(&dir);
+    let hooks = OpenHooks {
+        data_thread_blind_to_safety: true,
+        ..OpenHooks::default()
+    };
+    let e = Engine::open_with_hooks(config(dir.path(), &clock), hooks).unwrap();
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+    e.start_new_data_file().unwrap();
+    assert_sounds_lost(
+        &e,
+        &format!("{MOB_LOST} (the safety file could not be read)"),
+    );
+}
+
+#[test]
+fn a_followed_route_deleted_while_locked_does_not_come_back() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    e.delete_route(r.id).unwrap();
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn placeholder_track_stop_keeps_the_users_recording_when_main_opens_late() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("mine").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let safety_release = hold_safety_lock(&dir, 6);
+    let main_lock = lock(&main_path(&dir));
+    let main_release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(9));
+        main_lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    safety_release.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert!(e.data_store_error().is_some(), "main is not open yet");
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    main_release.join().unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
+    assert_eq!(e.recording_track(), Some(mine));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    assert_eq!(
+        main_setting(&dir, "recording_track"),
+        Some(mine.to_string())
+    );
+}

@@ -1114,6 +1114,12 @@ impl Store {
                 TrackOp::Stop => {
                     tx.execute("DELETE FROM settings WHERE key = 'recording_track'", [])?;
                 }
+                TrackOp::StopIf(id) => {
+                    tx.execute(
+                        "DELETE FROM settings WHERE key = 'recording_track' AND value = ?1",
+                        [id.to_string()],
+                    )?;
+                }
                 TrackOp::Point { id, p } => match append_point_in(&tx, *id, p) {
                     Ok(()) => {}
                     Err(EngineError::NotFound) => {
@@ -1996,6 +2002,25 @@ mod tests {
         // A start again is harmless; a stop clears the setting.
         s.apply_track_ops(&[ops[0].clone(), TrackOp::Stop]).unwrap();
         assert_eq!(s.list_tracks().unwrap().len(), 1);
+        assert_eq!(s.get_setting("recording_track").unwrap(), None);
+    }
+
+    #[test]
+    fn stop_if_clears_the_recording_only_for_that_track() {
+        let (_d, mut s) = open();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let start = |id| TrackOp::Start {
+            id,
+            name: "T".into(),
+            started: Utc::now(),
+        };
+        s.apply_track_ops(&[start(a), start(b), TrackOp::StopIf(a)])
+            .unwrap();
+        assert_eq!(
+            s.get_setting("recording_track").unwrap(),
+            Some(b.to_string())
+        );
+        s.apply_track_ops(&[TrackOp::StopIf(b)]).unwrap();
         assert_eq!(s.get_setting("recording_track").unwrap(), None);
     }
 
