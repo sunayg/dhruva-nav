@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 import 'fakes/fake_gpx_files.dart';
 
 enum _Run { comfortable, compact, linux }
@@ -122,6 +123,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       DhruvaApp(
+        initialChartView: testView,
         api: api,
         gpxFiles: files,
         mapController: map,

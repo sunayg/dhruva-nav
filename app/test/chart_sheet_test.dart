@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 
 /// Records group and chart switches, and works out the "Charts here" states
 /// from what was switched off, as the engine does.
@@ -137,7 +138,12 @@ void main() {
       addTearDown(tester.view.reset);
     }
     await tester.pumpWidget(
-      DhruvaApp(api: api, tidePrefs: prefs, initialSize: ui),
+      DhruvaApp(
+        initialChartView: testView,
+        api: api,
+        tidePrefs: prefs,
+        initialSize: ui,
+      ),
     );
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -332,7 +338,12 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await tester.pumpWidget(
-        DhruvaApp(api: api, tidePrefs: prefs, initialSize: ui),
+        DhruvaApp(
+          initialChartView: testView,
+          api: api,
+          tidePrefs: prefs,
+          initialSize: ui,
+        ),
       );
       await tester.pump(const Duration(milliseconds: 100));
       await openSheet(tester);

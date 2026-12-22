@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 
 WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
   id: id,
@@ -29,7 +30,7 @@ void main() {
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(DhruvaApp(api: api));
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
     await tester.pump(const Duration(milliseconds: 100));
   }
 
@@ -463,7 +464,12 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         await tester.pumpWidget(
-          DhruvaApp(api: api, initialSize: size, initialBearings: bearings),
+          DhruvaApp(
+            initialChartView: testView,
+            api: api,
+            initialSize: size,
+            initialBearings: bearings,
+          ),
         );
         await tester.pump(const Duration(milliseconds: 100));
       }

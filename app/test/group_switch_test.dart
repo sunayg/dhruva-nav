@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 
 /// Records every setActiveChartGroup call.
 class _Api extends FakeEngineApi {
@@ -48,7 +49,7 @@ void main() {
   tearDown(() => api.close());
 
   Future<void> pumpApp(WidgetTester tester) async {
-    await tester.pumpWidget(DhruvaApp(api: api));
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
     await tester.pump(const Duration(milliseconds: 100));
   }
 
@@ -264,7 +265,12 @@ void main() {
       api.simulating.value = true;
       final gps = ValueNotifier<String?>('Location is off');
       await tester.pumpWidget(
-        DhruvaApp(api: api, gpsOff: gps, initialSize: ui),
+        DhruvaApp(
+          initialChartView: testView,
+          api: api,
+          gpsOff: gps,
+          initialSize: ui,
+        ),
       );
       await tester.pump(const Duration(milliseconds: 100));
       if (ui == UiSize.comfortable) {
@@ -320,7 +326,12 @@ void main() {
           api.simulating.value = true;
           final gps = ValueNotifier<String?>('Location is off');
           await tester.pumpWidget(
-            DhruvaApp(api: api, gpsOff: gps, initialSize: ui),
+            DhruvaApp(
+              initialChartView: testView,
+              api: api,
+              gpsOff: gps,
+              initialSize: ui,
+            ),
           );
           await tester.pump(const Duration(milliseconds: 100));
           expect(tester.takeException(), isNull);

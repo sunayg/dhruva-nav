@@ -29,6 +29,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 import 'fakes/fake_gpx_files.dart';
 
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).
@@ -236,6 +237,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       DhruvaApp(
+        initialChartView: testView,
         api: api,
         gpxFiles: FakeGpxFiles(),
         alarmService: service,

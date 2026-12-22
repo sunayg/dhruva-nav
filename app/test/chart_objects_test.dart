@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/test_view.dart';
 
 const _cell = CellSummaryDto(
   name: 'US5NY1BE',
@@ -81,6 +82,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       DhruvaApp(
+        initialChartView: testView,
         api: api,
         gpsOff: gpsOff,
         initialMode: mode,
