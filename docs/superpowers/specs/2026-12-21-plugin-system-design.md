@@ -598,6 +598,10 @@ One file, `<id>-<version>.dhruvaplugin` (a zip, my call), holding:
   - `sha256` of every other file in the package;
 - `plugin.wasm`, the component;
 - `plugin.toml.minisig`, if signed.
+- `plugin.toml.pub`, the signer's minisign public key, if signed: both
+  files or neither, and neither listed in `[files]`. The `.minisig` holds
+  only a key id, so the key itself must ship for trust on first use
+  (decided 2026-12-22 while building Task 8).
 
 No icons, images or fonts in stage 4: plugin entries show by name (my call).
 
