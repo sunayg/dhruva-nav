@@ -619,3 +619,40 @@ fn trailing_bytes_are_decode_error() {
     let err = read_frame::<_, ToHost>(&mut Cursor::new(bytes)).unwrap_err();
     assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
 }
+
+/// Bytes are written in one step but look exactly like a `Vec<u8>` on the
+/// wire (length, then the bytes), so both ends may use either form.
+#[test]
+fn byte_fields_keep_the_vec_wire_form() {
+    let m = FromHost::Loaded {
+        plugin: id("p"),
+        offers: Offers {
+            layers: vec![],
+            panels: vec![],
+            commands: vec![],
+            settings_schema: None,
+            wants: vec![],
+        },
+        compiled: Some(vec![9, 8, 7]),
+    };
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &m).expect("write");
+    // ... Some(1), length 3, the bytes.
+    assert_eq!(&buf[buf.len() - 5..], &[1, 3, 9, 8, 7]);
+    let none = FromHost::Loaded {
+        plugin: id("p"),
+        offers: Offers {
+            layers: vec![],
+            panels: vec![],
+            commands: vec![],
+            settings_schema: None,
+            wants: vec![],
+        },
+        compiled: None,
+    };
+    round_trip(m);
+    round_trip(none);
+    // And the old form decodes: a plain Vec<u8> is the same bytes.
+    let old = postcard::to_allocvec(&Some(vec![9u8, 8, 7])).unwrap();
+    assert_eq!(old, vec![1, 3, 9, 8, 7]);
+}

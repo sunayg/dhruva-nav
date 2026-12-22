@@ -93,6 +93,7 @@ impl LoadSpec {
 }
 
 pub struct Harness {
+    stalled: Arc<std::sync::atomic::AtomicBool>,
     write: Arc<Mutex<UnixStream>>,
     sock: UnixStream,
     rx: mpsc::Receiver<(Instant, FromHost)>,
@@ -134,9 +135,18 @@ impl Harness {
         let (tx, rx) = mpsc::channel();
         let reader = engine_end.try_clone().expect("clone");
         let w = write.clone();
+        let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stall = stalled.clone();
         std::thread::spawn(move || {
             let mut r = &reader;
-            while let Ok(m) = read_frame::<_, FromHost>(&mut r) {
+            loop {
+                // A stalled engine does not read: the host's writer backs up.
+                while stall.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let Ok(m) = read_frame::<_, FromHost>(&mut r) else {
+                    break;
+                };
                 if let FromHost::Request { req, request, .. } = &m
                     && let Some(result) = responder(request)
                 {
@@ -149,6 +159,7 @@ impl Harness {
             }
         });
         Harness {
+            stalled,
             write,
             sock: engine_end,
             rx,
@@ -156,6 +167,17 @@ impl Harness {
             host: Some(host),
             seen: Vec::new(),
         }
+    }
+
+    /// Stop reading from the host (the next frame it sends is not read).
+    pub fn stall(&self) {
+        self.stalled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn unstall(&self) {
+        self.stalled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn send(&self, m: &ToHost) {

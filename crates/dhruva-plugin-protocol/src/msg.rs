@@ -84,7 +84,17 @@ pub enum ToHost {
     },
     Load {
         plugin: PluginId,
+        /// The component. Bytes are decoded in one step (same wire form as a
+        /// `Vec<u8>`).
+        #[serde(
+            serialize_with = "ser_bytes",
+            deserialize_with = "capped_bytes::<_, { crate::MAX_FRAME_BYTES as usize }>"
+        )]
         wasm: Vec<u8>,
+        #[serde(
+            serialize_with = "ser_opt_bytes",
+            deserialize_with = "opt_capped_bytes::<_, { crate::MAX_FRAME_BYTES as usize }>"
+        )]
         compiled: Option<Vec<u8>>,
         limits: Limits,
         first_run: bool,
@@ -150,6 +160,10 @@ pub enum FromHost {
     Loaded {
         plugin: PluginId,
         offers: Offers,
+        #[serde(
+            serialize_with = "ser_opt_bytes",
+            deserialize_with = "opt_capped_bytes::<_, { crate::MAX_FRAME_BYTES as usize }>"
+        )]
         compiled: Option<Vec<u8>>,
     },
     LoadFailed {

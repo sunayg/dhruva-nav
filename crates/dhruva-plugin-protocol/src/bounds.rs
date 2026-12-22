@@ -292,6 +292,43 @@ pub(crate) fn chars_str<'de, D: Deserializer<'de>, const MAX: usize>(
     capped_str::<D, MAX, true>(d)
 }
 
+/// `deserialize_with` for `Option<Vec<u8>>` of at most `MAX` bytes, in the
+/// wire form of `Option<Vec<u8>>` (a byte string decodes in one step).
+pub(crate) fn opt_capped_bytes<'de, D: Deserializer<'de>, const MAX: usize>(
+    d: D,
+) -> Result<Option<Vec<u8>>, D::Error> {
+    struct B<const MAX: usize>(Vec<u8>);
+    impl<'de, const MAX: usize> Deserialize<'de> for B<MAX> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            capped_bytes::<D, MAX>(d).map(B)
+        }
+    }
+    Ok(Option::<B<MAX>>::deserialize(d)?.map(|b| b.0))
+}
+
+/// `serialize_with` for `Vec<u8>`: the same wire form as the default (length,
+/// then the bytes), written in one step instead of byte by byte.
+pub(crate) fn ser_bytes<S: serde::Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bytes(b)
+}
+
+/// `serialize_with` for `Option<Vec<u8>>`, as [`ser_bytes`].
+pub(crate) fn ser_opt_bytes<S: serde::Serializer>(
+    b: &Option<Vec<u8>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    struct B<'a>(&'a [u8]);
+    impl serde::Serialize for B<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+    match b {
+        Some(b) => s.serialize_some(&B(b)),
+        None => s.serialize_none(),
+    }
+}
+
 /// An optional string of at most `MAX` UTF-8 bytes.
 pub(crate) fn opt_bytes_str<'de, D: Deserializer<'de>, const MAX: usize>(
     d: D,

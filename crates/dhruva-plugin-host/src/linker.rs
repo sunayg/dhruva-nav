@@ -9,7 +9,10 @@ use dhruva_plugin_protocol::{self as p, FromHost};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::time::Duration;
+use wasmtime::StoreContextMut;
 use wasmtime::component::{HasSelf, Linker, Resource};
+use wasmtime_wasi::p2::DynPollable;
+use wasmtime_wasi_io::bindings::wasi::io::poll::HostPollable;
 
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -36,9 +39,70 @@ const WAIT_POLL: Duration = Duration::from_millis(50);
 /// stdin, and the Dhruva interfaces.
 pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginState>> {
     let mut linker = Linker::new(engine);
+    // WASI 0.2, with what a plugin may not do switched off in its context
+    // (`WasiCtx`: no sockets or name lookup, no env, args or stdin; see
+    // `runtime.rs`). A connect attempt gets "permission denied".
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+    // WASI's own `poll` and `block` wait inside host code, where neither the
+    // epoch deadline nor an unload can reach them. Ours wait in slices and
+    // look at the deadline between slices.
+    linker.allow_shadowing(true);
+    let mut poll = linker.instance("wasi:io/poll@0.2.12")?;
+    poll.func_wrap(
+        "poll",
+        |mut cx: StoreContextMut<'_, PluginState>,
+         (list,): (Vec<Resource<DynPollable>>,)|
+         -> wasmtime::Result<(Vec<u32>,)> {
+            if list.is_empty() {
+                return Err(wasmtime::format_err!("empty poll list"));
+            }
+            Ok((wait_ready(&mut cx, &list)?,))
+        },
+    )?;
+    poll.func_wrap(
+        "[method]pollable.block",
+        |mut cx: StoreContextMut<'_, PluginState>,
+         (one,): (Resource<DynPollable>,)|
+         -> wasmtime::Result<()> {
+            wait_ready(&mut cx, &[one])?;
+            Ok(())
+        },
+    )?;
+    linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
     Ok(linker)
+}
+
+/// How often a waiting plugin looks at its pollables, and at its deadline.
+const POLL_SLICE: Duration = Duration::from_millis(5);
+
+/// The indexes of the ready pollables, waiting for at least one in slices.
+/// Ends with a trap when the call must stop (deadline, unload, shutdown).
+fn wait_ready(
+    cx: &mut StoreContextMut<'_, PluginState>,
+    list: &[Resource<DynPollable>],
+) -> wasmtime::Result<Vec<u32>> {
+    let mut last = std::time::Instant::now();
+    loop {
+        // A long gap since the last look: the process was frozen, and the
+        // ticker is crediting that time. Let it before judging the deadline.
+        if last.elapsed() < crate::store::FROZEN_GAP {
+            cx.data().check_alive()?;
+        }
+        last = std::time::Instant::now();
+        let mut ready = Vec::new();
+        for (i, p) in list.iter().enumerate() {
+            let probe = Resource::<DynPollable>::new_borrow(p.rep());
+            let table = &mut cx.data_mut().table;
+            if wasmtime_wasi::runtime::in_tokio(HostPollable::ready(table, probe))? {
+                ready.push(u32::try_from(i)?);
+            }
+        }
+        if !ready.is_empty() {
+            return Ok(ready);
+        }
+        std::thread::sleep(POLL_SLICE);
+    }
 }
 
 type Hosted<T> = wasmtime::Result<Result<T, w::HostError>>;
@@ -60,20 +124,33 @@ impl PluginState {
         }
         self.check_alive()?;
         let (id, rx) = self.host.register();
-        let sent = self.host.out.send(FromHost::Request {
+        let msg = FromHost::Request {
             plugin: self.shared.id.clone(),
             req: id,
             request: req,
-        });
+        };
+        // A full outbox (an engine that does not read) holds the caller only
+        // as long as its call may run.
+        let sent = match self.host.out.send_while(msg, || self.check_alive()) {
+            Ok(sent) => sent,
+            Err(e) => {
+                self.host.forget(id);
+                return Err(e);
+            }
+        };
         if !sent {
             self.host.forget(id);
             return Err(wasmtime::Trap::Interrupt.into());
         }
+        let mut last = std::time::Instant::now();
         loop {
+            let was_frozen = last.elapsed() >= crate::store::FROZEN_GAP + WAIT_POLL;
+            last = std::time::Instant::now();
             match rx.recv_timeout(WAIT_POLL) {
                 Ok(Answer { result, file }) => return Ok(result.map(|r| (r, file))),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if let Err(e) = self.check_alive() {
+                    // After a freeze the ticker credits the lost time first.
+                    if !was_frozen && let Err(e) = self.check_alive() {
                         self.host.forget(id);
                         return Err(e);
                     }

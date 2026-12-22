@@ -17,12 +17,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Sends frames, in order. After a failed write the engine is gone: close the
 /// socket (that wakes the reader) and discard what is still queued, so no
-/// sender ever blocks on a dead writer.
-pub fn writer_loop(mut stream: UnixStream, rx: Receiver<Out>) {
+/// sender ever waits on a dead writer. A message too large for a frame is
+/// never dropped silently: it is logged and replaced by a short error form.
+/// `done` is told when the loop ends.
+pub fn writer_loop(mut stream: UnixStream, rx: Receiver<Out>, done: Sender<()>) {
     let mut broken = false;
     while let Ok(item) = rx.recv() {
         match item {
@@ -34,7 +36,17 @@ pub fn writer_loop(mut stream: UnixStream, rx: Receiver<Out>) {
                 match write_frame(&mut stream, &*m) {
                     Ok(()) => {}
                     // Refused before anything was written: the stream is fine.
-                    Err(FrameError::TooLarge(_)) => {}
+                    Err(FrameError::TooLarge(n)) => {
+                        eprintln!(
+                            "dhruva-plugin-host: a message of {n} bytes is over the frame cap"
+                        );
+                        if let Some(short) = crate::caps::shrink(*m)
+                            && write_frame(&mut stream, &short).is_err()
+                        {
+                            broken = true;
+                            let _ = stream.shutdown(Shutdown::Both);
+                        }
+                    }
                     Err(_) => {
                         broken = true;
                         let _ = stream.shutdown(Shutdown::Both);
@@ -43,6 +55,7 @@ pub fn writer_loop(mut stream: UnixStream, rx: Receiver<Out>) {
             }
         }
     }
+    let _ = done.send(());
 }
 
 /// Answers `Ping` on a thread of its own, so a host whose workers are all
@@ -53,9 +66,34 @@ pub fn heartbeat_loop(rx: Receiver<u64>, out: crate::store::Outbox) {
     }
 }
 
-/// Ticks the epoch every `tick`, until `stop` is dropped or sent to.
-pub fn ticker_loop(engine: wasmtime::Engine, tick: Duration, stop: Receiver<()>) {
-    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(tick) {
+/// Ticks the epoch every `tick`, until `stop` is dropped or sent to. A gap
+/// between ticks far longer than `tick` means the whole process did not run
+/// (frozen): the lost time is credited to the clock, so deadlines count only
+/// the time plugins could run.
+pub fn ticker_loop(
+    engine: wasmtime::Engine,
+    tick: Duration,
+    stop: Receiver<()>,
+    host: Arc<crate::store::HostShared>,
+    hook: Option<crate::TickHook>,
+) {
+    let mut last = Instant::now();
+    loop {
+        if let Some(h) = &hook {
+            (h.0)();
+        }
+        if !matches!(
+            stop.recv_timeout(tick),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return;
+        }
+        let now = Instant::now();
+        let gap = now.duration_since(last);
+        last = now;
+        if gap > crate::store::FROZEN_GAP {
+            host.clock.add_frozen(gap.saturating_sub(tick));
+        }
         engine.increment_epoch();
     }
 }
@@ -98,8 +136,9 @@ pub fn reader_loop(
             ToHost::Ping { n } => {
                 let _ = ping.send(n);
             }
-            ToHost::Pause => host.clock.pause(),
-            ToHost::Resume => host.clock.resume(),
+            // The app going to the background does not stop plugins or their
+            // deadlines; frozen time is found by the ticker.
+            ToHost::Pause | ToHost::Resume => {}
             ToHost::Shutdown => break Ok(()),
             ToHost::Reply { req, result } => {
                 let file = match &result {

@@ -92,11 +92,11 @@ impl Runtime {
                     *lock(&entry.inst) = None;
                     return;
                 }
-                self.host.out.send(FromHost::Loaded {
+                self.host.out.send(caps::fit_loaded(FromHost::Loaded {
                     plugin: id,
                     offers,
                     compiled,
-                });
+                }));
             }
             Err(e) => {
                 *lock(&entry.inst) = None;

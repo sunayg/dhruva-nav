@@ -783,6 +783,7 @@ dependencies = [
  "tempfile",
  "wasmtime",
  "wasmtime-wasi",
+ "wasmtime-wasi-io",
 ]
 
 [[package]]

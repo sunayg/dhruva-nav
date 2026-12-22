@@ -205,6 +205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sleep-quick"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-sdk",
+]
+
+[[package]]
 name = "spin-job"
 version = "0.1.0"
 dependencies = [
@@ -234,6 +241,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tcp-connect"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-sdk",
 ]
 
 [[package]]

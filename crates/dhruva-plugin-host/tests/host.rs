@@ -95,17 +95,7 @@ fn compiled_bytes_reload_without_compiling() {
         "first load {took_first:?}; best reload {best:?} ({} compiled bytes)",
         compiled.len()
     );
-    if cfg!(debug_assertions) {
-        // An unoptimised build spends most of the time in the test's own and
-        // the protocol crate's byte-by-byte codec for the compiled bytes
-        // (the host's share is a few ms), so compare with compiling instead.
-        assert!(
-            best * 5 < took_first,
-            "reload {best:?}, first load {took_first:?}"
-        );
-    } else {
-        assert!(best < Duration::from_millis(50), "reload took {best:?}");
-    }
+    assert!(best < Duration::from_millis(50), "reload took {best:?}");
 }
 
 #[test]
@@ -384,28 +374,53 @@ fn job_ignoring_cancel_is_trapped_5s_after_cancel() {
 }
 
 #[test]
-fn paused_time_does_not_count_against_a_deadline() {
+fn pause_does_not_switch_deadlines_off() {
     let mut h = Harness::start();
+    h.load("org.test.spin", "spin-quick").expect("loads");
+    h.send(&ToHost::Pause);
+    let start = Instant::now();
+    h.call(1, "org.test.spin", event_paused());
+    let (kind, _, at) = h.wait_fault("org.test.spin", S(4)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline);
+    assert!(at.duration_since(start) < Duration::from_millis(2500));
+}
+
+#[test]
+fn time_the_process_was_frozen_does_not_count() {
+    // Stall the ticker for 1.5 s, as a frozen process would be: nothing
+    // ticks and nothing runs. The 1 s limit counts only the time it ran.
+    let stall_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let hook = {
+        let stall_ms = stall_ms.clone();
+        dhruva_plugin_host::TickHook(std::sync::Arc::new(move || {
+            let ms = stall_ms.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }))
+    };
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            tick_hook: Some(hook),
+            ..Default::default()
+        },
+        default_responder(),
+    );
     let mut spec = LoadSpec::new("org.test.spin", plugin_wasm("spin-quick"));
     spec.limits.quick_ms = 1000;
     h.load_spec(spec, None).0.expect("loads");
     let start = Instant::now();
     h.call(1, "org.test.spin", event_paused());
     std::thread::sleep(Duration::from_millis(300));
-    h.send(&ToHost::Pause);
-    // 1.5 s paused is well past the 1 s limit, and nothing happens.
-    assert!(
-        h.wait_fault("org.test.spin", Duration::from_millis(1500))
-            .is_err(),
-        "a pause must not count"
-    );
-    h.send(&ToHost::Resume);
-    let (kind, _, at) = h
-        .wait_fault("org.test.spin", S(3))
-        .expect("a fault after resume");
+    stall_ms.store(1500, std::sync::atomic::Ordering::SeqCst);
+    let (kind, _, at) = h.wait_fault("org.test.spin", S(5)).expect("a fault");
     assert_eq!(kind, FaultKind::Deadline);
-    // 0.3 s before the pause + 0.7 s after: about 2.5 s on the wall clock.
-    assert!(at.duration_since(start) > Duration::from_millis(2300));
+    // The stall ends at about 1.8 s; with the stall not counted the fault is
+    // due at about 2.5 s, not at 1.8 s.
+    let took = at.duration_since(start);
+    assert!(took > Duration::from_millis(2300), "too early: {took:?}");
+    assert!(took < Duration::from_millis(3500), "too late: {took:?}");
 }
 
 #[test]
@@ -501,6 +516,15 @@ fn quick_worker_kept_free_from_jobs() {
     let done = h.wait_done(3, S(2)).expect("a quick call still runs");
     assert_eq!(done, Ok(CallOutput::Done));
     assert!(start.elapsed() < S(2));
+    // Job 2 is still waiting, not running: cancelling it drops it unrun.
+    h.send(&ToHost::Cancel {
+        plugin: pid("org.test.job2"),
+        job: 2,
+    });
+    assert_eq!(
+        h.wait_done(2, S(2)).expect("job 2 answered"),
+        Err("cancelled".to_string())
+    );
     assert!(
         !h.seen
             .iter()
@@ -550,5 +574,119 @@ fn closed_socket_ends_run() {
     std::thread::sleep(Duration::from_millis(200));
     h.close();
     let r = h.finish(S(3)).expect("run returned");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+// ---------------------------------------------------------------- blocking in host code
+
+#[test]
+fn sleeping_plugin_gets_a_deadline_fault() {
+    let mut h = Harness::start();
+    h.load("org.test.sleep", "sleep-quick").expect("loads");
+    let start = Instant::now();
+    h.call(1, "org.test.sleep", event_paused());
+    let (kind, text, at) = h.wait_fault("org.test.sleep", S(5)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline, "{text}");
+    assert!(at.duration_since(start) < Duration::from_millis(2500));
+    assert!(h.wait_done(1, S(2)).expect("done").is_err());
+}
+
+#[test]
+fn shutdown_ends_run_while_a_plugin_sleeps() {
+    let mut h = Harness::start();
+    h.load("org.test.sleep", "sleep-quick").expect("loads");
+    h.call(1, "org.test.sleep", event_paused());
+    std::thread::sleep(Duration::from_millis(300));
+    h.send(&ToHost::Shutdown);
+    let r = h.finish(S(1)).expect("run returned within a second");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn unload_while_sleeping_frees_the_slot() {
+    let mut h = Harness::start();
+    h.load("org.test.sleep", "sleep-quick").expect("loads");
+    h.call(1, "org.test.sleep", event_paused());
+    std::thread::sleep(Duration::from_millis(300));
+    h.unload("org.test.sleep");
+    // The same id loads again at once, and the sleeper made no fault.
+    let start = Instant::now();
+    let (r, _) = h.load_spec(
+        LoadSpec::new("org.test.sleep", plugin_wasm("range-rings")),
+        None,
+    );
+    r.expect("loads again");
+    assert!(start.elapsed() < S(2), "took {:?}", start.elapsed());
+    // The sleeper's call ends at once; its answer may already have arrived
+    // while the new copy was loading.
+    let answered = h
+        .seen
+        .iter()
+        .any(|(_, m)| matches!(m, FromHost::CallDone { id, result: Err(_) } if id.0 == 1));
+    assert!(
+        answered || h.wait_done(1, S(1)).expect("done").is_err(),
+        "the sleeper's call was never answered"
+    );
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "an unloaded plugin is not at fault"
+    );
+}
+
+#[test]
+fn tcp_connect_is_refused() {
+    let mut h = Harness::start();
+    h.load("org.test.tcp", "tcp-connect").expect("loads");
+    h.call(1, "org.test.tcp", go());
+    match h.wait_done(1, S(10)).expect("done") {
+        Ok(CallOutput::Value(Value::Text(t))) => assert!(t.starts_with("refused"), "{t}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- a peer that does not read
+
+#[test]
+fn shutdown_ends_run_with_a_peer_that_never_reads() {
+    let mut h = Harness::start();
+    h.load("org.test.spin", "spin-quick").expect("loads");
+    h.stall();
+    // `Loaded` carries the compiled bytes: bigger than the socket buffer, so
+    // the writer is stuck in its write.
+    h.send(&ToHost::Load {
+        plugin: pid("org.test.big"),
+        wasm: plugin_wasm("range-rings"),
+        compiled: None,
+        limits: limits(),
+        first_run: false,
+        settings_json: "{}".into(),
+        permissions: vec![],
+        data_dir: None,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    h.send(&ToHost::Shutdown);
+    let r = h.finish(S(5)).expect("run returned");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn closed_socket_ends_run_with_a_peer_that_never_reads() {
+    let mut h = Harness::start();
+    h.stall();
+    h.send(&ToHost::Load {
+        plugin: pid("org.test.big"),
+        wasm: plugin_wasm("range-rings"),
+        compiled: None,
+        limits: limits(),
+        first_run: false,
+        settings_json: "{}".into(),
+        permissions: vec![],
+        data_dir: None,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    h.close();
+    let r = h.finish(S(5)).expect("run returned");
     assert!(r.is_ok(), "{r:?}");
 }

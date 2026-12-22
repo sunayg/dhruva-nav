@@ -176,6 +176,63 @@ pub fn check_offers(o: &p::Offers) -> Result<(), String> {
     }
 }
 
+/// A `Loaded` that fits in a frame: if the compiled bytes would make it too
+/// large they are left out (the plugin loads, the engine just cannot keep the
+/// compiled form).
+pub fn fit_loaded(m: p::FromHost) -> p::FromHost {
+    match m {
+        p::FromHost::Loaded {
+            plugin,
+            offers,
+            compiled: Some(bytes),
+        } => {
+            let bare = p::FromHost::Loaded {
+                plugin: plugin.clone(),
+                offers: offers.clone(),
+                compiled: None,
+            };
+            let base = postcard::experimental::serialized_size(&bare).unwrap_or(usize::MAX);
+            // Some(1) replaces None(1); then a length (at most 5) and the bytes.
+            let total = base.saturating_add(5).saturating_add(bytes.len());
+            if total > MAX_REQUEST_BYTES {
+                bare
+            } else {
+                p::FromHost::Loaded {
+                    plugin,
+                    offers,
+                    compiled: Some(bytes),
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+/// A short stand-in for a message too large to send, or `None` if there is
+/// none (then it is dropped, after being logged).
+pub fn shrink(m: p::FromHost) -> Option<p::FromHost> {
+    match m {
+        p::FromHost::CallDone { id, .. } => Some(p::FromHost::CallDone {
+            id,
+            result: Err("result too large".to_string()),
+        }),
+        p::FromHost::Loaded { plugin, .. } => Some(p::FromHost::LoadFailed {
+            plugin,
+            text: "the plugin is too large to report".to_string(),
+        }),
+        p::FromHost::Fault { plugin, kind, .. } => Some(p::FromHost::Fault {
+            plugin,
+            kind,
+            text: String::new(),
+        }),
+        p::FromHost::LoadFailed { plugin, .. } => Some(p::FromHost::LoadFailed {
+            plugin,
+            text: "load failed".to_string(),
+        }),
+        _ => None,
+    }
+}
+
 /// At most `n` chars of `s`.
 pub fn truncate_chars(s: &str, n: usize) -> String {
     match s.char_indices().nth(n) {
@@ -300,6 +357,62 @@ mod tests {
         });
         assert!(check_request(&mut l).is_ok());
         assert!(frame_decodes(&l));
+    }
+
+    fn offers() -> p::Offers {
+        p::Offers {
+            layers: vec![],
+            panels: vec![],
+            commands: vec![],
+            settings_schema: None,
+            wants: vec![],
+        }
+    }
+
+    #[test]
+    fn oversize_loaded_loses_its_compiled_bytes_not_the_plugin() {
+        let loaded = |n: usize| p::FromHost::Loaded {
+            plugin: p::PluginId("a".into()),
+            offers: offers(),
+            compiled: Some(vec![0u8; n]),
+        };
+        // Just under the cap stays; over it, the bytes go.
+        let ok = fit_loaded(loaded(MAX_REQUEST_BYTES - 100));
+        assert!(matches!(
+            ok,
+            p::FromHost::Loaded {
+                compiled: Some(_),
+                ..
+            }
+        ));
+        let big = fit_loaded(loaded(MAX_REQUEST_BYTES + 1));
+        assert!(matches!(big, p::FromHost::Loaded { compiled: None, .. }));
+        // What is kept really fits a frame.
+        assert!(
+            postcard::experimental::serialized_size(&ok).unwrap() <= p::MAX_FRAME_BYTES as usize
+        );
+    }
+
+    #[test]
+    fn oversize_messages_have_a_short_form() {
+        let done = p::FromHost::CallDone {
+            id: p::CallId(4),
+            result: Ok(p::CallOutput::Done),
+        };
+        assert!(matches!(
+            shrink(done),
+            Some(p::FromHost::CallDone { id: p::CallId(4), result: Err(t) }) if t == "result too large"
+        ));
+        let loaded = p::FromHost::Loaded {
+            plugin: p::PluginId("a".into()),
+            offers: offers(),
+            compiled: None,
+        };
+        assert!(matches!(
+            shrink(loaded),
+            Some(p::FromHost::LoadFailed { .. })
+        ));
+        assert!(shrink(p::FromHost::Pong { n: 1 }).is_none());
     }
 
     #[test]

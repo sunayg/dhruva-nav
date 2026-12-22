@@ -7,7 +7,7 @@ use dhruva_plugin_protocol::{FromHost, PluginId, Reply, ReqId};
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wasmtime::ResourceLimiter;
@@ -19,53 +19,38 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------- the clock
 
-/// Time as plugins' deadlines see it: monotonic, minus the time the engine
-/// said the app was paused (`Pause`..`Resume`). A frozen process (Android in
-/// the background) must not wake up to a missed deadline.
+/// Time as plugins' deadlines see it: monotonic, minus the time the whole
+/// process was frozen (Android in the background). The ticker finds frozen
+/// time as a gap between its ticks and credits it here (`add_frozen`), so a
+/// plugin wakes up to the time it had left, not to a missed deadline.
 pub struct Clock {
     base: Instant,
-    inner: Mutex<ClockInner>,
-}
-
-#[derive(Default)]
-struct ClockInner {
-    paused_total: Duration,
-    paused_since: Option<Instant>,
+    frozen_ns: AtomicU64,
 }
 
 impl Clock {
     pub fn new() -> Clock {
         Clock {
             base: Instant::now(),
-            inner: Mutex::new(ClockInner::default()),
+            frozen_ns: AtomicU64::new(0),
         }
     }
 
-    /// Elapsed time since the host started, not counting paused time.
+    /// Elapsed time since the host started, not counting frozen time.
     pub fn now(&self) -> Duration {
-        let g = lock(&self.inner);
-        let real = Instant::now();
-        let paused_now = g
-            .paused_since
-            .map_or(Duration::ZERO, |s| real.duration_since(s));
-        real.duration_since(self.base)
-            .saturating_sub(g.paused_total + paused_now)
+        let frozen = Duration::from_nanos(self.frozen_ns.load(Ordering::SeqCst));
+        self.base.elapsed().saturating_sub(frozen)
     }
 
-    pub fn pause(&self) {
-        let mut g = lock(&self.inner);
-        if g.paused_since.is_none() {
-            g.paused_since = Some(Instant::now());
-        }
-    }
-
-    pub fn resume(&self) {
-        let mut g = lock(&self.inner);
-        if let Some(s) = g.paused_since.take() {
-            g.paused_total += s.elapsed();
-        }
+    pub fn add_frozen(&self, d: Duration) {
+        let ns = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        self.frozen_ns.fetch_add(ns, Ordering::SeqCst);
     }
 }
+
+/// A gap this long between two looks at the clock (a tick, a wait) means the
+/// process did not run.
+pub const FROZEN_GAP: Duration = Duration::from_millis(500);
 
 /// A poisoned lock means another thread panicked; the data is still ours to
 /// use (the host must go on serving the other plugins).
@@ -82,27 +67,73 @@ pub enum Out {
 }
 
 /// The way to the writer thread. Bounded: a stalled engine slows the senders
-/// instead of growing memory.
+/// instead of growing memory, but a sender never waits without a way out: it
+/// leaves when the host is closing or when its own check says stop.
 #[derive(Clone)]
 pub struct Outbox {
     tx: SyncSender<Out>,
+    closing: Arc<AtomicBool>,
 }
 
 pub const OUTBOX_CAPACITY: usize = 256;
+/// How often a sender waiting for room looks at its way out.
+const FULL_POLL: Duration = Duration::from_millis(10);
 
 impl Outbox {
-    pub fn new() -> (Outbox, Receiver<Out>) {
-        let (tx, rx) = sync_channel(OUTBOX_CAPACITY);
-        (Outbox { tx }, rx)
+    pub fn new(closing: Arc<AtomicBool>) -> (Outbox, Receiver<Out>) {
+        Outbox::with_capacity(closing, OUTBOX_CAPACITY)
     }
 
-    /// False when the writer is gone.
+    pub fn with_capacity(closing: Arc<AtomicBool>, n: usize) -> (Outbox, Receiver<Out>) {
+        let (tx, rx) = sync_channel(n);
+        (Outbox { tx, closing }, rx)
+    }
+
+    /// Queue `m`, waiting for room while `check` allows. `Ok(false)`: not
+    /// queued (writer gone, or the host is closing); `Err`: `check` said stop.
+    pub fn send_while<E>(
+        &self,
+        m: FromHost,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let mut item = Out::Msg(Box::new(m));
+        loop {
+            match self.tx.try_send(item) {
+                Ok(()) => return Ok(true),
+                Err(TrySendError::Disconnected(_)) => return Ok(false),
+                Err(TrySendError::Full(back)) => {
+                    if self.closing.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
+                    check()?;
+                    item = back;
+                    std::thread::sleep(FULL_POLL);
+                }
+            }
+        }
+    }
+
+    /// False when the message was not queued (see `send_while`).
     pub fn send(&self, m: FromHost) -> bool {
-        self.tx.send(Out::Msg(Box::new(m))).is_ok()
+        self.send_while::<()>(m, || Ok(())).unwrap_or(false)
     }
 
-    pub fn stop(&self) {
-        let _ = self.tx.send(Out::Stop);
+    /// Ask the writer to end after what is queued. False if the queue stayed
+    /// full for `wait`.
+    pub fn stop(&self, wait: Duration) -> bool {
+        let end = Instant::now() + wait;
+        loop {
+            match self.tx.try_send(Out::Stop) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return true,
+                Err(TrySendError::Full(_)) => {
+                    if Instant::now() >= end {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 }
 
@@ -117,17 +148,17 @@ pub struct Answer {
 /// State shared by every thread of one host.
 pub struct HostShared {
     pub out: Outbox,
-    pub closing: AtomicBool,
+    pub closing: Arc<AtomicBool>,
     pub clock: Clock,
     pending: Mutex<HashMap<u64, SyncSender<Answer>>>,
     next_req: AtomicU64,
 }
 
 impl HostShared {
-    pub fn new(out: Outbox) -> HostShared {
+    pub fn new(out: Outbox, closing: Arc<AtomicBool>) -> HostShared {
         HostShared {
             out,
-            closing: AtomicBool::new(false),
+            closing,
             clock: Clock::new(),
             pending: Mutex::new(HashMap::new()),
             next_req: AtomicU64::new(1),
@@ -370,5 +401,42 @@ impl PluginState {
             return Err(wasmtime::Trap::Interrupt.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dhruva_plugin_protocol::FromHost;
+
+    #[test]
+    fn full_outbox_does_not_hold_a_sender_past_its_check() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let (out, _rx) = Outbox::with_capacity(closing.clone(), 1);
+        assert!(out.send(FromHost::Pong { n: 1 }));
+        // Full now, and nobody reads. The sender's own check ends the wait.
+        let start = Instant::now();
+        let r = out.send_while(FromHost::Pong { n: 2 }, || {
+            if start.elapsed() > Duration::from_millis(100) {
+                Err("deadline")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(r, Err("deadline"));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // And so does the host closing.
+        closing.store(true, Ordering::SeqCst);
+        assert!(!out.send(FromHost::Pong { n: 3 }));
+        assert!(!out.stop(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn frozen_time_is_not_counted() {
+        let c = Clock::new();
+        std::thread::sleep(Duration::from_millis(30));
+        let before = c.now();
+        c.add_frozen(Duration::from_millis(20));
+        assert!(c.now() < before + Duration::from_millis(10));
     }
 }
