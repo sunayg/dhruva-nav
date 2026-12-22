@@ -197,7 +197,9 @@ void main() {
         final c = tester.getCenter(mobButton);
         final g1 = await tester.startGesture(c);
         await tester.pump(const Duration(milliseconds: 600));
-        final g2 = await tester.startGesture(c, pointer: 7);
+        // An id far above the ones the test binding hands out itself
+        // (it counts up across files, so a fixed id collided in some shards).
+        final g2 = await tester.startGesture(c, pointer: 987654);
         await tester.pump(const Duration(milliseconds: 100));
         await g2.up();
         await tester.pump(const Duration(milliseconds: 300));

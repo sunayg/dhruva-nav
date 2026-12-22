@@ -51,13 +51,13 @@ jobs:
 
   test:
     # The tests use FakeEngineApi, so they need no Rust, Java or Android.
-    name: test (shard ${{ matrix.shard }} of 3)
+    name: test (shard ${{ matrix.shard }} of 0-2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [0, 1, 2]
     defaults:
       run:
         working-directory: app
@@ -70,7 +70,7 @@ jobs:
           cache: true
       - run: flutter pub get
       # One test file at a time (-j 1): in parallel the widget tests hang.
-      # The three shards together run every test once.
+      # Shard indexes are 0, 1 and 2; together they run every test once.
       - run: flutter test -j 1 --total-shards 3 --shard-index ${{ matrix.shard }} --reporter expanded
         timeout-minutes: 20
 
