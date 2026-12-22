@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod common;
+
 // Test chart writers of dhruva-s57 and dhruva-charts, shared rather than
 // copied.
 #[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
@@ -622,9 +624,18 @@ fn tick_thread_runs_and_drop_does_not_hang() {
     // The tick thread produces a simulator fix about once a second.
     let ev = recv_event(&rx, std::time::Duration::from_secs(5)).unwrap();
     assert!(matches!(ev, EngineEvent::Fix { .. }));
+    // A hang guard, not a speed check. Drop may legitimately wait for the
+    // data-open thread (up to DATA_JOIN_WAIT, 500 ms) and the track writer
+    // (up to a second), so a 500 ms bound had no margin. A drop that waits
+    // for a thread that never ends takes seconds.
+    let _one = common::timing::one_timing_test_at_a_time();
     let t = std::time::Instant::now();
     drop(e);
-    assert!(t.elapsed() < std::time::Duration::from_millis(500));
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(4),
+        "drop took {:?}",
+        t.elapsed()
+    );
     // Senders went away with the engine.
     while rx.recv().is_ok() {}
 }

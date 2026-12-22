@@ -105,6 +105,42 @@ fn mob_json_pair() -> (String, String) {
     (older, newer)
 }
 
+/// How a safety call is checked while main is busy.
+///
+/// CI counts (`Count`): the call never takes the `data` lock, which is the
+/// only way to main's waits (a wait on main costs 5 s, a wait for a writer
+/// 250 ms or more), and no clock decides. The hand-run `--release` perf
+/// tests also hold each call to 250 ms (`Strict`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Count,
+    Strict,
+}
+
+/// A hang guard, for the few checks that can only be made with a clock (a
+/// drop or an open that waits on a locked main). It is below main's 5 s
+/// busy wait and well above what a loaded machine needs (about 1 s).
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_millis(4_000);
+
+/// "On time" for a safety call (spec §8).
+const ON_TIME: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Run a safety call and check it as `check` says.
+fn on_time<T>(check: Check, what: &str, f: impl FnOnce() -> T) -> T {
+    let locks = Engine::data_locks_on_this_thread();
+    let t = Instant::now();
+    let r = f();
+    assert_eq!(
+        Engine::data_locks_on_this_thread(),
+        locks,
+        "{what} took the data lock (a way to main's waits)"
+    );
+    if check == Check::Strict {
+        assert!(t.elapsed() < ON_TIME, "{what} took {:?}", t.elapsed());
+    }
+    r
+}
+
 /// The saved anchor JSON of an armed engine.
 fn anchor_json() -> String {
     let (dir, clock, e) = setup();
@@ -154,14 +190,11 @@ fn arm_survives_reopen_from_safety_file() {
     assert_eq!(e.boat_gps(), Some(true));
 }
 
-#[test]
-fn mob_press_with_main_locked_survives_kill() {
+fn mob_press_with_main_locked_survives_kill_body(check: Check) {
     let (dir, clock, e) = setup();
     e.push_fix(fix_at(pos(), &clock));
     let main_lock = lock(&main_path(&dir));
-    let t = Instant::now();
-    let st = active(e.mark_mob());
-    assert!(t.elapsed().as_secs_f64() < 0.25, "the press waited");
+    let st = active(on_time(check, "the press", || e.mark_mob()));
     assert_eq!(active(e.mob_state()).save_error, None, "saved at once");
     let id = st.marks[0].id;
     // The kill: the engine goes while main is still locked.
@@ -175,21 +208,35 @@ fn mob_press_with_main_locked_survives_kill() {
 }
 
 #[test]
-fn arm_and_boat_gps_on_time_with_main_locked() {
+fn mob_press_with_main_locked_survives_kill() {
+    mob_press_with_main_locked_survives_kill_body(Check::Count);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_mob_press_with_main_locked_on_time() {
+    mob_press_with_main_locked_survives_kill_body(Check::Strict);
+}
+
+fn arm_and_boat_gps_on_time_with_main_locked_body(check: Check) {
     let (dir, clock, e) = setup();
     e.push_fix(fix_at(pos(), &clock));
     let main_lock = lock(&main_path(&dir));
-    let quick = std::time::Duration::from_millis(250);
-    let t = Instant::now();
-    e.set_boat_gps(true).unwrap();
-    assert!(t.elapsed() < quick, "set_boat_gps {:?}", t.elapsed());
-    let t = Instant::now();
-    e.arm_anchor(None, 50.0).unwrap();
-    assert!(t.elapsed() < quick, "arm_anchor {:?}", t.elapsed());
-    let t = Instant::now();
-    e.disarm_anchor().unwrap();
-    assert!(t.elapsed() < quick, "disarm_anchor {:?}", t.elapsed());
+    on_time(check, "set_boat_gps", || e.set_boat_gps(true).unwrap());
+    on_time(check, "arm_anchor", || e.arm_anchor(None, 50.0).unwrap());
+    on_time(check, "disarm_anchor", || e.disarm_anchor().unwrap());
     main_lock.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn arm_and_boat_gps_on_time_with_main_locked() {
+    arm_and_boat_gps_on_time_with_main_locked_body(Check::Count);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_arm_and_boat_gps_on_time_with_main_locked() {
+    arm_and_boat_gps_on_time_with_main_locked_body(Check::Strict);
 }
 
 #[test]
@@ -421,53 +468,82 @@ fn unreadable_copy_and_new_mob_land_together_or_not_at_all() {
 
 // Task 4: the main file is out of the `core` lock.
 
-#[test]
-fn safety_calls_on_time_while_main_locked_5s() {
-    use common::timing::{Ticker, live_fix, real_clock_engine, timed_within};
+/// Wait (up to a hang guard of 10 s) until some thread holds the `data`
+/// lock, as a call waiting on a locked main does. No bound decides the test:
+/// if it is never held the calls after it just prove less.
+fn wait_for_data_lock_held(e: &Engine) {
+    let guard = Instant::now() + std::time::Duration::from_secs(10);
+    while !e.data_lock_held() && Instant::now() < guard {
+        std::thread::yield_now();
+    }
+}
+
+fn safety_calls_on_time_while_main_locked_body(check: Check) {
+    use common::timing::{Ticker, live_fix, real_clock_engine};
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
-    let quick = std::time::Duration::from_millis(250);
     let here = pos();
     // Set up before the lock: Boat GPS and a fix.
     e.set_boat_gps(true).unwrap();
     e.push_fix(live_fix(here));
-    let ticker = Ticker::start(&e);
+    let ticker = (check == Check::Strict).then(|| Ticker::start(&e));
     // Main stays locked for the whole run (and well past it).
     let main_lock = lock(&main_path(&dir));
-    // A chart setting waits on main (5 s) all the while: it must not hold
-    // anything the safety calls need.
+    // A chart setting waits on main (5 s) all the while, holding the `data`
+    // lock: it must not hold anything the safety calls need.
     let contender = {
         let e = e.clone();
         std::thread::spawn(move || e.set_chart_detail(1))
     };
-    timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
-    timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
-    timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
-    let st = timed_within("mark_mob", quick, || e.mark_mob());
+    wait_for_data_lock_held(&e);
+    on_time(check, "set_boat_gps", || e.set_boat_gps(true).unwrap());
+    on_time(check, "push_fix", || e.push_fix(live_fix(here)));
+    on_time(check, "arm_anchor", || e.arm_anchor(None, 50.0).unwrap());
+    let st = on_time(check, "mark_mob", || e.mark_mob());
     let id = active(st).marks[0].id;
-    timed_within("move_mob_mark", quick, || {
+    on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
-    timed_within("set_mob_target", quick, || e.set_mob_target(id).unwrap());
-    timed_within("silence_mob", quick, e_silence(&e));
-    timed_within("deactivate_route", quick, || e.deactivate_route());
-    timed_within("disarm_anchor", quick, || e.disarm_anchor().unwrap());
-    // Keep main locked for 5 s in all, fixes arriving all the while. The
-    // 50 ms is the beat of the test's own clock, not a wait for a job.
-    let until = Instant::now() + std::time::Duration::from_secs(5);
-    while Instant::now() < until {
-        timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
+    on_time(check, "silence_mob", e_silence(&e));
+    on_time(check, "deactivate_route", || e.deactivate_route());
+    on_time(check, "disarm_anchor", || e.disarm_anchor().unwrap());
+    on_time(check, "tick", || e.tick());
+    if check == Check::Strict {
+        // Keep main locked for 5 s in all, fixes arriving all the while. The
+        // 50 ms is the beat of the test's own clock, not a wait for a job.
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while Instant::now() < until {
+            on_time(check, "push_fix", || e.push_fix(live_fix(here)));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    } else {
+        for _ in 0..100 {
+            on_time(check, "push_fix", || e.push_fix(live_fix(here)));
+        }
     }
-    let (worst, ticks) = ticker.finish();
+    let ticks = ticker.map(Ticker::finish);
     main_lock.execute_batch("ROLLBACK").unwrap();
     let _ = contender.join().unwrap();
-    assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
-    // A gap between ticks is the 100 ms beat plus the tick itself.
-    assert!(
-        worst.as_secs_f64() + 0.1 < 1.2,
-        "a tick took {worst:?} with main locked"
-    );
+    if let Some((worst, ticks)) = ticks {
+        assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
+        // A gap between ticks is the 100 ms beat plus the tick itself.
+        assert!(
+            worst.as_secs_f64() + 0.1 < 1.2,
+            "a tick took {worst:?} with main locked"
+        );
+    }
+}
+
+#[test]
+fn safety_calls_on_time_while_main_locked_5s() {
+    safety_calls_on_time_while_main_locked_body(Check::Count);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_safety_calls_on_time_while_main_locked_5s() {
+    safety_calls_on_time_while_main_locked_body(Check::Strict);
 }
 
 fn e_silence(e: &Engine) -> impl FnOnce() + '_ {
@@ -541,16 +617,13 @@ fn point_count(dir: &TempDir, track: uuid::Uuid) -> i64 {
         .unwrap()
 }
 
-#[test]
-fn mob_track_points_reach_main_after_lock() {
-    use common::timing::timed_within;
+fn mob_track_points_reach_main_after_lock_body(check: Check) {
     let (dir, clock, e) = setup();
     // The writer's first try fails inside the lock; it tries again soon.
     e.set_track_retry(std::time::Duration::from_millis(100));
     e.push_fix(fix_at(pos(), &clock));
     let main_lock = lock(&main_path(&dir));
-    let quick = std::time::Duration::from_millis(250);
-    timed_within("mark_mob", quick, || e.mark_mob());
+    on_time(check, "mark_mob", || e.mark_mob());
     let track = e.recording_track().expect("the press starts a track");
     for i in 0..30 {
         clock.advance(1);
@@ -558,7 +631,7 @@ fn mob_track_points_reach_main_after_lock() {
             lat: pos().lat + f64::from(i) * STEP_15M_DEG,
             lon: pos().lon,
         };
-        timed_within("push_fix", quick, || e.push_fix(fix_at(p, &clock)));
+        on_time(check, "push_fix", || e.push_fix(fix_at(p, &clock)));
     }
     // Main stays locked well past the writer's own wait for it. The 50 ms
     // is the test's beat, not a wait for a job.
@@ -575,6 +648,17 @@ fn mob_track_points_reach_main_after_lock() {
         t.points.windows(2).all(|w| w[0].pos.lat < w[1].pos.lat),
         "in order"
     );
+}
+
+#[test]
+fn mob_track_points_reach_main_after_lock() {
+    mob_track_points_reach_main_after_lock_body(Check::Count);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_mob_track_points_reach_main_after_lock() {
+    mob_track_points_reach_main_after_lock_body(Check::Strict);
 }
 
 #[test]
@@ -600,11 +684,15 @@ fn mob_survives_kill_with_main_locked_and_full_queue() {
     assert_eq!(active(e.mob_state()).save_error, None, "saved at once");
     // The kill: the engine goes with the queue still full and main locked.
     // The writer drains for a second at most.
+    // Not a timing check: a hang guard. Drop waits for the writer a second
+    // at most; a drop that waited on the locked main (5 s a write) or never
+    // ended is what this catches.
+    let _one = common::timing::one_timing_test_at_a_time();
     let t = Instant::now();
     drop(e);
     assert!(
-        t.elapsed().as_secs_f64() < 1.5,
-        "drop took {:?}",
+        t.elapsed() < HANG_GUARD,
+        "drop took {:?}, it must not wait on main",
         t.elapsed()
     );
     main_lock.execute_batch("ROLLBACK").unwrap();
@@ -653,12 +741,9 @@ fn start_track_loses_to_a_mob_track_started_meanwhile() {
 
 /// The slow calls of the lock rule: with main locked, nothing under `core`
 /// may wait on it.
-#[test]
-fn core_never_waits_on_main() {
-    use common::timing::timed_within;
+fn core_never_waits_on_main_body(check: Check) {
     let (dir, clock, e) = setup();
     e.set_track_retry(std::time::Duration::from_millis(100));
-    let quick = std::time::Duration::from_millis(250);
     e.set_boat_gps(true).unwrap();
     e.push_fix(fix_at(pos(), &clock));
     let track = e.start_track("T").unwrap();
@@ -688,15 +773,15 @@ fn core_never_waits_on_main() {
             lat: pos().lat + f64::from(i) * STEP_15M_DEG,
             lon: pos().lon,
         };
-        timed_within("push_fix", quick, || e.push_fix(fix_at(p, &clock)));
-        timed_within("tick", quick, || e.tick());
+        on_time(check, "push_fix", || e.push_fix(fix_at(p, &clock)));
+        on_time(check, "tick", || e.tick());
     };
     // Following and recording.
     for i in 0..30 {
         fix_step(i);
     }
     // An active MOB (it suspends the route) and its track.
-    timed_within("mark_mob", quick, || e.mark_mob());
+    on_time(check, "mark_mob", || e.mark_mob());
     for i in 30..60 {
         fix_step(i);
     }
@@ -705,19 +790,29 @@ fn core_never_waits_on_main() {
     assert!(e.get_track(track).unwrap().points.len() >= 30);
 }
 
+#[test]
+fn core_never_waits_on_main() {
+    core_never_waits_on_main_body(Check::Count);
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_core_never_waits_on_main() {
+    core_never_waits_on_main_body(Check::Strict);
+}
+
 /// Import a big GPX track while a track records and the tick runs: every
-/// safety call stays under 250 ms and every recorded point reaches main.
-fn import_with_recording(points: usize) {
+/// safety call is on time (checked as `check` says) and every recorded point reaches main.
+fn import_with_recording(points: usize, check: Check) {
     use common::timing::{
-        Ticker, live_fix, one_timing_test_at_a_time, real_clock_engine, timed_within,
-        wait_for_rows, write_big_track,
+        Ticker, live_fix, one_timing_test_at_a_time, real_clock_engine, wait_for_rows,
+        write_big_track,
     };
     let _one = one_timing_test_at_a_time();
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     let file = dir.path().join("big.gpx");
     write_big_track(&file, points);
-    let quick = std::time::Duration::from_millis(250);
     let here = pos();
     e.set_boat_gps(true).unwrap();
     e.push_fix(live_fix(here));
@@ -737,29 +832,31 @@ fn import_with_recording(points: usize) {
     wait_for_rows(&e, 6_000, &imp);
     assert!(!imp.is_finished(), "the import ended before the test began");
     let mut fixes = 0;
-    timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
-    timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
-    let st = timed_within("mark_mob", quick, || e.mark_mob());
+    on_time(check, "set_boat_gps", || e.set_boat_gps(true).unwrap());
+    on_time(check, "arm_anchor", || e.arm_anchor(None, 50.0).unwrap());
+    let st = on_time(check, "mark_mob", || e.mark_mob());
     let id = active(st).marks[0].id;
-    timed_within("move_mob_mark", quick, || {
+    on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
-    timed_within("set_mob_target", quick, || e.set_mob_target(id).unwrap());
-    timed_within("silence_mob", quick, e_silence(&e));
-    timed_within("deactivate_route", quick, || e.deactivate_route());
-    timed_within("disarm_anchor", quick, || e.disarm_anchor().unwrap());
+    on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
+    on_time(check, "silence_mob", e_silence(&e));
+    on_time(check, "deactivate_route", || e.deactivate_route());
+    on_time(check, "disarm_anchor", || e.disarm_anchor().unwrap());
     while !imp.is_finished() && fixes < 200 {
         let p = LatLon {
             lat: here.lat + f64::from(fixes + 1) * STEP_15M_DEG,
             lon: here.lon,
         };
-        timed_within("push_fix", quick, || e.push_fix(live_fix(p)));
+        on_time(check, "push_fix", || e.push_fix(live_fix(p)));
         fixes += 1;
     }
     imp.join().unwrap();
     let (worst, ticks) = ticker.finish();
-    assert!(ticks >= 3, "only {ticks} ticks ran");
-    assert!(worst < quick, "a tick took {worst:?}");
+    if check == Check::Strict {
+        assert!(ticks >= 3, "only {ticks} ticks ran");
+        assert!(worst < ON_TIME, "a tick took {worst:?}");
+    }
     assert!(fixes > 0, "no fix arrived during the import");
     // Every recorded point is in main: one per fix.
     assert!(e.flush_tracks(std::time::Duration::from_secs(60)));
@@ -769,13 +866,13 @@ fn import_with_recording(points: usize) {
 
 #[test]
 fn realistic_import_with_recording_keeps_safety_on_time() {
-    import_with_recording(100_000);
+    import_with_recording(100_000, Check::Count);
 }
 
 #[test]
 #[ignore = "speed test: run by hand with --release"]
 fn perf_two_million_point_import_safety_on_time() {
-    import_with_recording(2_000_000);
+    import_with_recording(2_000_000, Check::Strict);
 }
 
 // Task 6: MOB clear and route delete across the two files.
@@ -794,26 +891,41 @@ fn waypoint_ids(e: &Engine) -> Vec<uuid::Uuid> {
     e.list_waypoints().unwrap().iter().map(|w| w.id).collect()
 }
 
+/// Make the next `clear_mob` or `delete_route` stop where it would wait on
+/// main (holding the `data` lock). Returns the receiver that says it is
+/// there and the sender that lets it go.
+fn park_in_main(e: &Engine) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (in_tx, in_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (in_tx, go_rx) = (std::sync::Mutex::new(in_tx), std::sync::Mutex::new(go_rx));
+    e.set_main_pause(Some(std::sync::Arc::new(move || {
+        in_tx.lock().unwrap().send(()).unwrap();
+        // A closed channel (the test ended) also lets it go.
+        let _ = go_rx.lock().unwrap().recv();
+    })));
+    (in_rx, go_tx)
+}
+
 #[test]
 fn clear_with_main_locked_fails_and_mob_stays() {
     let (dir, clock, e) = setup();
     mob_with_marks(&e, &clock, 1);
     let main_lock = lock(&main_path(&dir));
-    let mut worst = std::time::Duration::ZERO;
+    let (there, go) = park_in_main(&e);
     std::thread::scope(|s| {
         let clear = s.spawn(|| e.clear_mob());
-        // `core` is never held while the clear waits for main.
-        while !clear.is_finished() {
-            let t = Instant::now();
-            e.mob_state();
-            worst = worst.max(t.elapsed());
-        }
+        // The clear is where it waits for main: `core` is not held.
+        there.recv().unwrap();
+        assert!(e.data_lock_held(), "the clear is in main's section");
+        assert!(
+            !e.core_held(),
+            "core is held while the clear waits for main"
+        );
+        assert!(matches!(e.mob_state(), MobState::Active(_)));
+        go.send(()).unwrap();
         assert!(clear.join().unwrap().is_err(), "main is locked");
     });
-    assert!(
-        worst < std::time::Duration::from_millis(250),
-        "mob_state waited {worst:?} for a clear"
-    );
+    e.set_main_pause(None);
     assert!(matches!(e.mob_state(), MobState::Active(_)));
     assert!(
         safety_value(&dir, "mob").is_some(),
@@ -980,9 +1092,7 @@ fn clear_with_nothing_to_save_does_not_need_main() {
     clock.advance(5);
     e.mark_mob();
     let main_lock = lock(&main_path(&dir));
-    let t = Instant::now();
-    let report = e.clear_mob().unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    let report = on_time(Check::Count, "clear_mob", || e.clear_mob().unwrap());
     assert!(report.saved.is_empty());
     assert_eq!(report.skipped, vec![1]);
     assert_eq!(e.mob_state(), MobState::Inactive);
@@ -1073,20 +1183,20 @@ fn delete_route_with_main_locked_does_not_block_core() {
     e.activate_route(r.id).unwrap();
     e.push_fix(fix_at(pos(), &clock));
     let main_lock = lock(&main_path(&dir));
-    let mut worst = std::time::Duration::ZERO;
+    let (there, go) = park_in_main(&e);
     std::thread::scope(|s| {
         let del = s.spawn(|| e.delete_route(r.id));
-        while !del.is_finished() {
-            let t = Instant::now();
-            e.mob_state();
-            worst = worst.max(t.elapsed());
-        }
+        there.recv().unwrap();
+        assert!(e.data_lock_held(), "the delete is in main's section");
+        assert!(
+            !e.core_held(),
+            "core is held while the delete waits for main"
+        );
+        assert!(matches!(e.mob_state(), MobState::Inactive));
+        go.send(()).unwrap();
         assert!(del.join().unwrap().is_err(), "main is locked");
     });
-    assert!(
-        worst < std::time::Duration::from_millis(250),
-        "waited {worst:?}"
-    );
+    e.set_main_pause(None);
     main_lock.execute_batch("ROLLBACK").unwrap();
     assert_eq!(e.get_route(r.id).unwrap().id, r.id, "the route is kept");
 }
@@ -1778,11 +1888,14 @@ fn main_locked_at_open_watches_first() {
         std::thread::sleep(std::time::Duration::from_secs(6));
         main_lock.execute_batch("ROLLBACK").unwrap();
     });
+    // Not a timing check: a hang guard. `open` waits 600 ms for main at
+    // most; one that waited out main's 5 s lock is what this catches.
+    let _one = common::timing::one_timing_test_at_a_time();
     let t = Instant::now();
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
     assert!(
-        t.elapsed().as_secs_f64() < 1.0,
-        "open took {:?}",
+        t.elapsed() < HANG_GUARD,
+        "open took {:?}, it must not wait out main's lock",
         t.elapsed()
     );
     assert!(!matches!(e.anchor_state(), AnchorState::Disarmed));

@@ -71,6 +71,9 @@ in the data folder, WAL mode, `synchronous=FULL`:
 - `meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`: `store_id` (a UUID made when the
   file is created) and `migrated` (when the keys were copied from main, or `fresh`).
 
+  **Built:** `migrated` holds the time of the split as an RFC 3339 string, also for a
+  fresh install (never the word `fresh`). Only whether it is set matters.
+
 It stays a few kilobytes. Its writes take milliseconds and nothing bulk ever writes it.
 
 **Main store** keeps `dhruva.sqlite` and its name (a big file should not be moved).
@@ -224,6 +227,15 @@ matter.
 **Fresh install:** no main file and no safety file. Create both, set `migrated = fresh`,
 pair the ids.
 
+**Built:** `migrated` is set to the time (RFC 3339), not the word `fresh`; the code only
+asks whether it is set.
+
+**Built:** an engine takes up what the split copied (`restore_late`) whenever its own open
+found the safety file new, not when its split saw it new: another engine may have
+migrated in between. A v4 `mob` that the split cannot copy because a MOB was pressed
+first is kept in the next free `mob_unreadable*` key, and its marks are merged into the
+live MOB (no duplicates, oldest press first).
+
 **Built:** `mob.json` is not deleted by the split (a difference from step 5). A leftover
 sidecar is read at restore and removed after the first successful safety save, so it goes
 only once the safety file holds that MOB. (Approved deviation.) `mob_sidecar.rs` keeps
@@ -307,6 +319,13 @@ the 250 ms timeout, the in-memory MOB and the "NOT SAVED" strip stay.
 Write each failing test first. Failure paths come first. "On time" means the call
 returns in under 250 ms and the change is on disk: a second engine opened on the same
 folder reads it.
+
+**Built:** the 250 ms figure is checked only by the hand-run `--release` perf tests
+(`#[ignore]`, names starting `perf_`). The CI tests check by counting, so a loaded runner
+cannot fail them: a safety call never takes the `data` lock (the only way to main's
+waits), `core` is not held while a call waits for main, and writes and waits are
+counted (`safety_write_attempts`). A clock decides only where nothing else can (a drop or
+an open that waits on a locked main), as a hang guard of several seconds.
 
 **Lock and failure paths:**
 

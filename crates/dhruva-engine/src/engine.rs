@@ -1200,6 +1200,9 @@ struct Inner {
     /// Test hook: runs in `clear_mob` after the marks are in main and
     /// before the MOB is deleted, with no lock held.
     clear_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Test hook: runs in `clear_mob` and `delete_route` in place of a wait
+    /// on main: the `data` lock is held, `core` must not be.
+    main_pause: Mutex<Option<InstallPause>>,
     /// Test hook: `delete_route` returns `Err` after it stopped following,
     /// before main is touched, as a crash would.
     stop_route_delete: AtomicBool,
@@ -1232,6 +1235,18 @@ pub struct Engine {
 /// the anchor watch.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+thread_local! {
+    /// How often this thread has taken the `data` lock (test hook: a safety
+    /// call must never take it, as that is the way to main's waits).
+    static DATA_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `lock` for the `data` slot, counting the calls of this thread.
+fn lock_data(m: &Mutex<DataSlot>) -> MutexGuard<'_, DataSlot> {
+    DATA_LOCKS.with(|c| c.set(c.get() + 1));
+    lock(m)
 }
 
 fn bundled_state(file_error: Option<String>) -> ModelState {
@@ -1836,6 +1851,7 @@ impl Engine {
             tracks: tracks.clone(),
             start_track_pause: Mutex::new(None),
             clear_pause: Mutex::new(None),
+            main_pause: Mutex::new(None),
             stop_route_delete: AtomicBool::new(false),
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
@@ -1956,7 +1972,7 @@ impl Engine {
     /// first.
     pub fn start_new_data_file(&self) -> Result<()> {
         let inner = &self.inner;
-        let slot = lock(&inner.data);
+        let slot = lock_data(&inner.data);
         let old_message = match &*slot {
             DataSlot::Unavailable(e) if e.can_start_new => e.message.clone(),
             _ => {
@@ -2440,7 +2456,7 @@ impl Engine {
     fn save_s52(&self, s: S52Settings, depths_confirmed: bool) -> Result<()> {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let confirmed = {
             let c = lock(&self.inner.charts);
             let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
@@ -2527,10 +2543,28 @@ impl Engine {
         lock(&self.inner.core).safety.write_attempts()
     }
 
+    /// Test hook: how many times the calling thread has taken the `data`
+    /// lock (the only way to main). The safety calls (arm, Boat GPS, MOB,
+    /// fixes, tick) take it never, so main's waits cannot reach them.
+    #[doc(hidden)]
+    pub fn data_locks_on_this_thread() -> u64 {
+        DATA_LOCKS.with(std::cell::Cell::get)
+    }
+
+    /// Test hook: some thread holds the `data` lock now (for example one
+    /// waiting on a locked main).
+    #[doc(hidden)]
+    pub fn data_lock_held(&self) -> bool {
+        matches!(
+            self.inner.data.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// Test hook: while on, saving or deleting any setting fails.
     #[doc(hidden)]
     pub fn fail_store_writes(&self, on: bool) {
-        if let Ok(s) = lock(&self.inner.data).store() {
+        if let Ok(s) = lock_data(&self.inner.data).store() {
             s.fail_store_writes(on);
         }
     }
@@ -2560,7 +2594,7 @@ impl Engine {
     // Chart groups and quilt settings.
 
     pub fn list_chart_groups(&self) -> Result<Vec<ChartGroup>> {
-        lock(&self.inner.data).store()?.list_chart_groups()
+        lock_data(&self.inner.data).store()?.list_chart_groups()
     }
 
     /// Automatic groups, one per chart folder (empty while the switch is
@@ -2588,7 +2622,7 @@ impl Engine {
     /// Switch automatic groups on or off, saved. Turning them off while
     /// one is active makes all charts active.
     pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<()> {
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let store = data.store()?;
         let drop_active = !on
             && lock(&self.inner.charts)
@@ -2661,7 +2695,7 @@ impl Engine {
             )));
         }
         let g = normalise_group(g);
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         data.store()?.save_chart_group(&g)?;
         let changed = {
             let mut c = lock(&self.inner.charts);
@@ -2686,7 +2720,7 @@ impl Engine {
                 "{id:?} is an automatic group id"
             )));
         }
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let store = data.store()?;
         let was_active = lock(&self.inner.charts)
             .group
@@ -2717,7 +2751,7 @@ impl Engine {
 
     /// `None` makes all charts active; an unknown id is `InvalidInput`.
     pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let store = data.store()?;
         let group = match id {
             Some(id) if auto_group_ids::is_auto(id) => {
@@ -2769,7 +2803,7 @@ impl Engine {
                 "chart detail {d} is outside -5..=5"
             )));
         }
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         data.store()?.set_setting(KEY_DETAIL, &d.to_string())?;
         {
             let mut c = lock(&self.inner.charts);
@@ -2791,7 +2825,7 @@ impl Engine {
     /// (normalised lexically before use).
     pub fn set_chart_hidden(&self, path: &Path, hidden: bool) -> Result<()> {
         let path = normalise(path);
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let mut set = lock(&self.inner.charts).hidden.clone();
         if hidden {
             set.insert(path);
@@ -2823,7 +2857,7 @@ impl Engine {
                     None => return false,
                 }
             }
-            Some(id) => match lock(&self.inner.data)
+            Some(id) => match lock_data(&self.inner.data)
                 .store()
                 .and_then(|s| s.get_chart_group(id))
             {
@@ -2968,7 +3002,7 @@ impl Engine {
         {
             // Saved and applied under one store lock, so two saves do not
             // lose each other's change.
-            let mut data = lock(&self.inner.data);
+            let mut data = lock_data(&self.inner.data);
             let store = data.store()?;
             let mut offsets = Inner::load_cm93_offsets(store, set.set_id())?;
             if offset == (0.0, 0.0) {
@@ -2998,7 +3032,8 @@ impl Engine {
             && !Arc::ptr_eq(&now, &source)
             && let Some(current) = now.as_cm93()
         {
-            let offsets = Inner::read_cm93_offsets(&mut lock(&self.inner.data), current.set_id());
+            let offsets =
+                Inner::read_cm93_offsets(&mut lock_data(&self.inner.data), current.set_id());
             current.set_offsets(offsets);
             lock(&self.inner.charts).drawing_changed();
         }
@@ -3141,7 +3176,7 @@ impl Engine {
         let Some(set) = source.as_cm93() else {
             return 0;
         };
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         u32::try_from(Inner::read_cm93_offsets(&mut data, set.set_id()).len()).unwrap_or(u32::MAX)
     }
 
@@ -3265,7 +3300,7 @@ impl Engine {
         }
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
         // `data` across both, so two setters cannot interleave.
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         data.store()?.set_setting(KEY_VARIATION, &json)?;
         lock(&self.inner.core).variation_source = s;
         Ok(())
@@ -3349,7 +3384,7 @@ impl Engine {
     // Waypoints and routes.
 
     pub fn save_waypoint(&self, w: &Waypoint) -> Result<()> {
-        lock(&self.inner.data).store()?.save_waypoint(w)
+        lock_data(&self.inner.data).store()?.save_waypoint(w)
     }
 
     /// Reads on the second connection: `core` is not held, so a list of
@@ -3404,11 +3439,11 @@ impl Engine {
     }
 
     pub fn delete_waypoint(&self, id: Uuid) -> Result<()> {
-        lock(&self.inner.data).store()?.delete_waypoint(id)
+        lock_data(&self.inner.data).store()?.delete_waypoint(id)
     }
 
     pub fn save_route(&self, r: &Route) -> Result<()> {
-        lock(&self.inner.data).store()?.save_route(r)
+        lock_data(&self.inner.data).store()?.save_route(r)
     }
 
     /// Reads on the second connection: `core` is not held.
@@ -3429,12 +3464,16 @@ impl Engine {
     pub fn delete_route(&self, id: Uuid) -> Result<()> {
         // A main file known to be unavailable: refuse before anything stops.
         // (A busy file keeps the order above.)
-        lock(&self.inner.data).store()?;
+        lock_data(&self.inner.data).store()?;
         self.stop_following_route(id)?;
         if self.inner.stop_route_delete.load(Ordering::SeqCst) {
             return Err(EngineError::Store("route delete stopped for a test".into()));
         }
-        lock(&self.inner.data).store()?.delete_route(id)?;
+        {
+            let mut data = lock_data(&self.inner.data);
+            self.inner.pause_in_main();
+            data.store()?.delete_route(id)?;
+        }
         // A route activated while main was busy: stop it again. The route is
         // gone already, so a failure here is only logged.
         if let Err(e) = self.stop_following_route(id) {
@@ -3664,8 +3703,9 @@ impl Engine {
                 // Nothing to save (every mark has no position): main is
                 // not needed, so a broken main cannot block the clear.
                 if !plan.waypoints.is_empty() {
-                    lock(&self.inner.data)
-                        .store()
+                    let mut data = lock_data(&self.inner.data);
+                    self.inner.pause_in_main();
+                    data.store()
                         .and_then(|s| s.save_waypoints(&plan.waypoints))?;
                 }
                 let pause = lock(&self.inner.clear_pause).clone();
@@ -3817,6 +3857,23 @@ impl Engine {
         *lock(&self.inner.clear_pause) = f;
     }
 
+    /// Test hook: `pause` runs in `clear_mob` and `delete_route` where they
+    /// would wait on main (the `data` lock held), so a test can look at
+    /// what else is held then.
+    #[doc(hidden)]
+    pub fn set_main_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.inner.main_pause) = pause;
+    }
+
+    /// Test hook: some thread holds the `core` lock now.
+    #[doc(hidden)]
+    pub fn core_held(&self) -> bool {
+        matches!(
+            self.inner.core.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// Test hook: while on, `delete_route` returns `Err` once it has
     /// stopped following, before the route is deleted, as a crash would.
     #[doc(hidden)]
@@ -3880,7 +3937,7 @@ impl Engine {
     /// that track keeps recording and this call fails (the empty track it
     /// made is removed).
     pub fn start_track(&self, name: &str) -> Result<Uuid> {
-        let mut data = lock(&self.inner.data);
+        let mut data = lock_data(&self.inner.data);
         let store = data.store()?;
         let seq = lock(&self.inner.core).mob_track_seq;
         let id = store.start_track(name)?;
@@ -4129,7 +4186,7 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     };
     let installed = fresh.then(|| {
         // `data` first, then `charts`: settling may save the group.
-        let mut data = lock(&inner.data);
+        let mut data = lock_data(&inner.data);
         let mut c = lock(&inner.charts);
         match data.store() {
             Ok(store) => {
@@ -4274,7 +4331,7 @@ fn data_open_loop(
                 }
                 MainOpen::Down(err) => {
                     let retry = !err.can_start_new;
-                    inner.set_slot(lock(&inner.data), DataSlot::Unavailable(err));
+                    inner.set_slot(lock_data(&inner.data), DataSlot::Unavailable(err));
                     if !retry {
                         // Main is damaged, so the split will never run. A
                         // safety file that is still new may have lost what
@@ -4375,7 +4432,7 @@ fn run_split(
     };
     let now = (inner.clock)();
     let outcome = {
-        let mut data = lock(&inner.data);
+        let mut data = lock_data(&inner.data);
         let Ok(store) = data.store() else {
             return false;
         };
@@ -4565,6 +4622,14 @@ impl Inner {
     /// Put `new` in the slot, whose guard the caller holds: tell the track
     /// writer, close or open the second connection, and tell the app if the
     /// state changed.
+    /// Where a call would wait on main: runs the test hook, if any.
+    fn pause_in_main(&self) {
+        let pause = lock(&self.main_pause).clone();
+        if let Some(f) = pause {
+            f();
+        }
+    }
+
     fn set_slot(&self, mut slot: MutexGuard<'_, DataSlot>, new: DataSlot) {
         let error = match &new {
             DataSlot::Open(_) => None,
@@ -4628,7 +4693,7 @@ impl Inner {
         let settings = read_main_settings(&store);
         // `data` is held while the settings apply, so a setter cannot be
         // overwritten by an older stored value.
-        let data = lock(&self.data);
+        let data = lock_data(&self.data);
         {
             let mut c = lock(&self.charts);
             c.detail = settings.detail;
@@ -5265,7 +5330,11 @@ impl Inner {
         let saved = if save {
             serde_json::to_string(&dirs)
                 .map_err(|e| EngineError::Store(e.to_string()))
-                .and_then(|json| lock(&self.data).store()?.set_setting(KEY_CHART_DIRS, &json))
+                .and_then(|json| {
+                    lock_data(&self.data)
+                        .store()?
+                        .set_setting(KEY_CHART_DIRS, &json)
+                })
         } else {
             Ok(())
         };
@@ -5288,7 +5357,7 @@ impl Inner {
         }
         let renderer = {
             // `data` first, then `charts`: settling may save the group.
-            let mut data = lock(&self.data);
+            let mut data = lock_data(&self.data);
             let mut c = lock(&self.charts);
             match data.store() {
                 Ok(store) => {
@@ -5801,7 +5870,7 @@ impl Inner {
     fn apply_cm93_offsets(&self, catalog: &Catalog) {
         for s in catalog.cm93_sets() {
             if let Some(set) = s.as_cm93() {
-                let offsets = Self::read_cm93_offsets(&mut lock(&self.data), set.set_id());
+                let offsets = Self::read_cm93_offsets(&mut lock_data(&self.data), set.set_id());
                 set.set_offsets(offsets);
             }
         }
@@ -6070,7 +6139,7 @@ fn check_followed_route_exists(inner: &Inner) {
         return;
     };
     let gone = matches!(
-        lock(&inner.data).store().and_then(|s| s.get_route(id)),
+        lock_data(&inner.data).store().and_then(|s| s.get_route(id)),
         Err(EngineError::NotFound)
     );
     if gone {
