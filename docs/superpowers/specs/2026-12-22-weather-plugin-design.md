@@ -111,7 +111,12 @@ mid-passage to depend on one volunteer's server, so:
   "outdated"), the panel says so plainly and offers GFS from NOAA in one
   tap. The forecast already on the device stays on the chart, with its
   age shown (§5.4). A failed download never deletes a forecast.
-- **Currents** come only from GRIB files the user opens (§5.4).
+- **Open any GRIB file** (decided by the user, 2026-12-22): "Open GRIB
+  file…" sits beside Download as an equal, not a hidden extra. A sailor
+  can get a file from anywhere (Saildocs, a club, another app, a USB
+  stick, a provider Dhruva does not know) and load it. It works offline
+  and is the answer when every server is out of reach. Currents come this
+  way in the first release (§5.4).
 
 Later, each its own decision (not in the first release):
 - **User-added servers**: servers described by a small source file
@@ -165,9 +170,9 @@ is.
 |---|---|---|
 | Editions | **GRIB2** and **GRIB1** (user files: Saildocs, older tools, the upstream routing test file is GRIB1, W2 §7) | — |
 | Compression around the file | `.gz`, `.bz2` | — |
-| GRIB2 grids (section 3) | **3.0** regular lat/lon (both sources, W3) | 3.40 Gaussian, 3.10 Mercator, 3.30 Lambert, regridded to lat/lon (grib_pi reads these, W2 §10) |
+| GRIB2 grids (section 3) | **3.0** regular lat/lon (both sources, W3); **3.40** Gaussian, regridded to lat/lon (common in files from elsewhere) | 3.10 Mercator, 3.30 Lambert, regridded (grib_pi reads these, W2 §10) |
 | GRIB2 products (section 4) | 4.0 (instant), 4.8 (accumulated or max over a time: rain, gust), 4.1 and 4.11 (ensemble members read as the control or skipped) | other templates |
-| GRIB2 packing (section 5) | **5.0** simple (NOMADS, W3), **5.42** CCSDS (grib.bosun.io with `encoding=ccsds`, ECMWF, W3), 5.2 and 5.3 complex, 5.4 IEEE float | **5.40** JPEG2000 (grib_pi reads it with JasPer, W2 §10); 5.41 PNG (grib_pi does not read it either) |
+| GRIB2 packing (section 5) | **5.0** simple (NOMADS, W3), **5.42** CCSDS (grib.bosun.io with `encoding=ccsds`, ECMWF, W3), 5.2 and 5.3 complex, 5.4 IEEE float, **5.40** JPEG2000 (grib.bosun.io's default packing and common in files from elsewhere; grib_pi reads it, W2 §10) | 5.41 PNG (grib_pi does not read it either) |
 | Bitmaps | 0 (present), 254, 255 | — |
 | GRIB1 | grid type 0 (lat/lon), simple packing, parameter table 2 | other grids |
 
@@ -179,10 +184,17 @@ rate; 2 m air temperature; sea surface temperature; CAPE; total cloud;
 surface current u/v. Parameter codes follow WMO tables plus the NCEP and
 ECMWF local codes grib_pi knows.
 
+Since the user may open a file from anywhere, the reader aims to open
+what OpenCPN's grib_pi opens (W2 §10), and names what it cannot ("message
+7 uses PNG packing, not supported") rather than failing the whole file.
+
 Decoders that need C in other projects: CCSDS (libaec, BSD-2) and
 JPEG2000. The plan checks for **pure-Rust** decoders that build for
 `wasm32-wasip2` first; if none is good enough, CCSDS is ported from
-libaec (small, BSD-2, notice kept) and JPEG2000 waits (my call). No C
+libaec (small, BSD-2, notice kept). JPEG2000 is needed in the first
+release because users open files from anywhere; if no pure-Rust decoder
+is good enough, the plan weighs porting OpenJPEG's decoder against
+building it with `wasi-sdk`. No C
 library is built into the component unless the plan shows it builds
 reproducibly with `wasi-sdk`.
 
