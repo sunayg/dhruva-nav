@@ -260,7 +260,12 @@ binary for Rust-heavy work like routing nor a typed API.
     Even so, the host's memory counts against the device: the engine reads
     the host's memory use and kills it over its budget (§6.6). (Nothing in
     the research shows that Android always kills the separate process
-    first; this design does not rely on it.)
+    first; this design does not rely on it.) On Android the host's memory
+    figure is reported by the host itself (its `/proc` entry is hidden from
+    the app), so the ¼-RAM bound is a check on an honest host; a host that
+    stays silent about it is restarted after three missed readings, and
+    against a compromised host the system's low-memory killer is the
+    backstop.
   - A small **Kotlin shim** does what needs an Android `Context` (bind,
     unbind, kill, pass the socket), called from the Rust supervisor through
     the existing Flutter–Rust bridge or a method channel. Shape left to the
@@ -415,7 +420,7 @@ only that folder (WASI preopen).
 | What | Bound |
 |---|---|
 | Plugin memory (Wasmtime store) | 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android; a multi-instance job (stage 5) counts instances × cap |
-| Whole host process | sum of caps + 256 MiB, never more than half the RAM on Linux or a quarter on Android |
+| Whole host process | sum of caps + 256 MiB, never more than half the RAM on Linux or a quarter on Android (on Android the host reports its own figure, §6.2: a check on an honest host, with the low-memory killer as the backstop) |
 | Engine-side plugin data (all plugins together) | 128 MiB on Linux, 64 MiB on Android in stage 4 (layers and panels); the field store's own budget is set in stage 5, and on Android it should be on disk |
 | Plugin data folder | 64 MiB default, ≤ 1 GiB |
 | Layer data per plugin | 32 MiB encoded, 200,000 features, 10,000 points per feature; replaced at most once a second |

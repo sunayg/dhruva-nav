@@ -78,6 +78,8 @@ pub(crate) const INBOX_CTL_CAP: usize = 256;
 const PING_EVERY: Duration = Duration::from_secs(2);
 const HEARTBEAT_DEAD: Duration = Duration::from_secs(10);
 const MEMORY_EVERY: Duration = Duration::from_secs(5);
+/// Unknown memory readings in a row (host pid known) that restart the host.
+const MEMORY_UNKNOWN_LIMIT: u32 = 3;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const STRIKE_WINDOW: Duration = Duration::from_secs(600);
 const STRIKES_TO_TURN_OFF: usize = 3;
@@ -519,6 +521,8 @@ struct Conn {
     conn_gen: u64,
     stream: UnixStream,
     outbox: Arc<Outbox>,
+    /// The host's process id, if the launcher knows it.
+    pid: Option<u32>,
 }
 
 /// Why we ended a host ourselves.
@@ -554,6 +558,8 @@ struct Slot {
     last_pong: Duration,
     ping_n: u64,
     last_mem: Duration,
+    /// Memory readings in a row that said "unknown" while the pid is known.
+    mem_unknown: u32,
 }
 
 impl Slot {
@@ -571,6 +577,7 @@ impl Slot {
             last_pong: Duration::ZERO,
             ping_n: 0,
             last_mem: Duration::ZERO,
+            mem_unknown: 0,
         }
     }
 }
@@ -1532,8 +1539,24 @@ impl Sup {
 
     fn check_memory(&mut self, kind: HostKind) {
         let Some(m) = self.launcher.memory(kind) else {
+            // A host we know the process of, whose memory cannot be read
+            // again and again, is not to be trusted to be within its budget
+            // (on Android the host reports its own figure and a hostile one
+            // could stay silent). Restart it; nobody is struck for it.
+            let s = &mut self.slots[si(kind)];
+            if s.conn.as_ref().is_some_and(|c| c.pid.is_some()) {
+                s.mem_unknown += 1;
+                if s.mem_unknown >= MEMORY_UNKNOWN_LIMIT {
+                    s.mem_unknown = 0;
+                    eprintln!(
+                        "dhruva: the plugin host's memory is unknown {MEMORY_UNKNOWN_LIMIT} times in a row; restarting it"
+                    );
+                    self.kill_host(kind, Cause::Memory(None));
+                }
+            }
             return;
         };
+        self.slots[si(kind)].mem_unknown = 0;
         let live = |p: &&Plug| {
             p.kind() == kind && matches!(p.state, PluginState::Starting | PluginState::Running)
         };
@@ -1663,7 +1686,9 @@ impl Sup {
             conn_gen,
             stream: conn.stream,
             outbox: outbox.clone(),
+            pid: conn.pid,
         });
+        s.mem_unknown = 0;
         s.hello = false;
         s.closing = false;
         s.cause = None;

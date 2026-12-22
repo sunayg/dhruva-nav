@@ -25,6 +25,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -111,6 +112,7 @@ object PluginHostShim {
         @Volatile var service: Messenger? = null
         @Volatile var pid = -1
         @Volatile var killedByUs = false
+        val replies = ReplyChannel()
         private var unbound = false
 
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -144,44 +146,58 @@ object PluginHostShim {
     }
 
     /**
-     * Send `what` to a service and wait for its answer. Null if there is no
-     * answer within `waitMs`, or `dead()` says the process is gone.
+     * The one reply path from a host service, made once per bind. A host
+     * holds the Messenger it gets as `replyTo` and could send to it as often
+     * as it likes, and each Messenger we hand out costs a JNI global
+     * reference in this process (the anchor-alarm process), so one Messenger
+     * serves every request. A request carries a sequence number in `arg1`,
+     * the host echoes it, and only the first reply with the number being
+     * waited for is read; stale, unknown and repeated replies are dropped
+     * without their data being touched.
      */
-    private fun ask(
-        svc: Messenger?,
-        what: Int,
-        data: Bundle,
-        waitMs: Long,
-        dead: () -> Boolean,
-    ): Bundle? {
-        if (svc == null) return null
-        // The host holds our reply Messenger and could send to it as often as
-        // it likes. Only the FIRST reply is taken (a queue of one); every
-        // later message is dropped without its data being read, and once this
-        // call is over the handler ignores everything.
-        val reply = ArrayBlockingQueue<Bundle>(1)
-        val open = AtomicBoolean(true)
-        val handler = Handler(replyThread.looper) { m ->
-            if (open.compareAndSet(true, false)) reply.offer(Bundle(m.data))
+    private class ReplyChannel {
+        private val waiting = AtomicInteger(0)
+        private val slot = ArrayBlockingQueue<Bundle>(1)
+        private var seq = 0
+        private val asking = Any()
+        private val messenger = Messenger(Handler(replyThread.looper) { m ->
+            val s = m.arg1
+            if (s != 0 && waiting.compareAndSet(s, 0)) slot.offer(Bundle(m.data))
             true
-        }
-        val m = Message.obtain(null, what)
-        m.data = data
-        m.replyTo = Messenger(handler)
-        try {
-            svc.send(m)
-        } catch (_: Throwable) {
-            open.set(false)
-            return null
-        }
-        try {
-            val end = SystemClock.elapsedRealtime() + waitMs
-            while (!dead() && SystemClock.elapsedRealtime() < end) {
-                reply.poll(50, TimeUnit.MILLISECONDS)?.let { return it }
+        })
+
+        /**
+         * Send `what` to `svc` and wait for its answer. Null if there is no
+         * answer within `waitMs`, or `dead()` says the process is gone. One
+         * request at a time per channel.
+         */
+        fun ask(svc: Messenger?, what: Int, data: Bundle, waitMs: Long, dead: () -> Boolean): Bundle? {
+            if (svc == null) return null
+            synchronized(asking) {
+                slot.clear()
+                seq = if (seq == Int.MAX_VALUE) 1 else seq + 1
+                val mine = seq
+                waiting.set(mine)
+                val m = Message.obtain(null, what)
+                m.arg1 = mine
+                m.data = data
+                m.replyTo = messenger
+                try {
+                    svc.send(m)
+                } catch (_: Throwable) {
+                    waiting.set(0)
+                    return null
+                }
+                try {
+                    val end = SystemClock.elapsedRealtime() + waitMs
+                    while (!dead() && SystemClock.elapsedRealtime() < end) {
+                        slot.poll(50, TimeUnit.MILLISECONDS)?.let { return it }
+                    }
+                    return slot.poll()
+                } finally {
+                    waiting.set(0)
+                }
             }
-            return reply.poll()
-        } finally {
-            open.set(false)
         }
     }
 
@@ -225,7 +241,7 @@ object PluginHostShim {
         Os.close(a)
         Os.close(b)
         val ack = try {
-            ask(
+            c.replies.ask(
                 c.service, PluginHostService.MSG_INIT,
                 Bundle().apply { putParcelable("sock", hostEnd) },
                 INIT_TIMEOUT_MS,
@@ -349,7 +365,7 @@ object PluginHostShim {
             if (!bound || !connected.await(BIND_TIMEOUT_S, TimeUnit.SECONDS) || svc.get() == null) {
                 return "the probe process did not start"
             }
-            val r = ask(svc.get(), JitProbeService.MSG_PROBE, Bundle(), PROBE_TIMEOUT_MS) { died.get() }
+            val r = ReplyChannel().ask(svc.get(), JitProbeService.MSG_PROBE, Bundle(), PROBE_TIMEOUT_MS) { died.get() }
             return when {
                 r != null && r.getBoolean("ok") -> null
                 r != null -> "this phone cannot run generated code"
@@ -377,12 +393,12 @@ object PluginHostShim {
      * Resident memory of the running host of `kind` in bytes, or -1 if it is
      * not known. The host reports its own (an isolated process's /proc entry
      * is hidden from the app), so this asks it; the answer is one Long and
-     * a late or repeated reply is dropped (see [ask]).
+     * a late or repeated reply is dropped (see [ReplyChannel]).
      */
     @JvmStatic
     fun memory(kind: Int): Long = try {
         val c = synchronized(lock) { current.getOrNull(kind) }
-        val r = if (c == null) null else ask(
+        val r = if (c == null) null else c.replies.ask(
             c.service, PluginHostService.MSG_MEMORY, Bundle(), 2_000,
         ) { c.died.count == 0L }
         r?.getLong("rss_bytes", -1L) ?: -1L
@@ -416,7 +432,7 @@ object PluginHostShim {
     fun probeNetworkForTest(kind: Int): Boolean {
         val c = synchronized(lock) { current.getOrNull(kind) }
             ?: throw IllegalStateException("no host of kind $kind")
-        val r = ask(c.service, PluginHostService.MSG_PROBE_NET, Bundle(), 30_000) { c.died.count == 0L }
+        val r = c.replies.ask(c.service, PluginHostService.MSG_PROBE_NET, Bundle(), 30_000) { c.died.count == 0L }
             ?: throw IllegalStateException("the host did not answer")
         return r.getBoolean("connected")
     }

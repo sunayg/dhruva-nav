@@ -81,6 +81,8 @@ open class PluginHostService : Service() {
         val to = m.replyTo ?: return
         val r = Message.obtain(null, MSG_REPLY)
         r.data = data
+        // The app matches the answer to its request by this number.
+        r.arg1 = m.arg1
         try {
             to.send(r)
         } catch (_: Exception) {
@@ -186,6 +188,7 @@ class JitProbeService : Service() {
                     false
                 }
                 val r = Message.obtain(null, MSG_REPLY)
+                r.arg1 = m.arg1
                 r.data = Bundle().apply { putBoolean("ok", ok) }
                 try {
                     m.replyTo?.send(r)

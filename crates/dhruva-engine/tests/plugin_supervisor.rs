@@ -617,6 +617,33 @@ fn host_over_memory_budget_is_killed_and_biggest_plugin_struck() {
 }
 
 #[test]
+fn host_whose_memory_stays_unknown_is_restarted_without_a_strike() {
+    let r = Rig::build(vec![plug(A, &[])], false, |l| l.set_pid(4242));
+    let _h = r.up(&[A]);
+    r.launcher.set_memory(None);
+    // Each step is 6 s: one memory reading (every 5 s), the host answers pings.
+    r.advance_alive(3);
+    r.advance_alive(3);
+    assert_eq!(r.launcher.kills(), 0, "two readings are not enough");
+    r.advance_alive(3);
+    wait_until("killed", || r.launcher.kills() == 1);
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn unknown_memory_without_a_pid_is_left_alone() {
+    // The Linux launcher reads /proc/<pid>; a launcher that has no pid has
+    // no memory either (the in-process test launcher): nothing to check.
+    let r = Rig::new(vec![plug(A, &[])]);
+    let _h = r.up(&[A]);
+    r.launcher.set_memory(None);
+    for _ in 0..5 {
+        r.advance_alive(3);
+    }
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
 fn host_under_memory_budget_is_left_alone() {
     let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
     let _h = r.up(&[A, B]);

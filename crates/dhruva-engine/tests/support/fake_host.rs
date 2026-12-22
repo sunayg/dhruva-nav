@@ -4,7 +4,7 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ struct Shared {
     killed: AtomicBool,
     live: Mutex<Option<Arc<Ctl>>>,
     launch_fails: AtomicBool,
+    pid: AtomicU32,
 }
 
 /// What a test can do to the host end after it was handed over.
@@ -75,6 +76,7 @@ impl FakeLauncher {
             killed: AtomicBool::new(false),
             live: Mutex::new(None),
             launch_fails: AtomicBool::new(false),
+            pid: AtomicU32::new(0),
         });
         (FakeLauncher { st }, rx)
     }
@@ -98,6 +100,10 @@ impl FakeLauncher {
     }
     pub fn set_memory(&self, m: Option<HostMemory>) {
         *self.st.memory.lock().unwrap() = m;
+    }
+    /// The pid the next launched host reports (0: none).
+    pub fn set_pid(&self, pid: u32) {
+        self.st.pid.store(pid, Ordering::SeqCst);
     }
     pub fn set_jit_ok(&self, ok: bool) {
         self.st.jit_ok.store(ok, Ordering::SeqCst);
@@ -136,7 +142,7 @@ impl HostLauncher for FakeLauncher {
         let _ = self.st.tx.lock().unwrap().send(host);
         Ok(HostConn {
             stream: engine_end,
-            pid: None,
+            pid: std::num::NonZeroU32::new(self.st.pid.load(Ordering::SeqCst)).map(|p| p.get()),
         })
     }
 
