@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Routing plugin (stage 5, part 2): design
 
-Date: 2026-12-22. Status: **draft, being worked through with the user.**
-No code until approved (CLAUDE.md, "Design docs and notes").
+Date: 2026-12-22. Status: **draft for review**; its one question was
+answered on 2026-12-23. No code until approved (CLAUDE.md, "Design docs and notes").
 
 This replaces the parked first draft,
 `2026-12-22-routing-plugin-design-draft.md`.
@@ -300,8 +300,8 @@ check is, in two passes so the engine is not flooded:
 
 - **land** and **shallow** reject the candidate, as land does in the
   classic plugin.
-- **unknown** (pending, §15 Q1): my recommendation is that the
-  candidate is **kept**, the leg is drawn dashed in `caution`, and the
+- **unknown** (decided by the user, 2026-12-23): the candidate is
+  **kept**, the leg is drawn dashed in `caution`, and the
   result and the draft's note list it: "Depths not checked on 2 legs (no
   vector chart)". A setting "Avoid areas with unknown depth" rejects them
   instead. Land from the base map is always checked either way.
@@ -715,8 +715,9 @@ So the plan can split it (beside weather §8):
 
 Asked one at a time.
 
-1. **Legs with unknown depth** (§6.2): keep them and warn (recommended),
-   or avoid them by default? (pending)
+1. **Legs with unknown depth** (§6.2). **Decided 2026-12-23:** keep them
+   and warn: dashed in amber, listed in the result and the draft note; a
+   setting avoids them instead.
 
 Settled without asking (my calls, can change at review): the reference is
 the classic code at tag `v1.15.45.7`, not the vendor copy (§3.1); no GRIB
