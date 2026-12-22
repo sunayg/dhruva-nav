@@ -1474,3 +1474,121 @@ fn a_big_polygon_that_does_not_cross_itself_is_still_filled() {
     let l = r.tile(A, RING, 5, x, y).expect("drawn");
     assert!(!triangles(&l).is_empty());
 }
+
+// ------------------------------------------------------------ fix round 3
+
+#[test]
+fn replaced_layers_are_not_prepared_nor_kept() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 40 updates in one second (the clock does not move), each a large
+    // layer: the first goes live, the others replace each other as the
+    // held one.
+    let big = |k: usize| -> Vec<Feature> {
+        (0..1500)
+            .map(|i| {
+                star_at(
+                    30,
+                    7,
+                    10.0 + (i % 40) as f64 * 0.2,
+                    10.0 + (i / 40) as f64 * 0.2 + k as f64 * 1e-4,
+                    0.05,
+                )
+            })
+            .collect()
+    };
+    for k in 0..40 {
+        r.set_layer(&h, A, RING, big(k)).unwrap();
+    }
+    // What is made is the live version only; what is kept is the live one
+    // and the held one, never the 38 that were replaced.
+    wait_until("the workers are done", || {
+        r.engine.plugin_layer_versions().0 <= 2
+    });
+    let (alive, prepared) = r.engine.plugin_layer_versions();
+    assert!(alive <= 2, "{alive} versions in memory");
+    assert!(
+        prepared <= 1,
+        "{prepared} indexes made for versions that never lived"
+    );
+    // The held one goes live a second later, and is made then.
+    r.advance_ms(1000);
+    wait_until("the held version is made", || {
+        r.engine.plugin_layer_versions().1 == 2
+    });
+    assert!(r.engine.plugin_layer_versions().0 <= 2);
+}
+
+/// A big zone: four long straight sides and a coast of `n` detailed
+/// points in one corner (a graph over longitude, so it never crosses).
+fn zone(n: usize) -> Feature {
+    let mut pts: Vec<LatLon> = (0..n)
+        .map(|i| {
+            let x = 0.4 * i as f64 / (n - 1) as f64;
+            pt(0.03 * (i as f64 * 0.01).sin(), x)
+        })
+        .collect();
+    pts.push(pt(0.0, 10.0));
+    pts.push(pt(10.0, 10.0));
+    pts.push(pt(10.0, 0.0));
+    Feature {
+        geometry: Geometry::Polygon {
+            points: pts,
+            width_mm: 0.3,
+            style: LineStyle::Solid,
+            fill_alpha: 255,
+        },
+        ..dot(0.0, 0.0)
+    }
+}
+
+#[test]
+fn a_zone_with_a_detailed_coast_is_filled_in_every_tile() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![zone(5000)]).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    // The middle, the coast corner, and a straight edge.
+    for (lat, lon) in [(5.0, 5.0), (0.1, 0.2), (0.5, 8.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, 7);
+        let start = Instant::now();
+        let l = r
+            .tile(A, RING, 7, x, y)
+            .unwrap_or_else(|| panic!("tile at {lat},{lon} is drawn"));
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
+    }
+    assert_eq!(r.engine.plugin_layer_fills_skipped(), 0);
+}
+
+#[test]
+fn a_skipped_fill_is_logged_once_per_feature() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+        let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+        let _ = r.engine.plugin_layer_tile(A, RING, 5, x + dx, y + dy, PPM);
+    }
+    let n = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("not filled"))
+        .count();
+    assert_eq!(n, 1, "{:?}", sink.lock().unwrap());
+}

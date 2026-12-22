@@ -52,7 +52,10 @@ use dhruva_plugin_protocol::{
     MAX_OFFER_ITEMS, PluginSymbol, Symbol,
 };
 use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
-use dhruva_s52::{CacheKey, DrawListCache, LOGICAL_PX_PER_MM, tile_clip_line, tile_clip_polygon};
+use dhruva_s52::{
+    CacheKey, DrawListCache, LOGICAL_PX_PER_MM, fill_ring, tile_clip_line, tile_clip_polygon,
+    tile_clip_ring,
+};
 
 use super::lock;
 use super::services::strip_text;
@@ -261,7 +264,44 @@ struct Stored {
     prepared: OnceLock<Prepared>,
     /// Polygons whose fill overran its share of a tile's time: outline
     /// only from then on.
-    slow: Mutex<Vec<u32>>,
+    slow: Mutex<Vec<(u32, u8)>>,
+    /// Polygons left without a fill: (number, said in the log yet).
+    skipped: Mutex<Vec<(u32, bool)>>,
+    hooks: Hooks,
+}
+
+impl Drop for Stored {
+    fn drop(&mut self) {
+        self.hooks.alive.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Stored {
+    fn note_skipped(&self, i: u32) {
+        let mut v = lock(&self.skipped);
+        if v.len() < 4096 && !v.iter().any(|e| e.0 == i) {
+            v.push((i, false));
+        }
+    }
+
+    /// The polygons left without a fill that the log has not said yet.
+    fn take_unsaid(&self) -> Vec<u32> {
+        let mut v = lock(&self.skipped);
+        v.iter_mut()
+            .filter(|e| !e.1)
+            .map(|e| {
+                e.1 = true;
+                e.0
+            })
+            .collect()
+    }
+
+    fn prepared(&self) -> &Prepared {
+        self.prepared.get_or_init(|| {
+            self.hooks.prepared.fetch_add(1, Ordering::Relaxed);
+            Prepared::build(&self.features)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -348,6 +388,14 @@ impl Layers {
     }
 
     /// Test hook: polygons drawn as an outline only, so far.
+    /// Test hook: layer versions held in memory, and indexes made so far.
+    pub fn versions(&self) -> (usize, usize) {
+        (
+            self.hooks.alive.load(Ordering::Relaxed),
+            self.hooks.prepared.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn fills_skipped(&self) -> u64 {
         self.hooks.fills_skipped.load(Ordering::Relaxed)
     }
@@ -431,10 +479,15 @@ impl Layers {
         let Some(pool) = self.pool() else {
             return;
         };
-        let st = stored.clone();
+        // A weak hold: a version replaced while the job waits is gone, and
+        // is not kept alive (or made) for it.
+        let weak = Arc::downgrade(stored);
         let _ = pool.try_send(Box::new(move || {
+            let Some(st) = weak.upgrade() else {
+                return;
+            };
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                st.prepared.get_or_init(|| Prepared::build(&st.features));
+                st.prepared();
             }));
         }));
     }
@@ -447,12 +500,13 @@ impl Layers {
             .get(&(plugin.to_string(), layer.to_string()))?
             .live
             .clone()?;
-        let prepared = st.prepared.get_or_init(|| Prepared::build(&st.features));
+        let prepared = st.prepared();
         let charged = st.features.iter().map(index_entries).sum::<usize>() * INDEX_ENTRY_BYTES;
         Some((charged, prepared.index.held_bytes()))
     }
 
     fn new_stored(&self, features: Vec<Feature>, dropped: u32, mem: usize) -> Arc<Stored> {
+        self.hooks.alive.fetch_add(1, Ordering::Relaxed);
         Arc::new(Stored {
             version: self.version.fetch_add(1, Ordering::Relaxed),
             features,
@@ -460,6 +514,8 @@ impl Layers {
             dropped,
             prepared: OnceLock::new(),
             slow: Mutex::new(Vec::new()),
+            skipped: Mutex::new(Vec::new()),
+            hooks: self.hooks.clone(),
         })
     }
 
@@ -658,9 +714,9 @@ impl Layers {
             return Err(LayerError::Budget);
         }
         let stored = self.new_stored(features, dropped, mem);
-        self.prebuild(&stored);
         let outcome = if now_ok {
             slot.pending = None;
+            self.prebuild(&stored);
             slot.live = Some(stored);
             slot.last_applied = Some(now);
             Outcome::Changed { dropped }
@@ -698,6 +754,7 @@ impl Layers {
                 .is_none_or(|t| now.saturating_sub(t) >= MIN_GAP);
             if due && let Some(p) = s.pending.take() {
                 freed += s.live.as_ref().map_or(0, |l| l.mem);
+                self.prebuild(&p);
                 s.live = Some(p);
                 s.last_applied = Some(now);
                 applied.push(k.clone());
@@ -817,7 +874,9 @@ impl Layers {
         let (tx, rx) = channel::<Result<Arc<Vec<u8>>, Over>>();
         let hooks = self.hooks.clone();
         let cache = self.cache.clone();
+        let job_stored = stored.clone();
         let job: Job = Box::new(move || {
+            let stored = job_stored;
             let built = catch_unwind(AssertUnwindSafe(|| {
                 build_tile(
                     &stored,
@@ -856,7 +915,7 @@ impl Layers {
                 return None;
             }
         }
-        match rx.recv_timeout(budget + Duration::from_secs(2)) {
+        let result = match rx.recv_timeout(budget + Duration::from_secs(2)) {
             Ok(Ok(bytes)) => (!bytes.is_empty()).then_some(bytes),
             Ok(Err(Over::Size)) => {
                 log(&format!(
@@ -875,7 +934,13 @@ impl Layers {
                 ));
                 None
             }
+        };
+        for i in stored.take_unsaid() {
+            log(&format!(
+                "dhruva: plugin {plugin}: layer {layer}: polygon {i} not filled, drawn as an outline: its edges cross too often",
+            ));
         }
+        result
     }
 }
 
@@ -904,39 +969,65 @@ struct Prepared {
     index: Index,
     /// Polygons with too many self-crossings to fill, sorted.
     no_fill: Vec<u32>,
+    /// Polygons whose crossings could not be counted whole: each tile
+    /// counts again on the part of the ring it draws. Sorted.
+    unknown: Vec<u32>,
 }
 
 impl Prepared {
     fn build(features: &[Feature]) -> Prepared {
-        let no_fill = features
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| match &f.geometry {
-                Geometry::Polygon {
-                    points, fill_alpha, ..
-                } if *fill_alpha > 0 && too_crossed(&project(points, INDEX_ZOOM)) => Some(i as u32),
-                _ => None,
-            })
-            .collect();
+        let (mut no_fill, mut unknown) = (Vec::new(), Vec::new());
+        for (i, f) in features.iter().enumerate() {
+            if let Geometry::Polygon {
+                points, fill_alpha, ..
+            } = &f.geometry
+                && *fill_alpha > 0
+            {
+                match crossing_state(&project(points, INDEX_ZOOM)) {
+                    Crossing::Crossed => no_fill.push(i as u32),
+                    Crossing::Unknown => unknown.push(i as u32),
+                    Crossing::Clear => {}
+                }
+            }
+        }
         Prepared {
             index: Index::build(features),
             no_fill,
+            unknown,
         }
     }
+}
+
+/// What `crossing_state` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Crossing {
+    Crossed,
+    Clear,
+    Unknown,
+}
+
+/// Whether a polygon is filled in a tile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    Yes,
+    /// Count the crossings of the ring as drawn in this tile first.
+    Check,
+    No,
 }
 
 /// Self-crossings counted before a ring is called too crossed to fill.
 const MAX_CROSSINGS: usize = 2000;
 
-/// True if the closed ring crosses itself more than `MAX_CROSSINGS` times,
-/// or is too costly to tell (then it is not filled either). A grid of
+/// Does the closed ring cross itself more than `MAX_CROSSINGS` times?
+/// `Unknown` is for a ring too costly to tell (the test allowance ran out):
+/// that is not a no. A grid of
 /// about n cells: each edge goes in the cells it passes, and only edges in
 /// one cell are tested against each other. Stops at the limit, and after a
 /// number of tests in proportion to n.
-fn too_crossed(ring: &[[f64; 2]]) -> bool {
+fn crossing_state(ring: &[[f64; 2]]) -> Crossing {
     let n = ring.len();
     if n < 4 {
-        return false;
+        return Crossing::Clear;
     }
     let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
     for p in ring {
@@ -946,7 +1037,7 @@ fn too_crossed(ring: &[[f64; 2]]) -> bool {
         y1 = y1.max(p[1]);
     }
     if ![x0, x1, y0, y1].iter().all(|v| v.is_finite()) {
-        return true;
+        return Crossing::Crossed;
     }
     let g = ((n as f64).sqrt().ceil() as usize).clamp(1, 512);
     let cw = ((x1 - x0) / g as f64).max(1e-9);
@@ -997,7 +1088,7 @@ fn too_crossed(ring: &[[f64; 2]]) -> bool {
                 }
                 tests += 1;
                 if tests > max_tests {
-                    return true;
+                    return Crossing::Unknown;
                 }
                 let (p, q) = (ring[a as usize], ring[(a as usize + 1) % n]);
                 let (r, s) = (ring[b as usize], ring[(b as usize + 1) % n]);
@@ -1008,12 +1099,12 @@ fn too_crossed(ring: &[[f64; 2]]) -> bool {
                     && found.insert((a, b))
                     && found.len() > MAX_CROSSINGS
                 {
-                    return true;
+                    return Crossing::Crossed;
                 }
             }
         }
     }
-    false
+    Crossing::Clear
 }
 
 /// World pixel coordinates of a feature's points at `z`, longitude
@@ -1203,6 +1294,9 @@ struct Hooks {
     delay_us: Arc<AtomicU64>,
     /// Polygons drawn as an outline for want of time to fill them.
     fills_skipped: Arc<AtomicU64>,
+    /// Layer versions alive (made and not yet dropped), and `Prepared`s made.
+    alive: Arc<AtomicUsize>,
+    prepared: Arc<AtomicUsize>,
 }
 
 /// The most a tile's draw list may be, in bytes (an estimate of its
@@ -1307,7 +1401,7 @@ fn build_tile(
 ) -> Result<Vec<u8>, Over> {
     // The index is normally ready (made at commit). If not, it is made here
     // and the tile's time starts after it.
-    let prepared = st.prepared.get_or_init(|| Prepared::build(&st.features));
+    let prepared = st.prepared();
     let index = &prepared.index;
     let deadline = Instant::now() + budget;
     let ctx = Ctx {
@@ -1335,23 +1429,35 @@ fn build_tile(
             continue;
         };
         let (ni, nl) = (items.len(), labels.len());
-        let may_fill = prepared.no_fill.binary_search(&i).is_err() && !lock(&st.slow).contains(&i);
+        let overran = lock(&st.slow).iter().any(|&(k, n)| k == i && n >= 2);
+        let fill = if overran || prepared.no_fill.binary_search(&i).is_ok() {
+            Fill::No
+        } else if prepared.unknown.binary_search(&i).is_ok() {
+            Fill::Check
+        } else {
+            Fill::Yes
+        };
         let began = Instant::now();
-        let filled = draw_feature(
+        let (filled, left_out) = draw_feature(
             f,
             t.z,
             &ctx,
             &mut items,
             &mut labels,
             &hooks.fills_skipped,
-            may_fill,
+            fill,
         );
+        if left_out {
+            st.note_skipped(i);
+        }
         // A fill that took more than a quarter of the time is not tried
         // again: that polygon is an outline from now on.
         if filled && began.elapsed() > budget / 4 {
             let mut slow = lock(&st.slow);
-            if slow.len() < 4096 {
-                slow.push(i);
+            if let Some(e) = slow.iter_mut().find(|e| e.0 == i) {
+                e.1 = e.1.saturating_add(1);
+            } else if slow.len() < 4096 {
+                slow.push((i, 1));
             }
         }
         bytes += items[ni..].iter().map(item_bytes).sum::<usize>()
@@ -1377,9 +1483,9 @@ fn draw_feature(
     items: &mut Vec<DrawItem>,
     labels: &mut Vec<DrawItem>,
     skipped: &AtomicU64,
-    may_fill: bool,
-) -> bool {
-    let mut filled = false;
+    fill: Fill,
+) -> (bool, bool) {
+    let (mut filled, mut left_out) = (false, false);
     let colour = colour_id(f.role);
     match &f.geometry {
         Geometry::Polyline {
@@ -1416,11 +1522,17 @@ fn draw_feature(
             let alpha = c.fill_alpha(*fill_alpha);
             for o in c.copies(&w) {
                 let ring: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
-                if alpha > 0 && !may_fill {
-                    skipped.fetch_add(1, Ordering::Relaxed);
-                } else if alpha > 0 {
-                    filled = true;
-                    match tile_clip_polygon(&ring) {
+                if alpha > 0 {
+                    filled = fill != Fill::No;
+                    let tri = match fill {
+                        Fill::No => None,
+                        Fill::Yes => tile_clip_polygon(&ring),
+                        Fill::Check => tile_clip_ring(&ring).and_then(|r| {
+                            (r.len() < 4 || crossing_state(&r) == Crossing::Clear)
+                                .then(|| fill_ring(&r))
+                        }),
+                    };
+                    match tri {
                         Some(tri) if !tri.is_empty() => items.push(DrawItem::Triangles {
                             colour,
                             alpha,
@@ -1430,6 +1542,7 @@ fn draw_feature(
                         // Too complex to fill in time: the outline stays.
                         None => {
                             skipped.fetch_add(1, Ordering::Relaxed);
+                            left_out = true;
                         }
                     }
                 }
@@ -1475,7 +1588,7 @@ fn draw_feature(
             }
         }
     }
-    filled
+    (filled, left_out)
 }
 
 fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) -> DrawItem {

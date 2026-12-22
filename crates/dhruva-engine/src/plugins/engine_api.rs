@@ -486,6 +486,13 @@ impl Engine {
             .index_probe(plugin, layer)
     }
 
+    /// Test hook: layer versions held in memory, and indexes made so far.
+    #[doc(hidden)]
+    pub fn plugin_layer_versions(&self) -> (usize, usize) {
+        self.plugin_manager()
+            .map_or((0, 0), |m| m.shared.layers.versions())
+    }
+
     /// Test hook: set the engine-side plugin data cap, in bytes.
     #[doc(hidden)]
     pub fn plugin_set_data_cap(&self, bytes: usize) {

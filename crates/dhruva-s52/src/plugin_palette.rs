@@ -150,18 +150,31 @@ fn simplify(ring: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
 /// draws the outline only). An empty list: nothing is left in the tile, or
 /// the shape cannot be filled.
 pub fn tile_clip_polygon(ring: &[[f64; 2]]) -> Option<Vec<[f32; 2]>> {
+    let clipped = tile_clip_ring(ring)?;
+    Some(fill_ring(&clipped))
+}
+
+/// The ring cut to the tile and simplified (the step before filling).
+/// `None` if more than `MAX_FILL_VERTICES` are left.
+pub fn tile_clip_ring(ring: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
     let sq = Square {
         min: -MARGIN,
         max: 4096.0 + MARGIN,
     };
     let clipped = simplify(&clip_ring(ring, sq), SIMPLIFY_UNITS);
-    if clipped.len() < 3 {
-        return Some(Vec::new());
-    }
     if clipped.len() > MAX_FILL_VERTICES {
         return None;
     }
-    Some(tessellate(&[clipped]).unwrap_or_default())
+    Some(clipped)
+}
+
+/// Triangles filling a ring from `tile_clip_ring`; empty if it has no
+/// area or cannot be filled.
+pub fn fill_ring(ring: &[[f64; 2]]) -> Vec<[f32; 2]> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    tessellate(&[ring.to_vec()]).unwrap_or_default()
 }
 
 #[cfg(test)]
