@@ -308,7 +308,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
-    instrumentFloor: 64,
+    instrumentFloor: 72,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -459,8 +459,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
-  /// The least height the instrument strip keeps (about one row of
-  /// numbers) when the safety strips want more room than the screen has.
+  /// The least height the instrument strip keeps (its first row of
+  /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
   final double instrumentFloor;
 

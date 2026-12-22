@@ -131,6 +131,7 @@ class ScrollWithCue extends StatefulWidget {
     this.background,
     this.foreground,
     this.shrinkWrap = false,
+    this.showCue = true,
   });
 
   final Widget child;
@@ -138,6 +139,10 @@ class ScrollWithCue extends StatefulWidget {
   /// Take only the height [child] needs (up to the room given) instead of
   /// all of it. For strips across the top, above the chart.
   final bool shrinkWrap;
+
+  /// Show the "More below" bar. Off for the instrument strip, where the bar
+  /// would cover the numbers it is squeezed to; the scroll bar still shows.
+  final bool showCue;
 
   /// The cue's colours; the theme's primary and on-primary by default.
   final Color? background;
@@ -209,7 +214,7 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                       child: widget.child,
                     ),
             ),
-            if (_more)
+            if (_more && widget.showCue)
               Positioned(
                 left: 0,
                 right: 0,

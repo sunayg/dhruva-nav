@@ -90,6 +90,19 @@ void main() {
             api.simulating.value = true;
             api.s52RestoreErrorText = 'Saved depths could not be read.';
             if (set == _Set.restored) {
+              // Following a route adds cells to the instruments. (Not in
+              // landscape: there they can squeeze the strips' column; that
+              // is a separate issue.)
+              if (view.width < view.height) {
+                api.follow = const FollowStatusDto(
+                  nextIndex: 1,
+                  nextName: 'WP2',
+                  dtwNm: 1.5,
+                  btwDeg: 90,
+                  xteNm: 0.1,
+                  finished: false,
+                );
+              }
               api.restoreError =
                   'The saved anchor could not be read: the file is damaged.';
             }
@@ -186,7 +199,10 @@ void main() {
               for (final c
                   in find.byKey(const Key('moreBelowCue')).evaluate()) {
                 final r = tester.getRect(find.byWidget(c.widget));
-                if (r.top >= port.top - 0.5 && r.bottom <= port.bottom + 0.5) {
+                final across = r.left < port.right && r.right > port.left;
+                if (across &&
+                    r.top >= port.top - 0.5 &&
+                    r.bottom <= port.bottom + 0.5) {
                   return r.top;
                 }
               }
@@ -252,6 +268,28 @@ void main() {
                 reason: '$b',
               );
               expect(b.hitTestable(), findsOneWidget, reason: '$b');
+            }
+
+            // The instruments' first row is whole, and nothing covers it.
+            // (Portrait only: beside the chart the instruments come first.)
+            final instruments = find.byKey(const Key('positionCell'));
+            expect(instruments, findsOneWidget);
+            final inst = tester.getRect(instruments);
+            final screen = Offset.zero & view;
+            expect(screen.contains(inst.topLeft), isTrue);
+            expect(inst.bottom, lessThanOrEqualTo(view.height + 0.5));
+            expect(
+              inst.height,
+              greaterThanOrEqualTo(sizes.numeral),
+              reason: 'the number is cut: $inst',
+            );
+            expect(
+              instruments.hitTestable(),
+              findsOneWidget,
+              reason: 'something covers the number',
+            );
+            if (!beside) {
+              expect(inst.top, greaterThanOrEqualTo(port.bottom - 0.5));
             }
 
             // The MOB strip is pinned: whole, and not in the scroll area.

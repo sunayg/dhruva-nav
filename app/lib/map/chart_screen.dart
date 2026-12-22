@@ -1752,9 +1752,14 @@ class _SafetyStrips extends StatelessWidget {
         ),
         LayoutId(
           id: _SafetyPart.bottom,
-          // Shown whole when there is room; otherwise it scrolls, with the
-          // cue.
-          child: ScrollWithCue(shrinkWrap: true, child: bottom),
+          // Shown whole when there is room; otherwise it scrolls.
+          child: ScrollWithCue(
+            shrinkWrap: true,
+            // No bar over the numbers: the first row stays whole at the top,
+            // and the scroll bar says there is more.
+            showCue: false,
+            child: bottom,
+          ),
         ),
       ],
     );
