@@ -275,91 +275,120 @@ void main() {
 
     for (final density in UiDensity.values) {
       for (final linux in [false, true]) {
-        testWidgets('all_safety_strips_stay_with_the_data_strip_${density.name}'
-            '${linux ? '_as_linux' : ''}', (tester) async {
-          if (linux) {
-            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-            addTearDown(() => debugDefaultTargetPlatformOverride = null);
-          }
-          final gps = ValueNotifier<String?>(null);
-          addTearDown(gps.dispose);
-          final player = FakeAlarmPlayer();
-          api.boat = true;
-          api.fix = const PositionFixDto(
-            pos: LatLonDto(lat: 15, lon: 73.8),
-            sogKn: 0,
-            accuracyM: 5,
-            timeMs: 1766000000000,
-            source: FixSourceDto.device,
-          );
-          tester.view.physicalSize = const Size(800, 1200);
-          tester.view.devicePixelRatio = 1;
-          addTearDown(tester.view.reset);
-          await tester.pumpWidget(
-            DhruvaApp(
-              api: api,
-              gpsOff: gps,
-              alarmService: FakeAlarmService(),
-              alarmPlayer: player,
-              initialSize: density == UiDensity.compact
-                  ? UiSize.compact
-                  : UiSize.comfortable,
-            ),
-          );
-          await tester.pump(const Duration(milliseconds: 100));
-          // Arm, drag, fail the stop three times, close anyway.
-          await tester.tap(find.byKey(const Key('menuButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Anchor'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('dropAnchorButton')));
-          await tester.pumpAndSettle();
-          api.emitAnchor(
-            const AnchorStateDto(
-              kind: AnchorStateKind.dragging,
-              isAlarm: true,
-              distanceM: 87,
-            ),
-          );
-          await tester.pump(const Duration(milliseconds: 100));
-          player.failStop = StateError('player hung');
-          for (var i = 0; i < 3; i++) {
-            await tester.tap(find.byKey(const Key('stopAlarmButton')));
-            await tester.pumpAndSettle();
-          }
-          await tester.tap(find.byKey(const Key('closeAlarmButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('backButton')));
-          await tester.pumpAndSettle();
+        for (final folded in [true, false]) {
+          testWidgets(
+            'all_safety_strips_stay_with_the_data_strip_${density.name}'
+            '${linux ? '_as_linux' : ''}'
+            '${folded ? '_instruments_folded' : '_instruments_open'}',
+            (tester) async {
+              if (linux) {
+                debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+                addTearDown(() => debugDefaultTargetPlatformOverride = null);
+              }
+              final gps = ValueNotifier<String?>(null);
+              addTearDown(gps.dispose);
+              final player = FakeAlarmPlayer();
+              api.boat = true;
+              api.fix = const PositionFixDto(
+                pos: LatLonDto(lat: 15, lon: 73.8),
+                sogKn: 0,
+                accuracyM: 5,
+                timeMs: 1766000000000,
+                source: FixSourceDto.device,
+              );
+              tester.view.physicalSize = const Size(800, 1200);
+              tester.view.devicePixelRatio = 1;
+              addTearDown(tester.view.reset);
+              await tester.pumpWidget(
+                DhruvaApp(
+                  api: api,
+                  gpsOff: gps,
+                  alarmService: FakeAlarmService(),
+                  alarmPlayer: player,
+                  initialInstrumentsFolded: folded,
+                  initialSize: density == UiDensity.compact
+                      ? UiSize.compact
+                      : UiSize.comfortable,
+                ),
+              );
+              await tester.pump(const Duration(milliseconds: 100));
+              // Arm, drag, fail the stop three times, close anyway.
+              await tester.tap(find.byKey(const Key('menuButton')));
+              await tester.pumpAndSettle();
+              await tester.tap(find.text('Anchor'));
+              await tester.pumpAndSettle();
+              await tester.tap(find.byKey(const Key('dropAnchorButton')));
+              await tester.pumpAndSettle();
+              api.emitAnchor(
+                const AnchorStateDto(
+                  kind: AnchorStateKind.dragging,
+                  isAlarm: true,
+                  distanceM: 87,
+                ),
+              );
+              await tester.pump(const Duration(milliseconds: 100));
+              player.failStop = StateError('player hung');
+              for (var i = 0; i < 3; i++) {
+                await tester.tap(find.byKey(const Key('stopAlarmButton')));
+                await tester.pumpAndSettle();
+              }
+              await tester.tap(find.byKey(const Key('closeAlarmButton')));
+              await tester.pumpAndSettle();
+              await tester.tap(find.byKey(const Key('backButton')));
+              await tester.pumpAndSettle();
 
-          // Armed again (the Stop disarmed it).
-          api.emitAnchor(
-            const AnchorStateDto(
-              kind: AnchorStateKind.watching,
-              isAlarm: false,
-              distanceM: 0,
-              bearingDeg: 0,
-            ),
-          );
-          gps.value = 'Location is off';
-          api.setDataStoreError(_broken);
-          tester.view.physicalSize = const Size(640, 360);
-          await tester.pumpAndSettle();
+              // Armed again (the Stop disarmed it).
+              api.emitAnchor(
+                const AnchorStateDto(
+                  kind: AnchorStateKind.watching,
+                  isAlarm: false,
+                  distanceM: 0,
+                  bearingDeg: 0,
+                ),
+              );
+              gps.value = 'Location is off';
+              api.setDataStoreError(_broken);
+              tester.view.physicalSize = const Size(640, 360);
+              await tester.pumpAndSettle();
 
-          expect(tester.takeException(), isNull);
-          final sound = find.byKey(const Key('soundMayBeOnStrip'));
-          final gpsOff = find.byKey(const Key('gpsOffBanner'));
-          final data = find.byKey(const Key('dataStoreStrip'));
-          final anchorStrip = find.byType(AnchorStrip);
-          for (final f in [sound, gpsOff, data, anchorStrip]) {
-            expect(f, findsOneWidget);
-          }
-          // The data strip is below the safety strips.
-          final dataTop = tester.getTopLeft(data).dy;
-          for (final f in [sound, gpsOff, anchorStrip]) {
-            expect(dataTop, greaterThanOrEqualTo(tester.getBottomLeft(f).dy));
-          }
-        });
+              expect(tester.takeException(), isNull);
+              final sound = find.byKey(const Key('soundMayBeOnStrip'));
+              final gpsOff = find.byKey(const Key('gpsOffBanner'));
+              final data = find.byKey(const Key('dataStoreStrip'));
+              final anchorStrip = find.byType(AnchorStrip);
+              for (final f in [sound, gpsOff, data, anchorStrip]) {
+                expect(f, findsOneWidget);
+              }
+              // The data strip is below the safety strips.
+              final dataTop = tester.getTopLeft(data).dy;
+              for (final f in [sound, gpsOff, anchorStrip]) {
+                expect(
+                  dataTop,
+                  greaterThanOrEqualTo(tester.getBottomLeft(f).dy),
+                );
+              }
+              // No room is left for it with the instruments open (the safety
+              // strips never shrink): then it only must not overflow.
+              if (!folded) return;
+              // It keeps room for its button: visible, not scrolled away, and
+              // a tap on it asks.
+              final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
+              final viewport = tester.getRect(
+                find.byKey(const Key('dataStoreArea')),
+              );
+              expect(viewport.height, greaterThanOrEqualTo(floor));
+              final button = find.byKey(const Key('dataStoreStartNew'));
+              final b = tester.getRect(button);
+              expect(b.height, greaterThanOrEqualTo(floor));
+              expect(b.top, greaterThanOrEqualTo(viewport.top));
+              expect(b.bottom, lessThanOrEqualTo(viewport.bottom));
+              expect(b.bottom, lessThanOrEqualTo(360));
+              await tester.tap(button);
+              await tester.pumpAndSettle();
+              expect(find.text(DataStoreStrip.confirmText), findsOneWidget);
+            },
+          );
+        }
       }
     }
   });
