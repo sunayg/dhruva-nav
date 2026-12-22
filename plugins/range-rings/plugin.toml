@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Manifest of the sample plugin. scripts/pack-plugin.sh adds the [files]
+# table when it builds the package, so do not write one here.
+id = "org.example.range-rings"
+name = "Range rings"
+version = "0.1.0"
+api = "0.1.0"
+author = "Dhruva contributors"
+licence = "MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "Draws rings of equal distance around a saved mark, or around the boat."
+
+[permissions]
+position = "Finds the boat when no mark is chosen, and follows it."
+routes_read = "Reads the mark you name in the settings."

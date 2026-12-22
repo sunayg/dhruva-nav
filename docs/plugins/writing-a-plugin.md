@@ -1,0 +1,333 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
+# Writing a Dhruva plugin
+
+A Dhruva plugin is a WebAssembly **component** plus a `plugin.toml`
+manifest, packed in one `.dhruvaplugin` file. The user installs it from a
+file. It runs in a separate plugin-host process, not in the engine.
+
+This guide uses the sample plugin `plugins/range-rings` (rings of 1, 2, 3 ...
+nm around a saved mark). Read its source next to this text.
+
+## What a plugin can and cannot do
+
+A plugin can:
+
+- draw **vector layers** on the chart;
+- show **panels** and a **settings page** (built from a schema);
+- raise **notices** (a banner with the plugin's name; never an alarm);
+- read position, saved routes, marks and tracks (with permission);
+- use the network, only to hosts it names (with permission);
+- read a file the user picks (with permission);
+- **propose** routes, marks and tracks as drafts (with permission). A person
+  must say yes. A plugin never changes the active route, an alarm or a
+  setting by itself.
+
+A plugin cannot start programs, open its own sockets, read the user's files,
+touch alarms or route following, or draw over a safety strip. Dhruva's safety
+features work with every plugin off.
+
+## The API and its version
+
+The API is the WIT package `dhruva:plugin` in
+`crates/dhruva-plugin-api/wit`. It is **0.x until the end of stage 5**
+(today `0.1.0`). Until then it can still change: a plugin built for 0.1.0
+may need a rebuild for a later 0.x. After 1.0.0 a published type never
+changes; new things arrive as new functions and interfaces, and older major
+versions stay supported side by side.
+
+Your manifest names the API version you built for (`api = "0.1.0"`). Dhruva
+runs a plugin built for an older API, and refuses one built for a newer API
+than it has, with "Needs a newer Dhruva".
+
+## Build
+
+You need Rust and the `wasm32-wasip2` target:
+
+    rustup target add wasm32-wasip2
+
+`Cargo.toml` of the plugin (copy `plugins/range-rings/Cargo.toml`):
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dhruva-plugin-sdk = { path = "../path/to/dhruva-nav/crates/dhruva-plugin-sdk" }
+```
+
+The SDK is not on crates.io. Point at a checkout of Dhruva, as the sample
+does. (The SDK reads the WIT files from the checkout, so a path or git
+dependency on the whole repository is needed, not a copy of one crate.)
+
+A plugin is a type that implements `Guest`, and one macro call:
+
+```rust
+use dhruva_plugin_sdk::prelude::*;
+
+struct MyPlugin;
+
+impl Guest for MyPlugin {
+    fn init(ctx: InitContext) -> Result<Offers, String> { Ok(empty_offers()) }
+    fn on_event(e: Event) {}
+    fn on_ui(panel: String, node: String, action: UiAction) {}
+    fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> { Err(name) }
+    fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> { Err(name) }
+}
+
+dhruva_plugin_sdk::export_plugin!(MyPlugin);
+```
+
+Build:
+
+    cargo build --release --target wasm32-wasip2
+
+The component is `target/wasm32-wasip2/release/<crate_name>.wasm`
+(dashes in the crate name become underscores). To build the samples in this
+repository, run `scripts/build-plugins.sh`; it writes
+`target/plugins/<name>.wasm`. To see which API a component uses:
+
+    wasm-tools component wit target/plugins/range-rings.wasm
+
+Only `.wasm` components are accepted, never compiled `.cwasm` files. The
+plugin code can be at most 12 MiB.
+
+Keep plain Rust logic (like the ring maths in `range-rings/src/geometry.rs`)
+in its own module so you can unit-test it on the host:
+
+    cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+
+## What the plugin exports
+
+| Function | Called when | Use it for |
+|---|---|---|
+| `init(ctx)` | once after load | return `Offers`: layers, panels, commands, a settings schema, and the events you want |
+| `on-event(e)` | an event you asked for | `Fix`, `ActiveRoute`, `Follow`, `ColourMode`, `SettingsChanged`, `Paused`, `Resumed`, `DraftResult` (`SettingsChanged` always arrives) |
+| `on-ui(panel, node, action)` | the user presses, toggles or types in your panel | react |
+| `run-command(name, args)` | the app or a panel runs a command you offered | short work |
+| `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
+
+Calls to a plugin run one at a time. `init` and the other calls have
+deadlines (see Limits).
+
+What the plugin calls (modules in the SDK prelude): `log`, `settings`
+(`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
+marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`),
+`ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
+(`propose`), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
+in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
+each call. A call that breaks a permission or a limit returns a `HostError`;
+check it.
+
+Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
+
+## The manifest, `plugin.toml`
+
+The sample's manifest:
+
+```toml
+id = "org.example.range-rings"
+name = "Range rings"
+version = "0.1.0"
+api = "0.1.0"
+author = "Dhruva contributors"
+licence = "MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "Draws rings of equal distance around a saved mark, or around the boat."
+
+[permissions]
+position = "Finds the boat when no mark is chosen, and follows it."
+routes_read = "Reads the mark you name in the settings."
+```
+
+Rules the installer checks:
+
+- `id`: reverse-DNS, lower case (`org.example.name`). `org.dhruva.*` and the
+  names of built-in plugins belong to the project and are refused.
+- `name` up to 60 characters; `author` up to 100; `description` up to 1000.
+- `version` and `api` are semver.
+- `licence` is an SPDX expression, or `LicenseRef-Proprietary`.
+- `source` is a web address, required unless the licence is proprietary.
+- Write `id`, `name`, `version` and the other top-level values as plain
+  `key = "value"` lines; `scripts/pack-plugin.sh` reads `id` and `version`
+  that way.
+- Do **not** write a `[files]` table. The packer adds it (the sha256 of every
+  file but `plugin.toml`).
+- Unknown keys are refused.
+
+### Permissions
+
+Each permission needs a short reason (up to 200 characters). The user sees
+the reasons on the install screen and can turn a permission off later; a
+call then fails with "not allowed".
+
+| Name in the manifest | Lets the plugin |
+|---|---|
+| `position` | read the latest fix and magnetic variation |
+| `routes_read` | read saved routes, marks and tracks, and the active route |
+| `notices` | raise notices |
+| `propose` | propose drafts that a person approves |
+| `files` | ask the user to pick a file, and read it |
+| `network` | fetch from the hosts listed under `[network]` |
+
+Layers, panels, the settings page, logging and jobs need no permission.
+
+A plugin with both `position` and `network` is shown with the plain line "It
+can send your boat's position to: ...". Ask only for what you use.
+
+### Network hosts
+
+`network` needs a host list, and a host list needs `network`:
+
+```toml
+[permissions]
+network = "Gets the forecast."
+
+[network]
+hosts = ["api.example.org", "*.noaa.gov"]
+```
+
+Exact host names; a `*.` wildcard only as the leftmost label of a name that
+is not a public suffix (never `*.com`). HTTPS only, port 443. At most 50
+hosts.
+
+### Memory and storage
+
+Optional: `memory_mib` (1 to 1024, default 128) and `storage_mib` (0 to
+1024, default 64, the size of the plugin's data folder). On Android the
+memory cap is at most 512 MiB. Ask for more only when you need it: an update
+that asks for more permissions, hosts, memory or storage makes the user
+confirm again.
+
+## Pack
+
+Put `plugin.toml` and `plugin.wasm` (the component, renamed) in a folder.
+The sample, from the repository root, after `scripts/build-plugins.sh`:
+
+    mkdir -p build/range-rings
+    cp plugins/range-rings/plugin.toml build/range-rings/
+    cp target/plugins/range-rings.wasm build/range-rings/plugin.wasm
+    scripts/pack-plugin.sh build/range-rings -o range-rings.dhruvaplugin
+
+The script needs `zip` and `sha256sum`. It adds the `[files]` table and
+writes the package. Without `-o` the file is `<id>-<version>.dhruvaplugin`
+in the current folder. A package is a zip of at most 64 entries and 256 MiB
+unpacked.
+
+## Sign
+
+Signing is optional but recommended. Dhruva uses Ed25519 in
+[minisign](https://jedisct1.github.io/minisign/) format, over `plugin.toml`
+(which holds every file's hash).
+
+Make a key pair once, and keep the secret key safe:
+
+    minisign -G -p my-plugins.pub -s my-plugins.key
+
+Then pack with the key:
+
+    scripts/pack-plugin.sh build/range-rings -k my-plugins.key -o range-rings.dhruvaplugin
+
+`minisign` asks for the key's password. The package then also holds
+`plugin.toml.minisig` and `plugin.toml.pub` (the packer takes the public key
+from the secret key's name with `.pub`, or from `-p FILE`).
+
+**Not tested here:** `minisign` is not installed on the machine where this
+guide was written, so the signing commands above are taken from
+`scripts/pack-plugin.sh` and the minisign documentation, and were not run.
+The engine's own tests check package signatures with keys made in code.
+
+What users see:
+
+- **Trust on first use.** The key that signed the first install is kept for
+  that plugin id. An update must be signed by the same key and have a higher
+  version.
+- **Unsigned** packages install after a plain warning that nobody vouches
+  for the file. An unsigned plugin can only be updated by another unsigned
+  file.
+- A **different key** on update gets the unsigned warning, plus "This is
+  signed by a different author than the version you have."
+
+## Install and try it
+
+In the app: Settings, Plugins, **Install a plugin**, pick the
+`.dhruvaplugin`. The install screen shows name, version, author, licence,
+signed or not, memory, storage and each permission with your reason. The
+plugin can be started in the same step ("Turn on now").
+
+Then, for the sample: open its settings page, name a saved mark (or leave
+the name empty to use the boat), and the rings appear under the **Range
+rings** layer.
+
+The Plugins screen has a master switch and a switch for each plugin. A
+plugin that keeps failing is turned off by Dhruva (see Limits).
+
+## Limits
+
+The engine enforces these. Plan for them.
+
+| What | Limit |
+|---|---|
+| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android) |
+| Data folder | 64 MiB default, up to 1 GiB |
+| Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
+| Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
+| Settings schema | 64 KiB, 200 fields |
+| Events waiting | 64 per plugin |
+| Drafts waiting | 20 per source; gone after 24 hours |
+| Notices | 1 a minute shown per plugin; more are folded into a count |
+| Network | 4 requests at once, 30 s to connect; downloads count against the data folder |
+| Calls to the engine | 100 a second per plugin |
+| Plugin code | 12 MiB |
+
+Deadlines: `init` gets 10 s the first time after an install or update, 5 s
+after that. Quick calls get 2 s from the start of execution. Jobs have no
+deadline, but must stop soon after the cancel flag is set (5 s). Three
+failures in 10 minutes turn a plugin off. Dhruva restarts a crashed host
+after 1 s, 5 s, 30 s, then 5 minutes.
+
+## What Dhruva promises authors
+
+- The plugin API (WIT files) and the plugin SDK are `Apache-2.0 OR MIT`.
+  Using them puts no GPL duty on a plugin by itself. They hold no OpenCPN
+  code.
+- The API is message-shaped: a plugin runs in another process from the
+  engine, shares no memory with it, sees none of its internal data
+  structures, and exchanges only documented, versioned messages.
+- Once `dhruva:plugin@1.0.0` is out, it stays supported side by side with
+  later major versions.
+- Dhruva installs any plugin the user chooses, whatever its licence, and
+  shows the licence the manifest declares.
+- Plugins can be sold, open or closed.
+- Dhruva gives no payment, licence-key or copy-protection service. A paid
+  plugin can check a key against its own network host, or a key file in its
+  folder. Its `.wasm` is readable by anyone who has it.
+- Dhruva never bundles a closed plugin with its own builds.
+
+## Licences and selling a plugin (not legal advice)
+
+This is our reading, **not legal advice**. From safest to least certain:
+
+| Shape | Example | Our reading |
+|---|---|---|
+| **Data, not code**, under any licence | Boat polars, colour ramps, chart data, a GRIB subscription | Very low risk: data is not a program. Data that is really a script with bindings falls into the third row. |
+| **A closed program or service at arm's length**, reached over the network by a plugin that is itself open and GPL-compatible | A paid routing or weather service; the open plugin sends a request through the network broker and shows the reply | Low risk: two separate programs talking at arm's length with simple messages. OpenCPN's closed chart plugins use a *local* closed helper program in this way; a remote service is further apart still, and is not even distributed to the user. |
+| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the second plugin-host process, never beside GPL plugins | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk.** The FSF's interpreter entry points toward "linked". The separate process, no shared memory, a host with no GPL code and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. |
+| A closed plugin that needs Dhruva internals or GPL code | none | Not possible: the API exposes no internals, and copying GPL code into a plugin makes it GPL. |
+
+How OpenCPN's closed chart plugins are built: each ships a GPL-2.0-or-later
+plugin that OpenCPN loads as a shared library, and a closed helper program
+that the plugin starts as a separate process and talks to with small, plain
+messages (a command byte, a file name and a key). No written legal reasoning
+by the authors was found. It works for them partly because one author holds
+the copyright in both parts and wrote the protocol for the purpose. For
+Dhruva the same shape is an open plugin plus a closed service (the second
+row). A closed **local** helper program is not possible on Android and is not
+offered: plugins cannot start programs.
+
+On Android, if the plugin host has to run inside the engine process (a
+fallback Dhruva may need), the third row gets weaker there. The app and the
+docs will say so.
+
+**The open risk.** A closed WebAssembly plugin is a legal grey area. Dhruva
+does not promise it is allowed. A seller of a closed plugin should take legal
+advice; the arm's-length service is the shape with precedent behind it.

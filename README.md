@@ -45,6 +45,8 @@ sailors steered by.
 Dhruva does not yet read NMEA instruments, AIS or Signal K. It does not
 read encrypted charts (oeSENC) or run OpenCPN plugins.
 
+Writing a Dhruva plugin: see [docs/plugins/writing-a-plugin.md](docs/plugins/writing-a-plugin.md).
+
 ## Install
 
 Download the files from the

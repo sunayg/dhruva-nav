@@ -1453,3 +1453,24 @@ fn a_manifest_may_name_only_https_hosts() {
         Err(PackageError::BadManifest(_))
     ));
 }
+
+/// The sample plugin's own `plugin.toml` (what the author guide shows) is
+/// accepted once the packer's `[files]` table is added.
+#[test]
+fn sample_plugin_manifest_is_accepted() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/range-rings/plugin.toml"
+    );
+    let mut m = std::fs::read_to_string(path).unwrap();
+    m.push_str(&format!(
+        "\n[files]\n\"plugin.wasm\" = \"{}\"\n",
+        sha(COMPONENT)
+    ));
+    let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", COMPONENT)]);
+    let p = open_package(&z).unwrap();
+    assert_eq!(p.manifest.id, "org.example.range-rings");
+    assert_eq!(p.manifest.licence, "MIT");
+    let perms: Vec<_> = p.manifest.permissions.iter().map(|(p, _)| *p).collect();
+    assert_eq!(perms, vec![Permission::Position, Permission::RoutesRead]);
+}
