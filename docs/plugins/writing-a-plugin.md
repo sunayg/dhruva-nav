@@ -190,15 +190,18 @@ The main limits:
   are -180 to 180 and a grid never wraps; data across the antimeridian goes
   in as two parts. The engine says who published a field, not the plugin.
   You make one call with the whole field; the host splits a big one for
-  you. `read-grid` returns the grids with their times, the step before the
+  you. A big `publish` or `read-grid` can need more than the default plugin
+  memory: ask for more in the manifest (`memory_mib`). `read-grid` returns the grids with their times, the step at or before the
   start time and one point beyond each edge.
 - `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
   cells a `safety-mask` call. Each leg is checked along the **great
   circle** between its two ends, the whole path, finely enough that no land
   between samples is missed. Exactly one answer per leg, in order. Worst
   answer wins (land, shallow, unknown, clear); depths are chart depths
-  with no tide; `unknown` is never `clear`. Land only in the world map
-  gets a 2 nm berth. A wholly `open` mask path checks `clear`.
+  with no tide; `unknown` is never `clear`. Land and dangers are looked for within the clearance of the path, each
+  place judged by the finest chart covering it; a place no vector chart
+  covers makes the answer at best `unknown`. Land only in the world map
+  gets a berth of max(2 nm, your clearance). A wholly `open` mask path checks `clear`.
 - In both: a number that is NaN, infinite or out of range is
   `invalid-input`.
 

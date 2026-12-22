@@ -571,11 +571,16 @@ no strike) until that interface is released:
   shallower than it), **unknown** (no vector chart with depths there, for
   example raster charts only) or **clear**, with `first-fail` (the first
   point, from the segment's start, where the reported class begins) and
-  `base-map-only` (no finer chart covered any part). Unknown is never
+  `base-map-only` (the reported class came from places only the base map
+  covers). Unknown is never
   reported as clear; the plugin must show it to the user. The worst class
   wins: land, shallow, unknown, clear. Depths are chart datum, tide not
-  added. Land uses the finest vector chart on the device that covers each
-  part, with its exact shapes. Where only the base map covers, its coast
+  added. Land and dangers are looked for wherever they lie within the
+  clearance of the path, each place judged by the finest vector chart on
+  the device that covers that place, with its exact shapes; a clearance
+  that reaches a place no vector chart with depths covers makes the answer
+  at best `unknown`. Each segment follows the shorter great-circle arc
+  (exactly antipodal ends are `invalid-input`). Where only the base map covers, its coast
   gets a clearance of at least max(2 nm, `clearance-m`): within it the
   result is `land`, outside it `unknown`, never `clear`. **Each segment runs
   along the great circle between its two points**, as a route does (a
@@ -604,7 +609,10 @@ no strike) until that interface is released:
   `publish`, `replace` (same id, same identity), `remove` and
   `remove-dataset`. Grids are regular lat/lon point grids, -180 to 180,
   never wrapping; limits are stated in the WIT docs. A plugin passes a
-  whole field in one call and the host splits it under `MAX_HOST_MSG_BODY`.
+  whole field in one call and the host splits it under `MAX_HOST_MSG_BODY`;
+  a big `publish` or `read-grid` can need more than the default plugin
+  memory, which the manifest asks for. Sampling by either antimeridian
+  part's id gives the joined field.
   `sample(field-ids, points, time)` gives bilinear/linear values;
   `read-grid(field-id, area, from, to)` copies the grids with their valid
   times, including the step at or before `from` and one point beyond each
@@ -767,11 +775,11 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
 
 ### 9.3 Weather fields (designed here, built in stage 5)
 
-- A plugin publishes a **field**: a regular lat/lon grid (origin, step,
-  size), a quantity (from a fixed list with units: wind, gust, current,
-  pressure, wave height and period, rain, cloud, air and sea temperature,
-  CAPE), scalar or vector (u/v), and one grid per time step, as
-  little-endian `f32` bytes (R3.4).
+- A plugin publishes a **field**: a regular lat/lon grid of points (area,
+  columns, rows), a quantity (from a fixed list with units: wind, gust,
+  current, pressure, wave height and period, rain, cloud, air and sea
+  temperature, CAPE), scalar or vector (u/v), and one grid per time step,
+  as a `list<f32>` (the WIT shape; R3.4).
 - The engine keeps fields in the **field store** (bounded, §6.6), named by
   the plugin that published them.
 - The engine draws them with **built-in renderers** (my call): colour
@@ -784,8 +792,9 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
 - In the chart sheet's Overlays, a field layer shows as one row with a
   switch, and when on, one choice of shading plus switches for barbs,
   isolines, arrows and numbers, as grib_pi and XyGrib do (R4.4).
-- Other plugins with `fields-read` (routing) read fields by quantity and
-  area; the engine answers from the store, so the GRIB plugin does not have
+- Other plugins with `fields-read` (routing) list fields (quantity, level,
+  dataset, area, times), then read them by field id and area; the engine
+  answers from the store, so the GRIB plugin does not have
   to be running to answer.
 - The same store answers MCP in stage 6 ("wind along this route").
 - A field whose plugin has stopped shows its age ("from 14:00 yesterday")

@@ -40,7 +40,10 @@
 /// to 180, a box with south above north or west not below east, or a
 /// grid whose `values` length does not match its `columns` and `rows`, is
 /// `invalid-input`, and nothing is stored. (NaN *inside* `values` is
-/// fine: it means "no data".)
+/// fine: it means "no data".) The same: a NaN or infinite `height-m` or
+/// `level-hpa`, a negative height or hPa, `sequence(0)`, valid times that
+/// are not strictly ascending (a duplicate counts), and `read-grid` with
+/// `from-ms` above `to-ms`.
 ///
 /// **Limits** (an over-limit call returns `too-large` or `invalid-input`;
 /// nothing is stored): at most 64 fields a plugin; at most 4,000,000 points
@@ -224,7 +227,10 @@ interface fields {
 
     /// Samples in batches at one chart time: bilinear in space, linear in
     /// time between the two nearest steps. The result has one entry per
-    /// field id, in order. Each entry has one value per point (vector
+    /// field id, in order. A field that is one of two antimeridian parts
+    /// is sampled as the joined field: the engine joins the parts of one
+    /// field when sampling by either part's id, so both ids give the same
+    /// answer. Each entry has one value per point (vector
     /// fields: two, u then v, per point: `u0, v0, u1, v1, ...`). NaN means
     /// no data (outside the area or the time range).
     sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
@@ -251,17 +257,22 @@ interface fields {
 ///   exactly as many entries as `segments`, or the call fails.
 /// - **The worst class wins** along a segment: `land`, then `shallow`, then
 ///   `unknown`, then `clear`.
-/// - **Great circles.** Each segment runs along the great circle between
-///   its two points, as a route does (a straight lat/lon line can be about
+/// - **Great circles.** Each segment runs along the shorter great-circle
+///   arc between its two points, as a route does (a straight lat/lon line can be about
 ///   2.5 nm off on a 200 nm leg at 60°N). The service checks the whole
 ///   path, sampled finely enough that no land or danger between samples is
 ///   missed. A segment of zero length (`from` equal to `to`) is checked as
-///   that one point.
+///   that one point. Exactly antipodal endpoints (no one shorter arc) are
+///   `invalid-input`.
 /// - Depths are chart depths (chart datum). The tide is not added; this
 ///   errs on the safe side.
-/// - **The finest chart decides.** Land is checked against the finest
-///   vector chart on the device that covers each part (an ENC, then CM93),
-///   with its exact shapes, not a grid.
+/// - **The finest chart decides, place by place.** Land and dangers are
+///   looked for wherever they lie within the clearance of the path (or
+///   within the base-map berth below), not only under the path itself. Each
+///   place is judged by the finest vector chart on the device that covers
+///   *that place* (an ENC, then CM93), with its exact shapes, not a grid.
+///   A segment whose clearance reaches a place that no vector chart with
+///   depths covers is at best `unknown`, never `clear`.
 /// - **Only the built-in base map** (where no finer chart covers): its
 ///   coast is coarse, so it gets a clearance of at least
 ///   `max(2 nm, clearance-m)`. A segment that comes within that of base-map
@@ -284,9 +295,10 @@ interface chart-query {
     use types.{lat-lon, host-error};
 
     @unstable(feature = chart-query)
-    /// A leg from `from` to `to`, along the great circle between them
-    /// (see the rules above). A segment across the antimeridian is fine.
-    /// Endpoints that are exactly opposite are `invalid-input`.
+    /// A leg from `from` to `to`, along the shorter great-circle arc
+    /// between them (see the rules above). A segment across the
+    /// antimeridian is fine. Exactly antipodal endpoints are
+    /// `invalid-input`.
     record segment {
         %from: lat-lon,
         to: lat-lon,
@@ -325,15 +337,19 @@ interface chart-query {
         /// unknown stretch and then land, it is where the land starts.)
         /// `none` for `clear`.
         first-fail: option<lat-lon>,
-        /// True when no finer chart than the built-in base map covered
-        /// any part of the segment (so the plugin can say "coast from the
-        /// world map only: keep well off").
+        /// True when the reported class was decided by places that only the
+        /// built-in base map covers (so the plugin can say "coast from the
+        /// world map only: keep well off"). A mixed leg whose `land` or
+        /// `unknown` comes from its base-map part is true. Always false for
+        /// `clear`.
         base-map-only: bool,
     }
 
     @unstable(feature = chart-query)
     /// A box. `west-deg` above `east-deg` means the box wraps across
-    /// 180° (for example west 170, east -170 is 20° wide).
+    /// 180° (for example west 170, east -170 is 20° wide). `west-deg`
+    /// equal to `east-deg` is `invalid-input` (it is not a full circle);
+    /// a whole-globe mask is west -180, east 180.
     record mask-area {
         south-deg: f64,
         west-deg: f64,
