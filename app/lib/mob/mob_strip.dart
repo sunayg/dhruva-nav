@@ -31,9 +31,9 @@ class MobStrip extends StatelessWidget {
   });
 
   /// In the column beside the pages on a short, wide screen (see
-  /// `stripsBeside`). There the numbers and the place button come first
-  /// and always stay in view; the error and the other lines follow, and
-  /// scroll with a "More below" cue if the column is too short for them.
+  /// `stripsBeside`). There the numbers and the place button come first,
+  /// then the error and the other lines; the whole strip scrolls, with a
+  /// "More below" cue, if the column is too short for it.
   final bool beside;
 
   final MobWatch mob;
@@ -192,13 +192,12 @@ class MobStrip extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: beside
                 ? [
-                    figures,
-                    ?place,
-                    // Only beside the pages may urgent lines scroll: on a
-                    // 640 x 360 phone with every urgent line, keeping them
-                    // all in view would leave the chart too narrow for the
-                    // MOB button. The numbers and the place button above
-                    // never scroll; the cue says when there is more below.
+                    // Beside the pages the column is short: the whole strip
+                    // scrolls (numbers first, then the place button, then
+                    // the lines), with a "More below" cue, so nothing is cut
+                    // at a large text scale or with the system's insets. At
+                    // rest it shows the numbers at the top. Nothing is
+                    // folded or smaller.
                     Flexible(
                       child: ScrollWithCue(
                         background: fg,
@@ -206,6 +205,8 @@ class MobStrip extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            figures,
+                            ?place,
                             SizedBox(
                               height: squeezed
                                   ? sizes.shortGap

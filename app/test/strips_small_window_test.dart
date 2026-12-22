@@ -71,10 +71,6 @@ void main() {
             Size(360, 640),
             Size(640, 360),
           ]) {
-            // At text scale 1.3 the MOB strip beside the chart overflows on a
-            // 360-px-high screen (its own layout, not the strips'): portrait
-            // only for now.
-            if (scale > 1 && view.width > view.height) continue;
             testWidgets('strips_whole_${set.name}_${density.name}'
                 '${linux ? '_as_linux' : ''}_x$scale'
                 '_${view.width.toInt()}x'

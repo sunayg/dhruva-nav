@@ -1768,6 +1768,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         // Measured from the real layout; the theme's number until then.
         floor: _floor ?? sizes.instrumentFloor,
         minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
+        pageMin: sizes.mobButton + 2 * sizes.mapButtonGap,
         tallest: (_tallest ?? 0) + stripsPad,
         hasStrips: strips.isNotEmpty,
       ),
@@ -1836,6 +1837,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     required this.beside,
     required this.floor,
     required this.minInstruments,
+    required this.pageMin,
     required this.tallest,
     required this.hasStrips,
   });
@@ -1843,6 +1845,9 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
   final bool beside;
   final double floor;
   final double minInstruments;
+
+  /// Beside the chart: the least height the page keeps for its buttons.
+  final double pageMin;
   final double tallest;
   final bool hasStrips;
 
@@ -1866,7 +1871,18 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     // Beside, the strips are a column: the instruments go under it too.
     final b = layoutChild(
       _SafetyPart.bottom,
-      BoxConstraints(maxWidth: w, maxHeight: math.max(0, h - t.height)),
+      BoxConstraints(
+        maxWidth: w,
+        // Beside the chart the instruments leave the page room for its map
+        // buttons (the MOB button above all), but never less than their
+        // first row.
+        maxHeight: math.max(
+          0,
+          beside
+              ? math.min(h - t.height, math.max(floor, h - t.height - pageMin))
+              : h - t.height,
+        ),
+      ),
     );
     positionChild(_SafetyPart.bottom, Offset(0, h - b.height));
     final room = math.max(0.0, h - b.height - (beside ? 0 : t.height));
@@ -1885,6 +1901,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       beside != old.beside ||
       floor != old.floor ||
       minInstruments != old.minInstruments ||
+      pageMin != old.pageMin ||
       tallest != old.tallest ||
       hasStrips != old.hasStrips;
 }

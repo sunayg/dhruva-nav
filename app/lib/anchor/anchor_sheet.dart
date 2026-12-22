@@ -325,20 +325,30 @@ class SoundMayBeOnStrip extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: scheme.primary, width: 4)),
         ),
-        child: Row(
+        // A Wrap, not a Row: in a narrow column, or at a large text scale,
+        // the Stop button goes under the text instead of off the edge.
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
           children: [
-            Icon(Icons.volume_up, color: scheme.primary),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                soundMayBeOnStripText,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: scheme.primary,
-                  fontWeight: FontWeight.w900,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.volume_up, color: scheme.primary),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    soundMayBeOnStripText,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 12),
             // Full size in every Size setting: it stops an alarm sound.
             SizedBox(
               height: 56,
