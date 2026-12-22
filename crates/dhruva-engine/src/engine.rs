@@ -454,6 +454,9 @@ struct Core {
     /// The user (or a MOB press) changed route following in this run: a
     /// stored route from a safety file that opens late is older than that.
     follow_touched: bool,
+    /// Routes deleted while the safety file was locked: a stored `follow`
+    /// or `follow_suspended` naming one is deleted when the file opens.
+    deleted_routes: Vec<Uuid>,
     /// The track the MOB (or its `StateLost` placeholder) started.
     mob_track_id: Option<Uuid>,
     /// The recording track main named, found while the MOB track held the
@@ -1700,6 +1703,7 @@ impl Engine {
                 safety_lost: lost.is_some(),
                 safety_bad_kept,
                 follow_touched: false,
+                deleted_routes: Vec::new(),
                 mob_track_id,
                 recording_deferred: None,
                 anchor_touched: false,
@@ -3398,9 +3402,9 @@ impl Engine {
     fn stop_following_route(&self, id: Uuid) -> Result<()> {
         let mut core = lock(&self.inner.core);
         // While the safety file is locked the stored `follow` is unseen: a
-        // route deleted now must not be resumed from it when the file opens.
-        if !core.safety.is_open() {
-            core.follow_touched = true;
+        // stored copy of a route deleted now is dropped when the file opens.
+        if !core.safety.is_open() && !core.deleted_routes.contains(&id) {
+            core.deleted_routes.push(id);
         }
         let following = core.follower.as_ref().is_some_and(|f| f.route_id() == id);
         // A route the MOB suspended is no longer there to resume.
@@ -3522,12 +3526,24 @@ impl Engine {
         // The safety save comes last, with a short wait for a busy file. A
         // failed save is sent again with its error and retried by the tick.
         // The track start is only queued for main, so it cannot fail.
-        self.inner.save_mob(&mut core, now);
+        let save_failed = self.inner.save_mob(&mut core, now);
         // The follow move comes after the MOB save: a kill in between leaves
-        // the MOB and a `follow`, which open reads as suspended.
+        // the MOB and a `follow`, which open reads as suspended. If the save
+        // failed (a busy file, already waited on) the move is not tried in
+        // this press: the tick's reconcile does it.
         if suspended_now {
             core.follow_note = None;
-            suspend_saved_follow(&mut core, now);
+            if save_failed {
+                core.follow_last = None;
+                follow_failed(
+                    &mut core,
+                    now,
+                    "could not save the suspended route",
+                    &EngineError::Store("the MOB could not be saved first".into()),
+                );
+            } else {
+                suspend_saved_follow(&mut core, now);
+            }
         }
         self.inner.send_mob(&mut core, now, false);
         self.inner.start_mob_track(&mut core, now);
@@ -4841,11 +4857,35 @@ impl Inner {
             Mob::Stored(_) => lost.is_some() && c.mob.is_active(),
         };
         // Route following, unless this run has changed it.
-        let follow = if !c.follow_touched && c.follower.is_none() && c.suspended.is_none() {
+        let mut follow = if !c.follow_touched && c.follower.is_none() && c.suspended.is_none() {
             Some(restore_follow(&mut store, mob_active_after)?)
         } else {
             None
         };
+        // A stored route the user deleted meanwhile is dropped, with its
+        // saved copy, in one write.
+        if let Some(f) = follow.as_mut() {
+            let mut gone: Vec<&str> = Vec::new();
+            if f.follower
+                .as_ref()
+                .is_some_and(|x| c.deleted_routes.contains(&x.route_id()))
+            {
+                f.follower = None;
+                f.note = None;
+                f.last = None;
+                gone.push(KEY_FOLLOW);
+            }
+            if f.suspended
+                .as_ref()
+                .is_some_and(|x| c.deleted_routes.contains(&x.route_id()))
+            {
+                f.suspended = None;
+                gone.push(KEY_FOLLOW_SUSPENDED);
+            }
+            if !gone.is_empty() {
+                store.write(&[], &gone)?;
+            }
+        }
 
         // From here on nothing fails.
         if c.boat_gps.is_none() {
@@ -4965,6 +5005,7 @@ impl Inner {
             c.follow_last = f.last;
             c.follow_status = None;
         }
+        c.deleted_routes.clear();
         c.safety_lost = lost.is_some();
         c.safety_bad_kept = false;
         c.safety = SafetySlot::Open(store);

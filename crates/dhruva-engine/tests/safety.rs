@@ -2558,6 +2558,52 @@ fn a_followed_route_deleted_while_locked_does_not_come_back() {
     assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
     assert_eq!(e.active_route_id(), None);
     assert_eq!(e.follow_note(), None);
+    // The stored copy is gone too, so a restart does not bring it back.
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+#[test]
+fn an_unrelated_route_deleted_while_locked_still_lets_the_stored_follow_resume() {
+    let (dir, clock, e, r) = following_leg_one();
+    let other = trip("Other run");
+    e.save_route(&other).unwrap();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    e.delete_route(other.id).unwrap();
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    assert!(safety_value(&dir, "follow").is_some());
+}
+
+#[test]
+fn a_press_on_a_locked_file_with_a_followed_route_tries_the_file_once() {
+    let (dir, clock, e, r) = following_leg_one();
+    let held = lock(&safety_path(&dir));
+    let before = e.safety_write_attempts();
+    e.push_fix(fix_at(pos(), &clock));
+    let after_fix = e.safety_write_attempts();
+    let _ = (before, r);
+    e.mark_mob();
+    assert_eq!(
+        e.safety_write_attempts() - after_fix,
+        1,
+        "the save waits once; the follow move waits for the retry"
+    );
+    held.execute_batch("ROLLBACK").unwrap();
+    // The retry moves the route to "suspended".
+    clock.advance(10);
+    e.tick();
+    assert!(safety_value(&dir, "mob").is_some());
+    assert!(safety_value(&dir, "follow_suspended").is_some());
+    assert_eq!(safety_value(&dir, "follow"), None);
 }
 
 #[test]
@@ -2566,19 +2612,18 @@ fn placeholder_track_stop_keeps_the_users_recording_when_main_opens_late() {
     let mine = e.start_track("mine").unwrap();
     assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     drop(e);
-    let safety_release = hold_safety_lock(&dir, 6);
+    // Both files are held by the test and let go by it, in order: the safety
+    // file first (the merge runs), main after the merge is seen.
+    let safety_lock = lock(&safety_path(&dir));
     let main_lock = lock(&main_path(&dir));
-    let main_release = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(9));
-        main_lock.execute_batch("ROLLBACK").unwrap();
-    });
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
-    safety_release.join().unwrap();
+    e.set_data_retry(std::time::Duration::from_millis(100));
     e.set_safety_retry(std::time::Duration::from_millis(100));
+    safety_lock.execute_batch("ROLLBACK").unwrap();
     assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
-    assert!(e.data_store_error().is_some(), "main is not open yet");
+    assert!(e.data_store_error().is_some(), "main is still held");
     assert!(matches!(e.mob_state(), MobState::Inactive));
-    main_release.join().unwrap();
+    main_lock.execute_batch("ROLLBACK").unwrap();
     assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
     assert_eq!(e.recording_track(), Some(mine));
     assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
