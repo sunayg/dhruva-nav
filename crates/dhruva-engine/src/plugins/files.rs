@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use dhruva_plugin_protocol::HostError;
 
-use super::services::QuotaCell;
+use super::services::{QuotaCell, RunGuard};
 
 /// Longest name `to_file` takes, in bytes.
 pub const MAX_NAME_BYTES: usize = 128;
@@ -31,6 +31,11 @@ pub fn safe_file_name(n: &str) -> Result<(), &'static str> {
     }
     if n.len() > MAX_NAME_BYTES {
         return Err("the file name is too long");
+    }
+    // `<name>.part` is what a download is written to; no file of a plugin's
+    // may look like one.
+    if n.ends_with(".part") {
+        return Err("the file name ends in .part");
     }
     if n.starts_with('.') {
         return Err("the file name starts with a dot");
@@ -48,6 +53,8 @@ pub fn safe_file_name(n: &str) -> Result<(), &'static str> {
 /// when it ends, whatever way.
 pub struct Reservation {
     cell: Arc<QuotaCell>,
+    /// Dropped last: when it is the last download, the parked bytes go.
+    _running: RunGuard,
     /// What the folder held when the download began.
     base: u64,
     limit: u64,
@@ -55,8 +62,10 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub fn new(cell: Arc<QuotaCell>, base: u64, limit: u64) -> Self {
+    /// `running` was taken before the folder was measured (`base`).
+    pub fn new(cell: Arc<QuotaCell>, running: RunGuard, base: u64, limit: u64) -> Self {
         Reservation {
+            _running: running,
             cell,
             base,
             limit,
@@ -78,6 +87,15 @@ impl Reservation {
         } else {
             false
         }
+    }
+}
+
+impl Reservation {
+    /// The download ended whole: its bytes stay counted while other
+    /// downloads of the plugin run (they measured the folder without it).
+    fn park(&mut self) {
+        self.cell.park(self.held);
+        self.held = 0;
     }
 }
 
@@ -192,9 +210,10 @@ impl Download {
             // `drop` removes the `.part`.
             return Err(io_err(&std::io::Error::last_os_error()));
         }
-        // Renamed: nothing to remove. (The quota hold ends with `self`; the
-        // next scan counts the file.)
+        // Renamed: nothing to remove. (The quota hold is parked until the
+        // plugin's other downloads are over; then a scan counts the file.)
         self.part = CString::default();
+        self.res.park();
         Ok(self.written)
     }
 }
@@ -280,6 +299,8 @@ mod tests {
             "a\\b",
             "a\0b",
             "a\nb",
+            "a.part",
+            ".part",
             &"x".repeat(129),
         ] {
             assert!(safe_file_name(bad).is_err(), "{bad:?}");

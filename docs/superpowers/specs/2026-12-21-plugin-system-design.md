@@ -889,9 +889,12 @@ allows it for plugins, under these rules:
 
 - Only through the engine's **network broker**, in the engine process (the
   host has no network of its own, §6.2): HTTPS GET and POST, TLS verified,
-  no raw sockets. Plain HTTP only for a host the manifest marks as such,
-  shown at install. (Unlike OpenCPN's downloader, which turns TLS peer
-  checks off, R1.7.)
+  no raw sockets. **HTTPS only, port 443 only**: there is no plain HTTP, not
+  even for a host the manifest names (decided in fix round 1 of Task 13);
+  a manifest that names an `http://` address, or any scheme, is refused at
+  install with "Plugins may only use https:// addresses.", and a redirect
+  to `http://` is always refused. (Unlike OpenCPN's downloader, which turns
+  TLS peer checks off, R1.7.)
 - Only to the hosts listed in the manifest and shown at install.
 - **Never to the boat's own network or the device itself:** after DNS
   lookup, addresses that are loopback, link-local, private (RFC 1918),
@@ -899,14 +902,28 @@ allows it for plugins, under these rules:
   connection uses the address that was checked, so a DNS change cannot
   slip one in. This keeps plugins off the boat LAN, the router and, in
   stage 6, `dhruvad`'s own HTTP server.
+- **Never to the device through its own global addresses either:** an
+  answer that is one of the device's own interface addresses, or inside the
+  prefix of one (for example the `/64` of its public IPv6), is refused.
+  The list is read again for each request. A connect that fails says only
+  "could not connect" to the plugin (the detail goes to the engine's log),
+  so a plugin cannot use the broker to scan. A known remaining risk: the
+  router's own public IPv4 address (a plugin host name that points at it,
+  with the router's web page on 443) is not stopped by any rule here.
 - Each redirect is checked against the host list and the address rules
   again, at most 5 redirects. No cookies are kept, no proxy is taken from
-  the environment, and every request has a time-out.
+  the environment, and every request has time-outs: 30 s with no bytes at
+  all ends it, and one overall deadline (2 min for a reply kept in memory,
+  10 min for a download) covers the whole request, redirects included.
 - A **"Plugins may use the internet"** switch in Settings → Plugins, on by
   default, turns all plugin network off (my call). Each plugin's network
   permission can also be turned off on its own.
 - Bounded (§6.6). Responses are written to the plugin's folder or returned
-  in memory up to 4 MiB.
+  in memory. The in-memory limit is not the 4 MiB first planned: a reply
+  travels to the host as one message, and every message to or from a host
+  is held to `MAX_HOST_MSG_BODY`, so the cap is that size less the reply
+  headers and the envelope (about 1.9 MiB, `MEMORY_BODY_MAX`). More than
+  that goes to a file, which counts against the plugin's quota.
 - No safety path, chart or alarm ever uses the network broker.
 - No new Android permission: the engine process already has network
   access.

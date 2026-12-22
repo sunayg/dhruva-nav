@@ -1421,37 +1421,32 @@ fn open_with_extra(extra: &str) -> Result<dhruva_engine::plugins::package::Packa
 }
 
 #[test]
-fn http_hosts_are_hosts_marked_for_plain_http() {
-    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nhttp_hosts = [\"b.example.org\", \"a.example.org\"]\n";
-    let p = open_with_extra(extra).unwrap();
-    assert_eq!(
-        p.manifest.hosts,
-        vec![
-            HostRule::Exact("a.example.org".into()),
-            HostRule::Exact("b.example.org".into())
-        ],
-        "a plain-http host is a host"
+fn a_manifest_may_name_only_https_hosts() {
+    const WHY: &str = "Plugins may only use https:// addresses.";
+    let net =
+        |hosts: &str| format!("[permissions]\nnetwork = \"x\"\n[network]\nhosts = [{hosts}]\n");
+    // An address with a scheme: refused, with the one sentence.
+    for h in [
+        "http://a.example.org",
+        "HTTP://a.example.org/x",
+        "ftp://a.example.org",
+        "ws://a.example.org",
+    ] {
+        let r = open_with_extra(&net(&format!("\"{h}\"")));
+        let Err(PackageError::BadManifest(m)) = r else {
+            panic!("{h}: {r:?}")
+        };
+        assert_eq!(m, WHY, "{h}");
+    }
+    // Plain host names are what a manifest holds.
+    assert!(open_with_extra(&net("\"a.example.org\"")).is_ok());
+    // The old plain-http list is gone: a manifest with it is refused.
+    let extra = format!(
+        "{}http_hosts = [\"a.example.org\"]\n",
+        net("\"a.example.org\"")
     );
-    assert_eq!(
-        p.manifest.http_hosts,
-        vec![
-            HostRule::Exact("b.example.org".into()),
-            HostRule::Exact("a.example.org".into())
-        ]
-    );
-    // None marked: https only.
-    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\n";
-    assert!(
-        open_with_extra(extra)
-            .unwrap()
-            .manifest
-            .http_hosts
-            .is_empty()
-    );
-    // A bad name in it is refused like any host.
-    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nhttp_hosts = [\"*.com\"]\n";
     assert!(matches!(
-        open_with_extra(extra),
+        open_with_extra(&extra),
         Err(PackageError::BadManifest(_))
     ));
 }

@@ -10,10 +10,17 @@
 //!   ([`address_allowed`]), and the connection goes to exactly that address
 //!   (our resolver is the only one the HTTP client has), so a DNS answer
 //!   that changes between check and connect cannot matter.
+//! - HTTPS on port 443 only; there is no plain HTTP at all.
+//! - An answer that is the device itself (one of its own addresses, or in
+//!   the prefix of one) is refused like the LAN is.
 //! - Redirects are followed here, not by the client: at most 5, each one
-//!   checked against the host list and the address rule again, never from
-//!   HTTPS down to HTTP unless the manifest allows that host.
-//! - No cookies, no proxy from the environment, a time-out on everything.
+//!   checked against the host list and the address rule again; a redirect to
+//!   `http://` is always refused.
+//! - No cookies, no proxy from the environment. Time-outs: 30 s with no
+//!   bytes ends a request; one deadline covers the whole of it, redirects
+//!   included.
+//! - Whatever goes wrong while connecting says only "could not connect" to
+//!   the plugin; the detail goes to the engine's log.
 //! - Reply bodies in memory are capped at [`MEMORY_BODY_MAX`]; bigger things
 //!   go to a file in the plugin's folder, counted against its quota.
 
@@ -22,7 +29,7 @@ use std::io::{self, Read as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
     FetchRequest, HostError, HttpMethod, MAX_FETCHED_BODY, MAX_HOST_MSG_BODY, MAX_RESPONSE_HEADERS,
@@ -33,7 +40,7 @@ use ureq::http::{self, Uri};
 use super::files::{self, Download, Reservation};
 use super::package::{HostRule, read_manifest};
 use super::perms;
-use super::services::{SCAN_MAX_DEPTH, SCAN_MAX_ENTRIES, scan_folder};
+use super::services::{SCAN_MAX_DEPTH, SCAN_MAX_ENTRIES, scan_folder_skipping};
 use super::validate::MAX_URL_BYTES;
 use super::{Shared, lock};
 
@@ -48,9 +55,17 @@ pub const PER_PLUGIN_WAITING: usize = 16;
 /// Requests that wait, all plugins together.
 pub const GLOBAL_WAITING: usize = 64;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// A request whose answer is kept in memory.
+/// No bytes at all for this long ends a request (or a download).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// What a plugin is told when a connect goes wrong, whatever went wrong.
+const COULD_NOT_CONNECT: &str = "could not connect";
+/// A full check (the store, the permission) is made this often while
+/// bytes flow, in chunks; the cheap ones on every chunk.
+const FULL_CHECK_EVERY: u32 = 32;
+/// The whole of a request whose answer is kept in memory, redirects
+/// included.
 pub const MEMORY_TIMEOUT: Duration = Duration::from_secs(120);
-/// A request whose answer goes to a file.
+/// The whole of a request whose answer goes to a file, redirects included.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Bytes of reply headers sent to the plugin, names and values together.
 pub const REPLY_HEADER_BYTES: usize = 32 * 1024;
@@ -172,6 +187,9 @@ impl Resolver for SystemResolver {
     }
 }
 
+/// A test's function, called with a download's file name.
+pub type ScanHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What tests change about the broker (`PluginHooks::net`). Not for the
 /// app: it builds no hooks.
 #[doc(hidden)]
@@ -182,6 +200,99 @@ pub struct NetTest {
     pub allow: Vec<IpAddr>,
     /// Certificates (DER) the broker trusts instead of the bundled roots.
     pub roots: Vec<Vec<u8>>,
+    /// Let any port through (the test server's is random); without this
+    /// only 443 passes, as in the app.
+    pub any_port: bool,
+    /// The device's own addresses and prefix lengths, instead of what the
+    /// system says.
+    pub interfaces: Option<Vec<(IpAddr, u8)>>,
+    /// The time with no bytes at all that ends a request (30 s in the app).
+    pub idle_timeout: Option<Duration>,
+    /// The overall time of a request, redirects included.
+    pub total_timeout: Option<Duration>,
+    /// Called with the file name of a download once the folder has been
+    /// measured and before anything is held for it.
+    pub after_scan: Option<ScanHook>,
+}
+
+/// Is `ip` one of the device's own addresses, or inside the prefix of one
+/// (`interfaces` is each address with its prefix length)? A name that
+/// answers with one would reach the device itself through its own public
+/// address, round the address rule.
+pub fn is_device_address(ip: IpAddr, interfaces: &[(IpAddr, u8)]) -> bool {
+    fn unmap(a: IpAddr) -> IpAddr {
+        match a {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(a, IpAddr::V4),
+            v4 => v4,
+        }
+    }
+    let ip = unmap(ip);
+    interfaces.iter().any(|&(local, prefix)| {
+        // A prefix of 0 would be the whole internet: not a real one.
+        if prefix == 0 {
+            return false;
+        }
+        match (ip, unmap(local)) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => {
+                let p = u32::from(prefix.min(32));
+                let mask = !0u32 << (32 - p);
+                u32::from(a) & mask == u32::from(b) & mask
+            }
+            (IpAddr::V6(a), IpAddr::V6(b)) => {
+                let p = u32::from(prefix.min(128));
+                let mask = !0u128 << (128 - p);
+                u128::from(a) & mask == u128::from(b) & mask
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The device's own addresses with their prefix lengths, as the system says
+/// now (read again for every request).
+fn system_interfaces() -> io::Result<Vec<(IpAddr, u8)>> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `list` is filled in by the call and freed below; every pointer
+    // read from it is checked for null first and used only before the free.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_addr.is_null() {
+            continue;
+        }
+        match i32::from(unsafe { (*ifa.ifa_addr).sa_family }) {
+            libc::AF_INET => {
+                let a = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let ip = Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr));
+                let prefix = if ifa.ifa_netmask.is_null() {
+                    32
+                } else {
+                    let m = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
+                    u32::from_be(m.sin_addr.s_addr).count_ones() as u8
+                };
+                out.push((IpAddr::V4(ip), prefix));
+            }
+            libc::AF_INET6 => {
+                let a = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                let ip = Ipv6Addr::from(a.sin6_addr.s6_addr);
+                let prefix = if ifa.ifa_netmask.is_null() {
+                    128
+                } else {
+                    let m = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in6) };
+                    u128::from(Ipv6Addr::from(m.sin6_addr.s6_addr)).count_ones() as u8
+                };
+                out.push((IpAddr::V6(ip), prefix));
+            }
+            _ => {}
+        }
+    }
+    unsafe { libc::freeifaddrs(list) };
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- policy
@@ -190,23 +301,19 @@ pub struct NetTest {
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     pub hosts: Vec<HostRule>,
-    pub http_hosts: Vec<HostRule>,
+    /// Any port (tests only; the app allows 443 and nothing else).
+    pub any_port: bool,
 }
 
 impl Policy {
     fn host_ok(&self, host: &str) -> bool {
         self.hosts.iter().any(|r| r.matches(host))
     }
-
-    fn http_ok(&self, host: &str) -> bool {
-        self.http_hosts.iter().any(|r| r.matches(host))
-    }
 }
 
 /// A URL that passed the checks.
 struct Target {
     uri: Uri,
-    https: bool,
     host: String,
 }
 
@@ -219,18 +326,19 @@ fn bad(why: &str) -> HostError {
     HostError::InvalidInput(why.to_string())
 }
 
-/// A URL a plugin may use: https (or http for a host the manifest marks),
-/// a host the manifest lists, no user name, no address instead of a name.
-fn check_url(url: &str, policy: &Policy, from_https: bool) -> Result<Target, HostError> {
+/// A URL a plugin may use: https on port 443, a host the manifest lists, no
+/// user name, no address instead of a name. (A redirect goes through the
+/// same checks, so one to `http://` is refused as well.)
+fn check_url(url: &str, policy: &Policy) -> Result<Target, HostError> {
     if url.len() > MAX_URL_BYTES {
         return Err(bad("the address is too long"));
     }
     let uri: Uri = url.parse().map_err(|_| bad("not a web address"))?;
-    let https = match uri.scheme_str() {
-        Some("https") => true,
-        Some("http") => false,
-        _ => return Err(bad("not an http or https address")),
-    };
+    match uri.scheme_str() {
+        Some("https") => {}
+        Some("http") => return Err(refuse("plain http")),
+        _ => return Err(bad("not an https address")),
+    }
     let Some(auth) = uri.authority() else {
         return Err(bad("no host in the address"));
     };
@@ -244,14 +352,10 @@ fn check_url(url: &str, policy: &Policy, from_https: bool) -> Result<Target, Hos
     if !policy.host_ok(&host) {
         return Err(refuse(&format!("{host} is not in the plugin's host list")));
     }
-    if !https && !policy.http_ok(&host) {
-        return Err(refuse(if from_https {
-            "a redirect from https down to http"
-        } else {
-            "plain http for a host the manifest does not mark for it"
-        }));
+    if !policy.any_port && uri.port_u16().is_some_and(|p| p != 443) {
+        return Err(refuse("a port other than 443"));
     }
-    Ok(Target { uri, https, host })
+    Ok(Target { uri, host })
 }
 
 /// The URL a `Location` header names, from the URL it came from.
@@ -281,6 +385,9 @@ fn resolve_location(base: &Uri, loc: &str) -> Option<String> {
 struct Pinned {
     inner: Arc<dyn Resolver>,
     allow: Vec<IpAddr>,
+    /// The device's own addresses, in a test; else the system's, read for
+    /// each lookup.
+    interfaces: Option<Vec<(IpAddr, u8)>>,
     refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -298,25 +405,33 @@ impl ureq::unversioned::resolver::Resolver for Pinned {
         _timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
-        let port = uri
-            .port_u16()
-            .unwrap_or(if uri.scheme_str() == Some("https") {
-                443
-            } else {
-                80
-            });
+        let port = uri.port_u16().unwrap_or(443);
         let ips = self.inner.resolve(host, port).map_err(ureq::Error::Io)?;
         if ips.is_empty() {
             return Err(ureq::Error::HostNotFound);
         }
+        let denied = |why: &str| {
+            self.refused.store(true, Ordering::SeqCst);
+            eprintln!("dhruva: plugin network: refused {host}: {why}");
+            ureq::Error::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "address refused",
+            ))
+        };
+        // Read again for every lookup (an address can change at any time).
+        // If the list cannot be read nothing can be checked: refuse.
+        let local = match &self.interfaces {
+            Some(l) => l.clone(),
+            None => system_interfaces()
+                .map_err(|e| denied(&format!("the device's addresses cannot be read: {e}")))?,
+        };
         let mut out = self.empty();
         for ip in ips {
+            if is_device_address(ip, &local) {
+                return Err(denied("that is the device itself"));
+            }
             if !(address_allowed(ip) || self.allow.contains(&ip)) {
-                self.refused.store(true, Ordering::SeqCst);
-                return Err(ureq::Error::Io(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "address refused",
-                )));
+                return Err(denied("the address is not for plugins"));
             }
             if out.len() < 16 {
                 out.push(SocketAddr::new(ip, port));
@@ -362,11 +477,7 @@ impl Ctx {
     /// the plugin, the master and internet switches on, the permission not
     /// revoked, the disk not nearly full.
     pub fn check(&self) -> Result<(), Stop> {
-        if self.shared.closed.load(Ordering::SeqCst)
-            || self.epoch.load(Ordering::SeqCst) != self.want
-        {
-            return Err(Stop::Gone);
-        }
+        self.check_quick()?;
         let Some(store) = &self.shared.store else {
             return Err(Stop::Gone);
         };
@@ -377,6 +488,19 @@ impl Ctx {
         }
         if !perms::allowed(store, &self.plugin, Permission::Network) {
             return Err(Stop::Answer(HostError::NotAllowed));
+        }
+        Ok(())
+    }
+
+    /// The checks that read only flags in memory: still the same run of the
+    /// plugin, the engine not closing, the disk not nearly full. Cheap
+    /// enough for every chunk; the rest (the store is locked for them) is
+    /// [`Ctx::check`].
+    fn check_quick(&self) -> Result<(), Stop> {
+        if self.shared.closed.load(Ordering::SeqCst)
+            || self.epoch.load(Ordering::SeqCst) != self.want
+        {
+            return Err(Stop::Gone);
         }
         if self.shared.disk_low.load(Ordering::SeqCst) {
             return Err(Stop::Answer(HostError::Unavailable(
@@ -397,7 +521,7 @@ impl Ctx {
             .map_err(|_| HostError::Unavailable("the manifest cannot be read".into()))?;
         Ok(Policy {
             hosts: m.hosts,
-            http_hosts: m.http_hosts,
+            any_port: self.shared.net_test.as_ref().is_some_and(|t| t.any_port),
         })
     }
 
@@ -469,21 +593,26 @@ fn forbidden_header(name: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-fn map_error(e: ureq::Error, refused: bool) -> Stop {
+/// A request that failed before an answer came. The plugin is told the same
+/// thing whatever went wrong, so it cannot use the broker to learn what is
+/// reachable; the detail is for the engine's log.
+fn map_error(e: ureq::Error, refused: bool, out_of_time: bool) -> Stop {
     if refused {
-        return Stop::Answer(refuse("the address is not allowed"));
+        return Stop::Answer(HostError::NotAllowed);
     }
-    Stop::Answer(match e {
-        ureq::Error::Timeout(_) => HostError::Unavailable("the request timed out".into()),
-        ureq::Error::HostNotFound => HostError::Unavailable("the host was not found".into()),
-        ureq::Error::BodyExceedsLimit(_) => HostError::TooLarge,
-        other => HostError::Failed(format!("the request failed: {other}")),
-    })
+    if out_of_time {
+        return Stop::Answer(HostError::Unavailable("the request timed out".into()));
+    }
+    if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
+        return Stop::Answer(HostError::TooLarge);
+    }
+    eprintln!("dhruva: plugin network: the connect failed: {e}");
+    Stop::Answer(HostError::Failed(COULD_NOT_CONNECT.into()))
 }
 
 fn agent(
     test: Option<&NetTest>,
-    to_file: bool,
+    left: Duration,
     refused: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ureq::Agent, HostError> {
     // `ring` is chosen on purpose (see Cargo.toml); rustls marks its
@@ -507,33 +636,35 @@ fn agent(
         .unversioned_rustls_crypto_provider(provider)
         .root_certs(roots)
         .build();
-    let total = if to_file {
-        FILE_TIMEOUT
-    } else {
-        MEMORY_TIMEOUT
-    };
+    let idle = test.and_then(|t| t.idle_timeout).unwrap_or(IDLE_TIMEOUT);
     let config = ureq::config::Config::builder()
         // The answer is looked at here, redirects included.
         .max_redirects(0)
         .http_status_as_error(false)
-        .https_only(false)
+        // Nothing but https is ever asked for.
+        .https_only(true)
         // Never the environment's proxy.
         .proxy(None)
         .tls_config(tls)
         .user_agent(USER_AGENT)
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(total))
+        .timeout_connect(Some(CONNECT_TIMEOUT.min(left)))
+        // What is left of the one deadline of the whole request.
+        .timeout_global(Some(left))
+        // No bytes at all for this long: the request ends.
+        .timeout_per_read(Some(idle))
         .build();
     let inner: Arc<dyn Resolver> = test
         .and_then(|t| t.resolver.clone())
         .unwrap_or_else(|| Arc::new(SystemResolver));
     let allow = test.map(|t| t.allow.clone()).unwrap_or_default();
+    let interfaces = test.and_then(|t| t.interfaces.clone());
     Ok(ureq::Agent::with_parts(
         config,
         ureq::unversioned::transport::DefaultConnector::default(),
         Pinned {
             inner,
             allow,
+            interfaces,
             refused,
         },
     ))
@@ -545,10 +676,18 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     let used_by_fetch = f.to_file.is_some();
     precheck(f, ctx.storage_bytes, ctx.quota.over())?;
     let policy = ctx.policy()?;
-    let mut target = check_url(&f.url, &policy, false)?;
+    let mut target = check_url(&f.url, &policy)?;
     let test = ctx.shared.net_test.as_ref();
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let agent = agent(test, used_by_fetch, refused.clone())?;
+    // One deadline for all of it, redirects included.
+    let total = test
+        .and_then(|t| t.total_timeout)
+        .unwrap_or(if used_by_fetch {
+            FILE_TIMEOUT
+        } else {
+            MEMORY_TIMEOUT
+        });
+    let deadline = Instant::now() + total;
 
     let mut method = f.method;
     let mut body: Option<&[u8]> = (!f.body.is_empty()).then_some(f.body.as_slice());
@@ -560,6 +699,11 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     let mut redirects = 0;
     loop {
         ctx.check()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(HostError::Unavailable("the request timed out".into()).into());
+        }
+        let agent = agent(test, left, refused.clone())?;
         let mut rb = http::Request::builder()
             .method(match method {
                 HttpMethod::Get => http::Method::GET,
@@ -577,7 +721,13 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
             ),
             None => agent.run(rb.body(()).map_err(|_| bad("a header is not valid"))?),
         };
-        let mut resp = result.map_err(|e| map_error(e, refused.load(Ordering::SeqCst)))?;
+        let mut resp = result.map_err(|e| {
+            map_error(
+                e,
+                refused.load(Ordering::SeqCst),
+                Instant::now() >= deadline,
+            )
+        })?;
         let status = resp.status().as_u16();
 
         if matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -593,7 +743,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
             }
             let next = resolve_location(&target.uri, &loc)
                 .ok_or_else(|| HostError::Failed("a redirect to a bad address".into()))?;
-            let next_target = check_url(&next, &policy, target.https)?;
+            let next_target = check_url(&next, &policy)?;
             if next_target.host != target.host {
                 // What was meant for one host is not sent to another.
                 headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
@@ -630,17 +780,19 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
                 }
                 let mut data = Vec::new();
                 let mut buf = vec![0u8; CHUNK];
+                let mut ticks = Ticks::default();
                 loop {
                     let n = reader.read(&mut buf).map_err(|e| read_error(&e))?;
                     if n == 0 {
                         break;
                     }
-                    ctx.check()?;
+                    ticks.check(ctx)?;
                     if data.len() + n > MEMORY_BODY_MAX {
                         return Err(HostError::TooLarge.into());
                     }
                     data.extend_from_slice(&buf[..n]);
                 }
+                ctx.check()?;
                 Ok(Reply::Fetched {
                     status,
                     headers: out_headers,
@@ -653,12 +805,35 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
 }
 
 fn read_error(e: &io::Error) -> Stop {
-    Stop::Answer(match e.kind() {
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
-            HostError::Unavailable("the request timed out".into())
-        }
-        _ => HostError::Failed(format!("the reply broke off: {e}")),
+    // The client reports its own time-outs inside an `io::Error`.
+    let timed_out = matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) || e
+        .get_ref()
+        .and_then(|i| i.downcast_ref::<ureq::Error>())
+        .is_some_and(|u| matches!(u, ureq::Error::Timeout(_)));
+    Stop::Answer(if timed_out {
+        HostError::Unavailable("the request timed out".into())
+    } else {
+        eprintln!("dhruva: plugin network: the reply broke off: {e}");
+        HostError::Failed("the reply broke off".into())
     })
+}
+
+/// The checks while a body comes in: the quick ones on every chunk, the full
+/// ones (which lock the store) on the first and then every
+/// [`FULL_CHECK_EVERY`] chunks. A download makes its last full check before
+/// it is kept.
+#[derive(Default)]
+struct Ticks(u32);
+
+impl Ticks {
+    fn check(&mut self, ctx: &Ctx) -> Result<(), Stop> {
+        let full = self.0.is_multiple_of(FULL_CHECK_EVERY);
+        self.0 = self.0.wrapping_add(1);
+        if full { ctx.check() } else { ctx.check_quick() }
+    }
 }
 
 /// Reply headers the plugin may see: not cookies, bounded in number and
@@ -696,6 +871,9 @@ fn download(
     status: u16,
     headers: Vec<(String, String)>,
 ) -> Result<Reply, Stop> {
+    // A run that ended while the headers came in does nothing to the folder
+    // (of what may be a new install of the same id).
+    ctx.check()?;
     let dir = ctx
         .data_dir()
         .ok_or_else(|| HostError::Unavailable("the plugin has no folder".into()))?;
@@ -706,18 +884,33 @@ fn download(
         .fetches
         .claim_name(&ctx.plugin, name)
         .ok_or(HostError::Busy)?;
+    // Running before measuring: a download that ends while this one
+    // measures leaves its bytes parked for this one to count.
+    let running = ctx.quota.download_started();
     // What the folder holds now, measured here: the quota cell's last scan
-    // may be 5 s old.
-    let scan = scan_folder(&dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH);
+    // may be 5 s old. The `.part` files of the plugin's other downloads
+    // running now are left out (they count themselves in the quota cell);
+    // any other file, whatever it is called, counts.
+    let parts = ctx.shared.fetches.parts_of(&ctx.plugin);
+    let scan = scan_folder_skipping(&dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, &parts);
     if !scan.complete {
         return Err(HostError::TooLarge.into());
     }
-    let res = Reservation::new(ctx.quota.clone(), scan.bytes, ctx.storage_bytes);
+    if let Some(hook) = ctx
+        .shared
+        .net_test
+        .as_ref()
+        .and_then(|t| t.after_scan.clone())
+    {
+        hook(name);
+    }
+    let res = Reservation::new(ctx.quota.clone(), running, scan.bytes, ctx.storage_bytes);
     if len.is_some_and(|l| l > res.left()) {
         return Err(HostError::TooLarge.into());
     }
     let mut dl = Download::create(&dir, name, res)?;
     let mut buf = vec![0u8; CHUNK];
+    let mut ticks = Ticks::default();
     loop {
         let n = reader.read(&mut buf).map_err(|e| read_error(&e))?;
         if n == 0 {
@@ -725,7 +918,7 @@ fn download(
         }
         // Checked after the read (which may have waited) and before the
         // bytes are written.
-        ctx.check()?;
+        ticks.check(ctx)?;
         dl.write(&buf[..n])?;
     }
     ctx.check()?;
@@ -907,6 +1100,16 @@ impl FetchPool {
         self.cv.notify_all();
     }
 
+    /// The `.part` file names of the downloads of `plugin` running now.
+    pub(crate) fn parts_of(&self, plugin: &str) -> Vec<String> {
+        lock(&self.st)
+            .names
+            .iter()
+            .filter(|(p, _)| p == plugin)
+            .map(|(_, n)| format!("{n}.part"))
+            .collect()
+    }
+
     pub(crate) fn claim_name(self: &Arc<Self>, plugin: &str, name: &str) -> Option<NameClaim> {
         let key = (plugin.to_string(), name.to_string());
         if lock(&self.st).names.insert(key.clone()) {
@@ -1001,13 +1204,14 @@ mod tests {
                 HostRule::Wildcard("tiles.example.net".into()),
                 HostRule::Exact("plain.example.org".into()),
             ],
-            http_hosts: vec![HostRule::Exact("plain.example.org".into())],
+            any_port: false,
         };
-        assert!(check_url("https://api.example.org/x?y=1", &p, false).is_ok());
-        assert!(check_url("https://a.tiles.example.net/", &p, false).is_ok());
-        assert!(check_url("https://API.example.org:8443/", &p, false).is_ok());
+        assert!(check_url("https://api.example.org/x?y=1", &p).is_ok());
+        assert!(check_url("https://a.tiles.example.net/", &p).is_ok());
+        assert!(check_url("https://API.example.org:443/", &p).is_ok());
         for no in [
             "http://api.example.org/",
+            "http://plain.example.org/",
             "https://other.org/",
             "https://tiles.example.net/",
             "https://u:p@api.example.org/",
@@ -1017,11 +1221,26 @@ mod tests {
             "api.example.org/x",
             "https://api.example.org.evil.org/",
             "https://evil.org/@api.example.org",
+            "https://api.example.org:8443/",
+            "https://api.example.org:80/",
+            "https://api.example.org:22/",
         ] {
-            assert!(check_url(no, &p, false).is_err(), "{no}");
+            assert!(check_url(no, &p).is_err(), "{no}");
         }
-        assert!(check_url("http://plain.example.org/", &p, false).is_ok());
-        assert!(check_url("http://plain.example.org/", &p, true).is_ok());
+        // Tests may open other ports; nothing else changes.
+        let t = Policy {
+            any_port: true,
+            ..p
+        };
+        assert!(check_url("https://api.example.org:8443/", &t).is_ok());
+        assert!(check_url("http://api.example.org:8080/", &t).is_err());
+    }
+
+    #[test]
+    fn the_systems_own_addresses_include_loopback() {
+        let l = system_interfaces().unwrap();
+        assert!(is_device_address("127.0.0.1".parse().unwrap(), &l), "{l:?}");
+        assert!(!is_device_address("93.184.216.34".parse().unwrap(), &[]));
     }
 
     #[test]

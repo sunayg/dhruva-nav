@@ -578,6 +578,18 @@ pub struct Scan {
 /// followed, stopping after `max_entries` entries or below `max_depth`
 /// levels (then `complete` is false).
 pub fn scan_folder(dir: &Path, max_entries: usize, max_depth: usize) -> Scan {
+    scan_folder_skipping(dir, max_entries, max_depth, &[])
+}
+
+/// [`scan_folder`], leaving out the files of `skip` (names directly in
+/// `dir`): the `.part` files of the broker's running downloads, which count
+/// themselves in the quota cell while they grow.
+pub fn scan_folder_skipping(
+    dir: &Path,
+    max_entries: usize,
+    max_depth: usize,
+    skip: &[String],
+) -> Scan {
     let mut bytes = 0u64;
     let mut seen = 0usize;
     let mut complete = true;
@@ -614,6 +626,8 @@ pub fn scan_folder(dir: &Path, max_entries: usize, max_depth: usize) -> Scan {
                 } else {
                     complete = false;
                 }
+            } else if level == 0 && skip.iter().any(|n| e.file_name() == n.as_str()) {
+                // A running download's own file: it is counted as it grows.
             } else {
                 // Files, and links counted as the link itself.
                 bytes = bytes.saturating_add(md.len());
@@ -629,9 +643,35 @@ pub fn scan_folder(dir: &Path, max_entries: usize, max_depth: usize) -> Scan {
 pub struct QuotaCell {
     over: AtomicBool,
     busy: AtomicBool,
-    /// Bytes the broker's downloads of this plugin hold back (the host
-    /// never sees what the engine writes itself, so the broker counts it).
-    reserved: std::sync::atomic::AtomicU64,
+    /// What the broker's downloads of this plugin hold back (the host never
+    /// sees what the engine writes itself, so the broker counts it).
+    hold: std::sync::Mutex<Hold>,
+}
+
+/// A download of the plugin is running; see [`QuotaCell::download_started`].
+#[derive(Debug)]
+pub struct RunGuard(Arc<QuotaCell>);
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut h = self.0.hold();
+        h.running = h.running.saturating_sub(1);
+        if h.running == 0 {
+            h.parked = 0;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Hold {
+    /// Bytes downloads still running have written or are about to write.
+    reserved: u64,
+    /// Bytes of downloads that ended whole while others were still running:
+    /// those others measured the folder before the file was there, so its
+    /// size stays counted until none of them is left.
+    parked: u64,
+    /// Downloads of this plugin running now.
+    running: usize,
 }
 
 impl QuotaCell {
@@ -658,25 +698,51 @@ impl QuotaCell {
         self.over.load(Ordering::Acquire)
     }
 
+    fn hold(&self) -> std::sync::MutexGuard<'_, Hold> {
+        self.hold.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A download begins (before it measures the folder). The guard ends it,
+    /// whatever way it ends: when it is the last one, what was parked is
+    /// counted by the next scan instead.
+    pub fn download_started(self: &Arc<Self>) -> RunGuard {
+        self.hold().running += 1;
+        RunGuard(self.clone())
+    }
+
     /// Hold back `n` more bytes for a download: false (and nothing held) if
-    /// `base` (what the folder holds) plus everything held plus `n` would
-    /// pass `limit`.
+    /// `base` (what the folder held when the download began) plus everything
+    /// held and parked plus `n` would pass `limit`.
     pub fn reserve(&self, n: u64, base: u64, limit: u64) -> bool {
-        let before = self.reserved.fetch_add(n, Ordering::AcqRel);
-        if base.saturating_add(before).saturating_add(n) > limit {
-            self.reserved.fetch_sub(n, Ordering::AcqRel);
+        let mut h = self.hold();
+        let all = base
+            .saturating_add(h.reserved)
+            .saturating_add(h.parked)
+            .saturating_add(n);
+        if all > limit {
             return false;
         }
+        h.reserved += n;
         true
     }
 
     pub fn release(&self, n: u64) {
-        self.reserved.fetch_sub(n, Ordering::AcqRel);
+        let mut h = self.hold();
+        h.reserved = h.reserved.saturating_sub(n);
     }
 
-    /// Bytes held back for downloads now.
+    /// A download ended whole with `n` bytes held: they stay counted (as
+    /// parked) while other downloads run.
+    pub fn park(&self, n: u64) {
+        let mut h = self.hold();
+        h.reserved = h.reserved.saturating_sub(n);
+        h.parked += n;
+    }
+
+    /// Bytes held back for downloads now, running and parked.
     pub fn reserved(&self) -> u64 {
-        self.reserved.load(Ordering::Acquire)
+        let h = self.hold();
+        h.reserved + h.parked
     }
 
     /// The plugin starts again: what the last scan said is old.

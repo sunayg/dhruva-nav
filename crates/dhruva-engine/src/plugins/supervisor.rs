@@ -2465,10 +2465,19 @@ impl Sup {
     }
 
     fn forget(&mut self, id: &str) {
+        // The run ends before the plugin goes: its epoch moves on (what is
+        // still on the network or at the picker for it stops, and cannot
+        // answer a new install of the same id) and a job it had is asked
+        // to cancel.
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        p.reset_runtime();
+        let kind = p.kind();
+        self.unload(kind, id);
         let Some(p) = self.plugs.remove(id) else {
             return;
         };
-        self.unload(p.kind(), id);
         if self.slots[si(p.kind())].hello {
             self.gone.insert((si(p.kind()), id.to_string()));
         }
@@ -3080,8 +3089,13 @@ impl Sup {
                             "the request failed".into(),
                         )))
                     });
+                // Whatever the result, a plugin that was turned off, reloaded
+                // or removed since the request began is not answered: the
+                // answer would reach what runs under its name now.
+                let gone = ctx.epoch.load(Ordering::SeqCst) != ctx.want;
                 match result {
                     // The plugin went away meanwhile: nobody to tell.
+                    _ if gone => {}
                     Err(net::Stop::Gone) => {}
                     Ok(r) => {
                         if outbox.push(ToHost::Reply { req, result: Ok(r) }).is_err() {

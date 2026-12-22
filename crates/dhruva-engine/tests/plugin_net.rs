@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::FakeClock;
-use dhruva_engine::plugins::net::{NetTest, Resolver, address_allowed};
+use dhruva_engine::plugins::net::{NetTest, Resolver, address_allowed, is_device_address};
 use dhruva_engine::plugins::{PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime};
 use dhruva_engine::{Engine, EngineEvent, HostKind, InstallSource, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::*;
@@ -95,7 +95,6 @@ struct Spec {
     id: &'static str,
     perms: &'static [Permission],
     hosts: Vec<&'static str>,
-    http_hosts: Vec<&'static str>,
     storage_bytes: u64,
 }
 
@@ -104,7 +103,6 @@ fn spec(id: &'static str) -> Spec {
         id,
         perms: NET,
         hosts: vec![HOST],
-        http_hosts: vec![],
         storage_bytes: 64 << 20,
     }
 }
@@ -148,11 +146,7 @@ fn manifest(s: &Spec) -> String {
         m.push_str(&format!("{n} = \"A reason\"\n"));
     }
     if s.perms.contains(&Permission::Network) {
-        m.push_str(&format!(
-            "[network]\nhosts = [{}]\nhttp_hosts = [{}]\n",
-            q(&s.hosts),
-            q(&s.http_hosts)
-        ));
+        m.push_str(&format!("[network]\nhosts = [{}]\n", q(&s.hosts)));
     }
     m.push_str("[files]\n\"plugin.wasm\" = \"");
     m.push_str(&"00".repeat(32));
@@ -186,6 +180,16 @@ struct Rig {
 
 impl Rig {
     fn new(specs: &[Spec], cert: &[u8], allow_loopback: bool) -> Rig {
+        Rig::build(specs, cert, allow_loopback, |_| {})
+    }
+
+    /// Like `new`, with a change to the broker's test settings.
+    fn build(
+        specs: &[Spec],
+        cert: &[u8],
+        allow_loopback: bool,
+        tweak: impl FnOnce(&mut NetTest),
+    ) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
@@ -201,24 +205,31 @@ impl Rig {
         let clock = FakeClock::new();
         let (launcher, hosts) = FakeLauncher::new();
         let resolver = Arc::new(MapResolver::default());
+        let mut net = NetTest {
+            resolver: Some(resolver.clone()),
+            allow: if allow_loopback {
+                vec!["127.0.0.1".parse().unwrap()]
+            } else {
+                vec![]
+            },
+            roots: if cert.is_empty() {
+                vec![]
+            } else {
+                vec![cert.to_vec()]
+            },
+            // The test server's port is random, and the machine's own
+            // addresses (127.0.0.1 among them) are not the point here.
+            any_port: true,
+            interfaces: Some(vec![]),
+            ..Default::default()
+        };
+        tweak(&mut net);
         let mut cfg = common::config(dir.path(), &clock);
         cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
         cfg.plugin_hooks = PluginHooks {
             time: Some(PluginTime::test()),
             code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
-            net: Some(NetTest {
-                resolver: Some(resolver.clone()),
-                allow: if allow_loopback {
-                    vec!["127.0.0.1".parse().unwrap()]
-                } else {
-                    vec![]
-                },
-                roots: if cert.is_empty() {
-                    vec![]
-                } else {
-                    vec![cert.to_vec()]
-                },
-            }),
+            net: Some(net),
         };
         let engine = common::open(cfg);
         Rig {
@@ -554,7 +565,7 @@ fn redirects_are_followed_up_to_five() {
 }
 
 #[test]
-fn https_to_http_redirect_downgrade_refused() {
+fn a_redirect_to_http_is_always_refused() {
     let plain = Server::http(Arc::new(|_, w| respond(w, 200, &[], b"plain")));
     let port = plain.port();
     let h: Handler = Arc::new(move |_, w| {
@@ -562,19 +573,13 @@ fn https_to_http_redirect_downgrade_refused() {
         respond(w, 302, &[("Location", &loc)], b"");
     });
     let s = Server::https(&[HOST], h);
-    // A: https only. B: the manifest marks the host for plain http.
-    let mut b = spec(B);
-    b.http_hosts = vec![HOST];
-    let r = Rig::new(&[spec(A), b], &s.cert_der, true);
-    let host = r.up(&[A, B], &[]);
+    let r = Rig::new(&[spec(A)], &s.cert_der, true);
+    let host = r.up(&[A], &[]);
     assert_eq!(r.fetch(&host, A, &url(&s, "/")), Err(HostError::NotAllowed));
     assert!(
         plain.requests().is_empty(),
         "the plain server was never asked"
     );
-    // Where the manifest allows http for the host, the redirect is followed.
-    let (st, body) = body_of(r.fetch(&host, B, &url(&s, "/")));
-    assert_eq!((st, body.as_slice()), (200, &b"plain"[..]));
 }
 
 #[test]
@@ -599,17 +604,13 @@ fn dns_answer_pinned() {
 }
 
 #[test]
-fn http_refused_unless_manifest_says_http() {
+fn plain_http_is_always_refused() {
     let plain = Server::http(Arc::new(|_, w| respond(w, 200, &[], b"plain")));
-    let mut b = spec(B);
-    b.http_hosts = vec![HOST];
-    let r = Rig::new(&[spec(A), b], &[], true);
-    let host = r.up(&[A, B], &[]);
+    let r = Rig::new(&[spec(A)], &[], true);
+    let host = r.up(&[A], &[]);
     let u = format!("http://{HOST}:{}/", plain.port());
     assert_eq!(r.fetch(&host, A, &u), Err(HostError::NotAllowed));
     assert!(plain.requests().is_empty());
-    let (st, body) = body_of(r.fetch(&host, B, &u));
-    assert_eq!((st, body.as_slice()), (200, &b"plain"[..]));
 }
 
 #[test]
@@ -712,9 +713,12 @@ fn fifth_concurrent_request_waits() {
     let ids: Vec<u64> = (0..5)
         .map(|i| r.send(&host, A, Request::Fetch(get(&url(&s, &format!("/{i}"))))))
         .collect();
-    r.engine.plugins_barrier();
-    // Four run, one waits: the broker's own count, no clocks involved.
-    assert_eq!(r.engine.plugin_fetch_counts(A), (4, 1));
+    // Four run, one waits: the broker's own count, no clocks involved. (The
+    // requests come over the socket: they are counted when they have been
+    // read, so this waits for that.)
+    wait_until("four run and one waits", || {
+        r.engine.plugin_fetch_counts(A) == (4, 1)
+    });
     let mut first = Vec::new();
     for _ in 0..4 {
         first.push(started_rx.recv_timeout(WAIT).unwrap());
@@ -1504,6 +1508,472 @@ fn a_plugin_turned_off_mid_request_gets_no_answer_and_leaves_no_part() {
     );
 }
 
+// ---------------------------------------------------------------- fix round 1
+
+#[test]
+fn the_devices_own_addresses_and_their_prefixes_are_refused() {
+    let ip = |s: &str| -> IpAddr { s.parse().unwrap() };
+    let ifs = vec![
+        (ip("2001:4860:4860::1234"), 64),
+        (ip("203.0.113.0"), 32),
+        (ip("198.51.100.9"), 24),
+        (ip("127.0.0.1"), 8),
+    ];
+    for yes in [
+        "2001:4860:4860::1234",
+        "2001:4860:4860::99",
+        "2001:4860:4860:0:ffff:ffff:ffff:ffff",
+        "203.0.113.0",
+        "198.51.100.200",
+        "127.0.0.1",
+        "::ffff:198.51.100.7",
+    ] {
+        assert!(is_device_address(ip(yes), &ifs), "{yes} is the device's");
+    }
+    for no in [
+        "2001:4860:4861::1",
+        "2606:4700:4700::1111",
+        "203.0.113.1",
+        "198.51.101.1",
+        "8.8.8.8",
+    ] {
+        assert!(!is_device_address(ip(no), &ifs), "{no} is not");
+    }
+    // A prefix of length 0 would be everything: it is not taken as one.
+    assert!(!is_device_address(ip("8.8.8.8"), &[(ip("10.0.0.2"), 0)]));
+}
+
+#[test]
+fn an_answer_that_is_the_device_itself_is_refused_before_any_connection() {
+    let s = ok_server();
+    // The device "has" 127.0.0.77/24; the test server is on 127.0.0.1, in
+    // that prefix. The test settings let loopback through the address rule,
+    // so only the device rule stops it.
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.interfaces = Some(vec![("127.0.0.77".parse().unwrap(), 24)]);
+    });
+    let h = r.up(&[A], &[]);
+    assert_eq!(r.fetch(&h, A, &url(&s, "/")), Err(HostError::NotAllowed));
+    assert!(s.requests().is_empty());
+    assert_eq!(
+        s.connections.load(Ordering::SeqCst),
+        0,
+        "not even a connect"
+    );
+}
+
+#[test]
+fn the_device_list_is_looked_at_again_for_every_request() {
+    let s = ok_server();
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.interfaces = Some(vec![]);
+    });
+    let h = r.up(&[A], &[]);
+    assert!(r.fetch(&h, A, &url(&s, "/")).is_ok());
+    // A different (real) list is read each time: with the system's own list
+    // 127.0.0.1 is the device's loopback and refused.
+    let r2 = Rig::build(&[spec(A)], &s.cert_der, true, |n| n.interfaces = None);
+    let h2 = r2.up(&[A], &[]);
+    assert_eq!(r2.fetch(&h2, A, &url(&s, "/")), Err(HostError::NotAllowed));
+}
+
+#[test]
+fn a_connect_that_fails_always_says_the_same_thing() {
+    // Nothing listens here.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let s = ok_server();
+    // No roots: the server's certificate is not trusted.
+    let r = Rig::new(&[spec(A)], &[], true);
+    let h = r.up(&[A], &[]);
+    let same = Err(HostError::Failed("could not connect".into()));
+    // Refused by the other side.
+    assert_eq!(r.fetch(&h, A, &format!("https://{HOST}:{closed}/")), same);
+    // A handshake that fails.
+    assert_eq!(r.fetch(&h, A, &url(&s, "/")), same);
+    // A name that is nowhere.
+    r.resolver.map.lock().unwrap().insert(HOST.into(), vec![]);
+    assert_eq!(r.fetch(&h, A, &url(&s, "/")), same);
+}
+
+#[test]
+fn only_port_443_is_open() {
+    let s = ok_server();
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| n.any_port = false);
+    let h = r.up(&[A], &[]);
+    for u in [
+        url(&s, "/"),
+        format!("https://{HOST}:8443/"),
+        format!("https://{HOST}:80/"),
+        format!("https://{HOST}:22/"),
+    ] {
+        assert_eq!(r.fetch(&h, A, &u), Err(HostError::NotAllowed), "{u}");
+    }
+    assert!(s.requests().is_empty());
+    // 443 itself is not refused by the rule (nothing answers there, so the
+    // connect fails the same way as any other).
+    assert_ne!(
+        r.fetch(&h, A, &format!("https://{HOST}:443/")),
+        Err(HostError::NotAllowed)
+    );
+}
+
+#[test]
+fn parallel_downloads_cannot_pass_the_quota_between_them() {
+    // Two downloads start together (both see an empty folder). The first
+    // ends and keeps 40,000 bytes; the second has no length, 80,000 are
+    // coming, and 40,000 + 80,000 is more than the 100,000 allowed.
+    let (a_half_tx, a_half_rx) = channel::<()>();
+    let (b_half_tx, b_half_rx) = channel::<()>();
+    let (go_a_tx, go_a_rx) = channel::<()>();
+    let (go_b_tx, go_b_rx) = channel::<()>();
+    let a_half_tx = Mutex::new(a_half_tx);
+    let b_half_tx = Mutex::new(b_half_tx);
+    let go_a_rx = Mutex::new(go_a_rx);
+    let go_b_rx = Mutex::new(go_b_rx);
+    let h: Handler = Arc::new(move |req, w| {
+        if req.path == "/a" {
+            let _ = w
+                .write_all(b"HTTP/1.1 200 X\r\nContent-Length: 40000\r\nConnection: close\r\n\r\n");
+            let _ = w.write_all(&[1u8; 10_000]);
+            let _ = w.flush();
+            a_half_tx.lock().unwrap().send(()).unwrap();
+            let _ = go_a_rx.lock().unwrap().recv_timeout(WAIT);
+            let _ = w.write_all(&[1u8; 30_000]);
+        } else {
+            respond_head_open(w, 200);
+            let _ = w.write_all(&[2u8; 10_000]);
+            let _ = w.flush();
+            b_half_tx.lock().unwrap().send(()).unwrap();
+            let _ = go_b_rx.lock().unwrap().recv_timeout(WAIT);
+            for _ in 0..7 {
+                if w.write_all(&[2u8; 10_000]).is_err() || w.flush().is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = w.flush();
+    });
+    let s = Server::https(&[HOST], h);
+    let mut sp = spec(A);
+    sp.storage_bytes = 100_000;
+    let r = Rig::new(&[sp], &s.cert_der, true);
+    let host = r.up(&[A], &[]);
+    let na = r.send(&host, A, Request::Fetch(to_file(&url(&s, "/a"), "a.bin")));
+    let nb = r.send(&host, A, Request::Fetch(to_file(&url(&s, "/b"), "b.bin")));
+    a_half_rx.recv_timeout(WAIT).unwrap();
+    b_half_rx.recv_timeout(WAIT).unwrap();
+    go_a_tx.send(()).unwrap();
+    assert!(
+        matches!(
+            r.answer(&host, na),
+            Ok(Reply::Fetched {
+                file_bytes: Some(40_000),
+                ..
+            })
+        ),
+        "the first one is whole"
+    );
+    go_b_tx.send(()).unwrap();
+    assert_eq!(r.answer(&host, nb), Err(HostError::TooLarge));
+    let total: u64 = std::fs::read_dir(r.data_dir(A))
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(total, 40_000, "only a.bin is left, and it fits");
+    wait_until("the downloads ended", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+}
+
+#[test]
+fn four_parallel_downloads_that_fit_are_all_whole() {
+    let h: Handler = Arc::new(|_, w| respond(w, 200, &[], &vec![5u8; 20_000]));
+    let s = Server::https(&[HOST], h);
+    let mut sp = spec(A);
+    sp.storage_bytes = 100_000;
+    let r = Rig::new(&[sp], &s.cert_der, true);
+    let host = r.up(&[A], &[]);
+    let ids: Vec<u64> = (0..4)
+        .map(|i| {
+            r.send(
+                &host,
+                A,
+                Request::Fetch(to_file(&url(&s, "/"), &format!("f{i}.bin"))),
+            )
+        })
+        .collect();
+    for (_, res) in r.answers(&host, &ids) {
+        assert!(
+            matches!(
+                res,
+                Ok(Reply::Fetched {
+                    file_bytes: Some(20_000),
+                    ..
+                })
+            ),
+            "{res:?}"
+        );
+    }
+    wait_until("the downloads ended", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+    // Nothing is held back once they are done: a fifth fits in what is left.
+    let ok = r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "f4.bin")));
+    assert!(matches!(ok, Ok(Reply::Fetched { .. })), "{ok:?}");
+}
+
+#[test]
+fn a_file_called_part_still_counts_against_the_quota() {
+    // `.part` files are left out of the folder measurement only while a
+    // download holds them. A plugin's own `x.part` (from a download it named
+    // so, or written through WASI) is a file like any other.
+    let h: Handler = Arc::new(|_, w| respond(w, 200, &[], &vec![5u8; 40_000]));
+    let s = Server::https(&[HOST], h);
+    let mut sp = spec(A);
+    sp.storage_bytes = 64 * 1024;
+    let r = Rig::new(&[sp], &s.cert_der, true);
+    let host = r.up(&[A], &[]);
+    // A name that ends in `.part` is not a name `to_file` takes.
+    let res = r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "one.part")));
+    assert!(matches!(res, Err(HostError::InvalidInput(_))), "{res:?}");
+    // One the plugin wrote itself counts.
+    std::fs::create_dir_all(r.data_dir(A)).unwrap();
+    std::fs::write(r.data_dir(A).join("mine.part"), vec![1u8; 40_000]).unwrap();
+    let res = r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "two.bin")));
+    assert_eq!(res, Err(HostError::TooLarge));
+}
+
+#[test]
+fn a_download_that_is_measuring_is_already_running_for_the_quota() {
+    // B has measured the folder (empty) and waits; A starts, ends whole and
+    // is gone. What A kept must stay counted for B: B's 80,000 B and A's
+    // 40,000 B are more than the 100,000 B allowed.
+    let (entered_tx, entered_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let entered_tx = Mutex::new(entered_tx);
+    let release_rx = Mutex::new(release_rx);
+    let h: Handler = Arc::new(|req, w| {
+        if req.path == "/a" {
+            respond(w, 200, &[], &vec![1u8; 40_000]);
+        } else {
+            respond_head_open(w, 200);
+            for _ in 0..8 {
+                if w.write_all(&[2u8; 10_000]).is_err() || w.flush().is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let s = Server::https(&[HOST], h);
+    let mut sp = spec(A);
+    sp.storage_bytes = 100_000;
+    let r = Rig::build(&[sp], &s.cert_der, true, |n| {
+        n.after_scan = Some(Arc::new(move |name| {
+            if name == "b.bin" {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                let _ = release_rx.lock().unwrap().recv_timeout(WAIT);
+            }
+        }));
+    });
+    let host = r.up(&[A], &[]);
+    let nb = r.send(&host, A, Request::Fetch(to_file(&url(&s, "/b"), "b.bin")));
+    entered_rx.recv_timeout(WAIT).unwrap();
+    let na = r.send(&host, A, Request::Fetch(to_file(&url(&s, "/a"), "a.bin")));
+    assert!(
+        matches!(
+            r.answer(&host, na),
+            Ok(Reply::Fetched {
+                file_bytes: Some(40_000),
+                ..
+            })
+        ),
+        "A is whole"
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(r.answer(&host, nb), Err(HostError::TooLarge));
+    let total: u64 = std::fs::read_dir(r.data_dir(A))
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(total, 40_000, "only a.bin is left");
+}
+
+#[test]
+fn a_plugin_removed_and_installed_again_is_not_answered_for_the_old_one() {
+    let (half_tx, half_rx) = channel::<()>();
+    let (go_tx, go_rx) = channel::<()>();
+    let half_tx = Mutex::new(half_tx);
+    let go_rx = Mutex::new(go_rx);
+    let h: Handler = Arc::new(move |_, w| {
+        let _ =
+            w.write_all(b"HTTP/1.1 200 X\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n");
+        let _ = w.write_all(&[9u8; 30_000]);
+        let _ = w.flush();
+        half_tx.lock().unwrap().send(()).unwrap();
+        let _ = go_rx.lock().unwrap().recv_timeout(WAIT);
+        let _ = w.write_all(&[9u8; 70_000]);
+        let _ = w.flush();
+    });
+    let s = Server::https(&[HOST], h);
+    let mut sp = spec(A);
+    sp.perms = &[Permission::Network, Permission::Files];
+    let r = Rig::new(&[sp], &s.cert_der, true);
+    let host = r.up(&[A], &[]);
+    let rx = r.engine.subscribe();
+    // A download and a file picker, both open.
+    let _ = r.send(&host, A, Request::Fetch(to_file(&url(&s, "/"), "map.bin")));
+    half_rx.recv_timeout(WAIT).unwrap();
+    let _ = r.send(
+        &host,
+        A,
+        Request::PickFile {
+            title: "Pick".into(),
+            extensions: vec![],
+        },
+    );
+    let mut pick_req = None;
+    let end = Instant::now() + WAIT;
+    while pick_req.is_none() && Instant::now() < end {
+        if let Ok(EngineEvent::Plugins(PluginEvent::PickFile { req, .. })) =
+            rx.recv_timeout(Duration::from_millis(50))
+        {
+            pick_req = Some(req);
+        }
+    }
+    let pick_req = pick_req.expect("the app is asked");
+    // Removed, and the same id installed again at once.
+    r.engine.plugin_remove(A).unwrap();
+    r.engine.plugins_barrier();
+    {
+        let data = r.dir.path().join("data");
+        let mut sp = spec(A);
+        sp.perms = &[Permission::Network, Permission::Files];
+        let store = PluginStore::open(&data).unwrap();
+        store.upsert(&installed(&sp)).unwrap();
+        let folder = data.join("plugins").join(A);
+        std::fs::create_dir_all(folder.join("data")).unwrap();
+        std::fs::write(folder.join("plugin.toml"), manifest(&sp)).unwrap();
+    }
+    r.engine.plugin_set_on(A, true).unwrap();
+    let Some(ToHost::Load { plugin, .. }) =
+        host.wait_for(WAIT, |m| matches!(m, ToHost::Load { .. }))
+    else {
+        panic!("the new install is loaded")
+    };
+    host.send(&FromHost::Loaded {
+        plugin,
+        offers: offers(&[]),
+        compiled: None,
+    });
+    wait_until("running again", || r.state(A) == Some(PluginState::Running));
+    // The old download goes on and the old picker is answered: neither
+    // reaches the new install.
+    go_tx.send(()).unwrap();
+    let picked = r.dir.path().join("picked.txt");
+    std::fs::write(&picked, b"x").unwrap();
+    r.engine.plugin_file_picked(pick_req, Some(picked));
+    wait_until("the old download ended", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+    r.engine.plugins_barrier();
+    // Before the new install was loaded, an answer to the old run is fine
+    // (the store row is gone a moment before the run ends, and a request
+    // that sees that says "not allowed" to the old instance). After it, none
+    // may reach the new one.
+    let seen = Mutex::new((0usize, Vec::new()));
+    host.count(|m| {
+        let mut g = seen.lock().unwrap();
+        match m {
+            ToHost::Load { .. } => g.0 += 1,
+            ToHost::Reply { req, result } if g.0 >= 2 => {
+                g.1.push(format!("{}: {result:?}", req.0));
+            }
+            _ => {}
+        }
+        false
+    });
+    let (loads, late) = seen.into_inner().unwrap();
+    assert_eq!(loads, 2, "the old and the new install were loaded");
+    assert!(late.is_empty(), "answers reached the new install: {late:?}");
+    let new_files: Vec<_> = std::fs::read_dir(r.data_dir(A)).unwrap().collect();
+    assert!(new_files.is_empty(), "no file in the new install");
+}
+
+#[test]
+fn a_reply_that_stops_coming_ends_after_the_idle_time() {
+    let (stuck_tx, stuck_rx) = channel::<()>();
+    let (go_tx, go_rx) = channel::<()>();
+    let stuck_tx = Mutex::new(stuck_tx);
+    let go_rx = Mutex::new(go_rx);
+    let h: Handler = Arc::new(move |req, w| {
+        if req.path == "/ok" {
+            respond(w, 200, &[], b"fine");
+            return;
+        }
+        let _ =
+            w.write_all(b"HTTP/1.1 200 X\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n");
+        let _ = w.write_all(&[9u8; 1000]);
+        let _ = w.flush();
+        let _ = stuck_tx.lock().unwrap().send(());
+        let _ = go_rx.lock().unwrap().recv_timeout(WAIT);
+    });
+    let s = Server::https(&[HOST], h);
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.idle_timeout = Some(Duration::from_millis(300));
+    });
+    let host = r.up(&[A], &[]);
+    // To a file.
+    let res = r.ask(
+        &host,
+        A,
+        Request::Fetch(to_file(&url(&s, "/stall"), "map.bin")),
+    );
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    stuck_rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
+    wait_until("the slot is free", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+    // In memory.
+    let res = r.fetch(&host, A, &url(&s, "/stall"));
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    wait_until("the slot is free again", || {
+        r.engine.plugin_fetch_counts(A) == (0, 0)
+    });
+    // And the plugin is as it was.
+    assert!(r.fetch(&host, A, &url(&s, "/ok")).is_ok());
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(r.strikes(A), 0);
+    let _ = go_tx.send(());
+}
+
+#[test]
+fn one_deadline_spans_all_the_redirects() {
+    // Each step takes 250 ms; the whole is allowed 400 ms. Every step on its
+    // own is in time.
+    let h: Handler = Arc::new(|req, w| {
+        std::thread::sleep(Duration::from_millis(250));
+        match req.path.as_str() {
+            "/1" => respond(w, 302, &[("Location", "/2")], b""),
+            "/2" => respond(w, 302, &[("Location", "/3")], b""),
+            _ => respond(w, 200, &[], b"end"),
+        }
+    });
+    let s = Server::https(&[HOST], h);
+    let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
+        n.total_timeout = Some(Duration::from_millis(400));
+        n.idle_timeout = Some(Duration::from_millis(350));
+    });
+    let host = r.up(&[A], &[]);
+    let res = r.fetch(&host, A, &url(&s, "/1"));
+    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    // Without the chain, in time.
+    assert!(r.fetch(&host, A, &url(&s, "/3")).is_ok());
+}
+
 // ---------------------------------------------------------------- the real host
 
 /// A plugin file the engine serves from memory: `spin-job` is real.
@@ -1567,15 +2037,39 @@ fn wait_state(e: &Engine, want: impl Fn(&PluginState) -> bool, what: &str) {
     }
 }
 
+/// Start the `spin` job and cancel it, until the plugin, which ignores the
+/// flag, is trapped by the host. The cancel is its own message and can
+/// overtake the start of the job in the host (then it finds nothing to
+/// cancel), and a start is dropped while a call is still running: so both
+/// are sent again every 200 ms until the plugin is stopped.
+fn cancel_until_trapped(e: &Engine, job: u64) {
+    let end = Instant::now() + Duration::from_secs(180);
+    let mut last = None::<Instant>;
+    loop {
+        let stopped = e
+            .plugin_states()
+            .into_iter()
+            .any(|(i, s)| i == A && matches!(s, PluginState::Stopped { .. }));
+        if stopped {
+            return;
+        }
+        assert!(Instant::now() < end, "timed out waiting for the trap");
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+            e.plugin_test_start_job(A, job, "spin");
+            e.plugin_cancel_job(A, job);
+            last = Some(Instant::now());
+        }
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn cancel_job_reaches_a_real_plugin_that_ignores_it() {
     let (dir, e) = spin_job_engine();
     wait_state(&e, |s| *s == PluginState::Running, "running");
-    e.plugin_test_start_job(A, 1, "spin");
-    e.plugin_cancel_job(A, 1);
     // The plugin ignores the flag; the host traps it 5 s after the cancel
     // and says so: the engine stops the plugin and counts a strike.
-    wait_state(&e, |s| matches!(s, PluginState::Stopped { .. }), "the trap");
+    cancel_until_trapped(&e, 1);
     assert_eq!(strikes_of(&dir, A), 1);
 }
 
@@ -1590,13 +2084,7 @@ fn turning_off_a_plugin_ends_its_job_and_it_can_start_again() {
     // again: a job left running would hold the host's one job worker.
     e.plugin_set_on(A, true).unwrap();
     wait_state(&e, |s| *s == PluginState::Running, "running again");
-    e.plugin_test_start_job(A, 2, "spin");
-    e.plugin_cancel_job(A, 2);
-    wait_state(
-        &e,
-        |s| matches!(s, PluginState::Stopped { .. }),
-        "the second trap",
-    );
+    cancel_until_trapped(&e, 2);
     assert_eq!(
         strikes_of(&dir, A),
         1,
