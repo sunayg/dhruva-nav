@@ -1248,6 +1248,14 @@ fn reimport_100k_duplicate_marks_does_not_delay_ticks() {
 }
 
 #[test]
+// The import paces its write transactions by the wall clock (50 ms). In a
+// release build this small import finishes before the waiting writer gets
+// enough turns, so the count proves nothing there. It runs in debug, which
+// is how the gates run it.
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "timing proof only holds in debug: a release import ends too fast"
+)]
 fn selected_mark_then_big_unselected_track_does_not_delay_ticks() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
