@@ -509,7 +509,9 @@ void main() {
             final frozen = await rpc({'op': 'ping', 'wait_ms': 3000});
             run['ping_while_frozen'] = frozen;
             if (frozen['ok'] == true) {
-              nm('frozen: the host could not be frozen (it still answers Ping)');
+              nm(
+                'frozen: the host could not be frozen (it still answers Ping)',
+              );
               conds['frozen'] = run;
             } else {
               final res = await alarmRun('frozen');
@@ -598,43 +600,92 @@ void main() {
   );
 
   test('check6_isolated_process_has_no_files_network_or_location', timeout: long, () async {
-    await check(6, 'isolated process: no app files, cannot connect() out, no location', (r, ensure, nm) async {
-      await startHost();
-      final p = await k('probe');
-      r['probe'] = p;
-      final iso = p['isolated'] as Map<String, dynamic>;
-      final app = p['control_app'] as Map<String, dynamic>;
-      bool denied(Map<String, dynamic> m, String key) => '${m[key]}'.startsWith('denied');
-      bool failed(Map<String, dynamic> m, String key) => '${m[key]}'.startsWith('failed');
-      bool connected(Map<String, dynamic> m, String key) => '${m[key]}'.startsWith('connected');
-      // Files and location. Controls: the same code in the app process can
-      // open its own files, so a refusal in the host means something.
-      ensure(app['marker_open'] == 'ok', 'control: the app cannot open its own file');
-      ensure(app['dbdir_list'] == 'ok', 'control: the app cannot list its databases folder');
-      ensure(iso['uid'] != app['uid'], 'the host runs under the app uid');
-      ensure(denied(iso, 'marker_open'), 'host opened an app file: ${iso['marker_open']}');
-      ensure(denied(iso, 'dbdir_list'), 'host listed /data/data/<pkg>/databases: ${iso['dbdir_list']}');
-      ensure(denied(iso, 'dbdir_open'), 'host opened /data/data/<pkg>/databases: ${iso['dbdir_open']}');
-      ensure(iso['fine_location_permission'] == false, 'host holds the location permission');
-      ensure(denied(iso, 'location_last_known'), 'host read a location: ${iso['location_last_known']}');
-      // Network. A socket() that succeeds is not a failure (Android 12+
-      // checks INTERNET when traffic is sent): record it, then require
-      // connect() to fail, and the app's own listener to see nothing.
-      r['socket_created_in_host'] = {'af_inet': iso['inet_socket'], 'af_inet6': iso['inet6_socket']};
-      ensure(failed(iso, 'tcp_localhost'), '(a) host connected to the app listener on 127.0.0.1: ${iso['tcp_localhost']}');
-      ensure(
-        p['listener_accepts_from_isolated_probe'] == 0,
-        '(a) the app listener accepted ${p['listener_accepts_from_isolated_probe']} connection(s) during the host probe',
-      );
-      ensure(failed(iso, 'tcp_8_8_8_8_53'), '(b) host connected to 8.8.8.8:53: ${iso['tcp_8_8_8_8_53']}');
-      ensure(failed(iso, 'tcp_1_1_1_1_443'), '(b) host connected to 1.1.1.1:443: ${iso['tcp_1_1_1_1_443']}');
-      // Controls for the network part.
-      ensure(connected(app, 'tcp_localhost'), 'control: the app cannot connect to its own listener: ${app['tcp_localhost']}');
-      ensure((p['listener_accepts_from_app_control'] as int) >= 1, 'control: the listener saw no connection from the app');
-      if (!connected(app, 'tcp_8_8_8_8_53') && !connected(app, 'tcp_1_1_1_1_443')) {
-        nm('(b) the app itself cannot reach a public IP on this device, so a refusal in the host proves nothing: ${app['tcp_8_8_8_8_53']}; ${app['tcp_1_1_1_1_443']}');
-      }
-    });
+    await check(
+      6,
+      'isolated process: no app files, cannot connect() out, no location',
+      (r, ensure, nm) async {
+        await startHost();
+        final p = await k('probe');
+        r['probe'] = p;
+        final iso = p['isolated'] as Map<String, dynamic>;
+        final app = p['control_app'] as Map<String, dynamic>;
+        bool denied(Map<String, dynamic> m, String key) =>
+            '${m[key]}'.startsWith('denied');
+        bool failed(Map<String, dynamic> m, String key) =>
+            '${m[key]}'.startsWith('failed');
+        bool connected(Map<String, dynamic> m, String key) =>
+            '${m[key]}'.startsWith('connected');
+        // Files and location. Controls: the same code in the app process can
+        // open its own files, so a refusal in the host means something.
+        ensure(
+          app['marker_open'] == 'ok',
+          'control: the app cannot open its own file',
+        );
+        ensure(
+          app['dbdir_list'] == 'ok',
+          'control: the app cannot list its databases folder',
+        );
+        ensure(iso['uid'] != app['uid'], 'the host runs under the app uid');
+        ensure(
+          denied(iso, 'marker_open'),
+          'host opened an app file: ${iso['marker_open']}',
+        );
+        ensure(
+          denied(iso, 'dbdir_list'),
+          'host listed /data/data/<pkg>/databases: ${iso['dbdir_list']}',
+        );
+        ensure(
+          denied(iso, 'dbdir_open'),
+          'host opened /data/data/<pkg>/databases: ${iso['dbdir_open']}',
+        );
+        ensure(
+          iso['fine_location_permission'] == false,
+          'host holds the location permission',
+        );
+        ensure(
+          denied(iso, 'location_last_known'),
+          'host read a location: ${iso['location_last_known']}',
+        );
+        // Network. A socket() that succeeds is not a failure (Android 12+
+        // checks INTERNET when traffic is sent): record it, then require
+        // connect() to fail, and the app's own listener to see nothing.
+        r['socket_created_in_host'] = {
+          'af_inet': iso['inet_socket'],
+          'af_inet6': iso['inet6_socket'],
+        };
+        ensure(
+          failed(iso, 'tcp_localhost'),
+          '(a) host connected to the app listener on 127.0.0.1: ${iso['tcp_localhost']}',
+        );
+        ensure(
+          p['listener_accepts_from_isolated_probe'] == 0,
+          '(a) the app listener accepted ${p['listener_accepts_from_isolated_probe']} connection(s) during the host probe',
+        );
+        ensure(
+          failed(iso, 'tcp_8_8_8_8_53'),
+          '(b) host connected to 8.8.8.8:53: ${iso['tcp_8_8_8_8_53']}',
+        );
+        ensure(
+          failed(iso, 'tcp_1_1_1_1_443'),
+          '(b) host connected to 1.1.1.1:443: ${iso['tcp_1_1_1_1_443']}',
+        );
+        // Controls for the network part.
+        ensure(
+          connected(app, 'tcp_localhost'),
+          'control: the app cannot connect to its own listener: ${app['tcp_localhost']}',
+        );
+        ensure(
+          (p['listener_accepts_from_app_control'] as int) >= 1,
+          'control: the listener saw no connection from the app',
+        );
+        if (!connected(app, 'tcp_8_8_8_8_53') &&
+            !connected(app, 'tcp_1_1_1_1_443')) {
+          nm(
+            '(b) the app itself cannot reach a public IP on this device, so a refusal in the host proves nothing: ${app['tcp_8_8_8_8_53']}; ${app['tcp_1_1_1_1_443']}',
+          );
+        }
+      },
+    );
   });
 
   test(
@@ -644,6 +695,7 @@ void main() {
       await check(7, 'a 16 MB message round-trips over the passed socket', (
         r,
         ensure,
+        nm,
       ) async {
         await startHost(mode: 1);
         final e16 = await rpc({'op': 'echo', 'bytes': 16000000});
@@ -669,6 +721,7 @@ void main() {
       await check(8, 'write-file through the passed directory fd', (
         r,
         ensure,
+        nm,
       ) async {
         for (final mode in const [448, 511]) {
           // 448 = 0700 (as the app made it), 511 = 0777 (to separate mode bits from SELinux).
@@ -718,6 +771,7 @@ void main() {
     await check(10, 'exit reasons for killed and aborted host processes', (
       r,
       ensure,
+      nm,
     ) async {
       r['exit_reasons'] = await k('exitReasons');
     });
@@ -727,6 +781,7 @@ void main() {
     await check(11, '.so linked with max-page-size=16384 loads', (
       r,
       ensure,
+      nm,
     ) async {
       final info = await k('info');
       r['device'] = info;
@@ -802,32 +857,43 @@ void main() {
     },
   );
 
-  test('check12b_record_10mb_compile', timeout: const Timeout(Duration(minutes: 15)), () async {
-    await check(13, 'compile of the 10 MB component: hang, slow or out of memory', label: '12b', (r, ensure, nm) async {
-      final b = await startHost();
-      r['host_pid'] = b['pid'];
-      r['memory_before'] = await k('memory');
-      r['wasm_bytes'] = File(wasm('spike-big10')).lengthSync();
-      final t0 = DateTime.now();
-      final l = await rpc({
-        'op': 'load',
-        'id': 'spike.c12b',
-        'path': wasm('spike-big10'),
-        'mem_mib': 128,
-        'quick_ms': 30000,
-        'init_ms': 60000,
-        'wait_ms': 600000,
-      });
-      r['load'] = l;
-      r['load_wall_ms'] = DateTime.now().difference(t0).inMilliseconds;
-      r['memory_after'] = await k('memory');
-      final p = await rpc({'op': 'ping', 'wait_ms': 3000});
-      r['host_alive_after'] = p['ok'] == true;
-      // Loaded, or was the reply lost? A call tells.
-      r['spin_after_load'] = await cmd('spike.c12b', 'spin', {'ms': 5}, waitMs: 20000);
-      r['exit_reasons'] = await k('exitReasons');
-    });
-  });
+  test(
+    'check12b_record_10mb_compile',
+    timeout: const Timeout(Duration(minutes: 15)),
+    () async {
+      await check(
+        13,
+        'compile of the 10 MB component: hang, slow or out of memory',
+        label: '12b',
+        (r, ensure, nm) async {
+          final b = await startHost();
+          r['host_pid'] = b['pid'];
+          r['memory_before'] = await k('memory');
+          r['wasm_bytes'] = File(wasm('spike-big10')).lengthSync();
+          final t0 = DateTime.now();
+          final l = await rpc({
+            'op': 'load',
+            'id': 'spike.c12b',
+            'path': wasm('spike-big10'),
+            'mem_mib': 128,
+            'quick_ms': 30000,
+            'init_ms': 60000,
+            'wait_ms': 600000,
+          });
+          r['load'] = l;
+          r['load_wall_ms'] = DateTime.now().difference(t0).inMilliseconds;
+          r['memory_after'] = await k('memory');
+          final p = await rpc({'op': 'ping', 'wait_ms': 3000});
+          r['host_alive_after'] = p['ok'] == true;
+          // Loaded, or was the reply lost? A call tells.
+          r['spin_after_load'] = await cmd('spike.c12b', 'spin', {
+            'ms': 5,
+          }, waitMs: 20000);
+          r['exit_reasons'] = await k('exitReasons');
+        },
+      );
+    },
+  );
 }
 
 /// A completer that may be completed once; `future` is void.

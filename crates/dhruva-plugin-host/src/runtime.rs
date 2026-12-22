@@ -139,12 +139,10 @@ impl Runtime {
         let mut use_pulley = force_pulley;
         let mut cranelift_ok = true;
         let mut probe_error = String::new();
-        if !force_pulley {
-            if let Err(e) = probe_jit() {
-                cranelift_ok = false;
-                use_pulley = true;
-                probe_error = format!("{e:#}");
-            }
+        if !force_pulley && let Err(e) = probe_jit() {
+            cranelift_ok = false;
+            use_pulley = true;
+            probe_error = format!("{e:#}");
         }
         report_engine(use_pulley, force_pulley, cranelift_ok, &probe_error);
         let engine = Engine::new(&base_config(use_pulley)?)?;
