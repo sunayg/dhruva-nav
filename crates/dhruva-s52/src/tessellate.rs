@@ -685,10 +685,9 @@ mod tests {
         let _ = clip_line_to_rings(&[[-5.0, -5.0], [15.0, 15.0]], &rings);
     }
 
-    #[test]
-    fn clip_line_to_rings_many_vertices_is_exact_and_quick() {
-        // A circle of 5 000 vertices: every stroke through it is cut at the
-        // circle, in the same places a plain scan of the edges would.
+    /// Strokes through a circle of 5 000 vertices are cut at the circle, in
+    /// the same places a plain scan of the edges would.
+    fn clip_through_big_circle() {
         let n = 5000;
         let ring: Vec<P> = (0..n)
             .map(|i| {
@@ -697,7 +696,6 @@ mod tests {
             })
             .collect();
         let rings = vec![ring];
-        let started = std::time::Instant::now();
         for k in 0..400 {
             let y = 520.0 + f64::from(k);
             let parts = clip_line_to_rings(&[[0.0, y], [2000.0, y]], &rings);
@@ -707,6 +705,20 @@ mod tests {
             assert!((a[0] - (1000.0 - half)).abs() < 0.5, "{a:?} y {y}");
             assert!((b[0] - (1000.0 + half)).abs() < 0.5, "{b:?} y {y}");
         }
+    }
+
+    #[test]
+    fn clip_line_to_rings_many_vertices_is_exact() {
+        clip_through_big_circle();
+    }
+
+    /// The time limit, by hand in release: a loaded CI runner must not
+    /// decide a test by the clock (issue #48).
+    #[test]
+    #[ignore = "speed test: cargo test --release -p dhruva-s52 --lib -- --ignored"]
+    fn clip_line_to_rings_many_vertices_is_quick() {
+        let started = std::time::Instant::now();
+        clip_through_big_circle();
         assert!(started.elapsed().as_secs_f64() < 2.0);
     }
 }
