@@ -480,6 +480,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
   final double instrumentFloor;
+
   /// Plugins: the width of a plugin panel beside the chart, the least
   /// height of the drafts strip and of a plugin notice.
   final double panelWidth;
