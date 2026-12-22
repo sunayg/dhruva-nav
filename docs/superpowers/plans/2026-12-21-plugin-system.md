@@ -578,11 +578,11 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 
 ### Tasks 21–24: changes for the 1.0 API freeze (added 2026-12-22)
 
-The user decided 1.0 ships the plugin system with the weather and routing plugins, and the plugin API (WIT) freezes at 1.0, after both have used it. The weather design (`docs/superpowers/specs/2026-12-22-weather-plugin-design.md` §6, branch `claude/stage5-design-2ff963`) and the routing draft list what stage 4 must still change. Rule from spec §7.1: after the freeze an existing enum, variant or record never changes, so every new **case** must land before it. These tasks run after Task 20; the routing design may add more.
+The user decided 1.0 ships the plugin system with the weather and routing plugins, and the plugin API (WIT) freezes at 1.0, after both have used it. The weather design (`docs/superpowers/specs/2026-12-22-weather-plugin-design.md` §6, branch `claude/stage5-design-2ff963`) and the routing design (`docs/superpowers/specs/2026-12-22-routing-plugin-design.md` §12, branch `claude/routing-design-4aa518`) list what stage 4 must still change. Rule from spec §7.1: after the freeze an existing enum, variant or record never changes, so every new **case** must land before it. These tasks run after Task 20; the routing design may add more.
 
-Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host boundary — host and protocol, like `LayerPart`), G15 (field store budget), G10 and G16 (after 1.0).
+Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host boundary — host and protocol, like `LayerPart`), G15 (field store budget). After 1.0, not planned here: G7 (route drafts with a time per point), G10 (timers and self-started jobs), G11 (one job on several instances), G12 (a plugin sets the chart time), G16 (servers the user adds), G19 (long jobs in the Android background).
 
-### Task 21: New cases before the freeze (G2, G3, G6, G8) ⚠ shared files (`types.wit`, protocol `msg.rs`, `api.rs` + generated, panel renderer)
+### Task 21: New cases before the freeze (G2, G3, G6, G8, G18, G20) ⚠ shared files (`types.wit`, protocol `msg.rs`, `api.rs` + generated, panel renderer)
 
 **Files:** `crates/dhruva-plugin-api/wit/types.wit`, `crates/dhruva-plugin-protocol/src/msg.rs`, the SDK, `crates/dhruva-engine/src/plugins/{perms.rs,panels.rs,validate.rs}`, `app/lib/plugins/` panel renderer and install screen, generated bridge code.
 
@@ -591,17 +591,21 @@ Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host bou
 - G3: `event-kind` gains `chart-time` and `fields-changed`. A plugin may ask for them; the engine sends neither in stage 4.
 - G6: `quantity` gains `angle-rel-deg` (an angle relative to the boat's heading, shown with port/starboard, never converted to true or magnetic), `height-m`, `rain-mm-h`, `percent`, `speed-ms`. The app formats each in the user's units (m/s → kn if the user picked knots).
 - G8: `ui-kind` gains `area { label, at: option<geo-box> }` and `ui-action` gains `set-area(geo-box)`. The app lets the user draw a box on the chart or type its corners (both sizes); lat ±90, lon −180…180, the box may cross 180°.
+- G18: `ui-kind` gains `data-table { columns: list<string>, rows: list<list<cell>> }` with `variant cell { number(tuple<f64, quantity>), time(utc-ms), position(lat-lon), text(string) }` (≤ 500 rows, as `table`), and `data-chart` (as `chart` plus a `y: quantity`). `quantity` gains `time-utc` (a time of day, shown in the user's time zone) and `duration-min`. The app formats every cell in the user's units, position format and time zone.
+- G20: the reserved `time-event` variant gains `field-replaced(string)` (the field id), in WIT and the protocol; sent in stage 5 to plugins that read that field.
 
-- [ ] **Step 1: Failing tests:** protocol round-trip for every new case; `new_permissions_shown_and_grantable`; `fields_read_and_chart_query_answer_unavailable_in_stage_4`; `chart_time_wanted_but_never_sent`; widget tests `angle_rel_shows_port_starboard_never_true`, `every_new_quantity_formats_in_user_units`, `area_picker_sets_box_in_both_sizes`, `area_picker_crossing_180`, `Night: no white` for the area picker.
+- [ ] **Step 1: Failing tests:** protocol round-trip for every new case; `new_permissions_shown_and_grantable`; `fields_read_and_chart_query_answer_unavailable_in_stage_4`; `chart_time_wanted_but_never_sent`; widget tests `angle_rel_shows_port_starboard_never_true`, `every_new_quantity_formats_in_user_units`, `area_picker_sets_box_in_both_sizes`, `area_picker_crossing_180`, `data_table_cells_use_user_units_position_format_and_time_zone` (both sizes), `data_chart_y_axis_shows_its_quantity`, `time_utc_shown_in_local_zone`, `Night: no white` for the area picker, data table and data chart; protocol round-trip for `field-replaced`.
 - [ ] **Step 2–4.** **Step 5: Commit** `Plugins: permissions, events, units and area picker for 1.0`.
 
-### Task 22: The `fields` interface shape before it leaves `@unstable` (G5)
+### Task 22: Reserved interface shapes before they leave `@unstable` (G5 `fields`, G17 `chart-query`)
 
-**Files:** `crates/dhruva-plugin-api/wit/reserved.wit` (the `fields` interface), `docs/plugins/` notes.
+**Files:** `crates/dhruva-plugin-api/wit/reserved.wit` (the `fields` and `chart-query` interfaces), `docs/plugins/` notes.
 
 **Interfaces — Produces** (WIT only; the store is stage 5): a fixed `field-quantity` enum with units (no strings); height or level (`height-m` above surface, `level-hpa`); a `dataset` id grouping the fields of one file; no publisher field (the engine stamps it); longitudes −180…180 with the antimeridian rule written down; `replace` and `remove` for a field; stated limits (fields per plugin, cells per grid, bytes per plugin) and the per-call size rule (calls over `MAX_HOST_MSG_BODY` are split by the host, G1).
 
-- [ ] **Step 1:** WIT checks: `wasm-tools component wit` with `--features fields` parses; a stub guest that publishes and reads a field builds. **Step 2:** review against weather §5.1 and the routing draft's field use. **Step 3: Commit** `Plugins: fields interface shape for 1.0`.
+G17, `chart-query` (WIT only; the service is stage 5), per routing §6.1 and §12.2: `check-segments(segments, options)` with `record check-options { min-depth-m: f64, clearance-m: f64 }`, returning per segment the class (`land`, `shallow`, `unknown`, `clear`) **and** `first-fail: option<lat-lon>`; `land-mask` replaced by a **safety mask** taking `min-depth-m` and returning two bits a cell (`open`, `land`, `check`); `safety-depth-m() -> f64` (the chart's S-52 safety depth). WIT docs state: worst class wins (land, shallow, unknown, clear); depths are chart datum, tide not added; water covered only by the base map is `unknown`, never `clear`; at most 10,000 segments and 4 million mask cells a call.
+
+- [ ] **Step 1:** WIT checks: `wasm-tools component wit` with `--features fields,chart-query` parses; a stub guest that publishes and reads a field, and one that checks segments and reads the safety depth, build. **Step 2:** review against weather §5.1, routing §4.1 and §6. **Step 3: Commit** `Plugins: fields and chart-query shapes for 1.0`.
 
 ### Task 23: Engine rules for 1.0 (G9, G14)
 
@@ -617,9 +621,17 @@ Not in stage 4 (stage 5 plan): G1 (fields and grids in parts across the host bou
 
 **Files:** Create `crates/dhruva-plugin-testkit/` (`Apache-2.0 OR MIT`, not a workspace member like the SDK, checked by `scripts/check-plugin-licences.sh`).
 
-**Interfaces — Produces:** run a plugin component in-process without the app (reuses the plugin host's runtime); fake `nav`, `routes`, `settings`, `fields` and `chart-query`; recorded network replies (a file of request → reply pairs; anything not recorded fails); checks on published layers, panels, notices and drafts; a fake clock.
+**Interfaces — Produces:** run a plugin component in-process without the app (reuses the plugin host's runtime); fake `nav`, `routes`, `settings`, `fields` and `chart-query` (G17's shape; land, depth areas and dangers drawn from a small GeoJSON file); recorded network replies (a file of request → reply pairs; anything not recorded fails); checks on published layers, panels, notices and drafts; a fake clock.
 
-- [ ] **Step 1: Failing tests:** `range-rings` runs under the kit and its layer has the expected rings; an unrecorded fetch fails clearly; a `bad/*` plugin's fault is reported, not a panic. **Step 2–4.** **Step 5: Commit** `Plugins: test kit for plugin authors`. Docs: one section in `docs/plugins/writing-a-plugin.md`.
+- [ ] **Step 1: Failing tests:** `range-rings` runs under the kit and its layer has the expected rings; an unrecorded fetch fails clearly; a `bad/*` plugin's fault is reported, not a panic; a stub guest's `check-segments` across a GeoJSON island returns `land` with the first point on its shore. **Step 2–4.** **Step 5: Commit** `Plugins: test kit for plugin authors`. Docs: one section in `docs/plugins/writing-a-plugin.md`.
+
+### Task 25: Time-based layers (G4)
+
+**Files:** a new WIT interface (`timed-layers`, `@since` 1.0), protocol, `crates/dhruva-engine/src/plugins/layers.rs`, the app's plugin layer and time bar.
+
+**Interfaces — Produces:** `set-timed-layer(id, name, features: list<timed-feature>)` with `record timed-feature { feature, from-ms: s64, to-ms: s64 }`, sent in parts like `set-layer` and held to the same caps; the engine draws only the features whose range holds the chart time (now, when chart time is off) and adds the distinct `from-ms` times to the time bar's steps (capped, e.g. 500). Uses the chart-time engine work from stage 5 if it lands first; otherwise draws at now and the time-bar part waits for it.
+
+- [ ] **Step 1: Failing tests:** `timed_layer_shows_only_features_at_chart_time`, `timed_layer_times_join_the_time_bar` (capped), `timed_layer_in_parts_counts_against_caps`, `bad_time_range_dropped_and_counted` (`to-ms < from-ms`, out of 1970–9999). **Step 2–4.** **Step 5: Commit** `Plugins: time-based layers`.
 
 ---
 
