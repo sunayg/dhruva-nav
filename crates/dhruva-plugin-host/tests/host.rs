@@ -686,17 +686,37 @@ fn file_open_is_refused_without_a_data_folder() {
 
 #[test]
 fn data_folder_is_the_whole_file_system() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("x"), b"hello").unwrap();
-    let f = std::fs::File::open(dir.path()).unwrap();
+    // `outer` holds the data folder and, beside it, a file that must stay out
+    // of reach, with known content.
+    let outer = tempfile::tempdir().unwrap();
+    let secret = outer.path().join("secret.txt");
+    std::fs::write(&secret, b"top secret").unwrap();
+    let data = outer.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("x"), b"hello").unwrap();
+    std::os::unix::fs::symlink(&secret, data.join("abs")).unwrap();
+    std::os::unix::fs::symlink("../secret.txt", data.join("rel")).unwrap();
+    std::os::unix::fs::symlink("..", data.join("up")).unwrap();
+    let f = std::fs::File::open(&data).unwrap();
     let mut h = Harness::start();
     let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
     let (r, _) = h.load_spec(spec, Some(f.as_fd()));
     r.expect("loads");
     h.call(1, "org.test.fs", open_path("/x"));
     assert_eq!(text_of(h.wait_done(1, S(10)).expect("done")), "read 5");
-    // It cannot leave the folder.
-    for (n, path) in [(2, "/../etc/passwd"), (3, "/etc/passwd")] {
+    // A link that stays inside the folder is followed.
+    std::os::unix::fs::symlink("x", data.join("inside")).unwrap();
+    h.call(2, "org.test.fs", open_path("/inside"));
+    assert_eq!(text_of(h.wait_done(2, S(10)).expect("done")), "read 5");
+    // It cannot leave the folder: not by a path, and not by a link to a real
+    // file outside (absolute, relative, or through a link to the parent).
+    for (n, path) in [
+        (3, "/../etc/passwd"),
+        (4, "/etc/passwd"),
+        (5, "/abs"),
+        (6, "/rel"),
+        (7, "/up/secret.txt"),
+    ] {
         h.call(n, "org.test.fs", open_path(path));
         let t = text_of(h.wait_done(n, S(10)).expect("done"));
         assert!(t.starts_with("error"), "{path}: {t}");
@@ -802,6 +822,10 @@ fn host_is_silent_while_the_outbox_is_full_and_answers_after() {
         let mut g = w.lock().unwrap_or_else(|e| e.into_inner());
         let _ = write_frame(&mut *g, &ToHost::Ping { n: 99 });
     });
+    // The evidence is the stuck flood below (the host stopped reading) and
+    // the Pong after the unstall; the "no Pong while stuck" check only shows
+    // the Ping was not answered early, which a Ping still in the socket
+    // would also explain.
     // The host stops reading: the flood sticks before the end.
     std::thread::sleep(Duration::from_millis(1500));
     let (a, b) = (sent.load(Ordering::SeqCst), {
@@ -830,8 +854,10 @@ fn host_is_silent_while_the_outbox_is_full_and_answers_after() {
     flood.join().unwrap();
 }
 
+/// Guards a clean `Ok` end when the engine closes the socket while the
+/// writer is stuck and the outbox is full (an EOF is a normal end).
 #[test]
-fn closed_socket_ends_run_with_a_peer_that_never_reads() {
+fn closed_socket_with_a_stuck_writer_ends_run_with_ok() {
     let mut h = Harness::start_tiny_buffers();
     stick_the_writer(&h, 600);
     h.close();

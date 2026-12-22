@@ -398,9 +398,10 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.write.lock() {
-            let _ = write_frame(&mut *g, &ToHost::Shutdown);
-        }
+        // Close first: a flood thread may sit in a blocked write holding the
+        // write lock, and locking it here would hang a failing test. The
+        // closed socket frees that write, and the host ends on the EOF.
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
         // Do not hang a failing test: wait a little, then leave the thread.
         let _ = self.finish(Duration::from_secs(10));
     }
