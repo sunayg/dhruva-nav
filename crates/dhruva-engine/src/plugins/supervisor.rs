@@ -135,6 +135,13 @@ pub(crate) enum Cmd {
     Remove(String),
     /// The master switch (the store already has its value).
     Master(bool),
+    /// A draft was approved, dismissed or expired: tell the plugin if it
+    /// is running.
+    DraftResult {
+        plugin: String,
+        draft: String,
+        approved: bool,
+    },
     /// The store changed (a permission was revoked).
     Sync,
     /// Answered once everything before it has been handled and the timers
@@ -639,6 +646,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         emit,
         nav,
         nav_pub,
+        drafts,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     let mut status = PluginsStatus::default();
@@ -679,6 +687,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         free_space: Mutex::new(None),
         panels: super::panels::Panels::default(),
         notices: super::notices::Notices::default(),
+        drafts,
         ui: Mutex::new(BTreeMap::new()),
     });
     {
@@ -1005,6 +1014,7 @@ impl Sup {
         for s in self.shared.notices.due(now) {
             self.show_notice(s);
         }
+        self.settle_drafts();
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
             self.pump(&id, now);
@@ -1213,6 +1223,7 @@ impl Sup {
             // fault they stay, marked stopped; spec §6.4.)
             self.shared.panels.clear_plugin(id);
             self.shared.notices.clear_plugin(id);
+            self.drop_drafts(id);
         }
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
@@ -2203,6 +2214,41 @@ impl Sup {
 
     // ------------------------------------------------------------ commands
 
+    /// Put `DraftResult` in the plugin's event queue. A plugin that is not
+    /// running is not told (it is off, stopped or gone); a full queue drops
+    /// the event, as for any other event.
+    fn tell_draft_result(&mut self, plugin: &str, draft: String, approved: bool) {
+        if let Some(p) = self.plugs.get_mut(plugin)
+            && p.state == PluginState::Running
+            && p.queue.fifo.len() < QUEUE_MAX
+        {
+            p.queue
+                .fifo
+                .push_back(Event::DraftResult { draft, approved });
+        }
+    }
+
+    /// Drafts past their 24 hours: drop them and tell their plugins.
+    fn settle_drafts(&mut self) {
+        let gone = self.shared.drafts.expire();
+        if gone.is_empty() {
+            return;
+        }
+        for d in gone {
+            if let Some(plugin) = d.source.plugin() {
+                self.tell_draft_result(plugin, d.id.to_string(), false);
+            }
+        }
+        self.emit(PluginEvent::DraftsChanged);
+    }
+
+    /// A plugin's drafts go (it was turned off, removed or reloaded).
+    fn drop_drafts(&self, id: &str) {
+        if self.shared.drafts.drop_plugin(id) > 0 {
+            self.emit(PluginEvent::DraftsChanged);
+        }
+    }
+
     fn on_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
@@ -2229,6 +2275,11 @@ impl Sup {
                     }
                 }
             }
+            Cmd::DraftResult {
+                plugin,
+                draft,
+                approved,
+            } => self.tell_draft_result(&plugin, draft, approved),
             Cmd::TurnOn(id) => self.turn_on(&id),
             Cmd::TurnOff(id) => self.user_off(&id),
             Cmd::Reload(id) => self.reload(&id),
@@ -2267,8 +2318,9 @@ impl Sup {
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         p.clear_halt();
-        // The old version's panels are not the new one's.
+        // The old version's panels and drafts are not the new one's.
         self.shared.panels.clear_plugin(id);
+        self.drop_drafts(id);
         if let Some(old) = old {
             self.unload(old, id);
             if moved {
@@ -2317,6 +2369,7 @@ impl Sup {
         lock(&self.shared.ui).remove(id);
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
+        self.drop_drafts(id);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
 
@@ -2723,6 +2776,10 @@ impl Sup {
         ) {
             return self.serve_ui(id, request, now);
         }
+        // Drafts past their 24 hours go before a new one is counted.
+        if matches!(request, Request::Propose(_)) {
+            self.settle_drafts();
+        }
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
         let over_quota = p.quota.over();
         let offers = p.offers.as_ref();
@@ -2757,9 +2814,9 @@ impl Sup {
                 )?;
                 soon()
             }
-            Request::Propose(_) => {
+            Request::Propose(d) => {
                 self.may(id, Permission::Propose)?;
-                soon()
+                self.propose(id, d)
             }
             Request::Fetch(f) => {
                 self.may(id, Permission::Network)?;
@@ -2779,6 +2836,37 @@ impl Sup {
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
         }
+    }
+
+    /// A plugin proposes a change (plan Task 12). The engine builds the
+    /// draft, its summary and its hash itself; the plugin's text is stripped.
+    /// Nothing here takes `core`. A bad or too many proposals is an error
+    /// answer to the plugin, never a strike.
+    fn propose(
+        &self,
+        id: &str,
+        d: &dhruva_plugin_protocol::DraftProposal,
+    ) -> Result<Reply, HostError> {
+        let drafts = &self.shared.drafts;
+        let (data, note) =
+            crate::drafts::build(d, drafts.now()).map_err(HostError::InvalidInput)?;
+        let draft = drafts
+            .add(
+                crate::drafts::DraftSource::Plugin(id.to_string()),
+                self.plugin_name(id),
+                data,
+                note,
+            )
+            .map_err(|_| {
+                HostError::InvalidInput(format!(
+                    "too many drafts waiting ({} at most); wait for a person to answer",
+                    crate::drafts::MAX_PER_SOURCE
+                ))
+            })?;
+        self.emit(PluginEvent::DraftsChanged);
+        Ok(Reply::Proposed {
+            draft: draft.id.to_string(),
+        })
     }
 
     /// Panels and notices (plan Task 11).

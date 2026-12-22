@@ -1165,6 +1165,8 @@ fn opening_error() -> DataStoreError {
 
 struct Inner {
     clock: Clock,
+    /// Changes waiting for a person's yes (plugin design §9.5).
+    drafts: Arc<crate::drafts::Drafts>,
     db_path: PathBuf,
     /// Where ENC cells are prepared (`data_dir/prepared`), and how many
     /// bytes of them are kept in memory.
@@ -1786,6 +1788,7 @@ impl Engine {
         let nav_pub = Arc::new(crate::plugins::services::NavPub::default());
         nav_pub.set_variation_source(variation_source);
         let inner = Arc::new(Inner {
+            drafts: Arc::new(crate::drafts::Drafts::new(clock.clone())),
             clock,
             db_path,
             scan_options: ScanOptions {
@@ -2007,6 +2010,7 @@ impl Engine {
                     publ: inner.nav_pub.clone(),
                 })),
                 nav_pub: inner.nav_pub.clone(),
+                drafts: inner.drafts.clone(),
             });
             let _ = inner.plugins.set(manager);
         }
@@ -2199,6 +2203,14 @@ impl Engine {
 
     pub(crate) fn nav_pub(&self) -> &Arc<crate::plugins::services::NavPub> {
         &self.inner.nav_pub
+    }
+
+    pub(crate) fn drafts_queue(&self) -> &Arc<crate::drafts::Drafts> {
+        &self.inner.drafts
+    }
+
+    pub(crate) fn emit_engine(&self, ev: EngineEvent) {
+        self.inner.emit(ev);
     }
 
     pub(crate) fn plugin_manager(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
@@ -4104,6 +4116,15 @@ impl Engine {
 
     pub fn recording_track(&self) -> Option<Uuid> {
         lock_core(&self.inner.core).recording.as_ref().map(|r| r.id)
+    }
+
+    /// Save a whole track in one transaction, as it is (its id, name and
+    /// points; a point without a time is kept without one). Used when a
+    /// person approves a draft. It writes on the second connection, so
+    /// `core` is not held; an id that exists is refused, never replaced.
+    pub fn save_track(&self, t: &Track) -> Result<()> {
+        let now = (self.inner.clock)();
+        self.inner.aux.get()?.save_track(t, now)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued

@@ -256,6 +256,8 @@ pub struct StartArgs {
     pub nav: Option<Arc<dyn services::NavSource>>,
     /// What the engine publishes outside its `core` lock.
     pub nav_pub: Arc<services::NavPub>,
+    /// The drafts queue the engine owns (plan Task 12).
+    pub drafts: Arc<crate::drafts::Drafts>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -337,6 +339,8 @@ pub(crate) struct Shared {
     pub panels: panels::Panels,
     /// Notice rates and the latest notices shown.
     pub notices: notices::Notices,
+    /// Changes plugins propose, waiting for a person (plan Task 12).
+    pub drafts: Arc<crate::drafts::Drafts>,
     /// What people did in panels, waiting for each plugin (at most
     /// [`UI_QUEUE_MAX`] each); sent as `Call::Ui`, one call at a time.
     pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
@@ -402,6 +406,16 @@ impl PluginManager {
         self.shared
             .inbox
             .push_ctl(supervisor::Cmd::TurnOn(id.to_string()))
+    }
+
+    /// A draft of this plugin was approved, dismissed or expired. The plugin
+    /// is told if it is running; else nothing is sent.
+    pub(crate) fn draft_result(&self, id: &str, draft: String, approved: bool) -> bool {
+        self.shared.inbox.push_ctl(supervisor::Cmd::DraftResult {
+            plugin: id.to_string(),
+            draft,
+            approved,
+        })
     }
 
     pub fn settings_changed(&self, id: &str, json: String) -> bool {

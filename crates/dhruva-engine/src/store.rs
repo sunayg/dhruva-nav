@@ -1175,6 +1175,52 @@ impl Store {
         Ok(id)
     }
 
+    /// Save a whole new track in one transaction: the row, its points and
+    /// its length and count. An id that exists is refused (`InvalidInput`),
+    /// never replaced. `now` is the start time of a track whose points have
+    /// no times.
+    pub fn save_track(&self, t: &Track, now: DateTime<Utc>) -> Result<()> {
+        let key = t.id.to_string();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let taken: bool = tx
+            .query_row("SELECT 1 FROM tracks WHERE id = ?1", [&key], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        if taken {
+            return Err(EngineError::InvalidInput("that track id is in use".into()));
+        }
+        let started = t.points.iter().find_map(|p| p.time).unwrap_or(now);
+        let length_nm = path_length_nm(t.points.iter().map(|p| p.pos));
+        tx.execute(
+            "INSERT INTO tracks (id, name, started, length_nm, points)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                key,
+                t.name,
+                format_time(&started),
+                length_nm,
+                t.points.len() as i64
+            ],
+        )?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO track_points2 (track_id, lat, lon, time, segment)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for p in &t.points {
+                ins.execute(params![
+                    key,
+                    p.pos.lat,
+                    p.pos.lon,
+                    p.time.as_ref().map(format_time),
+                    p.segment
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Append one point and keep the track's length and count up to date,
     /// in one transaction. `NotFound` if the track does not exist. A track
     /// whose length is still NULL (made before schema v3) stays NULL: the

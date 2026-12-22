@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The drafts queue (plugin design §9.5, plan Task 12).
+//!
+//! A plugin (later an AI client) cannot change the route, the marks or the
+//! alarms. It can only *propose*: the proposal waits here as a draft until a
+//! person taps Approve. Then the engine makes the same call a tap would
+//! (`save_route`, `save_waypoint`, `save_track`).
+//!
+//! - A draft never changes once made. It carries a hash of what the app shows
+//!   (the data, the engine's summary, the note and the source name); approve
+//!   with another hash is refused, and the hash is checked again first.
+//! - The summary is written here, from the data. Whatever text the plugin
+//!   adds is the `note`, plain text of at most 300 characters, shown quoted.
+//! - Ids are the engine's. A plugin cannot choose the id of a route, a mark
+//!   or a track, so approving can never overwrite one that exists.
+//! - At most 20 drafts per source, 24 hours each, kept in memory only.
+//!
+//! The queue has its own small lock. It is never held together with the
+//! engine's `core` lock, and a plugin's proposal never takes `core`.
+
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use dhruva_core::{LatLon, distance_nm};
+use dhruva_plugin_protocol::{
+    DraftProposal, MAX_FEATURE_POINTS, MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, ProposedData,
+};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::engine::{Clock, Engine, EngineEvent};
+use crate::error::EngineError;
+use crate::model::{Route, Track, TrackPoint, Waypoint};
+use crate::plugins::PluginEvent;
+use crate::plugins::notices::cut_chars;
+use crate::plugins::services::strip_text;
+
+/// Most drafts waiting from one source.
+pub const MAX_PER_SOURCE: usize = 20;
+/// How long a draft waits.
+pub const LIFETIME_MS: i64 = 24 * 3600 * 1000;
+/// Longest note, in characters.
+pub const MAX_NOTE_CHARS: usize = 300;
+/// Most points in a proposed route or track.
+pub const MAX_POINTS: usize = MAX_FEATURE_POINTS;
+/// Most marks in one proposal.
+pub const MAX_MARKS: usize = MAX_MARKS_IN_BOX;
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+/// Who made a draft. Stage 6 adds `Ai(String)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftSource {
+    /// A plugin id.
+    Plugin(String),
+}
+
+impl DraftSource {
+    /// The plugin that made it, if it was one.
+    pub fn plugin(&self) -> Option<&str> {
+        match self {
+            DraftSource::Plugin(id) => Some(id),
+        }
+    }
+}
+
+/// What a draft would do. Stage 6 adds `ActivateRoute(Uuid)` and
+/// `ArmAnchor { at, radius_m }`, each with its own failure-path tests.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftData {
+    NewRoute(Route),
+    NewMarks(Vec<Waypoint>),
+    NewTrack(Track),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub id: Uuid,
+    pub source: DraftSource,
+    /// The plugin's name as shown (plain text).
+    pub source_name: String,
+    pub data: DraftData,
+    /// Plugin text, at most 300 characters, shown quoted.
+    pub note: Option<String>,
+    /// Written by the engine from `data`.
+    pub summary: String,
+    pub created_ms: i64,
+    /// Covers the data, summary, note and source name.
+    pub hash: [u8; 32],
+}
+
+// ------------------------------------------------------------ building
+
+fn core_pos(p: &dhruva_plugin_protocol::LatLon) -> std::result::Result<LatLon, String> {
+    if !p.lat_deg.is_finite() || !p.lon_deg.is_finite() {
+        return Err("a position is not a finite number".into());
+    }
+    if p.lat_deg.abs() > 90.0 || p.lon_deg.abs() > 180.0 {
+        return Err("a position is off the globe".into());
+    }
+    Ok(LatLon {
+        lat: p.lat_deg,
+        lon: p.lon_deg,
+    })
+}
+
+/// A name as it is shown: plain text, at most 200 characters, or `fallback`.
+fn clean_name(s: &str, fallback: &str) -> String {
+    let n = cut_chars(strip_text(s).trim(), MAX_LABEL_CHARS);
+    if n.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        n
+    }
+}
+
+fn clean_note(s: &Option<String>) -> Option<String> {
+    let n = cut_chars(&strip_text(s.as_deref()?), MAX_NOTE_CHARS);
+    if n.trim().is_empty() { None } else { Some(n) }
+}
+
+fn path_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
+    let mut total = 0.0;
+    let mut prev: Option<LatLon> = None;
+    for p in points {
+        if let Some(q) = prev {
+            total += distance_nm(q, p);
+        }
+        prev = Some(p);
+    }
+    total
+}
+
+/// The summary the person reads, from the data alone.
+pub fn summarise(data: &DraftData) -> String {
+    match data {
+        DraftData::NewRoute(r) => format!(
+            "New route \"{}\", {} {}, {:.1} nm",
+            r.name,
+            r.points.len().saturating_sub(1),
+            if r.points.len() == 2 { "leg" } else { "legs" },
+            path_nm(r.points.iter().map(|p| p.pos))
+        ),
+        DraftData::NewMarks(m) if m.len() == 1 => "1 new mark".to_string(),
+        DraftData::NewMarks(m) => format!("{} new marks", m.len()),
+        DraftData::NewTrack(t) => format!(
+            "New track \"{}\", {:.1} nm",
+            t.name,
+            path_nm(t.points.iter().map(|p| p.pos))
+        ),
+    }
+}
+
+/// Check a draft's data the way it is checked when it is made and again
+/// before it is applied.
+pub fn check(data: &DraftData) -> std::result::Result<(), String> {
+    let pos = |p: &LatLon| {
+        if p.lat.is_finite() && p.lon.is_finite() && p.lat.abs() <= 90.0 && p.lon.abs() <= 180.0 {
+            Ok(())
+        } else {
+            Err("a position is off the globe".to_string())
+        }
+    };
+    match data {
+        DraftData::NewRoute(r) => {
+            if r.points.len() < 2 {
+                return Err("a route needs at least 2 points".into());
+            }
+            if r.points.len() > MAX_POINTS {
+                return Err(format!("a route may have at most {MAX_POINTS} points"));
+            }
+            r.points.iter().try_for_each(|p| pos(&p.pos))
+        }
+        DraftData::NewMarks(m) => {
+            if m.is_empty() {
+                return Err("no marks were proposed".into());
+            }
+            if m.len() > MAX_MARKS {
+                return Err(format!("at most {MAX_MARKS} marks in one draft"));
+            }
+            m.iter().try_for_each(|w| pos(&w.pos))
+        }
+        DraftData::NewTrack(t) => {
+            if t.points.len() < 2 {
+                return Err("a track needs at least 2 points".into());
+            }
+            if t.points.len() > MAX_POINTS {
+                return Err(format!("a track may have at most {MAX_POINTS} points"));
+            }
+            t.points.iter().try_for_each(|p| pos(&p.pos))
+        }
+    }
+}
+
+/// Turn a plugin's proposal into engine data: plain-text names, positions
+/// checked, engine-made ids. A bad proposal is an error text for the plugin.
+pub(crate) fn build(
+    p: &DraftProposal,
+    now: DateTime<Utc>,
+) -> std::result::Result<(DraftData, Option<String>), String> {
+    let data = match &p.data {
+        ProposedData::NewRoute(r) => {
+            if r.points.len() > MAX_POINTS {
+                return Err(format!("a route may have at most {MAX_POINTS} points"));
+            }
+            let mut points = Vec::with_capacity(r.points.len());
+            for (i, q) in r.points.iter().enumerate() {
+                points.push(Waypoint {
+                    id: Uuid::new_v4(),
+                    name: format!("{:03}", i + 1),
+                    pos: core_pos(q)?,
+                    sym: None,
+                    note: None,
+                    created: None,
+                });
+            }
+            DraftData::NewRoute(Route {
+                id: Uuid::new_v4(),
+                name: clean_name(&r.name, "Route"),
+                points,
+            })
+        }
+        ProposedData::NewMarks(m) => {
+            if m.len() > MAX_MARKS {
+                return Err(format!("at most {MAX_MARKS} marks in one draft"));
+            }
+            let mut out = Vec::with_capacity(m.len());
+            for w in m {
+                // The plugin's id (empty in a proposal) is not used.
+                out.push(Waypoint {
+                    id: Uuid::new_v4(),
+                    name: clean_name(&w.name, "Mark"),
+                    pos: core_pos(&w.at)?,
+                    sym: None,
+                    note: None,
+                    created: Some(now),
+                });
+            }
+            DraftData::NewMarks(out)
+        }
+        ProposedData::NewTrack(t) => {
+            if t.points.len() > MAX_POINTS {
+                return Err(format!("a track may have at most {MAX_POINTS} points"));
+            }
+            let mut points = Vec::with_capacity(t.points.len());
+            for (ms, q) in &t.points {
+                points.push(TrackPoint {
+                    pos: core_pos(q)?,
+                    time: DateTime::from_timestamp_millis(*ms),
+                    segment: 0,
+                });
+            }
+            DraftData::NewTrack(Track {
+                id: Uuid::new_v4(),
+                name: clean_name(&t.name, "Track"),
+                points,
+            })
+        }
+    };
+    check(&data)?;
+    Ok((data, clean_note(&p.note)))
+}
+
+// ------------------------------------------------------------ the hash
+
+fn put(h: &mut Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
+}
+
+fn put_pos(h: &mut Sha256, p: LatLon) {
+    h.update(p.lat.to_bits().to_le_bytes());
+    h.update(p.lon.to_bits().to_le_bytes());
+}
+
+fn put_waypoint(h: &mut Sha256, w: &Waypoint) {
+    put(h, w.id.as_bytes());
+    put(h, w.name.as_bytes());
+    put_pos(h, w.pos);
+    put(h, w.sym.as_deref().unwrap_or("").as_bytes());
+    put(h, w.note.as_deref().unwrap_or("").as_bytes());
+    h.update(
+        w.created
+            .map_or(i64::MIN, |t| t.timestamp_millis())
+            .to_le_bytes(),
+    );
+}
+
+/// The hash of what the app shows. Every field is length-prefixed, so one
+/// field cannot run into the next.
+pub fn hash_of(
+    source: &DraftSource,
+    source_name: &str,
+    data: &DraftData,
+    note: &Option<String>,
+    summary: &str,
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    put(&mut h, b"dhruva-draft-1");
+    match source {
+        DraftSource::Plugin(id) => {
+            put(&mut h, b"plugin");
+            put(&mut h, id.as_bytes());
+        }
+    }
+    put(&mut h, source_name.as_bytes());
+    put(&mut h, summary.as_bytes());
+    match note {
+        Some(n) => {
+            put(&mut h, b"note");
+            put(&mut h, n.as_bytes());
+        }
+        None => put(&mut h, b"no note"),
+    }
+    match data {
+        DraftData::NewRoute(r) => {
+            put(&mut h, b"route");
+            put(&mut h, r.id.as_bytes());
+            put(&mut h, r.name.as_bytes());
+            h.update((r.points.len() as u64).to_le_bytes());
+            r.points.iter().for_each(|w| put_waypoint(&mut h, w));
+        }
+        DraftData::NewMarks(m) => {
+            put(&mut h, b"marks");
+            h.update((m.len() as u64).to_le_bytes());
+            m.iter().for_each(|w| put_waypoint(&mut h, w));
+        }
+        DraftData::NewTrack(t) => {
+            put(&mut h, b"track");
+            put(&mut h, t.id.as_bytes());
+            put(&mut h, t.name.as_bytes());
+            h.update((t.points.len() as u64).to_le_bytes());
+            for p in &t.points {
+                put_pos(&mut h, p.pos);
+                h.update(
+                    p.time
+                        .map_or(i64::MIN, |t| t.timestamp_millis())
+                        .to_le_bytes(),
+                );
+                h.update(p.segment.to_le_bytes());
+            }
+        }
+    }
+    h.finalize().into()
+}
+
+impl Draft {
+    /// The hash of this draft's contents as they are now.
+    pub fn compute_hash(&self) -> [u8; 32] {
+        hash_of(
+            &self.source,
+            &self.source_name,
+            &self.data,
+            &self.note,
+            &self.summary,
+        )
+    }
+}
+
+// ------------------------------------------------------------ the queue
+
+/// Why a draft was not queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddError {
+    /// The source already has 20 waiting.
+    TooMany,
+}
+
+struct Item {
+    seq: u64,
+    draft: Draft,
+}
+
+#[derive(Default)]
+struct Inner {
+    next_seq: u64,
+    items: Vec<Item>,
+}
+
+/// A draft taken out to be applied; `restore` puts it back if that fails.
+pub(crate) struct Taken {
+    seq: u64,
+    pub draft: Draft,
+}
+
+pub struct Drafts {
+    clock: Clock,
+    m: Mutex<Inner>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drafts {
+    pub fn new(clock: Clock) -> Self {
+        Drafts {
+            clock,
+            m: Mutex::new(Inner::default()),
+        }
+    }
+
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        (self.clock)()
+    }
+
+    /// Queue a draft. The engine's summary and hash are made here.
+    pub(crate) fn add(
+        &self,
+        source: DraftSource,
+        source_name: String,
+        data: DraftData,
+        note: Option<String>,
+    ) -> std::result::Result<Draft, AddError> {
+        let created_ms = self.now().timestamp_millis();
+        let summary = summarise(&data);
+        let hash = hash_of(&source, &source_name, &data, &note, &summary);
+        let mut g = lock(&self.m);
+        if g.items.iter().filter(|i| i.draft.source == source).count() >= MAX_PER_SOURCE {
+            return Err(AddError::TooMany);
+        }
+        let draft = Draft {
+            id: Uuid::new_v4(),
+            source,
+            source_name,
+            data,
+            note,
+            summary,
+            created_ms,
+            hash,
+        };
+        g.next_seq += 1;
+        let seq = g.next_seq;
+        g.items.push(Item {
+            seq,
+            draft: draft.clone(),
+        });
+        Ok(draft)
+    }
+
+    /// Drafts older than 24 hours leave the queue; they are returned so the
+    /// plugin can be told.
+    pub(crate) fn expire(&self) -> Vec<Draft> {
+        let now = self.now().timestamp_millis();
+        let mut g = lock(&self.m);
+        let mut gone = Vec::new();
+        let mut i = 0;
+        while i < g.items.len() {
+            if now.saturating_sub(g.items[i].draft.created_ms) >= LIFETIME_MS {
+                gone.push(g.items.remove(i).draft);
+            } else {
+                i += 1;
+            }
+        }
+        gone
+    }
+
+    /// Every draft, newest first.
+    pub fn list(&self) -> Vec<Draft> {
+        let g = lock(&self.m);
+        g.items.iter().rev().map(|i| i.draft.clone()).collect()
+    }
+
+    /// Take a draft out to apply it. The hash must be the one the person
+    /// saw, and the draft must still hash to it.
+    pub(crate) fn take(&self, id: Uuid, hash: [u8; 32]) -> Result<Taken> {
+        let mut g = lock(&self.m);
+        let at = g
+            .items
+            .iter()
+            .position(|i| i.draft.id == id)
+            .ok_or(EngineError::NotFound)?;
+        let d = &g.items[at].draft;
+        if d.hash != hash || d.compute_hash() != hash {
+            return Err(EngineError::InvalidInput("draft changed".into()));
+        }
+        let item = g.items.remove(at);
+        Ok(Taken {
+            seq: item.seq,
+            draft: item.draft,
+        })
+    }
+
+    /// The save failed: the draft goes back where it was.
+    pub(crate) fn restore(&self, t: Taken) {
+        let mut g = lock(&self.m);
+        let at = g.items.partition_point(|i| i.seq < t.seq);
+        g.items.insert(
+            at,
+            Item {
+                seq: t.seq,
+                draft: t.draft,
+            },
+        );
+    }
+
+    pub(crate) fn remove(&self, id: Uuid) -> Option<Draft> {
+        let mut g = lock(&self.m);
+        let at = g.items.iter().position(|i| i.draft.id == id)?;
+        Some(g.items.remove(at).draft)
+    }
+
+    /// A plugin was turned off, removed or reloaded: its drafts go.
+    pub(crate) fn drop_plugin(&self, plugin: &str) -> usize {
+        let mut g = lock(&self.m);
+        let before = g.items.len();
+        g.items.retain(|i| i.draft.source.plugin() != Some(plugin));
+        before - g.items.len()
+    }
+}
+
+// ------------------------------------------------------------ the Engine
+
+impl Engine {
+    /// The drafts waiting for a yes, newest first. Drafts older than 24 hours
+    /// are dropped first (and their plugins told).
+    pub fn drafts(&self) -> Vec<Draft> {
+        self.settle_expired_drafts();
+        self.drafts_queue().list()
+    }
+
+    /// Apply a draft, exactly as the person's tap would: `save_route`,
+    /// `save_waypoint` or `save_track`, with their checks. `hash` must be the
+    /// one of the draft the person saw, else `InvalidInput("draft changed")`.
+    /// If saving fails the error is returned and the draft stays. The plugin
+    /// that made it is told (if it is running).
+    pub fn approve_draft(&self, id: Uuid, hash: [u8; 32]) -> Result<()> {
+        self.settle_expired_drafts();
+        let queue = self.drafts_queue();
+        let taken = queue.take(id, hash)?;
+        let applied = check(&taken.draft.data)
+            .map_err(EngineError::InvalidInput)
+            .and_then(|()| self.apply_draft_data(&taken.draft.data));
+        match applied {
+            Ok(()) => {
+                self.draft_done(&taken.draft, true);
+                self.emit_engine(EngineEvent::DataChanged);
+                Ok(())
+            }
+            Err(e) => {
+                queue.restore(taken);
+                Err(e)
+            }
+        }
+    }
+
+    /// Dismiss a draft. The plugin that made it is told (if it is running).
+    pub fn dismiss_draft(&self, id: Uuid) -> Result<()> {
+        self.settle_expired_drafts();
+        let d = self
+            .drafts_queue()
+            .remove(id)
+            .ok_or(EngineError::NotFound)?;
+        self.draft_done(&d, false);
+        Ok(())
+    }
+
+    fn apply_draft_data(&self, data: &DraftData) -> Result<()> {
+        match data {
+            DraftData::NewRoute(r) => self.save_route(r),
+            DraftData::NewMarks(marks) => {
+                let mut saved = Vec::new();
+                for w in marks {
+                    if let Err(e) = self.save_waypoint(w) {
+                        // All or nothing: take back the ones saved.
+                        for s in saved {
+                            let _ = self.delete_waypoint(s);
+                        }
+                        return Err(e);
+                    }
+                    saved.push(w.id);
+                }
+                Ok(())
+            }
+            DraftData::NewTrack(t) => self.save_track(t),
+        }
+    }
+
+    /// A draft left the queue: tell the plugin and the app.
+    fn draft_done(&self, d: &Draft, approved: bool) {
+        if let (Some(plugin), Some(m)) = (d.source.plugin(), self.plugin_manager()) {
+            m.draft_result(plugin, d.id.to_string(), approved);
+        }
+        self.emit_engine(EngineEvent::Plugins(PluginEvent::DraftsChanged));
+    }
+
+    /// Drafts past their 24 hours are dropped and their plugins told
+    /// "not approved".
+    fn settle_expired_drafts(&self) {
+        let gone = self.drafts_queue().expire();
+        for d in &gone {
+            self.draft_done(d, false);
+        }
+    }
+}

@@ -14,7 +14,7 @@
 
 use dhruva_plugin_protocol::{
     DraftProposal, FromHost, Geometry, LatLon, MAX_FEATURE_POINTS, MAX_PANEL_DEPTH,
-    MAX_PANEL_NODES, Offers, PluginId, ProposedData, Request, UiKind, UiNode, tree_depth,
+    MAX_PANEL_NODES, Offers, PluginId, Request, UiKind, UiNode, tree_depth,
 };
 
 /// Why a message was refused (text for the log).
@@ -275,22 +275,12 @@ fn check_points(points: &[LatLon]) -> R {
     points.iter().try_for_each(|p| pos(p, "point"))
 }
 
-fn check_proposal(d: &DraftProposal) -> R {
-    // The note is cut to `MAX_NOTE_CHARS` when it is kept, not refused.
-    match &d.data {
-        ProposedData::NewRoute(r) => {
-            label(&r.name, "route name")?;
-            check_points(&r.points)
-        }
-        ProposedData::NewMarks(m) => m.iter().try_for_each(|m| {
-            label(&m.name, "mark name")?;
-            pos(&m.at, "mark")
-        }),
-        ProposedData::NewTrack(t) => {
-            label(&t.name, "track name")?;
-            t.points.iter().try_for_each(|(_, p)| pos(p, "track point"))
-        }
-    }
+fn check_proposal(_d: &DraftProposal) -> R {
+    // Nothing is refused here. A bad position, a wrong count or a long name
+    // is the plugin's mistake, not the host's: `drafts::build` answers the
+    // plugin with an error, and nobody is struck or killed for it. Counts
+    // are bounded by the decoder already.
+    Ok(())
 }
 
 /// A panel tree: depth first, before anything walks it.
@@ -634,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn proposed_routes_and_reads_have_finite_positions() {
+    fn reads_have_finite_positions_and_proposals_are_left_to_drafts() {
         let route = |p| {
             req(Request::Propose(DraftProposal {
                 data: ProposedData::NewRoute(RouteData {
@@ -645,7 +635,9 @@ mod tests {
             }))
         };
         assert!(check(&route(vec![ll(1.0, 1.0)]), owns).is_ok());
-        assert!(refused(&route(vec![ll(f64::NAN, 1.0)])));
+        // A bad proposal is the plugin's to be told (an error answer from
+        // `drafts::build`), not a reason to kill the host.
+        assert!(check(&route(vec![ll(f64::NAN, 1.0)]), owns).is_ok());
         assert!(refused(&req(Request::ReadVariation(ll(0.0, f64::NAN)))));
         assert!(refused(&req(Request::ReadMarksInBox {
             south_deg: f64::NAN,

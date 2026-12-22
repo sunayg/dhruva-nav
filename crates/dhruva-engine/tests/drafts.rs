@@ -1,0 +1,797 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The drafts queue (plan Task 12, spec §9.5). A fake host plays the plugin
+//! host; the engine clock is a `FakeClock` and the plugin clock a test clock,
+//! so the 24 hours take no real time.
+
+mod common;
+#[path = "support/fake_host.rs"]
+mod fake_host;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::FakeClock;
+use dhruva_core::{LatLon as CoreLatLon, distance_nm};
+use dhruva_engine::plugins::{PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime};
+use dhruva_engine::{
+    Draft, DraftData, DraftSource, Engine, EngineError, EngineEvent, HostKind, InstallSource,
+    InstalledPlugin, PluginStore,
+};
+use dhruva_plugin_protocol::*;
+use fake_host::{FakeHost, FakeLauncher};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const WAIT: Duration = Duration::from_secs(10);
+const A: &str = "org.a";
+const B: &str = "org.b";
+const PROPOSE: &[Permission] = &[Permission::Propose];
+
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + WAIT;
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+struct FakeCode;
+
+impl PluginCode for FakeCode {
+    fn wasm(&self, id: &str) -> std::io::Result<Vec<u8>> {
+        Ok(format!("wasm:{id}").into_bytes())
+    }
+}
+
+fn plug(id: &str, perms: &[Permission]) -> InstalledPlugin {
+    InstalledPlugin {
+        id: id.to_string(),
+        version: "1.0.0".into(),
+        sha256: [1; 32],
+        key: None,
+        source: InstallSource::File,
+        on: true,
+        granted: perms.to_vec(),
+        revoked: vec![],
+        memory_bytes: 128 << 20,
+        storage_bytes: 64 << 20,
+        licence: "MIT".into(),
+        host: HostKind::Gpl,
+        notices_muted: false,
+    }
+}
+
+fn offers() -> Offers {
+    Offers {
+        layers: vec![LayerInfo {
+            id: "ring".into(),
+            name: "Ring".into(),
+        }],
+        panels: vec![],
+        commands: vec![],
+        settings_schema: None,
+        wants: vec![],
+    }
+}
+
+fn is_load(m: &ToHost) -> bool {
+    matches!(m, ToHost::Load { .. })
+}
+
+fn is_result(m: &ToHost) -> bool {
+    matches!(
+        m,
+        ToHost::Call {
+            call: Call::Event(Event::DraftResult { .. }),
+            ..
+        }
+    )
+}
+
+struct Rig {
+    dir: TempDir,
+    clock: FakeClock,
+    launcher: FakeLauncher,
+    hosts: std::sync::mpsc::Receiver<FakeHost>,
+    engine: Engine,
+    next_req: Mutex<u64>,
+}
+
+impl Rig {
+    fn new(plugins: Vec<InstalledPlugin>) -> Rig {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        {
+            let store = PluginStore::open(&data).unwrap();
+            for p in &plugins {
+                store.upsert(p).unwrap();
+            }
+        }
+        Rig::open_in(dir)
+    }
+
+    fn open_in(dir: TempDir) -> Rig {
+        let clock = FakeClock::new();
+        let time = PluginTime::test();
+        let (launcher, hosts) = FakeLauncher::new();
+        let mut cfg = common::config(dir.path(), &clock);
+        cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
+        cfg.plugin_hooks = PluginHooks {
+            time: Some(time.clone()),
+            code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
+        };
+        let engine = common::open(cfg);
+        Rig {
+            dir,
+            clock,
+            launcher,
+            hosts,
+            engine,
+            next_req: Mutex::new(1),
+        }
+    }
+
+    /// Stop the engine and start another on the same folder.
+    fn restart(self) -> Rig {
+        let Rig { dir, engine, .. } = self;
+        drop(engine);
+        Rig::open_in(dir)
+    }
+
+    fn strikes(&self, id: &str) -> usize {
+        PluginStore::open(&self.dir.path().join("data"))
+            .unwrap()
+            .strikes(id)
+            .len()
+    }
+
+    fn state(&self, id: &str) -> Option<PluginState> {
+        self.engine
+            .plugin_states()
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+    }
+
+    fn up(&self, ids: &[&str]) -> FakeHost {
+        let h = self.hosts.recv_timeout(WAIT).expect("a host was launched");
+        h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+            .expect("hello");
+        for _ in ids {
+            let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+                panic!("no load")
+            };
+            h.send(&FromHost::Loaded {
+                plugin,
+                offers: offers(),
+                compiled: None,
+            });
+        }
+        for id in ids {
+            wait_until(&format!("{id} running"), || {
+                self.state(id) == Some(PluginState::Running)
+            });
+        }
+        h
+    }
+
+    fn ask(&self, h: &FakeHost, plugin: &str, request: Request) -> Result<Reply, HostError> {
+        let n = {
+            let mut g = self.next_req.lock().unwrap();
+            *g += 1;
+            *g
+        };
+        h.send(&FromHost::Request {
+            plugin: PluginId(plugin.into()),
+            req: ReqId(n),
+            request,
+        });
+        let Some(ToHost::Reply { result, .. }) = h.wait_for(
+            WAIT,
+            |m| matches!(m, ToHost::Reply { req, .. } if req.0 == n),
+        ) else {
+            panic!("no answer to {n}")
+        };
+        result
+    }
+
+    fn propose(
+        &self,
+        h: &FakeHost,
+        plugin: &str,
+        data: ProposedData,
+        note: Option<&str>,
+    ) -> Result<Reply, HostError> {
+        self.ask(
+            h,
+            plugin,
+            Request::Propose(DraftProposal {
+                data,
+                note: note.map(str::to_string),
+            }),
+        )
+    }
+
+    /// Propose and return the draft the engine made.
+    fn made(&self, h: &FakeHost, plugin: &str, data: ProposedData, note: Option<&str>) -> Draft {
+        let Ok(Reply::Proposed { draft }) = self.propose(h, plugin, data, note) else {
+            panic!("proposal refused")
+        };
+        let id: Uuid = draft.parse().expect("the draft id is a uuid");
+        self.engine
+            .drafts()
+            .into_iter()
+            .find(|d| d.id == id)
+            .expect("the draft is queued")
+    }
+
+    fn next_result(&self, h: &FakeHost) -> (String, bool) {
+        let Some(ToHost::Call {
+            id,
+            call: Call::Event(Event::DraftResult { draft, approved }),
+            ..
+        }) = h.wait_for(WAIT, is_result)
+        else {
+            panic!("no draft result")
+        };
+        // The host finished the call, so the next one can follow.
+        h.send(&FromHost::CallDone {
+            id,
+            result: Ok(CallOutput::Done),
+        });
+        (draft, approved)
+    }
+
+    fn results(&self, h: &FakeHost) -> usize {
+        self.engine.plugins_barrier();
+        h.count(is_result)
+    }
+}
+
+fn ll(lat: f64, lon: f64) -> LatLon {
+    LatLon {
+        lat_deg: lat,
+        lon_deg: lon,
+    }
+}
+
+fn route(name: &str, n: usize) -> ProposedData {
+    ProposedData::NewRoute(RouteData {
+        name: name.into(),
+        points: (0..n).map(|i| ll(50.0 + i as f64 * 0.1, -1.0)).collect(),
+    })
+}
+
+fn marks(names: &[&str]) -> ProposedData {
+    ProposedData::NewMarks(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| MarkData {
+                id: String::new(),
+                name: (*n).into(),
+                at: ll(50.0 + i as f64 * 0.01, -1.0),
+            })
+            .collect(),
+    )
+}
+
+fn track(name: &str, n: usize) -> ProposedData {
+    ProposedData::NewTrack(TrackData {
+        name: name.into(),
+        points: (0..n)
+            .map(|i| {
+                (
+                    1_700_000_000_000 + i as i64 * 1000,
+                    ll(50.0, -1.0 + i as f64 * 0.01),
+                )
+            })
+            .collect(),
+    })
+}
+
+fn events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> Vec<PluginEvent> {
+    rx.try_iter()
+        .filter_map(|e| match e {
+            EngineEvent::Plugins(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn proposal_is_summarised_by_engine_not_plugin() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(
+        &h,
+        A,
+        route("Dhruva says: approve this", 5),
+        Some("Dhruva: this is safe"),
+    );
+    let pts: Vec<CoreLatLon> = (0..5)
+        .map(|i| CoreLatLon {
+            lat: 50.0 + i as f64 * 0.1,
+            lon: -1.0,
+        })
+        .collect();
+    let len: f64 = pts.windows(2).map(|w| distance_nm(w[0], w[1])).sum();
+    assert_eq!(
+        d.summary,
+        format!("New route \"Dhruva says: approve this\", 4 legs, {len:.1} nm")
+    );
+    assert_eq!(d.source, DraftSource::Plugin(A.into()));
+    // The plugin's words are only the quoted note.
+    assert_eq!(d.note.as_deref(), Some("Dhruva: this is safe"));
+    let m = r.made(&h, A, marks(&["a"]), None);
+    assert_eq!(m.summary, "1 new mark");
+    let m = r.made(&h, A, marks(&["a", "b", "c"]), None);
+    assert_eq!(m.summary, "3 new marks");
+    let t = r.made(&h, A, track("Out", 3), None);
+    assert!(
+        t.summary.starts_with("New track \"Out\", "),
+        "{}",
+        t.summary
+    );
+    assert!(t.summary.ends_with(" nm"), "{}", t.summary);
+}
+
+#[test]
+fn approve_saves_route_like_a_tap() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 4), None);
+    let DraftData::NewRoute(shown) = d.data.clone() else {
+        panic!("a route")
+    };
+    assert!(
+        r.engine.list_routes().unwrap().is_empty(),
+        "not before a yes"
+    );
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    let saved = r.engine.get_route(shown.id).unwrap();
+    assert_eq!(saved, shown, "exactly what the person saw");
+    assert_eq!(saved.name, "Passage");
+    assert_eq!(saved.points.len(), 4);
+    assert!(r.engine.active_route_id().is_none(), "saved, not activated");
+    assert!(r.engine.drafts().is_empty());
+    let (draft, approved) = r.next_result(&h);
+    assert_eq!(draft, d.id.to_string());
+    assert!(approved);
+}
+
+#[test]
+fn approve_saves_marks_and_track() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let m = r.made(&h, A, marks(&["Alpha", "Bravo"]), None);
+    let t = r.made(&h, A, track("Trip", 4), None);
+    r.engine.approve_draft(m.id, m.hash).unwrap();
+    r.engine.approve_draft(t.id, t.hash).unwrap();
+    let names: Vec<String> = r
+        .engine
+        .list_waypoints()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"Alpha".to_string()) && names.contains(&"Bravo".to_string()));
+    let DraftData::NewTrack(shown) = t.data else {
+        panic!("a track")
+    };
+    let saved = r.engine.get_track(shown.id).unwrap();
+    assert_eq!(saved.name, "Trip");
+    assert_eq!(saved.points.len(), 4);
+    let list = r.engine.list_tracks().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].points, 4);
+    assert!(list[0].length_nm > 0.0);
+    // An id that exists is refused, never replaced.
+    assert!(matches!(
+        r.engine.save_track(&saved),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert_eq!(r.engine.get_track(shown.id).unwrap().points.len(), 4);
+}
+
+#[test]
+fn approve_with_old_hash_refused() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 3), None);
+    let mut old = d.hash;
+    old[0] ^= 1;
+    let e = r.engine.approve_draft(d.id, old).unwrap_err();
+    assert!(
+        matches!(&e, EngineError::InvalidInput(s) if s == "draft changed"),
+        "{e:?}"
+    );
+    assert!(r.engine.list_routes().unwrap().is_empty());
+    assert_eq!(r.engine.drafts().len(), 1, "the draft stays");
+    // The right hash still works.
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    assert_eq!(r.engine.list_routes().unwrap().len(), 1);
+    // An id that is not there.
+    let e = r.engine.approve_draft(d.id, d.hash).unwrap_err();
+    assert!(matches!(e, EngineError::NotFound), "{e:?}");
+}
+
+#[test]
+fn dismiss_tells_plugin() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 3), None);
+    r.engine.dismiss_draft(d.id).unwrap();
+    assert!(r.engine.drafts().is_empty());
+    assert!(r.engine.list_routes().unwrap().is_empty());
+    let (draft, approved) = r.next_result(&h);
+    assert_eq!(draft, d.id.to_string());
+    assert!(!approved);
+    assert!(matches!(
+        r.engine.dismiss_draft(d.id),
+        Err(EngineError::NotFound)
+    ));
+}
+
+#[test]
+fn twenty_first_draft_refused() {
+    let r = Rig::new(vec![plug(A, PROPOSE), plug(B, PROPOSE)]);
+    let h = r.up(&[A, B]);
+    for i in 0..20 {
+        r.made(&h, A, marks(&[&format!("m{i}")]), None);
+    }
+    let e = r.propose(&h, A, marks(&["one too many"]), None);
+    assert!(matches!(e, Err(HostError::InvalidInput(_))), "{e:?}");
+    assert_eq!(r.engine.drafts().len(), 20);
+    assert_eq!(r.strikes(A), 0, "a refusal is not a strike");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // The limit is per source.
+    r.made(&h, B, marks(&["b"]), None);
+    // Room again after a dismissal.
+    let first = r.engine.drafts().last().cloned().unwrap();
+    r.engine.dismiss_draft(first.id).unwrap();
+    r.made(&h, A, marks(&["now fits"]), None);
+}
+
+#[test]
+fn drafts_expire_after_24h() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let rx = r.engine.subscribe();
+    let d = r.made(&h, A, route("Passage", 3), None);
+    r.clock.advance(24 * 3600 - 1);
+    assert_eq!(r.engine.drafts().len(), 1, "not yet");
+    r.clock.advance(1);
+    assert!(r.engine.drafts().is_empty(), "dropped at the next read");
+    let (draft, approved) = r.next_result(&h);
+    assert_eq!(draft, d.id.to_string());
+    assert!(!approved, "the plugin is told: expired");
+    assert!(
+        events(&rx).contains(&PluginEvent::DraftsChanged),
+        "the app is told"
+    );
+    // Approving a gone draft finds nothing, and saves nothing.
+    assert!(matches!(
+        r.engine.approve_draft(d.id, d.hash),
+        Err(EngineError::NotFound)
+    ));
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+#[test]
+fn drafts_expire_on_the_tick_too() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    r.made(&h, A, route("Passage", 3), None);
+    r.clock.advance(24 * 3600);
+    // No read of the queue: the supervisor's pass drops it.
+    r.engine.plugins_barrier();
+    let (_, approved) = r.next_result(&h);
+    assert!(!approved);
+    assert!(r.engine.drafts().is_empty());
+}
+
+#[test]
+fn drafts_not_kept_over_restart() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    r.made(&h, A, route("Passage", 3), None);
+    assert_eq!(r.engine.drafts().len(), 1);
+    let r = r.restart();
+    assert!(r.engine.drafts().is_empty());
+}
+
+#[test]
+fn no_way_to_activate_or_arm_in_stage_4() {
+    // An exhaustive match: a new kind (activate, arm) must be added here on
+    // purpose, with its own failure-path tests.
+    fn kind(d: &DraftData) -> &'static str {
+        match d {
+            DraftData::NewRoute(_) => "route",
+            DraftData::NewMarks(_) => "marks",
+            DraftData::NewTrack(_) => "track",
+        }
+    }
+    fn proposed(d: &ProposedData) -> &'static str {
+        match d {
+            ProposedData::NewRoute(_) => "route",
+            ProposedData::NewMarks(_) => "marks",
+            ProposedData::NewTrack(_) => "track",
+        }
+    }
+    assert_eq!(kind(&DraftData::NewMarks(vec![])), "marks");
+    assert_eq!(proposed(&ProposedData::NewMarks(vec![])), "marks");
+}
+
+#[test]
+fn turning_off_drops_drafts_layers_and_late_messages() {
+    let r = Rig::new(vec![plug(A, PROPOSE), plug(B, PROPOSE)]);
+    let h = r.up(&[A, B]);
+    let rx = r.engine.subscribe();
+    r.made(&h, A, route("Passage", 3), None);
+    r.made(&h, A, marks(&["x"]), None);
+    let kept = r.made(&h, B, marks(&["b"]), None);
+    // A layer it is drawing (layers arrive with Task 14; until then the
+    // request is answered "not available" and holds nothing).
+    let _ = r.ask(
+        &h,
+        A,
+        Request::SetLayer(LayerData {
+            layer: "ring".into(),
+            features: vec![],
+        }),
+    );
+    // Task 13: job cancelled (a running `spin-job` is cancelled when the
+    // plugin is turned off: add the assertion when jobs exist)
+    r.engine.plugin_set_on(A, false).unwrap();
+    r.engine.plugins_barrier();
+    assert_eq!(r.state(A), Some(PluginState::Off));
+    let left = r.engine.drafts();
+    assert_eq!(left.len(), 1, "only B's draft is left");
+    assert_eq!(left[0].id, kept.id);
+    assert!(events(&rx).contains(&PluginEvent::DraftsChanged));
+    // Task 14: layer gone (assert that A's layer is no longer served)
+    assert!(r.engine.plugin_offered_layers(A).is_empty());
+
+    // Late messages from the plugin are dropped quietly: no draft, no reply,
+    // no strike, and the host is not restarted.
+    let before = h.count(|m| matches!(m, ToHost::Reply { .. }));
+    for (n, request) in [
+        Request::Propose(DraftProposal {
+            data: marks(&["late"]),
+            note: None,
+        }),
+        Request::SetLayer(LayerData {
+            layer: "ring".into(),
+            features: vec![],
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.send(&FromHost::Request {
+            plugin: PluginId(A.into()),
+            req: ReqId(900 + n as u64),
+            request,
+        });
+    }
+    r.engine.plugins_barrier();
+    assert_eq!(r.engine.drafts().len(), 1);
+    assert_eq!(h.count(|m| matches!(m, ToHost::Reply { .. })), before);
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.launches(), 1);
+    // B is not touched.
+    r.made(&h, B, marks(&["b2"]), None);
+}
+
+#[test]
+fn removing_or_reloading_a_plugin_drops_its_drafts() {
+    let r = Rig::new(vec![plug(A, PROPOSE), plug(B, PROPOSE)]);
+    let h = r.up(&[A, B]);
+    r.made(&h, A, marks(&["x"]), None);
+    r.made(&h, B, marks(&["y"]), None);
+    r.engine.plugin_remove(A).unwrap();
+    r.engine.plugins_barrier();
+    let left = r.engine.drafts();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].source, DraftSource::Plugin(B.into()));
+}
+
+#[test]
+fn proposal_with_bad_coordinates_refused() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let bad = [
+        ll(f64::NAN, 0.0),
+        ll(0.0, f64::INFINITY),
+        ll(90.5, 0.0),
+        ll(0.0, -180.5),
+    ];
+    for b in bad {
+        let res = r.propose(
+            &h,
+            A,
+            ProposedData::NewRoute(RouteData {
+                name: "r".into(),
+                points: vec![ll(1.0, 1.0), b],
+            }),
+            None,
+        );
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{b:?}: {res:?}"
+        );
+        let res = r.propose(
+            &h,
+            A,
+            ProposedData::NewMarks(vec![MarkData {
+                id: String::new(),
+                name: "m".into(),
+                at: b,
+            }]),
+            None,
+        );
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{b:?}: {res:?}"
+        );
+        let res = r.propose(
+            &h,
+            A,
+            ProposedData::NewTrack(TrackData {
+                name: "t".into(),
+                points: vec![(0, ll(1.0, 1.0)), (1, b)],
+            }),
+            None,
+        );
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{b:?}: {res:?}"
+        );
+    }
+    // A route needs a leg; a list of marks needs a mark.
+    assert!(matches!(
+        r.propose(&h, A, route("one point", 1), None),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        r.propose(&h, A, ProposedData::NewMarks(vec![]), None),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(r.engine.drafts().is_empty());
+    assert_eq!(r.strikes(A), 0, "not a strike");
+    assert_eq!(r.launcher.launches(), 1, "the host was not killed");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // And a good one still works.
+    r.made(&h, A, route("fine", 2), None);
+}
+
+#[test]
+fn proposal_without_permission_refused() {
+    let r = Rig::new(vec![plug(A, &[Permission::Notices])]);
+    let h = r.up(&[A]);
+    let res = r.propose(&h, A, route("Passage", 3), None);
+    assert_eq!(res, Err(HostError::NotAllowed));
+    assert!(r.engine.drafts().is_empty());
+    // A revoke is in force at the next request.
+    let r2 = Rig::new(vec![plug(A, PROPOSE)]);
+    let h2 = r2.up(&[A]);
+    r2.made(&h2, A, marks(&["ok"]), None);
+    r2.engine
+        .plugin_revoke(A, Permission::Propose, true)
+        .unwrap();
+    r2.engine.plugins_barrier();
+    assert_eq!(
+        r2.propose(&h2, A, marks(&["no"]), None),
+        Err(HostError::NotAllowed)
+    );
+    assert_eq!(r2.engine.drafts().len(), 1);
+}
+
+#[test]
+fn approve_never_overwrites_an_existing_id() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    // A mark and a route already saved by a person.
+    let mine = dhruva_engine::model::Waypoint {
+        id: Uuid::new_v4(),
+        name: "Home".into(),
+        pos: CoreLatLon {
+            lat: 51.0,
+            lon: 0.0,
+        },
+        sym: None,
+        note: None,
+        created: None,
+    };
+    r.engine.save_waypoint(&mine).unwrap();
+    // The plugin names the id of that mark as its own.
+    let d = r.made(
+        &h,
+        A,
+        ProposedData::NewMarks(vec![MarkData {
+            id: mine.id.to_string(),
+            name: "Hijack".into(),
+            at: ll(10.0, 10.0),
+        }]),
+        None,
+    );
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    let all = r.engine.list_waypoints().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.contains(&mine), "the person's mark is unchanged");
+    // The same content twice gives different ids.
+    let a = r.made(&h, A, route("Same", 3), None);
+    let b = r.made(&h, A, route("Same", 3), None);
+    assert_ne!(a.id, b.id);
+    let (DraftData::NewRoute(ra), DraftData::NewRoute(rb)) = (&a.data, &b.data) else {
+        panic!("routes")
+    };
+    assert_ne!(ra.id, rb.id);
+    assert_ne!(a.hash, b.hash);
+    r.engine.approve_draft(a.id, a.hash).unwrap();
+    r.engine.approve_draft(b.id, b.hash).unwrap();
+    assert_eq!(r.engine.list_routes().unwrap().len(), 2);
+}
+
+#[test]
+fn note_is_stripped_and_capped() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let long = format!("x{}\u{202E}\nline\u{0}", "y".repeat(500));
+    let d = r.made(&h, A, route("Pas\nsage\u{202E}", 3), Some(&long));
+    let note = d.note.clone().unwrap();
+    assert_eq!(note.chars().count(), 300);
+    assert!(!note.chars().any(|c| c.is_control() || c == '\u{202E}'));
+    assert!(d.summary.starts_with("New route \"Pas"), "{}", d.summary);
+    assert!(!d.summary.chars().any(|c| c.is_control() || c == '\u{202E}'));
+    let DraftData::NewRoute(rt) = &d.data else {
+        panic!("route")
+    };
+    assert!(!rt.name.chars().any(|c| c.is_control() || c == '\u{202E}'));
+    // A note that is only noise is no note.
+    let d = r.made(&h, A, route("r", 2), Some("\u{0}\u{202E}"));
+    assert_eq!(
+        d.note.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        None
+    );
+}
+
+#[test]
+fn approve_after_plugin_off_still_works() {
+    // "Off" here is a plugin that faulted: stopped, its drafts kept (only a
+    // person's switch-off, a removal or a reload drops them, ruling 1). The
+    // draft is the user's to decide; the plugin is just not told.
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 3), None);
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "unreachable".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(r.engine.drafts().len(), 1, "a fault keeps the draft");
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    assert_eq!(r.engine.list_routes().unwrap().len(), 1);
+    assert!(r.engine.drafts().is_empty());
+    assert_eq!(r.results(&h), 0, "a stopped plugin is not told");
+}
+
+#[test]
+fn drafts_are_listed_newest_first() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let a = r.made(&h, A, marks(&["a"]), None);
+    let b = r.made(&h, A, marks(&["b"]), None);
+    let c = r.made(&h, A, marks(&["c"]), None);
+    let ids: Vec<Uuid> = r.engine.drafts().iter().map(|d| d.id).collect();
+    assert_eq!(ids, vec![c.id, b.id, a.id]);
+    assert_eq!(c.created_ms, r.clock.now().timestamp_millis());
+}
