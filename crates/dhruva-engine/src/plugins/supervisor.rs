@@ -37,6 +37,16 @@ use crate::position::FixSource;
 /// Most messages from hosts waiting for the supervisor. A reader that finds
 /// it full waits: that slows only that host.
 pub(crate) const INBOX_HOST_CAP: usize = 512;
+/// Most bytes (see [`msg_cost`]) waiting from hosts. One decoded message can
+/// use many times its wire size, so a count alone is no bound. 32 MiB keeps
+/// the inbox well inside the 128 MiB (64 MiB on Android) engine budget of
+/// spec §6.6, with room for the plugins' own queues. A message bigger than
+/// this is taken when the inbox is empty, so it never waits for ever.
+pub(crate) const INBOX_HOST_BYTES: usize = 32 << 20;
+/// Decoded memory is estimated at this many times the wire size (strings and
+/// numbers decode at about 1 to 3 times; the protocol's own worst case is 24
+/// times, but only for shapes the checks below refuse).
+const COST_FACTOR: usize = 4;
 /// Most control commands waiting.
 pub(crate) const INBOX_CTL_CAP: usize = 256;
 
@@ -50,6 +60,11 @@ const UNCLEAR_TO_TURN_ALL_OFF: usize = 5;
 const LOADING_DEATHS_FOR_SAFE_START: u32 = 3;
 /// Requests a plugin may make while it is still loading.
 const HELD_MAX: usize = 64;
+/// Most bytes (see [`msg_cost`]) of such requests held for one plugin: 8 MiB,
+/// so a host that never says `Loaded` cannot make the engine hold more than
+/// that for each plugin during the 180 s load time-out. Over it is a bad
+/// message.
+const HELD_BYTES: usize = 8 << 20;
 /// Events waiting for one plugin (spec §6.6).
 const QUEUE_MAX: usize = 64;
 /// Calls from one plugin to the engine per second (spec §6.6).
@@ -97,6 +112,8 @@ pub(crate) enum HostInput {
         kind: HostKind,
         conn_gen: u64,
         msg: Box<FromHost>,
+        /// Estimated memory of `msg` ([`msg_cost`]).
+        cost: usize,
     },
     /// The stream held something that is not a message.
     Bad {
@@ -112,6 +129,23 @@ pub(crate) enum HostInput {
     },
 }
 
+impl HostInput {
+    fn cost(&self) -> usize {
+        match self {
+            HostInput::Msg { cost, .. } => *cost,
+            _ => 0,
+        }
+    }
+}
+
+/// Estimated memory of a decoded message: its wire size times
+/// [`COST_FACTOR`].
+fn msg_cost(m: &FromHost) -> usize {
+    postcard::experimental::serialized_size(m)
+        .unwrap_or(MAX_FRAME_BYTES as usize)
+        .saturating_mul(COST_FACTOR)
+}
+
 pub(crate) enum Next {
     Host(HostInput),
     Ctl(Cmd),
@@ -123,6 +157,7 @@ pub(crate) enum Next {
 #[derive(Default)]
 struct Q {
     host: VecDeque<HostInput>,
+    host_bytes: usize,
     ctl: VecDeque<Cmd>,
     wake: bool,
     closed: bool,
@@ -148,12 +183,17 @@ impl Inbox {
     /// closed.
     pub fn push_host(&self, h: HostInput) -> bool {
         let mut q = lock(&self.q);
-        while q.host.len() >= INBOX_HOST_CAP && !q.closed {
+        let cost = h.cost();
+        while (q.host.len() >= INBOX_HOST_CAP
+            || (!q.host.is_empty() && q.host_bytes.saturating_add(cost) > INBOX_HOST_BYTES))
+            && !q.closed
+        {
             q = self.not_full.wait(q).unwrap_or_else(|e| e.into_inner());
         }
         if q.closed {
             return false;
         }
+        q.host_bytes += cost;
         q.host.push_back(h);
         self.not_empty.notify_one();
         true
@@ -198,7 +238,8 @@ impl Inbox {
                 return Next::Ctl(c);
             }
             if let Some(h) = q.host.pop_front() {
-                self.not_full.notify_one();
+                q.host_bytes = q.host_bytes.saturating_sub(h.cost());
+                self.not_full.notify_all();
                 return Next::Host(h);
             }
             if q.wake {
@@ -270,6 +311,7 @@ struct Plug {
     load_sent_at: Option<Duration>,
     /// Requests made during init, answered once `Loaded` arrives.
     held: VecDeque<(ReqId, Request)>,
+    held_bytes: usize,
     inflight: Option<CallId>,
     queue: PQueue,
     rate_start: Option<Duration>,
@@ -286,6 +328,7 @@ impl Plug {
             offers: None,
             load_sent_at: None,
             held: VecDeque::new(),
+            held_bytes: 0,
             inflight: None,
             queue: PQueue::default(),
             rate_start: None,
@@ -333,6 +376,7 @@ impl Plug {
         self.offers = None;
         self.load_sent_at = None;
         self.held.clear();
+        self.held_bytes = 0;
         self.inflight = None;
         self.queue = PQueue::default();
         self.last_fix_sent = None;
@@ -867,14 +911,9 @@ impl Sup {
             .iter()
             .filter(|(id, _)| self.plugs.get(id).is_some_and(|p| p.kind() == kind))
             .max_by_key(|(_, b)| *b)
-            .map(|(id, _)| id.clone())
-            .or_else(|| {
-                self.plugs
-                    .iter()
-                    .filter(|(_, p)| live(p))
-                    .max_by_key(|(_, p)| p.info.memory_bytes)
-                    .map(|(id, _)| id.clone())
-            });
+            .map(|(id, _)| id.clone());
+        // No report per plugin (production has none): nobody is struck. The
+        // manifest cap says nothing about who used the memory.
         eprintln!(
             "dhruva: the plugin host uses {} MiB, over its budget of {} MiB; stopping it",
             m.total_bytes >> 20,
@@ -1053,13 +1092,14 @@ impl Sup {
                 kind,
                 conn_gen,
                 msg,
+                cost,
             } => {
                 if self.slots[si(kind)].conn.as_ref().map(|c| c.conn_gen) != Some(conn_gen)
                     || self.slots[si(kind)].closing
                 {
                     return;
                 }
-                self.on_msg(kind, *msg, now);
+                self.on_msg(kind, *msg, cost, now);
             }
             HostInput::Bad {
                 kind,
@@ -1093,7 +1133,7 @@ impl Sup {
         self.kill_host(kind, Cause::Bad(owned));
     }
 
-    fn on_msg(&mut self, kind: HostKind, msg: FromHost, now: Duration) {
+    fn on_msg(&mut self, kind: HostKind, msg: FromHost, cost: usize, now: Duration) {
         if !self.slots[si(kind)].hello {
             match msg {
                 FromHost::Hello { version } => self.on_hello(kind, version, now),
@@ -1141,7 +1181,7 @@ impl Sup {
                 plugin,
                 req,
                 request,
-            } => self.on_request(kind, &plugin.0, req, request, now),
+            } => self.on_request(kind, &plugin.0, req, request, cost, now),
         }
     }
 
@@ -1212,6 +1252,7 @@ impl Sup {
             {
                 p.queue.colour = Some(m);
             }
+            p.held_bytes = 0;
             std::mem::take(&mut p.held)
         };
         self.set_state(id, PluginState::Running);
@@ -1255,11 +1296,17 @@ impl Sup {
         let owner = self
             .plugs
             .iter_mut()
-            .find(|(_, p)| p.inflight == Some(id))
+            .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
                 pid.clone()
             });
+        // A host answers only calls it was given. A call of the other host is
+        // not ours to clear: that host is lying.
+        if owner.is_none() && self.plugs.values().any(|p| p.inflight == Some(id)) {
+            self.bad_message(kind, None, "an answer for another host's call");
+            return;
+        }
         match owner {
             Some(pid) => {
                 if let Err(text) = result {
@@ -1639,6 +1686,7 @@ impl Sup {
         id: &str,
         req: ReqId,
         request: Request,
+        cost: usize,
         now: Duration,
     ) {
         let Some(p) = self.plugs.get_mut(id) else {
@@ -1646,10 +1694,11 @@ impl Sup {
         };
         match p.state {
             PluginState::Starting if p.load_sent_at.is_some() => {
-                if p.held.len() >= HELD_MAX {
+                if p.held.len() >= HELD_MAX || p.held_bytes.saturating_add(cost) > HELD_BYTES {
                     self.bad_message(kind, Some(id), "too many requests while loading");
                     return;
                 }
+                p.held_bytes += cost;
                 p.held.push_back((req, request));
             }
             PluginState::Running => self.answer(kind, id, req, request, now),
@@ -1768,10 +1817,12 @@ fn reader_loop(
     loop {
         match read_frame_no_fds::<FromHost>(&stream) {
             Ok(msg) => {
+                let cost = msg_cost(&msg);
                 let input = HostInput::Msg {
                     kind,
                     conn_gen,
                     msg: Box::new(msg),
+                    cost,
                 };
                 if !shared.inbox.push_host(input) {
                     return;
@@ -1825,5 +1876,42 @@ mod tests {
         // An hour with no death: back to the start.
         assert_eq!(b.on_death(s(10 + 3599 + 3600)), s(1));
         assert_eq!(b.on_death(s(10 + 3599 + 3600 + 1)), s(5));
+    }
+
+    fn msg(cost: usize) -> HostInput {
+        HostInput::Msg {
+            kind: HostKind::Gpl,
+            conn_gen: 1,
+            msg: Box::new(FromHost::Pong { n: 1 }),
+            cost,
+        }
+    }
+
+    #[test]
+    fn inbox_holds_at_most_its_bytes_and_the_reader_waits() {
+        let inbox = Arc::new(Inbox::new());
+        // Two messages of a quarter of the cap fit; a third that would go
+        // over waits until one is taken.
+        let q = INBOX_HOST_BYTES / 4 * 3;
+        assert!(inbox.push_host(msg(q)));
+        let done = Arc::new(AtomicBool::new(false));
+        let (i2, d2) = (inbox.clone(), done.clone());
+        let t = std::thread::spawn(move || {
+            assert!(i2.push_host(msg(q)));
+            d2.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!done.load(Ordering::SeqCst), "the reader must wait");
+        assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
+        t.join().unwrap();
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn inbox_takes_one_oversized_message_when_empty() {
+        let inbox = Inbox::new();
+        assert!(inbox.push_host(msg(INBOX_HOST_BYTES * 3)));
+        assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
+        assert_eq!(lock(&inbox.q).host_bytes, 0);
     }
 }

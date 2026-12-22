@@ -97,22 +97,51 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 struct Proc {
     pid: u32,
     killed: bool,
+    /// Set (by the reaper thread) once the child has ended, *before* it is
+    /// reaped. `kill` signals only while this is false, under the same lock,
+    /// so it can never signal a pid that has been freed.
+    gone: Arc<Mutex<bool>>,
     done: Arc<(Mutex<Option<Option<ExitStatus>>>, Condvar)>,
+}
+
+/// Block until child `pid` has ended, without reaping it: it stays a zombie,
+/// so its pid cannot be reused until the owner calls `wait`.
+fn wait_exited_no_reap(pid: u32) {
+    loop {
+        // SAFETY: `siginfo_t` is plain data; `waitid` fills it. `WNOWAIT`
+        // leaves the child waitable.
+        let r = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
 }
 
 impl Proc {
     fn exited(&self) -> bool {
-        lock(&self.done.0).is_some()
+        *lock(&self.gone) || lock(&self.done.0).is_some()
     }
 
-    fn kill(&mut self) {
+    /// True if a signal was sent.
+    fn kill(&mut self) -> bool {
         self.killed = true;
-        if !self.exited() {
-            // SAFETY: plain system call. The child is not reaped yet (the
-            // reaper stores its status only after `wait`), so the pid is
-            // still ours.
-            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+        let gone = lock(&self.gone);
+        if *gone {
+            return false;
         }
+        // SAFETY: plain system call. The reaper marks `gone` (under this
+        // lock) before it reaps, so while `gone` is false the child has not
+        // been reaped and the pid is still ours.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+        true
     }
 
     /// The exit status, waiting at most `wait`.
@@ -160,9 +189,13 @@ impl ProcessLauncher {
             .map_err(|e| format!("cannot start {}: {e}", self.exe.display()))?;
         let pid = child.id();
         let (tx, rx) = channel();
+        let gone = Arc::new(Mutex::new(false));
+        let gone2 = gone.clone();
         std::thread::Builder::new()
             .name("dhruva-plugin-probe".into())
             .spawn(move || {
+                wait_exited_no_reap(pid);
+                *lock(&gone2) = true;
                 let _ = tx.send(child.wait());
             })
             .map_err(|e| format!("cannot start a thread: {e}"))?;
@@ -171,9 +204,13 @@ impl ProcessLauncher {
             Ok(Ok(st)) => Err(format!("the JIT probe failed: {st}")),
             Ok(Err(e)) => Err(format!("the JIT probe could not be waited for: {e}")),
             Err(RecvTimeoutError::Timeout) => {
-                // SAFETY: plain system call; the waiter thread has not
-                // reaped the child (it is still waiting).
-                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+                // The waiter marks `gone` before it reaps, under this lock.
+                let gone = lock(&gone);
+                if !*gone {
+                    // SAFETY: plain system call; not reaped, so the pid is
+                    // still ours.
+                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+                }
                 Err("the JIT probe timed out".into())
             }
             Err(RecvTimeoutError::Disconnected) => Err("the JIT probe thread ended".into()),
@@ -226,9 +263,13 @@ impl HostLauncher for ProcessLauncher {
         let pid = child.id();
         let done = Arc::new((Mutex::new(None), Condvar::new()));
         let done2 = done.clone();
+        let gone = Arc::new(Mutex::new(false));
+        let gone2 = gone.clone();
         std::thread::Builder::new()
             .name("dhruva-plugin-reap".into())
             .spawn(move || {
+                wait_exited_no_reap(pid);
+                *lock(&gone2) = true;
                 let st = child.wait().ok();
                 *lock(&done2.0) = Some(st);
                 done2.1.notify_all();
@@ -238,6 +279,7 @@ impl HostLauncher for ProcessLauncher {
             Proc {
                 pid,
                 killed: false,
+                gone,
                 done,
             },
         );
@@ -264,6 +306,7 @@ impl HostLauncher for ProcessLauncher {
         let probe = Proc {
             pid: 0,
             killed: killed_before,
+            gone: Arc::new(Mutex::new(true)),
             done,
         };
         let status = match probe.wait(EXIT_WAIT) {
@@ -414,5 +457,47 @@ fn spawn_retry(cmd: &mut Command) -> std::io::Result<std::process::Child> {
             }
             r => return r,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn done_proc(pid: u32, exited: bool) -> Proc {
+        Proc {
+            pid,
+            killed: false,
+            gone: Arc::new(Mutex::new(exited)),
+            done: Arc::new((Mutex::new(None), Condvar::new())),
+        }
+    }
+
+    #[test]
+    fn kill_after_the_child_is_gone_signals_nothing() {
+        // The pid is this test process: a signal would end the run.
+        let mut p = done_proc(std::process::id(), true);
+        assert!(!p.kill());
+        assert!(p.killed);
+    }
+
+    #[test]
+    fn kill_before_it_is_gone_signals() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut p = done_proc(child.id(), false);
+        assert!(p.kill());
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn waiting_without_reaping_leaves_a_zombie_the_pid_stays_ours() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        wait_exited_no_reap(pid);
+        // Still in the process table, so the pid cannot be reused yet.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        assert!(stat.contains(") Z "), "{stat}");
+        child.wait().unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 }

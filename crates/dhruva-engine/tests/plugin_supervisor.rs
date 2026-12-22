@@ -1270,3 +1270,106 @@ fn engine_never_blocks_when_host_stops_reading() {
     // And the host is still there, not waited for.
     assert_eq!(r.launcher.kills(), 0);
 }
+
+// ---------------------------------------------------------------- fix round 1
+
+/// About 640 KB on the wire, valid in every way: 4 features of 10,000 points.
+fn big_layer() -> Request {
+    let feature = || Feature {
+        id: None,
+        details: None,
+        role: ColourRole::Primary,
+        geometry: Geometry::Polyline {
+            points: vec![
+                LatLon {
+                    lat_deg: 1.0,
+                    lon_deg: 2.0,
+                };
+                10_000
+            ],
+            width_mm: 0.3,
+            style: LineStyle::Solid,
+            label: None,
+        },
+    };
+    Request::SetLayer(LayerData {
+        layer: "ring".into(),
+        features: vec![feature(), feature(), feature(), feature()],
+    })
+}
+
+#[test]
+fn flood_of_large_valid_requests_during_init_is_a_bad_message() {
+    // B1: the host never says Loaded and sends valid, large requests. They
+    // are held until `Loaded`; the held bytes are capped, and going over the
+    // cap kills the host and strikes the plugin. (A count cap of 64 would
+    // let 64 x 640 KB x decode growth sit in memory for 180 s.)
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    h.wait_for(WAIT, is_load).expect("load");
+    for _ in 0..40 {
+        h.send(&request(A, big_layer()));
+    }
+    wait_until("killed", || r.launcher.kills() == 1);
+    wait_until("strike", || r.strikes(A) == 1);
+}
+
+#[test]
+fn call_done_from_the_other_host_clears_nothing_of_the_gpl_hosts_plugin() {
+    // B2: call ids come from one counter; a host may only answer its own.
+    let mut b = plug(B, &[]);
+    b.host = HostKind::Other;
+    let r = Rig::new(vec![plug(A, &[Permission::Position]), b]);
+    let hg = r.host();
+    let ho = r.host();
+    hg.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    ho.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    hg.wait_for(WAIT, is_load).expect("load a");
+    hg.send(&loaded(A));
+    ho.wait_for(WAIT, is_load).expect("load b");
+    ho.send(&loaded(B));
+    r.wait_state(A, |s| *s == PluginState::Running);
+    r.wait_state(B, |s| *s == PluginState::Running);
+    r.fix();
+    let Some(ToHost::Call { id, .. }) = hg.wait_for(WAIT, is_fix_call_for(A)) else {
+        panic!("fix call")
+    };
+    // The other host answers a call that is not its own.
+    ho.send(&FromHost::CallDone {
+        id,
+        result: Ok(CallOutput::Done),
+    });
+    r.engine.plugins_barrier();
+    // A's call is still running: no second call may go out.
+    r.advance(3);
+    r.fix();
+    r.advance(3);
+    r.engine.plugins_barrier();
+    assert_eq!(
+        hg.count(is_fix_call_for(A)),
+        1,
+        "the first call is still running"
+    );
+}
+
+#[test]
+fn memory_kill_without_a_per_plugin_report_strikes_nobody() {
+    // B3: production reports only the host's total. Blaming the plugin with
+    // the biggest *cap* would strike an innocent one.
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let _h = r.up(&[A, B]);
+    r.launcher.set_memory(Some(HostMemory {
+        total_bytes: 2 << 30,
+        per_plugin: vec![],
+    }));
+    r.advance(5);
+    wait_until("killed", || r.launcher.kills() == 1);
+    // The death is processed; then look at the strikes.
+    r.settle();
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+}
