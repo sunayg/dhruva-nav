@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -34,7 +34,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   AnchorStateDto anchorState();
 
+  bool anyChartSwitched();
+
   void armAnchor({LatLonDto? at, required double radiusM});
+
+  bool autoChartGroupsOn();
 
   bool? boatGps();
 
@@ -46,7 +50,22 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<ChartInfoDto> charts();
 
+  /// The charts covering the view, with how each stands.
+  List<ChartHereDto> chartsHere({
+    required double lat,
+    required double lon,
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    required int z,
+  });
+
   MobClearReportDto clearMob();
+
+  /// Save a hand-made copy of an automatic group. An unknown id is
+  /// InvalidInput.
+  ChartGroupDto copyAutoChartGroup({required String id});
 
   void deactivateRoute();
 
@@ -101,6 +120,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   List<String> hiddenCharts();
 
   PositionFixDto? lastFix();
+
+  /// One automatic group per chart folder (empty with the switch off).
+  List<ChartGroupDto> listAutoChartGroups();
 
   List<ChartGroupDto> listChartGroups();
 
@@ -191,6 +213,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     storageLimited: storageLimited,
   );
 
+  /// Whether any `type=overlay` pack is selected.
+  bool overlayPacksOn();
+
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
   void pushFix({required PositionFixDto fix});
@@ -207,6 +232,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<ModelInfoDto> removeMagneticModel();
 
   void removeTideSource({required String key});
+
+  /// PNG of the `type=overlay` packs for one tile, or null when none
+  /// covers it. Async, like `render_tile`.
+  Future<Uint8List?> renderOverlayTile({
+    required int z,
+    required int x,
+    required int y,
+    required ColourModeDto mode,
+  });
 
   Future<Uint8List> renderTile({
     required int z,
@@ -256,6 +290,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `None` is all charts; an unknown id is InvalidInput.
   void setActiveChartGroup({String? id});
 
+  void setAutoChartGroupsOn({required bool on_});
+
   void setBoatGps({required bool v});
 
   void setBuiltinTidesEnabled({required String key, required bool on_});
@@ -266,6 +302,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
 
   void setChartHidden({required String path, required bool hidden});
+
+  /// Switch a chart on or off until the app closes. `lat`/`lon` is the
+  /// map centre.
+  void setChartOn({
+    required String path,
+    required bool on_,
+    required double lat,
+    required double lon,
+  });
 
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
@@ -287,6 +332,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   String startTrack({required String name});
 
   void stopTrack();
+
+  void switchAllBackOn();
+
+  /// Why the active automatic group was dropped, once.
+  GroupNoticeDto? takeGroupNotice();
 
   /// The curve and events of a station. Async (ruling 9). A failure
   /// carries the engine's text (ruling 14).
@@ -540,6 +590,33 @@ class ChartGroupDto {
           id == other.id &&
           name == other.name &&
           elements == other.elements;
+}
+
+class ChartHereDto {
+  final ChartInfoDto info;
+  final ChartHereStateDto state;
+
+  const ChartHereDto({required this.info, required this.state});
+
+  @override
+  int get hashCode => info.hashCode ^ state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartHereDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          state == other.state;
+}
+
+/// How a chart stands in the "Charts here" list.
+enum ChartHereStateDto {
+  on_,
+  onlyChartHere,
+  notDrawnAtThisZoom,
+  offThisSession,
+  hiddenInSettings,
 }
 
 class ChartInfoDto {
@@ -949,6 +1026,34 @@ class GroupElementDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           excluded == other.excluded;
+}
+
+class GroupNoticeDto {
+  final GroupNoticeKind kind;
+  final String name;
+
+  const GroupNoticeDto({required this.kind, required this.name});
+
+  @override
+  int get hashCode => kind.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupNoticeDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          name == other.name;
+}
+
+/// Why the active automatic chart group was dropped for All charts.
+enum GroupNoticeKind {
+  /// Its folder is no longer a chart folder or holds no charts.
+  gone,
+
+  /// Its folder could not be read; the group comes back with the next
+  /// good scan.
+  unreadable,
 }
 
 class LatLonDto {

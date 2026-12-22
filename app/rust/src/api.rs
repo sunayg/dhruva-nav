@@ -11,10 +11,11 @@ use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartObject, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, MarkItem, MarkView, MobCause, MobClearReport, MobMark,
-    MobState, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route,
-    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, Waypoint,
+    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Engine,
+    EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, MarkItem,
+    MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, ObjectAttribute,
+    ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
+    Variation, VariationSource, ViewArea, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -1347,6 +1348,68 @@ impl From<ChartGroupDto> for ChartGroup {
     }
 }
 
+/// Why the active automatic chart group was dropped for All charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupNoticeKind {
+    /// Its folder is no longer a chart folder or holds no charts.
+    Gone,
+    /// Its folder could not be read; the group comes back with the next
+    /// good scan.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupNoticeDto {
+    pub kind: GroupNoticeKind,
+    pub name: String,
+}
+
+impl From<GroupNotice> for GroupNoticeDto {
+    fn from(n: GroupNotice) -> Self {
+        match n {
+            GroupNotice::Gone { name } => GroupNoticeDto {
+                kind: GroupNoticeKind::Gone,
+                name,
+            },
+            GroupNotice::Unreadable { name } => GroupNoticeDto {
+                kind: GroupNoticeKind::Unreadable,
+                name,
+            },
+        }
+    }
+}
+
+/// How a chart stands in the "Charts here" list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartHereStateDto {
+    On,
+    OnlyChartHere,
+    NotDrawnAtThisZoom,
+    OffThisSession,
+    HiddenInSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChartHereDto {
+    pub info: ChartInfoDto,
+    pub state: ChartHereStateDto,
+}
+
+impl From<ChartHere> for ChartHereDto {
+    fn from(c: ChartHere) -> Self {
+        ChartHereDto {
+            info: c.info.into(),
+            state: match c.state {
+                ChartHereState::On => ChartHereStateDto::On,
+                ChartHereState::OnlyChartHere => ChartHereStateDto::OnlyChartHere,
+                ChartHereState::NotDrawnAtThisZoom => ChartHereStateDto::NotDrawnAtThisZoom,
+                ChartHereState::OffThisSession => ChartHereStateDto::OffThisSession,
+                ChartHereState::HiddenInSettings => ChartHereStateDto::HiddenInSettings,
+            },
+        }
+    }
+}
+
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
 #[frb(sync)]
@@ -1403,6 +1466,24 @@ impl DhruvaEngine {
         mode: ColourModeDto,
     ) -> Result<Vec<u8>, BridgeError> {
         Ok(self.engine.render_tile(z, x, y, mode.into())?)
+    }
+
+    /// PNG of the `type=overlay` packs for one tile, or null when none
+    /// covers it. Async, like `render_tile`.
+    pub fn render_overlay_tile(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourModeDto,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        Ok(self.engine.render_overlay_tile(z, x, y, mode.into())?)
+    }
+
+    /// Whether any `type=overlay` pack is selected.
+    #[frb(sync)]
+    pub fn overlay_packs_on(&self) -> bool {
+        self.engine.overlay_packs_on()
     }
 
     /// The encoded draw list of one tile, or null when no vector chart is
@@ -1566,6 +1647,93 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn set_active_chart_group(&self, id: Option<String>) -> Result<(), BridgeError> {
         Ok(self.engine.set_active_chart_group(id.as_deref())?)
+    }
+
+    /// One automatic group per chart folder (empty with the switch off).
+    #[frb(sync)]
+    pub fn list_auto_chart_groups(&self) -> Vec<ChartGroupDto> {
+        self.engine
+            .list_auto_chart_groups()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    #[frb(sync)]
+    pub fn auto_chart_groups_on(&self) -> bool {
+        self.engine.auto_chart_groups_on()
+    }
+
+    #[frb(sync)]
+    pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_auto_chart_groups_on(on)?)
+    }
+
+    /// Save a hand-made copy of an automatic group. An unknown id is
+    /// InvalidInput.
+    #[frb(sync)]
+    pub fn copy_auto_chart_group(&self, id: String) -> Result<ChartGroupDto, BridgeError> {
+        Ok(self.engine.copy_auto_chart_group(&id)?.into())
+    }
+
+    /// Why the active automatic group was dropped, once.
+    #[frb(sync)]
+    pub fn take_group_notice(&self) -> Option<GroupNoticeDto> {
+        self.engine.take_group_notice().map(Into::into)
+    }
+
+    /// Switch a chart on or off until the app closes. `lat`/`lon` is the
+    /// map centre.
+    #[frb(sync)]
+    pub fn set_chart_on(
+        &self,
+        path: String,
+        on: bool,
+        lat: f64,
+        lon: f64,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .set_chart_on(std::path::Path::new(&path), on, LatLon { lat, lon })?)
+    }
+
+    #[frb(sync)]
+    pub fn switch_all_back_on(&self) {
+        self.engine.switch_all_back_on();
+    }
+
+    #[frb(sync)]
+    pub fn any_chart_switched(&self) -> bool {
+        self.engine.any_chart_switched()
+    }
+
+    /// The charts covering the view, with how each stands.
+    #[allow(clippy::too_many_arguments)]
+    #[frb(sync)]
+    pub fn charts_here(
+        &self,
+        lat: f64,
+        lon: f64,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        z: u8,
+    ) -> Vec<ChartHereDto> {
+        self.engine
+            .charts_here(ViewArea {
+                centre: LatLon { lat, lon },
+                bounds: dhruva_core::Bounds {
+                    south,
+                    west,
+                    north,
+                    east,
+                },
+                z,
+            })
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     #[frb(sync)]

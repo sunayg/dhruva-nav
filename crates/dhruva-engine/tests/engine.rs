@@ -1342,6 +1342,69 @@ mod groups {
         assert_eq!(centre_pixel(&e), RED);
     }
 
+    /// Opens with the saved active auto group `id`, the first scan held up
+    /// by a FIFO. Returns the engine and the FIFO to release.
+    fn open_with_stalled_scan(f: &Fixture) -> (Engine, PathBuf) {
+        let fifo = f.charts.join("slow.kap");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cfg = config(f.dir.path(), &f.clock);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Engine::open(cfg));
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(e) => (e.unwrap(), fifo),
+            Err(_) => {
+                release_fifo(&fifo);
+                panic!("Engine::open waited for the chart scan");
+            }
+        }
+    }
+
+    #[test]
+    fn restored_auto_group_listed_before_first_scan() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        let (e, fifo) = open_with_stalled_scan(&f);
+        let listed = e.list_auto_chart_groups();
+        release_fifo(&fifo);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, id);
+        assert_eq!(listed[0].name, "a");
+    }
+
+    #[test]
+    fn reselecting_restored_auto_group_before_scan_is_ok() {
+        let f = fixture();
+        let id = auto_id(&f.a);
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&id)).unwrap();
+        }
+        let (e, fifo) = open_with_stalled_scan(&f);
+        let again = e.set_active_chart_group(Some(&id));
+        // Another auto id is still refused before the first scan.
+        let other = e.set_active_chart_group(Some(&auto_id(&f.b)));
+        let active = e.active_chart_group();
+        release_fifo(&fifo);
+        again.unwrap();
+        assert!(
+            matches!(other, Err(dhruva_engine::EngineError::InvalidInput(_))),
+            "{other:?}"
+        );
+        assert_eq!(active.as_deref(), Some(id.as_str()));
+    }
+
     #[test]
     fn save_and_delete_refuse_auto_ids() {
         let f = fixture();

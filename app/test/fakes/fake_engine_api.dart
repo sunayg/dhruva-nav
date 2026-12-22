@@ -294,11 +294,122 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void setActiveChartGroup(String? id) {
-    if (id != null && !groups.any((g) => g.id == id)) {
+    final auto = id != null && autoOn && autoGroups.any((g) => g.id == id);
+    if (id != null && !auto && !groups.any((g) => g.id == id)) {
       throw _invalid('no chart group with id $id');
     }
     activeGroup = id;
     _chartsChanged();
+  }
+
+  /// Automatic groups, by id. They are listed while [autoOn].
+  List<ChartGroupDto> autoGroups = [];
+  bool autoOn = true;
+
+  /// What [takeGroupNotice] gives next (once).
+  GroupNoticeDto? notice;
+
+  /// Paths switched off for this session.
+  final sessionOff = <String>{};
+  List<ChartHereDto> chartsHereList = [];
+
+  /// Forces [anyChartSwitched] on, besides [sessionOff].
+  bool anySwitched = false;
+  bool overlayPacksOnValue = false;
+
+  /// What [renderOverlayTile] returns (null: no overlay pack covers it),
+  /// and every request.
+  Uint8List? overlayTileBytes;
+  final overlayTileRequests = <(int, int, int, ColourModeDto)>[];
+
+  @override
+  List<ChartGroupDto> listAutoChartGroups() =>
+      autoOn ? List.of(autoGroups) : [];
+
+  @override
+  bool autoChartGroupsOn() => autoOn;
+
+  @override
+  void setAutoChartGroupsOn(bool on) {
+    autoOn = on;
+    if (!on && activeGroup != null && activeGroup!.startsWith('auto:')) {
+      activeGroup = null;
+    }
+    _chartsChanged();
+  }
+
+  @override
+  ChartGroupDto copyAutoChartGroup(String id) {
+    final auto = autoGroups.where((g) => g.id == id).firstOrNull;
+    if (auto == null) throw _invalid('no automatic chart group with id $id');
+    final taken = {for (final g in groups) g.name.trim().toLowerCase()};
+    var name = auto.name;
+    for (var n = 2; taken.contains(name.trim().toLowerCase()); n++) {
+      name = '${auto.name} $n';
+    }
+    final copy = ChartGroupDto(
+      id: 'copy-${groups.length + 1}-${auto.id.hashCode}',
+      name: name,
+      elements: auto.elements,
+    );
+    groups.add(copy);
+    return copy;
+  }
+
+  @override
+  GroupNoticeDto? takeGroupNotice() {
+    final n = notice;
+    notice = null;
+    return n;
+  }
+
+  @override
+  void setChartOn(String path, bool on, double lat, double lon) {
+    final p = _norm(path);
+    if (on) {
+      sessionOff.remove(p);
+    } else {
+      sessionOff.add(p);
+    }
+    _chartsChanged();
+  }
+
+  @override
+  void switchAllBackOn() {
+    sessionOff.clear();
+    anySwitched = false;
+    _chartsChanged();
+  }
+
+  @override
+  bool anyChartSwitched() => anySwitched || sessionOff.isNotEmpty;
+
+  @override
+  List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) {
+    calls.add('chartsHere $z');
+    return List.of(chartsHereList);
+  }
+
+  @override
+  bool overlayPacksOn() => overlayPacksOnValue;
+
+  @override
+  Future<Uint8List?> renderOverlayTile(
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) {
+    overlayTileRequests.add((z, x, y, mode));
+    return Future.value(overlayTileBytes);
   }
 
   @override

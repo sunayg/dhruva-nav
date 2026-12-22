@@ -1892,8 +1892,19 @@ impl Engine {
 
     /// Automatic groups, one per chart folder (empty while the switch is
     /// off). They change with each scan.
+    ///
+    /// Before the first scan ends the list is empty; if an automatic
+    /// group was restored as active, that one is listed, so the app can
+    /// name it.
     pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
-        lock(&self.inner.charts).auto.clone()
+        let c = lock(&self.inner.charts);
+        if c.auto.is_empty()
+            && c.auto_on
+            && let Some(g) = c.group.as_ref().filter(|g| auto_group_ids::is_auto(&g.id))
+        {
+            return vec![g.clone()];
+        }
+        c.auto.clone()
     }
 
     /// Whether automatic groups are made (default on).
@@ -2034,15 +2045,25 @@ impl Engine {
     pub fn set_active_chart_group(&self, id: Option<&str>) -> Result<()> {
         let core = lock(&self.inner.core);
         let group = match id {
-            Some(id) if auto_group_ids::is_auto(id) => lock(&self.inner.charts)
-                .auto
-                .iter()
-                .find(|g| g.id == id)
-                .cloned()
-                .map(Some)
-                .ok_or_else(|| {
-                    EngineError::InvalidInput(format!("no chart group with id {id:?}"))
-                })?,
+            Some(id) if auto_group_ids::is_auto(id) => {
+                let c = lock(&self.inner.charts);
+                match c.auto.iter().find(|g| g.id == id).cloned() {
+                    Some(g) => Some(g),
+                    // Before the first scan: the restored active group is
+                    // already chosen, so choosing it again changes nothing.
+                    None if c.auto_on
+                        && c.auto.is_empty()
+                        && c.group.as_ref().is_some_and(|g| g.id == id) =>
+                    {
+                        return Ok(());
+                    }
+                    None => {
+                        return Err(EngineError::InvalidInput(format!(
+                            "no chart group with id {id:?}"
+                        )));
+                    }
+                }
+            }
             Some(id) => Some(core.store.get_chart_group(id)?.ok_or_else(|| {
                 EngineError::InvalidInput(format!("no chart group with id {id:?}"))
             })?),

@@ -401,4 +401,94 @@ void main() {
       expect(kinds, [EngineEventKind.tidesChanged]);
     });
   }
+
+  // A test file helper named `group` hides flutter_test's, so these are
+  // plain tests that call `seed()` first.
+  ChartInfoDto kap(String path) => chart(path, 0, 0, 20, 20);
+
+  void seed() {
+    api.chartList = [
+      kap('/c/KAP/a.kap'),
+      kap('/c/MBTiles/b.mbtiles'),
+      kap('/c/own.kap'),
+    ];
+    api.autoGroups = [
+      group('auto:/c', 'c', ['/c']),
+      group('auto:/c/KAP', 'KAP', ['/c/KAP']),
+      group('auto:/c/MBTiles', 'MBTiles', ['/c/MBTiles']),
+    ];
+  }
+
+  test('auto groups and Charts here come from the fixture folders', () {
+    seed();
+    expect(api.listAutoChartGroups().length, 3);
+    api.chartsHereList = [
+      ChartHereDto(info: kap('/c/KAP/a.kap'), state: ChartHereStateDto.on_),
+    ];
+    expect(api.chartsHere(10, 10, 5, 5, 15, 15, 8), isNotEmpty);
+    expect(api.calls, contains('chartsHere 8'));
+  });
+
+  test('auto switch: off empties the list and drops an active auto', () {
+    seed();
+    expect(api.autoChartGroupsOn(), isTrue);
+    api.setActiveChartGroup('auto:/c/KAP');
+    expect(api.activeChartGroup(), 'auto:/c/KAP');
+    api.setAutoChartGroupsOn(false);
+    expect(api.autoChartGroupsOn(), isFalse);
+    expect(api.listAutoChartGroups(), isEmpty);
+    expect(api.activeChartGroup(), isNull);
+    expectInvalid(() => api.setActiveChartGroup('auto:/c/KAP'));
+  });
+
+  test('copy of an auto group is hand-made; an unknown id is invalid', () {
+    seed();
+    final copy = api.copyAutoChartGroup('auto:/c/KAP');
+    expect(copy.id, isNot(startsWith('auto:')));
+    expect(copy.name, 'KAP');
+    expect(api.listChartGroups().single.id, copy.id);
+    expect(api.copyAutoChartGroup('auto:/c/KAP').name, 'KAP 2');
+    expectInvalid(() => api.copyAutoChartGroup('auto:/nope'));
+  });
+
+  test('a notice is taken once', () {
+    seed();
+    api.notice = const GroupNoticeDto(kind: GroupNoticeKind.gone, name: 'KAP');
+    expect(api.takeGroupNotice()?.name, 'KAP');
+    expect(api.takeGroupNotice(), isNull);
+  });
+
+  test('session switches: on and off, all back on', () async {
+    seed();
+    expect(api.anyChartSwitched(), isFalse);
+    api.setChartOn('/c/KAP/a.kap', false, 1, 2);
+    expect(api.sessionOff, {'/c/KAP/a.kap'});
+    expect(api.anyChartSwitched(), isTrue);
+    api.setChartOn('/c/KAP/a.kap', true, 1, 2);
+    expect(api.anyChartSwitched(), isFalse);
+    api.setChartOn('/c/own.kap', false, 1, 2);
+    api.switchAllBackOn();
+    expect(api.sessionOff, isEmpty);
+    expect(api.anyChartSwitched(), isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, isNotEmpty);
+    expect(kinds, everyElement(EngineEventKind.chartsChanged));
+  });
+
+  test('overlay tiles: null unless bytes are set', () async {
+    seed();
+    expect(api.overlayPacksOn(), isFalse);
+    expect(await api.renderOverlayTile(1, 0, 0, ColourModeDto.day), isNull);
+    api.overlayPacksOnValue = true;
+    api.overlayTileBytes = FakeEngineApi.tilePng;
+    expect(api.overlayPacksOn(), isTrue);
+    expect(
+      await api.renderOverlayTile(1, 0, 0, ColourModeDto.night),
+      FakeEngineApi.tilePng,
+    );
+    expect(api.overlayTileRequests, [
+      (1, 0, 0, ColourModeDto.day),
+      (1, 0, 0, ColourModeDto.night),
+    ]);
+  });
 }

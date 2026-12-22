@@ -100,6 +100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GpxSelectionDto dco_decode_box_autoadd_gpx_selection_dto(dynamic raw);
 
   @protected
+  GroupNoticeDto dco_decode_box_autoadd_group_notice_dto(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -149,6 +152,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartGroupDto dco_decode_chart_group_dto(dynamic raw);
+
+  @protected
+  ChartHereDto dco_decode_chart_here_dto(dynamic raw);
+
+  @protected
+  ChartHereStateDto dco_decode_chart_here_state_dto(dynamic raw);
 
   @protected
   ChartInfoDto dco_decode_chart_info_dto(dynamic raw);
@@ -202,6 +211,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupElementDto dco_decode_group_element_dto(dynamic raw);
 
   @protected
+  GroupNoticeDto dco_decode_group_notice_dto(dynamic raw);
+
+  @protected
+  GroupNoticeKind dco_decode_group_notice_kind(dynamic raw);
+
+  @protected
   int dco_decode_i_16(dynamic raw);
 
   @protected
@@ -224,6 +239,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChartGroupDto> dco_decode_list_chart_group_dto(dynamic raw);
+
+  @protected
+  List<ChartHereDto> dco_decode_list_chart_here_dto(dynamic raw);
 
   @protected
   List<ChartInfoDto> dco_decode_list_chart_info_dto(dynamic raw);
@@ -350,6 +368,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto? dco_decode_opt_box_autoadd_follow_status_dto(dynamic raw);
+
+  @protected
+  GroupNoticeDto? dco_decode_opt_box_autoadd_group_notice_dto(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -557,6 +578,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupNoticeDto sse_decode_box_autoadd_group_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -622,6 +648,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartGroupDto sse_decode_chart_group_dto(SseDeserializer deserializer);
 
   @protected
+  ChartHereDto sse_decode_chart_here_dto(SseDeserializer deserializer);
+
+  @protected
+  ChartHereStateDto sse_decode_chart_here_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChartInfoDto sse_decode_chart_info_dto(SseDeserializer deserializer);
 
   @protected
@@ -681,6 +715,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupElementDto sse_decode_group_element_dto(SseDeserializer deserializer);
 
   @protected
+  GroupNoticeDto sse_decode_group_notice_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupNoticeKind sse_decode_group_notice_kind(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_16(SseDeserializer deserializer);
 
   @protected
@@ -705,6 +745,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChartGroupDto> sse_decode_list_chart_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChartHereDto> sse_decode_list_chart_here_dto(
     SseDeserializer deserializer,
   );
 
@@ -869,6 +914,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto? sse_decode_opt_box_autoadd_follow_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupNoticeDto? sse_decode_opt_box_autoadd_group_notice_dto(
     SseDeserializer deserializer,
   );
 
@@ -1128,6 +1178,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_group_notice_dto(
+    GroupNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -1218,6 +1274,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chart_group_dto(ChartGroupDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_chart_here_dto(ChartHereDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chart_here_state_dto(
+    ChartHereStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_chart_info_dto(ChartInfoDto self, SseSerializer serializer);
 
   @protected
@@ -1299,6 +1364,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_notice_dto(
+    GroupNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_notice_kind(
+    GroupNoticeKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_16(int self, SseSerializer serializer);
 
   @protected
@@ -1325,6 +1402,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_chart_group_dto(
     List<ChartGroupDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_chart_here_dto(
+    List<ChartHereDto> self,
     SseSerializer serializer,
   );
 
@@ -1541,6 +1624,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_follow_status_dto(
     FollowStatusDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_notice_dto(
+    GroupNoticeDto? self,
     SseSerializer serializer,
   );
 
