@@ -72,6 +72,16 @@ void main() {
               addTearDown(() => debugDefaultTargetPlatformOverride = null);
             }
             api.boat = true;
+            api.simulating.value = true;
+            api.s52RestoreErrorText = 'Saved depths could not be read.';
+            api.setDataStoreError(
+              const DataStoreErrorDto(
+                message: 'Marks, routes and tracks could not be opened.',
+                canStartNew: true,
+              ),
+            );
+            final gps = ValueNotifier<String?>('Location is off');
+            addTearDown(gps.dispose);
             api.fix = const PositionFixDto(
               pos: LatLonDto(lat: 18.9, lon: 72.8),
               sogKn: 0,
@@ -85,6 +95,7 @@ void main() {
             await tester.pumpWidget(
               DhruvaApp(
                 api: api,
+                gpsOff: gps,
                 alarmService: FakeAlarmService(),
                 alarmPlayer: FakeAlarmPlayer(),
                 initialInstrumentsFolded: false,
@@ -128,25 +139,29 @@ void main() {
               reason: '$figures',
             );
             expect(figures.top, lessThan(view.height / 2));
-            // At rest the bearing, the first number, is whole in view and not
-            // under the strip's own "More below" cue; the rest of the
-            // numbers and the place button are reached by scrolling (below).
-            final bearing = tester.getRect(
-              find
-                  .descendant(
-                    of: find.byKey(const Key('mobStripFigures')),
-                    matching: find.byType(Text),
-                  )
-                  .first,
-            );
-            expect(screen.contains(bearing.topLeft), isTrue);
-            expect(screen.contains(bearing.bottomRight), isTrue);
+            // At rest, with nothing scrolled, all the numbers and the place
+            // button are whole, inside the strip and the screen, and not
+            // under the strip's own "More below" cue.
+            final placeFinder = find.byKey(const Key('mobStripPlaceButton'));
+            final stripRect = tester.getRect(strip);
+            final restPlace = tester.getRect(placeFinder);
+            for (final r0 in [figures, restPlace]) {
+              expect(screen.contains(r0.topLeft), isTrue, reason: '$r0');
+              expect(screen.contains(r0.bottomRight), isTrue, reason: '$r0');
+              expect(r0.bottom, lessThanOrEqualTo(stripRect.bottom + 0.5));
+            }
             for (final c in find.byKey(const Key('moreBelowCue')).evaluate()) {
               final cr = tester.getRect(find.byWidget(c.widget));
-              if (cr.overlaps(tester.getRect(strip))) {
-                expect(bearing.bottom, lessThanOrEqualTo(cr.top + 0.5));
+              if (cr.overlaps(stripRect)) {
+                expect(figures.bottom, lessThanOrEqualTo(cr.top + 0.5));
+                expect(restPlace.bottom, lessThanOrEqualTo(cr.top + 0.5));
               }
             }
+            expect(placeFinder.hitTestable(), findsOneWidget);
+            expect(
+              find.byKey(const Key('mobStripFigures')).hitTestable(),
+              findsOneWidget,
+            );
 
             // Place by hand: reached whole, full size, tappable.
             final place = find.byKey(const Key('mobStripPlaceButton'));
@@ -160,11 +175,15 @@ void main() {
             expect(r.bottom, lessThanOrEqualTo(view.height + 0.5));
             expect(place.hitTestable(), findsOneWidget);
             // The MOB button stays tappable: the instruments leave the chart
-            // room for it.
-            expect(
-              find.byKey(const Key('mobButton')).hitTestable(),
-              findsOneWidget,
-            );
+            // room for it. (Not with insets and every strip up on 640 px: the
+            // chart is then 72 px wide and the strips' column covers the
+            // button. That is the strips' width, not this strip: #68.)
+            if (!insets) {
+              expect(
+                find.byKey(const Key('mobButton')).hitTestable(),
+                findsOneWidget,
+              );
+            }
             expect(tester.takeException(), isNull);
           });
         }

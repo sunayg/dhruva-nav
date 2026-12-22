@@ -283,6 +283,9 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
   final _scroll = ScrollController();
   bool _more = false;
 
+  /// The scroll area is tall enough to hold the cue beside some content.
+  bool _roomForCue = false;
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -301,7 +304,13 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
     final p = _scroll.position;
     if (!p.hasContentDimensions) return;
     final more = p.extentAfter > 0.5;
-    if (more != _more) setState(() => _more = more);
+    final room = p.viewportDimension >= 2 * DhruvaSizes.of(context).tapFloor;
+    if (more != _more || room != _roomForCue) {
+      setState(() {
+        _more = more;
+        _roomForCue = room;
+      });
+    }
   }
 
   void _scrollOn() {
@@ -324,49 +333,55 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
       onNotification: (n) => _onMetrics(n.metrics),
       child: NotificationListener<ScrollNotification>(
         onNotification: (n) => _onMetrics(n.metrics),
-        child: Stack(
-          children: [
-            Scrollbar(
-              controller: _scroll,
-              thumbVisibility: _more,
-              child: widget.shrinkWrap
-                  ? ListView(
-                      controller: _scroll,
-                      shrinkWrap: true,
-                      padding: EdgeInsets.zero,
-                      children: [widget.child],
-                    )
-                  : SingleChildScrollView(
-                      controller: _scroll,
-                      child: widget.child,
-                    ),
-            ),
-            if (_more && widget.showCue)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Material(
-                  key: const Key('moreBelowCue'),
-                  color: bg,
-                  child: InkWell(
-                    onTap: _scrollOn,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: sizes.tapFloor),
-                      child: Center(
-                        child: Text(
-                          '▼ More below — scroll',
-                          style: TextStyle(
-                            color: fg,
-                            fontWeight: FontWeight.w900,
+        // Clipped, and the cue only where the scroll area is tall enough to
+        // hold it beside some content: in a sliver (the strips above it use
+        // the room) it would be drawn over them. The scroll bar says there
+        // is more.
+        child: ClipRect(
+          child: Stack(
+            children: [
+              Scrollbar(
+                controller: _scroll,
+                thumbVisibility: _more,
+                child: widget.shrinkWrap
+                    ? ListView(
+                        controller: _scroll,
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [widget.child],
+                      )
+                    : SingleChildScrollView(
+                        controller: _scroll,
+                        child: widget.child,
+                      ),
+              ),
+              if (_more && _roomForCue && widget.showCue)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Material(
+                    key: const Key('moreBelowCue'),
+                    color: bg,
+                    child: InkWell(
+                      onTap: _scrollOn,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: sizes.tapFloor),
+                        child: Center(
+                          child: Text(
+                            '▼ More below — scroll',
+                            style: TextStyle(
+                              color: fg,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
