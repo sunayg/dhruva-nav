@@ -58,7 +58,9 @@
 /// field in one call and never cuts it up. A call whose message would pass
 /// `MAX_HOST_MSG_BODY` (about 1.9 MiB) is split into parts by the host and
 /// put together again by the engine, and a big reply comes back the same
-/// way. Only the limits above bound a call.
+/// way. Only the limits above bound a call. A big `publish` or `read-grid`
+/// can need more than the default plugin memory: ask for more with
+/// `memory_mib` in the manifest.
 ///
 /// **A closed list.** `field-quantity` is fixed at 1.0. A later quantity
 /// (visibility, humidity, sea ice) comes as a new `@since` interface, not as
@@ -318,7 +320,8 @@ interface chart-query {
 
     @unstable(feature = chart-query)
     /// Worst first. `unknown` means no vector chart with depths covers
-    /// some part of the segment. It is never reported as `clear`; the
+    /// some place within the segment's clearance (the path itself or the
+    /// ground around it). It is never reported as `clear`; the
     /// plugin must show it to the user.
     enum segment-class {
         land,
@@ -337,11 +340,10 @@ interface chart-query {
         /// unknown stretch and then land, it is where the land starts.)
         /// `none` for `clear`.
         first-fail: option<lat-lon>,
-        /// True when the reported class was decided by places that only the
-        /// built-in base map covers (so the plugin can say "coast from the
-        /// world map only: keep well off"). A mixed leg whose `land` or
-        /// `unknown` comes from its base-map part is true. Always false for
-        /// `clear`.
+        /// True when the place at `first-fail` is covered only by the
+        /// built-in base map (so the plugin can say "coast from the world
+        /// map only: keep well off"). A mixed leg whose `land` or `unknown`
+        /// begins in its base-map part is true. Always false for `clear`.
         base-map-only: bool,
     }
 
@@ -349,7 +351,8 @@ interface chart-query {
     /// A box. `west-deg` above `east-deg` means the box wraps across
     /// 180° (for example west 170, east -170 is 20° wide). `west-deg`
     /// equal to `east-deg` is `invalid-input` (it is not a full circle);
-    /// a whole-globe mask is west -180, east 180.
+    /// a whole-globe mask is west -180, east 180. A wrap needs a width
+    /// above 0: west 180 with east -180 is `invalid-input`.
     record mask-area {
         south-deg: f64,
         west-deg: f64,
@@ -361,9 +364,12 @@ interface chart-query {
     /// The value of one safety-mask cell (2 bits).
     enum mask-cell {
         /// The whole cell, grown by `clearance-m`, is proven clear at
-        /// `min-depth-m` by vector charts that cover it all: water, deep
-        /// enough, no danger. A segment lying wholly in `open` cells
-        /// checks `clear` with the same options.
+        /// `min-depth-m` by vector charts that cover all of that grown
+        /// cell: water, deep enough, no danger. And no land lies within
+        /// `max(2 nm, clearance-m)` of the cell in any place that only
+        /// the base map covers (such a cell is `check`). So a segment
+        /// lying wholly in `open` cells checks `clear` with the same
+        /// options.
         open,
         /// Land, or within the clearance of land.
         land,

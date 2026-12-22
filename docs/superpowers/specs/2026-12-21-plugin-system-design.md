@@ -597,7 +597,9 @@ no strike) until that interface is released:
   million cells a call; an area with west above east wraps across 180°),
   the plugin keeps in its own memory so open water needs no call. It only
   filters; it is never more optimistic than `check-segments` (a segment
-  wholly in `open` cells checks `clear`), and its cells along a segment are
+  wholly in `open` cells checks `clear`: a cell is `open` only if its
+  whole clearance-grown area is proven clear by vector charts and no
+  base-map-only land lies within max(2 nm, `clearance-m`) of it), and its cells along a segment are
   found along the same great circle. **`chart-query.safety-depth-m()`**
   gives the chart's S-52 safety depth, so a route check and the safety
   contour on screen agree.
