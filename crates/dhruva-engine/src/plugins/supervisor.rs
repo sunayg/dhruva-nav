@@ -503,6 +503,10 @@ struct Sup {
     master: bool,
     colour: Option<ColourModeKind>,
     unclear: VecDeque<Duration>,
+    /// Plugins removed, or moved to the other host, while this host
+    /// connection lives: what the host sent before it saw the `Unload` is
+    /// dropped quietly (no strike, no kill).
+    gone: std::collections::BTreeSet<(usize, String)>,
     barriers: Vec<Sender<()>>,
 }
 
@@ -665,6 +669,7 @@ impl Sup {
             master: true,
             colour: None,
             unclear: VecDeque::new(),
+            gone: Default::default(),
             barriers: Vec::new(),
         };
         let (list, skipped) = sup.store.list_with_errors();
@@ -1119,7 +1124,11 @@ impl Sup {
             }
         };
         let wasm_sha: [u8; 32] = Sha256::digest(&wasm).into();
-        let compiled = self.code.compiled(id, &wasm_sha);
+        // The frame holds the component, the cache and a little more.
+        let compiled = self
+            .code
+            .compiled(id, &wasm_sha)
+            .filter(|c| wasm.len() + c.len() < MAX_FRAME_BYTES as usize - (1 << 20));
         let first_run = compiled.is_none();
         let settings_json = self.store.settings(id).unwrap_or_else(|| "{}".to_string());
         let p = &self.plugs[id];
@@ -1214,6 +1223,12 @@ impl Sup {
             | FromHost::Request { plugin, .. } => Some(plugin.0.clone()),
             _ => None,
         };
+        if let Some(id) = &named
+            && self.gone.contains(&(si(kind), id.clone()))
+            && !self.plugs.get(id).is_some_and(|p| p.kind() == kind)
+        {
+            return;
+        }
         let checked = validate::check(&msg, |id| {
             self.plugs.get(&id.0).is_some_and(|p| p.kind() == kind)
         });
@@ -1543,6 +1558,7 @@ impl Sup {
         for id in &loading_now {
             self.code.discard_compiled(id);
         }
+        self.gone.retain(|(k, _)| *k != si(kind));
         for p in self.plugs.values_mut().filter(|p| p.kind() == kind) {
             p.reset_runtime();
         }
@@ -1693,16 +1709,22 @@ impl Sup {
         let Some(p) = self.plugs.get_mut(id) else {
             return;
         };
-        if p.load_sent_at.is_some() {
+        let new_kind = p.kind();
+        let moved = old.is_some_and(|o| o != new_kind);
+        if p.load_sent_at.is_some() && !moved {
             p.reload_pending = true;
             return;
         }
-        let new_kind = p.kind();
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         if let Some(old) = old {
             self.unload(old, id);
+            if moved {
+                // The old host may still say things about it.
+                self.gone.insert((si(old), id.to_string()));
+            }
         }
+        self.gone.remove(&(si(new_kind), id.to_string()));
         if !wanted {
             self.set_state(id, PluginState::Off);
             return;
@@ -1735,6 +1757,9 @@ impl Sup {
             return;
         };
         self.unload(p.kind(), id);
+        if self.slots[si(p.kind())].hello {
+            self.gone.insert((si(p.kind()), id.to_string()));
+        }
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });

@@ -231,9 +231,9 @@ fn too_big_unpacked() {
 }
 
 #[test]
-fn wasm_over_64_mib_is_too_big() {
+fn wasm_over_12_mib_is_too_big_with_a_plain_message() {
     let mut wasm = COMPONENT.to_vec();
-    wasm.resize(64 * 1024 * 1024 + 1, 0);
+    wasm.resize(12 * 1024 * 1024 + 1, 0);
     let m = manifest(
         "org.example.big",
         "Big",
@@ -242,7 +242,24 @@ fn wasm_over_64_mib_is_too_big() {
         &[("plugin.wasm", &wasm)],
     );
     let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &wasm)]);
-    assert_eq!(open_package(&z).unwrap_err(), PackageError::TooBig);
+    let e = open_package(&z).unwrap_err();
+    assert_eq!(e, PackageError::WasmTooBig(13));
+    assert_eq!(
+        e.to_string(),
+        "Plugin code is too big: 13 MiB, limit 12 MiB"
+    );
+    // Exactly 12 MiB is fine.
+    let mut wasm = COMPONENT.to_vec();
+    wasm.resize(12 * 1024 * 1024, 0);
+    let m = manifest(
+        "org.example.big",
+        "Big",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", &wasm)],
+    );
+    let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &wasm)]);
+    assert!(open_package(&z).is_ok());
 }
 
 #[test]

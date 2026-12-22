@@ -876,3 +876,57 @@ fn a_load_during_an_install_does_not_wipe_its_files() {
         b"being written"
     );
 }
+
+#[test]
+fn removing_a_busy_plugin_does_not_kill_the_host() {
+    let r = Rig::new();
+    r.install(ID, "1.0.0", &wasm_v(1), "", true);
+    r.install("org.example.two", "1.0.0", &wasm_v(5), "", true);
+    let h = r.up(&[ID, "org.example.two"], None);
+    r.engine.plugin_remove(ID).unwrap();
+    r.engine.plugins_barrier();
+    // Messages the host sent before it saw the Unload arrive late.
+    let late = |req| FromHost::Request {
+        plugin: PluginId(ID.into()),
+        req: ReqId(req),
+        request: Request::ReadFix,
+    };
+    h.send(&late(1));
+    h.send(&FromHost::Fault {
+        plugin: PluginId(ID.into()),
+        kind: FaultKind::Trap,
+        text: "late".into(),
+    });
+    r.engine.plugins_barrier();
+    h.send(&late(2));
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0, "the shared host lives");
+    assert_eq!(r.state("org.example.two"), Some(PluginState::Running));
+    assert_eq!(r.strikes("org.example.two"), 0);
+}
+
+#[test]
+fn an_update_to_the_other_host_drops_the_old_hosts_late_messages() {
+    let r = Rig::new();
+    r.install(ID, "1.0.0", &wasm_v(1), "", true);
+    let h = r.up(&[ID], None);
+    let v2 = pkg::package_licensed(ID, "2.0.0", &wasm_v(2), "", None, "LicenseRef-Proprietary");
+    let o = r.inspect("v2.dhruvaplugin", &v2);
+    r.engine.plugin_install(o.token, true, false).unwrap();
+    r.engine.plugins_barrier();
+    // v2 loads on the other host.
+    let h2 = r.host();
+    h2.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .unwrap();
+    assert!(h2.wait_for(WAIT, is_load).is_some());
+    // v1's host says something about v1 after the move.
+    h.send(&FromHost::Request {
+        plugin: PluginId(ID.into()),
+        req: ReqId(1),
+        request: Request::ReadFix,
+    });
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0);
+    h2.send(&loaded(ID, None));
+    r.wait_state(ID, PluginState::Running);
+}

@@ -49,8 +49,8 @@ pub(crate) const WASM: &str = "plugin.wasm";
 pub(crate) const COMPILED: &str = "compiled.bin";
 pub(crate) const NEW: &str = ".new";
 const MAGIC: &[u8; 8] = b"DHCC0001";
-/// The most compiled bytes read back (the host cannot send more than 4 MiB).
-const MAX_COMPILED_BYTES: u64 = 8 << 20;
+/// The most compiled bytes kept: what the host may send in one message.
+const MAX_COMPILED_BYTES: u64 = dhruva_plugin_protocol::MAX_HOST_MSG_BODY as u64;
 
 /// Names the compiler for the cache check. The engine never links Wasmtime
 /// (spec §6.1), so this is a constant kept in step with the host's
@@ -228,6 +228,11 @@ impl PackageCode {
     /// docs). Runs once for each plugin when the engine starts, and at the
     /// end of an install. It must never run while an install is writing.
     pub fn recover(&self, id: &str) {
+        self.recover_inner(id, None);
+    }
+
+    /// `stop_after`: stop after that many renames (a crash, in tests).
+    pub(crate) fn recover_inner(&self, id: &str, stop_after: Option<usize>) {
         let Ok(dir) = self.folder(id) else {
             return;
         };
@@ -245,10 +250,24 @@ impl PackageCode {
         };
         if forward {
             let _ = fs::remove_file(dir.join(COMPILED));
-            for n in [WASM, MANIFEST, PACKAGE] {
+            // `plugin.wasm` moves last: while `plugin.wasm.new` exists this
+            // decision is the same, and once it is gone everything else
+            // has already moved.
+            let mut done = 0;
+            for n in [MANIFEST, PACKAGE, WASM] {
                 let from = dir.join(format!("{n}{NEW}"));
                 if from.exists() {
+                    if stop_after == Some(done) {
+                        return;
+                    }
+                    if n == WASM {
+                        // The other moves reach the disk before this one.
+                        if let Ok(d) = fs::File::open(&dir) {
+                            let _ = d.sync_all();
+                        }
+                    }
                     let _ = fs::rename(&from, dir.join(n));
+                    done += 1;
                 }
             }
         } else {
@@ -286,7 +305,9 @@ impl PluginCode for PackageCode {
         let path = self.folder(id).ok()?.join(COMPILED);
         let len = fs::metadata(&path).ok()?.len();
         let good = (|| {
-            if len < (MAGIC.len() + 32) as u64 || len > MAX_COMPILED_BYTES {
+            if len < (MAGIC.len() + 32) as u64
+                || len > MAX_COMPILED_BYTES + (MAGIC.len() + 32) as u64
+            {
                 return None;
             }
             let key = self.cache_key()?;
@@ -345,6 +366,76 @@ impl PluginCode for PackageCode {
         };
         for e in rd.flatten() {
             let _ = fs::remove_file(e.path().join(COMPILED));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::{HostKind, InstallSource, InstalledPlugin};
+
+    fn row(id: &str, wasm: &[u8]) -> InstalledPlugin {
+        InstalledPlugin {
+            id: id.into(),
+            version: "2.0.0".into(),
+            sha256: sha256_of(wasm),
+            key: None,
+            source: InstallSource::File,
+            on: true,
+            granted: vec![],
+            revoked: vec![],
+            memory_bytes: 1 << 20,
+            storage_bytes: 1 << 20,
+            licence: "MIT".into(),
+            host: HostKind::Gpl,
+            notices_muted: false,
+        }
+    }
+
+    /// A crash after any number of renames, then a restart: the files are
+    /// all v2 (the record is v2), never v2 code beside v1's manifest.
+    #[test]
+    fn crash_between_renames_never_mixes_versions() {
+        for stop in 0..=3 {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = Arc::new(PluginStore::open(tmp.path()).unwrap());
+            let code = PackageCode::new(tmp.path().join("plugins"), store.clone());
+            let id = "org.example.a";
+            let dir = tmp.path().join("plugins").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let (w1, w2) = (b"wasm one".to_vec(), b"wasm two".to_vec());
+            store.upsert(&row(id, &w2)).unwrap(); // the commit happened
+            for (n, v1, v2) in [
+                (WASM, &w1[..], &w2[..]),
+                (MANIFEST, b"m1", b"m2"),
+                (PACKAGE, b"p1", b"p2"),
+            ] {
+                fs::write(dir.join(n), v1).unwrap();
+                fs::write(dir.join(format!("{n}{NEW}")), v2).unwrap();
+            }
+            code.recover_inner(id, Some(stop)); // crash
+            code.recover(id); // restart
+            assert_eq!(fs::read(dir.join(WASM)).unwrap(), w2, "stop {stop}");
+            assert_eq!(fs::read(dir.join(MANIFEST)).unwrap(), b"m2", "stop {stop}");
+            assert_eq!(fs::read(dir.join(PACKAGE)).unwrap(), b"p2", "stop {stop}");
+            for n in [WASM, MANIFEST, PACKAGE] {
+                assert!(!dir.join(format!("{n}{NEW}")).exists(), "stop {stop}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_compile_cache_limit_is_the_protocol_limit() {
+        assert_eq!(
+            MAX_COMPILED_BYTES as usize,
+            dhruva_plugin_protocol::MAX_HOST_MSG_BODY
+        );
+        const {
+            assert!(
+                dhruva_plugin_protocol::MAX_HOST_MSG_BODY * 2 <= crate::plugins::MSG_COST_MAX,
+                "the engine's reader would refuse a message at the limit"
+            );
         }
     }
 }

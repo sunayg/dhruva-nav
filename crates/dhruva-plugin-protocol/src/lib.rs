@@ -25,6 +25,12 @@ pub use msg::*;
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
+/// Largest body of any one message a host sends to the engine (a `Loaded`
+/// with compiled code, a request, a result). The engine reads host frames
+/// with a decode budget of 4 MiB and refuses a frame over half of it, so
+/// this stays under 2 MiB with room for the envelope. One number for the
+/// host's `fit_loaded` and request caps and the engine's compile cache.
+pub const MAX_HOST_MSG_BODY: usize = 2 * 1024 * 1024 - 64 * 1024;
 /// Most file handles one frame may carry.
 pub const MAX_FDS_PER_FRAME: usize = 4;
 /// Most nodes a decoded panel tree may have (spec §6.6).

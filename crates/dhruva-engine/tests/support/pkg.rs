@@ -64,9 +64,20 @@ pub fn package(
     extra: &str,
     sk: Option<&SigningKey>,
 ) -> Vec<u8> {
+    package_licensed(id, version, wasm, extra, sk, "MIT")
+}
+
+pub fn package_licensed(
+    id: &str,
+    version: &str,
+    wasm: &[u8],
+    extra: &str,
+    sk: Option<&SigningKey>,
+    licence: &str,
+) -> Vec<u8> {
     let m = format!(
         "id = \"{id}\"\nname = \"Range rings\"\nversion = \"{version}\"\napi = \"0.1.0\"\n\
-         author = \"A. Author\"\nlicence = \"MIT\"\n\
+         author = \"A. Author\"\nlicence = \"{licence}\"\n\
          source = \"https://example.org/p\"\ndescription = \"A test plugin.\"\n{extra}\n\
          [files]\n\"plugin.wasm\" = \"{}\"\n",
         sha_hex(wasm)

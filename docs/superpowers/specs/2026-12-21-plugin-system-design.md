@@ -612,7 +612,9 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
   copied into app-private storage (R3.8).
 - The engine checks, in order:
   - the zip: at most 64 entries and 256 MiB unpacked (the `.wasm` at most
-    64 MiB), no paths that escape it, no links, no duplicate names, and no
+    12 MiB: the whole `Load` message must fit the 16 MiB frame of §6.7,
+    with the compiled cache beside it; shown at inspect as "Plugin code is
+    too big: N MiB, limit 12 MiB"), no paths that escape it, no links, no duplicate names, and no
     file that the manifest does not list;
   - the manifest parses, and its id is not reserved: `org.dhruva.*` ids
     and the names of built-in plugins belong to the project;

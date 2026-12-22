@@ -136,10 +136,23 @@ impl Rig {
         Self::build(plugins, true, |_| {})
     }
 
+    fn build_with_code(plugins: Vec<InstalledPlugin>, code: Arc<dyn PluginCode>) -> Rig {
+        Self::build_inner(plugins, false, |_| {}, Some(code))
+    }
+
     fn build(
         plugins: Vec<InstalledPlugin>,
         alone: bool,
         before_open: impl FnOnce(&FakeLauncher),
+    ) -> Rig {
+        Self::build_inner(plugins, alone, before_open, None)
+    }
+
+    fn build_inner(
+        plugins: Vec<InstalledPlugin>,
+        alone: bool,
+        before_open: impl FnOnce(&FakeLauncher),
+        code: Option<Arc<dyn PluginCode>>,
     ) -> Rig {
         let gate = if alone {
             Gate::Alone(GATE.write().unwrap_or_else(|e| e.into_inner()))
@@ -163,7 +176,7 @@ impl Rig {
         cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
-            code: Some(Arc::new(FakeCode)),
+            code: Some(code.unwrap_or_else(|| Arc::new(FakeCode))),
         };
         let engine = common::open(cfg);
         let rx = engine.subscribe();
@@ -1473,4 +1486,33 @@ fn over_budget_held_bytes_on_the_other_host_never_touch_the_gpl_host() {
     hg.send(&loaded(A));
     r.wait_state(A, |s| *s == PluginState::Running);
     wait_until("held requests answered", || hg.count(is_reply) == 3);
+}
+
+struct BigCode;
+
+impl PluginCode for BigCode {
+    fn wasm(&self, _id: &str) -> std::io::Result<Vec<u8>> {
+        Ok(vec![0u8; 14 * 1024 * 1024 + 512 * 1024])
+    }
+    fn compiled(&self, _id: &str, _sha: &[u8; 32]) -> Option<Vec<u8>> {
+        Some(vec![1u8; 1024 * 1024])
+    }
+}
+
+#[test]
+fn load_leaves_out_the_cache_when_wasm_and_cache_will_not_fit_a_frame() {
+    let r = Rig::build_with_code(vec![plug(A, &[])], Arc::new(BigCode));
+    let h = r.host();
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    let Some(ToHost::Load {
+        compiled,
+        first_run,
+        ..
+    }) = h.wait_for(WAIT, is_load)
+    else {
+        panic!("the load was never sent")
+    };
+    assert_eq!(compiled, None);
+    assert!(first_run);
 }

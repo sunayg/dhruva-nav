@@ -45,7 +45,7 @@ pub const MAX_ENTRIES: usize = 64;
 /// At most this many bytes unpacked in total.
 pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 /// `plugin.wasm` at most this long.
-pub const MAX_WASM_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_WASM_BYTES: u64 = 12 * 1024 * 1024;
 /// `plugin.toml` at most this long.
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// The package file itself: all of it unpacked, plus zip overhead.
@@ -175,6 +175,8 @@ pub enum PackageError {
     TooManyEntries,
     #[error("the package is too big")]
     TooBig,
+    #[error("Plugin code is too big: {0} MiB, limit 12 MiB")]
+    WasmTooBig(u64),
     #[error("a path in the package is not allowed: {0}")]
     PathEscape(String),
     #[error("the package holds a link: {0}")]
@@ -462,8 +464,10 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         }
         let size = f.size();
         declared = declared.saturating_add(size);
+        if name == WASM && size > MAX_WASM_BYTES {
+            return Err(PackageError::WasmTooBig(size.div_ceil(1024 * 1024)));
+        }
         if declared > MAX_UNPACKED_BYTES
-            || (name == WASM && size > MAX_WASM_BYTES)
             || (name == MANIFEST && size > MAX_MANIFEST_BYTES)
             || ((name == MINISIG || name == PUBKEY) && size > MAX_SIG_BYTES)
         {

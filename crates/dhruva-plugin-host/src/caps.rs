@@ -13,8 +13,9 @@ use dhruva_plugin_protocol::{self as p, HostError};
 pub const MAX_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest panel tree on the wire (spec §6.6).
 pub const MAX_PANEL_BYTES: usize = 256 * 1024;
-/// Largest encoded request: the frame cap less room for the envelope.
-pub const MAX_REQUEST_BYTES: usize = p::MAX_FRAME_BYTES as usize - 512;
+/// Largest encoded message to the engine (a request, a result, a `Loaded`
+/// with its compiled bytes): the one limit the engine's reader accepts.
+pub const MAX_REQUEST_BYTES: usize = p::MAX_HOST_MSG_BODY;
 
 fn too_large() -> HostError {
     HostError::TooLarge
@@ -351,9 +352,16 @@ mod tests {
                 text: String::new(),
             },
         };
+        // One message holds under 2 MiB: a layer with the most features is
+        // too large for one (big layers come in parts, plan Task 14).
         let mut l = p::Request::SetLayer(p::LayerData {
             layer: "l".into(),
-            features: vec![feature; p::MAX_FEATURES],
+            features: vec![feature.clone(); p::MAX_FEATURES],
+        });
+        assert!(check_request(&mut l).is_err());
+        let mut l = p::Request::SetLayer(p::LayerData {
+            layer: "l".into(),
+            features: vec![feature; 5_000],
         });
         assert!(check_request(&mut l).is_ok());
         assert!(frame_decodes(&l));
@@ -391,6 +399,53 @@ mod tests {
         assert!(
             postcard::experimental::serialized_size(&ok).unwrap() <= p::MAX_FRAME_BYTES as usize
         );
+    }
+
+    #[test]
+    fn what_fit_loaded_keeps_passes_the_engines_reader() {
+        use std::io::Write;
+        let loaded = |n: usize| p::FromHost::Loaded {
+            plugin: p::PluginId("a".into()),
+            offers: offers(),
+            compiled: Some(vec![7u8; n]),
+        };
+        // The engine reads host frames with a 4 MiB decode budget.
+        let through = |m: &p::FromHost| {
+            let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+            let body = postcard::to_stdvec(m).unwrap();
+            let mut w = a.try_clone().unwrap();
+            let t = std::thread::spawn(move || {
+                let _ = w.write_all(&(body.len() as u32).to_le_bytes());
+                let _ = w.write_all(&body);
+            });
+            let r = p::read_frame_no_fds_measured::<p::FromHost>(&b, 4 * 1024 * 1024);
+            drop(b);
+            t.join().unwrap();
+            r.map(|(m, _)| m)
+        };
+        for n in [
+            1000,
+            p::MAX_HOST_MSG_BODY - 1000,
+            3 * 1024 * 1024,
+            10 * 1024 * 1024,
+        ] {
+            let kept = fit_loaded(loaded(n));
+            assert!(through(&kept).is_ok(), "{n} bytes of compiled code");
+        }
+        assert!(matches!(
+            fit_loaded(loaded(3 * 1024 * 1024)),
+            p::FromHost::Loaded { compiled: None, .. }
+        ));
+    }
+
+    #[test]
+    fn the_request_cap_is_the_protocol_limit() {
+        assert_eq!(MAX_REQUEST_BYTES, p::MAX_HOST_MSG_BODY);
+        let mut big = p::Request::Log(p::LogLine {
+            level: p::LogLevel::Info,
+            text: "x".repeat(3 * 1024 * 1024),
+        });
+        assert!(check_request(&mut big).is_err());
     }
 
     #[test]
