@@ -954,7 +954,8 @@ fn clear_transaction_fails_no_waypoints_and_still_active() {
     let lock = lock_main(&dir);
     let t = Instant::now();
     assert!(e.clear_mob().is_err());
-    assert!(t.elapsed().as_secs_f64() < 1.0, "the clear waited");
+    // Main waits its usual 5 s, with `core` released (tests/safety.rs).
+    assert!(t.elapsed().as_secs_f64() < 8.0, "the clear waited too long");
     unlock(lock);
     assert!(e.list_waypoints().unwrap().is_empty());
     assert_eq!(read_setting(&dir, "mob").as_deref(), Some(&*saved_before));

@@ -14,7 +14,7 @@ use crate::model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
     TrackPoint, TrackSummary, Waypoint,
 };
-use crate::safety_store::{SAFETY_BUSY_TIMEOUT, is_safety_key};
+use crate::safety_store::is_safety_key;
 use crate::track_writer::TrackOp;
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -1539,21 +1539,10 @@ impl Store {
     }
 
     /// Save all `marks` (insert or update by id) in one IMMEDIATE
-    /// transaction: all or none. The `mob` key itself lives in the safety
-    /// store; the engine deletes it there after this succeeds. Saving by id
-    /// makes a repeat harmless.
-    pub fn clear_mob(&mut self, marks: &[Waypoint]) -> Result<()> {
-        // Under the engine's `core` lock: wait for a busy file only as
-        // long as the MOB save does. A busy failure rolls back.
-        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.clear_mob_tx(marks);
-        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            eprintln!("dhruva: could not restore the database busy timeout: {e}");
-        }
-        result
-    }
-
-    fn clear_mob_tx(&mut self, marks: &[Waypoint]) -> Result<()> {
+    /// transaction: all or none. A repeat is harmless. The engine calls this
+    /// with `core` released, then deletes the `mob` key in the safety
+    /// store. A locked file fails after the usual 5 s wait.
+    pub fn save_waypoints(&mut self, marks: &[Waypoint]) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1920,7 +1909,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_mob_is_atomic() {
+    fn save_waypoints_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dhruva.db");
         let mut s = Store::open(&path).unwrap();
@@ -1928,15 +1917,8 @@ mod tests {
 
         // Another connection holds the write lock: nothing is written.
         let other = lock_from_another_connection(&path);
-        let t = std::time::Instant::now();
-        assert!(s.clear_mob(&marks).is_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert!(s.save_waypoints(&marks).is_err());
         other.execute_batch("ROLLBACK").unwrap();
-        let ms: i64 = s
-            .conn
-            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(ms, 5000, "the normal timeout is back after a failure");
         assert!(s.list_waypoints().unwrap().is_empty());
 
         // A failure part way (the second mark is refused) rolls the first back.
@@ -1946,15 +1928,15 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;",
             )
             .unwrap();
-        assert!(s.clear_mob(&marks).is_err());
+        assert!(s.save_waypoints(&marks).is_err());
         assert!(s.list_waypoints().unwrap().is_empty());
         s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
 
         // Without trouble both marks are in.
-        s.clear_mob(&marks).unwrap();
+        s.save_waypoints(&marks).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
         // Again: upsert by id, still two.
-        s.clear_mob(&marks).unwrap();
+        s.save_waypoints(&marks).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
     }
 

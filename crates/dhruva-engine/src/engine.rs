@@ -90,7 +90,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -126,8 +126,8 @@ use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoin
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
-    KEY_ANCHOR, KEY_BOAT_GPS, KEY_MOB, KEY_MOB_UNREADABLE, SAFETY_FILE, SafetyOpenError,
-    SafetyStore,
+    KEY_ANCHOR, KEY_BOAT_GPS, KEY_FOLLOW, KEY_FOLLOW_SUSPENDED, KEY_MOB, KEY_MOB_UNREADABLE,
+    SAFETY_FILE, SafetyOpenError, SafetyStore,
 };
 use crate::store::Store;
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
@@ -350,6 +350,18 @@ pub enum TickStage {
     Mob,
 }
 
+/// How many times `clear_mob` starts over when the MOB moves meanwhile.
+const CLEAR_TRIES: usize = 3;
+
+/// What `clear_mob` copied under `core` before it wrote main.
+struct ClearPlan {
+    seen_gen: u64,
+    waypoints: Vec<Waypoint>,
+    report: MobClearReport,
+    /// An unreadable MOB's copy: key and JSON.
+    extra: Option<(String, String)>,
+}
+
 /// What `clear_mob` did.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MobClearReport {
@@ -445,6 +457,10 @@ struct Core {
     /// The MOB was restored from that file, which still exists: the first
     /// successful save removes it.
     mob_sidecar_pending: bool,
+    /// Rises on every MOB change (press, a fix for a pending mark, move,
+    /// target, silence, a restore, a clear). `clear_mob` uses it to see that
+    /// the MOB moved while it wrote main.
+    mob_gen: u64,
 }
 
 impl Core {
@@ -1029,6 +1045,12 @@ struct Inner {
     tracks: Arc<TrackQueue>,
     /// Test hook: runs in `start_track` between the track row and `core`.
     start_track_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Test hook: runs in `clear_mob` after the marks are in main and
+    /// before the MOB is deleted, with no lock held.
+    clear_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Test hook: `delete_route` returns `Err` after it stopped following,
+    /// before main is touched, as a crash would.
+    stop_route_delete: AtomicBool,
     /// Held for a whole GPX import, so two imports never run together.
     /// Never held while `aux` is taken; `core` is taken under it only to
     /// send `DataChanged` (no path takes this lock while holding `core`).
@@ -1621,6 +1643,7 @@ impl Engine {
                 mob_unreadable_copied: restored.copied,
                 mob_sidecar: sidecar,
                 mob_sidecar_pending: restored.from_sidecar,
+                mob_gen: u64::from(restored.restored),
                 mob: restored.watch,
             }),
             data: Mutex::new(DataSlot::Open(store)),
@@ -1661,6 +1684,8 @@ impl Engine {
             install_pause: Mutex::new(None),
             tracks: tracks.clone(),
             start_track_pause: Mutex::new(None),
+            clear_pause: Mutex::new(None),
+            stop_route_delete: AtomicBool::new(false),
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
@@ -3122,19 +3147,46 @@ impl Engine {
         lock(&self.inner.aux).list_routes()
     }
 
-    /// Delete a route; deleting the one being followed stops following it
-    /// (after the delete succeeded).
+    /// Delete a route. Deleting the one being followed stops following it
+    /// first: under `core` the saved `follow` goes and the follower stops,
+    /// then `core` is let go and main deletes the route. A crash between
+    /// the two leaves the route and no follow, never a follow of a missing
+    /// route. `data` is never held with `core`.
     pub fn delete_route(&self, id: Uuid) -> Result<()> {
-        let mut data = lock(&self.inner.data);
-        data.store()?.delete_route(id)?;
+        self.stop_following_route(id)?;
+        if self.inner.stop_route_delete.load(Ordering::SeqCst) {
+            return Err(EngineError::Store("route delete stopped for a test".into()));
+        }
+        lock(&self.inner.data).store()?.delete_route(id)?;
+        // A route activated while main was busy: stop it again.
+        self.stop_following_route(id)
+    }
+
+    /// Under `core`: if route `id` is followed (or suspended by the MOB),
+    /// delete its saved follow state and drop it. If the safety file cannot
+    /// be written nothing changes and the delete fails.
+    fn stop_following_route(&self, id: Uuid) -> Result<()> {
         let mut core = lock(&self.inner.core);
-        if core.follower.as_ref().is_some_and(|f| f.route_id() == id) {
+        let following = core.follower.as_ref().is_some_and(|f| f.route_id() == id);
+        // A route the MOB suspended is no longer there to resume.
+        let suspended = core.suspended.as_ref().is_some_and(|f| f.route_id() == id);
+        let mut gone: Vec<&str> = Vec::new();
+        if following {
+            gone.push(KEY_FOLLOW);
+        }
+        if suspended {
+            gone.push(KEY_FOLLOW_SUSPENDED);
+        }
+        if gone.is_empty() {
+            return Ok(());
+        }
+        core.safety.write(&[], &gone)?;
+        if following {
             core.follower = None;
             core.follow_status = None;
             self.inner.emit(EngineEvent::Follow(None));
         }
-        // A route the MOB suspended is no longer there to resume.
-        if core.suspended.as_ref().is_some_and(|f| f.route_id() == id) {
+        if suspended {
             core.suspended = None;
         }
         Ok(())
@@ -3201,6 +3253,7 @@ impl Engine {
             last_known,
         };
         let id = core.mob.press(now, ctx);
+        core.mob_gen += 1;
         // Simulator fixes reach MOB only on land. Once the latch is set, or
         // a device fix made the mark, a later press (or a simulator restart)
         // never lets them back in.
@@ -3240,6 +3293,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.silence();
+        core.mob_gen += 1;
         self.inner.mob_changed(&mut core, now);
     }
 
@@ -3249,6 +3303,7 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.set_target(id)?;
+        core.mob_gen += 1;
         self.inner.mob_changed(&mut core, now);
         Ok(())
     }
@@ -3260,99 +3315,71 @@ impl Engine {
         let mut core = lock(&self.inner.core);
         core.rebase(now);
         core.mob.move_mark(id, to, now)?;
+        core.mob_gen += 1;
         self.inner.mob_changed(&mut core, now);
         Ok(())
     }
 
     /// Clear the MOB: every mark is kept as a waypoint.
     ///
-    /// In one transaction each mark is upserted as a waypoint (named
+    /// Each mark is upserted as a waypoint in main (named
     /// `MOB {n} {HH:MM}Z` from the UTC time of its press, symbol `mob`, the
-    /// mark's id as id, so a retry never duplicates) and the saved MOB is
-    /// deleted. A mark whose position is still pending is saved at its last
-    /// known position, with a note; one with neither is skipped and named in
-    /// the report. If the transaction fails nothing changes, the MOB stays
+    /// mark's id as id, so a retry never duplicates), with `core` released;
+    /// then the saved MOB is deleted from the safety file. A mark whose
+    /// position is still pending is saved at its last known position, with
+    /// a note; one with neither is skipped and named in
+    /// the report. If a step fails the MOB stays
     /// active and the error is returned. With no MOB active this does
     /// nothing. The MOB track keeps recording. A route suspended by the MOB
     /// is offered in the report and kept until `resume_suspended_route` or
     /// `discard_suspended_route`.
     pub fn clear_mob(&self) -> Result<MobClearReport> {
         let now = (self.inner.clock)();
-        // `data` first, then `core` (until the Clear of a later task writes
-        // main with `core` released).
-        let mut data = lock(&self.inner.data);
-        let mut core = lock(&self.inner.core);
-        core.rebase(now);
-        let MobState::Active(active) = core.mob.state() else {
-            return Ok(MobClearReport::default());
-        };
-        let mut report = MobClearReport::default();
-        let mut waypoints = Vec::new();
-        for m in &active.marks {
-            let (pos, note) = match (m.pos, &m.last_known) {
-                (Some(pos), _) => (pos, None),
-                (None, Some(lk)) => {
-                    // Whole minutes between the last fix and the press, both
-                    // on the receive clock.
-                    let mins = (m.pressed_at - lk.received_at).num_minutes().max(0);
-                    (
-                        lk.pos,
-                        Some(format!(
-                            "MOB position never fixed; last known position, {mins} min old"
-                        )),
-                    )
+        // The order (spec 4.2): copy the marks under `core`; save them in
+        // main with `core` released (never wait for main under `core`);
+        // then under `core` delete the MOB, unless it moved meanwhile.
+        let (mut core, plan) = 'tries: {
+            for _ in 0..CLEAR_TRIES {
+                let mut core = lock(&self.inner.core);
+                core.rebase(now);
+                let Some(plan) = self.inner.plan_clear(&mut core, now)? else {
+                    return Ok(MobClearReport::default());
+                };
+                drop(core);
+                lock(&self.inner.data)
+                    .store()
+                    .and_then(|s| s.save_waypoints(&plan.waypoints))?;
+                let pause = lock(&self.inner.clear_pause).clone();
+                if let Some(f) = pause {
+                    f();
                 }
-                (None, None) => {
-                    report.skipped.push(m.number);
+                let mut core = lock(&self.inner.core);
+                core.rebase(now);
+                if core.mob_gen != plan.seen_gen {
                     continue;
                 }
-            };
-            report.saved.push(m.id);
-            waypoints.push(Waypoint {
-                id: m.id,
-                name: format!("MOB {} {}Z", m.number, m.pressed_at.format("%H:%M")),
-                pos,
-                sym: Some("mob".into()),
-                note,
-                created: Some(m.pressed_at),
-            });
-        }
-        // With no copy of an unreadable MOB yet, it goes in with the clear.
-        let extra = match (core.mob_unreadable_json.clone(), core.mob_state_lost) {
-            (Some(json), true) if !core.mob_unreadable_copied => {
-                // No key can be found: the clear fails and changes nothing.
-                let key = unreadable_key(&mut core, &json)?;
-                Some((key, json))
-            }
-            _ => None,
-        };
-        // A MOB restored from the old backup file that the safety file does
-        // not hold yet: save it first. The file is only removed once the
-        // safety file has that MOB, or a kill after a failed clear would
-        // bring back an older MOB (or none).
-        if core.mob_sidecar_pending && self.inner.save_mob(&mut core, now) {
-            let why = core.mob_save_error.clone().unwrap_or_default();
-            return Err(EngineError::Store(format!(
-                "the MOB is not saved yet ({why})"
-            )));
-        }
-        // The old backup file goes next, so a cleared MOB never comes back
-        // on restart. If it cannot go, the clear fails and the MOB stays.
-        mob_sidecar::remove(&core.mob_sidecar)
-            .map_err(|e| EngineError::Store(format!("cannot remove the MOB backup file: {e}")))?;
-        // The marks go into main (by id, so a repeat is harmless), then the
-        // MOB leaves the safety file together with the unreadable copy.
-        let cleared = data
-            .store()
-            .and_then(|s| s.clear_mob(&waypoints))
-            .and_then(|()| {
-                let set: Vec<(&str, &str)> = extra
+                // The old backup file goes before the MOB, so a cleared MOB
+                // never comes back on restart. If it cannot go, the clear
+                // fails and the MOB stays.
+                mob_sidecar::remove(&core.mob_sidecar).map_err(|e| {
+                    EngineError::Store(format!("cannot remove the MOB backup file: {e}"))
+                })?;
+                // The MOB leaves the safety file together with the
+                // unreadable copy, in one write.
+                let set: Vec<(&str, &str)> = plan
+                    .extra
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
-                core.safety.write(&set, &[KEY_MOB])
-            });
-        cleared?;
+                core.safety.write(&set, &[KEY_MOB])?;
+                core.mob_gen += 1;
+                break 'tries (core, plan);
+            }
+            return Err(EngineError::InvalidInput(
+                "The MOB changed during Clear; try again".into(),
+            ));
+        };
+        let mut report = plan.report;
         report.resume_route = core
             .suspended
             .as_ref()
@@ -3433,6 +3460,20 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_start_track_pause(&self, pause: Option<Arc<dyn Fn() + Send + Sync>>) {
         *lock(&self.inner.start_track_pause) = pause;
+    }
+
+    /// Test hook: `f` runs in `clear_mob` after the marks are saved in main
+    /// and before the MOB is deleted, with no lock held.
+    #[doc(hidden)]
+    pub fn pause_clear_after_waypoints(&self, f: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *lock(&self.inner.clear_pause) = f;
+    }
+
+    /// Test hook: while on, `delete_route` returns `Err` once it has
+    /// stopped following, before the route is deleted, as a crash would.
+    #[doc(hidden)]
+    pub fn stop_route_delete_after_follow(&self, on: bool) {
+        self.inner.stop_route_delete.store(on, Ordering::SeqCst);
     }
 
     /// Test hook: `pause` runs inside the next chart installs, with `charts`
@@ -3930,6 +3971,9 @@ impl Inner {
                 let pending_before = core.mob.pending_count();
                 core.mob.on_fix(&fix, now);
                 let filled = core.mob.pending_count() != pending_before;
+                if filled {
+                    core.mob_gen += 1;
+                }
                 let usable = usable_for_nav(&fix);
                 if usable && let Some(v) = var.clone() {
                     core.mob_var = Some((fix.pos, v));
@@ -4091,6 +4135,70 @@ impl Inner {
         core.mob_save_error = None;
         core.mob_next_save_retry = None;
         false
+    }
+
+    /// First step of `clear_mob`, under `core`: the waypoints for the marks,
+    /// the report, the unreadable copy still due, and `mob_gen`. `None` when
+    /// no MOB is active. A MOB restored from the old backup file is saved to
+    /// the safety file first: the file is only removed once the safety file
+    /// has that MOB, or a kill after a failed clear would bring back an
+    /// older MOB (or none).
+    fn plan_clear(&self, core: &mut Core, now: DateTime<Utc>) -> Result<Option<ClearPlan>> {
+        let MobState::Active(active) = core.mob.state() else {
+            return Ok(None);
+        };
+        let mut report = MobClearReport::default();
+        let mut waypoints = Vec::new();
+        for m in &active.marks {
+            let (pos, note) = match (m.pos, &m.last_known) {
+                (Some(pos), _) => (pos, None),
+                (None, Some(lk)) => {
+                    // Whole minutes between the last fix and the press, both
+                    // on the receive clock.
+                    let mins = (m.pressed_at - lk.received_at).num_minutes().max(0);
+                    (
+                        lk.pos,
+                        Some(format!(
+                            "MOB position never fixed; last known position, {mins} min old"
+                        )),
+                    )
+                }
+                (None, None) => {
+                    report.skipped.push(m.number);
+                    continue;
+                }
+            };
+            report.saved.push(m.id);
+            waypoints.push(Waypoint {
+                id: m.id,
+                name: format!("MOB {} {}Z", m.number, m.pressed_at.format("%H:%M")),
+                pos,
+                sym: Some("mob".into()),
+                note,
+                created: Some(m.pressed_at),
+            });
+        }
+        // With no copy of an unreadable MOB yet, it goes in with the clear.
+        let extra = match (core.mob_unreadable_json.clone(), core.mob_state_lost) {
+            (Some(json), true) if !core.mob_unreadable_copied => {
+                // No key can be found: the clear fails and changes nothing.
+                let key = unreadable_key(core, &json)?;
+                Some((key, json))
+            }
+            _ => None,
+        };
+        if core.mob_sidecar_pending && self.save_mob(core, now) {
+            let why = core.mob_save_error.clone().unwrap_or_default();
+            return Err(EngineError::Store(format!(
+                "the MOB is not saved yet ({why})"
+            )));
+        }
+        Ok(Some(ClearPlan {
+            seen_gen: core.mob_gen,
+            waypoints,
+            report,
+            extra,
+        }))
     }
 
     /// The user changed the MOB: send it, save it straight away, and send it

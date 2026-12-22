@@ -765,3 +765,234 @@ fn realistic_import_with_recording_keeps_safety_on_time() {
 fn perf_two_million_point_import_safety_on_time() {
     import_with_recording(2_000_000);
 }
+
+// Task 6: MOB clear and route delete across the two files.
+
+/// Two marks (the second 5 s after the first), with a fix for the position.
+fn mob_with_marks(e: &Engine, clock: &FakeClock, n: usize) -> Vec<uuid::Uuid> {
+    e.push_fix(fix_at(pos(), clock));
+    for _ in 0..n {
+        clock.advance(5);
+        e.mark_mob();
+    }
+    active(e.mob_state()).marks.iter().map(|m| m.id).collect()
+}
+
+fn waypoint_ids(e: &Engine) -> Vec<uuid::Uuid> {
+    e.list_waypoints().unwrap().iter().map(|w| w.id).collect()
+}
+
+#[test]
+fn clear_with_main_locked_fails_and_mob_stays() {
+    let (dir, clock, e) = setup();
+    mob_with_marks(&e, &clock, 1);
+    let main_lock = lock(&main_path(&dir));
+    let mut worst = std::time::Duration::ZERO;
+    std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        // `core` is never held while the clear waits for main.
+        while !clear.is_finished() {
+            let t = Instant::now();
+            e.mob_state();
+            worst = worst.max(t.elapsed());
+        }
+        assert!(clear.join().unwrap().is_err(), "main is locked");
+    });
+    assert!(
+        worst < std::time::Duration::from_millis(100),
+        "mob_state waited {worst:?} for a clear"
+    );
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    assert!(
+        safety_value(&dir, "mob").is_some(),
+        "the MOB is still saved"
+    );
+    // Unlocked: the clear works and the mark is in main.
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.saved.len(), 1);
+    assert_eq!(e.mob_state(), MobState::Inactive);
+    assert_eq!(safety_value(&dir, "mob"), None);
+    assert_eq!(waypoint_ids(&e), report.saved);
+}
+
+/// A hook that runs `after` the first time the clear reaches it only.
+fn pause_once(e: &Engine, paused: std::sync::mpsc::Sender<()>, go: std::sync::mpsc::Receiver<()>) {
+    let fired = std::sync::atomic::AtomicBool::new(false);
+    let go = std::sync::Mutex::new(go);
+    let paused = std::sync::Mutex::new(paused);
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            paused.lock().unwrap().send(()).unwrap();
+            go.lock().unwrap().recv().unwrap();
+        }
+    })));
+}
+
+#[test]
+fn crash_between_waypoints_and_mob_delete_no_duplicates() {
+    let (dir, clock, e) = setup();
+    let ids = mob_with_marks(&e, &clock, 2);
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    // The hook pauses, then "crashes": the clear never goes on.
+    let go_rx = std::sync::Mutex::new(go_rx);
+    let paused_tx = std::sync::Mutex::new(paused_tx);
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        paused_tx.lock().unwrap().send(()).unwrap();
+        go_rx.lock().unwrap().recv().unwrap();
+        std::panic::resume_unwind(Box::new("crash"));
+    })));
+    std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        paused_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the clear reached the pause");
+        // The marks are in main and the MOB is still in the safety file.
+        assert_eq!(waypoint_ids(&e).len(), 2);
+        assert!(safety_value(&dir, "mob").is_some());
+        go_tx.send(()).unwrap();
+        assert!(clear.join().is_err(), "the clear crashed");
+    });
+    e.pause_clear_after_waypoints(None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).marks.len(), 2, "the MOB is back");
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.saved.len(), 2);
+    let mut got = waypoint_ids(&e);
+    got.sort();
+    let mut want = ids;
+    want.sort();
+    assert_eq!(got, want, "each mark once");
+}
+
+#[test]
+fn press_during_clear_restarts_it() {
+    let (dir, clock, e) = setup();
+    let first = mob_with_marks(&e, &clock, 1);
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    pause_once(&e, paused_tx, go_rx);
+    let report = std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        paused_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the clear reached the pause");
+        clock.advance(5);
+        e.mark_mob();
+        go_tx.send(()).unwrap();
+        clear.join().unwrap()
+    })
+    .unwrap();
+    assert_eq!(report.saved.len(), 2, "both marks");
+    assert!(report.saved.contains(&first[0]));
+    assert_eq!(e.mob_state(), MobState::Inactive);
+    assert_eq!(safety_value(&dir, "mob"), None);
+    let mut got = waypoint_ids(&e);
+    got.sort();
+    let mut want = report.saved.clone();
+    want.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn clear_gives_up_after_three_restarts() {
+    let (dir, clock, e) = setup();
+    mob_with_marks(&e, &clock, 1);
+    // Every pass is interrupted by a press: the third try fails.
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let paused_tx = std::sync::Mutex::new(paused_tx);
+    let go_rx = std::sync::Mutex::new(go_rx);
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        paused_tx.lock().unwrap().send(()).unwrap();
+        go_rx.lock().unwrap().recv().unwrap();
+    })));
+    let result = std::thread::scope(|s| {
+        let clear = s.spawn(|| e.clear_mob());
+        for _ in 0..3 {
+            paused_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the clear reached the pause");
+            clock.advance(5);
+            e.mark_mob();
+            go_tx.send(()).unwrap();
+        }
+        clear.join().unwrap()
+    });
+    assert!(
+        matches!(
+            result,
+            Err(dhruva_engine::EngineError::InvalidInput(ref m))
+                if m == "The MOB changed during Clear; try again"
+        ),
+        "got {result:?}"
+    );
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    assert!(safety_value(&dir, "mob").is_some());
+    // Without a press the next Clear works.
+    e.pause_clear_after_waypoints(None);
+    assert_eq!(e.clear_mob().unwrap().saved.len(), 4);
+}
+
+fn route_of(name: &str) -> dhruva_engine::Route {
+    let wp = |n: &str, lat: f64| dhruva_engine::Waypoint {
+        id: uuid::Uuid::new_v4(),
+        name: n.into(),
+        pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
+    };
+    dhruva_engine::Route {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        points: vec![wp("A", 15.5), wp("B", 15.6)],
+    }
+}
+
+#[test]
+fn delete_followed_route_crash_leaves_route_and_no_follow() {
+    let (dir, clock, e) = setup();
+    let r = route_of("Harbour run");
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.stop_route_delete_after_follow(true);
+    assert!(e.delete_route(r.id).is_err());
+    // Following stopped first, the route is still there.
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.get_route(r.id).unwrap().id, r.id);
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.get_route(r.id).unwrap().id, r.id);
+    assert_eq!(e.active_route_id(), None);
+}
+
+#[test]
+fn delete_route_with_main_locked_does_not_block_core() {
+    let (dir, clock, e) = setup();
+    let r = route_of("Harbour run");
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    let main_lock = lock(&main_path(&dir));
+    let mut worst = std::time::Duration::ZERO;
+    std::thread::scope(|s| {
+        let del = s.spawn(|| e.delete_route(r.id));
+        while !del.is_finished() {
+            let t = Instant::now();
+            e.mob_state();
+            worst = worst.max(t.elapsed());
+        }
+        assert!(del.join().unwrap().is_err(), "main is locked");
+    });
+    assert!(
+        worst < std::time::Duration::from_millis(100),
+        "waited {worst:?}"
+    );
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(e.get_route(r.id).unwrap().id, r.id, "the route is kept");
+}
