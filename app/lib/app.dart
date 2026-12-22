@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
@@ -223,6 +224,14 @@ class _DhruvaAppState extends State<DhruvaApp> {
         // On a short, wide screen the strip is a column beside the pages
         // instead of a row above them, so it does not eat their height.
         final beside = stripsBeside(context);
+        final sizes = DhruvaSizes.of(context);
+        Widget mobStrip({required bool beside}) => MobStrip(
+          error: _mob.error,
+          mob: _mob,
+          bearings: _bearingsNotifier,
+          onPlaceByHand: _placeByHand,
+          beside: beside,
+        );
         final strips = Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -231,12 +240,12 @@ class _DhruvaAppState extends State<DhruvaApp> {
             // error is the strip's own line.
             if (error && !strip) MobErrorStrip(why: _mob.error!),
             if (strip)
-              MobStrip(
-                error: _mob.error,
-                mob: _mob,
-                bearings: _bearingsNotifier,
-                onPlaceByHand: _placeByHand,
-              ),
+              // Beside the pages the strip gets at most the column's height
+              // and scrolls its lower lines if they do not fit (Flexible
+              // needs that bounded height; above the pages there is none).
+              beside
+                  ? Flexible(child: mobStrip(beside: true))
+                  : mobStrip(beside: false),
           ],
         );
         // One Flex either way round, so turning the phone keeps the pages'
@@ -253,10 +262,17 @@ class _DhruvaAppState extends State<DhruvaApp> {
                 color: Theme.of(context).scaffoldBackgroundColor,
                 child: SafeArea(
                   right: false,
-                  // As narrow as the MOB lines allow: they never fold.
+                  // As narrow as the MOB lines allow, but never so wide that
+                  // the chart page has no room for its own strips and the
+                  // chart: past that the strip's lower lines scroll.
                   child: FitWidth(
-                    minWidth: DhruvaSizes.of(context).sideStripWidth,
-                    maxWidth: DhruvaSizes.of(context).sideMobMax,
+                    minWidth: sizes.sideStripWidth,
+                    maxWidth: math.min(
+                      sizes.sideMobMax,
+                      MediaQuery.sizeOf(context).width -
+                          sizes.sideStripWidth -
+                          sizes.sideChartFloor,
+                    ),
                     child: strips,
                   ),
                 ),

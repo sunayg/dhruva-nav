@@ -1552,10 +1552,14 @@ class _SafetyStrips extends StatelessWidget {
             minWidth: sizes.sideStripWidth,
             maxWidth: pageWidth - left - sizes.sideChartFloor,
             onWidth: (w) => inset?.value = left + w,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: strips,
+            // Past the widest the chart allows, the strips scroll, with a
+            // cue: never cut.
+            child: ScrollWithCue(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: strips,
+              ),
             ),
           ),
         ),

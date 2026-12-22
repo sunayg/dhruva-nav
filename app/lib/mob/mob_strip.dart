@@ -18,6 +18,7 @@ import '../theme.dart';
 import 'mob_screen.dart' show MobMark;
 import 'mob_text.dart';
 import 'mob_watch.dart';
+import '../widgets/side_strips.dart';
 
 class MobStrip extends StatelessWidget {
   const MobStrip({
@@ -26,7 +27,14 @@ class MobStrip extends StatelessWidget {
     this.bearings,
     this.onPlaceByHand,
     this.error,
+    this.beside = false,
   });
+
+  /// In the column beside the pages on a short, wide screen (see
+  /// `stripsBeside`). There the numbers and the place button come first
+  /// and always stay in view; the error and the other lines follow, and
+  /// scroll with a "More below" cue if the column is too short for them.
+  final bool beside;
 
   final MobWatch mob;
 
@@ -79,6 +87,90 @@ class MobStrip extends StatelessWidget {
           };
     final urgent = mobUrgentNotices(mob);
     final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
+    final figures = Wrap(
+      spacing: sizes.instrumentSpacing,
+      runSpacing: sizes.gapSmall,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MobMark(color: fg, size: sizes.icon * 1.5),
+            SizedBox(width: sizes.gapSmall),
+            Text(
+              target == null ? 'MOB' : 'MOB ${target.number}',
+              style: theme.textTheme.titleMedium!.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+        // Dimmed while GPS is lost: the last fix, not now.
+        Opacity(
+          key: const Key('mobStripFigures'),
+          opacity: mobGpsLost(s) ? mobDimOpacity : 1,
+          child: Wrap(
+            spacing: sizes.instrumentSpacing,
+            runSpacing: sizes.gapSmall,
+            children: [
+              Text(bearing, style: number),
+              Text(
+                g == null ? '—' : mobDistanceText(g.distanceNm),
+                style: number,
+              ),
+              Text(mobElapsedText(s.elapsedS), style: number),
+            ],
+          ),
+        ),
+      ],
+    );
+    // "Place mark by hand" is a safety action (GPS lost): it is fixed
+    // under the numbers, whole, and never smaller than the tap floor.
+    final place = target != null && mobNeedsPlacing(s) && onPlaceByHand != null
+        ? Padding(
+            padding: EdgeInsets.only(
+              top: squeezed ? sizes.shortGap : sizes.gapSmall,
+            ),
+            child: OutlinedButton(
+              key: const Key('mobStripPlaceButton'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: fg,
+                side: BorderSide(color: fg, width: sizes.noteBorder),
+                minimumSize: Size(
+                  sizes.rowButton.width,
+                  math.max(sizes.rowButton.height, sizes.tapFloor),
+                ),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                // Linux's compact density must not take 8 px off the floor.
+                visualDensity: VisualDensity.standard,
+              ),
+              onPressed: () => onPlaceByHand!(target.id),
+              child: const Text('Place mark by hand'),
+            ),
+          )
+        : null;
+    final urgentLines = <Widget>[
+      if (error != null) MobErrorStrip(why: error!, compact: squeezed),
+      for (final l in urgent)
+        Padding(
+          padding: EdgeInsets.only(
+            bottom: squeezed ? sizes.shortGap : sizes.gapSmall,
+          ),
+          child: Text(l, style: notice),
+        ),
+    ];
+    final otherNotes = lines.isEmpty
+        ? null
+        : Padding(
+            padding: EdgeInsets.only(
+              top: squeezed ? sizes.shortGap : sizes.gapSmall,
+            ),
+            child: Wrap(
+              spacing: sizes.instrumentSpacing,
+              children: [for (final l in lines) Text(l, style: notice)],
+            ),
+          );
     return Material(
       key: const Key('mobStrip'),
       color: colors.alarmBackground,
@@ -98,113 +190,63 @@ class MobStrip extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // The safety lines are never scrolled or folded: the error,
-              // then every urgent notice, then the numbers. If they do not
-              // fit under the cap, the strip grows (the floor wins).
-              if (error != null) MobErrorStrip(why: error!, compact: squeezed),
-              for (final l in urgent)
-                Padding(
-                  padding: EdgeInsets.only(
-                    bottom: squeezed ? sizes.shortGap : sizes.gapSmall,
-                  ),
-                  child: Text(l, style: notice),
-                ),
-              Wrap(
-                spacing: sizes.instrumentSpacing,
-                runSpacing: sizes.gapSmall,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      MobMark(color: fg, size: sizes.icon * 1.5),
-                      SizedBox(width: sizes.gapSmall),
-                      Text(
-                        target == null ? 'MOB' : 'MOB ${target.number}',
-                        style: theme.textTheme.titleMedium!.copyWith(
-                          color: fg,
-                          fontWeight: FontWeight.w900,
+            children: beside
+                ? [
+                    figures,
+                    ?place,
+                    // Only beside the pages may urgent lines scroll: on a
+                    // 640 x 360 phone with every urgent line, keeping them
+                    // all in view would leave the chart too narrow for the
+                    // MOB button. The numbers and the place button above
+                    // never scroll; the cue says when there is more below.
+                    Flexible(
+                      child: ScrollWithCue(
+                        background: fg,
+                        foreground: colors.alarmBackground,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              height: squeezed
+                                  ? sizes.shortGap
+                                  : sizes.gapSmall,
+                            ),
+                            ...urgentLines,
+                            ?otherNotes,
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                  // Dimmed while GPS is lost: the last fix, not now.
-                  Opacity(
-                    key: const Key('mobStripFigures'),
-                    opacity: mobGpsLost(s) ? mobDimOpacity : 1,
-                    child: Wrap(
-                      spacing: sizes.instrumentSpacing,
-                      runSpacing: sizes.gapSmall,
-                      children: [
-                        Text(bearing, style: number),
-                        Text(
-                          g == null ? '—' : mobDistanceText(g.distanceNm),
-                          style: number,
-                        ),
-                        Text(mobElapsedText(s.elapsedS), style: number),
-                      ],
                     ),
-                  ),
-                ],
-              ),
-              // "Place mark by hand" is a safety action (GPS lost): it is fixed
-              // under the numbers, whole, and never smaller than the tap floor.
-              if (target != null && mobNeedsPlacing(s) && onPlaceByHand != null)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: squeezed ? sizes.shortGap : sizes.gapSmall,
-                  ),
-                  child: OutlinedButton(
-                    key: const Key('mobStripPlaceButton'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: fg,
-                      side: BorderSide(color: fg, width: sizes.noteBorder),
-                      minimumSize: Size(
-                        sizes.rowButton.width,
-                        math.max(sizes.rowButton.height, sizes.tapFloor),
+                  ]
+                : [
+                    // The safety lines are never scrolled or folded: the
+                    // error, then every urgent notice, then the numbers. If
+                    // they do not fit under the cap, the strip grows (the
+                    // floor wins). Beside the pages it is otherwise: see
+                    // [beside].
+                    ...urgentLines,
+                    figures,
+                    ?place,
+                    // Only the other notes scroll. On a short screen that part is
+                    // small, so the safety lines above keep their room.
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: squeezed
+                            ? sizes.shortNotesMax
+                            : math.min(
+                                    sizes.mobStripMaxHeight,
+                                    MediaQuery.sizeOf(context).height * 0.5,
+                                  ) /
+                                  2,
                       ),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      // Linux's compact density must not take 8 px off the floor.
-                      visualDensity: VisualDensity.standard,
-                    ),
-                    onPressed: () => onPlaceByHand!(target.id),
-                    child: const Text('Place mark by hand'),
-                  ),
-                ),
-              // Only the other notes scroll. On a short screen that part is
-              // small, so the safety lines above keep their room.
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: squeezed
-                      ? sizes.shortNotesMax
-                      : math.min(
-                              sizes.mobStripMaxHeight,
-                              MediaQuery.sizeOf(context).height * 0.5,
-                            ) /
-                            2,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (lines.isNotEmpty)
-                        Padding(
-                          padding: EdgeInsets.only(
-                            top: squeezed ? sizes.shortGap : sizes.gapSmall,
-                          ),
-                          child: Wrap(
-                            spacing: sizes.instrumentSpacing,
-                            children: [
-                              for (final l in lines) Text(l, style: notice),
-                            ],
-                          ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [?otherNotes],
                         ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+                      ),
+                    ),
+                  ],
           ),
         ),
       ),

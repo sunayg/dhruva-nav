@@ -10,10 +10,13 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart';
+
 /// Lays [child] out at the narrowest width, from [minWidth] up to
-/// [maxWidth], at which it fits the height it is given. Its height is its
-/// own: nothing is folded or cut. If it does not fit even at [maxWidth], it
-/// takes [maxWidth] and runs past the bottom.
+/// [maxWidth], at which its full height fits the height it is given. It is
+/// measured by its intrinsic height, then laid out no taller than the
+/// room, so a child that does not fit even at [maxWidth] must scroll its
+/// rest (see [ScrollWithCue]) rather than be cut.
 class FitWidth extends SingleChildRenderObjectWidget {
   const FitWidth({
     super.key,
@@ -65,37 +68,40 @@ class RenderFitWidth extends RenderProxyBox {
 
   ValueChanged<double>? onWidth;
 
-  Size _fit(BoxConstraints constraints, Size Function(double width) measure) {
+  double _width(BoxConstraints constraints, RenderBox c) {
     final lo0 = constraints.constrainWidth(_minWidth);
     final hi0 = constraints.constrainWidth(math.max(_minWidth, _maxWidth));
     final room = constraints.maxHeight;
-    bool fits(double w) => measure(w).height <= room;
-    var width = hi0;
-    if (fits(lo0)) {
-      width = lo0;
-    } else if (hi0 > lo0 && fits(hi0)) {
-      var lo = lo0;
-      var hi = hi0;
-      while (hi - lo > _step) {
-        final mid = (lo + hi) / 2;
-        if (fits(mid)) {
-          hi = mid;
-        } else {
-          lo = mid;
-        }
+    bool fits(double w) => c.getMaxIntrinsicHeight(w) <= room;
+    if (fits(lo0)) return lo0;
+    if (hi0 <= lo0 || !fits(hi0)) return hi0;
+    var lo = lo0;
+    var hi = hi0;
+    while (hi - lo > _step) {
+      final mid = (lo + hi) / 2;
+      if (fits(mid)) {
+        hi = mid;
+      } else {
+        lo = mid;
       }
-      width = hi;
     }
-    return constraints.constrain(Size(width, measure(width).height));
+    return hi;
   }
+
+  BoxConstraints _childConstraints(BoxConstraints constraints, double w) =>
+      BoxConstraints(
+        minWidth: w,
+        maxWidth: w,
+        maxHeight: constraints.maxHeight,
+      );
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
     final c = child;
     if (c == null) return constraints.smallest;
-    return _fit(
-      constraints,
-      (w) => c.getDryLayout(BoxConstraints.tightFor(width: w)),
+    final w = _width(constraints, c);
+    return constraints.constrain(
+      c.getDryLayout(_childConstraints(constraints, w)),
     );
   }
 
@@ -105,12 +111,120 @@ class RenderFitWidth extends RenderProxyBox {
     if (c == null) {
       size = constraints.smallest;
     } else {
-      size = _fit(constraints, (w) {
-        c.layout(BoxConstraints.tightFor(width: w), parentUsesSize: true);
-        return c.size;
-      });
+      final w = _width(constraints, c);
+      c.layout(_childConstraints(constraints, w), parentUsesSize: true);
+      size = constraints.constrain(c.size);
     }
     onWidth?.call(size.width);
+  }
+}
+
+/// [child] in a scroll view that shows, while there is more below, a
+/// scroll bar and a "More below" cue at the bottom (a tap on it scrolls
+/// on). Only used where safety lines would otherwise not fit: nothing is
+/// ever cut, and the crew can see that there is more.
+class ScrollWithCue extends StatefulWidget {
+  const ScrollWithCue({
+    super.key,
+    required this.child,
+    this.background,
+    this.foreground,
+  });
+
+  final Widget child;
+
+  /// The cue's colours; the theme's primary and on-primary by default.
+  final Color? background;
+  final Color? foreground;
+
+  @override
+  State<ScrollWithCue> createState() => _ScrollWithCueState();
+}
+
+class _ScrollWithCueState extends State<ScrollWithCue> {
+  final _scroll = ScrollController();
+  bool _more = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool _onMetrics(ScrollMetrics m) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    return false;
+  }
+
+  /// After layout (the first one sends no notification): show or hide
+  /// the cue. It shows on the next frame.
+  void _check() {
+    if (!mounted || !_scroll.hasClients) return;
+    final p = _scroll.position;
+    if (!p.hasContentDimensions) return;
+    final more = p.extentAfter > 0.5;
+    if (more != _more) setState(() => _more = more);
+  }
+
+  void _scrollOn() {
+    final p = _scroll.position;
+    _scroll.animateTo(
+      math.min(p.pixels + p.viewportDimension * 0.8, p.maxScrollExtent),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    final scheme = Theme.of(context).colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    final bg = widget.background ?? scheme.primary;
+    final fg = widget.foreground ?? scheme.onPrimary;
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (n) => _onMetrics(n.metrics),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (n) => _onMetrics(n.metrics),
+        child: Stack(
+          children: [
+            Scrollbar(
+              controller: _scroll,
+              thumbVisibility: _more,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                child: widget.child,
+              ),
+            ),
+            if (_more)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Material(
+                  key: const Key('moreBelowCue'),
+                  color: bg,
+                  child: InkWell(
+                    onTap: _scrollOn,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: sizes.tapFloor),
+                      child: Center(
+                        child: Text(
+                          '▼ More below — scroll',
+                          style: TextStyle(
+                            color: fg,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
