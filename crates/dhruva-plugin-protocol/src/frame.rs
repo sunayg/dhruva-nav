@@ -82,13 +82,20 @@ fn encode<M: Serialize>(m: &M) -> Result<Vec<u8>, FrameError> {
 }
 
 fn decode<M: DeserializeOwned>(body: &[u8]) -> Result<M, FrameError> {
-    let _budget = BudgetGuard::new(decode_budget(body.len()));
+    decode_measured(body).map(|(m, _)| m)
+}
+
+/// Decode, and say how much memory the message can use: the body (strings
+/// are held as they came) plus every byte the decoder charged for a
+/// collection ([`crate::bounds`]).
+fn decode_measured<M: DeserializeOwned>(body: &[u8]) -> Result<(M, usize), FrameError> {
+    let budget = BudgetGuard::new(decode_budget(body.len()));
     let (m, rest) =
         postcard::take_from_bytes::<M>(body).map_err(|e| FrameError::Decode(e.to_string()))?;
     if !rest.is_empty() {
         return Err(FrameError::Decode(format!("{} trailing bytes", rest.len())));
     }
-    Ok(m)
+    Ok((m, body.len().saturating_add(budget.charged())))
 }
 
 /// Read the `len` body bytes. Grows as bytes arrive, so a hostile length
@@ -197,6 +204,15 @@ pub fn write_frame_with_fds<M: Serialize>(
 pub fn read_frame_with_fds<M: DeserializeOwned>(
     s: &UnixStream,
 ) -> Result<(M, Vec<OwnedFd>), FrameError> {
+    read_frame_with_fds_measured(s).map(|(m, fds, _)| (m, fds))
+}
+
+/// Like [`read_frame_with_fds`], and also says how much memory the decoded
+/// message can use: the frame body plus the bytes the decoder charged for
+/// collections. An upper bound, not an estimate: use it to cap what is queued.
+pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
+    s: &UnixStream,
+) -> Result<(M, Vec<OwnedFd>, usize), FrameError> {
     let mut fds: Vec<OwnedFd> = Vec::new();
     let mut head = [0u8; 4];
     let mut got = 0;
@@ -240,7 +256,8 @@ pub fn read_frame_with_fds<M: DeserializeOwned>(
     check_len(len)?;
     let mut r = s;
     let body = read_body(&mut r, len)?;
-    Ok((decode(&body)?, fds))
+    let (m, mem) = decode_measured(&body)?;
+    Ok((m, fds, mem))
 }
 
 /// Like [`read_frame_with_fds`] for a channel where handles are not allowed:
@@ -252,6 +269,19 @@ pub fn read_frame_no_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<M, Frame
     let (m, fds) = read_frame_with_fds(s)?;
     if fds.is_empty() {
         Ok(m)
+    } else {
+        Err(FrameError::UnexpectedFds)
+    }
+}
+
+/// [`read_frame_no_fds`], plus the memory the decoded message can use (see
+/// [`read_frame_with_fds_measured`]).
+pub fn read_frame_no_fds_measured<M: DeserializeOwned>(
+    s: &UnixStream,
+) -> Result<(M, usize), FrameError> {
+    let (m, fds, mem) = read_frame_with_fds_measured(s)?;
+    if fds.is_empty() {
+        Ok((m, mem))
     } else {
         Err(FrameError::UnexpectedFds)
     }

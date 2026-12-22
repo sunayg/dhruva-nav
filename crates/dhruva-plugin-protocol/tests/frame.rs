@@ -656,3 +656,50 @@ fn byte_fields_keep_the_vec_wire_form() {
     let old = postcard::to_allocvec(&Some(vec![9u8, 8, 7])).unwrap();
     assert_eq!(old, vec![1, 3, 9, 8, 7]);
 }
+
+#[test]
+fn measured_read_counts_what_the_decoder_charged() {
+    // A small message uses about its wire size.
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let small = FromHost::Pong { n: 7 };
+    write_frame(&mut b, &small).unwrap();
+    let (m, mem): (FromHost, usize) = read_frame_no_fds_measured(&a).unwrap();
+    assert_eq!(m, small);
+    assert!((1..64).contains(&mem), "{mem}");
+
+    // 50,000 empty polylines: tiny on the wire, but one `Feature` each in
+    // memory. The measure must include them.
+    let features: Vec<Feature> = (0..50_000)
+        .map(|_| Feature {
+            id: None,
+            details: None,
+            role: ColourRole::Primary,
+            geometry: Geometry::Polyline {
+                points: vec![],
+                width_mm: 0.3,
+                style: LineStyle::Solid,
+                label: None,
+            },
+        })
+        .collect();
+    let big = FromHost::Request {
+        plugin: id("org.a"),
+        req: ReqId(1),
+        request: Request::SetLayer(LayerData {
+            layer: "ring".into(),
+            features,
+        }),
+    };
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &big).unwrap();
+    let writer = std::thread::spawn(move || {
+        b.write_all(&wire).unwrap();
+        wire.len()
+    });
+    let (_, mem): (FromHost, usize) = read_frame_no_fds_measured(&a).unwrap();
+    let wire_len = writer.join().unwrap();
+    assert!(
+        mem >= wire_len - 4 + 50_000 * std::mem::size_of::<Feature>(),
+        "{mem} for a frame of {wire_len}"
+    );
+}

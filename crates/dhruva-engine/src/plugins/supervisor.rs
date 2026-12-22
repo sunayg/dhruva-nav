@@ -20,7 +20,7 @@ use std::time::Duration;
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FrameError,
     FromHost, HostError, LatLon, Limits, MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission,
-    PluginId, Reply, ReqId, Request, ToHost, read_frame_no_fds, write_frame,
+    PluginId, Reply, ReqId, Request, ToHost, read_frame_no_fds_measured, write_frame,
 };
 
 use super::launcher::{ExitReason, HostConn, HostLauncher};
@@ -37,16 +37,17 @@ use crate::position::FixSource;
 /// Most messages from hosts waiting for the supervisor. A reader that finds
 /// it full waits: that slows only that host.
 pub(crate) const INBOX_HOST_CAP: usize = 512;
-/// Most bytes (see [`msg_cost`]) waiting from hosts. One decoded message can
-/// use many times its wire size, so a count alone is no bound. 32 MiB keeps
-/// the inbox well inside the 128 MiB (64 MiB on Android) engine budget of
-/// spec §6.6, with room for the plugins' own queues. A message bigger than
-/// this is taken when the inbox is empty, so it never waits for ever.
+/// Most bytes of decoded messages waiting from hosts. The cost of a message
+/// is the memory it can use: its wire size plus every byte the decoder
+/// charged for its collections (`read_frame_no_fds_measured`), so this is a
+/// true bound and not an estimate. One decoded message can use many times its
+/// wire size, so a count alone is no bound. 32 MiB leaves room, inside the
+/// 64 MiB engine budget of spec §6.6 (the Android figure), for the held
+/// requests ([`HELD_TOTAL_BYTES`]) and the plugins' own queues. A message
+/// bigger than this is taken when the inbox is empty, so it never waits for
+/// ever.
 pub(crate) const INBOX_HOST_BYTES: usize = 32 << 20;
-/// Decoded memory is estimated at this many times the wire size (strings and
-/// numbers decode at about 1 to 3 times; the protocol's own worst case is 24
-/// times, but only for shapes the checks below refuse).
-const COST_FACTOR: usize = 4;
+
 /// Most control commands waiting.
 pub(crate) const INBOX_CTL_CAP: usize = 256;
 
@@ -60,11 +61,15 @@ const UNCLEAR_TO_TURN_ALL_OFF: usize = 5;
 const LOADING_DEATHS_FOR_SAFE_START: u32 = 3;
 /// Requests a plugin may make while it is still loading.
 const HELD_MAX: usize = 64;
-/// Most bytes (see [`msg_cost`]) of such requests held for one plugin: 8 MiB,
-/// so a host that never says `Loaded` cannot make the engine hold more than
-/// that for each plugin during the 180 s load time-out. Over it is a bad
-/// message.
+/// Most bytes of such requests held for one plugin (same measure as the
+/// inbox): 8 MiB. Over it is a bad message.
 const HELD_BYTES: usize = 8 << 20;
+/// Most bytes held for all loading plugins together: 16 MiB. The per-plugin
+/// cap alone would let the total grow with the number of plugins loading.
+/// With the inbox (32 MiB) this is 48 MiB, inside the 64 MiB engine budget
+/// of spec §6.6 (Android), leaving 16 MiB for everything else. Over it is a
+/// bad message for the plugin that made the request.
+const HELD_TOTAL_BYTES: usize = 16 << 20;
 /// Events waiting for one plugin (spec §6.6).
 const QUEUE_MAX: usize = 64;
 /// Calls from one plugin to the engine per second (spec §6.6).
@@ -112,7 +117,7 @@ pub(crate) enum HostInput {
         kind: HostKind,
         conn_gen: u64,
         msg: Box<FromHost>,
-        /// Estimated memory of `msg` ([`msg_cost`]).
+        /// Memory `msg` can use (wire size plus what the decoder charged).
         cost: usize,
     },
     /// The stream held something that is not a message.
@@ -136,14 +141,6 @@ impl HostInput {
             _ => 0,
         }
     }
-}
-
-/// Estimated memory of a decoded message: its wire size times
-/// [`COST_FACTOR`].
-fn msg_cost(m: &FromHost) -> usize {
-    postcard::experimental::serialized_size(m)
-        .unwrap_or(MAX_FRAME_BYTES as usize)
-        .saturating_mul(COST_FACTOR)
 }
 
 pub(crate) enum Next {
@@ -1689,12 +1686,16 @@ impl Sup {
         cost: usize,
         now: Duration,
     ) {
+        let total_held: usize = self.plugs.values().map(|p| p.held_bytes).sum();
         let Some(p) = self.plugs.get_mut(id) else {
             return;
         };
         match p.state {
             PluginState::Starting if p.load_sent_at.is_some() => {
-                if p.held.len() >= HELD_MAX || p.held_bytes.saturating_add(cost) > HELD_BYTES {
+                if p.held.len() >= HELD_MAX
+                    || p.held_bytes.saturating_add(cost) > HELD_BYTES
+                    || total_held.saturating_add(cost) > HELD_TOTAL_BYTES
+                {
                     self.bad_message(kind, Some(id), "too many requests while loading");
                     return;
                 }
@@ -1804,6 +1805,35 @@ impl Sup {
     }
 }
 
+/// Read frames into the inbox until the connection ends. False if the inbox
+/// was closed.
+fn read_host_frames(stream: &UnixStream, inbox: &Inbox, kind: HostKind, conn_gen: u64) -> bool {
+    loop {
+        match read_frame_no_fds_measured::<FromHost>(stream) {
+            Ok((msg, cost)) => {
+                let input = HostInput::Msg {
+                    kind,
+                    conn_gen,
+                    msg: Box::new(msg),
+                    cost,
+                };
+                if !inbox.push_host(input) {
+                    return false;
+                }
+            }
+            Err(FrameError::Io(_) | FrameError::Truncated) => return true,
+            Err(e) => {
+                let text = e.to_string();
+                return inbox.push_host(HostInput::Bad {
+                    kind,
+                    conn_gen,
+                    text,
+                });
+            }
+        }
+    }
+}
+
 /// Reads frames from one host until the connection ends, then asks the
 /// launcher why it ended. A thread per connection: it is the only one that
 /// ever waits on the host's socket for reading.
@@ -1814,33 +1844,8 @@ fn reader_loop(
     kind: HostKind,
     conn_gen: u64,
 ) {
-    loop {
-        match read_frame_no_fds::<FromHost>(&stream) {
-            Ok(msg) => {
-                let cost = msg_cost(&msg);
-                let input = HostInput::Msg {
-                    kind,
-                    conn_gen,
-                    msg: Box::new(msg),
-                    cost,
-                };
-                if !shared.inbox.push_host(input) {
-                    return;
-                }
-            }
-            Err(FrameError::Io(_) | FrameError::Truncated) => break,
-            Err(e) => {
-                let text = e.to_string();
-                if !shared.inbox.push_host(HostInput::Bad {
-                    kind,
-                    conn_gen,
-                    text,
-                }) {
-                    return;
-                }
-                break;
-            }
-        }
+    if !read_host_frames(&stream, &shared.inbox, kind, conn_gen) {
+        return;
     }
     let reason = launcher.exit_reason(kind);
     shared.inbox.push_host(HostInput::Gone {
@@ -1913,5 +1918,107 @@ mod tests {
         assert!(inbox.push_host(msg(INBOX_HOST_BYTES * 3)));
         assert!(matches!(inbox.next(Duration::from_secs(1)), Next::Host(_)));
         assert_eq!(lock(&inbox.q).host_bytes, 0);
+    }
+
+    /// A `SetLayer` of 200,000 empty polylines: about 1.6 MB on the wire, and
+    /// 200,000 `Feature`s (tens of MB) once decoded.
+    fn empty_polyline_frame() -> Vec<u8> {
+        use dhruva_plugin_protocol::{
+            ColourRole, Feature, Geometry, LayerData, LineStyle, PluginId, ReqId, Request,
+            write_frame,
+        };
+        let features = (0..200_000)
+            .map(|_| Feature {
+                id: None,
+                details: None,
+                role: ColourRole::Primary,
+                geometry: Geometry::Polyline {
+                    points: vec![],
+                    width_mm: 0.3,
+                    style: LineStyle::Solid,
+                    label: None,
+                },
+            })
+            .collect();
+        let m = FromHost::Request {
+            plugin: PluginId("org.a".into()),
+            req: ReqId(1),
+            request: Request::SetLayer(LayerData {
+                layer: "ring".into(),
+                features,
+            }),
+        };
+        let mut v = Vec::new();
+        write_frame(&mut v, &m).unwrap();
+        v
+    }
+
+    /// Memory a queued message really uses: its features at their size in
+    /// memory, plus its wire size (strings).
+    fn real_bytes(h: &HostInput) -> usize {
+        use dhruva_plugin_protocol::{Feature, Request};
+        match h {
+            HostInput::Msg { msg, .. } => match &**msg {
+                FromHost::Request {
+                    request: Request::SetLayer(d),
+                    ..
+                } => d.features.len() * std::mem::size_of::<Feature>() + (2 << 20),
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_flood_of_empty_polyline_layers_cannot_fill_the_inbox_past_its_cap() {
+        use std::io::Write;
+        let inbox = Arc::new(Inbox::new());
+        let (host_end, engine_end) = UnixStream::pair().unwrap();
+        let frame = empty_polyline_frame();
+        let writer = std::thread::spawn(move || {
+            let mut w = host_end;
+            for _ in 0..20 {
+                if w.write_all(&frame).is_err() {
+                    return;
+                }
+            }
+        });
+        let reader = {
+            let inbox = inbox.clone();
+            std::thread::spawn(move || {
+                read_host_frames(&engine_end, &inbox, HostKind::Gpl, 1);
+            })
+        };
+        // Nobody takes messages out: the reader fills the inbox and waits.
+        // (Decoding one frame takes a while in a debug build, so "nothing new
+        // for 2 s" is the sign that the reader is waiting.)
+        let mut last = (usize::MAX, std::time::Instant::now());
+        for _ in 0..400 {
+            std::thread::sleep(Duration::from_millis(50));
+            let n = lock(&inbox.q).host.len();
+            if n != last.0 {
+                last = (n, std::time::Instant::now());
+            } else if n > 0 && last.1.elapsed() > Duration::from_secs(2) {
+                break;
+            }
+        }
+        let (real, largest) = {
+            let q = lock(&inbox.q);
+            (
+                q.host.iter().map(real_bytes).sum::<usize>(),
+                q.host.iter().map(real_bytes).max().unwrap_or(0),
+            )
+        };
+        inbox.close();
+        let _ = reader.join();
+        let _ = writer.join();
+        // The cap is on real memory: at most the cap, or one message alone.
+        assert!(
+            real <= INBOX_HOST_BYTES.max(largest),
+            "the inbox holds {} messages, {} MiB decoded (cap {} MiB)",
+            lock(&inbox.q).host.len(),
+            real >> 20,
+            INBOX_HOST_BYTES >> 20
+        );
     }
 }

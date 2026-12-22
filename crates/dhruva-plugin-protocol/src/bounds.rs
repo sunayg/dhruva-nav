@@ -116,17 +116,28 @@ thread_local! {
 }
 
 /// Sets the budget for this thread; restores the previous one on drop.
-pub(crate) struct BudgetGuard(Option<usize>);
+pub(crate) struct BudgetGuard {
+    previous: Option<usize>,
+    start: usize,
+}
 
 impl BudgetGuard {
     pub(crate) fn new(bytes: usize) -> Self {
-        BudgetGuard(BUDGET.replace(Some(bytes)))
+        BudgetGuard {
+            previous: BUDGET.replace(Some(bytes)),
+            start: bytes,
+        }
+    }
+
+    /// Bytes taken from the budget so far.
+    pub(crate) fn charged(&self) -> usize {
+        self.start - BUDGET.get().unwrap_or(self.start)
     }
 }
 
 impl Drop for BudgetGuard {
     fn drop(&mut self) {
-        BUDGET.set(self.0);
+        BUDGET.set(self.previous);
     }
 }
 
