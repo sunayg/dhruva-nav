@@ -12,10 +12,10 @@ use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, MarkItem,
-    MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, ObjectAttribute,
-    ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
-    Variation, VariationSource, ViewArea, Waypoint,
+    DataStoreError, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
+    GroupNotice, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
+    ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
+    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -1271,6 +1271,27 @@ pub enum EngineEventKind {
     /// Marks, routes or tracks changed (a GPX import). Charts are not
     /// redrawn for it.
     DataChanged,
+    /// The main data file became unusable, or usable again. `data_store`
+    /// is the reason, or `None` when it is fine.
+    DataStore,
+}
+
+/// Why the main data file (marks, routes, tracks) cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataStoreErrorDto {
+    /// Shown as it is.
+    pub message: String,
+    /// Whether "Start a new data file" may be offered.
+    pub can_start_new: bool,
+}
+
+impl From<DataStoreError> for DataStoreErrorDto {
+    fn from(e: DataStoreError) -> Self {
+        DataStoreErrorDto {
+            message: e.message,
+            can_start_new: e.can_start_new,
+        }
+    }
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
@@ -1288,6 +1309,8 @@ pub struct EngineEventDto {
     pub cog_mag_deg: Option<f64>,
     /// The MOB state (Mob only).
     pub mob: Option<MobStateDto>,
+    /// The data file problem, if any (DataStore only).
+    pub data_store: Option<DataStoreErrorDto>,
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -1300,6 +1323,7 @@ impl From<EngineEvent> for EngineEventDto {
             var: None,
             cog_mag_deg: None,
             mob: None,
+            data_store: None,
         };
         match e {
             EngineEvent::Fix { fix: f, var } => {
@@ -1324,10 +1348,10 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
-            // The app reloads its lists on both; the strip itself comes in
-            // a later task (`data_store_error`).
-            EngineEvent::DataChanged | EngineEvent::DataStore(_) => {
-                d.kind = EngineEventKind::DataChanged
+            EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
+            EngineEvent::DataStore(e) => {
+                d.kind = EngineEventKind::DataStore;
+                d.data_store = e.map(Into::into);
             }
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
         }
@@ -2180,6 +2204,31 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn move_mob_mark(&self, id: String, to: LatLonDto) -> Result<(), BridgeError> {
         Ok(self.engine.move_mob_mark(parse_id(&id)?, to.into())?)
+    }
+
+    /// Why the main data file cannot be used, or `None` while it is open.
+    #[frb(sync)]
+    pub fn data_store_error(&self) -> Option<DataStoreErrorDto> {
+        self.engine.data_store_error().map(Into::into)
+    }
+
+    /// "Start a new data file": only while the file is damaged. The old
+    /// file is kept as a `.bad` copy. Sends `DataStore` and `DataChanged`.
+    #[frb(sync)]
+    pub fn start_new_data_file(&self) -> Result<(), BridgeError> {
+        Ok(self.engine.start_new_data_file()?)
+    }
+
+    /// A one-off notice about the data file (a missing file was replaced).
+    #[frb(sync)]
+    pub fn take_data_notice(&self) -> Option<String> {
+        self.engine.take_data_notice()
+    }
+
+    /// A note about a followed route that came back after a restart.
+    #[frb(sync)]
+    pub fn follow_note(&self) -> Option<String> {
+        self.engine.follow_note()
     }
 
     #[frb(sync)]
@@ -3195,6 +3244,35 @@ mod tests {
         let d = EngineEventDto::from(EngineEvent::DataChanged);
         assert_eq!(d.kind, EngineEventKind::DataChanged);
         assert!(d.fix.is_none() && d.anchor.is_none() && d.follow.is_none());
+    }
+
+    #[test]
+    fn data_store_event_carries_the_error_or_none() {
+        let d = EngineEventDto::from(EngineEvent::DataStore(Some(
+            dhruva_engine::DataStoreError {
+                message: "broken".into(),
+                can_start_new: true,
+            },
+        )));
+        assert_eq!(d.kind, EngineEventKind::DataStore);
+        let e = d.data_store.unwrap();
+        assert_eq!(e.message, "broken");
+        assert!(e.can_start_new);
+        let d = EngineEventDto::from(EngineEvent::DataStore(None));
+        assert_eq!(d.kind, EngineEventKind::DataStore);
+        assert!(d.data_store.is_none());
+    }
+
+    #[test]
+    fn data_store_error_none_on_fresh_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let eng = DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![], false)
+            .unwrap();
+        assert!(eng.data_store_error().is_none());
+        assert!(eng.take_data_notice().is_none());
+        assert!(eng.follow_note().is_none());
+        // Nothing is damaged, so a new file is refused.
+        assert!(eng.start_new_data_file().is_err());
     }
 
     #[test]

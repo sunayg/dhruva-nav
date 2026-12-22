@@ -1176,6 +1176,44 @@ class FakeEngineApi extends EngineApi {
   @override
   String? mobRestoreError() => mobRestoreErrorText;
 
+  /// What [dataStoreError] returns.
+  DataStoreErrorDto? dataStoreErrorValue;
+
+  /// Set it, and tell the app as the engine does.
+  void setDataStoreError(DataStoreErrorDto? e) {
+    dataStoreErrorValue = e;
+    emit(EngineEventDto(kind: EngineEventKind.dataStore, dataStore: e));
+  }
+
+  int startNewDataFileCalls = 0;
+  Object? startNewDataFileError;
+
+  @override
+  DataStoreErrorDto? dataStoreError() => dataStoreErrorValue;
+
+  @override
+  Future<void> startNewDataFile() async {
+    startNewDataFileCalls++;
+    if (startNewDataFileError != null) throw startNewDataFileError!;
+    setDataStoreError(null);
+  }
+
+  /// What [takeDataNotice] returns once.
+  String? dataNoticeText;
+
+  /// What [followNote] returns.
+  String? followNoteText;
+
+  @override
+  String? takeDataNotice() {
+    final t = dataNoticeText;
+    dataNoticeText = null;
+    return t;
+  }
+
+  @override
+  String? followNote() => followNoteText;
+
   /// Fails with [clearMobError] if set (the MOB then stays active). Else
   /// every mark with a position is saved, and the MOB goes inactive.
   @override

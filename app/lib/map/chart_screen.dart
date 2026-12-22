@@ -31,6 +31,7 @@ import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
 import '../widgets/bearing_text.dart';
+import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
@@ -181,6 +182,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The engine could not read the saved depth settings on start and uses
   /// the defaults: told on the chart until the user saves new ones.
   String? _s52RestoreError;
+  DataStoreErrorDto? _dataStoreError;
 
   /// The route being followed, drawn thick. Set when the user activates a
   /// route; cleared when following stops or the route is finished.
@@ -218,6 +220,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub = widget.openedGpx?.listen(_importOpened);
     _readState();
     _applySystemUi();
+    // The one-off notices need a Scaffold, so they wait for the first frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sayDataNotices());
     HardwareKeyboard.instance.addHandler(_onKey);
   }
 
@@ -225,6 +229,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readOverlayPacks();
     _readGroups();
     _readS52RestoreError();
+    _readDataStoreError();
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -509,6 +514,9 @@ class _ChartScreenState extends State<ChartScreen> {
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
         _reloadMarks();
+      case EngineEventKind.dataStore:
+        setState(() => _dataStoreError = e.dataStore);
+        if (e.dataStore == null) _reloadMarks();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
     }
@@ -522,6 +530,47 @@ class _ChartScreenState extends State<ChartScreen> {
       debugPrint('Could not read the overlay packs: $e');
       _overlayPacksOn = false;
     }
+  }
+
+  void _readDataStoreError() {
+    try {
+      _dataStoreError = widget.api.dataStoreError();
+    } catch (e) {
+      // Unknown: say so, with no button, rather than stay silent.
+      _dataStoreError = DataStoreErrorDto(
+        message: 'Marks, routes and tracks state unknown: ${errorText(e)}',
+        canStartNew: false,
+      );
+    }
+  }
+
+  /// The data file's one-off notice and the restored-follow note, as one
+  /// snackbar. Read once, after the first frame.
+  void _sayDataNotices() {
+    if (!mounted) return;
+    final lines = <String>[];
+    try {
+      final notice = widget.api.takeDataNotice();
+      if (notice != null) lines.add(notice);
+      final note = widget.api.followNote();
+      if (note != null) lines.add(note);
+    } on BridgeError {
+      return;
+    }
+    if (lines.isEmpty) return;
+    _say(lines.join('\n'), duration: const Duration(seconds: 8));
+  }
+
+  Future<void> _startNewDataFile() async {
+    try {
+      await widget.api.startNewDataFile();
+    } on BridgeError catch (e) {
+      if (mounted) {
+        _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      }
+    }
+    // The engine sends `DataStore`; read as well, in case it was missed.
+    if (mounted) setState(_readDataStoreError);
   }
 
   void _readS52RestoreError() {
@@ -1210,6 +1259,8 @@ class _ChartScreenState extends State<ChartScreen> {
                   simulating: widget.api.simulating.value,
                   page: page!,
                   children: [
+                    if (_dataStoreError case final err?)
+                      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
                     if (widget.watch.soundMayBeOn)
                       SoundMayBeOnStrip(watch: widget.watch),
                     if (widget.gpsOff?.value case final why?)

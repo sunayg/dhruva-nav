@@ -242,6 +242,20 @@ abstract class EngineApi {
   void moveMobMark(String id, LatLonDto to);
   MobStateDto mobState();
   String? mobRestoreError();
+
+  // The main data file (marks, routes, tracks). Safety features never
+  // wait on it; the app shows why it is unusable.
+  /// Why the main data file cannot be used, or null while it is open.
+  DataStoreErrorDto? dataStoreError();
+
+  /// Keep the damaged file as a `.bad` copy and start a new one.
+  Future<void> startNewDataFile();
+
+  /// A one-off note (a missing data file was replaced), once.
+  String? takeDataNotice();
+
+  /// A note about a followed route that came back after a restart.
+  String? followNote();
   MobClearReportDto clearMob();
   void resumeSuspendedRoute();
   void discardSuspendedRoute();
@@ -624,6 +638,14 @@ class BridgeEngineApi extends EngineApi {
   MobStateDto mobState() => _engine.mobState();
   @override
   String? mobRestoreError() => _engine.mobRestoreError();
+  @override
+  DataStoreErrorDto? dataStoreError() => _engine.dataStoreError();
+  @override
+  Future<void> startNewDataFile() async => _engine.startNewDataFile();
+  @override
+  String? takeDataNotice() => _engine.takeDataNotice();
+  @override
+  String? followNote() => _engine.followNote();
   @override
   MobClearReportDto clearMob() => _engine.clearMob();
   @override

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -76,6 +76,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// InvalidInput.
   ChartGroupDto copyAutoChartGroup({required String id});
 
+  /// Why the main data file cannot be used, or `None` while it is open.
+  DataStoreErrorDto? dataStoreError();
+
   void deactivateRoute();
 
   void deleteChartGroup({required String id});
@@ -94,6 +97,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// stream goes away. Fails if the forwarding thread cannot start (then
   /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
+
+  /// A note about a followed route that came back after a restart.
+  String? followNote();
 
   FollowStatusDto? followStatus();
 
@@ -345,11 +351,18 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void silenceMob();
 
+  /// "Start a new data file": only while the file is damaged. The old
+  /// file is kept as a `.bad` copy. Sends `DataStore` and `DataChanged`.
+  void startNewDataFile();
+
   String startTrack({required String name});
 
   void stopTrack();
 
   void switchAllBackOn();
+
+  /// A one-off notice about the data file (a missing file was replaced).
+  String? takeDataNotice();
 
   /// Why the active automatic group was dropped, once.
   GroupNoticeDto? takeGroupNotice();
@@ -809,6 +822,28 @@ class Cm93AreaDto {
 
 enum ColourModeDto { day, dusk, night }
 
+/// Why the main data file (marks, routes, tracks) cannot be used.
+class DataStoreErrorDto {
+  /// Shown as it is.
+  final String message;
+
+  /// Whether "Start a new data file" may be offered.
+  final bool canStartNew;
+
+  const DataStoreErrorDto({required this.message, required this.canStartNew});
+
+  @override
+  int get hashCode => message.hashCode ^ canStartNew.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DataStoreErrorDto &&
+          runtimeType == other.runtimeType &&
+          message == other.message &&
+          canStartNew == other.canStartNew;
+}
+
 /// S-52 display category: the most detailed category drawn.
 enum DisplayCategoryDto { base, standard, other }
 
@@ -830,6 +865,9 @@ class EngineEventDto {
   /// The MOB state (Mob only).
   final MobStateDto? mob;
 
+  /// The data file problem, if any (DataStore only).
+  final DataStoreErrorDto? dataStore;
+
   const EngineEventDto({
     required this.kind,
     this.fix,
@@ -838,6 +876,7 @@ class EngineEventDto {
     this.var_,
     this.cogMagDeg,
     this.mob,
+    this.dataStore,
   });
 
   @override
@@ -848,7 +887,8 @@ class EngineEventDto {
       follow.hashCode ^
       var_.hashCode ^
       cogMagDeg.hashCode ^
-      mob.hashCode;
+      mob.hashCode ^
+      dataStore.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -861,7 +901,8 @@ class EngineEventDto {
           follow == other.follow &&
           var_ == other.var_ &&
           cogMagDeg == other.cogMagDeg &&
-          mob == other.mob;
+          mob == other.mob &&
+          dataStore == other.dataStore;
 }
 
 enum EngineEventKind {
@@ -882,6 +923,10 @@ enum EngineEventKind {
   /// Marks, routes or tracks changed (a GPX import). Charts are not
   /// redrawn for it.
   dataChanged,
+
+  /// The main data file became unusable, or usable again. `data_store`
+  /// is the reason, or `None` when it is fine.
+  dataStore,
 }
 
 /// What to export. `None` means all of that kind.

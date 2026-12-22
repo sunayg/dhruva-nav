@@ -88,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
 
   @protected
+  DataStoreErrorDto dco_decode_box_autoadd_data_store_error_dto(dynamic raw);
+
+  @protected
   ExportSelectionDto dco_decode_box_autoadd_export_selection_dto(dynamic raw);
 
   @protected
@@ -173,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
+
+  @protected
+  DataStoreErrorDto dco_decode_data_store_error_dto(dynamic raw);
 
   @protected
   DisplayCategoryDto dco_decode_display_category_dto(dynamic raw);
@@ -371,6 +377,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellSummaryDto? dco_decode_opt_box_autoadd_cell_summary_dto(dynamic raw);
+
+  @protected
+  DataStoreErrorDto? dco_decode_opt_box_autoadd_data_store_error_dto(
+    dynamic raw,
+  );
 
   @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
@@ -572,6 +583,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DataStoreErrorDto sse_decode_box_autoadd_data_store_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExportSelectionDto sse_decode_box_autoadd_export_selection_dto(
     SseDeserializer deserializer,
   );
@@ -681,6 +697,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
+
+  @protected
+  DataStoreErrorDto sse_decode_data_store_error_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   DisplayCategoryDto sse_decode_display_category_dto(
@@ -929,6 +950,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellSummaryDto? sse_decode_opt_box_autoadd_cell_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DataStoreErrorDto? sse_decode_opt_box_autoadd_data_store_error_dto(
     SseDeserializer deserializer,
   );
 
@@ -1185,6 +1211,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_data_store_error_dto(
+    DataStoreErrorDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_export_selection_dto(
     ExportSelectionDto self,
     SseSerializer serializer,
@@ -1327,6 +1359,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_data_store_error_dto(
+    DataStoreErrorDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_display_category_dto(
@@ -1658,6 +1696,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_cell_summary_dto(
     CellSummaryDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_data_store_error_dto(
+    DataStoreErrorDto? self,
     SseSerializer serializer,
   );
 
