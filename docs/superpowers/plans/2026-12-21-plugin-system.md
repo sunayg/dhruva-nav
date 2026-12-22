@@ -522,7 +522,7 @@ Rules:
 - `panel_view.dart` maps each `UiKind` to one widget reading `DhruvaSizes`/`DhruvaColors`; text shown with `Text` only (never markdown/links); numbers formatted by quantity in the user's units (bearings via the stage 3 magnetic setting when merged; else true). Panel opens beside the chart when width ≥ 2 × `panelWidth`, else as a bottom sheet (as `TideSidePanel`/`TidePanel`).
 - `plugin_layer.dart` is a copy-by-composition of `VectorChartLayer`: same tile cache bounds, `VectorStyle` built from `pluginPalette(mode)` plus the S-52 symbols/atlas, keyed by plugin, layer, data version (from `LayerChanged`) and opacity.
 
-- [ ] **Step 1: Failing tests:** `every UiKind renders in both sizes and Night without white`, `deep or large trees never reach the app` (fake returns a 2,000-node tree: renders lazily within 1 frame budget in test), `button tap sends pluginUi`, `progress shows Cancel for a job and calls pluginCancelJob`, `menu lists plugin panels below built-in rows`, `overlays row toggles layer and shows opacity`, `plugin layer paints above vector charts and below the track` (widget tree order), `stopped layer row says (stopped)`.
+- [ ] **Step 1: Failing tests:** `every UiKind renders in both sizes and Night without white`, `deep or large trees never reach the app` (fake returns a 2,000-node tree: renders lazily within 1 frame budget in test), `button tap sends pluginUi`, `progress shows Cancel for a job and calls pluginCancelJob`, `menu lists plugin panels below built-in rows`, `overlays row toggles layer and shows opacity`, `plugin layer paints above vector charts and below the track` (widget tree order), `stopped layer row says (stopped)`, `every plugin panel shows the plugin name` (stage 4 done-list, see Task 18).
 - [ ] **Step 2–4.** **Step 5: Commit** `Plugins: panels, menu rows and chart layer`.
 
 ---
@@ -537,7 +537,9 @@ Copy (exact): strip "<Plugin name> proposes: <summary> · Show"; sheet buttons "
 
 Rules: the draft's route is drawn dashed in the `caution` role while the sheet is open; Approve sends the hash shown. Notice sound plays through the normal (not alarm) audio stream, never while `AlarmService` is sounding; muted plugins never play.
 
-- [ ] **Step 1: Failing tests:** `strip sits below anchor, GPS-off and SIMULATOR strips and never hides them` (all strips up at once, both sizes), `approve sends the shown hash`, `plugin note is quoted under its name`, `notice banner never uses the alarm screen`, `no notice sound while alarm sounds`, `muted plugin plays no sound`, `Night: no white` for both widgets.
+**Must (stage 4 done-list, coordinator 2026-12-22):** the app silences every plugin notice sound while a Dhruva alarm sounds (a notice sound already playing stops when the alarm starts; none starts while it sounds), and every notice banner and plugin panel carries the plugin's name. The engine caps notice level at Warning and never routes notices to the alarm path (Task 11); this item is the app half and each part has its own widget test.
+
+- [ ] **Step 1: Failing tests:** `strip sits below anchor, GPS-off and SIMULATOR strips and never hides them` (all strips up at once, both sizes), `approve sends the shown hash`, `plugin note is quoted under its name`, `notice banner never uses the alarm screen`, `no notice sound while alarm sounds`, `alarm starting stops a notice sound that is playing`, `every notice banner shows the plugin name` (both sizes, folded and not), `muted plugin plays no sound`, `Night: no white` for both widgets. Task 17 adds `every plugin panel shows the plugin name`.
 - [ ] **Step 2–4.** **Step 5: Commit** `Plugins: drafts strip and notice banner`.
 
 ---
@@ -569,6 +571,8 @@ Rules: the draft's route is drawn dashed in the `caution` role while the sheet i
 - [ ] **Step 1:** With the Linux build, install `range-rings`, set the mark and 3 rings of 1 nm, check the rings at Day and Night in Compact and Comfortable (screenshots via the run skill, sent to the coordinator).
 - [ ] **Step 2:** Final checks: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `scripts/check-plugin-licences.sh`, `scripts/build-plugins.sh`, in `app/`: `flutter analyze`, `dart format --set-exit-if-changed .`, `flutter test -j 1`; CI green including the emulator job.
 - [ ] **Step 3: Commit** `Plugins: sample plugin and author guide`.
+
+6. **A plugin notice arrives while a Dhruva alarm sounds, or tries to pass for one** — the alarm keeps the only sound, the notice banner is plainly a plugin's (its name, plugin styling, below every safety strip). On the stage 4 done-list. Tests in Task 11 (engine: level capped at Warning, no alarm path) and Task 18 (app: `no notice sound while alarm sounds`, `alarm starting stops a notice sound that is playing`, `every notice banner shows the plugin name`).
 
 ---
 
