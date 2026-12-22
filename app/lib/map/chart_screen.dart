@@ -129,6 +129,12 @@ class _ChartScreenState extends State<ChartScreen> {
     () => widget.mode,
     () => _chartsGeneration,
   );
+  late final EngineTileProvider _overlayTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+    layer: EngineTileLayer.overlayPacks,
+  );
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
@@ -144,6 +150,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Bumped when the chart set or the S-52 settings change (the engine
   /// sends chartsChanged for both), to rebuild the tile layers.
   int _chartsGeneration = 0;
+
+  /// Whether any overlay pack is on; the overlay tile layer is in the tree
+  /// only then. Read at start and on each chartsChanged.
+  bool _overlayPacksOn = false;
 
   PositionFixDto? _fix;
   FollowStatusDto? _follow;
@@ -203,6 +213,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _readState() {
+    _readOverlayPacks();
     _readGroups();
     _readS52RestoreError();
     _fix = widget.api.lastFix();
@@ -434,6 +445,7 @@ class _ChartScreenState extends State<ChartScreen> {
         // tile layer renders afresh instead of reusing old-chart images.
         setState(() {
           _chartsGeneration++;
+          _readOverlayPacks();
           _readGroups();
           _readS52RestoreError();
         });
@@ -443,6 +455,16 @@ class _ChartScreenState extends State<ChartScreen> {
         _reloadMarks();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+    }
+  }
+
+  void _readOverlayPacks() {
+    try {
+      _overlayPacksOn = widget.api.overlayPacksOn();
+    } catch (e) {
+      // Fail safe: no overlay layer, the charts are unaffected.
+      debugPrint('Could not read the overlay packs: $e');
+      _overlayPacksOn = false;
     }
   }
 
@@ -1202,6 +1224,20 @@ class _ChartScreenState extends State<ChartScreen> {
                             mode: widget.mode,
                             generation: _chartsGeneration,
                           ),
+                          // See-through packs (type=overlay) above the vector
+                          // charts and below the tide and other overlays. Not
+                          // in the tree while no overlay pack is on.
+                          if (_overlayPacksOn)
+                            TileLayer(
+                              key: ValueKey((
+                                'overlayPacks',
+                                widget.mode,
+                                _chartsGeneration,
+                              )),
+                              tileProvider: _overlayTiles,
+                              maxNativeZoom: 20,
+                              tileDisplay: const TileDisplay.instantaneous(),
+                            ),
                           if (_shownTrack != null)
                             TrackLayer(track: _shownTrack!),
                           TideStationsLayer(

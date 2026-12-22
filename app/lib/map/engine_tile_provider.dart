@@ -10,15 +10,25 @@ import 'package:flutter_map/flutter_map.dart';
 
 import '../engine/engine_api.dart';
 
+/// Which engine tile a provider asks for: the chart tile, or the tile of
+/// the see-through overlay packs.
+enum EngineTileLayer { charts, overlayPacks }
+
 /// A flutter_map [TileProvider] whose tiles the Rust engine draws. Offline:
 /// no network.
 ///
 /// [generation] changes whenever the chart set changes; it is part of each
 /// tile's image key, so tiles of the old chart set are never reused.
 class EngineTileProvider extends TileProvider {
-  EngineTileProvider(this.api, this.mode, this.generation);
+  EngineTileProvider(
+    this.api,
+    this.mode,
+    this.generation, {
+    this.layer = EngineTileLayer.charts,
+  });
 
   final EngineApi api;
+  final EngineTileLayer layer;
   final ColourModeDto Function() mode;
   final int Function() generation;
 
@@ -50,6 +60,7 @@ class EngineTileProvider extends TileProvider {
         c.y,
         mode(),
         generation(),
+        layer: layer,
         cancelLoading: cancelLoading,
         queue: _queue,
       );
@@ -82,7 +93,7 @@ class RenderQueue {
   }
 }
 
-/// One engine tile. Its key is (api, z, x, y, mode, chart generation): a
+/// One engine tile. Its key is (api, z, x, y, mode, chart generation, layer): a
 /// colour-mode or chart-set change never shows a tile made for another.
 @immutable
 class EngineTileImage extends ImageProvider<EngineTileImage> {
@@ -93,6 +104,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     this.y,
     this.mode,
     this.generation, {
+    this.layer = EngineTileLayer.charts,
     this.cancelLoading,
     this.queue,
   });
@@ -103,6 +115,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
   final int y;
   final ColourModeDto mode;
   final int generation;
+  final EngineTileLayer layer;
 
   /// Completes when flutter_map drops the tile. Not part of the key.
   final Future<void>? cancelLoading;
@@ -127,7 +140,8 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     return MultiFrameImageStreamCompleter(
       codec: _load(key, decode).whenComplete(() => loaded = true),
       scale: 1,
-      debugLabel: 'engine tile $z/$x/$y ${mode.name} g$generation',
+      debugLabel:
+          'engine tile ${layer.name} $z/$x/$y ${mode.name} g$generation',
     );
   }
 
@@ -156,7 +170,13 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     Uint8List png;
     try {
       if (cancelled) return await blank(evict: false);
-      png = await api.renderTile(z, x, y, mode);
+      // "No overlay here" (null) is a real result: the stand-in stays
+      // cached, so the tile is not asked for again.
+      final out = layer == EngineTileLayer.overlayPacks
+          ? await api.renderOverlayTile(z, x, y, mode)
+          : await api.renderTile(z, x, y, mode);
+      if (out == null) return await blank(evict: false);
+      png = out;
     } catch (e) {
       debugPrint('Tile $z/$x/$y (${mode.name}) failed: $e');
       return blank(evict: true);
@@ -174,9 +194,10 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
       other.x == x &&
       other.y == y &&
       other.mode == mode &&
-      other.generation == generation;
+      other.generation == generation &&
+      other.layer == layer;
 
   @override
   int get hashCode =>
-      Object.hash(identityHashCode(api), z, x, y, mode, generation);
+      Object.hash(identityHashCode(api), z, x, y, mode, generation, layer);
 }
