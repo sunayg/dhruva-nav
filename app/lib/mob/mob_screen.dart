@@ -361,6 +361,8 @@ class _MobScreenState extends State<MobScreen> {
             style: look
                 .button(look.sizes.smallButton)
                 .copyWith(
+                  // A desktop's compact density must not take 8 px off the floor.
+                  visualDensity: VisualDensity.standard,
                   backgroundColor: WidgetStatePropertyAll(look.bg),
                   foregroundColor: WidgetStatePropertyAll(look.fg),
                   side: WidgetStatePropertyAll(
@@ -385,6 +387,7 @@ class _MobScreenState extends State<MobScreen> {
                   style: look
                       .button(look.sizes.smallButton)
                       .copyWith(
+                        visualDensity: VisualDensity.standard,
                         backgroundColor: WidgetStatePropertyAll(
                           m.id == target.id ? look.fg : look.bg,
                         ),

@@ -2284,6 +2284,42 @@ void main() {
         });
       }
 
+      // The floor wins over a desktop's compact density: Comfortable is 48 px
+      // on every platform.
+      if (run == _Run.comfortable) {
+        testWidgets('mob_screen_buttons_keep_48_in_comfortable_as_linux', (
+          tester,
+        ) async {
+          await pumpApp(tester, run, asLinux: true);
+          await raise(
+            tester,
+            _state(
+              marks: [
+                _mark(1),
+                _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 60),
+              ],
+              targetId: 'm2',
+              noGuidance: true,
+            ),
+          );
+          final place = find.byKey(const Key('mobPlaceButton'));
+          expect(place, findsOneWidget);
+          expect(tester.getSize(place).height, greaterThanOrEqualTo(48));
+          final targets = find.byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey &&
+                '${(w.key as ValueKey).value}'.startsWith('mobTarget_'),
+          );
+          expect(targets, findsWidgets);
+          for (final t in targets.evaluate()) {
+            expect(
+              tester.getSize(find.byElementPredicate((e) => e == t)).height,
+              greaterThanOrEqualTo(48),
+            );
+          }
+        });
+      }
+
       testWidgets('strip_numbers_stay_visible_at_360x640', (tester) async {
         const phone = Size(360, 640);
         await everyUrgentLine(tester, phone);
