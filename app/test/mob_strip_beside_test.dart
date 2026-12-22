@@ -151,8 +151,13 @@ void main() {
               expect(r0.bottom, lessThanOrEqualTo(stripRect.bottom + 0.5));
             }
             for (final c in find.byKey(const Key('moreBelowCue')).evaluate()) {
-              final cr = tester.getRect(find.byWidget(c.widget));
-              if (cr.overlaps(stripRect)) {
+              // What is painted: the cue is clipped to its scroll area.
+              final cue = find.byWidget(c.widget);
+              final clip = find
+                  .ancestor(of: cue, matching: find.byType(ClipRect))
+                  .first;
+              final cr = tester.getRect(cue).intersect(tester.getRect(clip));
+              if (cr.height > 0 && cr.overlaps(stripRect)) {
                 expect(figures.bottom, lessThanOrEqualTo(cr.top + 0.5));
                 expect(restPlace.bottom, lessThanOrEqualTo(cr.top + 0.5));
               }

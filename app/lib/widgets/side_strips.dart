@@ -283,9 +283,6 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
   final _scroll = ScrollController();
   bool _more = false;
 
-  /// The scroll area is tall enough to hold the cue beside some content.
-  bool _roomForCue = false;
-
   @override
   void dispose() {
     _scroll.dispose();
@@ -304,13 +301,7 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
     final p = _scroll.position;
     if (!p.hasContentDimensions) return;
     final more = p.extentAfter > 0.5;
-    final room = p.viewportDimension >= 2 * DhruvaSizes.of(context).tapFloor;
-    if (more != _more || room != _roomForCue) {
-      setState(() {
-        _more = more;
-        _roomForCue = room;
-      });
-    }
+    if (more != _more) setState(() => _more = more);
   }
 
   void _scrollOn() {
@@ -333,10 +324,8 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
       onNotification: (n) => _onMetrics(n.metrics),
       child: NotificationListener<ScrollNotification>(
         onNotification: (n) => _onMetrics(n.metrics),
-        // Clipped, and the cue only where the scroll area is tall enough to
-        // hold it beside some content: in a sliver (the strips above it use
-        // the room) it would be drawn over them. The scroll bar says there
-        // is more.
+        // Clipped: in a sliver of a scroll area (the pinned parts above it
+        // use the room) the cue is cut to the area, never drawn over them.
         child: ClipRect(
           child: Stack(
             children: [
@@ -355,7 +344,7 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                         child: widget.child,
                       ),
               ),
-              if (_more && _roomForCue && widget.showCue)
+              if (_more && widget.showCue)
                 Positioned(
                   left: 0,
                   right: 0,
