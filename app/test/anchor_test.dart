@@ -759,6 +759,78 @@ void main() {
       expect(service.lockScreen.last, isFalse);
     });
 
+    // A landscape phone: after three failed stops the user must still
+    // reach Close and get out, banner or not.
+    for (final view in const [Size(900, 360), Size(640, 360)]) {
+      for (final sim in [false, true]) {
+        final name =
+            'close_after_three_failed_stops_at_'
+            '${view.width.toInt()}x${view.height.toInt()}'
+            '${sim ? '_simulating' : ''}';
+        testWidgets(name, (tester) async {
+          if (sim) {
+            api.setSimulator(
+              const SimConfigDto(
+                start: LatLonDto(lat: 15, lon: 73.8),
+                sogKn: 0,
+                cogDeg: 0,
+              ),
+            );
+          }
+          await armed(tester);
+          tester.view.physicalSize = view;
+          await tester.pumpAndSettle();
+          api.emitAnchor(dragging);
+          await tester.pump(const Duration(milliseconds: 100));
+          player.failStop = StateError('player hung');
+          final stop = find.byKey(const Key('stopAlarmButton'));
+          for (var i = 1; i <= 3; i++) {
+            await tester.tap(stop);
+            await tester.pumpAndSettle();
+          }
+          final screen = find.byKey(const Key('alarmScreen'));
+          final close = find.byKey(const Key('closeAlarmButton'));
+          // As a user would: scroll the alarm text until Close shows.
+          final list = find.descendant(
+            of: screen,
+            matching: find.byType(Scrollable),
+          );
+          if (list.evaluate().isNotEmpty) {
+            await tester.scrollUntilVisible(
+              close,
+              60,
+              scrollable: list.first,
+              maxScrolls: 20,
+            );
+            // Then on, until all of it shows.
+            await tester.drag(list.first, const Offset(0, -400));
+            await tester.pumpAndSettle();
+          }
+          expect(close, findsOneWidget);
+          final r = tester.getRect(close);
+          final s = tester.getRect(screen);
+          expect(r.top, greaterThanOrEqualTo(s.top), reason: 'Close on screen');
+          expect(
+            r.bottom,
+            lessThanOrEqualTo(s.bottom),
+            reason: 'Close on screen',
+          );
+          expect(r.height, greaterThanOrEqualTo(56));
+          // Not hidden behind Stop or the MOB row.
+          final hit = tester.hitTestOnBinding(r.center);
+          final closeBox = tester.renderObject(close);
+          expect(
+            hit.path.any((e) => e.target == closeBox),
+            isTrue,
+            reason: 'Close is not covered',
+          );
+          await tester.tap(close);
+          await tester.pumpAndSettle();
+          expect(screen, findsNothing);
+        });
+      }
+    }
+
     testWidgets('alarm_screen_says_stopping_while_stop_is_in_flight', (
       tester,
     ) async {
