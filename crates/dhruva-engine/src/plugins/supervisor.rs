@@ -1,0 +1,1829 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The supervisor (spec §6.3, §6.4, §6.7).
+//!
+//! One thread owns every plugin's state and every host connection's state. It
+//! never waits on a host (it only pushes to a bounded [`Outbox`]), never takes
+//! the engine's `core` lock, and never trusts a message: everything from a
+//! host passes [`validate::check`] first. A message that fails kills the host.
+//!
+//! All durations come from [`PluginTime`], so tests move the clock by hand.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use dhruva_plugin_protocol::{
+    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FrameError,
+    FromHost, HostError, LatLon, Limits, MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission,
+    PluginId, Reply, ReqId, Request, ToHost, read_frame_no_fds, write_frame,
+};
+
+use super::launcher::{ExitReason, HostConn, HostLauncher};
+use super::outbox::Outbox;
+use super::validate::{self, MAX_TEXT_CHARS};
+use super::{
+    Emitter, FolderCode, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView,
+    PluginCode, PluginEvent, PluginManager, PluginState, PluginStore, PluginTime, PluginsStatus,
+    Shared, Snapshot, StartArgs, lock,
+};
+use crate::engine::EngineEvent;
+use crate::position::FixSource;
+
+/// Most messages from hosts waiting for the supervisor. A reader that finds
+/// it full waits: that slows only that host.
+pub(crate) const INBOX_HOST_CAP: usize = 512;
+/// Most control commands waiting.
+pub(crate) const INBOX_CTL_CAP: usize = 256;
+
+const PING_EVERY: Duration = Duration::from_secs(2);
+const HEARTBEAT_DEAD: Duration = Duration::from_secs(10);
+const MEMORY_EVERY: Duration = Duration::from_secs(5);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
+const STRIKE_WINDOW: Duration = Duration::from_secs(600);
+const STRIKES_TO_TURN_OFF: usize = 3;
+const UNCLEAR_TO_TURN_ALL_OFF: usize = 5;
+const LOADING_DEATHS_FOR_SAFE_START: u32 = 3;
+/// Requests a plugin may make while it is still loading.
+const HELD_MAX: usize = 64;
+/// Events waiting for one plugin (spec §6.6).
+const QUEUE_MAX: usize = 64;
+/// Calls from one plugin to the engine per second (spec §6.6).
+const REQUESTS_PER_SECOND: u32 = 100;
+/// Position fixes reach a plugin at most this often (spec §6.3).
+const FIX_EVERY: Duration = Duration::from_secs(1);
+/// The host process may use its plugins' caps plus this much (spec §6.6).
+const HOST_EXTRA_BYTES: u64 = 256 << 20;
+/// Longest the supervisor sleeps without looking at its timers.
+const MAX_WAIT: Duration = Duration::from_secs(1);
+const MIN_WAIT: Duration = Duration::from_millis(5);
+/// Restart delays: 1 s, 5 s, 30 s, then every 5 minutes (spec §6.4).
+const BACKOFF: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(300),
+];
+const QUIET_HOUR: Duration = Duration::from_secs(3600);
+
+const KINDS: [HostKind; 2] = [HostKind::Gpl, HostKind::Other];
+
+fn si(k: HostKind) -> usize {
+    match k {
+        HostKind::Gpl => 0,
+        HostKind::Other => 1,
+    }
+}
+
+// ---------------------------------------------------------------- inbox
+
+/// A command from the engine's API.
+pub(crate) enum Cmd {
+    Colour(ColourModeKind),
+    TurnOn(String),
+    Settings(String, String),
+    /// Answered once everything before it has been handled and the timers
+    /// have been looked at. Tests.
+    Barrier(Sender<()>),
+}
+
+/// Something that came from a host connection.
+pub(crate) enum HostInput {
+    Msg {
+        kind: HostKind,
+        conn_gen: u64,
+        msg: Box<FromHost>,
+    },
+    /// The stream held something that is not a message.
+    Bad {
+        kind: HostKind,
+        conn_gen: u64,
+        text: String,
+    },
+    /// The connection ended.
+    Gone {
+        kind: HostKind,
+        conn_gen: u64,
+        reason: ExitReason,
+    },
+}
+
+pub(crate) enum Next {
+    Host(HostInput),
+    Ctl(Cmd),
+    Woken,
+    Timeout,
+    Closed,
+}
+
+#[derive(Default)]
+struct Q {
+    host: VecDeque<HostInput>,
+    ctl: VecDeque<Cmd>,
+    wake: bool,
+    closed: bool,
+}
+
+/// What the supervisor waits on.
+pub(crate) struct Inbox {
+    q: Mutex<Q>,
+    not_empty: Condvar,
+    not_full: Condvar,
+}
+
+impl Inbox {
+    pub fn new() -> Self {
+        Inbox {
+            q: Mutex::new(Q::default()),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        }
+    }
+
+    /// From a reader thread: waits while the queue is full. False once
+    /// closed.
+    pub fn push_host(&self, h: HostInput) -> bool {
+        let mut q = lock(&self.q);
+        while q.host.len() >= INBOX_HOST_CAP && !q.closed {
+            q = self.not_full.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
+        if q.closed {
+            return false;
+        }
+        q.host.push_back(h);
+        self.not_empty.notify_one();
+        true
+    }
+
+    /// From the API: never waits. False if full or closed.
+    pub fn push_ctl(&self, c: Cmd) -> bool {
+        let mut q = lock(&self.q);
+        if q.closed || q.ctl.len() >= INBOX_CTL_CAP {
+            return false;
+        }
+        q.ctl.push_back(c);
+        self.not_empty.notify_one();
+        true
+    }
+
+    /// Anything waiting to be handled?
+    pub fn pending(&self) -> bool {
+        let q = lock(&self.q);
+        !q.host.is_empty() || !q.ctl.is_empty()
+    }
+
+    pub fn wake(&self) {
+        lock(&self.q).wake = true;
+        self.not_empty.notify_one();
+    }
+
+    pub fn close(&self) {
+        lock(&self.q).closed = true;
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+    }
+
+    pub fn next(&self, timeout: Duration) -> Next {
+        let mut q = lock(&self.q);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if q.closed {
+                return Next::Closed;
+            }
+            if let Some(c) = q.ctl.pop_front() {
+                return Next::Ctl(c);
+            }
+            if let Some(h) = q.host.pop_front() {
+                self.not_full.notify_one();
+                return Next::Host(h);
+            }
+            if q.wake {
+                q.wake = false;
+                return Next::Woken;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Next::Timeout;
+            }
+            q = self
+                .not_empty
+                .wait_timeout(q, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- back-off
+
+/// Restart delays: 1 s, 5 s, 30 s, then every 5 minutes; a quiet hour
+/// resets them (spec §6.4).
+pub(crate) struct Backoff {
+    deaths: usize,
+    last: Option<Duration>,
+}
+
+impl Backoff {
+    pub fn new() -> Self {
+        Backoff {
+            deaths: 0,
+            last: None,
+        }
+    }
+
+    /// A host died at `now`: how long to wait before starting the next.
+    pub fn on_death(&mut self, now: Duration) -> Duration {
+        if self
+            .last
+            .is_some_and(|l| now.saturating_sub(l) >= QUIET_HOUR)
+        {
+            self.deaths = 0;
+        }
+        let d = BACKOFF[self.deaths.min(BACKOFF.len() - 1)];
+        self.deaths += 1;
+        self.last = Some(now);
+        d
+    }
+}
+
+// ---------------------------------------------------------------- state
+
+/// Events waiting for one plugin. `Fix`, `ActiveRoute` and `ColourMode` keep
+/// only the latest (spec §6.3).
+#[derive(Default)]
+struct PQueue {
+    fix: Option<FixData>,
+    route: Option<Option<String>>,
+    colour: Option<ColourModeKind>,
+    fifo: VecDeque<Event>,
+}
+
+struct Plug {
+    info: InstalledPlugin,
+    state: PluginState,
+    offers: Option<Offers>,
+    /// Set from the moment `Load` is sent until `Loaded` or `LoadFailed`.
+    load_sent_at: Option<Duration>,
+    /// Requests made during init, answered once `Loaded` arrives.
+    held: VecDeque<(ReqId, Request)>,
+    inflight: Option<CallId>,
+    queue: PQueue,
+    rate_start: Option<Duration>,
+    rate_count: u32,
+    last_fix_sent: Option<Duration>,
+    snap_seen: u64,
+}
+
+impl Plug {
+    fn new(info: InstalledPlugin, state: PluginState) -> Self {
+        Plug {
+            info,
+            state,
+            offers: None,
+            load_sent_at: None,
+            held: VecDeque::new(),
+            inflight: None,
+            queue: PQueue::default(),
+            rate_start: None,
+            rate_count: 0,
+            last_fix_sent: None,
+            snap_seen: 0,
+        }
+    }
+
+    fn kind(&self) -> HostKind {
+        self.info.host
+    }
+
+    /// Granted and not revoked.
+    fn has(&self, p: Permission) -> bool {
+        self.info.granted.contains(&p) && !self.info.revoked.contains(&p)
+    }
+
+    fn perms(&self) -> Vec<Permission> {
+        self.info
+            .granted
+            .iter()
+            .copied()
+            .filter(|p| !self.info.revoked.contains(p))
+            .collect()
+    }
+
+    fn wants(&self, k: EventKind) -> bool {
+        self.offers.as_ref().is_some_and(|o| o.wants.contains(&k))
+    }
+
+    /// Should a host be running it?
+    fn wanted(&self) -> bool {
+        self.info.on && !matches!(self.state, PluginState::TurnedOff { .. })
+    }
+
+    /// Does it have a call running (a call in flight, or a load: init runs
+    /// inside `Load`)?
+    fn running(&self) -> bool {
+        self.inflight.is_some()
+            || (self.state == PluginState::Starting && self.load_sent_at.is_some())
+    }
+
+    fn reset_runtime(&mut self) {
+        self.offers = None;
+        self.load_sent_at = None;
+        self.held.clear();
+        self.inflight = None;
+        self.queue = PQueue::default();
+        self.last_fix_sent = None;
+        self.snap_seen = 0;
+    }
+}
+
+struct Conn {
+    conn_gen: u64,
+    stream: UnixStream,
+    outbox: Arc<Outbox>,
+}
+
+/// Why we ended a host ourselves.
+enum Cause {
+    /// A message that failed its checks; the plugin it names, if it is ours.
+    Bad(Option<String>),
+    /// Over its memory budget; the biggest plugin.
+    Memory(Option<String>),
+    LoadTimeout(String),
+    Heartbeat,
+    /// Wrong protocol version: plugins stay off.
+    Version,
+    /// Nothing is wrong: no plugin is wanted any more.
+    Quiet,
+}
+
+enum Verdict {
+    Strike(String),
+    Unclear,
+    Nobody,
+}
+
+struct Slot {
+    conn: Option<Conn>,
+    hello: bool,
+    closing: bool,
+    cause: Option<Cause>,
+    next_start: Duration,
+    backoff: Backoff,
+    loading_deaths: u32,
+    failed: bool,
+    last_ping: Duration,
+    last_pong: Duration,
+    ping_n: u64,
+    last_mem: Duration,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Slot {
+            conn: None,
+            hello: false,
+            closing: false,
+            cause: None,
+            next_start: Duration::ZERO,
+            backoff: Backoff::new(),
+            loading_deaths: 0,
+            failed: false,
+            last_ping: Duration::ZERO,
+            last_pong: Duration::ZERO,
+            ping_n: 0,
+            last_mem: Duration::ZERO,
+        }
+    }
+}
+
+struct Sup {
+    shared: Arc<Shared>,
+    launcher: Arc<dyn HostLauncher>,
+    store: Arc<PluginStore>,
+    code: Arc<dyn PluginCode>,
+    time: PluginTime,
+    emit: Emitter,
+    wall_base_ms: i64,
+    plugs: BTreeMap<String, Plug>,
+    slots: [Slot; 2],
+    /// `None` until the first launch is due; `Some(false)`: plugins are off
+    /// for this run.
+    jit: Option<bool>,
+    next_call: u64,
+    next_generation: u64,
+    foreground: bool,
+    colour: Option<ColourModeKind>,
+    unclear: VecDeque<Duration>,
+    barriers: Vec<Sender<()>>,
+}
+
+fn fix_data(f: &crate::position::PositionFix) -> FixData {
+    FixData {
+        at: LatLon {
+            lat_deg: f.pos.lat,
+            lon_deg: f.pos.lon,
+        },
+        cog_deg: f.cog_deg,
+        sog_kn: f.sog_kn,
+        accuracy_m: f.accuracy_m,
+        utc_ms: f.time.timestamp_millis(),
+        simulated: f.source == FixSource::Simulator,
+    }
+}
+
+// ---------------------------------------------------------------- start
+
+pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
+    let StartArgs {
+        data_dir,
+        wall_now_ms,
+        launcher,
+        hooks,
+        events,
+        emit,
+    } = args;
+    let time = hooks.time.unwrap_or_else(PluginTime::real);
+    let mut status = PluginsStatus::default();
+    let mut store = None;
+    match &launcher {
+        None => status.error = Some(HOST_NOT_FOUND_TEXT.to_string()),
+        Some(_) => match PluginStore::open(&data_dir) {
+            Ok(s) => store = Some(Arc::new(s)),
+            Err(e) => {
+                eprintln!("dhruva: plugins are off: {e}");
+                status.error = Some(format!(
+                    "Plugins are off: the plugin database could not be read ({e})"
+                ));
+            }
+        },
+    }
+    let shared = Arc::new(Shared {
+        inbox: Inbox::new(),
+        states: Mutex::new(BTreeMap::new()),
+        status: Mutex::new(status),
+        snapshot: Mutex::new(Arc::new(Snapshot::default())),
+        foreground: AtomicBool::new(true),
+        closed: AtomicBool::new(false),
+        supervised: AtomicBool::new(false),
+        pongs: AtomicU64::new(0),
+        store: store.clone(),
+    });
+    {
+        let s = shared.clone();
+        time.set_waker(Arc::new(move || s.inbox.wake()));
+    }
+    let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
+    let (Some(store), Some(launcher)) = (store, launcher) else {
+        // `events` is dropped: the engine stops sending to it.
+        return manager;
+    };
+    let code: Arc<dyn PluginCode> = hooks
+        .code
+        .unwrap_or_else(|| Arc::new(FolderCode(data_dir.join("plugins"))));
+
+    let sh = shared.clone();
+    let spawned = std::thread::Builder::new()
+        .name("dhruva-plugin-events".into())
+        .spawn(move || events_loop(events, sh));
+    let sup = Sup::new(
+        shared.clone(),
+        launcher,
+        store,
+        code,
+        time.clone(),
+        emit,
+        wall_now_ms - i64::try_from(time.now().as_millis()).unwrap_or(0),
+    );
+    let spawned2 = spawned.and_then(|_| {
+        std::thread::Builder::new()
+            .name("dhruva-plugins".into())
+            .spawn(move || sup.run())
+    });
+    match spawned2 {
+        Ok(_) => shared.supervised.store(true, Ordering::SeqCst),
+        Err(e) => {
+            lock(&shared.status).error =
+                Some(format!("Plugins are off: cannot start a thread ({e})"));
+            shared.inbox.close();
+        }
+    }
+    manager
+}
+
+/// Drains the engine's events and publishes the latest fix. Never waits on
+/// anything but its channel and a mutex held for a few instructions.
+fn events_loop(rx: Receiver<EngineEvent>, shared: Arc<Shared>) {
+    while let Ok(ev) = rx.recv() {
+        if let EngineEvent::Fix { fix, .. } = ev {
+            let data = fix_data(&fix);
+            {
+                let mut s = lock(&shared.snapshot);
+                let generation = s.generation + 1;
+                *s = Arc::new(Snapshot {
+                    fix: Some(data),
+                    generation,
+                });
+            }
+            shared.inbox.wake();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the thread
+
+impl Sup {
+    fn new(
+        shared: Arc<Shared>,
+        launcher: Arc<dyn HostLauncher>,
+        store: Arc<PluginStore>,
+        code: Arc<dyn PluginCode>,
+        time: PluginTime,
+        emit: Emitter,
+        wall_base_ms: i64,
+    ) -> Sup {
+        let mut sup = Sup {
+            shared,
+            launcher,
+            store,
+            code,
+            time,
+            emit,
+            wall_base_ms,
+            plugs: BTreeMap::new(),
+            slots: [Slot::new(), Slot::new()],
+            jit: None,
+            next_call: 1,
+            next_generation: 0,
+            foreground: true,
+            colour: None,
+            unclear: VecDeque::new(),
+            barriers: Vec::new(),
+        };
+        let (list, skipped) = sup.store.list_with_errors();
+        for (id, why) in &skipped {
+            eprintln!("dhruva: plugin {id:?} skipped: {why}");
+        }
+        lock(&sup.shared.status).skipped = skipped.into_iter().map(|(id, _)| id).collect();
+        let master = sup.store.master_on();
+        for info in list {
+            let state = if info.on && master {
+                PluginState::Starting
+            } else {
+                PluginState::Off
+            };
+            lock(&sup.shared.states).insert(info.id.clone(), state.clone());
+            sup.plugs.insert(info.id.clone(), Plug::new(info, state));
+        }
+        sup
+    }
+
+    fn now(&self) -> Duration {
+        self.time.now()
+    }
+
+    fn wall_ms(&self, now: Duration) -> i64 {
+        self.wall_base_ms
+            .saturating_add(i64::try_from(now.as_millis()).unwrap_or(i64::MAX))
+    }
+
+    fn run(mut self) {
+        loop {
+            let timeout = self.timeout();
+            let step = catch_unwind(AssertUnwindSafe(|| {
+                match self.shared.inbox.next(timeout) {
+                    Next::Closed => return false,
+                    Next::Host(h) => self.on_host(h),
+                    Next::Ctl(c) => self.on_cmd(c),
+                    Next::Woken | Next::Timeout => {}
+                }
+                self.pass();
+                true
+            }));
+            match step {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    // A bug here must not take anything else with it.
+                    eprintln!("dhruva: the plugin supervisor failed; plugins are off");
+                    lock(&self.shared.status).error =
+                        Some("Plugins are off: an internal error stopped them".into());
+                    self.shared.inbox.close();
+                    break;
+                }
+            }
+            // A barrier is answered once nothing is left waiting.
+            if !self.shared.inbox.pending() {
+                for b in self.barriers.drain(..) {
+                    let _ = b.send(());
+                }
+            }
+        }
+        for b in self.barriers.drain(..) {
+            let _ = b.send(());
+        }
+        self.stop_all();
+    }
+
+    fn stop_all(&mut self) {
+        for k in KINDS {
+            if let Some(c) = &self.slots[si(k)].conn {
+                c.outbox.close();
+                let _ = c.stream.shutdown(std::net::Shutdown::Both);
+                self.launcher.kill(k);
+            }
+        }
+    }
+
+    /// How long to wait for the next message: until the nearest timer.
+    fn timeout(&self) -> Duration {
+        let now = self.now();
+        let mut next = MAX_WAIT;
+        let mut due = |at: Duration| next = next.min(at.saturating_sub(now));
+        for k in KINDS {
+            let s = &self.slots[si(k)];
+            if s.conn.is_some() {
+                if self.foreground {
+                    due(s.last_ping + PING_EVERY);
+                    due(s.last_pong + HEARTBEAT_DEAD);
+                    due(s.last_mem + MEMORY_EVERY);
+                }
+            } else if self.foreground && !s.failed {
+                due(s.next_start);
+            }
+        }
+        if self.foreground {
+            for p in self.plugs.values() {
+                if let Some(t) = p.load_sent_at {
+                    due(t + LOAD_TIMEOUT);
+                }
+                if p.queue.fix.is_some()
+                    && let Some(t) = p.last_fix_sent
+                {
+                    due(t + FIX_EVERY);
+                }
+            }
+        }
+        next.max(MIN_WAIT)
+    }
+
+    fn pass(&mut self) {
+        let now = self.now();
+        self.sync_foreground(now);
+        for k in KINDS {
+            self.slot_timers(k, now);
+        }
+        for k in KINDS {
+            self.maybe_launch(k, now);
+        }
+        self.dispatch_snapshot();
+        let ids: Vec<String> = self.plugs.keys().cloned().collect();
+        for id in ids {
+            self.pump(&id, now);
+        }
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn emit(&self, ev: PluginEvent) {
+        (self.emit)(ev);
+    }
+
+    fn set_state(&mut self, id: &str, state: PluginState) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        if p.state == state {
+            return;
+        }
+        p.state = state.clone();
+        lock(&self.shared.states).insert(id.to_string(), state);
+        self.emit(PluginEvent::StateChanged { id: id.to_string() });
+    }
+
+    fn send(&self, kind: HostKind, msg: ToHost) -> bool {
+        match &self.slots[si(kind)].conn {
+            Some(c) if !self.slots[si(kind)].closing => c.outbox.push(msg).is_ok(),
+            _ => false,
+        }
+    }
+
+    fn set_notice(&self, text: &str) {
+        lock(&self.shared.status).notice = Some(text.to_string());
+        self.emit(PluginEvent::Notice(NoticeView {
+            plugin: String::new(),
+            title: "Plugins".into(),
+            text: text.to_string(),
+            warning: true,
+            sound: false,
+        }));
+    }
+
+    fn kill_host(&mut self, kind: HostKind, cause: Cause) {
+        let slot = &mut self.slots[si(kind)];
+        if slot.closing {
+            return;
+        }
+        let Some(c) = &slot.conn else {
+            return;
+        };
+        slot.closing = true;
+        slot.cause = Some(cause);
+        c.outbox.close();
+        let _ = c.stream.shutdown(std::net::Shutdown::Both);
+        self.launcher.kill(kind);
+    }
+
+    /// Re-read the store: plugins installed since the last look.
+    fn sync_plugins(&mut self) {
+        let (list, _) = self.store.list_with_errors();
+        let master = self.store.master_on();
+        for info in list {
+            match self.plugs.get_mut(&info.id) {
+                Some(p) => {
+                    // Settings of the plugin's record (permissions, caps) may
+                    // have changed; its state is the supervisor's own.
+                    p.info = info;
+                }
+                None => {
+                    let state = if info.on && master {
+                        PluginState::Starting
+                    } else {
+                        PluginState::Off
+                    };
+                    lock(&self.shared.states).insert(info.id.clone(), state.clone());
+                    let id = info.id.clone();
+                    self.plugs.insert(id.clone(), Plug::new(info, state));
+                    self.emit(PluginEvent::StateChanged { id });
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ foreground
+
+    fn sync_foreground(&mut self, now: Duration) {
+        let fg = self.shared.foreground.load(Ordering::SeqCst);
+        if fg == self.foreground {
+            return;
+        }
+        self.foreground = fg;
+        for k in KINDS {
+            if self.slots[si(k)].hello {
+                self.send(k, if fg { ToHost::Resume } else { ToHost::Pause });
+            }
+            if fg {
+                // Not judged for the time it was away.
+                let s = &mut self.slots[si(k)];
+                s.last_ping = now;
+                s.last_pong = now;
+                s.last_mem = now;
+            }
+        }
+        for p in self.plugs.values_mut() {
+            if fg && p.load_sent_at.is_some() {
+                p.load_sent_at = Some(now);
+            }
+            if p.state == PluginState::Running {
+                let (kind, event) = if fg {
+                    (EventKind::Resumed, Event::Resumed)
+                } else {
+                    (EventKind::Paused, Event::Paused)
+                };
+                if p.wants(kind) && p.queue.fifo.len() < QUEUE_MAX {
+                    p.queue.fifo.push_back(event);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ timers
+
+    fn slot_timers(&mut self, kind: HostKind, now: Duration) {
+        if !self.foreground {
+            return;
+        }
+        let i = si(kind);
+        if self.slots[i].conn.is_none() || self.slots[i].closing {
+            return;
+        }
+        if now.saturating_sub(self.slots[i].last_ping) >= PING_EVERY {
+            self.slots[i].ping_n += 1;
+            let n = self.slots[i].ping_n;
+            self.slots[i].last_ping = now;
+            self.send(kind, ToHost::Ping { n });
+        }
+        if now.saturating_sub(self.slots[i].last_pong) >= HEARTBEAT_DEAD {
+            eprintln!("dhruva: the plugin host did not answer for 10 s; stopping it");
+            self.kill_host(kind, Cause::Heartbeat);
+            return;
+        }
+        let late = self
+            .plugs
+            .iter()
+            .find(|(_, p)| {
+                p.kind() == kind
+                    && p.load_sent_at
+                        .is_some_and(|t| now.saturating_sub(t) >= LOAD_TIMEOUT)
+            })
+            .map(|(id, _)| id.clone());
+        if let Some(id) = late {
+            eprintln!("dhruva: plugin {id} did not finish loading in 180 s");
+            self.kill_host(kind, Cause::LoadTimeout(id));
+            return;
+        }
+        if now.saturating_sub(self.slots[i].last_mem) >= MEMORY_EVERY {
+            self.slots[i].last_mem = now;
+            self.check_memory(kind);
+        }
+    }
+
+    fn check_memory(&mut self, kind: HostKind) {
+        let Some(m) = self.launcher.memory(kind) else {
+            return;
+        };
+        let live = |p: &&Plug| {
+            p.kind() == kind && matches!(p.state, PluginState::Starting | PluginState::Running)
+        };
+        let caps: u64 = self
+            .plugs
+            .values()
+            .filter(live)
+            .map(|p| p.info.memory_bytes)
+            .sum();
+        let mut budget = caps.saturating_add(HOST_EXTRA_BYTES);
+        if let Some(ram) = self.launcher.total_ram_bytes() {
+            let share = if cfg!(target_os = "android") { 4 } else { 2 };
+            budget = budget.min(ram / share);
+        }
+        if m.total_bytes <= budget {
+            return;
+        }
+        let biggest = m
+            .per_plugin
+            .iter()
+            .filter(|(id, _)| self.plugs.get(id).is_some_and(|p| p.kind() == kind))
+            .max_by_key(|(_, b)| *b)
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                self.plugs
+                    .iter()
+                    .filter(|(_, p)| live(p))
+                    .max_by_key(|(_, p)| p.info.memory_bytes)
+                    .map(|(id, _)| id.clone())
+            });
+        eprintln!(
+            "dhruva: the plugin host uses {} MiB, over its budget of {} MiB; stopping it",
+            m.total_bytes >> 20,
+            budget >> 20
+        );
+        self.kill_host(kind, Cause::Memory(biggest));
+    }
+
+    // ------------------------------------------------------------ launching
+
+    fn maybe_launch(&mut self, kind: HostKind, now: Duration) {
+        let i = si(kind);
+        {
+            let s = &self.slots[i];
+            if s.conn.is_some() || s.closing || s.failed || !self.foreground || now < s.next_start {
+                return;
+            }
+        }
+        if self.jit == Some(false) || !self.plugs.values().any(|p| p.kind() == kind && p.wanted()) {
+            return;
+        }
+        self.sync_plugins();
+        if !self.plugs.values().any(|p| p.kind() == kind && p.wanted()) {
+            return;
+        }
+        if self.jit.is_none() {
+            match self.launcher.check_jit() {
+                Ok(()) => self.jit = Some(true),
+                Err(why) => {
+                    eprintln!("dhruva: plugins are off for this run: {why}");
+                    self.jit = Some(false);
+                    self.turn_all_off(JIT_OFF_TEXT);
+                    return;
+                }
+            }
+        }
+        self.next_generation += 1;
+        let conn_gen = self.next_generation;
+        match self.launcher.launch(kind) {
+            Err(e) => {
+                eprintln!("dhruva: cannot start the plugin host: {e}");
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    lock(&self.shared.status).error = Some(HOST_NOT_FOUND_TEXT.to_string());
+                }
+                self.after_death(kind, now, true);
+            }
+            Ok(conn) => {
+                if let Err(e) = self.attach(kind, conn_gen, conn, now) {
+                    eprintln!("dhruva: cannot use the plugin host: {e}");
+                    self.launcher.kill(kind);
+                    self.after_death(kind, now, true);
+                }
+            }
+        }
+    }
+
+    fn attach(
+        &mut self,
+        kind: HostKind,
+        conn_gen: u64,
+        conn: HostConn,
+        now: Duration,
+    ) -> std::io::Result<()> {
+        let read = conn.stream.try_clone()?;
+        let mut write = conn.stream.try_clone()?;
+        let outbox = Arc::new(Outbox::new());
+        {
+            let outbox = outbox.clone();
+            std::thread::Builder::new()
+                .name("dhruva-plugin-write".into())
+                .spawn(move || {
+                    while let Some(m) = outbox.pop() {
+                        match write_frame(&mut write, &m) {
+                            Ok(()) => {}
+                            // Refused before anything was written.
+                            Err(FrameError::TooLarge(n)) => {
+                                eprintln!("dhruva: a message of {n} bytes is over the frame cap");
+                            }
+                            Err(_) => {
+                                let _ = write.shutdown(std::net::Shutdown::Both);
+                                break;
+                            }
+                        }
+                    }
+                })?;
+        }
+        {
+            let shared = self.shared.clone();
+            let launcher = self.launcher.clone();
+            std::thread::Builder::new()
+                .name("dhruva-plugin-read".into())
+                .spawn(move || reader_loop(read, shared, launcher, kind, conn_gen))?;
+        }
+        let s = &mut self.slots[si(kind)];
+        s.conn = Some(Conn {
+            conn_gen,
+            stream: conn.stream,
+            outbox: outbox.clone(),
+        });
+        s.hello = false;
+        s.closing = false;
+        s.cause = None;
+        s.last_ping = now;
+        s.last_pong = now;
+        s.last_mem = now;
+        s.ping_n = 0;
+        let _ = outbox.push(ToHost::Hello {
+            version: PROTOCOL_VERSION,
+        });
+        Ok(())
+    }
+
+    /// Send `Load` for one plugin.
+    fn send_load(&mut self, id: &str, now: Duration) {
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        let kind = p.kind();
+        let wasm = match self.code.wasm(id) {
+            Ok(w) if w.len() < MAX_FRAME_BYTES as usize - (1 << 20) => w,
+            Ok(_) => {
+                self.set_state(
+                    id,
+                    PluginState::Stopped {
+                        reason: "The plugin file is too large".into(),
+                    },
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("dhruva: plugin {id}: cannot read its file: {e}");
+                self.set_state(
+                    id,
+                    PluginState::Stopped {
+                        reason: "The plugin file could not be read".into(),
+                    },
+                );
+                return;
+            }
+        };
+        let compiled = self.code.compiled(id);
+        let first_run = compiled.is_none();
+        let settings_json = self.store.settings(id).unwrap_or_else(|| "{}".to_string());
+        let p = &self.plugs[id];
+        let msg = ToHost::Load {
+            plugin: PluginId(id.to_string()),
+            wasm,
+            compiled,
+            limits: Limits {
+                memory_bytes: p.info.memory_bytes,
+                init_ms: if first_run { 10_000 } else { 5_000 },
+                quick_ms: 2_000,
+            },
+            first_run,
+            settings_json,
+            permissions: p.perms(),
+            data_dir: None,
+        };
+        if !self.send(kind, msg) {
+            eprintln!("dhruva: plugin {id}: the host queue is full; load not sent");
+            return;
+        }
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.reset_runtime();
+            p.load_sent_at = Some(now);
+        }
+        self.set_state(id, PluginState::Starting);
+    }
+
+    // ------------------------------------------------------------ host input
+
+    fn on_host(&mut self, h: HostInput) {
+        let now = self.now();
+        match h {
+            HostInput::Msg {
+                kind,
+                conn_gen,
+                msg,
+            } => {
+                if self.slots[si(kind)].conn.as_ref().map(|c| c.conn_gen) != Some(conn_gen)
+                    || self.slots[si(kind)].closing
+                {
+                    return;
+                }
+                self.on_msg(kind, *msg, now);
+            }
+            HostInput::Bad {
+                kind,
+                conn_gen,
+                text,
+            } => {
+                if self.slots[si(kind)].conn.as_ref().map(|c| c.conn_gen) != Some(conn_gen) {
+                    return;
+                }
+                eprintln!("dhruva: the plugin host sent a bad message: {text}");
+                self.kill_host(kind, Cause::Bad(None));
+            }
+            HostInput::Gone {
+                kind,
+                conn_gen,
+                reason,
+            } => {
+                if self.slots[si(kind)].conn.as_ref().map(|c| c.conn_gen) != Some(conn_gen) {
+                    return;
+                }
+                self.on_gone(kind, reason, now);
+            }
+        }
+    }
+
+    fn bad_message(&mut self, kind: HostKind, named: Option<&str>, why: &str) {
+        eprintln!("dhruva: the plugin host sent a bad message: {why}");
+        let owned = named
+            .filter(|id| self.plugs.get(*id).is_some_and(|p| p.kind() == kind))
+            .map(str::to_string);
+        self.kill_host(kind, Cause::Bad(owned));
+    }
+
+    fn on_msg(&mut self, kind: HostKind, msg: FromHost, now: Duration) {
+        if !self.slots[si(kind)].hello {
+            match msg {
+                FromHost::Hello { version } => self.on_hello(kind, version, now),
+                _ => self.bad_message(kind, None, "the first message was not Hello"),
+            }
+            return;
+        }
+        let named = match &msg {
+            FromHost::Loaded { plugin, .. }
+            | FromHost::LoadFailed { plugin, .. }
+            | FromHost::Fault { plugin, .. }
+            | FromHost::Request { plugin, .. } => Some(plugin.0.clone()),
+            _ => None,
+        };
+        let checked = validate::check(&msg, |id| {
+            self.plugs.get(&id.0).is_some_and(|p| p.kind() == kind)
+        });
+        if let Err(inv) = checked {
+            self.bad_message(kind, named.as_deref(), &inv.0);
+            return;
+        }
+        match msg {
+            FromHost::Hello { .. } => self.bad_message(kind, None, "a second Hello"),
+            FromHost::Pong { n } => {
+                if n == 0 || n > self.slots[si(kind)].ping_n {
+                    self.bad_message(kind, None, "a Pong for a Ping that was never sent");
+                    return;
+                }
+                self.slots[si(kind)].last_pong = now;
+                self.shared.pongs.fetch_add(1, Ordering::SeqCst);
+            }
+            FromHost::Loaded {
+                plugin,
+                offers,
+                compiled,
+            } => self.on_loaded(kind, &plugin.0, offers, compiled),
+            FromHost::LoadFailed { plugin, text } => self.on_load_failed(kind, &plugin.0, &text),
+            FromHost::CallDone { id, result } => self.on_call_done(kind, id, result),
+            FromHost::Fault {
+                plugin,
+                kind: k,
+                text,
+            } => self.on_fault(kind, &plugin.0, k, &text, now),
+            FromHost::Request {
+                plugin,
+                req,
+                request,
+            } => self.on_request(kind, &plugin.0, req, request, now),
+        }
+    }
+
+    fn on_hello(&mut self, kind: HostKind, version: u16, now: Duration) {
+        if version != PROTOCOL_VERSION {
+            let text = "The plugin host is the wrong version";
+            eprintln!("dhruva: {text} (it speaks {version}, we speak {PROTOCOL_VERSION})");
+            self.slots[si(kind)].failed = true;
+            lock(&self.shared.status).error = Some(text.to_string());
+            let ids: Vec<String> = self
+                .plugs
+                .iter()
+                .filter(|(_, p)| p.kind() == kind && p.wanted())
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                self.set_state(
+                    &id,
+                    PluginState::TurnedOff {
+                        reason: text.to_string(),
+                    },
+                );
+            }
+            self.kill_host(kind, Cause::Version);
+            return;
+        }
+        self.slots[si(kind)].hello = true;
+        if !self.foreground {
+            self.send(kind, ToHost::Pause);
+        }
+        let ids: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.kind() == kind && p.wanted())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.send_load(&id, now);
+        }
+    }
+
+    fn on_loaded(&mut self, kind: HostKind, id: &str, offers: Offers, compiled: Option<Vec<u8>>) {
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        match (&p.state, p.load_sent_at) {
+            (PluginState::Starting, Some(_)) => {}
+            // A plugin that was turned off or stopped meanwhile: late.
+            (PluginState::Off | PluginState::TurnedOff { .. } | PluginState::Stopped { .. }, _) => {
+                return;
+            }
+            _ => {
+                self.bad_message(kind, Some(id), "Loaded for a plugin that is not loading");
+                return;
+            }
+        }
+        if let Some(bytes) = &compiled {
+            self.code.store_compiled(id, bytes);
+        }
+        let colour = self.colour;
+        let held = {
+            let p = self.plugs.get_mut(id).expect("checked above");
+            p.load_sent_at = None;
+            p.offers = Some(offers);
+            p.snap_seen = 0;
+            if let Some(m) = colour
+                && p.wants(EventKind::ColourMode)
+            {
+                p.queue.colour = Some(m);
+            }
+            std::mem::take(&mut p.held)
+        };
+        self.set_state(id, PluginState::Running);
+        let now = self.now();
+        for (req, request) in held {
+            self.answer(kind, id, req, request, now);
+        }
+    }
+
+    fn on_load_failed(&mut self, kind: HostKind, id: &str, text: &str) {
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        match p.state {
+            PluginState::Starting => {}
+            // After a `Fault` (already stopped), or late: nothing to add.
+            PluginState::Off | PluginState::TurnedOff { .. } | PluginState::Stopped { .. } => {
+                return;
+            }
+            PluginState::Running => {
+                self.bad_message(kind, Some(id), "LoadFailed for a plugin that is running");
+                return;
+            }
+        }
+        eprintln!(
+            "dhruva: plugin {id}: could not load: {}",
+            validate::clip(text, MAX_TEXT_CHARS)
+        );
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.reset_runtime();
+        }
+        self.set_state(
+            id,
+            PluginState::Stopped {
+                reason: validate::clip(text, MAX_TEXT_CHARS),
+            },
+        );
+    }
+
+    fn on_call_done(&mut self, kind: HostKind, id: CallId, result: Result<CallOutput, String>) {
+        let owner = self
+            .plugs
+            .iter_mut()
+            .find(|(_, p)| p.inflight == Some(id))
+            .map(|(pid, p)| {
+                p.inflight = None;
+                pid.clone()
+            });
+        match owner {
+            Some(pid) => {
+                if let Err(text) = result {
+                    eprintln!(
+                        "dhruva: plugin {pid}: a call failed: {}",
+                        validate::clip(&text, MAX_TEXT_CHARS)
+                    );
+                }
+            }
+            // An answer for a call we gave up on (the plugin stopped first):
+            // fine. One we never made: the host is lying.
+            None if id.0 < self.next_call => {}
+            None => self.bad_message(kind, None, "an answer for a call that was never made"),
+        }
+    }
+
+    fn on_fault(&mut self, _kind: HostKind, id: &str, k: FaultKind, text: &str, now: Duration) {
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        if !matches!(p.state, PluginState::Starting | PluginState::Running) {
+            // Already stopped or off: a second fault is not a second strike.
+            return;
+        }
+        let reason = match k {
+            FaultKind::Trap => "crashed",
+            FaultKind::Deadline => "did not answer in time",
+            FaultKind::OutOfMemory => "ran out of memory",
+            FaultKind::StackOverflow => "overflowed its stack",
+        };
+        let text = validate::clip(text, MAX_TEXT_CHARS);
+        eprintln!("dhruva: plugin {id} v{}: {reason}: {text}", p.info.version);
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.reset_runtime();
+        }
+        self.set_state(
+            id,
+            PluginState::Stopped {
+                reason: format!("{reason}: {text}"),
+            },
+        );
+        self.strike(id, now);
+    }
+
+    // ------------------------------------------------------------ strikes
+
+    /// Count a strike; three in ten minutes turn the plugin off.
+    fn strike(&mut self, id: &str, now: Duration) {
+        let wall = self.wall_ms(now);
+        if let Err(e) = self.store.add_strike(id, wall) {
+            eprintln!("dhruva: plugin {id}: cannot record a strike: {e}");
+        }
+        let window = i64::try_from(STRIKE_WINDOW.as_millis()).unwrap_or(i64::MAX);
+        let recent = self
+            .store
+            .strikes(id)
+            .into_iter()
+            .filter(|t| wall.saturating_sub(*t) < window)
+            .count();
+        if recent >= STRIKES_TO_TURN_OFF {
+            let reason = format!("{id} was turned off: it crashed 3 times. Turn on again?");
+            self.turn_off(id, reason, true);
+        }
+    }
+
+    fn turn_off(&mut self, id: &str, reason: String, persist: bool) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let kind = p.kind();
+        p.reset_runtime();
+        if persist {
+            match self.store.get(id) {
+                Ok(Some(mut rec)) => {
+                    rec.on = false;
+                    if let Err(e) = self.store.upsert(&rec) {
+                        eprintln!("dhruva: plugin {id}: cannot save that it is off: {e}");
+                    }
+                    if let Some(p) = self.plugs.get_mut(id) {
+                        p.info.on = false;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("dhruva: plugin {id}: cannot read its record: {e}"),
+            }
+        }
+        self.set_state(id, PluginState::TurnedOff { reason });
+        if self.slots[si(kind)].hello {
+            self.send(
+                kind,
+                ToHost::Unload {
+                    plugin: PluginId(id.to_string()),
+                },
+            );
+        }
+    }
+
+    /// Every plugin off for this run (not saved): the user is told.
+    fn turn_all_off(&mut self, reason: &str) {
+        let ids: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.wanted())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(p) = self.plugs.get_mut(&id) {
+                p.reset_runtime();
+            }
+            self.set_state(
+                &id,
+                PluginState::TurnedOff {
+                    reason: reason.to_string(),
+                },
+            );
+        }
+        self.set_notice(reason);
+        for k in KINDS {
+            self.kill_host(k, Cause::Quiet);
+        }
+    }
+
+    // ------------------------------------------------------------ death
+
+    fn on_gone(&mut self, kind: HostKind, reason: ExitReason, now: Duration) {
+        let i = si(kind);
+        let cause = self.slots[i].cause.take();
+        let fg = self.foreground;
+        let running: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.kind() == kind && p.running())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let loading = self
+            .plugs
+            .values()
+            .any(|p| p.kind() == kind && p.wanted() && p.state == PluginState::Starting);
+        {
+            let s = &mut self.slots[i];
+            s.conn = None;
+            s.closing = false;
+            s.hello = false;
+        }
+        for p in self.plugs.values_mut().filter(|p| p.kind() == kind) {
+            p.reset_runtime();
+        }
+        let ids: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| {
+                p.kind() == kind
+                    && p.wanted()
+                    && matches!(p.state, PluginState::Running | PluginState::Stopped { .. })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.set_state(&id, PluginState::Starting);
+        }
+        if !running.is_empty() {
+            self.emit(PluginEvent::HostRestarted {
+                names: running.clone(),
+            });
+        }
+
+        let verdict = match cause {
+            Some(Cause::Version) => {
+                // Never restarted: the version will not change.
+                return;
+            }
+            Some(Cause::Quiet) => Verdict::Nobody,
+            Some(Cause::Bad(Some(id)))
+            | Some(Cause::Memory(Some(id)))
+            | Some(Cause::LoadTimeout(id)) => Verdict::Strike(id),
+            Some(Cause::Bad(None)) | Some(Cause::Memory(None)) => Verdict::Unclear,
+            Some(Cause::Heartbeat) | None => match reason {
+                ExitReason::Stuck => Verdict::Nobody,
+                ExitReason::KilledBySystem => {
+                    if fg {
+                        Verdict::Unclear
+                    } else {
+                        Verdict::Nobody
+                    }
+                }
+                ExitReason::Unknown => Verdict::Unclear,
+                ExitReason::Crashed | ExitReason::KilledByUs => {
+                    if running.len() == 1 {
+                        Verdict::Strike(running[0].clone())
+                    } else {
+                        Verdict::Unclear
+                    }
+                }
+            },
+        };
+        match verdict {
+            Verdict::Strike(id) => self.strike(&id, now),
+            Verdict::Unclear => self.unclear_death(now),
+            Verdict::Nobody => {}
+        }
+        self.after_death(kind, now, loading);
+    }
+
+    fn unclear_death(&mut self, now: Duration) {
+        self.unclear.push_back(now);
+        while self
+            .unclear
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) > STRIKE_WINDOW)
+        {
+            self.unclear.pop_front();
+        }
+        if self.unclear.len() >= UNCLEAR_TO_TURN_ALL_OFF {
+            self.unclear.clear();
+            self.turn_all_off(
+                "Plugins were turned off: the plugin host stopped 5 times and no plugin was to blame",
+            );
+        }
+    }
+
+    /// Back-off and the start check, after a host ended or could not start.
+    fn after_death(&mut self, kind: HostKind, now: Duration, loading: bool) {
+        let s = &mut self.slots[si(kind)];
+        if loading {
+            s.loading_deaths += 1;
+        } else {
+            s.loading_deaths = 0;
+        }
+        s.next_start = now + s.backoff.on_death(now);
+        if s.loading_deaths >= LOADING_DEATHS_FOR_SAFE_START {
+            s.loading_deaths = 0;
+            self.turn_all_off(
+                "Plugins are off: the plugin host kept stopping while plugins started",
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ commands
+
+    fn on_cmd(&mut self, c: Cmd) {
+        match c {
+            Cmd::Barrier(tx) => self.barriers.push(tx),
+            Cmd::Colour(m) => {
+                self.colour = Some(m);
+                for p in self.plugs.values_mut() {
+                    if p.state == PluginState::Running && p.wants(EventKind::ColourMode) {
+                        p.queue.colour = Some(m);
+                    }
+                }
+            }
+            Cmd::Settings(id, json) => {
+                if let Some(p) = self.plugs.get_mut(&id)
+                    && p.state == PluginState::Running
+                {
+                    // Only the newest settings matter.
+                    p.queue
+                        .fifo
+                        .retain(|e| !matches!(e, Event::SettingsChanged { .. }));
+                    if p.queue.fifo.len() < QUEUE_MAX {
+                        p.queue.fifo.push_back(Event::SettingsChanged {
+                            settings_json: json,
+                        });
+                    }
+                }
+            }
+            Cmd::TurnOn(id) => self.turn_on(&id),
+        }
+    }
+
+    fn turn_on(&mut self, id: &str) {
+        if self.jit == Some(false) {
+            return;
+        }
+        self.sync_plugins();
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        let kind = p.kind();
+        if let Err(e) = self.store.clear_strikes(id) {
+            eprintln!("dhruva: plugin {id}: cannot clear strikes: {e}");
+        }
+        if let Ok(Some(mut rec)) = self.store.get(id) {
+            rec.on = true;
+            let _ = self.store.upsert(&rec);
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.info = rec;
+            }
+        }
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.info.on = true;
+            p.reset_runtime();
+        }
+        self.set_state(id, PluginState::Starting);
+        let s = &mut self.slots[si(kind)];
+        s.loading_deaths = 0;
+        if s.hello {
+            let now = self.now();
+            self.send_load(id, now);
+        }
+    }
+
+    // ------------------------------------------------------------ events out
+
+    fn dispatch_snapshot(&mut self) {
+        let snap = lock(&self.shared.snapshot).clone();
+        let Some(fix) = snap.fix else {
+            return;
+        };
+        for p in self.plugs.values_mut() {
+            if p.state == PluginState::Running
+                && p.snap_seen != snap.generation
+                && p.has(Permission::Position)
+                && p.wants(EventKind::Fix)
+            {
+                p.queue.fix = Some(fix);
+                p.snap_seen = snap.generation;
+            }
+        }
+    }
+
+    /// Send the plugin's next call, if none is running.
+    fn pump(&mut self, id: &str, now: Duration) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        if p.state != PluginState::Running || p.inflight.is_some() {
+            return;
+        }
+        let kind = p.kind();
+        let slot = &self.slots[si(kind)];
+        let Some(conn) = slot.conn.as_ref().filter(|_| slot.hello && !slot.closing) else {
+            return;
+        };
+        let event = if let Some(e) = p.queue.fifo.pop_front() {
+            e
+        } else if let Some(r) = p.queue.route.take() {
+            Event::ActiveRoute(r)
+        } else if let Some(c) = p.queue.colour.take() {
+            Event::ColourMode(c)
+        } else if p.queue.fix.is_some()
+            && p.last_fix_sent
+                .is_none_or(|t| now.saturating_sub(t) >= FIX_EVERY)
+        {
+            p.last_fix_sent = Some(now);
+            match p.queue.fix.take() {
+                Some(f) => Event::Fix(f),
+                None => return,
+            }
+        } else {
+            return;
+        };
+        let call_id = CallId(self.next_call);
+        let msg = ToHost::Call {
+            id: call_id,
+            plugin: PluginId(id.to_string()),
+            call: Call::Event(event.clone()),
+        };
+        if conn.outbox.push(msg).is_ok() {
+            self.next_call += 1;
+            p.inflight = Some(call_id);
+        } else {
+            // Not sent: keep it for the next pass.
+            match event {
+                Event::Fix(f) => p.queue.fix = Some(f),
+                Event::ActiveRoute(r) => p.queue.route = Some(r),
+                Event::ColourMode(c) => p.queue.colour = Some(c),
+                e => p.queue.fifo.push_front(e),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    fn on_request(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+        now: Duration,
+    ) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        match p.state {
+            PluginState::Starting if p.load_sent_at.is_some() => {
+                if p.held.len() >= HELD_MAX {
+                    self.bad_message(kind, Some(id), "too many requests while loading");
+                    return;
+                }
+                p.held.push_back((req, request));
+            }
+            PluginState::Running => self.answer(kind, id, req, request, now),
+            // Stopped, off, or waiting for a host: a late message.
+            _ => {}
+        }
+    }
+
+    fn answer(&mut self, kind: HostKind, id: &str, req: ReqId, request: Request, now: Duration) {
+        let result = self.serve(id, request, now);
+        self.send(kind, ToHost::Reply { req, result });
+    }
+
+    /// What the plugin may do, checked here whatever the host checked
+    /// (spec §6.7). The services themselves come with plan Tasks 10 to 13.
+    fn serve(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
+        let snap = lock(&self.shared.snapshot).clone();
+        let Some(p) = self.plugs.get_mut(id) else {
+            return Err(HostError::NotAllowed);
+        };
+        match p.rate_start {
+            Some(t) if now.saturating_sub(t) < Duration::from_secs(1) => p.rate_count += 1,
+            _ => {
+                p.rate_start = Some(now);
+                p.rate_count = 1;
+            }
+        }
+        if p.rate_count > REQUESTS_PER_SECOND {
+            return Err(HostError::RateLimited);
+        }
+        let offers = p.offers.as_ref();
+        let soon = || Err(HostError::Unavailable("not available yet".into()));
+        let need = |perm: Permission| {
+            if p.has(perm) {
+                Ok(())
+            } else {
+                Err(HostError::NotAllowed)
+            }
+        };
+        match request {
+            Request::Log(l) => {
+                eprintln!(
+                    "dhruva: plugin {id}: [{:?}] {}",
+                    l.level,
+                    validate::clip(&l.text, MAX_TEXT_CHARS)
+                );
+                Ok(Reply::Done)
+            }
+            Request::Progress { .. } => Ok(Reply::Done),
+            Request::ReadFix => {
+                need(Permission::Position)?;
+                Ok(Reply::Fix(snap.fix))
+            }
+            Request::SetLayer(d) => {
+                if !offers.is_some_and(|o| o.layers.iter().any(|l| l.id == d.layer)) {
+                    return Err(HostError::InvalidInput("that layer was not offered".into()));
+                }
+                soon()
+            }
+            Request::RemoveLayer(l) => {
+                if !offers.is_some_and(|o| o.layers.iter().any(|x| x.id == l)) {
+                    return Err(HostError::InvalidInput("that layer was not offered".into()));
+                }
+                soon()
+            }
+            Request::SetPanel { panel, .. } | Request::UpdateNode { panel, .. } => {
+                if !offers.is_some_and(|o| o.panels.iter().any(|x| x.id == panel)) {
+                    return Err(HostError::InvalidInput("that panel was not offered".into()));
+                }
+                soon()
+            }
+            Request::Notice(_) => {
+                need(Permission::Notices)?;
+                soon()
+            }
+            Request::Propose(_) => {
+                need(Permission::Propose)?;
+                soon()
+            }
+            Request::ReadRoutes
+            | Request::ReadRoute(_)
+            | Request::ReadMarksInBox { .. }
+            | Request::ReadMark(_)
+            | Request::ReadTracks { .. }
+            | Request::ReadTrack { .. }
+            | Request::ReadActive { .. } => {
+                need(Permission::RoutesRead)?;
+                soon()
+            }
+            Request::ReadVariation(_) => {
+                need(Permission::Position)?;
+                soon()
+            }
+            Request::Fetch(_) => {
+                need(Permission::Network)?;
+                soon()
+            }
+            Request::PickFile { .. } => {
+                need(Permission::Files)?;
+                soon()
+            }
+        }
+    }
+}
+
+/// Reads frames from one host until the connection ends, then asks the
+/// launcher why it ended. A thread per connection: it is the only one that
+/// ever waits on the host's socket for reading.
+fn reader_loop(
+    stream: UnixStream,
+    shared: Arc<Shared>,
+    launcher: Arc<dyn HostLauncher>,
+    kind: HostKind,
+    conn_gen: u64,
+) {
+    loop {
+        match read_frame_no_fds::<FromHost>(&stream) {
+            Ok(msg) => {
+                let input = HostInput::Msg {
+                    kind,
+                    conn_gen,
+                    msg: Box::new(msg),
+                };
+                if !shared.inbox.push_host(input) {
+                    return;
+                }
+            }
+            Err(FrameError::Io(_) | FrameError::Truncated) => break,
+            Err(e) => {
+                let text = e.to_string();
+                if !shared.inbox.push_host(HostInput::Bad {
+                    kind,
+                    conn_gen,
+                    text,
+                }) {
+                    return;
+                }
+                break;
+            }
+        }
+    }
+    let reason = launcher.exit_reason(kind);
+    shared.inbox.push_host(HostInput::Gone {
+        kind,
+        conn_gen,
+        reason,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn backoff_is_1_5_30_then_300() {
+        let mut b = Backoff::new();
+        let got: Vec<_> = (0..7).map(|i| b.on_death(s(i))).collect();
+        assert_eq!(got, [s(1), s(5), s(30), s(300), s(300), s(300), s(300)]);
+    }
+
+    #[test]
+    fn a_quiet_hour_resets_the_backoff() {
+        let mut b = Backoff::new();
+        assert_eq!(b.on_death(s(0)), s(1));
+        assert_eq!(b.on_death(s(2)), s(5));
+        assert_eq!(b.on_death(s(10)), s(30));
+        // Just under an hour since the last death: no reset.
+        assert_eq!(b.on_death(s(10 + 3599)), s(300));
+        // An hour with no death: back to the start.
+        assert_eq!(b.on_death(s(10 + 3599 + 3600)), s(1));
+        assert_eq!(b.on_death(s(10 + 3599 + 3600 + 1)), s(5));
+    }
+}

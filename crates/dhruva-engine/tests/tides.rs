@@ -26,6 +26,9 @@ fn config(dir: &Path) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: false,
         storage_limited: false,
+        plugin_launcher: None,
+        plugins_disabled: false,
+        plugin_hooks: Default::default(),
     }
 }
 
@@ -615,6 +618,9 @@ fn no_tides_starts_no_load_and_sends_no_event() {
     let e = Engine::open(EngineConfig {
         no_tides: true,
         storage_limited: false,
+        plugin_launcher: None,
+        plugins_disabled: false,
+        plugin_hooks: Default::default(),
         ..config(dir.path())
     })
     .unwrap();

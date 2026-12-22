@@ -1,0 +1,1272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The plugin supervisor against a fake host (plan Task 7).
+//!
+//! Every duration the supervisor uses (back-off, heartbeat, load time-out,
+//! the ten-minute windows) comes from a test clock, so these tests take
+//! milliseconds. Only the anchor-latency and `push_fix` checks use real
+//! time, with wide margins.
+
+mod common;
+#[path = "support/fake_host.rs"]
+mod fake_host;
+
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
+
+use common::{FakeClock, fix_at};
+use dhruva_core::LatLon as CoreLatLon;
+use dhruva_engine::plugins::{
+    ExitReason, HostMemory, PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime,
+};
+use dhruva_engine::{
+    Engine, EngineEvent, HostKind, InstallSource, InstalledPlugin, PluginStore, SimConfig,
+};
+use dhruva_plugin_protocol::*;
+use fake_host::{FakeHost, FakeLauncher};
+use serde::Serialize;
+use tempfile::TempDir;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// Most tests share the process. The ones that measure memory or time hold
+/// the write side, so nothing else runs beside them.
+static GATE: RwLock<()> = RwLock::new(());
+
+#[allow(dead_code)]
+enum Gate {
+    Shared(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
+
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + WAIT;
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+struct FakeCode;
+
+impl PluginCode for FakeCode {
+    fn wasm(&self, id: &str) -> std::io::Result<Vec<u8>> {
+        Ok(format!("wasm:{id}").into_bytes())
+    }
+}
+
+fn plug(id: &str, perms: &[Permission]) -> InstalledPlugin {
+    InstalledPlugin {
+        id: id.to_string(),
+        version: "1.0.0".into(),
+        sha256: [1; 32],
+        key: None,
+        source: InstallSource::File,
+        on: true,
+        granted: perms.to_vec(),
+        revoked: vec![],
+        memory_bytes: 128 << 20,
+        storage_bytes: 64 << 20,
+        licence: "MIT".into(),
+        host: HostKind::Gpl,
+        notices_muted: false,
+    }
+}
+
+const A: &str = "org.a";
+const B: &str = "org.b";
+
+fn offers() -> Offers {
+    Offers {
+        layers: vec![LayerInfo {
+            id: "ring".into(),
+            name: "Ring".into(),
+        }],
+        panels: vec![PanelInfo {
+            id: "main".into(),
+            title: "Main".into(),
+        }],
+        commands: vec![],
+        settings_schema: None,
+        wants: vec![EventKind::Fix],
+    }
+}
+
+fn loaded(id: &str) -> FromHost {
+    FromHost::Loaded {
+        plugin: PluginId(id.into()),
+        offers: offers(),
+        compiled: None,
+    }
+}
+
+fn is_load(m: &ToHost) -> bool {
+    matches!(m, ToHost::Load { .. })
+}
+
+fn is_fix_call_for(id: &'static str) -> impl Fn(&ToHost) -> bool {
+    move |m| matches!(m, ToHost::Call { plugin, call: Call::Event(Event::Fix(_)), .. } if plugin.0 == id)
+}
+
+fn is_ping(m: &ToHost) -> bool {
+    matches!(m, ToHost::Ping { .. })
+}
+
+struct Rig {
+    _gate: Gate,
+    dir: TempDir,
+    clock: FakeClock,
+    time: PluginTime,
+    launcher: FakeLauncher,
+    hosts: Receiver<FakeHost>,
+    engine: Engine,
+    rx: Receiver<EngineEvent>,
+    events: Mutex<Vec<PluginEvent>>,
+    anchors: Mutex<usize>,
+    worst_tick: Mutex<Duration>,
+}
+
+impl Rig {
+    fn new(plugins: Vec<InstalledPlugin>) -> Rig {
+        Self::build(plugins, false, |_| {})
+    }
+
+    fn alone(plugins: Vec<InstalledPlugin>) -> Rig {
+        Self::build(plugins, true, |_| {})
+    }
+
+    fn build(
+        plugins: Vec<InstalledPlugin>,
+        alone: bool,
+        before_open: impl FnOnce(&FakeLauncher),
+    ) -> Rig {
+        let gate = if alone {
+            Gate::Alone(GATE.write().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            Gate::Shared(GATE.read().unwrap_or_else(|e| e.into_inner()))
+        };
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        {
+            let store = PluginStore::open(&data).unwrap();
+            for p in &plugins {
+                store.upsert(p).unwrap();
+            }
+        }
+        let clock = FakeClock::new();
+        let time = PluginTime::test();
+        let (launcher, hosts) = FakeLauncher::new();
+        before_open(&launcher);
+        let mut cfg = common::config(dir.path(), &clock);
+        cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
+        cfg.plugin_hooks = PluginHooks {
+            time: Some(time.clone()),
+            code: Some(Arc::new(FakeCode)),
+        };
+        let engine = common::open(cfg);
+        let rx = engine.subscribe();
+        Rig {
+            _gate: gate,
+            dir,
+            clock,
+            time,
+            launcher,
+            hosts,
+            engine,
+            rx,
+            events: Mutex::new(Vec::new()),
+            anchors: Mutex::new(0),
+            worst_tick: Mutex::new(Duration::ZERO),
+        }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn host(&self) -> FakeHost {
+        self.hosts.recv_timeout(WAIT).expect("a host was launched")
+    }
+
+    /// Move the plugin clock and wait until the supervisor has seen it.
+    fn advance(&self, secs: u64) {
+        self.time.advance(Duration::from_secs(secs));
+        self.engine.plugins_barrier();
+    }
+
+    fn strikes(&self, id: &str) -> usize {
+        PluginStore::open(&self.data()).unwrap().strikes(id).len()
+    }
+
+    fn state(&self, id: &str) -> Option<PluginState> {
+        self.engine
+            .plugin_states()
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+    }
+
+    fn wait_state(&self, id: &str, f: impl Fn(&PluginState) -> bool) {
+        wait_until(&format!("state of {id}"), || {
+            self.state(id).as_ref().is_some_and(&f)
+        });
+    }
+
+    fn drain(&self) {
+        for ev in self.rx.try_iter() {
+            match ev {
+                EngineEvent::Plugins(p) => self.events.lock().unwrap().push(p),
+                EngineEvent::Anchor(_) => *self.anchors.lock().unwrap() += 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn events(&self) -> Vec<PluginEvent> {
+        self.drain();
+        self.events.lock().unwrap().clone()
+    }
+
+    fn wait_event(&self, what: &str, f: impl Fn(&PluginEvent) -> bool) {
+        wait_until(what, || self.events().iter().any(&f));
+    }
+
+    fn restarted_names(&self) -> Vec<Vec<String>> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                PluginEvent::HostRestarted { names } => Some(names),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A host that has loaded `ids`, all Running.
+    fn up(&self, ids: &[&str]) -> FakeHost {
+        let h = self.host();
+        h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+            .expect("hello");
+        for _ in ids {
+            let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+                panic!("no load")
+            };
+            h.send(&loaded(&plugin.0));
+        }
+        for id in ids {
+            self.wait_state(id, |s| *s == PluginState::Running);
+        }
+        h
+    }
+
+    fn fix(&self) {
+        self.engine.push_fix(fix_at(start(), &self.clock));
+    }
+
+    /// Anchor watch with a simulator that drags: an `Anchor` event on every
+    /// tick.
+    fn arm_dragging_anchor(&self) {
+        self.engine.set_boat_gps(true).unwrap();
+        self.engine.set_simulator(Some(SimConfig {
+            start: start(),
+            sog_kn: 3.0,
+            cog_deg: 90.0,
+        }));
+        self.engine.arm_anchor(Some(start()), 30.0).unwrap();
+    }
+
+    /// One engine second. Records how long `tick` took.
+    fn tick(&self) {
+        self.clock.advance(1);
+        let t0 = Instant::now();
+        self.engine.tick();
+        let dt = t0.elapsed();
+        {
+            let mut w = self.worst_tick.lock().unwrap();
+            *w = (*w).max(dt);
+        }
+        self.drain();
+    }
+
+    /// Wait until every host that ended has been seen by the supervisor.
+    fn settle(&self) {
+        let end = std::time::Instant::now() + WAIT;
+        while self.launcher.exits() < self.launcher.launches() && std::time::Instant::now() < end {
+            std::thread::yield_now();
+        }
+        self.engine.plugins_barrier();
+    }
+
+    /// Move the clock in steps of 2 s (a Ping each), waiting after each step
+    /// until the auto-answering host's Pong has been handled: the host is
+    /// alive, only slow in real time.
+    fn advance_alive(&self, steps: u32) {
+        for _ in 0..steps {
+            let before = self.engine.plugin_pongs();
+            self.advance(2);
+            let end = std::time::Instant::now() + WAIT;
+            while self.engine.plugin_pongs() == before && std::time::Instant::now() < end {
+                std::thread::yield_now();
+            }
+            self.engine.plugins_barrier();
+        }
+    }
+
+    /// The host died (our `die`), the plugin that was running is named; then
+    /// wait out `backoff_s` and take the next host.
+    fn restart_after(&self, backoff_s: u64) -> FakeHost {
+        self.settle();
+        // The reader thread may still be telling the supervisor of the
+        // death: if no host comes, the back-off has not started yet.
+        for _ in 0..20 {
+            self.advance(backoff_s);
+            if let Ok(h) = self.hosts.recv_timeout(Duration::from_millis(250)) {
+                return h;
+            }
+        }
+        self.host()
+    }
+}
+
+fn start() -> CoreLatLon {
+    CoreLatLon {
+        lat: 15.4,
+        lon: 73.8,
+    }
+}
+
+fn rss_bytes() -> u64 {
+    let s = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: u64 = s.split_whitespace().nth(1).unwrap().parse().unwrap();
+    pages * 4096
+}
+
+// ---------------------------------------------------------------- blame
+
+#[test]
+fn host_death_with_one_running_plugin_gives_strike_and_names_it() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position]), plug(B, &[])]);
+    let h = r.up(&[A, B]);
+    r.fix();
+    h.wait_for(WAIT, is_fix_call_for(A))
+        .expect("a gets the fix");
+    r.launcher.set_exit(ExitReason::Crashed);
+    h.die();
+    wait_until("strike", || r.strikes(A) == 1);
+    assert_eq!(r.strikes(B), 0);
+    r.wait_event("host restarted", |e| {
+        *e == PluginEvent::HostRestarted {
+            names: vec![A.to_string()],
+        }
+    });
+    // Not turned off by one strike, and back after the back-off.
+    assert!(!matches!(r.state(A), Some(PluginState::TurnedOff { .. })));
+    let _h2 = r.restart_after(1);
+}
+
+#[test]
+fn host_death_with_two_running_plugins_gives_no_strike_and_names_both() {
+    let r = Rig::new(vec![
+        plug(A, &[Permission::Position]),
+        plug(B, &[Permission::Position]),
+    ]);
+    let h = r.up(&[A, B]);
+    r.fix();
+    h.wait_for(WAIT, is_fix_call_for(A)).expect("a");
+    h.wait_for(WAIT, is_fix_call_for(B)).expect("b");
+    r.launcher.set_exit(ExitReason::Crashed);
+    h.die();
+    r.wait_event("host restarted", |e| {
+        *e == PluginEvent::HostRestarted {
+            names: vec![A.to_string(), B.to_string()],
+        }
+    });
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes(B), 0);
+}
+
+#[test]
+fn three_strikes_in_ten_minutes_turn_plugin_off() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let mut h = r.up(&[A]);
+    for (n, backoff) in [(1, 1u64), (2, 5), (3, 0)] {
+        r.fix();
+        h.wait_for(WAIT, is_fix_call_for(A)).expect("fix call");
+        r.launcher.set_exit(ExitReason::Crashed);
+        h.die();
+        wait_until("strike", || r.strikes(A) == n);
+        if backoff > 0 {
+            h = r.restart_after(backoff);
+            h.wait_for(WAIT, is_load).expect("reloaded");
+            h.send(&loaded(A));
+            r.wait_state(A, |s| *s == PluginState::Running);
+        }
+    }
+    r.wait_state(
+        A,
+        |s| matches!(s, PluginState::TurnedOff { reason } if reason.contains("3 times")),
+    );
+    // Off for good: written to the store, and no host is started for it.
+    assert!(
+        !PluginStore::open(&r.data())
+            .unwrap()
+            .get(A)
+            .unwrap()
+            .unwrap()
+            .on
+    );
+    r.advance(1000);
+    assert_eq!(r.launcher.launches(), 3);
+}
+
+#[test]
+fn strikes_more_than_ten_minutes_apart_do_not_turn_plugin_off() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let mut h = r.up(&[A]);
+    for n in 1..=3 {
+        r.fix();
+        h.wait_for(WAIT, is_fix_call_for(A)).expect("fix call");
+        r.launcher.set_exit(ExitReason::Crashed);
+        h.die();
+        wait_until("strike", || r.strikes(A) == n);
+        h = r.restart_after(360);
+        h.wait_for(WAIT, is_load).expect("reloaded");
+        h.send(&loaded(A));
+        r.wait_state(A, |s| *s == PluginState::Running);
+    }
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn five_unclear_deaths_turn_all_plugins_off() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position]), plug(B, &[])]);
+    let mut h = r.up(&[A, B]);
+    r.launcher.set_exit(ExitReason::Unknown);
+    for (n, backoff) in [(1, 1u64), (2, 5), (3, 30), (4, 300), (5, 0)] {
+        h.die();
+        if backoff > 0 {
+            h = r.restart_after(backoff);
+            h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+                .expect("hello");
+            for _ in 0..2 {
+                let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+                    panic!("load")
+                };
+                h.send(&loaded(&plugin.0));
+            }
+            r.wait_state(A, |s| *s == PluginState::Running);
+        }
+        let _ = n;
+    }
+    for id in [A, B] {
+        r.wait_state(id, |s| matches!(s, PluginState::TurnedOff { .. }));
+    }
+    assert!(r.engine.plugins_status().notice.is_some());
+    r.advance(2000);
+    assert_eq!(r.launcher.launches(), 5);
+    // Unclear deaths are nobody's fault.
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn foreground_system_kills_count_as_unclear_deaths() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let mut h = r.up(&[A]);
+    r.launcher.set_exit(ExitReason::KilledBySystem);
+    for backoff in [1u64, 5, 30, 300, 0] {
+        h.die();
+        if backoff > 0 {
+            h = r.restart_after(backoff);
+            let _ = h.wait_for(WAIT, is_load).expect("load");
+            h.send(&loaded(A));
+            r.wait_state(A, |s| *s == PluginState::Running);
+        }
+    }
+    r.wait_state(A, |s| matches!(s, PluginState::TurnedOff { .. }));
+}
+
+#[test]
+fn system_kill_is_never_a_strike() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.up(&[A]);
+    r.fix();
+    h.wait_for(WAIT, is_fix_call_for(A)).expect("call");
+    r.launcher.set_exit(ExitReason::KilledBySystem);
+    h.die();
+    r.wait_event("restart", |e| {
+        matches!(e, PluginEvent::HostRestarted { .. })
+    });
+    assert_eq!(r.strikes(A), 0);
+
+    // In the background the host is not restarted at all, and the death is
+    // not counted.
+    let h = r.restart_after(1);
+    h.wait_for(WAIT, is_load).expect("load");
+    h.send(&loaded(A));
+    r.wait_state(A, |s| *s == PluginState::Running);
+    r.engine.set_foreground(false);
+    r.fix();
+    r.launcher.set_exit(ExitReason::KilledBySystem);
+    h.die();
+    r.settle();
+    r.advance(30);
+    assert_eq!(r.launcher.launches(), 2, "no restart in the background");
+    assert_eq!(r.strikes(A), 0);
+    r.engine.set_foreground(true);
+    let _h = r.host();
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn restart_backoff_is_1_5_30_then_300_seconds() {
+    // `Stuck` exits are normal restarts: no strike, not unclear, but still
+    // spaced by the back-off.
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let mut h = r.up(&[A]);
+    r.launcher.set_exit(ExitReason::Stuck);
+    for (n, delay) in [1u64, 5, 30, 300, 300, 300].into_iter().enumerate() {
+        r.fix();
+        h.wait_for(WAIT, is_fix_call_for(A)).expect("call");
+        h.die();
+        wait_until("death seen", || r.restarted_names().len() == n + 1);
+        r.advance(delay - 1);
+        assert_eq!(r.launcher.launches(), n + 1, "not before {delay} s");
+        r.advance(1);
+        h = r.host();
+        h.wait_for(WAIT, is_load).expect("load");
+        h.send(&loaded(A));
+        r.wait_state(A, |s| *s == PluginState::Running);
+        assert_eq!(r.launcher.launches(), n + 2);
+    }
+    assert_eq!(r.strikes(A), 0, "a stuck exit is not a strike");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+// ---------------------------------------------------------------- heartbeat, memory, background
+
+#[test]
+fn heartbeat_timeout_kills_and_restarts_in_foreground_only() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    h.ctl()
+        .auto_pong
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // A ping every 2 s, answered twice.
+    for _ in 0..2 {
+        let before = r.engine.plugin_pongs();
+        r.advance(2);
+        let Some(ToHost::Ping { n }) = h.wait_for(WAIT, is_ping) else {
+            panic!("no ping")
+        };
+        h.send(&FromHost::Pong { n });
+        // The Pong travels through a socket and a thread: wait for it.
+        wait_until("pong handled", || r.engine.plugin_pongs() > before);
+    }
+    assert_eq!(r.launcher.kills(), 0);
+    // Silent for 8 s: still alive. At 10 s: killed.
+    for _ in 0..4 {
+        r.advance(2);
+    }
+    assert_eq!(r.launcher.kills(), 0, "8 s of silence is not yet dead");
+    r.advance(2);
+    wait_until("killed", || r.launcher.kills() == 1);
+    // Back after the back-off.
+    let h2 = r.restart_after(1);
+    h2.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    h2.ctl()
+        .auto_pong
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // In the background: no pings, no kill, however long.
+    r.engine.set_foreground(false);
+    for _ in 0..20 {
+        r.advance(10);
+    }
+    assert_eq!(r.launcher.kills(), 1);
+    assert_eq!(h2.count(is_ping), 0);
+}
+
+#[test]
+fn host_over_memory_budget_is_killed_and_biggest_plugin_struck() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let _h = r.up(&[A, B]);
+    // Budget: 2 x 128 MiB + 256 MiB.
+    r.launcher.set_memory(Some(HostMemory {
+        total_bytes: 2 << 30,
+        per_plugin: vec![(A.to_string(), 1500 << 20), (B.to_string(), 100 << 20)],
+    }));
+    r.advance(5);
+    wait_until("killed", || r.launcher.kills() == 1);
+    wait_until("strike", || r.strikes(A) == 1);
+    assert_eq!(r.strikes(B), 0);
+}
+
+#[test]
+fn host_under_memory_budget_is_left_alone() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let _h = r.up(&[A, B]);
+    r.launcher.set_memory(Some(HostMemory {
+        total_bytes: 500 << 20,
+        per_plugin: vec![],
+    }));
+    r.advance(5);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn background_pause_is_not_a_fault() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    r.arm_dragging_anchor();
+    let h = r.up(&[A]);
+    h.ctl()
+        .auto_pong
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    r.engine.set_foreground(false);
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Pause))
+        .expect("paused");
+    let before = *r.anchors.lock().unwrap();
+    // The host is silent for 60 s while the app is in the background.
+    for _ in 0..12 {
+        r.time.advance(Duration::from_secs(5));
+        r.tick();
+    }
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(h.count(is_ping), 0);
+    assert!(
+        *r.anchors.lock().unwrap() >= before + 10,
+        "anchor events keep coming"
+    );
+    // Back in front: it is not judged for the time it was away.
+    r.engine.set_foreground(true);
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Resume))
+        .expect("resumed");
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+// ---------------------------------------------------------------- bad messages
+
+fn request(plugin: &str, request: Request) -> FromHost {
+    FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(1),
+        request,
+    }
+}
+
+fn nan_layer() -> Request {
+    Request::SetLayer(LayerData {
+        layer: "ring".into(),
+        features: vec![Feature {
+            id: None,
+            details: None,
+            role: ColourRole::Primary,
+            geometry: Geometry::Polyline {
+                points: vec![
+                    LatLon {
+                        lat_deg: 1.0,
+                        lon_deg: 2.0,
+                    },
+                    LatLon {
+                        lat_deg: f64::NAN,
+                        lon_deg: 2.0,
+                    },
+                ],
+                width_mm: 0.3,
+                style: LineStyle::Solid,
+                label: None,
+            },
+        }],
+    })
+}
+
+#[test]
+fn bad_message_kills_host_and_strikes_named_plugin() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.up(&[A, B]);
+    h.send(&request(A, nan_layer()));
+    wait_until("killed", || r.launcher.kills() == 1);
+    wait_until("strike", || r.strikes(A) == 1);
+    assert_eq!(r.strikes(B), 0);
+}
+
+#[test]
+fn request_for_a_plugin_the_host_does_not_run_kills_host_and_strikes_nobody() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    h.send(&request("org.nobody", Request::ReadFix));
+    wait_until("killed", || r.launcher.kills() == 1);
+    r.engine.plugins_barrier();
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.strikes("org.nobody"), 0);
+}
+
+#[test]
+fn garbage_bytes_kill_the_host() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    let mut frame = 5u32.to_le_bytes().to_vec();
+    frame.extend_from_slice(&[0xff; 5]);
+    h.send_raw(&frame);
+    wait_until("killed", || r.launcher.kills() == 1);
+}
+
+// ---------------------------------------------------------------- start check, JIT, store
+
+#[test]
+fn start_check_three_deaths_while_loading_starts_all_off() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    r.launcher.set_exit(ExitReason::Crashed);
+    let mut h = r.host();
+    for delay in [1u64, 5, 0] {
+        h.wait_for(WAIT, is_load).expect("load starts");
+        h.die();
+        if delay > 0 {
+            h = r.restart_after(delay);
+        }
+    }
+    for id in [A, B] {
+        r.wait_state(id, |s| matches!(s, PluginState::TurnedOff { .. }));
+    }
+    assert!(r.engine.plugins_status().notice.is_some());
+    r.advance(2000);
+    assert_eq!(r.launcher.launches(), 3);
+    // Two plugins were loading each time: nobody is struck.
+    assert_eq!(r.strikes(A) + r.strikes(B), 0);
+}
+
+#[test]
+fn jit_failure_leaves_plugins_off_with_one_notice() {
+    let r = Rig::build(vec![plug(A, &[])], false, |l| l.set_jit_ok(false));
+    wait_until("notice", || {
+        r.engine.plugins_status().notice.as_deref() == Some("Plugins need a newer phone system")
+    });
+    r.advance(1000);
+    assert_eq!(r.launcher.launches(), 0, "no host is started");
+    assert_eq!(r.launcher.jit_calls(), 1, "the probe runs once");
+    let notices: Vec<_> = r
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, PluginEvent::Notice(_)))
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        matches!(&notices[0], PluginEvent::Notice(n) if n.text == "Plugins need a newer phone system")
+    );
+    // The rest of the engine runs normally.
+    r.fix();
+    assert!(r.engine.last_fix().is_some());
+}
+
+#[test]
+fn no_launcher_shows_plugin_host_not_found() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = common::open(common::config(dir.path(), &clock));
+    assert_eq!(
+        e.plugins_status().error.as_deref(),
+        Some("Plugin host not found")
+    );
+}
+
+#[test]
+fn disabled_plugins_start_nothing() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (launcher, _hosts) = FakeLauncher::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
+    cfg.plugins_disabled = true;
+    let e = common::open(cfg);
+    assert!(e.plugin_states().is_empty());
+    assert_eq!(launcher.launches(), 0);
+    assert!(!dir.path().join("data/plugins.sqlite").exists());
+}
+
+#[test]
+fn bad_plugin_store_starts_with_plugins_off_and_an_error_text() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("plugins.sqlite"), b"this is not a database").unwrap();
+    let clock = FakeClock::new();
+    let (launcher, _hosts) = FakeLauncher::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
+    let e = common::open(cfg);
+    let err = e.plugins_status().error.expect("an error text");
+    assert!(err.contains("plugin"), "{err}");
+    assert_eq!(launcher.launches(), 0);
+    // The engine itself works.
+    e.push_fix(fix_at(start(), &clock));
+    assert!(e.last_fix().is_some());
+}
+
+#[test]
+fn a_bad_row_is_skipped_and_reported_by_id() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    {
+        let s = PluginStore::open(&data).unwrap();
+        s.upsert(&plug(A, &[])).unwrap();
+        s.upsert(&plug(B, &[])).unwrap();
+    }
+    {
+        let c = rusqlite::Connection::open(data.join("plugins.sqlite")).unwrap();
+        c.execute("UPDATE plugins SET host = 'nonsense' WHERE id = ?1", [B])
+            .unwrap();
+    }
+    let clock = FakeClock::new();
+    let (launcher, hosts) = FakeLauncher::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(launcher.clone()));
+    cfg.plugin_hooks = PluginHooks {
+        time: Some(PluginTime::test()),
+        code: Some(Arc::new(FakeCode)),
+    };
+    let e = common::open(cfg);
+    wait_until("status", || {
+        e.plugins_status().skipped == vec![B.to_string()]
+    });
+    let _h = hosts.recv_timeout(WAIT).expect("a still runs");
+}
+
+// ---------------------------------------------------------------- what the host says
+
+#[test]
+fn a_fault_and_the_calls_that_follow_are_one_strike() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.up(&[A]);
+    r.fix();
+    let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, is_fix_call_for(A)) else {
+        panic!("call")
+    };
+    let fault = FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "unreachable".into(),
+    };
+    h.send(&fault);
+    h.send(&FromHost::CallDone {
+        id,
+        result: Err("trap".into()),
+    });
+    // A second fault for a plugin that is already stopped is not a strike.
+    h.send(&fault);
+    r.wait_state(A, |s| matches!(s, PluginState::Stopped { .. }));
+    r.engine.plugins_barrier();
+    assert_eq!(r.strikes(A), 1);
+    assert_eq!(r.launcher.kills(), 0, "a fault does not kill the host");
+}
+
+#[test]
+fn a_fault_while_loading_then_load_failed_is_one_strike() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Deadline,
+        text: "init too slow".into(),
+    });
+    h.send(&FromHost::LoadFailed {
+        plugin: PluginId(A.into()),
+        text: "init too slow".into(),
+    });
+    r.wait_state(
+        A,
+        |s| matches!(s, PluginState::Stopped { reason } if reason.contains("init")),
+    );
+    r.engine.plugins_barrier();
+    assert_eq!(r.strikes(A), 1);
+}
+
+#[test]
+fn load_failed_alone_is_stopped_without_a_strike() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    h.send(&FromHost::LoadFailed {
+        plugin: PluginId(A.into()),
+        text: "bad import".into(),
+    });
+    r.wait_state(A, |s| matches!(s, PluginState::Stopped { .. }));
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn requests_during_init_wait_for_loaded_then_are_checked_against_offers() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    // During init: a read the plugin may make, a layer it will not offer.
+    h.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(10),
+        request: Request::ReadFix,
+    });
+    h.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(11),
+        request: Request::RemoveLayer("not-offered".into()),
+    });
+    r.engine.plugins_barrier();
+    assert!(
+        h.wait_for(Duration::from_millis(200), |m| matches!(
+            m,
+            ToHost::Reply { .. }
+        ))
+        .is_none(),
+        "no answer before Loaded"
+    );
+    h.send(&loaded(A));
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        let Some(ToHost::Reply { req, result }) =
+            h.wait_for(WAIT, |m| matches!(m, ToHost::Reply { .. }))
+        else {
+            panic!("reply")
+        };
+        replies.push((req, result));
+    }
+    replies.sort_by_key(|(r, _)| r.0);
+    assert_eq!(replies[0].0, ReqId(10));
+    assert!(
+        matches!(replies[0].1, Ok(Reply::Fix(_))),
+        "{:?}",
+        replies[0]
+    );
+    assert_eq!(replies[1].0, ReqId(11));
+    assert!(replies[1].1.is_err(), "{:?}", replies[1]);
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn too_many_requests_during_init_is_a_bad_message() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    for i in 0..70 {
+        h.send(&FromHost::Request {
+            plugin: PluginId(A.into()),
+            req: ReqId(i),
+            request: Request::ReadFix,
+        });
+    }
+    wait_until("killed", || r.launcher.kills() == 1);
+    wait_until("strike", || r.strikes(A) == 1);
+}
+
+#[test]
+fn requests_over_100_a_second_are_rate_limited() {
+    let r = Rig::new(vec![plug(A, &[Permission::Position])]);
+    let h = r.up(&[A]);
+    for i in 0..150 {
+        h.send(&FromHost::Request {
+            plugin: PluginId(A.into()),
+            req: ReqId(i),
+            request: Request::ReadFix,
+        });
+    }
+    wait_until("150 replies", || {
+        h.count(|m| matches!(m, ToHost::Reply { .. })) == 150
+    });
+    let limited = h
+        .all()
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                ToHost::Reply {
+                    result: Err(HostError::RateLimited),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(limited, 50);
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn load_carries_settings_and_permissions_and_limits() {
+    let mut p = plug(A, &[Permission::Position, Permission::Notices]);
+    p.revoked = vec![Permission::Notices];
+    p.memory_bytes = 64 << 20;
+    let r = Rig::new(vec![p]);
+    // Settings are read when the plugin is loaded: change them, then let the
+    // host restart and look at the next `Load`.
+    let h = r.up(&[A]);
+    r.engine.plugin_set_settings(A, "{\"x\":2}").unwrap();
+    let Some(ToHost::Call { call, plugin, .. }) = h.wait_for(WAIT, |m| {
+        matches!(
+            m,
+            ToHost::Call {
+                call: Call::Event(Event::SettingsChanged { .. }),
+                ..
+            }
+        )
+    }) else {
+        panic!("settings event")
+    };
+    assert_eq!(plugin.0, A);
+    assert_eq!(
+        call,
+        Call::Event(Event::SettingsChanged {
+            settings_json: "{\"x\":2}".into()
+        })
+    );
+    r.launcher.set_exit(ExitReason::Stuck);
+    h.die();
+    let h2 = r.restart_after(1);
+    let Some(ToHost::Load {
+        settings_json,
+        permissions,
+        limits,
+        ..
+    }) = h2.wait_for(WAIT, is_load)
+    else {
+        panic!("load")
+    };
+    assert_eq!(settings_json, "{\"x\":2}");
+    assert_eq!(permissions, vec![Permission::Position]);
+    assert_eq!(limits.memory_bytes, 64 << 20);
+    assert_eq!(limits.quick_ms, 2000);
+}
+
+#[test]
+fn settings_changed_goes_to_every_plugin_even_one_that_did_not_ask() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.up(&[A, B]);
+    r.engine.plugin_set_settings(B, "{}").unwrap();
+    h.wait_for(WAIT, |m| {
+        matches!(m, ToHost::Call { plugin, call: Call::Event(Event::SettingsChanged { .. }), .. } if plugin.0 == B)
+    })
+    .expect("b is told although it wants only fixes");
+}
+
+#[test]
+fn load_that_never_finishes_is_killed_after_180_seconds_with_a_strike() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.host();
+    h.wait_for(WAIT, is_load).expect("load");
+    let Some(ToHost::Load { plugin: second, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("second load")
+    };
+    // `second` answers, the first one does not.
+    h.send(&loaded(&second.0));
+    r.engine.plugins_barrier();
+    r.advance_alive(89);
+    assert_eq!(r.launcher.kills(), 0, "178 s is not yet 180 s");
+    r.advance(2);
+    wait_until("killed", || r.launcher.kills() == 1);
+    // The one that did not answer is struck.
+    wait_until("strike", || r.strikes(A) + r.strikes(B) == 1);
+    let first = if r.strikes(A) == 1 { A } else { B };
+    assert_ne!(first, second.0);
+}
+
+// ---------------------------------------------------------------- the anchor path
+
+fn flat_deep_panel_frame() -> Vec<u8> {
+    // Mirrors the enum positions of `FromHost` and `Request`: only the
+    // variant numbers matter here.
+    #[derive(Serialize)]
+    enum MFrom {
+        _H,
+        _L,
+        _LF,
+        _CD,
+        _F,
+        Request {
+            plugin: PluginId,
+            req: ReqId,
+            request: MReq,
+        },
+    }
+    #[derive(Serialize)]
+    enum MReq {
+        _Log,
+        _SetLayer,
+        _RemoveLayer,
+        SetPanel {
+            panel: String,
+            tree: Vec<(String, UiKind, u32)>,
+        },
+    }
+    // 100,000 nodes, each the only child of the one before.
+    let n = 100_000usize;
+    let tree: Vec<(String, UiKind, u32)> = (0..n)
+        .map(|i| ("n".to_string(), UiKind::Column, u32::from(i + 1 < n)))
+        .collect();
+    let body = postcard::to_allocvec(&MFrom::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(1),
+        request: MReq::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    })
+    .unwrap();
+    let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    frame
+}
+
+#[test]
+fn hostile_host_never_delays_anchor() {
+    let r = Rig::alone(vec![plug(A, &[Permission::Position]), plug(B, &[])]);
+    r.arm_dragging_anchor();
+    let rss0 = {
+        // Warm up: the first ticks allocate.
+        for _ in 0..5 {
+            r.tick();
+        }
+        rss_bytes()
+    };
+    let mut h = r.up(&[A, B]);
+
+    // 1. A frame length of 16 MiB + 1.
+    h.send_raw(&(MAX_FRAME_BYTES + 1).to_le_bytes());
+    for _ in 0..3 {
+        r.tick();
+    }
+    wait_until("killed 1", || r.launcher.kills() == 1);
+    h = r.restart_after(1);
+    h.wait_for(WAIT, is_load).expect("reloaded");
+    h.send(&loaded(A));
+    h.wait_for(WAIT, is_load).expect("b loaded");
+    h.send(&loaded(B));
+
+    // 2. A panel 100,000 levels deep.
+    h.send_raw(&flat_deep_panel_frame());
+    for _ in 0..3 {
+        r.tick();
+    }
+    wait_until("killed 2", || r.launcher.kills() == 2);
+    h = r.restart_after(5);
+    h.wait_for(WAIT, is_load).expect("reloaded");
+    h.send(&loaded(A));
+    h.wait_for(WAIT, is_load).expect("b loaded");
+    h.send(&loaded(B));
+    r.wait_state(A, |s| *s == PluginState::Running);
+
+    // 3. A layer with NaN points.
+    h.send(&request(A, nan_layer()));
+    for _ in 0..3 {
+        r.tick();
+    }
+    wait_until("killed 3", || r.launcher.kills() == 3);
+    h = r.restart_after(30);
+    h.wait_for(WAIT, is_load).expect("reloaded");
+    h.send(&loaded(A));
+    h.wait_for(WAIT, is_load).expect("b loaded");
+    h.send(&loaded(B));
+    r.wait_state(A, |s| *s == PluginState::Running);
+
+    // 4. A request for a plugin it does not run.
+    h.send(&request("org.stranger", Request::ReadFix));
+    for _ in 0..3 {
+        r.tick();
+    }
+    wait_until("killed 4", || r.launcher.kills() == 4);
+    h = r.restart_after(300);
+    h.wait_for(WAIT, is_load).expect("reloaded");
+    h.send(&loaded(A));
+    h.wait_for(WAIT, is_load).expect("b loaded");
+    h.send(&loaded(B));
+    r.wait_state(A, |s| *s == PluginState::Running);
+
+    // 5. The host stops reading for 30 s while 10,000 fixes arrive.
+    h.ctl()
+        .auto_pong
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    h.pause_reading();
+    for i in 0..10_000 {
+        r.fix();
+        if i % 500 == 0 {
+            r.tick();
+        }
+    }
+    for _ in 0..30 {
+        r.time.advance(Duration::from_secs(1));
+        r.tick();
+    }
+    wait_until("killed 5", || r.launcher.kills() == 5);
+    r.engine.plugins_barrier();
+    let _h = r.restart_after(300);
+
+    for _ in 0..5 {
+        r.tick();
+    }
+    let worst = *r.worst_tick.lock().unwrap();
+    assert!(
+        worst < Duration::from_millis(1500),
+        "slowest tick took {worst:?}"
+    );
+    assert!(
+        *r.anchors.lock().unwrap() >= 15,
+        "anchor events kept coming: {}",
+        r.anchors.lock().unwrap()
+    );
+    // The 10,000 device fixes sit on the anchor and then stop, so the watch
+    // ends in an alarm state (the engine's own rule), never in silence.
+    let st = r.engine.anchor_state();
+    assert!(st.is_alarm(), "anchor state {st:?}");
+    let grown = rss_bytes().saturating_sub(rss0);
+    assert!(grown < 32 << 20, "memory grew by {grown} bytes");
+}
+
+#[test]
+fn engine_never_blocks_when_host_stops_reading() {
+    let r = Rig::alone(vec![plug(A, &[Permission::Position])]);
+    let h = r.up(&[A]);
+    h.pause_reading();
+    // Fill what the socket can hold, then push fast.
+    for _ in 0..200 {
+        r.fix();
+    }
+    let t0 = Instant::now();
+    for _ in 0..100_000 {
+        r.fix();
+    }
+    let took = t0.elapsed();
+
+    // The same pushes on an engine with no plugins at all. In a debug build
+    // 100,000 `push_fix` calls take about a second on their own (the
+    // variation and the events), so the plugin system may add at most a
+    // little to that; in a release build the plain limit of 1 s holds.
+    let base = {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let mut cfg = common::config(dir.path(), &clock);
+        cfg.plugins_disabled = true;
+        let e = common::open(cfg);
+        let _rx = e.subscribe();
+        for _ in 0..200 {
+            e.push_fix(fix_at(start(), &clock));
+        }
+        let t0 = Instant::now();
+        for _ in 0..100_000 {
+            e.push_fix(fix_at(start(), &clock));
+        }
+        t0.elapsed()
+    };
+    let limit = if cfg!(debug_assertions) {
+        base + base / 2 + Duration::from_millis(300)
+    } else {
+        Duration::from_secs(1)
+    };
+    assert!(
+        took < limit,
+        "100,000 push_fix took {took:?} with a stopped host; {base:?} with no plugins"
+    );
+    // And the host is still there, not waited for.
+    assert_eq!(r.launcher.kills(), 0);
+}

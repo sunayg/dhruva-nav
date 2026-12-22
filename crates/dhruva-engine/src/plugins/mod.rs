@@ -1,7 +1,346 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Engine side of the plugin system.
+//!
+//! # Threads
+//!
+//! Plugin work never runs on a thread the anchor watch, MOB or route
+//! following uses, and none of those paths takes a plugin lock, waits on a
+//! plugin queue or does plugin I/O:
+//!
+//! - **supervisor** (`dhruva-plugins`): one thread. Owns every plugin's state,
+//!   decides what to send to which host, and handles what comes back. It does
+//!   no blocking I/O (sends go to a bounded outbox) and never takes the
+//!   engine's `core` lock.
+//! - **events** (`dhruva-plugin-events`): an ordinary subscriber to the
+//!   engine's event channel. It drains the channel at once and publishes the
+//!   latest fix as a [`Snapshot`] (a mutex held for a few nanoseconds), then
+//!   wakes the supervisor. This is the only link from the engine to plugins:
+//!   `push_fix` and the simulator do what they always did (a `send` on an
+//!   unbounded channel).
+//! - per host connection: a **reader** (`dhruva-plugin-read`; reads frames,
+//!   hands them to the supervisor through a bounded inbox, then asks the
+//!   launcher why the host ended) and a **writer** (`dhruva-plugin-write`;
+//!   takes frames from the bounded outbox and writes them; it is the only
+//!   thread that can block on a host that does not read, and killing the host
+//!   shuts the socket down, which frees it).
+//!
+//! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
+//! threads hold no reference to the engine, only a weak emitter.
 
+mod engine_api;
+mod launcher;
+mod outbox;
 mod store;
+mod supervisor;
+pub mod validate;
 
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use dhruva_plugin_protocol::{ColourModeKind, FixData};
+
+#[cfg(feature = "in-process-host")]
+pub use launcher::InProcessLauncher;
+pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
 pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
+
+use crate::engine::EngineEvent;
+
+/// Shown once when the device cannot run generated code (spec §6.3).
+pub const JIT_OFF_TEXT: &str = "Plugins need a newer phone system";
+/// Shown when no host program can be started.
+pub const HOST_NOT_FOUND_TEXT: &str = "Plugin host not found";
+
+/// What a plugin is doing now (spec §6.4, §8.4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginState {
+    /// Switched off by the user (or the master switch).
+    Off,
+    /// Waiting for the host, or loading.
+    Starting,
+    Running,
+    /// A fault; layers and panels stay, marked "(stopped)".
+    Stopped {
+        reason: String,
+    },
+    /// Turned off by the engine until the user turns it on again.
+    TurnedOff {
+        reason: String,
+    },
+}
+
+/// A notice for the banner (spec §9.6). `plugin` is empty for one from the
+/// plugin system itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoticeView {
+    pub plugin: String,
+    pub title: String,
+    pub text: String,
+    pub warning: bool,
+    pub sound: bool,
+}
+
+/// Sent as `EngineEvent::Plugins`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginEvent {
+    StateChanged {
+        id: String,
+    },
+    PanelChanged {
+        id: String,
+        panel: String,
+    },
+    LayerChanged {
+        id: String,
+        layer: String,
+    },
+    Notice(NoticeView),
+    DraftsChanged,
+    /// The host ended while these plugins had a call running (ids).
+    HostRestarted {
+        names: Vec<String>,
+    },
+}
+
+/// What the plugin system as a whole says about itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PluginsStatus {
+    /// Why plugins cannot run at all ("Plugin host not found", a bad
+    /// plugin database).
+    pub error: Option<String>,
+    /// A message for the user that is not an error (plugins turned off after
+    /// repeated host deaths, the JIT notice).
+    pub notice: Option<String>,
+    /// Ids of installed plugins whose stored row could not be read.
+    pub skipped: Vec<String>,
+}
+
+/// Gives the supervisor the plugin's code. Task 9 replaces the default with
+/// the package folder and the checked compile cache.
+pub trait PluginCode: Send + Sync {
+    /// The component bytes.
+    fn wasm(&self, id: &str) -> io::Result<Vec<u8>>;
+    /// Compiled bytes that passed their check, if any.
+    fn compiled(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// The host compiled the plugin; keep the bytes if you can check them.
+    fn store_compiled(&self, _id: &str, _bytes: &[u8]) {}
+}
+
+/// `<root>/<id>/plugin.wasm`.
+pub(crate) struct FolderCode(pub PathBuf);
+
+impl PluginCode for FolderCode {
+    fn wasm(&self, id: &str) -> io::Result<Vec<u8>> {
+        let ok = !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+            && !id.starts_with('.');
+        if !ok {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad plugin id"));
+        }
+        std::fs::read(self.0.join(id).join("plugin.wasm"))
+    }
+}
+
+/// Time for the supervisor: monotonic, and in tests moved by hand. Every
+/// duration in the supervisor (back-off, heartbeat, load time-out, the
+/// ten-minute windows) reads this clock.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PluginTime(Arc<TimeInner>);
+
+struct TimeInner {
+    start: Instant,
+    /// `Some`: a test clock, in milliseconds.
+    test_ms: Option<AtomicU64>,
+    on_advance: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl PluginTime {
+    pub fn real() -> Self {
+        PluginTime(Arc::new(TimeInner {
+            start: Instant::now(),
+            test_ms: None,
+            on_advance: Mutex::new(None),
+        }))
+    }
+
+    /// A clock that starts at zero and only moves with [`advance`](Self::advance).
+    pub fn test() -> Self {
+        PluginTime(Arc::new(TimeInner {
+            start: Instant::now(),
+            test_ms: Some(AtomicU64::new(0)),
+            on_advance: Mutex::new(None),
+        }))
+    }
+
+    pub fn now(&self) -> Duration {
+        match &self.0.test_ms {
+            Some(ms) => Duration::from_millis(ms.load(Ordering::SeqCst)),
+            None => self.0.start.elapsed(),
+        }
+    }
+
+    /// Move a test clock forward and wake the supervisor.
+    pub fn advance(&self, by: Duration) {
+        if let Some(ms) = &self.0.test_ms {
+            ms.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+        }
+        let f = lock(&self.0.on_advance).clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    pub(crate) fn set_waker(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.0.on_advance) = Some(f);
+    }
+}
+
+impl std::fmt::Debug for PluginTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PluginTime({:?})", self.now())
+    }
+}
+
+/// Test hooks, in `EngineConfig::plugin_hooks`.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct PluginHooks {
+    pub time: Option<PluginTime>,
+    pub code: Option<Arc<dyn PluginCode>>,
+}
+
+/// Tells the engine's subscribers about a plugin event.
+pub type Emitter = Arc<dyn Fn(PluginEvent) + Send + Sync>;
+
+/// What the engine hands to [`PluginManager::start`].
+pub struct StartArgs {
+    pub data_dir: PathBuf,
+    pub wall_now_ms: i64,
+    pub launcher: Option<Arc<dyn HostLauncher>>,
+    pub hooks: PluginHooks,
+    /// A subscription to the engine's own events.
+    pub events: Receiver<EngineEvent>,
+    pub emit: Emitter,
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the engine last said about the boat, published for the supervisor.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Snapshot {
+    pub fix: Option<FixData>,
+    /// Bumped on every change.
+    pub generation: u64,
+}
+
+/// State the API reads without waiting for the supervisor.
+pub(crate) struct Shared {
+    pub inbox: supervisor::Inbox,
+    pub states: Mutex<BTreeMap<String, PluginState>>,
+    pub status: Mutex<PluginsStatus>,
+    pub snapshot: Mutex<Arc<Snapshot>>,
+    pub foreground: AtomicBool,
+    pub closed: AtomicBool,
+    /// A supervisor thread is running.
+    pub supervised: AtomicBool,
+    /// Pongs handled, for tests.
+    pub pongs: AtomicU64,
+    pub store: Option<Arc<PluginStore>>,
+}
+
+/// The plugin system. `Send + Sync`; every method returns without waiting
+/// for a host.
+pub struct PluginManager {
+    pub(crate) shared: Arc<Shared>,
+    launcher: Option<Arc<dyn HostLauncher>>,
+}
+
+impl PluginManager {
+    /// Start the plugin system. Never fails: a plugin database that cannot
+    /// be opened, or no launcher, gives a manager with plugins off and an
+    /// error text in [`PluginsStatus`].
+    pub fn start(args: StartArgs) -> Arc<PluginManager> {
+        supervisor::start(args)
+    }
+
+    /// Stop the threads and kill the hosts. Joins nothing (it may run on a
+    /// plugin thread, or while a host is slow to die).
+    pub fn shutdown(&self) {
+        self.shared.closed.store(true, Ordering::SeqCst);
+        self.shared.inbox.close();
+        if let Some(l) = &self.launcher {
+            l.kill(HostKind::Gpl);
+            l.kill(HostKind::Other);
+        }
+    }
+
+    pub(crate) fn from_parts(shared: Arc<Shared>, launcher: Option<Arc<dyn HostLauncher>>) -> Self {
+        PluginManager { shared, launcher }
+    }
+
+    pub fn states(&self) -> Vec<(String, PluginState)> {
+        lock(&self.shared.states)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    pub fn status(&self) -> PluginsStatus {
+        lock(&self.shared.status).clone()
+    }
+
+    pub fn set_foreground(&self, fg: bool) {
+        self.shared.foreground.store(fg, Ordering::SeqCst);
+        self.shared.inbox.wake();
+    }
+
+    pub fn set_colour_mode(&self, mode: ColourModeKind) {
+        self.shared.inbox.push_ctl(supervisor::Cmd::Colour(mode));
+    }
+
+    pub fn turn_on(&self, id: &str) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::TurnOn(id.to_string()))
+    }
+
+    pub fn settings_changed(&self, id: &str, json: String) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::Settings(id.to_string(), json))
+    }
+
+    /// Wait until the supervisor has handled everything sent to it before
+    /// this call and has looked at its timers. Test hook.
+    pub fn barrier(&self) {
+        if !self.shared.supervised.load(Ordering::SeqCst) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.shared.inbox.push_ctl(supervisor::Cmd::Barrier(tx)) {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    /// Pongs the supervisor has handled. Test hook.
+    pub fn pongs(&self) -> u64 {
+        self.shared.pongs.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn store(&self) -> Option<&Arc<PluginStore>> {
+        self.shared.store.as_ref()
+    }
+}

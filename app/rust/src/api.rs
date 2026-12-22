@@ -1354,6 +1354,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.data_store = e.map(Into::into);
             }
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
+            // The app does not show plugin events yet (plan Task 15).
+            EngineEvent::Plugins(_) => {}
         }
         d
     }

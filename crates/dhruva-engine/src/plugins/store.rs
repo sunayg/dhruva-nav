@@ -100,7 +100,7 @@ impl InstallSource {
 }
 
 /// Which host process runs the plugin (spec §6.1, §11.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostKind {
     /// The host for plugins under GPL-compatible licences.
     Gpl,
@@ -348,6 +348,34 @@ impl PluginStore {
         rows.filter_map(|r| r.ok())
             .filter_map(|r| r.check().ok())
             .collect()
+    }
+
+    /// Like [`list`](Self::list), and also the rows that were skipped:
+    /// `(id, why)`. The caller logs each one by id.
+    pub fn list_with_errors(&self) -> (Vec<InstalledPlugin>, Vec<(String, String)>) {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare(&format!("SELECT {PLUGIN_COLS} FROM plugins ORDER BY id"))
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(rows) = stmt.query_map([], raw_row) else {
+            return (Vec::new(), Vec::new());
+        };
+        let (mut ok, mut skipped) = (Vec::new(), Vec::new());
+        for raw in rows {
+            match raw {
+                Ok(raw) => {
+                    let id = raw.id.clone();
+                    match raw.check() {
+                        Ok(p) => ok.push(p),
+                        Err(e) => skipped.push((id, e.to_string())),
+                    }
+                }
+                // The row itself could not be read (wrong column type).
+                Err(e) => skipped.push((String::from("(unreadable row)"), e.to_string())),
+            }
+        }
+        (ok, skipped)
     }
 
     /// One plugin. A stored row that fails its checks is an `Err`.

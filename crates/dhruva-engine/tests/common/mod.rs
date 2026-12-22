@@ -47,6 +47,9 @@ pub fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         // the events a test counts.
         no_tides: true,
         storage_limited: false,
+        plugin_launcher: None,
+        plugins_disabled: false,
+        plugin_hooks: Default::default(),
     }
 }
 

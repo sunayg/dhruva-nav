@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Runs the plugin host on threads inside the engine's process. For tests
+# only (spec §6.1, ruling of 2026-12-22): production uses `ProcessLauncher`.
+in-process-host = ["dep:dhruva-plugin-host"]
+
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
 dhruva-charts = { path = "../dhruva-charts" }
@@ -12,6 +17,9 @@ dhruva-s57 = { path = "../dhruva-s57" }
 dhruva-tides = { path = "../dhruva-tides" }
 dhruva-gpx = { path = "../dhruva-gpx" }
 dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
+dhruva-plugin-host = { path = "../dhruva-plugin-host", optional = true }
+libc = "0.2"
+postcard.workspace = true
 tiny-skia.workspace = true
 serde_json.workspace = true
 serde.workspace = true
@@ -24,3 +32,4 @@ chrono.workspace = true
 tempfile.workspace = true
 image.workspace = true
 dhruva-cm93 = { path = "../dhruva-cm93" }
+dhruva-engine = { path = ".", features = ["in-process-host"] }

@@ -74,6 +74,9 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: true,
         storage_limited: false,
+        plugin_launcher: None,
+        plugins_disabled: false,
+        plugin_hooks: Default::default(),
     }
 }
 

@@ -350,6 +350,15 @@ pub struct EngineConfig {
     /// all-files access): a chart folder with no chart in it may be one it
     /// cannot see, so an active automatic group there is kept, not dropped.
     pub storage_limited: bool,
+    /// Starts the plugin host. `None`: plugins are unavailable and the app
+    /// shows "Plugin host not found".
+    pub plugin_launcher: Option<Arc<dyn crate::plugins::HostLauncher>>,
+    /// `--no-plugins`: no plugin thread starts and no plugin file is opened.
+    pub plugins_disabled: bool,
+    /// Test hooks for the plugin supervisor (a clock, where code comes
+    /// from). Leave at the default.
+    #[doc(hidden)]
+    pub plugin_hooks: crate::plugins::PluginHooks,
 }
 
 impl EngineConfig {
@@ -362,6 +371,9 @@ impl EngineConfig {
             prepared_cache_bytes: None,
             no_tides: false,
             storage_limited: false,
+            plugin_launcher: None,
+            plugins_disabled: false,
+            plugin_hooks: Default::default(),
         }
     }
 }
@@ -396,6 +408,9 @@ pub enum EngineEvent {
     /// The main data file became unavailable (`Some`, with the reason), or
     /// is open again (`None`).
     DataStore(Option<DataStoreError>),
+    /// Something changed in the plugin system. Never sent by the anchor, MOB
+    /// or route paths.
+    Plugins(crate::plugins::PluginEvent),
 }
 
 /// Test hook: runs inside a chart install while `charts` is held.
@@ -1218,6 +1233,9 @@ struct Inner {
     /// Test hooks for a GPX import (a failure part way, a crash).
     import_hooks: crate::gpx::ImportHooks,
     tides: Arc<crate::tides::Tides>,
+    /// The plugin supervisor, if plugins are not switched off. Set once, at
+    /// the end of `open`. No alarm, chart or route path reads it.
+    plugins: std::sync::OnceLock<Arc<crate::plugins::PluginManager>>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -1873,6 +1891,7 @@ impl Engine {
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
+            plugins: std::sync::OnceLock::new(),
         });
 
         // The track writer, with a connection of its own.
@@ -1951,6 +1970,29 @@ impl Engine {
         // the caller can read marks and settings. A slow or broken one does
         // not hold `open` up: the engine runs without it.
         inner.wait_for_first_try(OPEN_WAIT);
+        // Last: nothing above waits for plugins. The plugin threads only
+        // listen to the engine's events (like any subscriber) and never
+        // take `core`; a failure here leaves the engine running with
+        // plugins off.
+        if !cfg.plugins_disabled {
+            let (tx, events) = mpsc::channel();
+            lock(&inner.subscribers).push(tx);
+            let weak = Arc::downgrade(&inner);
+            let emit: crate::plugins::Emitter = Arc::new(move |ev| {
+                if let Some(i) = weak.upgrade() {
+                    i.emit(EngineEvent::Plugins(ev));
+                }
+            });
+            let manager = crate::plugins::PluginManager::start(crate::plugins::StartArgs {
+                data_dir: cfg.data_dir.clone(),
+                wall_now_ms: (inner.clock)().timestamp_millis(),
+                launcher: cfg.plugin_launcher,
+                hooks: cfg.plugin_hooks,
+                events,
+                emit,
+            });
+            let _ = inner.plugins.set(manager);
+        }
         Ok(Engine {
             inner,
             stop,
@@ -2136,6 +2178,10 @@ impl Engine {
     #[doc(hidden)]
     pub fn tick(&self) {
         self.inner.tick();
+    }
+
+    pub(crate) fn plugin_manager(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
+        self.inner.plugins.get()
     }
 
     pub fn subscribe(&self) -> Receiver<EngineEvent> {
@@ -6546,5 +6592,9 @@ impl Drop for Inner {
     fn drop(&mut self) {
         // A tide load still running stops writing; it is not joined.
         self.tides.close();
+        // Tells the plugin threads to stop and kills the host. Joins nothing.
+        if let Some(p) = self.plugins.get() {
+            p.shutdown();
+        }
     }
 }

@@ -10,7 +10,7 @@ pub mod gpx;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;
-mod plugins;
+pub mod plugins;
 pub mod position;
 mod safety_split;
 mod safety_store;
