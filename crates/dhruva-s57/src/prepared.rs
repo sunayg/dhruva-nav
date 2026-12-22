@@ -22,7 +22,7 @@ use std::time::UNIX_EPOCH;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Bump when the `.dpc` layout or the meaning of [`S57Cell`] changes.
-pub const PREPARED_VERSION: u32 = 8;
+pub const PREPARED_VERSION: u32 = 9;
 
 const MAGIC: [u8; 8] = *b"DHRUVAPC";
 /// Grid cells along each axis.

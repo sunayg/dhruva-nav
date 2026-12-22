@@ -544,6 +544,8 @@ fn build_feature(
                     .map(|r| StrokePart {
                         points: r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
                         quapos: None,
+                        // CM93 skips shared edges its own way (bit 13).
+                        shared: Vec::new(),
                     })
                     .collect()
             });

@@ -16,7 +16,7 @@ use crate::update::{self, UpdateIssue};
 use crate::{S57Error, catalogue};
 use dhruva_core::{Bounds, LatLon, norm_lon, rings_contain, unwrap_lons};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// A feature's shape. Rings and line parts are lists of points; rings are
@@ -47,6 +47,19 @@ pub enum Prim {
 pub struct StrokePart {
     pub points: Vec<LatLon>,
     pub quapos: Option<u8>,
+    /// The edges in this part that other line or area features of the
+    /// cell use too, in order. A shared edge is stroked once, by the
+    /// feature with the highest display priority (as OpenCPN).
+    pub shared: Vec<EdgeSpan>,
+}
+
+/// One shared edge of a [`StrokePart`]: its VE record id and the indexes
+/// in `points` of its first and last point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeSpan {
+    pub id: u32,
+    pub first: u32,
+    pub last: u32,
 }
 
 /// One S-57 feature object.
@@ -65,8 +78,8 @@ pub struct Feature {
     /// The parts a line instruction strokes: edges in feature order,
     /// joined while they continue and have the same QUAPOS. An area leaves
     /// out its cell-limit edges (USAG 3) and masked edges (MASK 1). `None`
-    /// when no edge was left out and no edge has QUAPOS: then the geometry
-    /// is stroked.
+    /// when no edge was left out, no edge has QUAPOS and no edge is shared
+    /// with another line or area: then the geometry is stroked.
     pub strokes: Option<Vec<StrokePart>>,
     /// Index into [`S57Cell::areas`] of the data area this feature is in.
     #[serde(default)]
@@ -168,6 +181,8 @@ struct Builder<'a> {
     comf: f64,
     somf: f64,
     edges: HashMap<u32, Edge>,
+    /// Edges that more than one line or area feature uses.
+    shared: HashSet<u32>,
 }
 
 impl Builder<'_> {
@@ -219,6 +234,29 @@ impl Builder<'_> {
         }
     }
 
+    /// Note the edges more than one line or area feature uses.
+    fn find_shared(&mut self) {
+        let mut seen: HashSet<u32> = HashSet::new();
+        for f in self.raw.features.iter().flatten() {
+            if f.prim != 2 && f.prim != 3 {
+                continue;
+            }
+            let mut mine: Vec<u32> = f
+                .pointers
+                .iter()
+                .filter(|p| p.target.0 == RCNM_VE)
+                .map(|p| p.target.1)
+                .collect();
+            mine.sort_unstable();
+            mine.dedup();
+            for id in mine {
+                if !seen.insert(id) {
+                    self.shared.insert(id);
+                }
+            }
+        }
+    }
+
     /// The feature's edges in its order. For an area (`area`), cell-limit
     /// (USAG 3) and masked (MASK 1) edges are not stroked.
     fn used_edges(&self, f: &RawFeature, area: bool) -> Vec<UsedEdge<'_>> {
@@ -228,6 +266,8 @@ impl Builder<'_> {
             .filter_map(|p| {
                 let e = self.edges.get(&p.target.1)?;
                 Some(UsedEdge {
+                    id: p.target.1,
+                    shared: self.shared.contains(&p.target.1),
                     begin: e.begin,
                     end: e.end,
                     points: &e.points,
@@ -268,10 +308,13 @@ impl Builder<'_> {
     /// The feature, with its geometry.
     fn feature(&self, f: &RawFeature) -> Option<Feature> {
         let mut strokes = None;
-        // Strokes only when they differ from the geometry: an edge left out
-        // or one with QUAPOS.
+        // Strokes only when they differ from the geometry (an edge left out
+        // or one with QUAPOS) or an edge is shared.
         let mut strokes_of = |edges: &[UsedEdge]| {
-            if edges.iter().any(|e| !e.stroked || e.quapos.is_some()) {
+            if edges
+                .iter()
+                .any(|e| !e.stroked || e.quapos.is_some() || e.shared)
+            {
                 strokes = Some(geometry::strokes(edges));
             }
         };
@@ -380,8 +423,10 @@ impl S57Cell {
             comf: f64::from(comf),
             somf: f64::from(somf),
             edges: HashMap::new(),
+            shared: HashSet::new(),
         };
         b.build_edges();
+        b.find_shared();
 
         let mut features = Vec::with_capacity(raw.features.len());
         // Coverage 180° wide or more, or wrapping the world: the cell opens

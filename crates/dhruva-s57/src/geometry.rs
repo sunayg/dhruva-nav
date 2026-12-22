@@ -6,7 +6,7 @@
 //! clockwise and holes counter-clockwise (the S-57 convention), whatever
 //! the data said.
 
-use crate::StrokePart;
+use crate::{EdgeSpan, StrokePart};
 use dhruva_core::{Bounds, LatLon};
 use std::collections::HashMap;
 
@@ -15,6 +15,10 @@ pub(crate) type NodeId = u32;
 
 /// One edge as a feature uses it.
 pub(crate) struct UsedEdge<'a> {
+    /// The edge's VE record id.
+    pub id: u32,
+    /// Another line or area feature of the cell uses this edge too.
+    pub shared: bool,
     /// Begin and end node as stored (before `reversed`).
     pub begin: NodeId,
     pub end: NodeId,
@@ -94,10 +98,21 @@ pub(crate) fn strokes(edges: &[UsedEdge]) -> Vec<StrokePart> {
             parts.push(StrokePart {
                 points: Vec::new(),
                 quapos: e.quapos,
+                shared: Vec::new(),
             });
         }
         if let Some(part) = parts.last_mut() {
+            // The edge starts on the part's last point, if it has one.
+            let first = part.points.len().saturating_sub(1);
             e.append(false, &mut part.points);
+            let last = part.points.len().saturating_sub(1);
+            if e.shared && last > first {
+                part.shared.push(EdgeSpan {
+                    id: e.id,
+                    first: first as u32,
+                    last: last as u32,
+                });
+            }
         }
         last = Some(e.finish(false));
     }
@@ -258,6 +273,8 @@ mod tests {
 
     fn edge(begin: NodeId, end: NodeId, points: &[LatLon]) -> UsedEdge<'_> {
         UsedEdge {
+            id: begin,
+            shared: false,
             begin,
             end,
             points,
@@ -278,5 +295,44 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].points.len(), 4);
         assert!(signed_area(&r[0].points) < 0.0);
+    }
+
+    #[test]
+    fn shared_spans_follow_the_part() {
+        // a->b->c (two points each) then c->d reversed (three points),
+        // edges 1 and 3 shared.
+        let (a, b, c, m, d) = (
+            ll(0.0, 0.0),
+            ll(1.0, 0.0),
+            ll(2.0, 0.0),
+            ll(2.5, 0.5),
+            ll(3.0, 0.0),
+        );
+        let (ab, bc, dc) = ([a, b], [b, c], [d, m, c]);
+        let mut e1 = edge(1, 2, &ab);
+        e1.shared = true;
+        let e2 = edge(2, 3, &bc);
+        let mut e3 = edge(4, 3, &dc);
+        e3.id = 3;
+        e3.reversed = true;
+        e3.shared = true;
+        let parts = strokes(&[e1, e2, e3]);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].points, [a, b, c, m, d]);
+        assert_eq!(
+            parts[0].shared,
+            [
+                EdgeSpan {
+                    id: 1,
+                    first: 0,
+                    last: 1
+                },
+                EdgeSpan {
+                    id: 3,
+                    first: 2,
+                    last: 4
+                }
+            ]
+        );
     }
 }

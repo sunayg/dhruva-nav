@@ -15,8 +15,8 @@ mod raw_test_writer;
 mod update;
 
 pub use cell::{
-    CM93_RANK, CellArea, CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, Prim, S57Cell,
-    StrokePart,
+    CM93_RANK, CellArea, CellSource, EdgeSpan, Feature, Geometry, PACK_OVER_CM93_RANK, Prim,
+    S57Cell, StrokePart,
 };
 pub use error::S57Error;
 pub use iso8211::{DdrField, Field, Iso8211, Record, SubfieldFormat, Value};

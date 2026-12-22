@@ -5,8 +5,8 @@ mod s57_writer;
 
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
 use dhruva_s57::{
-    CM93_RANK, CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, Prim, S57Cell, S57Error,
-    StrokePart,
+    CM93_RANK, CellSource, EdgeSpan, Feature, Geometry, PACK_OVER_CM93_RANK, Prim, S57Cell,
+    S57Error, StrokePart,
 };
 use s57_writer::{
     AROUND, BESIDE, BUOY, CONTOUR, COVER_HOLE, CellSpec, HOLE, NO_COVERAGE, SOUNDINGS, SQUARE,
@@ -310,8 +310,57 @@ fn has_segment(parts: &[StrokePart], a: (f64, f64), b: (f64, f64)) -> bool {
 
 #[test]
 fn plain_features_have_no_strokes() {
+    // DEPCNT's edge is its own, with no QUAPOS: the geometry is stroked.
     let c = cell();
-    assert!(c.features.iter().all(|f| f.strokes.is_none()));
+    assert!(feature(&c, "DEPCNT").strokes.is_none());
+}
+
+#[test]
+fn shared_edges_carry_their_ids() {
+    // COALNE runs along edges 2 and 3 (NW to NE to SE), which DEPARE and
+    // M_COVR use too.
+    let c = open(CellSpec {
+        coastline: true,
+        ..CellSpec::default()
+    });
+    let f = feature(&c, "COALNE");
+    let strokes = f.strokes.as_ref().expect("COALNE has strokes");
+    assert!(
+        same_points(strokes, &[(&[SQUARE[1], SQUARE[2], SQUARE[3]], None)]),
+        "{strokes:?}"
+    );
+    assert_eq!(
+        strokes[0].shared,
+        [
+            EdgeSpan {
+                id: 2,
+                first: 0,
+                last: 1
+            },
+            EdgeSpan {
+                id: 3,
+                first: 1,
+                last: 2
+            }
+        ]
+    );
+    // DEPARE shares its hole (edge 5) with LNDARE and its sides with
+    // M_COVR and COALNE: every edge is shared.
+    let d = feature(&c, "DEPARE");
+    let mut ids: Vec<u32> = d
+        .strokes
+        .iter()
+        .flatten()
+        .flat_map(|p| p.shared.iter().map(|e| e.id))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3, 4, 5]);
+    // Each span covers its edge's points.
+    for part in d.strokes.iter().flatten() {
+        for e in &part.shared {
+            assert!(e.first < e.last && (e.last as usize) < part.points.len());
+        }
+    }
 }
 
 #[test]
@@ -341,8 +390,10 @@ fn area_skips_cell_limit_edges() {
     };
     assert!(same_ring(&rings[0], &SQUARE));
     assert!(same_ring(&rings[1], &HOLE));
-    // M_COVR uses the same edge without USAG 3.
-    assert!(feature(&c, "M_COVR").strokes.is_none());
+    // M_COVR uses the same edge without USAG 3: all four sides.
+    let cover = feature(&c, "M_COVR");
+    let cover = cover.strokes.as_ref().expect("M_COVR shares its edges");
+    assert!(has_segment(cover, SQUARE[0], SQUARE[1]), "{cover:?}");
 }
 
 #[test]
@@ -362,7 +413,9 @@ fn masked_edge_not_stroked() {
     };
     assert_eq!(rings.len(), 2);
     // LNDARE uses the hole's edge without MASK.
-    assert!(feature(&c, "LNDARE").strokes.is_none());
+    let land = feature(&c, "LNDARE");
+    let land = land.strokes.as_ref().expect("LNDARE shares its edge");
+    assert!(has_segment(land, HOLE[0], HOLE[1]), "{land:?}");
 }
 
 #[test]

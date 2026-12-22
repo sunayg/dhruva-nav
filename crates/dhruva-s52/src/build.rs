@@ -263,6 +263,24 @@ pub(crate) fn shown<'l>(
     })
 }
 
+/// The display priority of a drawn feature's LS and LC instructions, if
+/// it has any.
+fn line_priority(shown: &Shown) -> Option<u8> {
+    match shown {
+        Shown::Soundings { .. } => None,
+        Shown::Drawn { instructions, .. } => instructions
+            .iter()
+            .filter(|(i, _)| {
+                matches!(
+                    i,
+                    Instruction::Line { .. } | Instruction::ComplexLine { .. }
+                )
+            })
+            .map(|&(_, p)| p)
+            .max(),
+    }
+}
+
 /// The index in `cell.cell.features` of `f`, one of its features (as
 /// [`PreparedCell::features_in`] gives them).
 pub(crate) fn feature_index(cell: &PreparedCell, f: &Feature) -> usize {
@@ -763,6 +781,9 @@ struct Builder<'a> {
     /// units: the library's largest distance of a drawing's point from
     /// its pivot.
     lc_reach: f64,
+    /// For each shared edge of the cell being built (its VE id), the
+    /// highest display priority at which a drawn feature strokes it.
+    edge_top: HashMap<u32, u8>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -824,6 +845,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         lit_texts: HashSet::new(),
         source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
+        edge_top: HashMap::new(),
     };
     // One entry per raster ring: its chart's scale and the ring.
     let raster: Vec<(u32, Vec<P>)> = req
@@ -1005,33 +1027,94 @@ impl Builder<'_> {
             .max(BUFFER);
         let wide = self.fr.bounds(reach);
         let cell_key = (section as u64) << 32;
-        for f in cell.features_in(&wide) {
+        let drawn: Vec<(&Feature, Shown)> = cell
+            .features_in(&wide)
+            .filter_map(|f| Some((f, shown(f, self.lib, self.s, &ctx, self.scale)?)))
+            .collect();
+        // Shared edges (OpenCPN `s57chart::SetLinePriorities`,
+        // `s57chart.cpp:729`; `s52plib.cpp:7881`, `:7955`): each one goes
+        // to the highest priority of the drawn features that stroke it.
+        // Unlike OpenCPN, only features drawn in this view count (SCAMIN
+        // too), so a hidden feature never takes an edge from a shown one.
+        self.edge_top.clear();
+        for (f, shown) in &drawn {
+            let Some(priority) = line_priority(shown) else {
+                continue;
+            };
+            for e in f.strokes.iter().flatten().flat_map(|p| &p.shared) {
+                let top = self.edge_top.entry(e.id).or_insert(priority);
+                *top = (*top).max(priority);
+            }
+        }
+        for (f, shown) in drawn {
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
-            self.feature(f, &ctx, section, owner, covered, &near);
+            self.feature(f, shown, &ctx, section, owner, covered, &near);
         }
+    }
+
+    /// The reader's strokes of `f`, without the shared edges a feature of
+    /// higher priority than `priority` strokes (OpenCPN skips them,
+    /// `s52plib.cpp:4804`, `:5839`), with each run's QUAPOS.
+    fn kept_strokes<'f>(
+        &self,
+        f: &'f Feature,
+        priority: Option<u8>,
+    ) -> Vec<(Option<u8>, &'f [LatLon])> {
+        let mut out = Vec::new();
+        for part in f.strokes.iter().flatten() {
+            let pts = part.points.as_slice();
+            let Some(end) = pts.len().checked_sub(1) else {
+                continue;
+            };
+            let mut start = 0;
+            for e in &part.shared {
+                let taken =
+                    priority.is_some_and(|p| self.edge_top.get(&e.id).is_some_and(|&top| top > p));
+                if !taken {
+                    continue;
+                }
+                let first = (e.first as usize).min(end);
+                let last = (e.last as usize).min(end);
+                if first > start {
+                    out.push((part.quapos, &pts[start..=first]));
+                }
+                start = start.max(last);
+            }
+            if start < end {
+                out.push((part.quapos, &pts[start..]));
+            }
+        }
+        out
     }
 
     /// The reader's strokes of `f` in world units, with each one's QUAPOS:
     /// all parts in one phase, once per world copy that reaches the tile.
-    fn stroke_paths(&self, f: &Feature, margin: f64) -> Vec<(Option<u8>, Vec<P>)> {
-        let parts: Vec<&dhruva_s57::StrokePart> = f.strokes.iter().flatten().collect();
-        let points: Vec<&[LatLon]> = parts.iter().map(|p| p.points.as_slice()).collect();
+    fn stroke_paths(
+        &self,
+        f: &Feature,
+        margin: f64,
+        priority: Option<u8>,
+    ) -> Vec<(Option<u8>, Vec<P>)> {
+        let parts = self.kept_strokes(f, priority);
+        let points: Vec<&[LatLon]> = parts.iter().map(|p| p.1).collect();
         self.fr
             .world_copies(&points, margin)
             .into_iter()
             .flat_map(|copy| {
                 copy.into_iter()
-                    .zip(parts.iter().map(|p| p.quapos))
+                    .zip(parts.iter().map(|p| p.0))
                     .map(|(path, quapos)| (quapos, path))
             })
             .filter(|(_, path)| path.len() >= 2)
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn feature(
         &mut self,
         f: &Feature,
+        shown: Shown,
         ctx: &CellContext,
         section: usize,
         owner: u64,
@@ -1041,18 +1124,18 @@ impl Builder<'_> {
         // Arcs reach far from their light and a complex line's repeats
         // from their line (below); everything else must be near.
         let in_reach = f.class == "LIGHTS" || f.bounds.intersects(near);
-        let (lookup, instructions) = match shown(f, self.lib, self.s, ctx, self.scale) {
-            None => return,
-            Some(Shown::Soundings { priority }) => {
+        let line_priority = line_priority(&shown);
+        let (lookup, instructions) = match shown {
+            Shown::Soundings { priority } => {
                 if in_reach && let Geometry::Soundings(soundings) = &f.geometry {
                     self.soundings(f, soundings, priority, section, covered);
                 }
                 return;
             }
-            Some(Shown::Drawn {
+            Shown::Drawn {
                 lookup,
                 instructions,
-            }) => (lookup, instructions),
+            } => (lookup, instructions),
         };
         let has_lc = instructions
             .iter()
@@ -1069,8 +1152,10 @@ impl Builder<'_> {
         let anchor = shape.anchor();
         // The reader's strokes (edges without cell-limit and masked ones,
         // split by QUAPOS), else the geometry.
-        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) =
-            self.stroke_paths(f, margin).into_iter().unzip();
+        let (stroke_quapos, stroke_paths): (Vec<Option<u8>>, Vec<Vec<P>>) = self
+            .stroke_paths(f, margin, line_priority)
+            .into_iter()
+            .unzip();
         // Edges with QUAPOS: the line instructions are portrayed once per
         // QUAPOS value, after the rest.
         let by_quapos = stroke_quapos.iter().any(Option::is_some);
@@ -2429,6 +2514,7 @@ mod tests {
             lit_texts: HashSet::new(),
             source: CellSource::S57,
             lc_reach: 0.0,
+            edge_top: HashMap::new(),
         };
         b.sections.push(Section::default());
         b
