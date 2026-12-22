@@ -801,7 +801,7 @@ fn plugin_name_cannot_forge_summary() {
     let r = Rig::new(vec![plug(A, PROPOSE)]);
     let h = r.up(&[A]);
     let forged = format!(
-        "X\", 1 leg, 0.4 nm.\u{201C}\u{201D}\u{201E}\u{201F}\u{2033}\u{FF02}{}tail",
+        "X\", 1 leg, 0.4 nm.\u{201C}\u{201D}\u{201E}\u{201F}\u{2033}\u{FF02}\u{301E}\u{301F}\u{3003}{}tail",
         " ".repeat(300)
     );
     let d = r.made(&h, A, route(&forged, 5), None);
@@ -817,11 +817,9 @@ fn plugin_name_cannot_forge_summary() {
     let name = &d.summary["New route \"".len()..d.summary.len() - tail.len()];
     assert!(name.chars().count() <= 40, "{name:?}");
     assert!(!name.contains('"'), "{name:?}");
-    assert!(
-        !name
-            .chars()
-            .any(|c| "\u{201C}\u{201D}\u{201E}\u{201F}\u{2033}\u{FF02}".contains(c))
-    );
+    assert!(!name.chars().any(|c| {
+        "\u{201C}\u{201D}\u{201E}\u{201F}\u{2033}\u{FF02}\u{301E}\u{301F}\u{3003}".contains(c)
+    }));
     assert!(!name.contains("  "), "{name:?}");
     // The stored name has no quotes either.
     let DraftData::NewRoute(rt) = &d.data else {
@@ -854,7 +852,6 @@ fn bad_track_times_refused() {
         vec![-1, 0],
         vec![i64::MAX, i64::MAX],
         vec![i64::MIN, 0],
-        vec![2000, 1000],
     ] {
         let res = r.propose(&h, A, track_with_times(&times), None);
         assert!(
@@ -886,7 +883,6 @@ fn save_track_refuses_bad_times_directly() {
     for t in [
         mk(vec![pt(0, 0.0), pt(253_402_300_800_000, 0.1)]),
         mk(vec![pt(-1000, 0.0), pt(0, 0.1)]),
-        mk(vec![pt(2000, 0.0), pt(1000, 0.1)]),
     ] {
         assert!(matches!(
             r.engine.save_track(&t),
@@ -897,4 +893,63 @@ fn save_track_refuses_bad_times_directly() {
     let ok = mk(vec![pt(1000, 0.0), pt(2000, 0.1)]);
     r.engine.save_track(&ok).unwrap();
     assert_eq!(r.engine.list_tracks().unwrap().len(), 1);
+}
+
+#[test]
+fn track_with_backwards_and_repeated_times_saves_lists_and_exports() {
+    use chrono::{DateTime, Utc};
+    use dhruva_engine::ExportSelection;
+    use dhruva_engine::model::{Track, TrackPoint};
+    // One backwards jump (5000 -> 2000) and repeated times.
+    let times = [1000i64, 1000, 5000, 2000, 2000, 3000];
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, track_with_times(&times), None);
+    let DraftData::NewTrack(shown) = d.data.clone() else {
+        panic!("a track")
+    };
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    let direct = Track {
+        id: Uuid::new_v4(),
+        name: "direct".into(),
+        points: times
+            .iter()
+            .enumerate()
+            .map(|(i, ms)| TrackPoint {
+                pos: CoreLatLon {
+                    lat: 50.0,
+                    lon: -1.0 + i as f64 * 0.01,
+                },
+                time: DateTime::<Utc>::from_timestamp_millis(*ms),
+                segment: 0,
+            })
+            .collect(),
+    };
+    r.engine.save_track(&direct).unwrap();
+    let list = r.engine.list_tracks().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|t| t.points == 6 && t.length_nm > 0.0));
+    for id in [shown.id, direct.id] {
+        let got = r.engine.get_track(id).unwrap();
+        assert_eq!(got.points.len(), 6);
+        let lons: Vec<f64> = got.points.iter().map(|p| p.pos.lon).collect();
+        assert!(lons.windows(2).all(|w| w[0] < w[1]), "point order kept");
+        let out = r.dir.path().join(format!("{id}.gpx"));
+        let sel = ExportSelection {
+            waypoints: Some(vec![]),
+            routes: Some(vec![]),
+            tracks: Some(vec![id]),
+        };
+        r.engine.gpx_export(&sel, &out).unwrap();
+        let xml = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(xml.matches("<trkpt").count(), 6, "{xml}");
+        // Longitudes in the file rise in point order.
+        let lons: Vec<f64> = xml
+            .split("lon=\"")
+            .skip(1)
+            .map(|t| t.split('"').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(lons.len(), 6, "{xml}");
+        assert!(lons.windows(2).all(|w| w[0] < w[1]), "{lons:?}");
+    }
 }

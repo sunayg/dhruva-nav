@@ -155,10 +155,11 @@ pub(crate) fn format_time(t: &DateTime<Utc>) -> String {
 /// written with a `+` that cannot be read back).
 const MAX_TRACK_TIME_MS: i64 = 253_402_300_799_999;
 
-/// Track times must be inside 1970..9999 and must not go backwards (points
-/// without a time are skipped).
+/// Track times must be inside 1970..9999 (points without a time are
+/// skipped). Order is not checked: real logs jump back (clock steps, merged
+/// segments, restarts), and the length, the list and the GPX export all go
+/// by point order.
 pub fn check_track_times(t: &Track) -> std::result::Result<(), String> {
-    let mut last = 0i64;
     for ms in t
         .points
         .iter()
@@ -168,10 +169,6 @@ pub fn check_track_times(t: &Track) -> std::result::Result<(), String> {
         if !(0..=MAX_TRACK_TIME_MS).contains(&ms) {
             return Err("a track time is outside 1970 to 9999".into());
         }
-        if ms < last {
-            return Err("track times go backwards".into());
-        }
-        last = ms;
     }
     Ok(())
 }
