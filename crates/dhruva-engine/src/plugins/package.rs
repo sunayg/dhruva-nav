@@ -283,12 +283,54 @@ fn duplicate_name(bytes: &[u8], start: u64) -> String {
     "(a name used twice)".to_string()
 }
 
+/// The most central-directory bytes read.
+const MAX_DIRECTORY_BYTES: u64 = 1024 * 1024;
+
+/// Read the end-of-central-directory record ourselves before the zip crate
+/// loads the whole directory: no comment, no zip64, at most 64 entries, a
+/// directory of at most 1 MiB that ends exactly at the record.
+fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
+    const EOCD: usize = 22;
+    let Some(start) = bytes.len().checked_sub(EOCD) else {
+        return Err(bad("not a valid package file: too short"));
+    };
+    let r = &bytes[start..];
+    if r[..4] != [0x50, 0x4b, 0x05, 0x06] {
+        return Err(bad(
+            "not a valid package file: no end record (a zip comment is not allowed)",
+        ));
+    }
+    let u16_at = |i: usize| u16::from_le_bytes([r[i], r[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+    let (disk, cd_disk, on_disk, total) = (u16_at(4), u16_at(6), u16_at(8), u16_at(10));
+    let (size, offset, comment) = (u32_at(12), u32_at(16), u16_at(20));
+    if total as usize > MAX_ENTRIES || on_disk as usize > MAX_ENTRIES {
+        return Err(PackageError::TooManyEntries);
+    }
+    if size == u32::MAX || offset == u32::MAX {
+        return Err(bad("zip64 packages are not allowed"));
+    }
+    if disk != 0 || cd_disk != 0 || on_disk != total || comment != 0 {
+        return Err(bad("not a valid package file: split or commented zip"));
+    }
+    if u64::from(size) > MAX_DIRECTORY_BYTES {
+        return Err(PackageError::TooBig);
+    }
+    if u64::from(offset) + u64::from(size) != start as u64 {
+        return Err(bad(
+            "not a valid package file: the directory does not end at the end record",
+        ));
+    }
+    Ok(())
+}
+
 /// Check a package and read it into memory. The signature is not checked
 /// here: see [`verify`].
 pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
     if bytes.len() > MAX_PACKAGE_BYTES {
         return Err(PackageError::TooBig);
     }
+    check_end_record(bytes)?;
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| bad(format!("not a valid package file: {e}")))?;
     if zip.len() > MAX_ENTRIES {
@@ -494,11 +536,25 @@ struct RawNetwork {
     hosts: Vec<String>,
 }
 
+/// Unicode format characters (category Cf: zero-width, bidi controls and
+/// isolates, soft hyphen, BOM, tags, ...) and the line and paragraph
+/// separators. They would let a name look like a reserved one, or reorder
+/// the text on the install screen.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
 fn plain_text(s: &str, max_chars: usize, multiline: bool) -> bool {
     s.chars().count() <= max_chars
         && !s
             .chars()
-            .any(|c| c.is_control() && !(multiline && c == '\n'))
+            .any(|c| is_invisible(c) || (c.is_control() && !(multiline && c == '\n')))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -577,7 +633,9 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         (Some(s), _) => {
             let ok = (s.starts_with("https://") || s.starts_with("http://"))
                 && s.len() <= 2048
-                && !s.chars().any(|c| c.is_control() || c.is_whitespace());
+                && !s
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || is_invisible(c));
             if !ok {
                 return Err(bad("source is not a web address"));
             }
@@ -759,24 +817,36 @@ pub enum Trust {
     Downgrade,
 }
 
-pub fn trust(store: &PluginStore, m: &Manifest, sig: &Signature) -> Trust {
-    let installed = store.get(&m.id).ok().flatten();
-    if let Some(p) = &installed
-        && let Ok(have) = Version::parse(&p.version)
-        && m.version <= have
-    {
-        return Trust::Downgrade;
+/// Decide how this install relates to what the engine knows. A store that
+/// cannot be read, a damaged row, a trusted key of the wrong length or an
+/// installed version that is not semver is an `Err`: the caller refuses the
+/// install. It is never read as [`Trust::New`].
+pub fn trust(
+    store: &PluginStore,
+    m: &Manifest,
+    sig: &Signature,
+) -> Result<Trust, crate::error::EngineError> {
+    use crate::error::EngineError;
+    let installed = store.get(&m.id)?;
+    if let Some(p) = &installed {
+        let have = Version::parse(&p.version).map_err(|_| {
+            EngineError::Store(format!("installed version of {} is not semver", m.id))
+        })?;
+        if m.version <= have {
+            return Ok(Trust::Downgrade);
+        }
     }
-    let known = store
-        .trusted_key(&m.id)
-        .or(installed.as_ref().and_then(|p| p.key));
-    match (known, installed.is_some(), sig) {
+    let known = match store.trusted_key_checked(&m.id)? {
+        Some(k) => Some(k),
+        None => installed.as_ref().and_then(|p| p.key),
+    };
+    Ok(match (known, installed.is_some(), sig) {
         (Some(k), _, Signature::Signed { key }) if k == *key => Trust::SameKey,
         (Some(_), _, _) => Trust::DifferentKey,
         (None, false, _) => Trust::New,
         (None, true, Signature::Unsigned) => Trust::UnsignedUpdate,
         (None, true, Signature::Signed { .. }) => Trust::DifferentKey,
-    }
+    })
 }
 
 /// The host a plugin of this licence runs in: GPL-compatible ones share a
@@ -823,11 +893,23 @@ const GPL_COMPATIBLE: &[&str] = &[
 
 /// Can a GPL-3.0-or-later program use code under this SPDX expression?
 /// `A OR B` needs one side, `A AND B` both; `WITH exception` counts as its
-/// base licence. `LicenseRef-*`, unknown names and anything that does not
+/// base licence only for the exceptions in `GPL_SAFE_EXCEPTIONS`. `LicenseRef-*`, unknown names and anything that does not
 /// parse give `false`.
 pub fn is_gpl_compatible(spdx: &str) -> bool {
     spdx_eval(spdx).unwrap_or(false)
 }
+
+/// SPDX exceptions that only add permissions, in lower case.
+const GPL_SAFE_EXCEPTIONS: &[&str] = &[
+    "classpath-exception-2.0",
+    "llvm-exception",
+    "gcc-exception-3.1",
+    "autoconf-exception-3.0",
+    "bison-exception-2.2",
+    "font-exception-2.0",
+    "openjdk-assembly-exception-1.0",
+    "universal-foss-exception-1.0",
+];
 
 const MAX_SPDX_BYTES: usize = 256;
 const MAX_SPDX_DEPTH: usize = 16;
@@ -901,7 +983,14 @@ impl SpdxParser {
         if self.peek_op("WITH") {
             self.pos += 1;
             match self.toks.get(self.pos) {
-                Some(Tok::Word(w)) if !is_op(w) => self.pos += 1,
+                Some(Tok::Word(w)) if !is_op(w) => {
+                    // Only exceptions that add permissions keep a licence
+                    // GPL-compatible; any other (Commons-Clause, unknown)
+                    // does not.
+                    let ok = GPL_SAFE_EXCEPTIONS.contains(&w.to_ascii_lowercase().as_str());
+                    self.pos += 1;
+                    return Some(v && ok);
+                }
                 _ => return None,
             }
         }

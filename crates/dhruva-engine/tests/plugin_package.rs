@@ -783,9 +783,9 @@ fn trust_new() {
     let dir = tempfile::tempdir().unwrap();
     let s = PluginStore::open(dir.path()).unwrap();
     let m = manifest_of("org.example.a", "1.0.0");
-    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::New);
+    assert_eq!(trust(&s, &m, &Signature::Unsigned).unwrap(), Trust::New);
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
         Trust::New
     );
 }
@@ -799,7 +799,7 @@ fn trust_same_key_update() {
     s.set_trusted_key("org.example.a", [1; 32]).unwrap();
     let m = manifest_of("org.example.a", "1.1.0");
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
         Trust::SameKey
     );
 }
@@ -813,11 +813,14 @@ fn trust_different_key() {
     s.set_trusted_key("org.example.a", [1; 32]).unwrap();
     let m = manifest_of("org.example.a", "1.1.0");
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [2; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [2; 32] }).unwrap(),
         Trust::DifferentKey
     );
     // Dropping the signature of a signed plugin is also a change of author.
-    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::DifferentKey);
+    assert_eq!(
+        trust(&s, &m, &Signature::Unsigned).unwrap(),
+        Trust::DifferentKey
+    );
 }
 
 #[test]
@@ -830,11 +833,11 @@ fn trust_key_survives_removal() {
     s.remove("org.example.a").unwrap();
     let m = manifest_of("org.example.a", "0.5.0");
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
         Trust::SameKey
     );
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [2; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [2; 32] }).unwrap(),
         Trust::DifferentKey
     );
 }
@@ -846,10 +849,13 @@ fn trust_unsigned_update() {
     s.upsert(&installed("org.example.a", "1.0.0", None))
         .unwrap();
     let m = manifest_of("org.example.a", "1.0.1");
-    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::UnsignedUpdate);
+    assert_eq!(
+        trust(&s, &m, &Signature::Unsigned).unwrap(),
+        Trust::UnsignedUpdate
+    );
     // An unsigned plugin is not taken over by a signed file.
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
         Trust::DifferentKey
     );
 }
@@ -864,14 +870,14 @@ fn trust_downgrade_refused() {
     for v in ["1.9.9", "2.0.0"] {
         let m = manifest_of("org.example.a", v);
         assert_eq!(
-            trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+            trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
             Trust::Downgrade,
             "{v}"
         );
     }
     let m = manifest_of("org.example.a", "2.0.1");
     assert_eq!(
-        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }).unwrap(),
         Trust::SameKey
     );
 }
@@ -998,4 +1004,231 @@ fn licence_kinds() {
     let deep = format!("{}MIT{}", "(".repeat(100_000), ")".repeat(100_000));
     assert!(!is_gpl_compatible(&deep));
     assert!(!is_gpl_compatible(&"MIT OR ".repeat(100_000)));
+}
+
+// ---- fix round 1 ----
+
+/// A zip with no local data: `n` central-directory records, `extra` bytes of
+/// extra field in each, and an end record that tells the truth about them.
+fn directory_only_zip(n: usize, extra: usize) -> Vec<u8> {
+    let mut cd = Vec::new();
+    for i in 0..n {
+        let name = format!("f{i}");
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // versions..time
+        cd.extend_from_slice(&[0; 12]); // crc, sizes
+        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&(extra as u16).to_le_bytes());
+        cd.extend_from_slice(&[0; 2 + 2 + 2 + 4 + 4]); // comment, disk, attrs, offset
+        cd.extend_from_slice(name.as_bytes());
+        cd.extend(std::iter::repeat_n(0u8, extra));
+    }
+    let mut z = cd.clone();
+    z.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    z.extend_from_slice(&(n.min(0xffff) as u16).to_le_bytes());
+    z.extend_from_slice(&(n.min(0xffff) as u16).to_le_bytes());
+    z.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    z.extend_from_slice(&0u32.to_le_bytes());
+    z.extend_from_slice(&[0, 0]);
+    z
+}
+
+#[test]
+fn huge_entry_count_is_refused_from_the_end_record_alone() {
+    let z = directory_only_zip(100_000, 0);
+    let t = std::time::Instant::now();
+    assert_eq!(open_package(&z).unwrap_err(), PackageError::TooManyEntries);
+    assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+}
+
+#[test]
+fn big_central_directory_is_refused() {
+    // 64 entries, 60 KiB of extra field each: 3.8 MiB of directory.
+    let z = directory_only_zip(64, 60_000);
+    assert_eq!(open_package(&z).unwrap_err(), PackageError::TooBig);
+}
+
+#[test]
+fn directory_must_end_at_the_end_record() {
+    let mut z = good("org.example.a", "1.0.0");
+    // Junk between the central directory and the end record.
+    let at = z.len() - 22;
+    z.splice(at..at, [0u8; 7]);
+    assert!(matches!(
+        open_package(&z),
+        Err(PackageError::BadManifest(_))
+    ));
+    // A comment after the end record.
+    let mut z = good("org.example.a", "1.0.0");
+    let n = z.len();
+    z[n - 2] = 3;
+    z.extend_from_slice(b"abc");
+    assert!(matches!(
+        open_package(&z),
+        Err(PackageError::BadManifest(_))
+    ));
+}
+
+#[test]
+fn zip64_is_refused() {
+    // 0xFFFFFFFF in the directory size or offset marks zip64.
+    for (from, to) in [(10, 6), (6, 2)] {
+        let mut z = good("org.example.a", "1.0.0");
+        let n = z.len();
+        z[n - from..n - to].copy_from_slice(&[0xff; 4]);
+        assert!(
+            matches!(open_package(&z), Err(PackageError::BadManifest(_))),
+            "{from}"
+        );
+    }
+}
+
+#[test]
+fn licence_exceptions_are_an_allowlist() {
+    assert_eq!(host_kind("Apache-2.0 WITH Commons-Clause"), HostKind::Other);
+    assert_eq!(
+        host_kind("MIT WITH Some-Unknown-Exception"),
+        HostKind::Other
+    );
+    assert_eq!(host_kind("Apache-2.0 WITH LLVM-exception"), HostKind::Gpl);
+    for e in [
+        "Classpath-exception-2.0",
+        "LLVM-exception",
+        "GCC-exception-3.1",
+        "Autoconf-exception-3.0",
+        "Bison-exception-2.2",
+        "Font-exception-2.0",
+        "OpenJDK-assembly-exception-1.0",
+        "Universal-FOSS-exception-1.0",
+    ] {
+        assert!(
+            is_gpl_compatible(&format!("GPL-3.0-or-later WITH {e}")),
+            "{e}"
+        );
+    }
+    // An OR with a good branch still works; AND with a bad exception does not.
+    assert!(is_gpl_compatible("MIT OR Apache-2.0 WITH Commons-Clause"));
+    assert!(!is_gpl_compatible("MIT AND Apache-2.0 WITH Commons-Clause"));
+}
+
+#[test]
+fn invisible_characters_are_refused_in_text_fields() {
+    let bads = [
+        "Anchor watch\u{200B}",
+        "\u{202E}Anchor watch",
+        "An\u{2066}chor watch",
+        "\u{FEFF}Anchor watch",
+        "Anchor\u{00AD} watch",
+        "Anchor\u{2060}watch",
+        "Anchor watch\u{2028}",
+    ];
+    for b in bads {
+        let m = manifest(
+            "org.example.x",
+            b,
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT)],
+        );
+        assert!(
+            matches!(
+                open_package(&pkg_with_manifest(&m)),
+                Err(PackageError::BadManifest(_))
+            ),
+            "name {b:?}"
+        );
+        let m = manifest(
+            "org.example.x",
+            "Fine",
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT)],
+        )
+        .replace("A. Author", b);
+        assert!(
+            matches!(
+                open_package(&pkg_with_manifest(&m)),
+                Err(PackageError::BadManifest(_))
+            ),
+            "author {b:?}"
+        );
+        let m = manifest(
+            "org.example.x",
+            "Fine",
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT)],
+        )
+        .replace("A test plugin.", b);
+        assert!(
+            matches!(
+                open_package(&pkg_with_manifest(&m)),
+                Err(PackageError::BadManifest(_))
+            ),
+            "description {b:?}"
+        );
+        let extra = format!("[permissions]\nposition = \"{b}\"\n");
+        let m = manifest_with(
+            "org.example.x",
+            "Fine",
+            "1.0.0",
+            "0.1.0",
+            "MIT",
+            &extra,
+            &[("plugin.wasm", COMPONENT)],
+        );
+        assert!(
+            matches!(
+                open_package(&pkg_with_manifest(&m)),
+                Err(PackageError::BadManifest(_))
+            ),
+            "reason {b:?}"
+        );
+    }
+    // Ordinary non-ASCII letters stay fine.
+    let m = manifest(
+        "org.example.x",
+        "Marée",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert!(open_package(&pkg_with_manifest(&m)).is_ok());
+}
+
+#[test]
+fn trust_fails_closed_on_store_errors() {
+    use rusqlite::{Connection, params};
+    let m = manifest_of("org.example.a", "1.1.0");
+    let sig = Signature::Signed { key: [1; 32] };
+    let raw_row = |dir: &std::path::Path, version: &str, source: &str| {
+        let c = Connection::open(dir.join("plugins.sqlite")).unwrap();
+        c.execute(
+            "INSERT INTO plugins (id, version, sha256, key, source, on_, granted, revoked, \
+             memory_bytes, storage_bytes, licence, host, notices_muted) \
+             VALUES ('org.example.a', ?1, ?2, NULL, ?3, 1, '', '', 1, 1, 'MIT', 'gpl', 0)",
+            params![version, &[0u8; 32][..], source],
+        )
+        .unwrap();
+    };
+    // A stored row that fails its checks.
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    raw_row(dir.path(), "1.0.0", "carrier-pigeon");
+    assert!(trust(&s, &m, &sig).is_err());
+    // An installed version that is not semver: the downgrade check cannot run.
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    raw_row(dir.path(), "banana", "file");
+    assert!(trust(&s, &m, &sig).is_err());
+    // A trusted key of the wrong length.
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    c.execute(
+        "INSERT INTO trusted_keys (id, key) VALUES ('org.example.a', ?1)",
+        params![&[1u8; 5][..]],
+    )
+    .unwrap();
+    assert!(trust(&s, &m, &sig).is_err());
 }

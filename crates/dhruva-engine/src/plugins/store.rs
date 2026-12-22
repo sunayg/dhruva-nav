@@ -447,6 +447,19 @@ impl PluginStore {
         v.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
     }
 
+    /// Like [`trusted_key`](Self::trusted_key), but a database error or a
+    /// stored key of the wrong length is an `Err`, not "no key". Trust
+    /// decisions use this one so a damaged store never reads as "new".
+    pub fn trusted_key_checked(&self, id: &str) -> Result<Option<[u8; 32]>> {
+        let conn = self.lock();
+        let v: Option<Vec<u8>> = conn
+            .query_row("SELECT key FROM trusted_keys WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        v.map(|v| blob32(&v, "trusted key")).transpose()
+    }
+
     pub fn set_trusted_key(&self, id: &str, key: [u8; 32]) -> Result<()> {
         self.lock().execute(
             "INSERT OR REPLACE INTO trusted_keys (id, key) VALUES (?1, ?2)",
