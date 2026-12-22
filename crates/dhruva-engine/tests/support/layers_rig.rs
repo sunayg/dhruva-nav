@@ -90,7 +90,16 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// A rig for CI tests: the tile budget is 60 s, so no result depends
+    /// on how fast the machine is. Tests of the budget set their own.
     pub fn new(plugins: Vec<InstalledPlugin>) -> Rig {
+        let r = Rig::with_real_budget(plugins);
+        r.engine.plugin_set_tile_budget_ms(60_000);
+        r
+    }
+
+    /// A rig with the real 500 ms tile budget (the perf tests).
+    pub fn with_real_budget(plugins: Vec<InstalledPlugin>) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();

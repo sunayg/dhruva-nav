@@ -312,7 +312,7 @@ fn tile_over_budget_returns_none() {
     );
     // The answer is not kept: with time to spare, the same tile is drawn.
     r.engine.plugin_set_tile_feature_delay_us(0);
-    r.engine.plugin_set_tile_budget_ms(500);
+    r.engine.plugin_set_tile_budget_ms(60_000);
     assert!(r.tile(A, RING, 6, x, y).is_some());
     // The engine and the plugin go on as before.
     assert_eq!(r.strikes(A), 0);
@@ -843,7 +843,7 @@ fn slow_tile_stops_at_the_budget_inside_the_feature_loop() {
         None
     );
     r.engine.plugin_set_tile_feature_delay_us(0);
-    r.engine.plugin_set_tile_budget_ms(500);
+    r.engine.plugin_set_tile_budget_ms(60_000);
     assert!(r.tile(A, RING, 6, x, y).is_some());
 }
 

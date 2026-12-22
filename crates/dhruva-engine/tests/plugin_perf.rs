@@ -40,7 +40,7 @@ fn timed_tile(
 #[test]
 #[ignore = "timing: run with --release, see the header"]
 fn self_crossing_star_tile_is_fast() {
-    let r = Rig::new(vec![plug(A)]);
+    let r = Rig::with_real_budget(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     r.set_layer(&h, A, RING, vec![star(10_000, 4999, 20.0, 20.0, 2.0)])
         .unwrap();
@@ -53,7 +53,7 @@ fn self_crossing_star_tile_is_fast() {
 #[test]
 #[ignore = "timing: run with --release, see the header"]
 fn thousand_vertex_star_tile_is_fast() {
-    let r = Rig::new(vec![plug(A)]);
+    let r = Rig::with_real_budget(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     r.set_layer(&h, A, RING, vec![star(1000, 499, 20.0, 20.0, 2.0)])
         .unwrap();
@@ -65,7 +65,7 @@ fn thousand_vertex_star_tile_is_fast() {
 #[test]
 #[ignore = "timing: run with --release, see the header"]
 fn crossing_999_star_tile_is_fast() {
-    let r = Rig::new(vec![plug(A)]);
+    let r = Rig::with_real_budget(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
         .unwrap();
@@ -77,7 +77,7 @@ fn crossing_999_star_tile_is_fast() {
 #[test]
 #[ignore = "timing: run with --release, see the header"]
 fn slow_tile_gives_up_at_the_budget() {
-    let r = Rig::new(vec![plug(A)]);
+    let r = Rig::with_real_budget(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     r.set_layer(&h, A, RING, dots(3000, 10.0)).unwrap();
     // 3,000 features at 1 ms is 3 s of work; the budget is 100 ms.
@@ -94,7 +94,7 @@ fn slow_tile_gives_up_at_the_budget() {
 #[test]
 #[ignore = "timing: run with --release, see the header"]
 fn layer_of_200_crossing_stars_tiles_fast() {
-    let r = Rig::new(vec![plug(A)]);
+    let r = Rig::with_real_budget(vec![plug(A)]);
     let h = r.up(&[A], &[(RING, "Ring")]);
     let stars: Vec<Feature> = (0..200)
         .map(|k| {
@@ -122,7 +122,7 @@ fn layer_of_200_crossing_stars_tiles_fast() {
 #[ignore = "timing: run with --release, see the header"]
 fn zone_with_a_detailed_coast_tiles_fast() {
     for (n, wave, amp) in [(5000, 0.01, 0.03), (5000, 0.5, 0.02)] {
-        let r = Rig::new(vec![plug(A)]);
+        let r = Rig::with_real_budget(vec![plug(A)]);
         let h = r.up(&[A], &[(RING, "Ring")]);
         r.set_layer(&h, A, RING, vec![zone_coast(n, wave, amp)])
             .unwrap();
