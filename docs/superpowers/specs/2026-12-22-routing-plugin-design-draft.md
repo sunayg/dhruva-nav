@@ -1,7 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Routing plugin (stage 5, part 2): first draft, parked
 
-Date: 2026-12-22. Status: **parked first draft, not for review yet.** The
+Date: 2026-12-22. Status: **replaced by
+`2026-12-22-routing-plugin-design.md`.** Kept for history only; read the
+new design instead.
+
+Was: **parked first draft, not for review yet.** The
 user split stage 5 on 2026-12-22: the weather plugin is designed first
 (`2026-12-22-weather-plugin-design.md`); routing is worked on after it, in
 its own session. This draft keeps what was found so that work need not
