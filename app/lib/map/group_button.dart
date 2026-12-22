@@ -2,9 +2,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/engine_api.dart';
 import '../theme.dart';
-import '../widgets/dhruva_sheet.dart';
 
 /// What the button and the sheet call "no group".
 const allChartsName = 'All charts';
@@ -20,22 +18,40 @@ class GroupButton extends StatelessWidget {
     required this.name,
     required this.onPressed,
     this.iconOnly = false,
+    this.marked = false,
   });
 
   final String name;
   final VoidCallback onPressed;
   final bool iconOnly;
 
+  /// Some charts are switched off for this session: a small dot on the icon
+  /// and a line in the tooltip.
+  final bool marked;
+
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final label = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis);
+    const note = '. Some charts switched off';
+    final tail = marked ? note : '';
+    Widget icon([double? size]) {
+      final i = Icon(Icons.layers, size: size);
+      return marked
+          ? Badge(
+              smallSize: sizes.markDot,
+              backgroundColor: Theme.of(context).colorScheme.onSurface,
+              child: i,
+            )
+          : i;
+    }
+
     if (!sizes.isCompact && iconOnly) {
       return FloatingActionButton(
         heroTag: null,
-        tooltip: 'Chart group: $name',
+        tooltip: 'Chart group: $name$tail',
         onPressed: onPressed,
-        child: const Icon(Icons.layers),
+        child: icon(),
       );
     }
     if (!sizes.isCompact) {
@@ -43,9 +59,9 @@ class GroupButton extends StatelessWidget {
         constraints: BoxConstraints(maxWidth: sizes.groupButtonMaxWidth),
         child: FloatingActionButton.extended(
           heroTag: null,
-          tooltip: 'Chart group',
+          tooltip: 'Chart group$tail',
           onPressed: onPressed,
-          icon: const Icon(Icons.layers),
+          icon: icon(),
           label: label,
         ),
       );
@@ -68,68 +84,28 @@ class GroupButton extends StatelessWidget {
     );
     if (iconOnly) {
       return Tooltip(
-        message: 'Chart group: $name',
+        message: 'Chart group: $name$tail',
         child: TextButton(
           style: style.copyWith(
             fixedSize: WidgetStatePropertyAll(Size(sizes.fab, sizes.fab)),
             padding: const WidgetStatePropertyAll(EdgeInsets.zero),
           ),
           onPressed: onPressed,
-          child: Icon(Icons.layers, size: sizes.fabIcon),
+          child: icon(sizes.fabIcon),
         ),
       );
     }
     return Tooltip(
-      message: 'Chart group',
+      message: 'Chart group$tail',
       child: TextButton.icon(
         style: style,
         onPressed: onPressed,
-        icon: const Icon(Icons.layers),
+        icon: icon(),
         label: label,
       ),
     );
   }
 }
 
-/// A bottom sheet listing "All charts" and the [groups], the [active] one
-/// marked. Pops with the chosen group's id, or [allChartsChoice].
+/// What the chart sheet pops for "All charts" (a group id is never empty).
 const allChartsChoice = '';
-
-Future<String?> showGroupSheet(
-  BuildContext context, {
-  required List<ChartGroupDto> groups,
-  required String? active,
-}) {
-  return showDhruvaSheet<String>(
-    bodyScrolls: true,
-    context: context,
-    isScrollControlled: true,
-    builder: (sheet) {
-      Widget item(String? id, String name) {
-        final current = id == active;
-        final key = id ?? 'all';
-        return ListTile(
-          key: Key('groupChoice_$key'),
-          minTileHeight: DhruvaSizes.of(sheet).sheetRow,
-          selected: current,
-          title: Text(name),
-          trailing: current
-              ? Icon(Icons.check, key: Key('groupCurrent_$key'))
-              : null,
-          onTap: () => Navigator.of(sheet).pop(id ?? allChartsChoice),
-        );
-      }
-
-      return SafeArea(
-        child: ListView(
-          key: const Key('groupSheet'),
-          shrinkWrap: true,
-          children: [
-            item(null, allChartsName),
-            for (final g in groups) item(g.id, g.name),
-          ],
-        ),
-      );
-    },
-  );
-}

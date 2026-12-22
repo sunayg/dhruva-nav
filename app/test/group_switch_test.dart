@@ -276,6 +276,17 @@ void main() {
         );
       }
       await openSheet(tester);
+      // The sheet is at most half the screen: scroll to the current row.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('groupCurrent_g2')),
+        50,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('groupSheet')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
 
       // On a tall screen the name shows on the button.

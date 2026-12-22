@@ -21,6 +21,7 @@ class MapButtons extends StatelessWidget {
     required this.following,
     required this.groupName,
     required this.onGroup,
+    this.groupMarked = false,
     required this.onMenu,
     required this.onCycleMode,
     required this.onCentre,
@@ -32,6 +33,9 @@ class MapButtons extends StatelessWidget {
   /// The active chart group's name, or "All charts", and the way to choose.
   final String groupName;
   final VoidCallback onGroup;
+
+  /// Some charts are switched off: the group button carries a mark.
+  final bool groupMarked;
 
   /// Whether the chart follows the boat.
   final bool following;
@@ -110,6 +114,7 @@ class MapButtons extends StatelessWidget {
       key: const Key('groupButton'),
       name: groupName,
       onPressed: onGroup,
+      marked: groupMarked,
       // In two or more columns the name would push the rest off screen.
       iconOnly: height < oneColumn,
     );

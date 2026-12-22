@@ -24,7 +24,6 @@ import '../tides/tide_layer.dart';
 import '../tides/tide_panel.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
-import '../tides/tides_layer_switch.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/marks_screen.dart';
@@ -37,6 +36,7 @@ import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
+import 'chart_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
@@ -186,7 +186,14 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The chart groups in order and the active one (null: all charts).
   List<ChartGroupDto> _groups = const [];
+
+  /// The automatic groups, one per chart folder, after the hand-made ones.
+  List<ChartGroupDto> _autoGroups = const [];
   String? _activeGroup;
+
+  /// Some charts are switched off for this session (the group button's
+  /// mark). Read at start and on each chartsChanged.
+  bool _chartsSwitched = false;
 
   /// Non-null while the chart is in route edit mode.
   RouteEdit? _edit;
@@ -260,15 +267,21 @@ class _ChartScreenState extends State<ChartScreen> {
   void _readGroups() {
     try {
       _groups = widget.api.listChartGroups();
+      _autoGroups = widget.api.listAutoChartGroups();
       final active = widget.api.activeChartGroup();
-      _activeGroup = _groups.any((g) => g.id == active) ? active : null;
+      _activeGroup = _allGroups.any((g) => g.id == active) ? active : null;
+      _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
     }
   }
 
+  /// The hand-made groups, then the automatic ones: the order of the sheet
+  /// and of keys 1-9.
+  List<ChartGroupDto> get _allGroups => [..._groups, ..._autoGroups];
+
   String get _groupName {
-    for (final g in _groups) {
+    for (final g in _allGroups) {
       if (g.id == _activeGroup) return g.name;
     }
     return allChartsName;
@@ -276,13 +289,51 @@ class _ChartScreenState extends State<ChartScreen> {
 
   Future<void> _openGroups() async {
     _readGroups();
-    final choice = await showGroupSheet(
+    final LatLng centre;
+    final LatLngBounds bounds;
+    final int zoom;
+    if (_mapReady) {
+      final cam = _map.camera;
+      centre = cam.center;
+      bounds = cam.visibleBounds;
+      zoom = cam.zoom.round();
+    } else {
+      centre = _fix == null ? ChartScreen.home : toLatLng(_fix!.pos);
+      bounds = LatLngBounds(
+        LatLng(centre.latitude - 0.1, centre.longitude - 0.1),
+        LatLng(centre.latitude + 0.1, centre.longitude + 0.1),
+      );
+      zoom = 10;
+    }
+    final choice = await showChartSheet(
       context,
-      groups: _groups,
+      api: widget.api,
       active: _activeGroup,
+      centre: centre,
+      bounds: bounds,
+      zoom: zoom,
+      tidePrefs: _tidePrefs,
     );
+    if (mounted) setState(_readGroups);
     if (choice == null || !mounted) return;
     _switchGroup(choice == allChartsChoice ? null : choice);
+  }
+
+  /// Why the active automatic group was dropped, once per notice.
+  void _sayGroupNotice() {
+    final GroupNoticeDto? notice;
+    try {
+      notice = widget.api.takeGroupNotice();
+    } on BridgeError {
+      return;
+    }
+    if (notice == null || !mounted) return;
+    _say(switch (notice.kind) {
+      GroupNoticeKind.gone =>
+        'Group ${notice.name} is gone: showing all charts',
+      GroupNoticeKind.unreadable =>
+        "Group ${notice.name} can't be read: showing all charts",
+    });
   }
 
   void _switchGroup(String? id) {
@@ -354,8 +405,9 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (_edit != null) return false;
     _readGroups();
-    if (n > _groups.length) return false;
-    _switchGroup(n == 0 ? null : _groups[n - 1].id);
+    final all = _allGroups;
+    if (n > all.length) return false;
+    _switchGroup(n == 0 ? null : all[n - 1].id);
     return true;
   }
 
@@ -449,6 +501,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _readGroups();
           _readS52RestoreError();
         });
+        _sayGroupNotice();
       case EngineEventKind.dataChanged:
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
@@ -930,7 +983,6 @@ class _ChartScreenState extends State<ChartScreen> {
                 recording ? 'Stop recording' : 'Start recording',
                 _toggleRecording,
               ),
-              TidesLayerSwitch(prefs: _tidePrefs),
               item(Icons.anchor, 'Anchor', _openAnchor),
               item(Icons.settings, 'Settings', _openSettings),
             ],
@@ -1320,6 +1372,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             following: _following,
                             groupName: _groupName,
                             onGroup: _openGroups,
+                            groupMarked: _chartsSwitched,
                             onMenu: _openMenu,
                             onCycleMode: widget.onCycleMode,
                             onCentre: _onCentrePressed,
