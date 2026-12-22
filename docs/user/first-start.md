@@ -27,7 +27,8 @@ or a MOB starts; allow that too, so the alarm can show on the lock screen.
 (GeoClue). Many laptops have no GPS; they may show no position or only a
 rough one from the network. Use the simulator to try things out.
 
-Until the first position arrives, the chart opens at a default place.
+Until the first position arrives, the chart opens where you last left it.
+The very first time, it shows the whole world.
 Once a position comes in, the centre button keeps the boat in the middle
 of the chart. Pan the chart by hand and it stops following; tap the
 centre button to follow again.
@@ -48,7 +49,9 @@ and course. While it runs, a banner at the top of every screen says
 real one. The simulator is off again after Dhruva restarts.
 
 On Linux you can also start Dhruva with the simulator already running:
-set `DHRUVA_SIM=1` in the environment before you start it.
+set `DHRUVA_SIM=1` in the environment before you start it. It then starts
+at the centre of the chart. To start somewhere else, give a position
+instead: `DHRUVA_SIM=50.8,-1.3` (latitude, longitude in degrees).
 
 How the simulator meets the safety features:
 

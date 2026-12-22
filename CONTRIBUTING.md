@@ -73,7 +73,8 @@ flutter_rust_bridge_codegen generate
 Never edit the generated files (`app/lib/src/rust/`,
 `app/rust/src/frb_generated.rs`) by hand.
 
-Useful while testing: `DHRUVA_SIM=1` starts the simulator at launch, and
+Useful while testing: `DHRUVA_SIM=1` starts the simulator at launch at the
+chart centre (`DHRUVA_SIM=lat,lon` starts it there), and
 `DHRUVA_CHART_DIRS=/path/one:/path/two` sets the chart folders until you
 save your own (Linux).
 

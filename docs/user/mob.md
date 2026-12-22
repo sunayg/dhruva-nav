@@ -95,7 +95,8 @@ Other lines you may see:
 
 ## Clearing
 
-After **Clear MOB**, Dhruva says `MOB cleared`. Each mark is saved as a
+While the marks are being saved the button shows `Clearing…` and can't be
+pressed again. After **Clear MOB**, Dhruva says `MOB cleared`. Each mark is saved as a
 waypoint named like `MOB 1 14:32Z` (the UTC time of the press). A mark
 still pending is saved at its last known position, with a note. A mark
 with no position at all is named in a note and not saved. If a route

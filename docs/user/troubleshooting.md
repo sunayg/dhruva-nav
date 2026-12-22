@@ -6,7 +6,9 @@ Dhruva fails loudly: when it can't do something that matters for safety,
 it says so in a strip on the chart, and a lost GPS raises an alarm rather
 than going quiet. Safety strips never fold away or hide. On a short, wide
 screen they move to a column at the left of the chart; if there are more
-than fit, the column scrolls and shows `▼ More below — scroll`.
+than fit, the column scrolls and shows `▼ More below — scroll`. On a
+narrow window the strips sit across the top; if they don't fit, that area
+scrolls the same way, so every button in them can be reached.
 
 ## GPS
 
@@ -100,6 +102,13 @@ Other chart messages:
 
 ## Alarm sound
 
+- `NO ALARM SOUND PLAYER — install pw-play, paplay or gst-launch-1.0`
+  (Linux): when a watch is armed Dhruva looks for a program to play the
+  alarm and found none. Install PipeWire (`pw-play`), PulseAudio
+  (`paplay`) or GStreamer (`gst-launch-1.0`). Until then the alarm shows
+  on screen but makes no sound.
+- `CAN'T CHECK THE ALARM SOUND — it may be silent` (Linux): the check
+  itself failed. Test the alarm before you rely on it.
 - `THE ALARM SOUND FAILED (…). Stay on watch.`: Dhruva could not play the
   alarm. On Linux, install PipeWire (`pw-play`), PulseAudio (`paplay`) or
   GStreamer (`gst-launch-1.0`).

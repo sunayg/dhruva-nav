@@ -56,9 +56,11 @@ Download the files from the
 2. Unpack it: `tar -xzf dhruva-0.1.0-linux-x86_64.tar.gz`
 3. Run `dhruva/dhruva`.
 
-You need GTK 3, which most desktops have. For the alarm sound Dhruva uses
-`pw-play` (PipeWire), `paplay` (PulseAudio) or `gst-launch-1.0`
-(GStreamer); most desktops have one of them. The position comes from the
+It runs on Ubuntu 22.04 (glibc 2.35) or newer, and other distributions of
+that age. You need GTK 3, which most desktops have. For the alarm sound
+Dhruva uses `pw-play` (PipeWire), `paplay` (PulseAudio) or
+`gst-launch-1.0` (GStreamer); most desktops have one of them. If none is
+found when you arm the anchor watch, Dhruva warns you on the chart. The position comes from the
 system location service (GeoClue). Without a GPS you can still try
 everything with the built-in simulator.
 
@@ -120,7 +122,8 @@ The Linux build compiles the Rust engine for you. For an Android build and
 the full set of checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 To try the app without a GPS, start the simulator in Settings, or set
-`DHRUVA_SIM=1` before you run it.
+`DHRUVA_SIM=1` before you run it (it starts at the chart centre), or
+`DHRUVA_SIM=lat,lon` to start at a place, e.g. `DHRUVA_SIM=50.8,-1.3`.
 
 ## Contributing
 
