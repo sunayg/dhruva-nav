@@ -1979,7 +1979,7 @@ impl Engine {
         };
         // A followed or suspended route restored from the safety file is
         // what plugins read too.
-        publish_follow(&inner.nav_pub, &lock(&inner.core));
+        publish_follow(&inner.nav_pub, &lock_core(&inner.core));
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
