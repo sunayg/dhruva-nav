@@ -2723,8 +2723,15 @@ impl Inner {
                     core.mob_restore_error = Some(state_lost_text(&key));
                 }
                 Err(e) => {
-                    // `mob` holds the only copy: do not touch it.
+                    // `mob` holds the only copy: do not touch it. The new
+                    // MOB still goes to the backup file, so a kill keeps it.
                     core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
+                    if has_marks
+                        && let Ok(j) = serde_json::to_string(&core.mob.saved())
+                        && let Err(w) = mob_sidecar::write(&core.mob_sidecar, &j)
+                    {
+                        eprintln!("dhruva: could not write the MOB backup file: {w}");
+                    }
                     if has_marks {
                         if core.mob_save_error.is_none() {
                             eprintln!(
@@ -2957,8 +2964,10 @@ fn restore_mob(store: &Store, sidecar: &Path, now: DateTime<Utc>) -> Result<MobR
         copied: true,
         from_sidecar: false,
     };
-    match mob_sidecar::read(sidecar) {
-        Ok(None) => {}
+    // An unusable backup file may have held newer state than the database,
+    // but it never hides the database's own MOB.
+    let bad_backup = match mob_sidecar::read(sidecar) {
+        Ok(None) => None,
         Ok(Some(json)) => match serde_json::from_str::<SavedMob>(&json) {
             // Newest state: every database save is preceded by a write of it.
             Ok(saved) if saved_mob_is_usable(&saved) => {
@@ -2966,17 +2975,51 @@ fn restore_mob(store: &Store, sidecar: &Path, now: DateTime<Utc>) -> Result<MobR
                 r.from_sidecar = true;
                 return Ok(r);
             }
-            Ok(_) => return Ok(sidecar_lost(sidecar, now, "not usable")),
-            Err(e) => return Ok(sidecar_lost(sidecar, now, &format!("unreadable ({e})"))),
+            Ok(_) => Some("not usable".to_string()),
+            Err(e) => Some(format!("unreadable ({e})")),
         },
-        Err(e) => {
-            return Ok(sidecar_lost(
-                sidecar,
-                now,
-                &format!("could not be read ({e})"),
-            ));
-        }
+        Err(e) => Some(format!("could not be read ({e})")),
+    };
+    let Some(why) = bad_backup else {
+        return restore_from_database(store, now);
+    };
+    let kept = match mob_sidecar::keep_bad(sidecar) {
+        Ok(bad) => format!("a copy is in {}", bad.display()),
+        Err(e) => format!("the file could not be kept: {e}"),
+    };
+    let r = restore_from_database(store, now)?;
+    if r.restored {
+        let msg = format!(
+            "The MOB backup file was {why} and may have held newer state ({kept}); \
+             showing the MOB saved in the database"
+        );
+        eprintln!("dhruva: {msg}");
+        return Ok(MobRestore {
+            error: Some(msg),
+            ..r
+        });
     }
+    if r.state_lost {
+        // The database MOB is unreadable too: its copy is kept, and the
+        // alarm sounds.
+        eprintln!("dhruva: the MOB backup file was {why} ({kept})");
+        return Ok(r);
+    }
+    Ok(sidecar_lost(why_text(&why, &kept), now))
+}
+
+/// The saved MOB in the `mob` setting, as `restore_mob` reads it.
+fn restore_from_database(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
+    let ok = |watch, restored| MobRestore {
+        watch,
+        restored,
+        state_lost: false,
+        error: None,
+        junk: None,
+        copy_key: None,
+        copied: true,
+        from_sidecar: false,
+    };
     let Some(json) = store.get_setting(KEY_MOB)? else {
         return Ok(ok(MobWatch::new(), false));
     };
@@ -3027,14 +3070,14 @@ fn restore_mob(store: &Store, sidecar: &Path, now: DateTime<Utc>) -> Result<MobR
     })
 }
 
-/// The backup file may have held a MOB and cannot be used: keep it for
-/// diagnosis (`mob.json.bad`) and sound `StateLost`, never silence.
-fn sidecar_lost(sidecar: &Path, now: DateTime<Utc>, why: &str) -> MobRestore {
-    let kept = match mob_sidecar::keep_bad(sidecar) {
-        Ok(bad) => format!("a copy is in {}", bad.display()),
-        Err(e) => format!("the file could not be kept: {e}"),
-    };
-    let msg = format!("{MOB_STATE_LOST_TEXT} (the backup file is {why}; {kept})");
+fn why_text(why: &str, kept: &str) -> String {
+    format!("the backup file is {why}; {kept}")
+}
+
+/// The backup file may have held a MOB and cannot be used, and the database
+/// holds none: sound `StateLost`, never silence.
+fn sidecar_lost(detail: String, now: DateTime<Utc>) -> MobRestore {
+    let msg = format!("{MOB_STATE_LOST_TEXT} ({detail})");
     eprintln!("dhruva: {msg}");
     MobRestore {
         watch: MobWatch::state_lost(now),

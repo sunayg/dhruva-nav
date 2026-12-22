@@ -1832,3 +1832,111 @@ fn failed_backup_write_still_starts_mob_and_warns() {
         .expect("the warning is set");
     assert!(err.contains("backup"), "{err}");
 }
+
+// ---- An unusable backup file never hides a good database MOB ----
+
+/// A pressed MOB saved in the database, then the engine is gone (a kill).
+/// Returns the mark.
+fn saved_mob_then_kill(
+    dir: &TempDir,
+    clock: &FakeClock,
+) -> (Uuid, Option<LatLon>, chrono::DateTime<Utc>) {
+    let e = open(config(dir.path(), clock));
+    e.push_fix(fix_at(dev(), clock));
+    let m = mark_of(&active(e.mark_mob()));
+    assert!(read_setting(dir, "mob").is_some());
+    drop(e);
+    m
+}
+
+#[test]
+fn corrupt_backup_with_a_good_database_mob_restores_the_database_mob() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let first = saved_mob_then_kill(&dir, &clock);
+    std::fs::write(sidecar(&dir), b"{\"version\": 1, \"mar").unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(mark_of(&a), first);
+    assert!(a.sounding);
+    assert_eq!(is_state_lost(&a), None, "the database MOB is not lost");
+    let why = e.mob_restore_error().expect("the app is told");
+    assert!(why.contains("backup file"), "{why}");
+    assert!(dir.path().join("data").join("mob.json.bad").exists());
+}
+
+#[test]
+fn folder_in_place_of_the_backup_with_a_good_database_mob_restores_it() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let first = saved_mob_then_kill(&dir, &clock);
+    std::fs::create_dir_all(sidecar(&dir)).unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(mark_of(&a), first);
+    assert_eq!(is_state_lost(&a), None);
+    let why = e.mob_restore_error().expect("the app is told");
+    assert!(why.contains("backup file"), "{why}");
+}
+
+#[test]
+fn corrupt_backup_and_unreadable_database_mob_is_state_lost_with_a_copy() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        drop(e);
+    }
+    write_setting(&dir, "mob", "{not json");
+    std::fs::write(sidecar(&dir), b"garbage").unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(is_state_lost(&a), Some(false));
+    assert_eq!(
+        read_setting(&dir, "mob_unreadable").as_deref(),
+        Some("{not json"),
+        "the database junk is kept as a copy"
+    );
+    assert!(dir.path().join("data").join("mob.json.bad").exists());
+}
+
+#[test]
+fn press_after_state_lost_with_the_copy_failing_survives_a_kill() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        drop(e);
+    }
+    write_setting(&dir, "mob", "{not json");
+    // Writing the copy of the unreadable setting fails, as on a busy file.
+    let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER no_copy BEFORE INSERT ON settings
+         WHEN NEW.key LIKE 'mob_unreadable%'
+         BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+    )
+    .unwrap();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(fix_at(dev(), &clock));
+    let st = active(e.mark_mob());
+    let pressed = st
+        .marks
+        .iter()
+        .find(|m| m.pos.is_some())
+        .expect("a mark")
+        .id;
+    assert!(active(e.mob_state()).save_error.is_some());
+    // The kill: no save got through.
+    drop(e);
+    c.execute_batch("DROP TRIGGER no_copy").unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    let m = a
+        .marks
+        .iter()
+        .find(|m| m.id == pressed)
+        .expect("the new MOB is back");
+    assert_eq!(m.pos, Some(dev()));
+}
