@@ -121,7 +121,37 @@ val buildRust by tasks.registering(Exec::class) {
     )
 }
 
-tasks.named("preBuild") { dependsOn(buildRust) }
+// The plugin host library (libdhruva_plugin_host.so), loaded by the isolated
+// host services (spec 6.2). Not part of the bridge: it holds Wasmtime, which
+// the engine process must never load. Built after the bridge into the same
+// folder. Its build.rs links it with -Wl,-z,max-page-size=16384 (16 KB
+// pages). 64-bit only: Wasmtime's Cranelift has no 32-bit ARM backend, and
+// the APK ships arm64 (and x86_64 for the emulator). API 29: Wasmtime needs
+// membarrier, which Android 8-9 lack or block.
+val hostAbis = rustAbis.filter { it == "arm64-v8a" || it == "x86_64" }
+
+val buildPluginHost by tasks.registering(Exec::class) {
+    description = "Builds libdhruva_plugin_host.so for the 64-bit Android ABIs with cargo-ndk."
+    dependsOn(buildRust)
+    // A 32-bit-only build has no host; the plugin glue says plugins are off.
+    onlyIf { hostAbis.isNotEmpty() }
+    workingDir = repoRoot
+    doFirst {
+        environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
+    }
+    environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
+    commandLine(
+        listOf("cargo", "ndk") +
+            hostAbis.flatMap { listOf("-t", it) } +
+            listOf(
+                "--platform", "29",
+                "-o", rustJniLibs.absolutePath,
+                "build", "--release", "-p", "dhruva-plugin-host", "--lib",
+            ),
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildRust, buildPluginHost) }
 
 dependencies {
     // flutter_local_notifications README, version 23.

@@ -31,7 +31,7 @@
          and use MANAGE_EXTERNAL_STORAGE above. -->
     <application
         android:label="Dhruva"
-        android:name="${applicationName}"
+        android:name=".DhruvaApplication"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -99,6 +99,26 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="location"
+            android:exported="false" />
+        <!-- The plugin hosts (spec 6.2): isolated processes with their own
+             uid, no permissions and no network. One per host kind. Not
+             exported; only the app binds them. -->
+        <service
+            android:name=".plugins.PluginHostService"
+            android:process=":pluginhost"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name=".plugins.PluginHostService2"
+            android:process=":pluginhost2"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <!-- A throwaway process the app binds once per run to find out whether
+             this phone can run generated code, before it starts a host. -->
+        <service
+            android:name=".plugins.JitProbeService"
+            android:process=":jitprobe"
+            android:isolatedProcess="true"
             android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

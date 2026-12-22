@@ -77,6 +77,9 @@ flutter:
   assets:
     - assets/sounds/alarm.ogg
     - assets/sounds/notice.wav
+    # Plugin packages for integration_test/plugins_test.dart: only the
+    # README is in git; scripts/pack-test-plugin.sh adds the packages.
+    - assets/test-plugins/
     # The licence of the chart font, shown on the licences page.
     - assets/fonts/DejaVuSans-LICENSE.txt
 

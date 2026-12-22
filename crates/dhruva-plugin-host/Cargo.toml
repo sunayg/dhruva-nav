@@ -8,6 +8,9 @@ description = "Plugin host: runs WebAssembly plugins for Dhruva in a separate pr
 publish = false
 
 [lib]
+# The cdylib is the Android host library (JNI entry, src/android.rs); Linux
+# runs the bin. The rlib is for the engine's in-process test launcher.
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "dhruva-plugin-host"

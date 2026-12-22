@@ -29,6 +29,7 @@ jobs:
       dart: ${{ steps.filter.outputs.dart }}
       linux: ${{ steps.filter.outputs.linux }}
       android: ${{ steps.filter.outputs.android }}
+      emulator: ${{ steps.filter.outputs.emulator }}
     steps:
       # On a pull request, look at every file the pull request changes.
       # Elsewhere (main, a manual run) everything runs.
@@ -68,6 +69,26 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.github/workflows/**'
+            # The plugin host on an emulator: the host and its protocol, the
+            # sample plugin, the Android glue and the test itself.
+            emulator:
+              - 'app/android/**'
+              - 'app/rust/**'
+              - 'app/lib/engine/**'
+              - 'app/integration_test/plugins_test.dart'
+              - 'app/assets/test-plugins/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - 'crates/dhruva-plugin-*/**'
+              - 'crates/dhruva-engine/src/plugins/**'
+              - 'plugins/**'
+              - 'scripts/build-plugins.sh'
+              - 'scripts/pack-plugin.sh'
+              - 'scripts/pack-test-plugin.sh'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/flutter.yml'
 
   analyze:
     needs: changes
@@ -144,6 +165,14 @@ jobs:
       - name: flutter pub get (retried on network errors)
         run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
       - run: flutter build linux
+      # The plugin host ships next to the bridge, with its executable bit,
+      # and runs (the probe compiles and runs a tiny module).
+      - name: The bundle holds a working plugin host
+        run: |
+          host=build/linux/x64/release/bundle/lib/dhruva-plugin-host
+          ls -l "$host" build/linux/x64/release/bundle/lib/libdhruva_bridge.so
+          test -x "$host"
+          "$host" --probe-jit
 
   android:
     # Builds the debug APK for arm64 only: the ABI that deliver.yml and
@@ -202,11 +231,77 @@ jobs:
           done
           exit 1
 
+  android-emulator:
+    # The plugin host on a real Android system: the isolated service, the
+    # seccomp filter, the Kotlin glue, and the anchor alarm while the host is
+    # killed. Android 10 (API 29, the oldest we support) and the newest.
+    # x86_64 emulators with hardware acceleration (KVM) on the runner.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.emulator == 'true'
+    name: android-emulator (API ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 36]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        working-directory: .
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android,aarch64-linux-android,armv7-linux-androideabi,wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android NDK and platform
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+      - name: Build and pack the range-rings sample plugin
+        working-directory: .
+        run: scripts/pack-test-plugin.sh
+      - name: Run plugins_test.dart on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          working-directory: app
+          script: flutter test integration_test/plugins_test.dart -d emulator-5554 --reporter expanded
+      - name: Emulator log of the plugin host (on failure)
+        if: failure()
+        run: adb logcat -d | grep -i -E "dhruva|pluginhost|jitprobe|seccomp|AndroidRuntime" | tail -n 300 || true
+
   app:
     # The one status to wait for. Keep this name; it is what the merge
     # waits on.
     if: ${{ always() }}
-    needs: [changes, analyze, test, linux, android]
+    needs: [changes, analyze, test, linux, android, android-emulator]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -219,4 +314,5 @@ jobs:
           ok test "${{ needs.test.result }}" || fail=1
           ok linux "${{ needs.linux.result }}" || fail=1
           ok android "${{ needs.android.result }}" || fail=1
+          ok android-emulator "${{ needs.android-emulator.result }}" || fail=1
           exit $fail

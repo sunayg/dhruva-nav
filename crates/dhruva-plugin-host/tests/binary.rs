@@ -53,6 +53,21 @@ fn ip_sockets_are_denied_and_unix_sockets_are_not() {
 }
 
 #[test]
+fn the_filter_reaches_threads_that_existed_before_it() {
+    let (out, code) = run_with(&["--self-test-socket-threads"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "old_thread_inet=EACCES",
+            "old_thread_inet6=EACCES",
+            "unix=ok"
+        ],
+        "{out}"
+    );
+}
+
+#[test]
 fn probe_jit_says_ok() {
     let (out, code) = run_with(&["--probe-jit"]);
     assert_eq!(code, Some(0), "{out}");

@@ -77,6 +77,25 @@ jobs:
           ls -l
           test "$(ls ./*.tar.gz | wc -l)" -eq 1
           test "$(ls ./*.apk | wc -l)" -eq 1
+          # The plugin host must be in both files (a build that left it out
+          # would run without plugins and say nothing).
+          # Linux: lib/dhruva-plugin-host, executable.
+          if ! tar -tvzf ./*.tar.gz | grep -E '^-rwx.* dhruva/lib/dhruva-plugin-host$'; then
+            echo "::error::The Linux tarball has no executable lib/dhruva-plugin-host."
+            exit 1
+          fi
+          # Android: libdhruva_plugin_host.so for every 64-bit ABI the APK
+          # carries the engine for (Wasmtime has no 32-bit ARM build).
+          abis=$(unzip -Z1 ./*.apk | sed -n 's#^lib/\([^/]*\)/libdhruva_bridge\.so$#\1#p')
+          test -n "$abis" || { echo "::error::The APK has no libdhruva_bridge.so."; exit 1; }
+          for abi in $abis; do
+            case "$abi" in
+              arm64-v8a|x86_64)
+                unzip -Z1 ./*.apk | grep -qx "lib/$abi/libdhruva_plugin_host.so" \
+                  || { echo "::error::The APK has no libdhruva_plugin_host.so for $abi."; exit 1; }
+                echo "host library present for $abi" ;;
+            esac
+          done
           for f in *; do
             mv "$f" "${f/-$sha-/-}"
           done

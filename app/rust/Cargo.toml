@@ -20,6 +20,9 @@ uuid.workspace = true
 # The plugin tile pool hands its answer back through a oneshot channel
 # (already in the tree through flutter_rust_bridge).
 futures-channel = "0.3"
+# The Android plugin-host launcher calls the Kotlin shim through JNI
+# (src/android_launcher.rs; compiled everywhere, used on Android).
+jni = "0.21"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

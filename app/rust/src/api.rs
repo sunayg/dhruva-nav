@@ -1514,6 +1514,26 @@ pub fn new_chart_group_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// How the engine starts the plugin host: the program at `plugin_host` on
+/// Linux, the isolated service through the Kotlin shim on Android. `None`:
+/// no host, plugins off.
+fn plugin_launcher(
+    plugin_host: Option<String>,
+) -> Option<Arc<dyn dhruva_engine::plugins::HostLauncher>> {
+    let exe = plugin_host?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = exe;
+        Some(Arc::new(crate::android_launcher::AndroidLauncher::new()))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Some(Arc::new(dhruva_engine::plugins::ProcessLauncher::new(
+            PathBuf::from(exe),
+        )))
+    }
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -1532,7 +1552,8 @@ impl DhruvaEngine {
     /// `storage_limited` is true when the platform limits what the app may
     /// read (Android before all-files access). `plugin_host` is the
     /// plugin-host program to start for plugins; `None` turns plugins off
-    /// ("Plugin host not found").
+    /// ("Plugin host not found"). On Android the host is an isolated service
+    /// the app starts itself: any `Some` turns plugins on there.
     pub fn open(
         data_dir: String,
         chart_dirs: Vec<String>,
@@ -1545,11 +1566,7 @@ impl DhruvaEngine {
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
         cfg.storage_limited = storage_limited;
-        cfg.plugin_launcher = plugin_host.map(|exe| {
-            Arc::new(dhruva_engine::plugins::ProcessLauncher::new(PathBuf::from(
-                exe,
-            ))) as Arc<dyn dhruva_engine::plugins::HostLauncher>
-        });
+        cfg.plugin_launcher = plugin_launcher(plugin_host);
         // Packages staged by an earlier run are of no use: their offers
         // died with that run.
         let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));

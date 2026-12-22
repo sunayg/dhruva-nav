@@ -469,17 +469,21 @@ class BridgeEngineApi extends EngineApi {
   );
 
   /// The plugin-host program next to the app: on Linux
-  /// `<folder of the app>/lib/dhruva-plugin-host`. Null where plugins are
-  /// off for now.
+  /// `<folder of the app>/lib/dhruva-plugin-host`. On Android the host is an
+  /// isolated service the app starts itself, so there is no path: any
+  /// non-null value turns plugins on and the engine ignores it. Null where
+  /// plugins are off.
   static String? defaultPluginHost() {
     if (Platform.isLinux) {
       final dir = File(Platform.resolvedExecutable).parent.path;
       return '$dir/lib/dhruva-plugin-host';
     }
-    // TODO(plan Task 19): Android runs the host as its own isolated
-    // service; until that exists plugins are off there.
+    if (Platform.isAndroid) return androidPluginHost;
     return null;
   }
+
+  /// What `open` passes on Android, where the host has no file path.
+  static const androidPluginHost = 'android-service';
 
   /// If the engine cannot start forwarding events (a BridgeError, or a
   /// Rust panic), the stream ends at once: the anchor watch treats that as

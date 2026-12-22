@@ -35,10 +35,12 @@
 //! deadline, unload and shutdown between slices. Blocking stream calls on
 //! files (the data folder) are plain system calls and are not interrupted.
 
+mod android;
 mod caps;
 mod convert;
 mod io;
 mod linker;
+mod netfilter;
 mod pool;
 mod probe;
 mod quota;
@@ -52,6 +54,8 @@ use std::sync::mpsc::{channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub use android::serve_fd;
+pub use netfilter::deny_ip_sockets;
 pub use probe::probe_jit;
 
 /// Called by the ticker thread at the top of each loop. For tests, which use
