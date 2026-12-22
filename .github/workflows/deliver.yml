@@ -20,6 +20,11 @@ on:
   workflow_call:
 permissions:
   contents: read
+
+concurrency:
+  group: deliver-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     # Standard runner only: free for public repositories.
