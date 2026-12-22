@@ -180,6 +180,24 @@ impl Engine {
         self.plugin_manager()?.shared.panels.get(id, panel)
     }
 
+    /// The panels the running plugins offer, as (plugin, panel, title),
+    /// sorted. The app's Menu has one row for each.
+    pub fn plugin_panel_list(&self) -> Vec<(String, String, String)> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, String, String)> = super::lock(&m.shared.offered_panels)
+            .iter()
+            .flat_map(|(plugin, panels)| {
+                panels
+                    .iter()
+                    .map(move |(id, title)| (plugin.clone(), id.clone(), title.clone()))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// A person acted in a panel: it reaches the plugin as a call (`on-ui`),
     /// one at a time after what the plugin is doing. Refused if the plugin is
     /// not running, the panel or node is not there, the action does not fit

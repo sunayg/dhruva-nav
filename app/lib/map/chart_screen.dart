@@ -29,6 +29,8 @@ import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/marks_screen.dart';
+import '../plugins/panel_view.dart';
+import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
@@ -158,7 +160,18 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _mapReady = false;
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
-  String? _tidePanelId; // the station in the Compact side panel
+  String? _tidePanelId; // the station in the side panel
+
+  /// The plugin panel beside the chart, if one is open (never together with
+  /// a tide panel).
+  ({String plugin, String panel})? _pluginSide;
+
+  /// What the Menu lists: the panels of running plugins and the plugins'
+  /// names.
+  List<PluginPanelInfoDto> _pluginPanels = const [];
+  Map<String, String> _pluginNames = const {};
+  int _pluginReadGen = 0;
+  AppLifecycleListener? _lifecycle;
   late final TideStationsController _tides = TideStationsController(
     api: widget.api,
     prefs: _tidePrefs,
@@ -241,6 +254,14 @@ class _ChartScreenState extends State<ChartScreen> {
     // come in order, so the newest state always wins. The anchor watch
     // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
+    // Plugins pause in the background; none of that is a fault. `inactive`
+    // is only a lost focus (a desktop window), so it changes nothing.
+    _lifecycle = AppLifecycleListener(
+      onResume: () => widget.api.setForeground(true),
+      onHide: () => widget.api.setForeground(false),
+      onPause: () => widget.api.setForeground(false),
+      onDetach: () => widget.api.setForeground(false),
+    );
     _openedSub = widget.openedGpx?.listen(_importOpened);
     _readState();
     _applySystemUi();
@@ -254,6 +275,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     _readS52RestoreError();
     _readDataStoreError();
+    unawaited(_readPlugins());
     _fix = widget.api.lastFix();
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -508,6 +530,7 @@ class _ChartScreenState extends State<ChartScreen> {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _viewTimer?.cancel();
     _sub?.cancel();
+    _lifecycle?.dispose();
     _openedSub?.cancel();
     _tides.dispose();
     _cm93Outline.dispose();
@@ -577,8 +600,38 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
       case EngineEventKind.plugins:
-        // The plugin layers and drafts strip come with plan Tasks 17 and 18.
-        break;
+        // Layers and panels follow their own events; the Menu's rows follow
+        // a plugin starting or stopping. The drafts strip is plan Task 18.
+        final k = e.plugin?.kind;
+        if (k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.hostRestarted) {
+          unawaited(_readPlugins());
+        }
+    }
+  }
+
+  /// The panels the Menu lists and the names of their plugins. The newest
+  /// read wins.
+  Future<void> _readPlugins() async {
+    final gen = ++_pluginReadGen;
+    try {
+      final panels = widget.api.pluginPanels();
+      final infos = await widget.api.plugins();
+      if (!mounted || gen != _pluginReadGen) return;
+      setState(() {
+        _pluginPanels = panels;
+        _pluginNames = {for (final i in infos) i.id: i.name};
+        final side = _pluginSide;
+        if (side != null &&
+            !panels.any(
+              (p) => p.plugin == side.plugin && p.panel == side.panel,
+            )) {
+          _pluginSide = null;
+        }
+      });
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the plugin panels: $e');
     }
   }
 
@@ -1190,11 +1243,52 @@ class _ChartScreenState extends State<ChartScreen> {
               ),
               item(Icons.anchor, 'Anchor', _openAnchor),
               item(Icons.settings, 'Settings', _openSettings),
+              // One row for each panel a plugin offers, by plugin name.
+              for (final p in _pluginPanels)
+                item(
+                  Icons.extension,
+                  _panelRowName(p),
+                  () => _openPluginPanel(p),
+                ),
             ],
           ),
         );
       },
     );
+  }
+
+  /// The plugin's name; with the panel's title after it when the plugin has
+  /// more than one panel.
+  String _panelRowName(PluginPanelInfoDto p) {
+    final name = _pluginNames[p.plugin] ?? p.plugin;
+    final many = _pluginPanels.where((q) => q.plugin == p.plugin).length > 1;
+    return many && p.title.isNotEmpty ? '$name: ${p.title}' : name;
+  }
+
+  void _openPluginPanel(PluginPanelInfoDto p) {
+    final name = _pluginNames[p.plugin] ?? p.plugin;
+    if (panelBesideChart(context)) {
+      setState(() {
+        _tidePanelId = null;
+        _pluginSide = (plugin: p.plugin, panel: p.panel);
+      });
+      return;
+    }
+    showPluginPanelSheet(
+      context,
+      api: widget.api,
+      plugin: p.plugin,
+      pluginName: name,
+      panel: p.panel,
+      title: p.title,
+      bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
+      pickPosition: _centrePosition,
+    );
+  }
+
+  Future<LatLonDto?> _centrePosition() async {
+    final c = _mapReady ? _map.camera.center : _startCentre;
+    return LatLonDto(lat: c.latitude, lon: c.longitude);
   }
 
   void _openSettings() {
@@ -1338,6 +1432,30 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The plugin panel beside the chart, if one is open.
+  Widget? _pluginSidePanel() {
+    final side = _pluginSide;
+    if (side == null) return null;
+    PluginPanelInfoDto? info;
+    for (final p in _pluginPanels) {
+      if (p.plugin == side.plugin && p.panel == side.panel) info = p;
+    }
+    return _withBearings(
+      (mode) => PluginSidePanel(
+        key: ValueKey(side),
+        availableWidth: MediaQuery.sizeOf(context).width,
+        api: widget.api,
+        plugin: side.plugin,
+        pluginName: _pluginNames[side.plugin] ?? side.plugin,
+        panel: side.panel,
+        title: info?.title,
+        bearings: mode,
+        pickPosition: _centrePosition,
+        onClose: () => setState(() => _pluginSide = null),
+      ),
+    );
+  }
+
   /// [build] with the Bearings choice; True when the app gives none.
   Widget _withBearings(Widget Function(BearingMode) build) {
     final l = widget.bearingsListenable;
@@ -1436,6 +1554,7 @@ class _ChartScreenState extends State<ChartScreen> {
                   prefs: _tidePrefs,
                   stationId: _tidePanelId,
                   onClose: () => setState(() => _tidePanelId = null),
+                  sidePanel: _pluginSidePanel(),
                   child: Stack(
                     children: [
                       MouseRegion(
@@ -1501,6 +1620,9 @@ class _ChartScreenState extends State<ChartScreen> {
                                 maxNativeZoom: 20,
                                 tileDisplay: const TileDisplay.instantaneous(),
                               ),
+                            // Plugin layers: above the charts and packs, below
+                            // the track, tides, marks, anchor ring and boat.
+                            PluginLayers(api: widget.api, mode: widget.mode),
                             ValueListenableBuilder<List<LatLng>?>(
                               valueListenable: _cm93Outline,
                               builder: (context, pts, _) => pts == null
@@ -1527,8 +1649,10 @@ class _ChartScreenState extends State<ChartScreen> {
                                 api: widget.api,
                                 prefs: _tidePrefs,
                                 id: id,
-                                openSide: (id) =>
-                                    setState(() => _tidePanelId = id),
+                                openSide: (id) => setState(() {
+                                  _pluginSide = null;
+                                  _tidePanelId = id;
+                                }),
                               ),
                             ),
                             MarksLayer(

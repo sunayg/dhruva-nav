@@ -24,13 +24,45 @@ import 'vector_painter.dart';
 /// A cached tile: (z, x, y, generation).
 typedef VectorTileKey = (int, int, int, int);
 
+/// A tile source may say "too busy, ask again later" with this. The tile is
+/// then not cached, not even as an empty one: it is asked again after
+/// [VectorChartLayerState.busyRetryAfter].
+class TileBusy implements Exception {
+  const TileBusy();
+
+  @override
+  String toString() => 'TileBusy';
+}
+
+/// Where a layer gets the draw list of a tile: the engine's chart tiles by
+/// default, a plugin layer's through [PluginLayer].
+typedef TileSource = Future<Uint8List?> Function(
+  int z,
+  int x,
+  int y,
+  double pxPerMm,
+);
+
 class VectorChartLayer extends StatefulWidget {
   const VectorChartLayer({
     super.key,
     required this.api,
     required this.mode,
     required this.generation,
+    this.tileSource,
+    this.colourSource,
+    this.inFlight = VectorChartLayerState.maxInFlight,
   });
+
+  /// Draw lists from here instead of `api.vectorTile`.
+  final TileSource? tileSource;
+
+  /// The 16 or more RGBA colours the draw lists index, from here instead of
+  /// `api.s52Colours`.
+  final Uint8List Function(ColourModeDto mode)? colourSource;
+
+  /// At most this many tiles are asked at once.
+  final int inFlight;
 
   final EngineApi api;
   final ColourModeDto mode;
@@ -66,7 +98,11 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @visibleForTesting
   int get debugCapacity => _capacity;
 
-  final _queue = RenderQueue(maxInFlight);
+  /// A tile the source found too busy is asked again after this.
+  static const busyRetryAfter = Duration(seconds: 1);
+
+  late final _queue = RenderQueue(widget.inFlight);
+  Timer? _busyTimer;
 
   /// Least recently used first (a map literal keeps insertion order). A
   /// null tile has no vector chart.
@@ -126,6 +162,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void dispose() {
     _styleToken++;
+    _busyTimer?.cancel();
     _settleTimer?.cancel();
     _clear();
     _style?.atlas?.dispose();
@@ -163,7 +200,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     final api = widget.api;
     Uint8List rgba;
     try {
-      rgba = api.s52Colours(mode);
+      rgba = (widget.colourSource ?? api.s52Colours)(mode);
     } catch (e) {
       debugPrint('Vector colours (${mode.name}) failed: $e');
       rgba = Uint8List(0);
@@ -255,11 +292,17 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     final ppm = logicalPxPerMm();
     Uint8List? bytes;
     var failed = false;
+    var busy = false;
     await _queue.acquire();
     try {
       // Scrolled off, or the charts changed, before its turn.
       if (!mounted || !_wanted.contains(key)) return;
-      bytes = await widget.api.vectorTile(z, x, y, ppm);
+      final source = widget.tileSource;
+      bytes = source != null
+          ? await source(z, x, y, ppm)
+          : await widget.api.vectorTile(z, x, y, ppm);
+    } on TileBusy {
+      busy = true;
     } catch (e) {
       debugPrint('Vector tile $z/$x/$y failed: $e');
       failed = true;
@@ -269,6 +312,15 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     }
     // Asked before the latest chart or settings change: dropped.
     if (!mounted || gen != widget.generation) return;
+    if (busy) {
+      // Nothing is kept for it: not even an empty tile. The next build asks
+      // again, which this timer makes happen.
+      _busyTimer ??= Timer(busyRetryAfter, () {
+        _busyTimer = null;
+        if (mounted) setState(() => _tick++);
+      });
+      return;
+    }
     PreparedTile? tile;
     if (!failed && bytes != null) {
       try {

@@ -1501,6 +1501,10 @@ class FakeEngineApi extends EngineApi {
       <({String plugin, String panel, String node, UiActionDto action})>[];
   List<PluginLayerInfoDto> pluginLayerList = [];
 
+  /// What [pluginPanels] lists (the engine lists the panels of running
+  /// plugins; set it and send a stateChanged event).
+  List<PluginPanelInfoDto> pluginPanelList = [];
+
   /// What [pluginLayerTile] returns (null: nothing in the tile) and every
   /// request.
   Uint8List? pluginTileBytes;
@@ -1681,6 +1685,9 @@ class FakeEngineApi extends EngineApi {
     }
     uiActions.add((plugin: id, panel: panel, node: node, action: a));
   }
+
+  @override
+  List<PluginPanelInfoDto> pluginPanels() => List.of(pluginPanelList);
 
   @override
   Future<List<PluginLayerInfoDto>> pluginLayers() async =>

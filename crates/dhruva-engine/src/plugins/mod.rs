@@ -341,6 +341,9 @@ pub(crate) struct Shared {
     pub install_lock: Mutex<()>,
     /// Layer ids each running plugin offers. Test hook.
     pub offered_layers: Mutex<BTreeMap<String, Vec<String>>>,
+    /// The panels each running plugin offers: id and title. The app's Menu
+    /// lists them.
+    pub offered_panels: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     /// Each running plugin's settings schema, for the settings the person
     /// saves while it runs.
     pub schemas: Mutex<BTreeMap<String, String>>,

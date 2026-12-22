@@ -391,6 +391,10 @@ abstract class EngineApi {
   /// [PluginEventKind.panelChanged] comes.
   UiNodeDto? pluginPanel(String id, String panel);
 
+  /// The panels the running plugins offer; the Menu has a row for each.
+  /// Ask again on a plugins event of kind [PluginEventKind.stateChanged].
+  List<PluginPanelInfoDto> pluginPanels();
+
   /// A person acted in a panel widget.
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a);
   Future<List<PluginLayerInfoDto>> pluginLayers();
@@ -928,6 +932,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a) =>
       _engine.pluginUi(id: id, panel: panel, node: node, action: a);
+  @override
+  List<PluginPanelInfoDto> pluginPanels() => _engine.pluginPanels();
+
   @override
   Future<List<PluginLayerInfoDto>> pluginLayers() => _engine.pluginLayers();
 

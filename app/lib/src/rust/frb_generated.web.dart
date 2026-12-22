@@ -345,6 +345,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PluginLayerInfoDto> dco_decode_list_plugin_layer_info_dto(dynamic raw);
 
   @protected
+  List<PluginPanelInfoDto> dco_decode_list_plugin_panel_info_dto(dynamic raw);
+
+  @protected
   List<PluginPermissionDto> dco_decode_list_plugin_permission_dto(dynamic raw);
 
   @protected
@@ -567,6 +570,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginNoticeDto dco_decode_plugin_notice_dto(dynamic raw);
+
+  @protected
+  PluginPanelInfoDto dco_decode_plugin_panel_info_dto(dynamic raw);
 
   @protected
   PluginPermissionDto dco_decode_plugin_permission_dto(dynamic raw);
@@ -1092,6 +1098,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PluginPanelInfoDto> sse_decode_list_plugin_panel_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PluginPermissionDto> sse_decode_list_plugin_permission_dto(
     SseDeserializer deserializer,
   );
@@ -1386,6 +1397,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginNoticeDto sse_decode_plugin_notice_dto(SseDeserializer deserializer);
+
+  @protected
+  PluginPanelInfoDto sse_decode_plugin_panel_info_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PluginPermissionDto sse_decode_plugin_permission_dto(
@@ -2052,6 +2068,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_plugin_panel_info_dto(
+    List<PluginPanelInfoDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_plugin_permission_dto(
     List<PluginPermissionDto> self,
     SseSerializer serializer,
@@ -2435,6 +2457,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_plugin_notice_dto(
     PluginNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_plugin_panel_info_dto(
+    PluginPanelInfoDto self,
     SseSerializer serializer,
   );
 

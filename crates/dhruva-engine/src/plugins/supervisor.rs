@@ -730,6 +730,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         offers: Mutex::new(std::collections::VecDeque::new()),
         install_lock: Mutex::new(()),
         offered_layers: Mutex::new(BTreeMap::new()),
+        offered_panels: Mutex::new(BTreeMap::new()),
         schemas: Mutex::new(BTreeMap::new()),
         nav,
         log_sink: Mutex::new(None),
@@ -1288,6 +1289,7 @@ impl Sup {
         p.state = state.clone();
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
+            lock(&self.shared.offered_panels).remove(id);
             lock(&self.shared.schemas).remove(id);
             // What people did in its panels is not for a plugin that is
             // not running.
@@ -1967,6 +1969,12 @@ impl Sup {
         }
         let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
         lock(&self.shared.offered_layers).insert(id.to_string(), layers);
+        let panels: Vec<(String, String)> = offers
+            .panels
+            .iter()
+            .map(|p| (p.id.clone(), p.title.clone()))
+            .collect();
+        lock(&self.shared.offered_panels).insert(id.to_string(), panels);
         let named: Vec<(String, String)> = offers
             .layers
             .iter()
@@ -2518,6 +2526,7 @@ impl Sup {
         }
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
+        lock(&self.shared.offered_panels).remove(id);
         lock(&self.shared.ui).remove(id);
         self.clear_layers(id);
         self.shared.panels.clear_plugin(id);

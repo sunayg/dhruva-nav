@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Plugin panels: every widget kind, in both sizes and Night; big trees stay
+// lazy; actions go to the engine; the Menu rows; beside the chart or a sheet.
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/panel_view.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:dhruva/theme.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+import 'plugin_ui_support.dart';
+
+const _panel = 'main';
+
+UiNodeDto n(
+  String id,
+  UiKindDto kind, {
+  List<UiNodeDto> children = const [],
+  String? label,
+  String? text,
+  TextStyleDto? textStyle,
+  QuantityDto? quantity,
+  double? number,
+  double? min,
+  double? max,
+  double? step,
+  bool? slider,
+  List<UiFactDto> facts = const [],
+  List<String> columns = const [],
+  List<List<String>> rows = const [],
+  UiChartDto? chart,
+  int? job,
+  double? fraction,
+  PluginLevelDto? level,
+  bool? on,
+  List<String> options = const [],
+  int? selected,
+  int? maxLen,
+  int? utcMs,
+  LatLonDto? at,
+  ButtonStyleDto? buttonStyle,
+}) => UiNodeDto(
+  id: id,
+  kind: kind,
+  children: children,
+  label: label,
+  text: text,
+  textStyle: textStyle,
+  quantity: quantity,
+  number: number,
+  min: min,
+  max: max,
+  step: step,
+  slider: slider,
+  facts: facts,
+  columns: columns,
+  rows: rows,
+  chart: chart,
+  job: job,
+  fraction: fraction,
+  level: level,
+  on_: on,
+  options: options,
+  selected: selected,
+  maxLen: maxLen,
+  utcMs: utcMs,
+  at: at,
+  buttonStyle: buttonStyle,
+);
+
+/// One of every kind.
+UiNodeDto everyKind() => n(
+  'root',
+  UiKindDto.column,
+  children: [
+    n(
+      'sec',
+      UiKindDto.section,
+      label: 'Section title',
+      children: [
+        n(
+          'txt',
+          UiKindDto.text,
+          text: 'Body words',
+          textStyle: TextStyleDto.body,
+        ),
+        n(
+          'cap',
+          UiKindDto.text,
+          text: 'Caption words',
+          textStyle: TextStyleDto.caption,
+        ),
+        n(
+          'head',
+          UiKindDto.text,
+          text: 'Heading words',
+          textStyle: TextStyleDto.heading,
+        ),
+        n(
+          'warn',
+          UiKindDto.text,
+          text: 'Warning words',
+          textStyle: TextStyleDto.warning,
+        ),
+      ],
+    ),
+    n('div', UiKindDto.divider),
+    n(
+      'row',
+      UiKindDto.row,
+      children: [
+        n('r1', UiKindDto.text, text: 'In a row'),
+        n('r2', UiKindDto.button, label: 'Row button'),
+      ],
+    ),
+    n(
+      'val',
+      UiKindDto.value,
+      label: 'Distance',
+      number: 12.34,
+      quantity: QuantityDto.distanceNm,
+    ),
+    n(
+      'facts',
+      UiKindDto.facts,
+      facts: const [UiFactDto(label: 'Fact label', value: 'Fact value')],
+    ),
+    n(
+      'tab',
+      UiKindDto.table,
+      columns: const ['Col A', 'Col B'],
+      rows: const [
+        ['a1', 'b1'],
+        ['a2', 'b2'],
+      ],
+    ),
+    n(
+      'chart',
+      UiKindDto.chart,
+      chart: const UiChartDto(
+        kind: UiChartKindDto.line,
+        x: UiAxisDto.time,
+        series: [
+          UiSeriesDto(
+            name: 'Wind',
+            points: [
+              UiPointDto(x: 0, y: 1),
+              UiPointDto(x: 1, y: 3),
+              UiPointDto(x: 2, y: 2),
+            ],
+          ),
+        ],
+      ),
+    ),
+    n('prog', UiKindDto.progress, job: 7, fraction: 0.4, text: 'Working'),
+    n(
+      'stat',
+      UiKindDto.status,
+      level: PluginLevelDto.warning,
+      text: 'Status words',
+    ),
+    n('tog', UiKindDto.toggle, label: 'Toggle label', on: true),
+    n(
+      'cho',
+      UiKindDto.choice,
+      label: 'Choice label',
+      options: const ['One', 'Two'],
+      selected: 1,
+    ),
+    n(
+      'numslide',
+      UiKindDto.number,
+      label: 'Slider label',
+      number: 2,
+      min: 0,
+      max: 5,
+      step: 1,
+      quantity: QuantityDto.count,
+      slider: true,
+    ),
+    n(
+      'numbox',
+      UiKindDto.number,
+      label: 'Box label',
+      number: 3,
+      min: 0,
+      max: 5,
+      step: 1,
+      quantity: QuantityDto.speedKn,
+      slider: false,
+    ),
+    n(
+      'tf',
+      UiKindDto.textField,
+      label: 'Text label',
+      text: 'typed',
+      maxLen: 20,
+    ),
+    n('dt', UiKindDto.dateTime, label: 'When label', utcMs: 1766000000000),
+    n(
+      'pos',
+      UiKindDto.position,
+      label: 'Where label',
+      at: const LatLonDto(lat: 18.5, lon: 72.5),
+    ),
+    n('file', UiKindDto.file, label: 'File label', text: 'grib.grb2'),
+    n(
+      'go',
+      UiKindDto.button,
+      label: 'Go button',
+      buttonStyle: ButtonStyleDto.primary,
+    ),
+    n(
+      'stop',
+      UiKindDto.button,
+      label: 'Stop button',
+      buttonStyle: ButtonStyleDto.danger,
+    ),
+  ],
+);
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() async {
+    api = FakeEngineApi();
+    await installInto(api, offerOf());
+  });
+  tearDown(() => api.close());
+
+  Widget view({
+    BearingMode bearings = BearingMode.trueOnly,
+    VoidCallback? onClose,
+    Future<LatLonDto?> Function()? pickPosition,
+  }) => PluginPanelView(
+    api: api,
+    plugin: ringsId,
+    pluginName: 'Range rings',
+    panel: _panel,
+    title: 'Rings panel',
+    bearings: bearings,
+    onClose: onClose,
+    pickPosition: pickPosition,
+  );
+
+  eachVariant('every UiKind renders in both sizes and Night without white', (
+    tester,
+    v,
+  ) async {
+    api.panels[(ringsId, _panel)] = everyKind();
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(body: view()),
+      view: const Size(420, 4000),
+    );
+    for (final s in [
+      'Section title',
+      'Body words',
+      'Caption words',
+      'Heading words',
+      'Warning words',
+      'In a row',
+      'Row button',
+      'Distance',
+      'Fact label',
+      'Fact value',
+      'Col A',
+      'b2',
+      'Wind',
+      'Working',
+      'Cancel',
+      'Status words',
+      'Toggle label',
+      'Choice label',
+      'Slider label',
+      'Box label',
+      'Text label',
+      'When label',
+      'Where label',
+      'File label',
+      'grib.grb2',
+      'Go button',
+      'Stop button',
+    ]) {
+      expect(find.textContaining(s), findsWidgets, reason: s);
+    }
+    expectFloor(tester, v.floor, 'panel ${v.name}');
+    await expectNoWhite(tester, v);
+  });
+
+  testWidgets('values are shown by quantity in the right units', (
+    tester,
+  ) async {
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n(
+          'd',
+          UiKindDto.value,
+          label: 'Dist',
+          number: 12.34,
+          quantity: QuantityDto.distanceNm,
+        ),
+        n(
+          's',
+          UiKindDto.value,
+          label: 'Speed',
+          number: 6.25,
+          quantity: QuantityDto.speedKn,
+        ),
+        n(
+          'dep',
+          UiKindDto.value,
+          label: 'Depth',
+          number: 4.5,
+          quantity: QuantityDto.depthM,
+        ),
+        n(
+          'p',
+          UiKindDto.value,
+          label: 'Press',
+          number: 1013.4,
+          quantity: QuantityDto.pressureHpa,
+        ),
+        n(
+          't',
+          UiKindDto.value,
+          label: 'Temp',
+          number: 21.55,
+          quantity: QuantityDto.temperatureC,
+        ),
+        n(
+          'h',
+          UiKindDto.value,
+          label: 'Dur',
+          number: 2.5,
+          quantity: QuantityDto.durationH,
+        ),
+        n(
+          'c',
+          UiKindDto.value,
+          label: 'Cnt',
+          number: 3,
+          quantity: QuantityDto.count,
+        ),
+        n(
+          'b',
+          UiKindDto.value,
+          label: 'Brg',
+          number: 45,
+          quantity: QuantityDto.bearingDegTrue,
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final s in [
+      '12.3 nm',
+      '6.3 kn',
+      '4.5 m',
+      '1013 hPa',
+      '21.6 °C',
+      '2 h 30 min',
+      '3',
+      '045°T',
+    ]) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+  });
+
+  testWidgets('bearings follow the Bearings setting', (tester) async {
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n(
+          'b',
+          UiKindDto.value,
+          label: 'Brg',
+          number: 45,
+          quantity: QuantityDto.bearingDegTrue,
+        ),
+      ],
+    );
+    api.fix = const PositionFixDto(
+      pos: LatLonDto(lat: 18.92, lon: 72.83),
+      sogKn: 1,
+      cogDeg: 1,
+      accuracyM: 5,
+      timeMs: 1766000000000,
+      source: FixSourceDto.device,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view(bearings: BearingMode.both)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('°T / '), findsOneWidget);
+    expect(find.textContaining('°M'), findsOneWidget);
+    expect(api.magneticBearingCalls, isNotEmpty);
+  });
+
+  testWidgets(
+    'deep or large trees never reach the app: 2,000 nodes build lazily',
+    (tester) async {
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [
+          n(
+            'sec',
+            UiKindDto.section,
+            label: 'Big',
+            children: [
+              for (var i = 0; i < 2000; i++)
+                n('t$i', UiKindDto.text, text: 'Line number $i'),
+            ],
+          ),
+        ],
+      );
+      PanelStats.built = 0;
+      tester.view.physicalSize = const Size(420, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day),
+          home: Scaffold(body: view()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(PanelStats.built, lessThan(100));
+      expect(find.textContaining('Line number 0'), findsOneWidget);
+      expect(find.text('Line number 1999'), findsNothing);
+      // Scrolling to the end builds the end.
+      await tester.dragUntilVisible(
+        find.text('Line number 1999'),
+        find.byType(ListView),
+        const Offset(0, -2000),
+        maxIteration: 400,
+      );
+      expect(find.text('Line number 1999'), findsOneWidget);
+    },
+  );
+
+  testWidgets('panel text is plain: markup and links are shown as they are', (
+    tester,
+  ) async {
+    const raw = '**bold** [link](http://example.org) <b>x</b>';
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [n('t', UiKindDto.text, text: raw)],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text(raw), findsOneWidget);
+    expect(find.byType(RichText), isNot(findsNothing));
+  });
+
+  testWidgets('button tap sends pluginUi, and so do the inputs', (
+    tester,
+  ) async {
+    api.panels[(ringsId, _panel)] = everyKind();
+    tester.view.physicalSize = const Size(420, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Go button'));
+    await tester.pump();
+    expect(api.uiActions.last.plugin, ringsId);
+    expect(api.uiActions.last.panel, _panel);
+    expect(api.uiActions.last.node, 'go');
+    expect(api.uiActions.last.action.kind, UiActionKind.press);
+
+    await tester.tap(find.byType(Switch).first);
+    await tester.pump();
+    expect(api.uiActions.last.node, 'tog');
+    expect(api.uiActions.last.action.kind, UiActionKind.setBool);
+    expect(api.uiActions.last.action.on_, false);
+
+    await tester.enterText(find.widgetWithText(TextField, 'typed'), 'hello');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(api.uiActions.last.node, 'tf');
+    expect(api.uiActions.last.action.kind, UiActionKind.setText);
+    expect(api.uiActions.last.action.text, 'hello');
+
+    await tester.tap(find.text('Choose file'));
+    await tester.pump();
+    expect(api.uiActions.last.node, 'file');
+    expect(api.uiActions.last.action.kind, UiActionKind.press);
+  });
+
+  testWidgets('position uses the chart centre', (tester) async {
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [n('pos', UiKindDto.position, label: 'Where')],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(
+          body: view(
+            pickPosition: () async => const LatLonDto(lat: 10, lon: 20),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Not set'), findsOneWidget);
+    await tester.tap(find.text('Use chart centre'));
+    await tester.pump();
+    final a = api.uiActions.last;
+    expect(a.node, 'pos');
+    expect(a.action.kind, UiActionKind.setPosition);
+    expect(a.action.at, const LatLonDto(lat: 10, lon: 20));
+  });
+
+  testWidgets('progress shows Cancel for a job and calls pluginCancelJob', (
+    tester,
+  ) async {
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n('a', UiKindDto.progress, job: 9, fraction: 0.5, text: 'Job nine'),
+        n('b', UiKindDto.progress, text: 'No job here'),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Cancel'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(api.cancelledJobs, [(ringsId, 9)]);
+  });
+
+  testWidgets(
+    'a panel update from the plugin shows, and a stopped panel says so',
+    (tester) async {
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('t', UiKindDto.text, text: 'First')],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day),
+          home: Scaffold(body: view()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('First'), findsOneWidget);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('t', UiKindDto.text, text: 'Second')],
+      );
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: ringsId,
+          panel: _panel,
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Second'), findsOneWidget);
+      api.panels.remove((ringsId, _panel));
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: ringsId,
+          panel: _panel,
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.text('Nothing to show. The plugin may be off.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  eachVariant('every plugin panel shows the plugin name', (tester, v) async {
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [n('t', UiKindDto.text, text: 'Hi')],
+    );
+    await pumpPage(tester, v, Scaffold(body: view(onClose: () {})));
+    expect(find.text('Range rings'), findsOneWidget);
+    expect(find.text('Rings panel'), findsOneWidget);
+    expectFloor(tester, v.floor, 'header ${v.name}');
+    await expectNoWhite(tester, v);
+  });
+
+  group('on the chart', () {
+    PluginPanelInfoDto info() => const PluginPanelInfoDto(
+      plugin: ringsId,
+      panel: _panel,
+      title: 'Rings panel',
+    );
+
+    Future<void> pumpChart(WidgetTester tester, Size size, UiSize ui) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      api.pluginPanelList = [info()];
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('t', UiKindDto.text, text: 'Panel body')],
+      );
+      await tester.pumpWidget(DhruvaApp(api: api, initialSize: ui));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    testWidgets(
+      'menu lists plugin panels below built-in rows, by plugin name',
+      (tester) async {
+        await pumpChart(tester, const Size(800, 1400), UiSize.compact);
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        final settings = tester.getTopLeft(find.text('Settings')).dy;
+        final plugin = tester.getTopLeft(find.text('Range rings')).dy;
+        expect(plugin, greaterThan(settings));
+        expect(find.text('Rings panel'), findsNothing);
+      },
+    );
+
+    testWidgets('a wide screen opens the panel beside the chart', (
+      tester,
+    ) async {
+      // 2 x 360 = 720 <= 1000.
+      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+      expect(find.text('Panel body'), findsOneWidget);
+      // The chart is still there beside it, and the menu button stays.
+      expect(find.byKey(const Key('menuButton')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+    });
+
+    testWidgets('a narrow screen opens the panel as a bottom sheet', (
+      tester,
+    ) async {
+      await pumpChart(tester, const Size(500, 900), UiSize.compact);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Range rings'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(find.text('Panel body'), findsOneWidget);
+      expect(find.text('Range rings'), findsWidgets);
+    });
+  });
+}

@@ -3309,6 +3309,15 @@ impl TryFrom<UiActionDto> for proto::UiAction {
 
 // Layers, notices, events.
 
+/// A panel a running plugin offers: the Menu has a row for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPanelInfoDto {
+    pub plugin: String,
+    pub panel: String,
+    /// The panel's own title, plain text.
+    pub title: String,
+}
+
 /// The Overlays row of one plugin layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginLayerInfoDto {
@@ -3820,6 +3829,21 @@ impl DhruvaEngine {
         self.engine
             .plugin_panel(&id, &panel)
             .map(|n| ui_node_dto(&n))
+    }
+
+    /// The panels the running plugins offer, for the Menu. In memory, so it
+    /// is sync.
+    #[frb(sync)]
+    pub fn plugin_panels(&self) -> Vec<PluginPanelInfoDto> {
+        self.engine
+            .plugin_panel_list()
+            .into_iter()
+            .map(|(plugin, panel, title)| PluginPanelInfoDto {
+                plugin,
+                panel,
+                title,
+            })
+            .collect()
     }
 
     /// A person acted in a panel. It reaches the plugin as a call, one at a
@@ -4481,6 +4505,7 @@ mod tests {
         call!("move_mob_mark", e.move_mob_mark("none".into(), a()));
         call!("data_store_error", e.data_store_error());
         call!("plugin_panel", e.plugin_panel("a.b".into(), "main".into()));
+        call!("plugin_panels", e.plugin_panels());
         call!(
             "plugin_settings_schema",
             e.plugin_settings_schema("a.b".into())
@@ -5410,6 +5435,7 @@ mod tests {
         assert!(e.plugin_layers().unwrap().is_empty());
         assert!(e.drafts().is_empty());
         assert_eq!(e.plugin_panel("a.b".into(), "main".into()), None);
+        assert!(e.plugin_panels().is_empty());
         assert_eq!(e.plugin_settings_schema("a.b".into()), None);
         assert_eq!(e.plugin_palette(ColourModeDto::Night).len(), 16 * 4);
         // With no host at all, plugins are "not available".

@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../plugins/plugin_widgets.dart' show PluginSwitchRow;
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
@@ -72,6 +73,11 @@ class _ChartSheetState extends State<_ChartSheet> {
   List<ChartGroupDto> _auto = const [];
   List<ChartHereDto> _here = const [];
   bool _anySwitched = false;
+
+  /// The plugin layers (Overlays rows) and the names of their plugins.
+  List<PluginLayerInfoDto> _pluginLayers = const [];
+  Map<String, String> _pluginNames = const {};
+  int _pluginGen = 0;
   final _covers = <String?, bool>{};
   late final StreamSubscription<EngineEventDto> _sub;
 
@@ -79,9 +85,17 @@ class _ChartSheetState extends State<_ChartSheet> {
   void initState() {
     super.initState();
     _read();
+    unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.chartsChanged && mounted) {
         setState(_read);
+      }
+      final k = e.plugin?.kind;
+      if (e.kind == EngineEventKind.plugins &&
+          mounted &&
+          (k == PluginEventKind.layerChanged ||
+              k == PluginEventKind.stateChanged)) {
+        unawaited(_loadPlugins());
       }
     });
   }
@@ -114,6 +128,36 @@ class _ChartSheetState extends State<_ChartSheet> {
       // Keep what is shown.
     }
     unawaited(_loadGroups());
+  }
+
+  /// The plugin layers as the engine has them; an older read that
+  /// finishes late is dropped.
+  Future<void> _loadPlugins() async {
+    final gen = ++_pluginGen;
+    try {
+      final layers = await widget.api.pluginLayers();
+      final infos = await widget.api.plugins();
+      if (!mounted || gen != _pluginGen) return;
+      setState(() {
+        _pluginLayers = layers;
+        _pluginNames = {for (final i in infos) i.id: i.name};
+      });
+    } on BridgeError {
+      // Keep what is shown.
+    }
+  }
+
+  Future<void> _setPluginLayer(
+    PluginLayerInfoDto l,
+    bool on,
+    double opacity,
+  ) async {
+    try {
+      await widget.api.setPluginLayer(l.plugin, l.layer, on, opacity);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    await _loadPlugins();
   }
 
   /// Bumped by every [_loadGroups]; an older load that finishes late is
@@ -246,6 +290,16 @@ class _ChartSheetState extends State<_ChartSheet> {
         child: TidesLayerSwitch(prefs: widget.tidePrefs),
       ),
     );
+    for (final l in _pluginLayers) {
+      rows.add(
+        (_) => _PluginLayerRow(
+          key: Key('pluginLayerRow_${l.plugin}_${l.layer}'),
+          layer: l,
+          pluginName: _pluginNames[l.plugin],
+          onChanged: (on, opacity) => _setPluginLayer(l, on, opacity),
+        ),
+      );
+    }
     rows.add((_) => heading('Charts here'));
     if (_anySwitched) {
       rows.add(
@@ -295,6 +349,87 @@ class _ChartSheetState extends State<_ChartSheet> {
           itemBuilder: (context, i) => rows[i](context),
         ),
       ),
+    );
+  }
+}
+
+/// An Overlays row of a plugin layer: a switch with the layer's name
+/// ("(stopped)" when the plugin was stopped by a fault), and, when it is on,
+/// an opacity slider from 10% to 100%. Letting go of the slider saves it.
+class _PluginLayerRow extends StatefulWidget {
+  const _PluginLayerRow({
+    super.key,
+    required this.layer,
+    required this.pluginName,
+    required this.onChanged,
+  });
+
+  final PluginLayerInfoDto layer;
+  final String? pluginName;
+  final void Function(bool on, double opacity) onChanged;
+
+  @override
+  State<_PluginLayerRow> createState() => _PluginLayerRowState();
+}
+
+class _PluginLayerRowState extends State<_PluginLayerRow> {
+  double? _drag;
+
+  @override
+  void didUpdateWidget(_PluginLayerRow old) {
+    super.didUpdateWidget(old);
+    if (old.layer.opacity != widget.layer.opacity) _drag = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = widget.layer;
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final value = (_drag ?? l.opacity).clamp(0.1, 1.0).toDouble();
+    final pct = (value * 100).round();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+          child: PluginSwitchRow(
+            switchKey: Key('pluginLayer_${l.plugin}_${l.layer}'),
+            title: l.stopped ? '${l.name} (stopped)' : l.name,
+            detail: widget.pluginName,
+            value: l.on_,
+            onChanged: (on) => widget.onChanged(on, l.opacity),
+          ),
+        ),
+        if (l.on_)
+          Padding(
+            key: Key('pluginLayerOpacity_${l.plugin}_${l.layer}'),
+            padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+            child: SizedBox(
+              height: sizes.sheetRow,
+              child: Row(
+                children: [
+                  Text('Opacity', style: sizes.rowDetail(theme.textTheme)),
+                  Expanded(
+                    child: Slider(
+                      value: value,
+                      min: 0.1,
+                      max: 1.0,
+                      divisions: 9,
+                      label: '$pct%',
+                      onChanged: (v) => setState(() => _drag = v),
+                      onChangeEnd: (v) => widget.onChanged(true, v),
+                    ),
+                  ),
+                  SizedBox(
+                    width: sizes.tile,
+                    child: Text('$pct%', textAlign: TextAlign.end),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

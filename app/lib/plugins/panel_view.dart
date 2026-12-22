@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// A plugin's panel: the tree the engine holds, shown with Dhruva's own
+/// widgets. The tree is flattened (columns and sections vanish) into a list
+/// built lazily, so a big panel costs only what is on screen. Opens beside
+/// the chart when the screen is wide enough, else as a bottom sheet, as the
+/// tide panel does. The panel always shows the plugin's name.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../mob/mob_scope.dart';
+import '../settings/ui_prefs.dart';
+import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
+import 'panel_widgets.dart';
+
+/// Counts the node widgets built, so a test can show a big panel is lazy.
+abstract final class PanelStats {
+  @visibleForTesting
+  static int built = 0;
+}
+
+/// Whether a panel opens beside the chart on a screen [width] wide: when
+/// there is room for two panels. Else it is a bottom sheet.
+bool panelBesideChart(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= 2 * DhruvaSizes.of(context).panelWidth;
+
+class PluginPanelView extends StatefulWidget {
+  const PluginPanelView({
+    super.key,
+    required this.api,
+    required this.plugin,
+    required this.pluginName,
+    required this.panel,
+    this.title,
+    this.bearings = BearingMode.trueOnly,
+    this.onClose,
+    this.mobInHeader = false,
+    this.pickPosition,
+  });
+
+  final EngineApi api;
+  final String plugin;
+
+  /// The plugin's name, always shown in the header.
+  final String pluginName;
+  final String panel;
+
+  /// The panel's own title, when it adds to the plugin's name.
+  final String? title;
+  final BearingMode bearings;
+  final VoidCallback? onClose;
+
+  /// Only for the bottom sheet (the side panel sits beside the chart's own
+  /// MOB button).
+  final bool mobInHeader;
+
+  /// The chart's centre, for a position field.
+  final Future<LatLonDto?> Function()? pickPosition;
+
+  @override
+  State<PluginPanelView> createState() => _PluginPanelViewState();
+}
+
+class _PluginPanelViewState extends State<PluginPanelView> {
+  StreamSubscription<EngineEventDto>? _sub;
+  UiNodeDto? _tree;
+  List<UiNodeDto> _items = const [];
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.api.events().listen(_onEvent);
+    _read();
+  }
+
+  @override
+  void didUpdateWidget(PluginPanelView old) {
+    super.didUpdateWidget(old);
+    if (old.plugin != widget.plugin ||
+        old.panel != widget.panel ||
+        !identical(old.api, widget.api)) {
+      _read();
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  void _onEvent(EngineEventDto e) {
+    if (e.kind != EngineEventKind.plugins || !mounted) return;
+    final p = e.plugin;
+    if (p == null || p.plugin != widget.plugin) return;
+    if ((p.kind == PluginEventKind.panelChanged && p.panel == widget.panel) ||
+        p.kind == PluginEventKind.stateChanged) {
+      setState(_read);
+    }
+  }
+
+  void _read() {
+    try {
+      _tree = widget.api.pluginPanel(widget.plugin, widget.panel);
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+      _tree = null;
+    }
+    final t = _tree;
+    _items = t == null ? const [] : flattenPanel(t);
+  }
+
+  Future<void> _act(String node, UiActionDto a) async {
+    try {
+      await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
+      if (mounted && _error != null) setState(() => _error = null);
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  double? _magnetic(double trueDeg) {
+    try {
+      final fix = widget.api.lastFix();
+      if (fix == null) return null;
+      return widget.api.magneticBearing(fix.pos.lat, fix.pos.lon, trueDeg);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final ctx = PanelContext(
+      act: _act,
+      cancelJob: (job) => widget.api.pluginCancelJob(widget.plugin, job),
+      bearings: widget.bearings,
+      magnetic: _magnetic,
+      pickPosition: widget.pickPosition,
+    );
+    final title = widget.title;
+    final items = _items;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.gap,
+            sizes.gapSmall,
+            sizes.gapSmall,
+            0,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.pluginName,
+                      key: const Key('pluginPanelName'),
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (title != null &&
+                        title.isNotEmpty &&
+                        title != widget.pluginName)
+                      Text(title, style: theme.textTheme.titleSmall),
+                  ],
+                ),
+              ),
+              if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
+                const MobHeaderButton(),
+                SizedBox(width: sizes.gapSmall),
+              ],
+              if (widget.onClose != null)
+                IconButton(
+                  key: const Key('pluginPanelClose'),
+                  tooltip: 'Close',
+                  constraints: BoxConstraints(
+                    minWidth: sizes.tapFloor,
+                    minHeight: sizes.tapFloor,
+                  ),
+                  icon: const Icon(Icons.close),
+                  onPressed: widget.onClose,
+                ),
+            ],
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+            child: Text(
+              _error!,
+              key: const Key('pluginPanelError'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.extension<DhruvaColors>()!.warning,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        Expanded(
+          child: _tree == null
+              ? Padding(
+                  padding: EdgeInsets.all(sizes.gap),
+                  child: Text(
+                    'Nothing to show. The plugin may be off.',
+                    style: sizes.rowDetail(theme.textTheme),
+                  ),
+                )
+              : ListView.builder(
+                  padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    PanelStats.built++;
+                    final n = items[i];
+                    // A section's own row is its title: its children follow
+                    // as rows of their own.
+                    if (n.kind == UiKindDto.section) {
+                      return SectionHeading(n.label ?? '');
+                    }
+                    return buildPanelNode(n, ctx);
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The panel beside the chart: [DhruvaSizes.panelWidth] wide (at most 60% of
+/// the room), with a close button.
+class PluginSidePanel extends StatelessWidget {
+  const PluginSidePanel({
+    super.key,
+    this.availableWidth = double.infinity,
+    required this.api,
+    required this.plugin,
+    required this.pluginName,
+    required this.panel,
+    this.title,
+    required this.bearings,
+    required this.onClose,
+    this.pickPosition,
+  });
+
+  final double availableWidth;
+  final EngineApi api;
+  final String plugin;
+  final String pluginName;
+  final String panel;
+  final String? title;
+  final BearingMode bearings;
+  final VoidCallback onClose;
+  final Future<LatLonDto?> Function()? pickPosition;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).extension<DhruvaColors>()!;
+    return SizedBox(
+      key: const Key('pluginSidePanel'),
+      width: math.min(DhruvaSizes.of(context).panelWidth, 0.6 * availableWidth),
+      child: Material(
+        color: colors.panel,
+        child: PluginPanelView(
+          api: api,
+          plugin: plugin,
+          pluginName: pluginName,
+          panel: panel,
+          title: title,
+          bearings: bearings,
+          onClose: onClose,
+          pickPosition: pickPosition,
+        ),
+      ),
+    );
+  }
+}
+
+/// A panel as a bottom sheet, at most `sheetMaxScreenFraction` of the screen
+/// tall, so the strips at the top stay in view. Its header carries the MOB
+/// button, as every sheet's does.
+Future<void> showPluginPanelSheet(
+  BuildContext context, {
+  required EngineApi api,
+  required String plugin,
+  required String pluginName,
+  required String panel,
+  String? title,
+  required BearingMode bearings,
+  Future<LatLonDto?> Function()? pickPosition,
+}) {
+  final sizes = DhruvaSizes.of(context);
+  final height =
+      MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
+  return showBesideStrips<void>(
+    context: context,
+    isScrollControlled: true,
+    constraints: BoxConstraints(maxHeight: height),
+    builder: (sheet) => SizedBox(
+      key: const Key('pluginPanelSheet'),
+      height: height,
+      child: PluginPanelView(
+        api: api,
+        plugin: plugin,
+        pluginName: pluginName,
+        panel: panel,
+        title: title,
+        bearings: bearings,
+        mobInHeader: true,
+        onClose: () => Navigator.of(sheet).pop(),
+        pickPosition: pickPosition,
+      ),
+    ),
+  );
+}
