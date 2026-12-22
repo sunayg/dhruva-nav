@@ -199,7 +199,10 @@ class _AreaHeader extends StatelessWidget {
     final wgs = (we == null || wn == null) ? null : offsetText(we, wn);
     final onAdjust = this.onAdjust;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+      padding: EdgeInsets.symmetric(
+        horizontal: sizes.pagePad,
+        vertical: sizes.gapSmall,
+      ),
       child: Row(
         children: [
           Expanded(
@@ -224,7 +227,7 @@ class _AreaHeader extends StatelessWidget {
             ),
           ),
           if (onAdjust != null) ...[
-            const SizedBox(width: 8),
+            SizedBox(width: sizes.gapSmall),
             OutlinedButton(
               style: OutlinedButton.styleFrom(
                 // Desktop density must not shrink the tap target.

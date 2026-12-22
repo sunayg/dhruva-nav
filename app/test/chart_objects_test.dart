@@ -577,6 +577,45 @@ void main() {
           expect(find.textContaining('Position adjusted'), findsNWidgets(3));
         });
 
+        testWidgets('rounding_edges_$name', (tester) async {
+          asLinux();
+          const up = Cm93AreaDto(
+            key: 'r1',
+            label: 'D 1',
+            scale: 100000,
+            year: 2015,
+            eastM: -0.4,
+            northM: 0.5,
+          );
+          const none = Cm93AreaDto(
+            key: 'r2',
+            label: 'E 2',
+            scale: 50000,
+            year: 2015,
+            eastM: -0.4,
+            northM: -0.4,
+          );
+          const objs = [
+            ChartObjectDto(
+              classAcronym: 'A',
+              className: 'A',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 0,
+            ),
+            ChartObjectDto(
+              classAcronym: 'B',
+              className: 'B',
+              prim: 'point',
+              attributes: [],
+              areaIndex: 1,
+            ),
+          ];
+          await pumpSheet(tester, objs, [up, none]);
+          expect(find.text('Position adjusted by you: 1 m N'), findsOneWidget);
+          expect(find.textContaining('Position adjusted'), findsOneWidget);
+        });
+
         testWidgets('wgs_shift_row_$name', (tester) async {
           asLinux();
           await pumpSheet(tester, [wreck, rock], [area1, area2]);

@@ -8,6 +8,7 @@ import 'package:dhruva/settings/charts_list_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -24,6 +25,9 @@ ChartInfoDto cm93Set(String folder, int adjusted) => ChartInfoDto(
   scale: 4294967294,
   adjustedAreas: adjusted,
 );
+
+const longName =
+    'CM93: a_cm93_set_folder_with_a_really_very_long_name_that_cannot_fit_a_phone_row';
 
 void main() {
   late FakeEngineApi api;
@@ -46,6 +50,7 @@ void main() {
             cm93Set('none', 0),
             cm93Set('one', 1),
             cm93Set('three', 3),
+            cm93Set(longName.substring(6), 12),
           ];
           tester.view.physicalSize = view;
           tester.view.devicePixelRatio = 1;
@@ -58,13 +63,27 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 100));
 
-          expect(find.text('CM93: none'), findsOneWidget);
-          // Kind, with no scale.
-          expect(find.text('CM93 (not official)'), findsNWidgets(3));
+          // The name is never cut or changed.
+          for (final n in ['none', 'one', 'three']) {
+            expect(find.text('CM93: $n'), findsOneWidget);
+          }
+          expect(find.text(longName), findsOneWidget);
           expect(find.textContaining('1:'), findsNothing);
-          expect(find.textContaining('adjusted'), findsNWidgets(2));
-          expect(find.text('CM93: one — 1 area adjusted'), findsOneWidget);
-          expect(find.text('CM93: three — 3 areas adjusted'), findsOneWidget);
+          // The count rides on the kind line.
+          expect(find.text('CM93 (not official)'), findsWidgets);
+          for (final t in [
+            ' · 1 adjusted',
+            ' · 3 adjusted',
+            ' · 12 adjusted',
+          ]) {
+            final f = find.text(t);
+            expect(f, findsOneWidget, reason: t);
+            final para = tester.renderObject<RenderParagraph>(f);
+            expect(para.didExceedMaxLines, isFalse, reason: t);
+            expect(tester.getSize(f).width, greaterThan(0), reason: t);
+          }
+          expect(find.bySemanticsLabel(RegExp(r'3 areas adjusted')), findsOne);
+          expect(find.bySemanticsLabel(RegExp(r'1 area adjusted')), findsOne);
           expect(tester.takeException(), isNull);
         });
       }
