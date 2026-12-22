@@ -158,8 +158,10 @@ impl SafetyStore {
     }
 
     /// True until `meta.migrated` is set (by the split from the main file).
-    pub fn is_new(&self) -> bool {
-        !matches!(self.meta("migrated"), Ok(Some(_)))
+    /// A read error is an error, not "new": "new" makes the split copy keys
+    /// from main, which could bring back old state.
+    pub fn is_new(&self) -> Result<bool> {
+        Ok(self.meta("migrated")?.is_none())
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>> {
@@ -273,7 +275,9 @@ pub(crate) fn keep_bad(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathB
         }
         n += 1;
     };
-    for suffix in ["", "-wal", "-shm"] {
+    // The main file goes last: a kill part way must not leave a stale `-wal`
+    // beside a missing main file, which SQLite could replay into a new one.
+    for suffix in ["-wal", "-shm", ""] {
         let from = dir.join(format!("{name}{suffix}"));
         let to = dir.join(format!("{base}{suffix}"));
         match std::fs::rename(&from, &to) {
@@ -315,7 +319,7 @@ mod tests {
             .unwrap();
         assert_eq!(sync, 2);
         assert_eq!(pragma(&p, "user_version"), 1);
-        assert!(s.is_new());
+        assert!(s.is_new().unwrap());
         assert!(s.meta("store_id").unwrap().is_some());
         let timeout: i64 = s
             .conn
@@ -473,6 +477,45 @@ mod tests {
         assert_eq!(std::fs::read(wal_a).unwrap(), b"w1");
         let c = keep_bad(&p, now);
         assert!(c.is_err(), "no file left to move");
+    }
+
+    #[test]
+    fn is_new_reports_a_read_error() {
+        let d = dir();
+        let p = d.path().join(SAFETY_FILE);
+        let s = SafetyStore::open(&p).unwrap();
+        assert!(s.is_new().unwrap());
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("DROP TABLE meta")
+            .unwrap();
+        assert!(s.is_new().is_err(), "an unreadable meta is not 'new'");
+    }
+
+    #[test]
+    fn keep_bad_moves_wal_and_shm_before_main() {
+        let d = dir();
+        let p = d.path().join(SAFETY_FILE);
+        let now = Utc::now();
+        for (suffix, body) in [("", "m"), ("-wal", "w"), ("-shm", "s")] {
+            std::fs::write(d.path().join(format!("{SAFETY_FILE}{suffix}")), body).unwrap();
+        }
+        let a = keep_bad(&p, now).unwrap();
+        for (suffix, body) in [("", "m"), ("-wal", "w"), ("-shm", "s")] {
+            assert!(!d.path().join(format!("{SAFETY_FILE}{suffix}")).exists());
+            let moved = PathBuf::from(format!("{}{suffix}", a.display()));
+            assert_eq!(std::fs::read(moved).unwrap(), body.as_bytes());
+        }
+        // A kill after the side files moved must leave no stale `-wal`
+        // beside the main file. With no main file the call fails, but the
+        // side files have been moved first.
+        let d2 = dir();
+        let p2 = d2.path().join(SAFETY_FILE);
+        std::fs::write(d2.path().join(format!("{SAFETY_FILE}-wal")), "w").unwrap();
+        std::fs::write(d2.path().join(format!("{SAFETY_FILE}-shm")), "s").unwrap();
+        assert!(keep_bad(&p2, now).is_err());
+        assert!(!d2.path().join(format!("{SAFETY_FILE}-wal")).exists());
+        assert!(!d2.path().join(format!("{SAFETY_FILE}-shm")).exists());
     }
 
     #[test]

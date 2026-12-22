@@ -10,6 +10,8 @@ mod mob_sidecar;
 pub mod model;
 pub mod position;
 #[allow(dead_code)] // the engine starts using it in a later task
+mod safety_split;
+#[allow(dead_code)] // the engine starts using it in a later task
 mod safety_store;
 pub(crate) mod signal;
 pub mod store;

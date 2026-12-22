@@ -14,12 +14,18 @@ use crate::model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
     TrackPoint, TrackSummary, Waypoint,
 };
-use crate::safety_store::SAFETY_BUSY_TIMEOUT;
+use crate::safety_store::{SAFETY_BUSY_TIMEOUT, is_safety_key};
 
 type Result<T> = std::result::Result<T, EngineError>;
 
-/// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 4;
+/// The newest schema version this build accepts (`PRAGMA user_version`).
+/// Version 5 means "the safety keys moved out"; only the split writes it.
+const SCHEMA_VERSION: i64 = 5;
+/// The setting that pairs this file with a safety store.
+const SAFETY_STORE_ID_SETTING: &str = "safety_store_id";
+/// The newest version of the tables. `migrate` builds up to here and never
+/// writes 5.
+const TABLES_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE waypoints (
@@ -415,9 +421,9 @@ impl Store {
             tx.execute_batch(SCHEMA_V3)?;
             tx.pragma_update(None, "user_version", 3)?;
         }
-        if version < 4 {
+        if version < TABLES_VERSION {
             tx.execute_batch(SCHEMA_V4)?;
-            tx.pragma_update(None, "user_version", 4)?;
+            tx.pragma_update(None, "user_version", TABLES_VERSION)?;
         }
         tx.commit()?;
         Ok(())
@@ -1389,6 +1395,67 @@ impl Store {
 
     // Settings.
 
+    /// `PRAGMA user_version`: 4 is the tables, 5 is "safety keys moved out".
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+
+    /// Every settings row whose key lives in the safety store.
+    pub(crate) fn safety_keys(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (k, v) = row?;
+            if is_safety_key(&k) {
+                out.push((k, v));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The id of the safety store this file is paired with, if any.
+    pub(crate) fn safety_store_id(&self) -> Result<Option<Uuid>> {
+        self.get_setting(SAFETY_STORE_ID_SETTING)?
+            .map(|s| parse_uuid(&s))
+            .transpose()
+    }
+
+    /// Delete every safety key, pair with `store_id` and set the version to
+    /// 5, in one IMMEDIATE transaction. Safe to repeat.
+    pub(crate) fn finish_safety_split(&mut self, store_id: Uuid) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let keys: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT key FROM settings")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut keys = Vec::new();
+            for row in rows {
+                let k = row?;
+                if is_safety_key(&k) {
+                    keys.push(k);
+                }
+            }
+            keys
+        };
+        for k in keys {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [k])?;
+        }
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![SAFETY_STORE_ID_SETTING, store_id.to_string()],
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -2112,14 +2179,60 @@ mod tests {
     }
 
     #[test]
-    fn rejects_newer_schema() {
+    fn version_6_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.db");
         drop(Store::open(&path).unwrap());
         let c = rusqlite::Connection::open(&path).unwrap();
-        c.pragma_update(None, "user_version", 99).unwrap();
+        c.pragma_update(None, "user_version", 6).unwrap();
         drop(c);
         assert!(matches!(Store::open(&path), Err(EngineError::Store(_))));
+    }
+
+    #[test]
+    fn version_5_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        drop(Store::open(&path).unwrap());
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.pragma_update(None, "user_version", 5).unwrap();
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 5);
+    }
+
+    #[test]
+    fn migrate_never_writes_5() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        drop(s);
+        // Reopening a version 4 file leaves it at 4, too.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        // And an old v3 file is brought to 4, not 5.
+        let p3 = dir.path().join("v3.db");
+        v3_file(&p3, 2);
+        let s = Store::open(&p3).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+    }
+
+    #[test]
+    fn finish_safety_split_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("x.db")).unwrap();
+        s.set_setting("anchor", "a").unwrap();
+        s.set_setting("mob_unreadable_7", "u").unwrap();
+        s.set_setting("variation", "v").unwrap();
+        assert_eq!(s.safety_keys().unwrap().len(), 2);
+        let id = Uuid::new_v4();
+        s.finish_safety_split(id).unwrap();
+        s.finish_safety_split(id).unwrap();
+        assert!(s.safety_keys().unwrap().is_empty());
+        assert_eq!(s.get_setting("variation").unwrap().as_deref(), Some("v"));
+        assert_eq!(s.safety_store_id().unwrap(), Some(id));
+        assert_eq!(s.schema_version().unwrap(), 5);
     }
 
     // Schema v4.
