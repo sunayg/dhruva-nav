@@ -40,6 +40,9 @@ open class PluginHostService : Service() {
         /** App to host (tests only): end this process with SIGKILL, like the system would. */
         const val MSG_SELF_KILL = 3
 
+        /** App to host: report this process's resident memory. */
+        const val MSG_MEMORY = 4
+
         /** Host to app: the answer to the message that carried `replyTo`. */
         const val MSG_REPLY = 100
 
@@ -112,12 +115,21 @@ open class PluginHostService : Service() {
                     reply(m, out)
                 }
                 MSG_PROBE_NET -> reply(m, Bundle().apply { putBoolean("connected", reachesNetwork()) })
+                MSG_MEMORY -> reply(m, Bundle().apply { putLong("rss_bytes", residentBytes()) })
                 MSG_SELF_KILL -> Os.kill(Os.getpid(), OsConstants.SIGKILL)
             }
         } catch (_: Throwable) {
             // A message must never take the host service down by itself.
         }
         return true
+    }
+
+    /** Resident set of this process in bytes (statm: pages), or -1. */
+    private fun residentBytes(): Long = try {
+        val pages = java.io.File("/proc/self/statm").readText().trim().split(' ')[1].toLong()
+        pages * Os.sysconf(OsConstants._SC_PAGESIZE)
+    } catch (_: Throwable) {
+        -1L
     }
 
     /** True if this process can open a TCP connection to anywhere (it must not). */

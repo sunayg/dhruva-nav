@@ -29,6 +29,32 @@ pub const EXIT_STUCK: i32 = 4;
 /// What `probeJit` returns when the device cannot run generated code.
 pub const PROBE_FAILED: i32 = 3;
 
+/// A line where it can be seen: logcat on Android (a service's stderr goes
+/// nowhere), stderr elsewhere.
+fn log_line(text: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                prio: libc::c_int,
+                tag: *const libc::c_char,
+                text: *const libc::c_char,
+            ) -> libc::c_int;
+        }
+        const ANDROID_LOG_WARN: libc::c_int = 5;
+        let line: String = text.chars().filter(|c| *c != '\0').collect();
+        if let Ok(c) = std::ffi::CString::new(line) {
+            // SAFETY: both strings are valid and NUL-terminated.
+            unsafe {
+                __android_log_write(ANDROID_LOG_WARN, c"dhruva-plugin-host".as_ptr(), c.as_ptr())
+            };
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("dhruva-plugin-host: {text}");
+}
+
 /// Serve the engine on `fd` (takes ownership) until it ends. The code is for
 /// the service to exit with.
 pub fn serve_fd(fd: i32) -> i32 {
@@ -42,7 +68,7 @@ pub fn serve_fd(fd: i32) -> i32 {
     // an isolated service has no network permission in any case, and the
     // filter only stands behind that.
     if let Err(e) = deny_ip_sockets(true) {
-        eprintln!("dhruva-plugin-host: no network filter: {e}");
+        log_line(&format!("no network filter: {e}"));
     }
     // Best effort: a failure only means normal priority.
     // SAFETY: plain system call with valid arguments.
@@ -53,7 +79,7 @@ pub fn serve_fd(fd: i32) -> i32 {
         Ok(()) => EXIT_OK,
         Err(HostExit::Stuck) => EXIT_STUCK,
         Err(e) => {
-            eprintln!("dhruva-plugin-host: {e}");
+            log_line(&e.to_string());
             EXIT_FAILED
         }
     }

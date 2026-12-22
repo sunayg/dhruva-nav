@@ -22,7 +22,7 @@ import android.system.OsConstants
 import java.io.FileDescriptor
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -155,9 +155,14 @@ object PluginHostShim {
         dead: () -> Boolean,
     ): Bundle? {
         if (svc == null) return null
-        val replies = LinkedBlockingQueue<Bundle>()
+        // The host holds our reply Messenger and could send to it as often as
+        // it likes. Only the FIRST reply is taken (a queue of one); every
+        // later message is dropped without its data being read, and once this
+        // call is over the handler ignores everything.
+        val reply = ArrayBlockingQueue<Bundle>(1)
+        val open = AtomicBoolean(true)
         val handler = Handler(replyThread.looper) { m ->
-            replies.add(m.data)
+            if (open.compareAndSet(true, false)) reply.offer(Bundle(m.data))
             true
         }
         val m = Message.obtain(null, what)
@@ -166,13 +171,18 @@ object PluginHostShim {
         try {
             svc.send(m)
         } catch (_: Throwable) {
+            open.set(false)
             return null
         }
-        val end = SystemClock.elapsedRealtime() + waitMs
-        while (!dead() && SystemClock.elapsedRealtime() < end) {
-            replies.poll(50, TimeUnit.MILLISECONDS)?.let { return it }
+        try {
+            val end = SystemClock.elapsedRealtime() + waitMs
+            while (!dead() && SystemClock.elapsedRealtime() < end) {
+                reply.poll(50, TimeUnit.MILLISECONDS)?.let { return it }
+            }
+            return reply.poll()
+        } finally {
+            open.set(false)
         }
-        return replies.poll()
     }
 
     /**
@@ -203,6 +213,7 @@ object PluginHostShim {
             false
         }
         if (!ok || !c.connected.await(BIND_TIMEOUT_S, TimeUnit.SECONDS) || c.service == null) {
+            c.killedByUs = true
             c.release()
             return -1
         }
@@ -288,7 +299,11 @@ object PluginHostShim {
     /** From `ApplicationExitInfo` to our code. */
     internal fun mapExitInfo(reason: Int, status: Int): Int = when (reason) {
         ApplicationExitInfo.REASON_EXIT_SELF ->
-            if (status == HOST_STUCK_EXIT) EXIT_STUCK else EXIT_UNKNOWN
+            when (status) {
+                0 -> EXIT_UNKNOWN
+                HOST_STUCK_EXIT -> EXIT_STUCK
+                else -> EXIT_CRASHED // the host failed (a Rust error), as on Linux
+            }
         // SIGKILL is the system's (low memory killer), other signals are ours.
         ApplicationExitInfo.REASON_SIGNALED ->
             if (status == OsConstants.SIGKILL) EXIT_KILLED_BY_SYSTEM else EXIT_CRASHED
@@ -347,6 +362,32 @@ object PluginHostShim {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /** Process id of the running host of `kind`, or -1. */
+    @JvmStatic
+    fun pid(kind: Int): Int = try {
+        val c = synchronized(lock) { current.getOrNull(kind) }
+        if (c == null || c.died.count == 0L) -1 else c.pid
+    } catch (_: Throwable) {
+        -1
+    }
+
+    /**
+     * Resident memory of the running host of `kind` in bytes, or -1 if it is
+     * not known. The host reports its own (an isolated process's /proc entry
+     * is hidden from the app), so this asks it; the answer is one Long and
+     * a late or repeated reply is dropped (see [ask]).
+     */
+    @JvmStatic
+    fun memory(kind: Int): Long = try {
+        val c = synchronized(lock) { current.getOrNull(kind) }
+        val r = if (c == null) null else ask(
+            c.service, PluginHostService.MSG_MEMORY, Bundle(), 2_000,
+        ) { c.died.count == 0L }
+        r?.getLong("rss_bytes", -1L) ?: -1L
+    } catch (_: Throwable) {
+        -1L
     }
 
     // ------------------------------------------------------------ test hooks

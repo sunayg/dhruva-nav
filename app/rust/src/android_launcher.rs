@@ -23,7 +23,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 
-use dhruva_engine::plugins::{ExitReason, HostConn, HostKind, HostLauncher};
+use dhruva_engine::plugins::{ExitReason, HostConn, HostKind, HostLauncher, HostMemory};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 
@@ -58,6 +58,20 @@ pub(crate) fn exit_reason_from_code(code: i32) -> ExitReason {
         4 => ExitReason::KilledByUs,
         _ => ExitReason::Unknown,
     }
+}
+
+/// `PluginHostShim.pid`: a process id, or -1 (none, or not running).
+pub(crate) fn pid_from_jni(pid: i32) -> Option<u32> {
+    u32::try_from(pid).ok().filter(|p| *p > 0)
+}
+
+/// `PluginHostShim.memory`: the host's resident bytes, or -1 (not known).
+/// The host reports its own total only; there is no figure per plugin.
+pub(crate) fn memory_from_jni(bytes: i64) -> Option<HostMemory> {
+    u64::try_from(bytes).ok().map(|total_bytes| HostMemory {
+        total_bytes,
+        per_plugin: Vec::new(),
+    })
 }
 
 fn kind_code(kind: HostKind) -> i32 {
@@ -118,7 +132,10 @@ impl HostLauncher for AndroidLauncher {
         // SAFETY: the shim detached this descriptor for us: it is open, ours,
         // and nothing else in this process uses it.
         let stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        Ok(HostConn { stream, pid: None })
+        let pid = call_int("pid", "(I)I", &[JValue::Int(kind_code(kind))])
+            .ok()
+            .and_then(pid_from_jni);
+        Ok(HostConn { stream, pid })
     }
 
     fn kill(&self, kind: HostKind) {
@@ -132,6 +149,15 @@ impl HostLauncher for AndroidLauncher {
         call_int("exitReason", "(I)I", &[JValue::Int(kind_code(kind))])
             .map(exit_reason_from_code)
             .unwrap_or(ExitReason::Unknown)
+    }
+
+    fn memory(&self, kind: HostKind) -> Option<HostMemory> {
+        let bytes = with_env(|env, shim| {
+            env.call_static_method(shim, "memory", "(I)J", &[JValue::Int(kind_code(kind))])?
+                .j()
+        })
+        .ok()?;
+        memory_from_jni(bytes)
     }
 
     fn check_jit(&self) -> Result<(), String> {
@@ -168,11 +194,24 @@ mod tests {
     }
 
     #[test]
+    fn pid_and_memory_from_the_shim() {
+        assert_eq!(pid_from_jni(4242), Some(4242));
+        assert_eq!(pid_from_jni(0), None);
+        assert_eq!(pid_from_jni(-1), None);
+        let m = memory_from_jni(300 * 1024 * 1024).unwrap();
+        assert_eq!(m.total_bytes, 300 * 1024 * 1024);
+        assert!(m.per_plugin.is_empty());
+        assert_eq!(memory_from_jni(-1), None);
+        assert_eq!(memory_from_jni(i64::MIN), None);
+    }
+
+    #[test]
     fn without_the_glue_nothing_starts_and_nothing_panics() {
         let l = AndroidLauncher::new();
         assert!(l.launch(HostKind::Gpl).is_err());
         l.kill(HostKind::Gpl);
         assert_eq!(l.exit_reason(HostKind::Other), ExitReason::Unknown);
+        assert_eq!(l.memory(HostKind::Gpl), None);
         let why = l.check_jit().unwrap_err();
         assert!(why.contains("glue"), "{why}");
     }
