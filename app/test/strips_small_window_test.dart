@@ -89,9 +89,10 @@ void main() {
             );
             api.simulating.value = true;
             api.s52RestoreErrorText = 'Saved depths could not be read.';
-            if (set == _Set.restored)
+            if (set == _Set.restored) {
               api.restoreError =
                   'The saved anchor could not be read: the file is damaged.';
+            }
             tester.view.physicalSize = const Size(800, 1200);
             tester.view.devicePixelRatio = 1;
             addTearDown(tester.view.reset);
