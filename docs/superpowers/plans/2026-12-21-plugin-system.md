@@ -641,6 +641,16 @@ G17, `chart-query` (WIT only; the service is stage 5), per routing §6.1 and §1
 
 - [ ] **Step 1: Failing tests:** `route_draft_keeps_point_names_notes_and_etas`, `route_draft_eta_out_of_range_refused`, `route_draft_hash_covers_names_notes_and_etas`, `old_route_data_draft_still_works`, widget `draft_sheet_shows_point_etas_in_local_time` (both sizes, Night: no white). **Step 2–4.** **Step 5: Commit** `Plugins: route drafts with named points and ETAs`.
 
+### Task 27: Updates ask again for more memory or storage; the Android memory cap holds (before 1.0)
+
+From the Task 20 review, ruled before 1.0 by the coordinator (2026-12-23). Consent rule: an update never gets more than the user agreed to without asking.
+
+**Files:** `crates/dhruva-engine/src/plugins/install.rs` (the update comparison), the install screen (`app/lib/plugins/install_screen.dart`), `crates/dhruva-plugin-host` (Android limits), spec §6.2/§8.3, `docs/plugins/writing-a-plugin.md`.
+
+**Interfaces — Produces:** the install offer's "what is new" covers every grant, not only permissions and hosts: a higher `memory` or `storage` limit, a new permission, a new host, or any other manifest field that widens what the plugin may do is listed as new and needs Install pressed again (an update with no widening still installs as today). Android: the 512 MiB per-plugin memory cap is enforced where the plugin runs (Wasmtime `StoreLimits` in the host, the same path as Linux) and tested; if a part of it cannot hold on Android, spec §6.2 says plainly what holds instead (per-plugin `StoreLimits`, the host's ¼-RAM check, the low-memory killer).
+
+- [ ] **Step 1: Failing tests:** `update_raising_memory_asks_again`, `update_raising_storage_asks_again`, `update_with_no_widening_installs_without_asking`, widget `update shows higher memory and storage as new` (both sizes, Night: no white), host `per_plugin_memory_cap_holds_on_android_config` (the Android `HostConfig` path, run on Linux). **Step 2–4.** **Step 5: Commit** `Plugins: updates ask again for more memory or storage`; update the guide to the new behaviour.
+
 ---
 
 ## Self-review notes
