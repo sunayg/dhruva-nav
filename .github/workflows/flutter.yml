@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  app:
+  build:
     runs-on: ubuntu-latest
     # A hung step must fail the run, not hold a runner for 6 hours. Loose:
     # the job also builds the Rust engine for three Android ABIs.
@@ -22,6 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-ndk --locked
       - uses: actions/setup-java@v4
         with:
@@ -42,10 +43,48 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.50.3
+          cache: true
       - run: flutter pub get
       - run: flutter analyze
-      # One test file at a time: in parallel the widget tests hang.
-      - run: flutter test -j 1
-        timeout-minutes: 20
       - run: flutter build linux
       - run: flutter build apk --debug
+
+  test:
+    # The tests use FakeEngineApi, so they need no Rust, Java or Android.
+    name: test (shard ${{ matrix.shard }} of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - run: flutter pub get
+      # One test file at a time (-j 1): in parallel the widget tests hang.
+      # The three shards together run every test once.
+      - run: flutter test -j 1 --total-shards 3 --shard-index ${{ matrix.shard }} --reporter expanded
+        timeout-minutes: 20
+
+  app:
+    # The one status to wait for: green only when the build and every test
+    # shard passed. Keep this name; it is what the merge waits on.
+    if: ${{ always() }}
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All Flutter jobs passed
+        run: |
+          echo "build: ${{ needs.build.result }}"
+          echo "test:  ${{ needs.test.result }}"
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.test.result }}" = success
