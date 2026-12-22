@@ -1697,6 +1697,13 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     final inset = SideStripsScope.maybeOf(context);
     inset?.value = 0;
     final theme = Theme.of(context);
+    // What the strips' own SafeArea takes inside their room.
+    final pad = MediaQuery.paddingOf(context);
+    final stripsPad = strips.isEmpty
+        ? 0.0
+        : beside
+        ? pad.top
+        : (simulating ? 0.0 : pad.top);
     final Widget top;
     if (strips.isEmpty) {
       top = const SizedBox.shrink();
@@ -1707,6 +1714,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         color: theme.scaffoldBackgroundColor,
         child: SafeArea(
           right: false,
+          // The instruments under the column take the bottom inset.
+          bottom: false,
           child: FitWidth(
             minWidth: sizes.sideStripWidth,
             maxWidth: pageWidth - left - sizes.sideChartFloor,
@@ -1758,8 +1767,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         beside: beside,
         // Measured from the real layout; the theme's number until then.
         floor: _floor ?? sizes.instrumentFloor,
-        minInstruments: sizes.instrumentFloor,
-        tallest: _tallest ?? 0,
+        minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
+        tallest: (_tallest ?? 0) + stripsPad,
         hasStrips: strips.isNotEmpty,
       ),
       children: [
@@ -1787,7 +1796,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
               measure: (box) => wrapRowsHeight(
                 box,
                 InstrumentStrip.firstRowCells - 1,
-                sizes.instrumentPadV,
+                sizes.instrumentPadV + MediaQuery.paddingOf(context).bottom,
               ),
               onMeasured: (v) {
                 if (mounted && _floor != v) setState(() => _floor = v);
@@ -1798,10 +1807,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         ),
       ],
     );
-    // Beside, under a short strip column there is only the app's colour.
-    return beside
-        ? ColoredBox(color: theme.scaffoldBackgroundColor, child: layout)
-        : layout;
+    // The same wrapper in both orientations, so turning the phone keeps the
+    // page's state. Beside, under a short strip column it is the only colour.
+    return ColoredBox(color: theme.scaffoldBackgroundColor, child: layout);
   }
 
   Widget _tallestProbe(Widget column) => MeasureProbe(
@@ -1842,7 +1850,8 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
   void performLayout(Size size) {
     final w = size.width;
     final h = size.height;
-    // Never so much that not even the least of the instruments shows.
+    // The strips win, but leave a sliver (and the bottom inset) for the
+    // instruments, so they are still there to scroll to.
     final stripRoom = hasStrips
         ? math.max(
             0.0,

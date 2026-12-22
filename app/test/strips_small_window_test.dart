@@ -167,6 +167,17 @@ void main() {
               await tester.pump(const Duration(milliseconds: 100));
               await tester.tap(find.byKey(const Key('mobChartButton')));
               tester.view.physicalSize = view;
+              if (!linux && view.width < view.height) {
+                // Android's status bar and 3-button navigation bar.
+                tester.view.padding = const FakeViewPadding(
+                  top: 24,
+                  bottom: 48,
+                );
+                tester.view.viewPadding = const FakeViewPadding(
+                  top: 24,
+                  bottom: 48,
+                );
+              }
               await tester.pumpAndSettle();
               await tester.pump();
               expect(tester.takeException(), isNull);
@@ -277,6 +288,7 @@ void main() {
               // not covered, or else the strips took the room they need to
               // be whole: the strips win, never the other way round.
               final screen = Offset.zero & view;
+              final inset = !linux && !beside ? 48.0 : 0.0;
               var instWhole = true;
               for (final k in ['sogValue', 'cogValue', 'cogValueMag']) {
                 final f = find.byKey(Key(k));
@@ -286,7 +298,7 @@ void main() {
                 expect(f, findsOneWidget, reason: k);
                 final r = tester.getRect(f);
                 if (!screen.contains(r.topLeft) ||
-                    r.bottom > view.height + 0.5 ||
+                    r.bottom > view.height - inset + 0.5 ||
                     f.hitTestable().evaluate().isEmpty ||
                     r.top < (beside ? 0 : port.bottom) - 0.5) {
                   instWhole = false;
@@ -316,4 +328,40 @@ void main() {
       }
     }
   }
+
+  testWidgets('turning the phone keeps the chart page\'s state', (
+    tester,
+  ) async {
+    api.boat = true;
+    api.setDataStoreError(_broken);
+    tester.view.physicalSize = const Size(400, 500);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(
+        api: api,
+        alarmService: FakeAlarmService(),
+        alarmPlayer: FakeAlarmPlayer(),
+        initialInstrumentsFolded: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    ScaffoldState page() => tester.state<ScaffoldState>(
+      find
+          .ancestor(
+            of: find.byKey(const Key('menuButton')),
+            matching: find.byType(Scaffold),
+          )
+          .first,
+    );
+    final before = page();
+    tester.view.physicalSize = const Size(640, 360);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sideStrips')), findsOneWidget);
+    expect(identical(page(), before), isTrue);
+    tester.view.physicalSize = const Size(400, 500);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('topStrips')), findsOneWidget);
+    expect(identical(page(), before), isTrue);
+  });
 }
