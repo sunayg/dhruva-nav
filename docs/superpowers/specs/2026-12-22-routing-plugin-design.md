@@ -56,7 +56,9 @@ A skipper, **under sail or under power** (§5.2), can:
 3. read the result (arrival time, the route, wind and waves along it, and
    which legs were checked against chart depths) and step through it with
    the time bar;
-4. save the best route as a **draft**, approve it, and then use it as any
+4. plan a **trip of several legs** with stops (a night in harbour, a
+   stay at anchor) and via points, over several days (§8.5);
+5. save the best route as a **draft**, approve it, and then use it as any
    other saved route.
 
 Not in 1.0 (each is its own later decision, §3.4): climatology,
@@ -555,6 +557,8 @@ The routing panel (stage 4 widgets; both sizes):
   chart; **End**: a mark or a point; or **"Along route"**: the first and
   last points of a saved route (the route itself is not followed, as in
   the classic plugin).
+- **Stops and via points** (§8.5): Add stop, Add via point, each a mark
+  or a point on the chart, in order between start and end.
 - **Departure**: date and time, default now.
 - **Boat**: sail (the chosen polar or boat file, with Open… and the polar
   view) or power (the power profile, §5.2, with its tables shown as
@@ -605,11 +609,60 @@ The routing panel (stage 4 widgets; both sizes):
   Dismiss. **On Approve it is a saved route, nothing more.** Activating
   it is the normal, separate step.
 - Per-point times are kept in the plugin's own result file until a route
-  draft can carry them (G7, after 1.0).
+  draft can carry them (G7).
 - Routing never proposes activating a route, even after stage 6 adds that
   draft kind (my call).
 
-### 8.5 The last result
+### 8.5 Trips with several legs, stops and via points
+
+**From the user (2026-12-23):** a trip is often several days and several
+legs, with stops on the way. **Decided by the user, 2026-12-23:** stops
+and via points in 1.0; choosing the stops automatically comes later.
+
+- **A stop** is a mark or a point with either a **stay** ("12 h") or a
+  **departure time** ("leave Wed 07:00", picked with the date-time
+  widget, shown in the user's time zone). If the boat arrives after that
+  time, it leaves on arrival and the result says "Arrived at Horta after
+  the planned 07:00 departure".
+- **A via point** is a point to pass through without stopping: a channel
+  mouth, a headland to round, the start of a traffic lane. It is a stop
+  with no stay.
+- **Each leg is routed in turn**: leg 2 starts at the stop at leg 1's
+  arrival time plus the stay (or at the departure time). Each leg is a
+  normal run, with its own isochrones, adaptive step (§3.3) and safety
+  check (§6). Routing each leg for the earliest arrival is right as long
+  as arriving early never hurts, which holds when the boat may wait at the
+  stop; with a fixed stay it is close enough for planning (my call).
+- **Night:** the result warns for any arrival or departure in the dark
+  ("Arrives at Ponta Delgada 23:40, after dark"), with sun times worked
+  out in the plugin (the classic plugin has a sun calculator for its
+  night efficiency already). It does not change the route.
+- **The forecast runs out:** legs past the end of the forecast are not
+  routed; the result says "Legs 3 and 4 are past the end of the forecast
+  (Fri 06:00)" and shows the ones that were.
+- **Progress** names the leg: "Leg 2 of 4: Wed 14:00, 38 nm to go".
+  Cancel keeps the legs done so far.
+- **Memory:** only the leg being routed keeps all its isochrones; legs
+  done keep their route and their isochrones thinned to at most 500
+  points each, so a trip costs little more than its longest leg (my
+  call).
+- **The result** lists the legs (from, to, leave, arrive, distance,
+  hours, worst wind and waves, fuel under power) and the stops with their
+  times, and the time bar steps through the whole trip.
+- **The draft** is **one route for the whole trip** (my call), named
+  "Weather route to <End>, 3 legs, <date>", with every stop and via point
+  kept as a route point. The note lists the stops and times as far as 300
+  characters allow; the panel has them all. "Save each leg as a route"
+  makes one draft per leg instead ("Leg 2: Horta to Ponta Delgada, Wed
+  07:00"). A stop point cannot be named in the draft until G7, which this
+  makes worth having in 1.0 (§12.2).
+
+Later (not in 1.0): **choosing the stops automatically** ("sail in
+daylight only, pick a harbour or anchorage each night"), which needs a
+list of places to stop and a search over them; waiting at a stop for
+better weather ("leave when the wind drops below 20 kn").
+
+### 8.6 The last result
 
 The last run (inputs and result) is kept in the plugin's folder, so it is
 still there after a restart, marked with its age. Older results are not
@@ -689,6 +742,12 @@ arrival time is distance over speed, within 0.1%; with a polar that cannot
 point higher than 45°, a dead-upwind leg tacks and is √2 longer.
 
 ### 9.4 What has no reference
+
+- **Trips** (§8.5): a two-leg trip with a 12 h stay equals two single
+  runs, the second starting 12 h after the first arrives; a departure
+  time earlier than the arrival leaves on arrival and warns; a via point
+  is passed exactly; a leg past the forecast is not routed; a night
+  arrival is warned.
 
 - **Power boats** (§5.2): a wave table that halves speed above 2 m makes
   the route skirt a band of 3 m seas when the detour is shorter than the
@@ -822,7 +881,7 @@ file is enough).
 | G17 | **`chart-query` shape before it leaves `@unstable`.** The reserved interface (stage 4 `reserved.wit`) cannot express what §6 needs, and once frozen its records and enums can't change. | (a) `check-segments` takes an options record: `min-depth-m` and `clearance-m`; (b) it returns, per segment, the class **and the first point where it failed** (`option<lat-lon>`), so the final check can say where; (c) `land-mask` becomes a **safety mask**: it takes `min-depth-m` and returns two bits a cell: `open`, `land`, `check` (a land-only mask still needs a depth check for every segment); (d) a `safety-depth-m()` call returning the chart's S-52 safety depth, so the route check and the safety contour agree; (e) the rules written in the WIT docs: worst class wins; chart datum; base-map-only water is `unknown` and its land gets at least a 2 nm clearance; the finest chart covering each part decides; at most 10,000 segments a call and a cap on mask cells (4 million) a call. | **Before the freeze** |
 | G18 | **Typed results in panels.** `ui-table` cells are strings, so a plugin must format speeds, positions and times itself, without knowing the user's units, position format or time zone; `ui-chart` has no unit for its y axis; there is no quantity for a time of day (ETA) or a short duration (tack penalty in seconds). | A `data-table` case in `ui-kind` whose cells are `number(f64, quantity)`, `time(utc-ms)`, `position(lat-lon)` or `text`; a `data-chart` case with a quantity for the y axis; `quantity` cases `time-utc`, `duration-min`, `volume-l` and `flow-l-h` (fuel, §5.2). These are new cases in Task 21's enums, so they belong in Task 21. | **Before the freeze** |
 | G20 | **A "field replaced" event.** The reserved `time-event` variant has `chart-time-changed`, `chart-time-now` and `field-dropped`; Task 21 adds `fields-changed` to `event-kind` but no event says a field was replaced by a newer run. | A `field-replaced(string)` case in `time-event` (and in the protocol), sent to plugins that read that field. | **Before the freeze** (a variant case; add it to Task 21) |
-| G7 | **Route drafts with a time per point.** `route-data` is a name and points; a weather route has an ETA at each point. | A new draft function in a new interface with a richer record (points with name, note, ETA). Until then the ETAs stay in the plugin's result and the draft note. | After 1.0 |
+| G7 | **Route drafts with names and times per point.** `route-data` is a name and points; a weather route has an ETA at each point, and a trip's stops (§8.5) should be named route points ("Horta, stop 12 h, leave Wed 07:00"). | A new draft function in a new interface with a richer record (points with name, note, ETA). Until then the ETAs and stops stay in the plugin's result and the draft note. | In 1.0 (additive; wanted for trips with stops) |
 | G11 | **One job on several instances** (departure-time optimisation, several routes at once), named in stage 4 §6.3 but not designed. | Host side; a `jobs.fan-out` call later. | After 1.0 |
 | G12 | **A plugin sets the chart time** ("Show arrival"). | `chart-time.set(utc-ms)` in a new interface; the time bar still says "not now". | After 1.0 |
 | G19 | **Long jobs while the app is in the background on Android.** A frozen host stops a run (§7.4). | The app holds a visible "Routing running · Cancel" notification while a job runs, which keeps the host out of the cached state. Engine and app only, no WIT change. | After 1.0, sooner if the spike shows runs over a minute are common |
@@ -879,6 +938,10 @@ Asked one at a time.
    wind limits, headings all round, fuel estimate with a reserve
    warning); minimum-fuel routing and motion-comfort models later.
 
+4. **Multi-leg trips** (§8.5). **Decided 2026-12-23:** stops (with a
+   stay or a departure time) and via points in 1.0, legs routed in turn,
+   night arrivals warned; choosing stops automatically later.
+
 Raised by the user on 2026-12-23 and designed in: the time step follows
 the water (§3.3), and the land check uses the finest chart on the device
 with exact shapes (§6.3).
@@ -888,7 +951,7 @@ the classic code at tag `v1.15.45.7`, not the vendor copy (§3.1); no GRIB
 reader in routing, files go through the weather plugin (§4.2); no polars
 bundled (§5); the route check uses the chart's safety depth (§6.1); the
 reference tablet and targets (§7); 256 MiB memory (§7.3); one result kept
-(§8.5).
+(§8.6).
 
 ## 16. Left to the plan
 
