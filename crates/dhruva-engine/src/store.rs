@@ -1475,19 +1475,6 @@ impl Store {
         Ok(())
     }
 
-    /// Like `set_setting`, but gives up after `SAFETY_BUSY_TIMEOUT` instead of
-    /// waiting for the normal busy timeout. For the man-overboard save,
-    /// which runs under the engine's `core` lock. The normal timeout is put
-    /// back afterwards, also when the write failed.
-    pub fn set_setting_quick(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.set_setting(key, value);
-        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            eprintln!("dhruva: could not restore the database busy timeout: {e}");
-        }
-        result
-    }
-
     /// Start a track and save its id under `key`, waiting for a busy file
     /// only `SAFETY_BUSY_TIMEOUT`, because a press starts the track with the
     /// engine's `core` lock held. The normal timeout is put back on every path.
@@ -1521,46 +1508,28 @@ impl Store {
         Ok(id)
     }
 
-    /// Save all `marks` (insert or update by id), write `extra` (a setting key
-    /// and value) if given, and delete setting `key`, in one IMMEDIATE
-    /// transaction: all happen or none.
-    pub fn clear_mob(
-        &mut self,
-        marks: &[Waypoint],
-        key: &str,
-        extra: Option<(&str, &str)>,
-    ) -> Result<()> {
+    /// Save all `marks` (insert or update by id) in one IMMEDIATE
+    /// transaction: all or none. The `mob` key itself lives in the safety
+    /// store; the engine deletes it there after this succeeds. Saving by id
+    /// makes a repeat harmless.
+    pub fn clear_mob(&mut self, marks: &[Waypoint]) -> Result<()> {
         // Under the engine's `core` lock: wait for a busy file only as
-        // long as the MOB save does. A busy failure rolls back and leaves
-        // the setting where it was.
+        // long as the MOB save does. A busy failure rolls back.
         self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
-        let result = self.clear_mob_tx(marks, key, extra);
+        let result = self.clear_mob_tx(marks);
         if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
             eprintln!("dhruva: could not restore the database busy timeout: {e}");
         }
         result
     }
 
-    fn clear_mob_tx(
-        &mut self,
-        marks: &[Waypoint],
-        key: &str,
-        extra: Option<(&str, &str)>,
-    ) -> Result<()> {
+    fn clear_mob_tx(&mut self, marks: &[Waypoint]) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for m in marks {
             upsert_waypoint(&tx, m)?;
         }
-        if let Some((k, v)) = extra {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = ?2",
-                params![k, v],
-            )?;
-        }
-        tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         tx.commit()?;
         Ok(())
     }
@@ -1954,17 +1923,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dhruva.db");
         let mut s = Store::open(&path).unwrap();
-        s.conn
-            .busy_timeout(std::time::Duration::from_millis(50))
-            .unwrap();
-        s.set_setting("mob", "{}").unwrap();
         let marks = [wp("MOB", 1.0, 2.0), wp("Pos 2", 1.1, 2.1)];
 
         // Another connection holds the write lock: nothing is written.
-        s.conn.busy_timeout(BUSY_TIMEOUT).unwrap();
         let other = lock_from_another_connection(&path);
         let t = std::time::Instant::now();
-        assert!(s.clear_mob(&marks, "mob", None).is_err());
+        assert!(s.clear_mob(&marks).is_err());
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
         other.execute_batch("ROLLBACK").unwrap();
         let ms: i64 = s
@@ -1973,7 +1937,6 @@ mod tests {
             .unwrap();
         assert_eq!(ms, 5000, "the normal timeout is back after a failure");
         assert!(s.list_waypoints().unwrap().is_empty());
-        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
 
         // A failure part way (the second mark is refused) rolls the first back.
         s.conn
@@ -1982,41 +1945,16 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;",
             )
             .unwrap();
-        assert!(s.clear_mob(&marks, "mob", None).is_err());
+        assert!(s.clear_mob(&marks).is_err());
         assert!(s.list_waypoints().unwrap().is_empty());
-        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{}"));
         s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
 
-        // Without trouble both marks are in and the setting is gone.
-        s.clear_mob(&marks, "mob", None).unwrap();
+        // Without trouble both marks are in.
+        s.clear_mob(&marks).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
-        assert_eq!(s.get_setting("mob").unwrap(), None);
         // Again: upsert by id, still two.
-        s.clear_mob(&marks, "mob", None).unwrap();
+        s.clear_mob(&marks).unwrap();
         assert_eq!(s.list_waypoints().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn clear_mob_writes_the_extra_setting_in_the_same_transaction() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open(&dir.path().join("dhruva.db")).unwrap();
-        s.set_setting("mob", "junk").unwrap();
-        let marks = [wp("MOB", 1.0, 2.0)];
-        // The extra write is refused: nothing else changes either.
-        s.conn
-            .execute_batch(
-                "CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = 'copy'
-                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-            )
-            .unwrap();
-        assert!(s.clear_mob(&marks, "mob", Some(("copy", "junk"))).is_err());
-        assert!(s.list_waypoints().unwrap().is_empty());
-        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("junk"));
-        s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
-        s.clear_mob(&marks, "mob", Some(("copy", "junk"))).unwrap();
-        assert_eq!(s.get_setting("copy").unwrap().as_deref(), Some("junk"));
-        assert_eq!(s.get_setting("mob").unwrap(), None);
-        assert_eq!(s.list_waypoints().unwrap().len(), 1);
     }
 
     #[test]
@@ -2052,27 +1990,6 @@ mod tests {
             s.append_track_point_quick(Uuid::new_v4(), p),
             Err(EngineError::NotFound)
         ));
-    }
-
-    #[test]
-    fn set_setting_quick_gives_up_fast() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dhruva.db");
-        let s = Store::open(&path).unwrap();
-        let other = lock_from_another_connection(&path);
-        let t = std::time::Instant::now();
-        assert!(s.set_setting_quick("mob", "{}").is_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
-        other.execute_batch("ROLLBACK").unwrap();
-        // The long timeout is back and the store works.
-        let ms: i64 = s
-            .conn
-            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(ms, 5000);
-        s.set_setting("mob", "{}").unwrap();
-        s.set_setting_quick("mob", "{1}").unwrap();
-        assert_eq!(s.get_setting("mob").unwrap().as_deref(), Some("{1}"));
     }
 
     #[test]

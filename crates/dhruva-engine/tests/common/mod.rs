@@ -72,3 +72,20 @@ pub fn fix_at(pos: LatLon, clock: &FakeClock) -> PositionFix {
 pub fn drain(rx: &Receiver<EngineEvent>) -> Vec<EngineEvent> {
     rx.try_iter().collect()
 }
+
+/// A data folder as the version before the safety store left it: the
+/// tables at version 4, with `anchor` and `mob` (JSON text) in the main
+/// file's settings, and no safety file. Returns the data folder
+/// (`dir/data`, as `config` uses).
+pub fn v4_folder(dir: &Path, anchor: Option<&str>, mob_json: Option<&str>) -> std::path::PathBuf {
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let store = dhruva_engine::Store::open(&data.join("dhruva.sqlite")).unwrap();
+    if let Some(a) = anchor {
+        store.set_setting("anchor", a).unwrap();
+    }
+    if let Some(m) = mob_json {
+        store.set_setting("mob", m).unwrap();
+    }
+    data
+}

@@ -538,13 +538,15 @@ fn mob_track_retried_after_busy_start() {
 
 // ---- Saving, restore and clear (Task 9) ----
 
+/// The safety file: it holds the MOB (`state` table) and its unreadable
+/// copies. These tests lock it, read it and break it, not the main file.
 fn db_path(dir: &TempDir) -> PathBuf {
-    dir.path().join("data").join("dhruva.sqlite")
+    dir.path().join("data").join("dhruva-safety.sqlite")
 }
 
 fn read_setting(dir: &TempDir, key: &str) -> Option<String> {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
-    c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+    c.query_row("SELECT value FROM state WHERE key = ?1", [key], |r| {
         r.get(0)
     })
     .optional()
@@ -554,7 +556,7 @@ fn read_setting(dir: &TempDir, key: &str) -> Option<String> {
 fn write_setting(dir: &TempDir, key: &str, value: &str) {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
     c.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+        "INSERT INTO state (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = ?2",
         rusqlite::params![key, value],
     )
@@ -564,6 +566,14 @@ fn write_setting(dir: &TempDir, key: &str, value: &str) {
 /// A second connection that holds the database's write lock.
 fn lock_db(dir: &TempDir) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    c
+}
+
+/// A second connection that holds the main data file's write lock (tracks,
+/// marks and routes live there).
+fn lock_main(dir: &TempDir) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite")).unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     c
 }
@@ -849,7 +859,7 @@ fn restore_with_bad_target_id_sounds_state_lost() {
         // kept, not overwritten).
         rusqlite::Connection::open(db_path(&dir))
             .unwrap()
-            .execute("DELETE FROM settings WHERE key LIKE 'mob_unreadable%'", [])
+            .execute("DELETE FROM state WHERE key LIKE 'mob_unreadable%'", [])
             .unwrap();
         write_setting(&dir, "mob", &text);
         let e2 = open(config(dir.path(), &clock));
@@ -978,7 +988,7 @@ fn clear_transaction_fails_no_waypoints_and_still_active() {
     let id = active(e.mark_mob()).marks[0].id;
     let saved_before = read_setting(&dir, "mob").unwrap();
     let rx = e.subscribe();
-    let lock = lock_db(&dir);
+    let lock = lock_main(&dir);
     let t = Instant::now();
     assert!(e.clear_mob().is_err());
     assert!(t.elapsed().as_secs_f64() < 1.0, "the clear waited");
@@ -1219,7 +1229,7 @@ fn refuse_copy(dir: &TempDir, on: bool) {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
     if on {
         c.execute_batch(
-            "CREATE TRIGGER refuse_copy BEFORE INSERT ON settings
+            "CREATE TRIGGER refuse_copy BEFORE INSERT ON state
              WHEN NEW.key = 'mob_unreadable'
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         )
@@ -1469,7 +1479,7 @@ fn refuse_key(dir: &TempDir, key: &str, on: bool) {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
     if on {
         c.execute_batch(&format!(
-            "CREATE TRIGGER refuse_key BEFORE INSERT ON settings
+            "CREATE TRIGGER refuse_key BEFORE INSERT ON state
              WHEN NEW.key = '{key}'
              BEGIN SELECT RAISE(ABORT, 'refused'); END;"
         ))
@@ -1540,7 +1550,7 @@ fn track_point_on_locked_db_does_not_stall_ticks() {
     e.push_fix(fix_at(dev(), &clock));
     e.arm_anchor(None, 50.0).unwrap();
     clock.advance(20);
-    let lock = lock_db(&dir);
+    let lock = lock_main(&dir);
     let t = Instant::now();
     e.push_fix(fix_at(dev2(), &clock));
     assert!(
@@ -1566,7 +1576,7 @@ fn mob_track_point_on_locked_db_does_not_stall_ticks() {
     e.mark_mob();
     let id = e.recording_track().expect("MOB track");
     clock.advance(20);
-    let lock = lock_db(&dir);
+    let lock = lock_main(&dir);
     let t = Instant::now();
     e.push_fix(fix_at(dev2(), &clock));
     assert!(
@@ -1716,35 +1726,6 @@ fn mob_press_during_a_two_second_write_lock_is_kept_and_saved_later() {
 }
 
 #[test]
-fn mob_survives_a_kill_when_the_database_never_took_it() {
-    let (dir, clock, e) = setup();
-    e.push_fix(fix_at(dev(), &clock));
-    let lock = lock_db(&dir);
-    let first = mark_of(&active(e.mark_mob()));
-    assert!(active(e.mob_state()).save_error.is_some());
-    assert_eq!(read_setting_while_locked(&dir), None);
-    // The kill: the engine goes, the database never had the MOB.
-    drop(e);
-    unlock(lock);
-    assert_eq!(read_setting(&dir, "mob"), None);
-    let e = open(config(dir.path(), &clock));
-    let a = active(e.mob_state());
-    assert_eq!(a.marks.len(), 1);
-    assert_eq!(mark_of(&a), first);
-    assert!(a.restored);
-    // The database has it now and the backup file is gone.
-    assert!(read_setting(&dir, "mob").is_some());
-    assert!(!sidecar(&dir).exists());
-    assert_eq!(a.save_error, None);
-}
-
-/// The database file read while another connection holds the lock: a read
-/// is allowed (WAL), so this is what a kill would leave.
-fn read_setting_while_locked(dir: &TempDir) -> Option<String> {
-    read_setting(dir, "mob")
-}
-
-#[test]
 fn sidecar_and_database_with_the_same_mob_give_one_mark() {
     let (dir, clock, e) = setup();
     e.push_fix(fix_at(dev(), &clock));
@@ -1797,12 +1778,31 @@ fn cleared_mob_does_not_come_back_database_path() {
 fn cleared_mob_does_not_come_back_backup_file_path() {
     let (dir, clock, e) = setup();
     e.push_fix(fix_at(dev(), &clock));
-    let lock = lock_db(&dir);
     e.mark_mob();
-    unlock(lock);
-    assert!(sidecar(&dir).exists(), "only the backup file holds it");
+    // An older version's backup file, left beside the saved MOB.
+    let json = read_setting(&dir, "mob").expect("saved");
+    std::fs::write(sidecar(&dir), json).unwrap();
     e.clear_mob().unwrap();
     assert!(!sidecar(&dir).exists());
+    let e = restart(&dir, &clock, e);
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+}
+
+#[test]
+fn clear_fails_and_mob_stays_when_the_safety_file_refuses() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    let id = active(e.mark_mob()).marks[0].id;
+    e.fail_safety_writes(true);
+    assert!(e.clear_mob().is_err());
+    assert!(active(e.mob_state()).sounding, "still active");
+    assert!(read_setting(&dir, "mob").is_some(), "still saved");
+    // Back to normal: the retry clears it, and the mark is saved once.
+    e.fail_safety_writes(false);
+    let report = e.clear_mob().unwrap();
+    assert_eq!(report.saved, vec![id]);
+    assert_eq!(e.list_waypoints().unwrap().len(), 1, "no duplicate mark");
+    assert_eq!(read_setting(&dir, "mob"), None);
     let e = restart(&dir, &clock, e);
     assert!(matches!(e.mob_state(), MobState::Inactive));
 }
@@ -1816,21 +1816,6 @@ fn clear_fails_and_mob_stays_when_the_backup_file_cannot_go() {
     std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
     assert!(e.clear_mob().is_err());
     assert!(matches!(e.mob_state(), MobState::Active(_)));
-}
-
-#[test]
-fn failed_backup_write_still_starts_mob_and_warns() {
-    let (dir, clock, e) = setup();
-    e.push_fix(fix_at(dev(), &clock));
-    // A folder in the file's place: the rename onto it fails.
-    std::fs::create_dir_all(sidecar(&dir)).unwrap();
-    let st = active(e.mark_mob());
-    assert!(st.sounding);
-    assert_eq!(st.marks.len(), 1);
-    let err = active(e.mob_state())
-        .save_error
-        .expect("the warning is set");
-    assert!(err.contains("backup"), "{err}");
 }
 
 // ---- An unusable backup file never hides a good database MOB ----
@@ -1899,44 +1884,4 @@ fn corrupt_backup_and_unreadable_database_mob_is_state_lost_with_a_copy() {
         "the database junk is kept as a copy"
     );
     assert!(dir.path().join("data").join("mob.json.bad").exists());
-}
-
-#[test]
-fn press_after_state_lost_with_the_copy_failing_survives_a_kill() {
-    let dir = TempDir::new().unwrap();
-    let clock = FakeClock::new();
-    {
-        let e = open(config(dir.path(), &clock));
-        drop(e);
-    }
-    write_setting(&dir, "mob", "{not json");
-    // Writing the copy of the unreadable setting fails, as on a busy file.
-    let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
-    c.execute_batch(
-        "CREATE TRIGGER no_copy BEFORE INSERT ON settings
-         WHEN NEW.key LIKE 'mob_unreadable%'
-         BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
-    )
-    .unwrap();
-    let e = open(config(dir.path(), &clock));
-    e.push_fix(fix_at(dev(), &clock));
-    let st = active(e.mark_mob());
-    let pressed = st
-        .marks
-        .iter()
-        .find(|m| m.pos.is_some())
-        .expect("a mark")
-        .id;
-    assert!(active(e.mob_state()).save_error.is_some());
-    // The kill: no save got through.
-    drop(e);
-    c.execute_batch("DROP TRIGGER no_copy").unwrap();
-    let e = open(config(dir.path(), &clock));
-    let a = active(e.mob_state());
-    let m = a
-        .marks
-        .iter()
-        .find(|m| m.id == pressed)
-        .expect("the new MOB is back");
-    assert_eq!(m.pos, Some(dev()));
 }

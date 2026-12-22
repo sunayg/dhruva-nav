@@ -9,9 +9,7 @@ pub mod mob;
 mod mob_sidecar;
 pub mod model;
 pub mod position;
-#[allow(dead_code)] // the engine starts using it in a later task
 mod safety_split;
-#[allow(dead_code)] // the engine starts using it in a later task
 mod safety_store;
 pub(crate) mod signal;
 pub mod store;
@@ -26,7 +24,7 @@ pub use engine::{
     EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
 };
 #[doc(hidden)]
-pub use engine::{InstallPause, TickStage};
+pub use engine::{InstallPause, OpenHooks, TickStage};
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
 pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};
@@ -36,6 +34,8 @@ pub use model::{
     TrackSummary, Waypoint,
 };
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
+#[doc(hidden)]
+pub use safety_split::SplitStep;
 pub use safety_store::SAFETY_FILE;
 pub use store::Store;
 pub use tides::TideSourceInfo;

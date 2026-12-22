@@ -20,6 +20,30 @@ use dhruva_engine::{
 };
 use tempfile::TempDir;
 
+/// Write `key` straight into the safety file's `state` table, where the
+/// anchor watch, Boat GPS and MOB are kept. `data` is the data folder.
+fn set_safety_state(data: &Path, key: &str, value: &str) {
+    let c = rusqlite::Connection::open(data.join("dhruva-safety.sqlite")).unwrap();
+    c.execute(
+        "INSERT INTO state (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = ?2",
+        rusqlite::params![key, value],
+    )
+    .unwrap();
+}
+
+/// A row of the safety file's `state` table.
+fn safety_state(data: &Path, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    rusqlite::Connection::open(data.join("dhruva-safety.sqlite"))
+        .unwrap()
+        .query_row("SELECT value FROM state WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap()
+}
+
 /// A clock the test moves by hand.
 #[derive(Clone)]
 struct FakeClock(Arc<Mutex<DateTime<Utc>>>);
@@ -205,16 +229,12 @@ fn unreadable_stored_anchor_opens_disarmed_and_keeps_setting() {
         e.set_boat_gps(true).unwrap();
         e.arm_anchor(Some(start()), 40.0).unwrap();
     }
-    {
-        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
-        store.set_setting("anchor", "{not json").unwrap();
-    }
+    set_safety_state(&dir.path().join("data"), "anchor", "{not json");
     let e = open(config(dir.path(), &clock));
     assert_eq!(e.anchor_state(), AnchorState::Disarmed);
     drop(e);
-    let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
     assert_eq!(
-        store.get_setting("anchor").unwrap().as_deref(),
+        safety_state(&dir.path().join("data"), "anchor").as_deref(),
         Some("{not json")
     );
 }
@@ -796,16 +816,15 @@ fn restore_error_set_when_stored_config_rejected() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     drop(open(config(dir.path(), &clock)));
-    {
-        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
-        let bad = AnchorConfig {
-            anchor: start(),
-            radius_m: -5.0,
-        };
-        store
-            .set_setting("anchor", &serde_json::to_string(&bad).unwrap())
-            .unwrap();
-    }
+    let bad = AnchorConfig {
+        anchor: start(),
+        radius_m: -5.0,
+    };
+    set_safety_state(
+        &dir.path().join("data"),
+        "anchor",
+        &serde_json::to_string(&bad).unwrap(),
+    );
     let e = open(config(dir.path(), &clock));
     assert!(e.anchor_restore_error().is_some());
     assert_eq!(e.anchor_state(), AnchorState::Disarmed);
@@ -816,10 +835,7 @@ fn arm_clears_restore_error() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     drop(open(config(dir.path(), &clock)));
-    {
-        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
-        store.set_setting("anchor", "{not json").unwrap();
-    }
+    set_safety_state(&dir.path().join("data"), "anchor", "{not json");
     let e = open(config(dir.path(), &clock));
     assert!(e.anchor_restore_error().is_some());
     e.set_boat_gps(true).unwrap();
@@ -888,10 +904,7 @@ fn anchor_restore_error_reported() {
         e.set_boat_gps(true).unwrap();
         e.arm_anchor(Some(start()), 40.0).unwrap();
     }
-    {
-        let store = dhruva_engine::Store::open(&dir.path().join("data/dhruva.sqlite")).unwrap();
-        store.set_setting("anchor", "{not json").unwrap();
-    }
+    set_safety_state(&dir.path().join("data"), "anchor", "{not json");
     let e = open(config(dir.path(), &clock));
     assert!(e.anchor_restore_error().is_some());
     assert_eq!(e.anchor_state(), AnchorState::Disarmed);

@@ -229,6 +229,24 @@ impl SafetyStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
 
+    /// Run `f` with the long open wait (5 s) instead of the short write
+    /// wait, for the split at open, then put the short wait back (also when
+    /// `f` fails).
+    pub(crate) fn with_open_wait<T>(&mut self, f: impl FnOnce(&mut SafetyStore) -> T) -> Result<T> {
+        self.conn.busy_timeout(OPEN_BUSY_TIMEOUT)?;
+        let out = f(self);
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
+        Ok(out)
+    }
+
+    /// `PRAGMA synchronous` of this connection (2 is FULL). Test hook.
+    #[doc(hidden)]
+    pub(crate) fn synchronous(&self) -> i64 {
+        self.conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap_or(-1)
+    }
+
     /// Test hook: while on, every write fails.
     #[doc(hidden)]
     pub fn fail_writes(&self, on: bool) {
@@ -252,6 +270,7 @@ fn quick_check(conn: &Connection) -> rusqlite::Result<Option<String>> {
 /// Move a bad safety file (and its `-wal` and `-shm`) aside as
 /// `<name>.bad-<YYYYMMDDTHHMMSSZ>`. If that name is taken, `-2`, `-3` and so
 /// on are added; nothing is ever overwritten. Returns the new main path.
+#[allow(dead_code)] // the engine moves a bad safety file aside in a later task
 pub(crate) fn keep_bad(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBuf> {
     let name = path
         .file_name()
@@ -326,6 +345,22 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
         assert_eq!(timeout, 250);
+    }
+
+    #[test]
+    fn open_wait_is_long_inside_and_short_after() {
+        let d = dir();
+        let p = d.path().join(SAFETY_FILE);
+        let mut s = SafetyStore::open(&p).unwrap();
+        let timeout = |s: &SafetyStore| -> i64 {
+            s.conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap()
+        };
+        let inside = s.with_open_wait(|s| timeout(s)).unwrap();
+        assert_eq!(inside, 5000);
+        assert_eq!(timeout(&s), 250);
+        assert_eq!(s.synchronous(), 2);
     }
 
     #[test]

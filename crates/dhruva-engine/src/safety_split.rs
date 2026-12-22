@@ -29,6 +29,7 @@ pub(crate) struct SplitOutcome {
     /// old one held is gone. The caller fails safe.
     pub safety_lost: bool,
     /// Both files were migrated but carried different store ids.
+    #[allow(dead_code)] // the engine reports it in a later task
     pub ids_differed: bool,
 }
 
@@ -318,13 +319,24 @@ mod tests {
                         b.wait();
                         // Each engine has its own clock.
                         let t = now() + chrono::Duration::seconds(i as i64);
-                        split(&mut safety, Some(&mut main), t, None).map(|o| o.safety_lost)
+                        let lost = split(&mut safety, Some(&mut main), t, None)
+                            .map(|o| o.safety_lost)
+                            .unwrap();
+                        // Read straight after this engine's own split.
+                        (lost, safety.meta("migrated").unwrap())
                     })
                 })
                 .collect();
+            let mut seen = Vec::new();
             for h in handles {
-                assert!(!h.join().unwrap().unwrap(), "round {round}");
+                let (lost, migrated) = h.join().unwrap();
+                assert!(!lost, "round {round}");
+                seen.push(migrated.expect("migrated is set after a split"));
             }
+            assert!(
+                seen.iter().all(|m| *m == seen[0]),
+                "round {round}: engines saw different times: {seen:?}"
+            );
             let meta = dump(&d.path().join(SAFETY_FILE), "meta");
             let migrated: Vec<_> = meta.iter().filter(|m| m.starts_with("migrated=")).collect();
             assert_eq!(migrated.len(), 1);
@@ -362,6 +374,9 @@ mod tests {
         )
         .unwrap();
         c.pragma_update(None, "user_version", 4).unwrap();
+        // A real pre-split backup has no pairing either.
+        c.execute("DELETE FROM settings WHERE key = 'safety_store_id'", [])
+            .unwrap();
         drop(c);
         let mut main = Store::open(&d.path().join(MAIN_FILE)).unwrap();
         let out = split(&mut safety, Some(&mut main), now(), None).unwrap();
@@ -452,7 +467,7 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(main.safety_keys().unwrap().len(), 5, "main untouched");
         assert_eq!(main.schema_version().unwrap(), 4);
-        assert!(dump_state_len(d.path()) == 0);
+        assert_eq!(dump_state_len(d.path()), 0);
     }
 
     fn dump_state_len(dir: &Path) -> usize {
