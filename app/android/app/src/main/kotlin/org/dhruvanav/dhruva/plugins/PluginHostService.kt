@@ -33,6 +33,7 @@ class PluginHostService : Service() {
         const val MSG_ABORT = 5
         const val MSG_MEMORY = 6
         const val MSG_DIR = 7
+        const val MSG_INFO = 8
         const val MSG_REPLY = 100
     }
 
@@ -86,7 +87,24 @@ class PluginHostService : Service() {
                 }
                 reply(m, out)
             }
-            MSG_PROBE -> reply(m, probe(data.getString("marker") ?: "", data.getString("dbdir") ?: ""))
+            MSG_PROBE -> reply(m, probe(data.getString("marker") ?: "", data.getString("dbdir") ?: "", data.getInt("lport")))
+            MSG_INFO -> {
+                val out = JSONObject().put("kernel", Os.uname().release).put("pid", Os.getpid())
+                val e = Os.getenv("SPIKE_ENGINE")
+                try {
+                    if (e != null) {
+                        val j = JSONObject(e)
+                        out.put("engine", j.getString("engine"))
+                        out.put("cranelift_ok", j.getBoolean("cranelift_ok"))
+                        out.put("probe_error", j.getString("probe_error"))
+                    } else {
+                        out.put("engine", "unknown (host not started yet)")
+                    }
+                } catch (ex: Exception) {
+                    out.put("engine_raw", e ?: "")
+                }
+                reply(m, out)
+            }
             MSG_SELF_KILL -> Os.kill(Os.getpid(), OsConstants.SIGKILL)
             MSG_SELF_STOP -> Os.kill(Os.getpid(), OsConstants.SIGSTOP)
             MSG_ABORT -> PluginHostNative.abortSelf()
@@ -109,7 +127,7 @@ class PluginHostService : Service() {
     }
 
     /** Check 6: what this process can reach. Same code runs in the app as a control. */
-    private fun probe(marker: String, dbdir: String): JSONObject = Probe.run(this, marker, dbdir)
+    private fun probe(marker: String, dbdir: String, lport: Int): JSONObject = Probe.run(this, marker, dbdir, lport)
 
     private fun memory(): JSONObject {
         val out = JSONObject()
@@ -129,7 +147,7 @@ class PluginHostService : Service() {
 
 /** What an app or an isolated process can open (spike check 6). */
 object Probe {
-    fun run(ctx: android.content.Context, marker: String, dbdir: String): JSONObject {
+    fun run(ctx: android.content.Context, marker: String, dbdir: String, lport: Int): JSONObject {
         val out = JSONObject()
         out.put("pid", Os.getpid()).put("uid", Os.getuid())
         out.put("marker_open", tryOp { val fd = Os.open(marker, OsConstants.O_RDONLY, 0); Os.close(fd) })
@@ -143,6 +161,11 @@ object Probe {
             val fd = Os.socket(OsConstants.AF_INET6, OsConstants.SOCK_STREAM, 0)
             Os.close(fd)
         })
+        // Network: a socket() may succeed (Android 12+ enforces INTERNET when
+        // traffic is sent); what counts is whether connect() gets through.
+        out.put("tcp_localhost", connect("127.0.0.1", lport))
+        out.put("tcp_8_8_8_8_53", connect("8.8.8.8", 53))
+        out.put("tcp_1_1_1_1_443", connect("1.1.1.1", 443))
         out.put("fine_location_permission", ctx.checkSelfPermission(
             android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
         out.put("location_last_known", tryOp {
@@ -150,6 +173,19 @@ object Probe {
             lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
         })
         return out
+    }
+
+    /** "connected" or why not, with the time it took. */
+    private fun connect(host: String, port: Int): String {
+        val t0 = System.nanoTime()
+        return try {
+            val s = java.net.Socket()
+            s.connect(java.net.InetSocketAddress(host, port), 3000)
+            s.close()
+            "connected in ${(System.nanoTime() - t0) / 1000000} ms"
+        } catch (e: Throwable) {
+            "failed after ${(System.nanoTime() - t0) / 1000000} ms: ${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     /** "ok" or the exception, so the report shows why. */

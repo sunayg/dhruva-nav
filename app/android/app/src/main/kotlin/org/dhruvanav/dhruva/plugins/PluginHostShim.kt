@@ -122,11 +122,15 @@ class PluginHostShim(private val ctx: Context) {
         }
     }
 
-    fun probe(marker: String, dbdir: String): JSONObject =
+    fun probe(marker: String, dbdir: String, lport: Int): JSONObject =
         ask(PluginHostService.MSG_PROBE, Bundle().apply {
             putString("marker", marker)
             putString("dbdir", dbdir)
-        })
+            putInt("lport", lport)
+        }, 30000)
+
+    /** Kernel and engine kind (Cranelift or Pulley) as the host process sees them. */
+    fun hostInfo(): JSONObject = ask(PluginHostService.MSG_INFO)
 
     fun memory(): JSONObject = ask(PluginHostService.MSG_MEMORY)
 

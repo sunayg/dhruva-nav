@@ -63,19 +63,91 @@ enum LoadError {
     Fault(FaultKind, String),
 }
 
-impl Runtime {
-    pub fn new(host: Arc<HostShared>, pulley: bool) -> wasmtime::Result<Runtime> {
-        let mut cfg = Config::new();
-        cfg.epoch_interruption(true);
-        cfg.cranelift_opt_level(OptLevel::Speed);
-        cfg.max_wasm_stack(WASM_STACK_BYTES);
-        cfg.wasm_component_model(true);
-        // Short trap messages: the text goes to the engine's log and the UI.
-        cfg.wasm_backtrace_max_frames(None);
-        if pulley {
-            cfg.target("pulley64")?;
+/// The Wasmtime configuration of the host; `pulley` selects the interpreter.
+fn base_config(pulley: bool) -> wasmtime::Result<Config> {
+    let mut cfg = Config::new();
+    cfg.epoch_interruption(true);
+    cfg.cranelift_opt_level(OptLevel::Speed);
+    cfg.max_wasm_stack(WASM_STACK_BYTES);
+    cfg.wasm_component_model(true);
+    // Short trap messages: the text goes to the engine's log and the UI.
+    cfg.wasm_backtrace_max_frames(None);
+    if pulley {
+        cfg.target("pulley64")?;
+    }
+    Ok(cfg)
+}
+
+/// `(module (func (export "f") (result i32) i32.const 42))`
+const PROBE_WASM: &[u8] = &[
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // header
+    1, 5, 1, 0x60, 0, 1, 0x7f, // type
+    3, 2, 1, 0, // function
+    7, 5, 1, 1, b'f', 0, 0, // export
+    10, 6, 1, 4, 0, 0x41, 42, 0x0b, // code
+];
+
+/// Can Cranelift make code and run it here?
+fn probe_jit() -> wasmtime::Result<()> {
+    let engine = Engine::new(&base_config(false)?)?;
+    let module = wasmtime::Module::new(&engine, PROBE_WASM)?;
+    let mut store = Store::new(&engine, ());
+    store.set_epoch_deadline(1_000_000);
+    let inst = wasmtime::Instance::new(&mut store, &module, &[])?;
+    let f = inst.get_typed_func::<(), i32>(&mut store, "f")?;
+    let v = f.call(&mut store, ())?;
+    if v == 42 {
+        Ok(())
+    } else {
+        Err(wasmtime::Error::msg(format!("probe returned {v}")))
+    }
+}
+
+/// SPIKE: tell the app which engine runs, through an environment variable the
+/// service reads with `Os.getenv` (no JNI strings needed).
+fn report_engine(pulley: bool, forced: bool, cranelift_ok: bool, probe_error: &str) {
+    let err: String = probe_error
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .filter(|c| *c != '"' && *c != '\\')
+        .take(300)
+        .collect();
+    let kind = match (pulley, forced) {
+        (false, _) => "cranelift",
+        (true, true) => "pulley_forced",
+        (true, false) => "pulley_fallback",
+    };
+    let json = format!(
+        "{{\"engine\":\"{kind}\",\"cranelift_ok\":{cranelift_ok},\"probe_error\":\"{err}\"}}"
+    );
+    if let (Ok(k), Ok(v)) = (
+        std::ffi::CString::new("SPIKE_ENGINE"),
+        std::ffi::CString::new(json),
+    ) {
+        // SAFETY: valid C strings; read only by the spike service.
+        unsafe {
+            libc::setenv(k.as_ptr(), v.as_ptr(), 1);
         }
-        let engine = Engine::new(&cfg)?;
+    }
+}
+
+impl Runtime {
+    pub fn new(host: Arc<HostShared>, force_pulley: bool) -> wasmtime::Result<Runtime> {
+        // SPIKE: some Android kernels (API 26 images) refuse the call Wasmtime
+        // makes to publish JIT code (`membarrier` SYNC_CORE gives ENOSYS).
+        // Probe once; if Cranelift cannot make code executable, use Pulley.
+        let mut use_pulley = force_pulley;
+        let mut cranelift_ok = true;
+        let mut probe_error = String::new();
+        if !force_pulley {
+            if let Err(e) = probe_jit() {
+                cranelift_ok = false;
+                use_pulley = true;
+                probe_error = format!("{e:#}");
+            }
+        }
+        report_engine(use_pulley, force_pulley, cranelift_ok, &probe_error);
+        let engine = Engine::new(&base_config(use_pulley)?)?;
         let linker = crate::linker::build_linker(&engine)?;
         Ok(Runtime {
             engine,
@@ -240,6 +312,12 @@ impl Runtime {
         let bytes = c
             .serialize()
             .map_err(|e| LoadError::Plain(format!("cannot keep the compiled plugin: {e:#}")))?;
+        // SPIKE finding: a compiled 10 MB component is ~27 MB, over the 16 MiB
+        // frame cap, and the writer drops such a frame silently. Keep nothing
+        // rather than lose the whole `Loaded`.
+        if bytes.len() > 15 * 1024 * 1024 {
+            return Ok((c, None));
+        }
         Ok((c, Some(bytes)))
     }
 

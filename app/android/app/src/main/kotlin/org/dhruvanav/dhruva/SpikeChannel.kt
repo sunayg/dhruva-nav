@@ -46,6 +46,59 @@ class SpikeChannel(private val ctx: Context, messenger: BinaryMessenger) {
         }
     }
 
+    /** A TCP listener on 127.0.0.1 for check 6: counts who gets through. */
+    private val listener: java.net.ServerSocket by lazy {
+        val ss = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        Thread({
+            while (true) {
+                try {
+                    ss.accept().close()
+                    accepts.incrementAndGet()
+                } catch (e: Exception) {
+                    break
+                }
+            }
+        }, "spike-listener").also { it.isDaemon = true }.start()
+        ss
+    }
+    private val accepts = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun probe(): JSONObject {
+        val port = listener.localPort
+        val dbdir = ctx.applicationInfo.dataDir + "/databases"
+        val a0 = accepts.get()
+        val iso = shim.probe(marker.path, dbdir, port)
+        Thread.sleep(300) // a late accept would show up
+        val a1 = accepts.get()
+        val ctl = Probe.run(ctx, marker.path, dbdir, port)
+        Thread.sleep(300)
+        val a2 = accepts.get()
+        return JSONObject()
+            .put("isolated", iso)
+            .put("control_app", ctl)
+            .put("listener_port", port)
+            .put("listener_accepts_from_isolated_probe", a1 - a0)
+            .put("listener_accepts_from_app_control", a2 - a1)
+    }
+
+    private fun deviceInfo(): JSONObject {
+        val fp = Build.FINGERPRINT ?: ""
+        val emulator = fp.startsWith("generic") || fp.contains("emulator") ||
+            Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish" ||
+            (Build.PRODUCT ?: "").contains("sdk") || (Build.MODEL ?: "").contains("Android SDK")
+        return JSONObject()
+            .put("sdk", Build.VERSION.SDK_INT)
+            .put("release", Build.VERSION.RELEASE)
+            .put("model", Build.MODEL)
+            .put("manufacturer", Build.MANUFACTURER)
+            .put("device", Build.DEVICE)
+            .put("hardware", Build.HARDWARE)
+            .put("fingerprint", fp)
+            .put("kernel_app", Os.uname().release)
+            .put("physical_device", !emulator)
+            .put("page_size", Os.sysconf(OsConstants._SC_PAGESIZE))
+    }
+
     private val spikeDir get() = File(ctx.filesDir, "spike")
     private val dataDir get() = File(ctx.filesDir, "spike-data")
     private val marker get() = File(ctx.filesDir, "spike-marker.txt")
@@ -64,9 +117,9 @@ class SpikeChannel(private val ctx: Context, messenger: BinaryMessenger) {
         "selfStop" -> shim.selfStop()
         "abort" -> shim.abort()
         "signal" -> shim.externalSignal(hostPid, a.optInt("sig"))
-        "probe" -> JSONObject()
-            .put("isolated", shim.probe(marker.path, ctx.applicationInfo.dataDir + "/databases"))
-            .put("control_app", Probe.run(ctx, marker.path, ctx.applicationInfo.dataDir + "/databases"))
+        "probe" -> probe()
+        "hostInfo" -> shim.hostInfo()
+        "deviceInfo" -> deviceInfo()
         "memory" -> memory()
         "exitReasons" -> exitReasons()
         "binderDirTest" -> shim.dirTest(dataDir.path)
