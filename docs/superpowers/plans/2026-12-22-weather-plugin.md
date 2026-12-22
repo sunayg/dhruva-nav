@@ -540,4 +540,16 @@ Small decisions taken while building, in `~/code/dhruva-weather` (local, no remo
   - grib.bosun.io `lastrun` is `YYYYMMDDHH`, and `0000000000` means no run.
   - Model lengths come from the real `/models` reply (ECMWF 0.1° 360 h, SMOC 239 h).
   - ECMWF 0.1° and SMOC area × hours limits are not published, so the server's own 400 text is shown instead.
+- **Review of Part A** (one fresh reviewer; its decoded values agree with GDAL on every fixture). All its findings are fixed, each with a failing test first:
+  - RTOFS `lastrun` is `YYYYMMDD` (8 digits).
+  - ECMWF GRIB1 10 m wind on level type 1 is now read.
+  - Memory is bounded: one 50 M point limit, and 24 M values per file (`MAX_TOTAL_VALUES`, which fits the 256 MiB plugin cap). A huge request no longer loops.
+  - A regional grid ending at 180° keeps +180.
+  - (0,1,52) uses the statistical process.
+  - Gaussian latitudes are cached, with N ≤ 8000.
+  - ECMWF GRIB1 tables 128 and 140 are told apart.
+  - u and v from different runs or members are never paired; the first run in the file is shown.
+  - The NOMADS surface level is not repeated, and zero-width areas are refused.
+  - grib.bosun.io size: about 200 B per message plus 0.58 B per point. Only ECMWF 0.25° is measured (12 messages per step); the other wind models assume 12, so the estimate errs high.
+- **Not done in Part A:** the 300 s `cargo fuzz` run (it needs nightly and runs in CI); the template 4.1 ensemble path, which has no test encoder; a real reduced-Gaussian GRIB1 file; JPEG2000 and CCSDS speed on a large area.
 - **Untested against the live servers:** the NOMADS gust and rain level filters, and a NOMADS area split at ±180°. Both are checked in C3.
