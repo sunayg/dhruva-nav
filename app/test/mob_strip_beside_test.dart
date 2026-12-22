@@ -128,6 +128,25 @@ void main() {
               reason: '$figures',
             );
             expect(figures.top, lessThan(view.height / 2));
+            // At rest the bearing, the first number, is whole in view and not
+            // under the strip's own "More below" cue; the rest of the
+            // numbers and the place button are reached by scrolling (below).
+            final bearing = tester.getRect(
+              find
+                  .descendant(
+                    of: find.byKey(const Key('mobStripFigures')),
+                    matching: find.byType(Text),
+                  )
+                  .first,
+            );
+            expect(screen.contains(bearing.topLeft), isTrue);
+            expect(screen.contains(bearing.bottomRight), isTrue);
+            for (final c in find.byKey(const Key('moreBelowCue')).evaluate()) {
+              final cr = tester.getRect(find.byWidget(c.widget));
+              if (cr.overlaps(tester.getRect(strip))) {
+                expect(bearing.bottom, lessThanOrEqualTo(cr.top + 0.5));
+              }
+            }
 
             // Place by hand: reached whole, full size, tappable.
             final place = find.byKey(const Key('mobStripPlaceButton'));
@@ -140,14 +159,12 @@ void main() {
             expect(screen.contains(r.topLeft), isTrue, reason: '$r');
             expect(r.bottom, lessThanOrEqualTo(view.height + 0.5));
             expect(place.hitTestable(), findsOneWidget);
-            // The MOB button stays tappable. (Not checked with insets: there
-            // the instruments take the chart's whole height; see the PR.)
-            if (!insets) {
-              expect(
-                find.byKey(const Key('mobButton')).hitTestable(),
-                findsOneWidget,
-              );
-            }
+            // The MOB button stays tappable: the instruments leave the chart
+            // room for it.
+            expect(
+              find.byKey(const Key('mobButton')).hitTestable(),
+              findsOneWidget,
+            );
             expect(tester.takeException(), isNull);
           });
         }
