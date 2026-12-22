@@ -137,6 +137,11 @@ impl PackageCode {
         }
     }
 
+    /// The folder that holds every plugin's folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn folder(&self, id: &str) -> io::Result<PathBuf> {
         if !valid_folder_id(id) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad plugin id"));

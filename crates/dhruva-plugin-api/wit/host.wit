@@ -33,7 +33,10 @@ interface nav {
 
 /// Saved routes, marks and tracks, the active route and follow status.
 /// Permission `routes-read`. Every read is bounded: the engine never hands
-/// over "all marks" or "all tracks".
+/// over "all marks" or "all tracks". What shows where the boat is now (the
+/// follow status, the track being recorded) also needs `position`; without
+/// it `read-active` has no follow status and the track being recorded is
+/// not listed and cannot be read.
 @since(version = 0.1.0)
 interface routes {
     use types.{route-summary, route-data, mark-data, geo-box, track-page, track-data, active-state, host-error};

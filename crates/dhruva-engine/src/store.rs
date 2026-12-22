@@ -416,6 +416,50 @@ pub struct Store {
     conn: Connection,
     /// Test hook: `set_setting` and `delete_setting` fail while set.
     fail_setting_writes: std::cell::Cell<bool>,
+    /// A time limit for the reads of one connection (the plugins').
+    budget: ReadBudget,
+}
+
+/// A time limit on reads, for the connection the plugins read through.
+/// `set` starts the clock; SQLite's progress handler stops a statement that
+/// runs past it, and the row loops ask [`ReadBudget::check`]. Only the one
+/// thread that uses the connection sets it.
+#[derive(Clone)]
+struct ReadBudget {
+    base: std::time::Instant,
+    /// Nanoseconds after `base` when the read must be over; 0 for no limit.
+    deadline_ns: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ReadBudget {
+    fn new() -> Self {
+        ReadBudget {
+            base: std::time::Instant::now(),
+            deadline_ns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    fn set(&self, limit: Option<std::time::Duration>) {
+        let ns = limit.map_or(0, |d| {
+            let end = self.base.elapsed().saturating_add(d);
+            u64::try_from(end.as_nanos()).unwrap_or(u64::MAX).max(1)
+        });
+        self.deadline_ns
+            .store(ns, std::sync::atomic::Ordering::Release);
+    }
+
+    fn expired(&self) -> bool {
+        let d = self.deadline_ns.load(std::sync::atomic::Ordering::Acquire);
+        d != 0 && u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX) >= d
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.expired() {
+            Err(EngineError::Store("the read took too long".into()))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// A track read for a plugin: its name and the points kept, as
@@ -465,6 +509,7 @@ impl Store {
         let mut store = Store {
             conn,
             fail_setting_writes: std::cell::Cell::new(false),
+            budget: ReadBudget::new(),
         };
         store.migrate()?;
         Ok(store)
@@ -494,7 +539,29 @@ impl Store {
         Ok(Store {
             conn,
             fail_setting_writes: std::cell::Cell::new(false),
+            budget: ReadBudget::new(),
         })
+    }
+
+    /// Make this connection stop a read that runs past its budget (see
+    /// [`Store::set_read_budget`]). For the plugins' connection only.
+    pub fn limit_reads(&mut self) -> Result<()> {
+        let b = self.budget.clone();
+        // Looked at every 1000 steps of the statement.
+        self.conn
+            .progress_handler(1000, Some(move || b.expired()))?;
+        Ok(())
+    }
+
+    /// Start (`Some`) or end (`None`) the clock for one read. A read still
+    /// running after `limit` is interrupted, and [`Store::read_expired`]
+    /// says so.
+    pub fn set_read_budget(&self, limit: Option<std::time::Duration>) {
+        self.budget.set(limit);
+    }
+
+    pub fn read_expired(&self) -> bool {
+        self.budget.expired()
     }
 
     /// Read the schema version and upgrade it in one IMMEDIATE transaction
@@ -1057,6 +1124,7 @@ impl Store {
         })?;
         let mut out = Vec::new();
         for row in rows {
+            self.budget.check()?;
             let (key, name) = row?;
             let mut pts = self
                 .conn
@@ -1065,6 +1133,9 @@ impl Store {
             let (mut length_nm, mut count) = (0.0, 0usize);
             let mut it = pts.query([&key])?;
             while let Some(r) = it.next()? {
+                if count % 256 == 255 {
+                    self.budget.check()?;
+                }
                 let p = LatLon {
                     lat: r.get(0)?,
                     lon: r.get(1)?,
@@ -1239,22 +1310,27 @@ impl Store {
     /// One page of tracks (oldest first) and how many there are. Only the
     /// stored length and count are used: a track without them (made before
     /// schema v3) shows zeros here until the list has worked them out.
+    /// One page of tracks, without `exclude` (and not counting it).
     pub fn list_tracks_page(
         &self,
         offset: usize,
         limit: usize,
+        exclude: Option<Uuid>,
     ) -> Result<(Vec<TrackSummary>, usize)> {
+        let skip = exclude.map(|u| u.to_string());
         let total: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM tracks WHERE import_id IS NULL",
-            [],
+            "SELECT COUNT(*) FROM tracks WHERE import_id IS NULL
+             AND (?1 IS NULL OR id <> ?1)",
+            [&skip],
             |r| r.get(0),
         )?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, started, length_nm, points FROM tracks
-             WHERE import_id IS NULL ORDER BY rowid LIMIT ?1 OFFSET ?2",
+             WHERE import_id IS NULL AND (?3 IS NULL OR id <> ?3)
+             ORDER BY rowid LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt
-            .query_map(params![limit as i64, offset as i64], |r| {
+            .query_map(params![limit as i64, offset as i64, skip], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1328,7 +1404,12 @@ impl Store {
                 "SELECT time FROM {table} WHERE track_id = ?1 ORDER BY seq"
             ))?;
             let mut rows = stmt.query([&key])?;
+            let mut n = 0usize;
             while let Some(r) = rows.next()? {
+                n += 1;
+                if n.is_multiple_of(256) {
+                    self.budget.check()?;
+                }
                 if in_range(row_ms(r.get::<_, Option<String>>(0)?)?) {
                     count += 1;
                 }
@@ -1354,7 +1435,12 @@ impl Store {
                 "SELECT lat, lon, time FROM {table} WHERE track_id = ?1 ORDER BY seq"
             ))?;
             let mut rows = stmt.query([&key])?;
+            let mut n = 0usize;
             while let Some(r) = rows.next()? {
+                n += 1;
+                if n.is_multiple_of(256) {
+                    self.budget.check()?;
+                }
                 let ms = row_ms(r.get::<_, Option<String>>(2)?)?;
                 if !in_range(ms) {
                     continue;

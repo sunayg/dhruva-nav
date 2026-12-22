@@ -179,6 +179,21 @@ impl Engine {
         }
     }
 
+    /// Make every plugin navigation read take `ms` longer. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_set_nav_delay_ms(&self, ms: u64) {
+        self.nav_pub().set_test_delay_ms(ms);
+    }
+
+    /// Replace the reading of the free space (bytes) on the disk that holds
+    /// the plugins' data. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_set_free_space(&self, f: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>) {
+        if let Some(m) = self.plugin_manager() {
+            *super::lock(&m.shared.free_space) = Some(f);
+        }
+    }
+
     /// Returns once the supervisor has seen everything sent before and
     /// looked at its timers. Test hook.
     #[doc(hidden)]

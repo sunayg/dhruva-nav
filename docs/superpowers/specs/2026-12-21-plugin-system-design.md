@@ -521,7 +521,8 @@ permission where marked. The engine enforces every permission (§6.7). The
 | `settings` | read its own settings | none | 4 |
 | `storage` | its private folder (WASI filesystem preopen) | none (quota) | 4 |
 | `nav` | latest fix, COG, SOG; magnetic variation at a point | `position` | 4 |
-| `routes` | read saved routes, marks and tracks; the active route id and follow status | `routes-read` | 4 |
+| `routes` | read saved routes, marks and finished tracks; the active route (id and points) | `routes-read` | 4 |
+| `routes` (live) | the follow status (leg, cross-track error, distance and bearing to the waypoint) and the track being recorded | `routes-read` and `position` | 4 |
 | `layers` | publish and update vector layers (§9.2) | none | 4 |
 | `ui` | set panel trees, update one node | none | 4 |
 | `notices` | raise a notice (§9.6) | `notices` | 4 |
@@ -870,8 +871,15 @@ widget in both sizes, on Linux and Android density, in Night.
 
 - With `position`, a plugin gets fixes as events (at most one per second)
   and can ask for the latest. Simulator fixes are marked as such.
-- With `routes-read`, it reads saved routes, marks and tracks, and gets an
-  event when the active route or follow status changes.
+- With `routes-read`, it reads saved routes, marks and finished tracks,
+  and the active route's points, and gets an event when the active route
+  changes.
+- Anything that reveals where the boat is now also needs `position`: the
+  follow status (read and event) and the track being recorded. With
+  `routes-read` alone the plugin gets no follow events, no follow status,
+  and no sign of the track being recorded (it is not listed, and reading
+  it answers as if it did not exist). The coordinator decided this on
+  2026-12-22 (open question D1); the user can override it.
 - Writes go only through drafts (§9.5).
 
 ### 10.2 Network

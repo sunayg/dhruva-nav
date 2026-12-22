@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FdIndex, FixData,
@@ -371,6 +371,21 @@ struct Plug {
     reload_pending: bool,
     /// The sha256 of the component the last `Load` carried.
     wasm_sha: Option<[u8; 32]>,
+    /// Navigation reads of this plugin that wait or run (at most
+    /// `NAV_PER_PLUGIN`). The nav thread counts one off when it answers.
+    nav_inflight: Arc<AtomicU32>,
+    /// Why it was stopped and is kept stopped (not a fault: no strike).
+    halt: Option<Halt>,
+}
+
+/// Why a plugin is kept stopped until the cause is gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    /// It used more than its storage; stays stopped until it is turned on
+    /// again.
+    Storage,
+    /// The disk is nearly full; comes back when there is room.
+    Disk,
 }
 
 impl Plug {
@@ -395,6 +410,8 @@ impl Plug {
             last_scan: None,
             reload_pending: false,
             wasm_sha: None,
+            nav_inflight: Arc::new(AtomicU32::new(0)),
+            halt: None,
         }
     }
 
@@ -422,7 +439,9 @@ impl Plug {
 
     /// Should a host be running it?
     fn wanted(&self) -> bool {
-        self.info.on && !matches!(self.state, PluginState::TurnedOff { .. } | PluginState::Off)
+        self.info.on
+            && self.halt.is_none()
+            && !matches!(self.state, PluginState::TurnedOff { .. } | PluginState::Off)
     }
 
     /// Does it have a call running (a call in flight, or a load: init runs
@@ -445,6 +464,12 @@ impl Plug {
         self.follow_sent = FollowState::Off;
         self.last_scan = None;
         self.reload_pending = false;
+    }
+
+    /// It is turned on or updated: what held it stopped is over.
+    fn clear_halt(&mut self) {
+        self.halt = None;
+        self.quota.clear();
     }
 }
 
@@ -538,15 +563,24 @@ struct Sup {
     nav: Option<SyncSender<NavJob>>,
     /// Data-folder scans run on their own thread too.
     scans: Option<SyncSender<ScanJob>>,
+    /// The free space was read last at this time.
+    last_disk: Option<Duration>,
+    /// The disk is nearly full: plugins with storage stay stopped.
+    disk_low: bool,
 }
 
 /// A navigation read, handed to the nav thread. The answer goes straight
 /// into the host's outbox.
 struct NavJob {
+    /// The plugin that asked: its reads take turns with the others'.
+    plugin: String,
     outbox: Arc<Outbox>,
     req: ReqId,
     request: Request,
     view: NavView,
+    queued: Instant,
+    /// That plugin's count of reads waiting or running.
+    inflight: Arc<AtomicU32>,
 }
 
 struct ScanJob {
@@ -558,6 +592,19 @@ struct ScanJob {
 /// Jobs waiting for the nav thread; more are answered "busy".
 const NAV_QUEUE: usize = 64;
 const SCAN_QUEUE: usize = 16;
+/// Navigation reads of one plugin that may wait or run at once; more are
+/// answered "busy" at once, so one plugin cannot fill the queue.
+const NAV_PER_PLUGIN: u32 = 4;
+/// A read that waited this long is answered "busy" without being run: the
+/// plugin's own call deadline is 2 s, and a "busy" is not a strike.
+const NAV_QUEUE_AGE: Duration = Duration::from_millis(500);
+/// How often the free space on the plugins' disk is looked at.
+const DISK_EVERY: Duration = Duration::from_secs(1);
+/// Plugins with storage stop when less than this is free ...
+const DISK_STOP_BELOW: u64 = 512 << 20;
+/// ... and start again only when more than this is free.
+const DISK_RESUME_ABOVE: u64 = 768 << 20;
+const DISK_NOTICE: &str = "Plugins stopped: the disk is nearly full";
 
 /// What `serve` did with a request.
 enum Served {
@@ -629,6 +676,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         schemas: Mutex::new(BTreeMap::new()),
         nav,
         log_sink: Mutex::new(None),
+        free_space: Mutex::new(None),
     });
     {
         let s = shared.clone();
@@ -768,9 +816,10 @@ impl Sup {
         });
         let scans = {
             let (tx, rx) = std::sync::mpsc::sync_channel::<ScanJob>(SCAN_QUEUE);
+            let shared = shared.clone();
             std::thread::Builder::new()
                 .name("dhruva-plugin-scan".into())
-                .spawn(move || scan_thread(rx))
+                .spawn(move || scan_thread(rx, &shared))
                 .ok()
                 .map(|_| tx)
         };
@@ -795,6 +844,8 @@ impl Sup {
             barriers: Vec::new(),
             nav: nav_tx,
             scans,
+            last_disk: None,
+            disk_low: false,
         };
         let (list, skipped) = sup.store.list_with_errors();
         for (id, why) in &skipped {
@@ -906,6 +957,11 @@ impl Sup {
                 }
             }
         }
+        if let Some(t) = self.last_disk
+            && self.watching_disk()
+        {
+            due(t + DISK_EVERY);
+        }
         next.max(MIN_WAIT)
     }
 
@@ -920,6 +976,8 @@ impl Sup {
         }
         self.dispatch_snapshot();
         self.scan_due(now);
+        self.check_storage();
+        self.check_disk(now);
         // A second of dropped log lines is told once, even if the plugin
         // says nothing more.
         let told: Vec<(String, u32)> = self
@@ -972,6 +1030,141 @@ impl Sup {
             if tx.try_send(job).is_err() {
                 p.quota.abort();
             }
+        }
+    }
+
+    /// A plugin whose folder was measured over its limit is stopped (not
+    /// struck) and stays stopped until it is turned on again. What it writes
+    /// goes straight to the disk, so this is the only brake: the scan, and
+    /// the free-space check below.
+    fn check_storage(&mut self) {
+        let over: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.state == PluginState::Running && p.quota.over())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in over {
+            eprintln!("dhruva: plugin {id}: stopped, it used more than its storage");
+            self.halt(&id, Halt::Storage, "It used more than its storage");
+        }
+    }
+
+    /// Stop a plugin and keep it stopped. Unloading it drops its open
+    /// files, so space it deleted but still held is given back.
+    fn halt(&mut self, id: &str, why: Halt, reason: &str) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let kind = p.kind();
+        let loaded = p.load_sent_at.is_some() || p.state == PluginState::Running;
+        p.reset_runtime();
+        p.halt = Some(why);
+        if loaded {
+            self.unload(kind, id);
+        }
+        self.set_state(
+            id,
+            PluginState::Stopped {
+                reason: reason.to_string(),
+            },
+        );
+    }
+
+    /// Is there a plugin the free-space check protects the disk from?
+    fn watching_disk(&self) -> bool {
+        self.shared.files.is_some()
+            && (self.disk_low
+                || self.plugs.values().any(|p| {
+                    p.info.storage_bytes > 0
+                        && matches!(p.state, PluginState::Starting | PluginState::Running)
+                }))
+    }
+
+    fn disk_free(&self) -> Option<u64> {
+        let hook = lock(&self.shared.free_space).clone();
+        if let Some(f) = hook {
+            return Some(f());
+        }
+        free_bytes(self.shared.files.as_ref()?.root())
+    }
+
+    /// Once a second: when the disk the plugins write to is nearly full,
+    /// every plugin with storage stops, so the anchor watch and the MOB
+    /// record can still be saved. They come back with room to spare.
+    fn check_disk(&mut self, now: Duration) {
+        if !self.watching_disk() {
+            return;
+        }
+        if self
+            .last_disk
+            .is_some_and(|t| now.saturating_sub(t) < DISK_EVERY)
+        {
+            return;
+        }
+        self.last_disk = Some(now);
+        let Some(free) = self.disk_free() else {
+            return;
+        };
+        if !self.disk_low && free < DISK_STOP_BELOW {
+            self.disk_low = true;
+            let ids: Vec<String> = self
+                .plugs
+                .iter()
+                .filter(|(_, p)| {
+                    p.info.storage_bytes > 0
+                        && matches!(p.state, PluginState::Starting | PluginState::Running)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            eprintln!("dhruva: the disk is nearly full ({free} bytes free): stopping plugins");
+            for id in ids {
+                self.halt(&id, Halt::Disk, "The disk is nearly full");
+            }
+            self.set_notice(DISK_NOTICE);
+        } else if self.disk_low && free > DISK_RESUME_ABOVE {
+            self.disk_low = false;
+            {
+                let mut st = lock(&self.shared.status);
+                if st.notice.as_deref() == Some(DISK_NOTICE) {
+                    st.notice = None;
+                }
+            }
+            let ids: Vec<String> = self
+                .plugs
+                .iter()
+                .filter(|(_, p)| p.halt == Some(Halt::Disk))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                self.resume(&id);
+            }
+        }
+    }
+
+    /// Start a plugin that was stopped for the disk, like `turn_on` does
+    /// (no strikes are cleared: it did nothing wrong).
+    fn resume(&mut self, id: &str) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let kind = p.kind();
+        let on = p.info.on;
+        p.reset_runtime();
+        p.clear_halt();
+        if !on {
+            return;
+        }
+        if !self.master {
+            self.set_state(id, PluginState::Off);
+            return;
+        }
+        self.set_state(id, PluginState::Starting);
+        let s = &mut self.slots[si(kind)];
+        s.loading_deaths = 0;
+        if s.hello {
+            let now = self.now();
+            self.send_load(id, now);
         }
     }
 
@@ -1313,6 +1506,10 @@ impl Sup {
         let Some(p) = self.plugs.get(id) else {
             return;
         };
+        if self.disk_low && p.info.storage_bytes > 0 {
+            self.halt(id, Halt::Disk, "The disk is nearly full");
+            return;
+        }
         let kind = p.kind();
         let wasm = match self.code.wasm(id) {
             Ok(w) if w.len() < MAX_FRAME_BYTES as usize - (1 << 20) => w,
@@ -1972,6 +2169,7 @@ impl Sup {
         }
         let wanted = p.info.on && self.master;
         p.reset_runtime();
+        p.clear_halt();
         if let Some(old) = old {
             self.unload(old, id);
             if moved {
@@ -2084,6 +2282,7 @@ impl Sup {
         if let Some(p) = self.plugs.get_mut(id) {
             p.info.on = true;
             p.reset_runtime();
+            p.clear_halt();
         }
         if !self.master {
             // Saved as on; it starts when the master switch is turned on.
@@ -2122,7 +2321,11 @@ impl Sup {
                     p.active_sent = snap.active_id.clone();
                     p.queue.route = Some(snap.active_id.clone());
                 }
-                if p.wants(EventKind::Follow) && p.follow_sent != snap.follow_state {
+                // The follow status shows where the boat is: Position too.
+                if p.has(Permission::Position)
+                    && p.wants(EventKind::Follow)
+                    && p.follow_sent != snap.follow_state
+                {
                     p.follow_sent = snap.follow_state;
                     p.queue.follow = Some(snap.follow_state);
                 }
@@ -2157,7 +2360,9 @@ impl Sup {
         } else if let Some(c) = p.queue.colour.take() {
             Event::ColourMode(c)
         } else if let Some(f) = p.queue.follow.take() {
-            if !perms::allowed(&self.store, id, Permission::RoutesRead) {
+            if !perms::allowed(&self.store, id, Permission::RoutesRead)
+                || !perms::allowed(&self.store, id, Permission::Position)
+            {
                 denied = true;
             }
             Event::Follow(f)
@@ -2328,7 +2533,13 @@ impl Sup {
         if let Err(e) = self.rate_ok(id, now).and_then(|()| self.may(id, perm)) {
             return Served::Now(Err(e));
         }
-        match self.queue_nav(kind, req, request) {
+        // What shows the live position (the follow status, the track being
+        // recorded) needs Position as well: asked of the store each time.
+        let position = matches!(
+            request,
+            Request::ReadActive { .. } | Request::ReadTracks { .. } | Request::ReadTrack { .. }
+        ) && perms::allowed(&self.store, id, Permission::Position);
+        match self.queue_nav(kind, id, req, request, position) {
             Ok(()) => Served::Queued,
             Err(e) => Served::Now(Err(e)),
         }
@@ -2444,58 +2655,135 @@ impl Sup {
     fn queue_nav(
         &self,
         kind: HostKind,
+        id: &str,
         req: Option<ReqId>,
         request: Request,
+        position: bool,
     ) -> Result<(), HostError> {
         let unavailable = || HostError::Unavailable("not available".into());
-        let (Some(tx), Some(req)) = (&self.nav, req) else {
+        let (Some(tx), Some(req), Some(p)) = (&self.nav, req, self.plugs.get(id)) else {
             return Err(unavailable());
         };
         let Some(conn) = self.slots[si(kind)].conn.as_ref() else {
             return Err(unavailable());
         };
+        // At most a few reads of one plugin wait or run; the rest are told
+        // "busy" at once. (Not a strike: it is the plugin's turn to wait.)
+        if p.nav_inflight.fetch_add(1, Ordering::AcqRel) >= NAV_PER_PLUGIN {
+            p.nav_inflight.fetch_sub(1, Ordering::AcqRel);
+            return Err(HostError::Busy);
+        }
         let snap = lock(&self.shared.snapshot).clone();
         let job = NavJob {
+            plugin: id.to_string(),
             outbox: conn.outbox.clone(),
             req,
             request,
             view: NavView {
                 follow: snap.follow.clone(),
                 active_id: snap.active_id.clone(),
+                position,
             },
+            queued: Instant::now(),
+            inflight: p.nav_inflight.clone(),
         };
-        tx.try_send(job).map_err(|_| HostError::Busy)
+        tx.try_send(job).map_err(|_| {
+            p.nav_inflight.fetch_sub(1, Ordering::AcqRel);
+            HostError::Busy
+        })
     }
 }
 
-/// Answers navigation reads, one at a time, into the host's outbox. Ends
-/// when the supervisor is gone.
+/// Answers navigation reads, one at a time, into the host's outbox. Each
+/// plugin has its own line and the lines take turns, so one plugin's slow
+/// reads delay the others by one read at most. A read that waited over
+/// [`NAV_QUEUE_AGE`] is answered "busy" without being run. Ends when the
+/// supervisor is gone and the lines are empty.
 fn nav_thread(nav: Arc<dyn NavSource>, rx: Receiver<NavJob>) {
-    while let Ok(job) = rx.recv() {
+    let mut lines: Vec<(String, VecDeque<NavJob>)> = Vec::new();
+    // The plugin served last.
+    let mut last = String::new();
+    loop {
+        if lines.is_empty() {
+            match rx.recv() {
+                Ok(job) => add_nav_job(&mut lines, job),
+                Err(_) => return,
+            }
+        }
+        while let Ok(job) = rx.try_recv() {
+            add_nav_job(&mut lines, job);
+        }
+        // The next plugin after the one served last (lines stay in the
+        // order their first read came).
+        let at = lines
+            .iter()
+            .position(|(id, _)| *id == last)
+            .map_or(0, |i| (i + 1) % lines.len());
+        let Some(job) = lines[at].1.pop_front() else {
+            lines.remove(at);
+            continue;
+        };
+        last = lines[at].0.clone();
+        if lines[at].1.is_empty() {
+            lines.remove(at);
+        }
         let NavJob {
             outbox,
             req,
             request,
             view,
+            queued,
+            inflight,
+            ..
         } = job;
-        let result = match catch_unwind(AssertUnwindSafe(|| {
-            services::serve_nav(&request, nav.as_ref(), &view)
-        })) {
-            Ok(r) => r,
-            Err(_) => Err(HostError::Failed("the read failed".into())),
+        let result = if queued.elapsed() > NAV_QUEUE_AGE {
+            Err(HostError::Busy)
+        } else {
+            match catch_unwind(AssertUnwindSafe(|| {
+                services::serve_nav(&request, nav.as_ref(), &view)
+            })) {
+                Ok(r) => r,
+                Err(_) => Err(HostError::Failed("the read failed".into())),
+            }
         };
         // A full or closed outbox: the host is gone or not reading; the
         // plugin's wait ends with it.
         let _ = outbox.push(ToHost::Reply { req, result });
+        inflight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn add_nav_job(lines: &mut Vec<(String, VecDeque<NavJob>)>, job: NavJob) {
+    match lines.iter_mut().find(|(id, _)| *id == job.plugin) {
+        Some((_, q)) => q.push_back(job),
+        None => lines.push((job.plugin.clone(), VecDeque::from([job]))),
     }
 }
 
 /// Measures data folders, one at a time.
-fn scan_thread(rx: Receiver<ScanJob>) {
+fn scan_thread(rx: Receiver<ScanJob>, shared: &Shared) {
     while let Ok(job) = rx.recv() {
         let scan = services::scan_folder(&job.dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH);
         job.cell.finish(scan, job.limit_bytes);
+        // The supervisor looks at what the scan found now, not at its next
+        // timer.
+        shared.inbox.wake();
     }
+}
+
+/// Bytes a program may still write on the file system that holds `path`.
+fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c` is a NUL-terminated path, and `st` is written by the call.
+    let st = unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        st
+    };
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
 }
 
 /// Read frames into the inbox until the connection ends. False if the inbox

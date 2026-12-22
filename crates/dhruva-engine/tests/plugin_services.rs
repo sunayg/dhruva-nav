@@ -1014,39 +1014,304 @@ fn the_data_folder_is_handed_over_as_a_handle() {
     assert!(f.metadata().unwrap().is_dir());
 }
 
+// ------------------------------------------------- the disk (fix round 1)
+
+fn unloads(h: &FakeHost, id: &str) -> usize {
+    h.count(|m| matches!(m, ToHost::Unload { plugin } if plugin.0 == id))
+}
+
 #[test]
-fn storage_over_quota_refused() {
-    let mut p = plug(A, &[Permission::Network]);
+fn a_plugin_over_its_storage_is_stopped() {
+    let mut p = plug(A, &[]);
     p.storage_bytes = 1000;
     let r = Rig::new(vec![p]);
-    let folder = r.data().join("plugins").join(A).join("data");
-    std::fs::create_dir_all(folder.join("sub")).unwrap();
-    std::fs::write(folder.join("sub").join("big.bin"), vec![7u8; 4096]).unwrap();
     let h = r.up(&[A]);
-    let fetch = |to_file: Option<&str>| {
-        Request::Fetch(FetchRequest {
-            method: HttpMethod::Get,
-            url: "https://example.org/a".into(),
-            headers: vec![],
-            body: vec![],
-            to_file: to_file.map(str::to_string),
-        })
+    // The plugin writes straight into its folder through the handle it was
+    // given: nothing the engine does is in the way.
+    let folder = r.data().join("plugins").join(A).join("data");
+    std::fs::write(folder.join("big.bin"), vec![7u8; 4096]).unwrap();
+    wait_until("stopped for its storage", || {
+        r.advance(5);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let Some(PluginState::Stopped { reason }) = r.state(A) else {
+        panic!()
     };
-    // A write request is refused once the scan has seen the folder is
-    // over its limit.
-    wait_until("over quota seen", || {
-        r.advance(5);
-        r.ask(&h, A, fetch(Some("f.bin"))) == Err(HostError::TooLarge)
+    assert_eq!(reason, "It used more than its storage");
+    wait_until("it was unloaded, so its files close", || {
+        unloads(&h, A) == 1
     });
-    // A request that writes nothing is not a write.
-    assert!(!matches!(
-        r.ask(&h, A, fetch(None)),
-        Err(HostError::TooLarge)
+    // A stop, not a strike; and it stays stopped while it is still over.
+    for _ in 0..5 {
+        r.advance(300);
+    }
+    assert!(
+        matches!(r.state(A), Some(PluginState::Stopped { .. })),
+        "{:?}",
+        r.state(A)
+    );
+    assert_eq!(h.count(is_load), 1, "it was not loaded again");
+    assert!(
+        PluginStore::open(&r.data()).unwrap().strikes(A).is_empty(),
+        "no strike"
+    );
+}
+
+const MIB: u64 = 1 << 20;
+
+fn notices(rx: &Receiver<dhruva_engine::EngineEvent>) -> usize {
+    rx.try_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                dhruva_engine::EngineEvent::Plugins(dhruva_engine::plugins::PluginEvent::Notice(_))
+            )
+        })
+        .count()
+}
+
+#[test]
+fn low_disk_stops_plugins_with_storage() {
+    let mut b = plug(B, &[]);
+    b.storage_bytes = 0;
+    let r = Rig::new(vec![plug(A, &[]), b]);
+    let free = Arc::new(std::sync::atomic::AtomicU64::new(10_000 * MIB));
+    {
+        let f = free.clone();
+        r.engine.plugin_set_free_space(Arc::new(move || {
+            f.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+    }
+    let events = r.engine.subscribe();
+    let h = r.up(&[A, B]);
+    r.advance(2);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    assert_eq!(notices(&events), 0);
+
+    // Under 512 MiB: the plugin that has storage stops; one without keeps
+    // going. One notice, however long the disk stays low.
+    free.store(100 * MIB, std::sync::atomic::Ordering::SeqCst);
+    wait_until("stopped for the disk", || {
+        r.advance(1);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let Some(PluginState::Stopped { reason }) = r.state(A) else {
+        panic!()
+    };
+    assert_eq!(reason, "The disk is nearly full");
+    assert_eq!(r.state(B), Some(PluginState::Running));
+    wait_until("A was unloaded", || unloads(&h, A) == 1);
+    assert_eq!(unloads(&h, B), 0);
+    for _ in 0..5 {
+        r.advance(1);
+    }
+    assert_eq!(notices(&events), 1);
+    assert_eq!(
+        r.engine.plugins_off_reason().as_deref(),
+        Some("Plugins stopped: the disk is nearly full")
+    );
+    assert!(
+        PluginStore::open(&r.data()).unwrap().strikes(A).is_empty(),
+        "no strike"
+    );
+
+    // Between the two limits: still stopped.
+    free.store(600 * MIB, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..5 {
+        r.advance(1);
+    }
+    assert!(matches!(r.state(A), Some(PluginState::Stopped { .. })));
+    assert_eq!(h.count(is_load), 2, "no new load yet (A and B once each)");
+
+    // Above 768 MiB: it comes back.
+    free.store(800 * MIB, std::sync::atomic::Ordering::SeqCst);
+    r.advance(1);
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load after the disk cleared")
+    };
+    assert_eq!(plugin.0, A);
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers: offers_with(vec![EventKind::Fix], None),
+        compiled: None,
+    });
+    r.wait_state(A, |s| *s == PluginState::Running);
+    assert_eq!(r.engine.plugins_off_reason(), None);
+    assert_eq!(notices(&events), 0, "nothing more is announced");
+}
+
+// -------------------------------------------- fair navigation reads (round 1)
+
+fn read_marks_request(plugin: &str, n: u64) -> FromHost {
+    FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(n),
+        request: Request::ReadTracks {
+            page: 0,
+            page_size: 100,
+        },
+    }
+}
+
+#[test]
+fn a_slow_nav_read_for_one_plugin_does_not_hold_up_another() {
+    let r = Rig::new(vec![plug(A, &nav_perms()), plug(B, &nav_perms())]);
+    r.engine.plugin_set_nav_delay_ms(300);
+    let h = r.up(&[A, B]);
+    // A floods the reads.
+    for n in 0..20 {
+        h.send(&read_marks_request(A, 1000 + n));
+    }
+    // B's one read is answered (or told "busy") well inside its 2 s.
+    let t = Instant::now();
+    let got = r.ask(&h, B, Request::ReadMark(uuid::Uuid::new_v4().to_string()));
+    let took = t.elapsed();
+    assert!(
+        took < Duration::from_millis(1600),
+        "B waited {took:?} behind A"
+    );
+    assert!(got.is_ok() || got == Err(HostError::Busy), "B got {got:?}");
+    // At most 4 of A's reads wait at a time; the other 16 are told "busy" at
+    // once (and one that waits over 500 ms is told so unread).
+    let busy = || {
+        h.count(
+            |m| matches!(m, ToHost::Reply { req, result: Err(HostError::Busy) } if req.0 >= 1000),
+        )
+    };
+    wait_until("A's extra reads are refused", || busy() >= 16);
+    assert!(busy() < 20, "some of A's reads were answered");
+}
+
+#[test]
+fn a_nav_read_over_its_budget_is_refused() {
+    let r = Rig::new(vec![plug(A, &nav_perms())]);
+    r.engine.plugin_set_nav_delay_ms(700);
+    let h = r.up(&[A]);
+    assert_eq!(
+        r.ask(&h, A, Request::ReadRoutes),
+        Err(HostError::TooLarge),
+        "a read that takes over 500 ms is too big"
+    );
+    // Not a fault of the plugin.
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    r.engine.plugin_set_nav_delay_ms(0);
+    assert!(matches!(
+        r.ask(&h, A, Request::ReadRoutes),
+        Ok(Reply::Routes(_))
     ));
-    // Space is freed: writes are allowed again after the next scan.
-    std::fs::remove_file(folder.join("sub").join("big.bin")).unwrap();
-    wait_until("under quota again", || {
-        r.advance(5);
-        r.ask(&h, A, fetch(Some("f.bin"))) != Err(HostError::TooLarge)
-    });
+}
+
+// -------------------------------------- live position needs Position (D1)
+
+fn follow_count(h: &FakeHost, id: &str) -> usize {
+    h.count(|m| {
+        matches!(m, ToHost::Call { plugin, call: Call::Event(Event::Follow(_)), .. } if plugin.0 == id)
+    })
+}
+
+#[test]
+fn what_shows_the_live_position_needs_position_as_well_as_routes_read() {
+    // A may read routes only; B may read routes and the position.
+    let r = Rig::new(vec![
+        plug(A, &[Permission::RoutesRead]),
+        plug(B, &nav_perms()),
+    ]);
+    let route = Route {
+        id: uuid::Uuid::new_v4(),
+        name: "Out".into(),
+        points: vec![wp("w1", 15.0, 73.8), wp("w2", 15.5, 73.8)],
+    };
+    r.engine.save_route(&route).unwrap();
+    let old = r.engine.start_track("Old").unwrap();
+    for i in 0..6 {
+        r.clock.advance(30);
+        r.fix_lat(15.0 + f64::from(i) * 0.002);
+    }
+    r.engine.stop_track().unwrap();
+    let live = r.engine.start_track("Live").unwrap();
+    let h = r.up_with(
+        &[A, B],
+        offers_with(vec![EventKind::ActiveRoute, EventKind::Follow], None),
+    );
+    r.engine.activate_route(route.id).unwrap();
+    for i in 0..4 {
+        r.clock.advance(30);
+        r.fix_lat(15.1 + f64::from(i) * 0.002);
+    }
+    // B gets the follow event; A is told of the route but not of the boat.
+    // Every call is answered, so the next one can follow.
+    let (mut b_follow, mut a_route) = (false, false);
+    while !(b_follow && a_route) {
+        let Some(ToHost::Call { id, plugin, call }) =
+            h.wait_for(WAIT, |m| matches!(m, ToHost::Call { .. }))
+        else {
+            panic!("missing events: B follow {b_follow}, A route {a_route}")
+        };
+        match call {
+            Call::Event(Event::Follow(_)) if plugin.0 == B => b_follow = true,
+            Call::Event(Event::ActiveRoute(Some(_))) if plugin.0 == A => a_route = true,
+            _ => {}
+        }
+        done(&h, id);
+    }
+    r.engine.plugins_barrier();
+    assert_eq!(follow_count(&h, A), 0, "A has no follow event");
+
+    // ReadActive: the route for both, the follow status for B only.
+    let active = |who: &str| {
+        let Ok(Reply::Active {
+            route,
+            points,
+            follow,
+        }) = r.ask(&h, who, Request::ReadActive { max_points: 100 })
+        else {
+            panic!()
+        };
+        (route, points, follow)
+    };
+    wait_until("B sees the follow status", || active(B).2.is_some());
+    let (ra, pa, fa) = active(A);
+    assert!(ra.is_some() && pa.len() == 2, "A still reads the route");
+    assert!(fa.is_none(), "A must not see where the boat is");
+
+    // Tracks: the finished one for both; the one being recorded for B only.
+    let list = |who: &str| {
+        let Ok(Reply::Tracks { items, total }) = r.ask(
+            &h,
+            who,
+            Request::ReadTracks {
+                page: 0,
+                page_size: 10,
+            },
+        ) else {
+            panic!()
+        };
+        (items.into_iter().map(|t| t.id).collect::<Vec<_>>(), total)
+    };
+    let (a_ids, a_total) = list(A);
+    assert_eq!((a_ids, a_total), (vec![old.to_string()], 1));
+    let (mut b_ids, b_total) = list(B);
+    b_ids.sort();
+    let mut want = vec![old.to_string(), live.to_string()];
+    want.sort();
+    assert_eq!((b_ids, b_total), (want, 2));
+    let track = |who: &str, id: &str| {
+        r.ask(
+            &h,
+            who,
+            Request::ReadTrack {
+                id: id.to_string(),
+                from_utc_ms: None,
+                to_utc_ms: None,
+                max_points: 100,
+            },
+        )
+    };
+    assert!(matches!(track(A, &old.to_string()), Ok(Reply::Track(_))));
+    assert!(matches!(track(B, &live.to_string()), Ok(Reply::Track(_))));
+    // A gets the answer it would get for a track that is not there.
+    let missing = uuid::Uuid::new_v4().to_string();
+    let hidden = track(A, &live.to_string());
+    assert!(hidden.is_err(), "{hidden:?}");
+    assert_eq!(hidden, track(A, &missing));
 }

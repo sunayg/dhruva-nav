@@ -285,6 +285,7 @@ impl Default for Snapshot {
 }
 
 /// Where plugin log lines go besides standard error (tests).
+pub(crate) type FreeSpace = Arc<dyn Fn() -> u64 + Send + Sync>;
 pub(crate) type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// State the API reads without waiting for the supervisor.
@@ -316,6 +317,8 @@ pub(crate) struct Shared {
     pub nav: Option<Arc<dyn services::NavSource>>,
     /// Test hook: a second place for plugin log lines.
     pub log_sink: Mutex<Option<LogSink>>,
+    /// Test hook: the free space, in bytes, in place of the disk's.
+    pub free_space: Mutex<Option<FreeSpace>>,
 }
 
 /// The plugin system. `Send + Sync`; every method returns without waiting

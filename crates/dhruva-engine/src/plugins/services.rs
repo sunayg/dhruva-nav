@@ -643,6 +643,11 @@ impl QuotaCell {
     pub fn over(&self) -> bool {
         self.over.load(Ordering::Acquire)
     }
+
+    /// The plugin starts again: what the last scan said is old.
+    pub fn clear(&self) {
+        self.over.store(false, Ordering::Release);
+    }
 }
 
 // ---------------------------------------------------------------- navigation
@@ -664,6 +669,8 @@ pub struct ActiveInfo {
 #[derive(Default)]
 pub struct NavPub {
     s: Mutex<NavPubInner>,
+    /// Test hook: every plugin read takes this many extra milliseconds.
+    delay_ms: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -676,6 +683,20 @@ struct NavPubInner {
 }
 
 impl NavPub {
+    /// Test hook: make every plugin read slow.
+    #[doc(hidden)]
+    pub fn set_test_delay_ms(&self, ms: u64) {
+        self.delay_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Where the test delay is spent (nothing, normally).
+    pub(crate) fn test_delay(&self) {
+        let ms = self.delay_ms.load(Ordering::Relaxed);
+        if ms > 0 {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+
     pub fn set_active(&self, a: Option<ActiveInfo>) {
         lock(&self.s).active = a.map(Arc::new);
     }
@@ -716,9 +737,27 @@ impl NavPub {
     }
 }
 
+/// Why a navigation read gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavError {
+    /// The read ran out of its time budget (it was too big).
+    TooBig,
+    /// The store failed; a text for the log, never for the plugin.
+    Failed(String),
+}
+
+impl From<String> for NavError {
+    fn from(s: String) -> Self {
+        NavError::Failed(s)
+    }
+}
+
+/// Time one navigation read may take.
+pub const NAV_BUDGET: Duration = Duration::from_millis(500);
+
 /// Reads of routes, marks, tracks and variation that never take the
 /// engine's `core` lock. The engine supplies the real one; each method is a
-/// bounded read. An `Err` is a text for the log, never for the plugin.
+/// bounded read that gives `TooBig` once it has used [`NAV_BUDGET`].
 pub trait NavSource: Send + Sync {
     /// Marks in the box, nearest its centre first, at most `limit`.
     fn marks_in_box(
@@ -728,29 +767,44 @@ pub trait NavSource: Send + Sync {
         north: f64,
         east: f64,
         limit: usize,
-    ) -> Result<Vec<MarkData>, String>;
-    fn mark(&self, id: uuid::Uuid) -> Result<Option<MarkData>, String>;
+    ) -> Result<Vec<MarkData>, NavError>;
+    fn mark(&self, id: uuid::Uuid) -> Result<Option<MarkData>, NavError>;
     /// At most `limit` route summaries.
-    fn routes(&self, limit: usize) -> Result<Vec<RouteSummary>, String>;
-    fn route(&self, id: uuid::Uuid) -> Result<Option<RouteData>, String>;
-    /// One page of tracks, and how many there are.
-    fn tracks(&self, offset: usize, limit: usize) -> Result<(Vec<TrackInfo>, u32), String>;
-    /// A track thinned to at most `max_points`, both ends kept.
+    fn routes(&self, limit: usize) -> Result<Vec<RouteSummary>, NavError>;
+    fn route(&self, id: uuid::Uuid) -> Result<Option<RouteData>, NavError>;
+    /// One page of tracks, and how many there are. The track being
+    /// recorded is left out (and not counted) when `hide_recording`.
+    fn tracks(
+        &self,
+        offset: usize,
+        limit: usize,
+        hide_recording: bool,
+    ) -> Result<(Vec<TrackInfo>, u32), NavError>;
+    /// A track thinned to at most `max_points`, both ends kept. The track
+    /// being recorded is "not found" when `hide_recording`.
     fn track(
         &self,
         id: uuid::Uuid,
         from_utc_ms: Option<i64>,
         to_utc_ms: Option<i64>,
         max_points: usize,
-    ) -> Result<Option<TrackData>, String>;
+        hide_recording: bool,
+    ) -> Result<Option<TrackData>, NavError>;
     /// Degrees, east positive.
-    fn variation_deg_east(&self, at: LatLon) -> Result<f64, String>;
+    fn variation_deg_east(&self, at: LatLon) -> Result<f64, NavError>;
     fn active(&self) -> Option<Arc<ActiveInfo>>;
 }
 
-fn failed(what: &str, e: String) -> HostError {
-    eprintln!("dhruva: plugin read of {what} failed: {e}");
-    HostError::Failed(format!("{what} could not be read"))
+/// `TooBig` (over its time budget) is `TooLarge`: the read asked for too
+/// much, and a smaller one will do. Not a fault of the plugin.
+fn failed(what: &str, e: NavError) -> HostError {
+    match e {
+        NavError::TooBig => HostError::TooLarge,
+        NavError::Failed(e) => {
+            eprintln!("dhruva: plugin read of {what} failed: {e}");
+            HostError::Failed(format!("{what} could not be read"))
+        }
+    }
 }
 
 fn parse_id(id: &str) -> Result<uuid::Uuid, HostError> {
@@ -793,6 +847,9 @@ pub struct NavView {
     /// the route it is for.
     pub follow: Option<FollowStatus>,
     pub active_id: Option<String>,
+    /// The plugin may see the boat's live position (Position permission).
+    /// Without it the follow status and the track being recorded are hidden.
+    pub position: bool,
 }
 
 /// Answer one navigation read. The permission was checked by the caller.
@@ -850,7 +907,9 @@ pub fn serve_nav(
             let offset = usize::try_from(*page)
                 .unwrap_or(usize::MAX)
                 .saturating_mul(size);
-            let (mut items, total) = nav.tracks(offset, size).map_err(|e| failed("tracks", e))?;
+            let (mut items, total) = nav
+                .tracks(offset, size, !view.position)
+                .map_err(|e| failed("tracks", e))?;
             items.truncate(MAX_TRACKS_PAGE);
             Ok(Reply::Tracks { items, total })
         }
@@ -868,7 +927,7 @@ pub fn serve_nav(
                 .unwrap_or(usize::MAX)
                 .min(MAX_READ_POINTS);
             match nav
-                .track(id, *from_utc_ms, *to_utc_ms, max)
+                .track(id, *from_utc_ms, *to_utc_ms, max, !view.position)
                 .map_err(|e| failed("a track", e))?
             {
                 Some(t) => Ok(Reply::Track(t)),
@@ -886,10 +945,12 @@ pub fn serve_nav(
                     follow: None,
                 });
             };
+            // The live follow status shows where the boat is: it needs
+            // Position as well as RoutesRead.
             let follow = view
                 .follow
                 .clone()
-                .filter(|_| view.active_id.as_deref() == Some(a.id.as_str()));
+                .filter(|_| view.position && view.active_id.as_deref() == Some(a.id.as_str()));
             Ok(Reply::Active {
                 route: Some(ActiveRoute {
                     id: a.id.clone(),
@@ -971,22 +1032,27 @@ mod tests {
             _: f64,
             _: f64,
             limit: usize,
-        ) -> Result<Vec<MarkData>, String> {
+        ) -> Result<Vec<MarkData>, NavError> {
             lock(&self.asked).push(format!("marks {limit}"));
             Ok(Vec::new())
         }
-        fn mark(&self, _: uuid::Uuid) -> Result<Option<MarkData>, String> {
+        fn mark(&self, _: uuid::Uuid) -> Result<Option<MarkData>, NavError> {
             lock(&self.asked).push("mark".into());
             Ok(None)
         }
-        fn routes(&self, limit: usize) -> Result<Vec<RouteSummary>, String> {
+        fn routes(&self, limit: usize) -> Result<Vec<RouteSummary>, NavError> {
             lock(&self.asked).push(format!("routes {limit}"));
-            Err("the store broke".into())
+            Err(NavError::Failed("the store broke".into()))
         }
-        fn route(&self, _: uuid::Uuid) -> Result<Option<RouteData>, String> {
+        fn route(&self, _: uuid::Uuid) -> Result<Option<RouteData>, NavError> {
             Ok(None)
         }
-        fn tracks(&self, offset: usize, limit: usize) -> Result<(Vec<TrackInfo>, u32), String> {
+        fn tracks(
+            &self,
+            offset: usize,
+            limit: usize,
+            _: bool,
+        ) -> Result<(Vec<TrackInfo>, u32), NavError> {
             lock(&self.asked).push(format!("tracks {offset} {limit}"));
             Ok((Vec::new(), 0))
         }
@@ -996,11 +1062,12 @@ mod tests {
             _: Option<i64>,
             _: Option<i64>,
             max: usize,
-        ) -> Result<Option<TrackData>, String> {
+            _: bool,
+        ) -> Result<Option<TrackData>, NavError> {
             lock(&self.asked).push(format!("track {max}"));
             Ok(None)
         }
-        fn variation_deg_east(&self, _: LatLon) -> Result<f64, String> {
+        fn variation_deg_east(&self, _: LatLon) -> Result<f64, NavError> {
             Ok(1.0)
         }
         fn active(&self) -> Option<Arc<ActiveInfo>> {
@@ -1012,6 +1079,7 @@ mod tests {
         NavView {
             follow: None,
             active_id: None,
+            position: true,
         }
     }
 

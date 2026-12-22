@@ -1778,7 +1778,9 @@ impl Engine {
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
         // A third one, for plugin reads only: a plugin can never hold the
         // connection a route, chart or MOB path waits for.
-        let nav_db = Store::open(&db_path)?;
+        let mut nav_db = Store::open(&db_path)?;
+        // Plugin reads must end in time (`EngineNav::budgeted`).
+        nav_db.limit_reads()?;
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
         let nav_pub = Arc::new(crate::plugins::services::NavPub::default());
@@ -2193,6 +2195,10 @@ impl Engine {
     #[doc(hidden)]
     pub fn tick(&self) {
         self.inner.tick();
+    }
+
+    pub(crate) fn nav_pub(&self) -> &Arc<crate::plugins::services::NavPub> {
+        &self.inner.nav_pub
     }
 
     pub(crate) fn plugin_manager(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
@@ -6652,6 +6658,37 @@ impl EngineNav {
             .upgrade()
             .ok_or_else(|| "the engine is closing".to_string())
     }
+
+    /// One read of the plugins' database connection, held to its time
+    /// budget: SQLite stops a statement that runs past it, the row loops
+    /// check it, and a read that finished late counts as too big as well
+    /// (so a slow disk cannot hold the nav thread for long).
+    fn budgeted<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T>,
+    ) -> std::result::Result<T, crate::plugins::services::NavError> {
+        use crate::plugins::services::NAV_BUDGET;
+        let db = lock(&self.db);
+        db.set_read_budget(Some(NAV_BUDGET));
+        self.publ.test_delay();
+        let out = read(&db);
+        let late = db.read_expired();
+        db.set_read_budget(None);
+        match out {
+            _ if late => Err(NavError::TooBig),
+            Ok(v) => Ok(v),
+            Err(e) => Err(NavError::Failed(e.to_string())),
+        }
+    }
+
+    /// The track being recorded, which a plugin without Position must not
+    /// see. It is saved in the settings whenever one is recording, so
+    /// `core` need not be asked.
+    fn recording(db: &Store) -> Result<Option<Uuid>> {
+        Ok(db
+            .get_setting(KEY_RECORDING)?
+            .and_then(|s| Uuid::parse_str(&s).ok()))
+    }
 }
 
 fn mark_data(w: &Waypoint) -> dhruva_plugin_protocol::MarkData {
@@ -6665,6 +6702,8 @@ fn mark_data(w: &Waypoint) -> dhruva_plugin_protocol::MarkData {
     }
 }
 
+use crate::plugins::services::NavError;
+
 impl crate::plugins::services::NavSource for EngineNav {
     fn marks_in_box(
         &self,
@@ -6673,28 +6712,24 @@ impl crate::plugins::services::NavSource for EngineNav {
         north: f64,
         east: f64,
         limit: usize,
-    ) -> std::result::Result<Vec<dhruva_plugin_protocol::MarkData>, String> {
-        let (marks, _) = lock(&self.db)
-            .marks_in_box(south, west, north, east, limit)
-            .map_err(|e| e.to_string())?;
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::MarkData>, NavError> {
+        let (marks, _) = self.budgeted(|db| db.marks_in_box(south, west, north, east, limit))?;
         Ok(marks.iter().map(mark_data).collect())
     }
 
     fn mark(
         &self,
         id: Uuid,
-    ) -> std::result::Result<Option<dhruva_plugin_protocol::MarkData>, String> {
-        let w = lock(&self.db).get_waypoint(id).map_err(|e| e.to_string())?;
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::MarkData>, NavError> {
+        let w = self.budgeted(|db| db.get_waypoint(id))?;
         Ok(w.as_ref().map(mark_data))
     }
 
     fn routes(
         &self,
         limit: usize,
-    ) -> std::result::Result<Vec<dhruva_plugin_protocol::RouteSummary>, String> {
-        let (list, _) = lock(&self.db)
-            .list_routes_page(0, limit)
-            .map_err(|e| e.to_string())?;
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::RouteSummary>, NavError> {
+        let (list, _) = self.budgeted(|db| db.list_routes_page(0, limit))?;
         Ok(list
             .into_iter()
             .map(|r| dhruva_plugin_protocol::RouteSummary {
@@ -6708,10 +6743,13 @@ impl crate::plugins::services::NavSource for EngineNav {
     fn route(
         &self,
         id: Uuid,
-    ) -> std::result::Result<Option<dhruva_plugin_protocol::RouteData>, String> {
-        let r = lock(&self.db).get_route(id);
-        match r {
-            Ok(r) => Ok(Some(dhruva_plugin_protocol::RouteData {
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::RouteData>, NavError> {
+        match self.budgeted(|db| match db.get_route(id) {
+            Ok(r) => Ok(Some(r)),
+            Err(EngineError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        })? {
+            Some(r) => Ok(Some(dhruva_plugin_protocol::RouteData {
                 name: crate::plugins::services::short(&r.name),
                 points: r
                     .points
@@ -6723,8 +6761,7 @@ impl crate::plugins::services::NavSource for EngineNav {
                     })
                     .collect(),
             })),
-            Err(EngineError::NotFound) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            None => Ok(None),
         }
     }
 
@@ -6732,10 +6769,16 @@ impl crate::plugins::services::NavSource for EngineNav {
         &self,
         offset: usize,
         limit: usize,
-    ) -> std::result::Result<(Vec<dhruva_plugin_protocol::TrackInfo>, u32), String> {
-        let (list, total) = lock(&self.db)
-            .list_tracks_page(offset, limit)
-            .map_err(|e| e.to_string())?;
+        hide_recording: bool,
+    ) -> std::result::Result<(Vec<dhruva_plugin_protocol::TrackInfo>, u32), NavError> {
+        let (list, total) = self.budgeted(|db| {
+            let skip = if hide_recording {
+                Self::recording(db)?
+            } else {
+                None
+            };
+            db.list_tracks_page(offset, limit, skip)
+        })?;
         Ok((
             list.into_iter()
                 .map(|t| dhruva_plugin_protocol::TrackInfo {
@@ -6755,10 +6798,14 @@ impl crate::plugins::services::NavSource for EngineNav {
         from_utc_ms: Option<i64>,
         to_utc_ms: Option<i64>,
         max_points: usize,
-    ) -> std::result::Result<Option<dhruva_plugin_protocol::TrackData>, String> {
-        let t = lock(&self.db)
-            .track_thinned(id, from_utc_ms, to_utc_ms, max_points)
-            .map_err(|e| e.to_string())?;
+        hide_recording: bool,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::TrackData>, NavError> {
+        let t = self.budgeted(|db| {
+            if hide_recording && Self::recording(db)? == Some(id) {
+                return Ok(None);
+            }
+            db.track_thinned(id, from_utc_ms, to_utc_ms, max_points)
+        })?;
         Ok(t.map(|t| dhruva_plugin_protocol::TrackData {
             name: crate::plugins::services::short(&t.name),
             points: t
@@ -6780,7 +6827,7 @@ impl crate::plugins::services::NavSource for EngineNav {
     fn variation_deg_east(
         &self,
         at: dhruva_plugin_protocol::LatLon,
-    ) -> std::result::Result<f64, String> {
+    ) -> std::result::Result<f64, NavError> {
         let inner = self.inner()?;
         // The model lock only: `core` is never taken here.
         let model = inner
