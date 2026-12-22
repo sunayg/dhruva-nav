@@ -1,57 +1,97 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Flutter checks and app builds. On a pull request each job runs only when
+# files it depends on changed; on main everything runs (which also keeps
+# the caches that pull requests read up to date). The final job, `app`, is
+# the one status to wait for: it passes when every job passed or was
+# skipped for lack of changes.
+
 name: Flutter
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Cancel a pull request's older run when a newer commit arrives; never
+  # cancel a run on main.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
+  changes:
     runs-on: ubuntu-latest
-    # A hung step must fail the run, not hold a runner for 6 hours. Loose:
-    # the job also builds the Rust engine for three Android ABIs.
-    timeout-minutes: 90
+    timeout-minutes: 5
+    outputs:
+      dart: ${{ steps.filter.outputs.dart }}
+      linux: ${{ steps.filter.outputs.linux }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      # On a pull request, look at every file the pull request changes.
+      # Elsewhere (main, a manual run) everything runs.
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            dart:
+              - 'app/lib/**'
+              - 'app/test/**'
+              - 'app/assets/**'
+              - 'app/integration_test/**'
+              - 'app/test_driver/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - 'app/analysis_options.yaml'
+              - '.github/workflows/flutter.yml'
+            # App builds: only when build files change (the Dart code
+            # is checked by analyze and the tests, the Rust crates by
+            # rust.yml). Main always builds.
+            linux:
+              - 'app/linux/**'
+              - 'app/rust/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/**'
+            android:
+              - 'app/android/**'
+              - 'app/rust/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/**'
+
+  analyze:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dart == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-ndk --locked
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: android-actions/setup-android@v3
-        with:
-          # The default also asks for "tools", which Google removed; the
-          # runner's sdkmanager now fails on it.
-          packages: platform-tools
-      - name: Install Android NDK and platform
-        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
-      - name: Install Linux desktop build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: 3.50.3
           cache: true
-      - run: flutter pub get
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
       - run: flutter analyze
-      - run: flutter build linux
-      - run: flutter build apk --debug
 
   test:
     # The tests use FakeEngineApi, so they need no Rust, Java or Android.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dart == 'true'
     name: test (shard ${{ matrix.shard }} of 0-2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -69,23 +109,112 @@ jobs:
           channel: stable
           flutter-version: 3.50.3
           cache: true
-      - run: flutter pub get
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
       # One test file at a time (-j 1): in parallel the widget tests hang.
       # Shard indexes are 0, 1 and 2; together they run every test once.
       - run: flutter test -j 1 --total-shards 3 --shard-index ${{ matrix.shard }} --reporter expanded
         timeout-minutes: 20
 
+  linux:
+    # Builds the Rust engine (release, as app/linux/CMakeLists.txt asks)
+    # and the Linux desktop app. No Java or Android here.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+      - run: flutter build linux
+
+  android:
+    # Builds the debug APK for arm64 only: the ABI that deliver.yml and
+    # release.yml ship. Without --target-platform, Gradle builds the Rust
+    # engine (always release) for three ABIs, which tripled the time.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      # Cached in ~/.cargo/bin by rust-cache after the first run.
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          # Gradle's downloads come from this cache, so a Maven Central
+          # hiccup (HTTP 429 failed two runs on 2026-12-20) rarely matters.
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          # The default also asks for "tools", which Google removed; the
+          # runner's sdkmanager now fails on it.
+          packages: platform-tools
+      - name: Install Android NDK and platform
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+      # Retried only when Gradle failed to download something; a build
+      # error fails at once.
+      - name: flutter build apk --debug (arm64)
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if flutter build apk --debug --target-platform android-arm64 2>&1 | tee "$RUNNER_TEMP/apk.log"; then
+              exit 0
+            fi
+            if ! grep -qE 'error while downloading artifacts from the network|Could not (GET|HEAD|resolve)|status code (429|5[0-9][0-9])|Connection (reset|refused|timed out)|Read timed out' "$RUNNER_TEMP/apk.log"; then
+              exit 1
+            fi
+            echo "::warning::Gradle network error on attempt $attempt; retrying."
+            sleep $((attempt * 30))
+          done
+          exit 1
+
   app:
-    # The one status to wait for: green only when the build and every test
-    # shard passed. Keep this name; it is what the merge waits on.
+    # The one status to wait for. Keep this name; it is what the merge
+    # waits on.
     if: ${{ always() }}
-    needs: [build, test]
+    needs: [changes, analyze, test, linux, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: All Flutter jobs passed
+      - name: Every Flutter job passed or was not needed
         run: |
-          echo "build: ${{ needs.build.result }}"
-          echo "test:  ${{ needs.test.result }}"
-          test "${{ needs.build.result }}" = success
-          test "${{ needs.test.result }}" = success
+          ok() { case "$2" in success|skipped) echo "$1: $2" ;; *) echo "::error::$1: $2"; return 1 ;; esac; }
+          fail=0
+          test "${{ needs.changes.result }}" = success || { echo "::error::changes: ${{ needs.changes.result }}"; fail=1; }
+          ok analyze "${{ needs.analyze.result }}" || fail=1
+          ok test "${{ needs.test.result }}" || fail=1
+          ok linux "${{ needs.linux.result }}" || fail=1
+          ok android "${{ needs.android.result }}" || fail=1
+          exit $fail

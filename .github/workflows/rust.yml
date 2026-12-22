@@ -1,17 +1,52 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Rust checks. On a pull request they run only when Rust files changed; on
+# main they always run. The final job, `check`, is the one status to wait
+# for: it passes when every job passed or was skipped for lack of changes.
+
 name: Rust
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Cancel a pull request's older run when a newer commit arrives; never
+  # cancel a run on main.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      # On a pull request, look at every file the pull request changes.
+      # Elsewhere (main, a manual run) everything runs.
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'app/rust/**'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/rust.yml'
+
+  lint:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,4 +55,45 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
-      - run: cargo test --workspace
+
+  # `cargo test` runs one test binary after another. The engine's tests
+  # (the GPX suite alone takes about 90 s) get their own job so the rest
+  # run at the same time.
+  test:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    name: test (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            args: -p dhruva-engine
+          - part: other crates
+            args: --workspace --exclude dhruva-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.part }}
+      - run: cargo test ${{ matrix.args }}
+
+  check:
+    # The one status to wait for. Keep this name; it is what the merge
+    # waits on.
+    if: ${{ always() }}
+    needs: [changes, lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every Rust job passed or was not needed
+        run: |
+          ok() { case "$2" in success|skipped) echo "$1: $2" ;; *) echo "::error::$1: $2"; return 1 ;; esac; }
+          fail=0
+          test "${{ needs.changes.result }}" = success || { echo "::error::changes: ${{ needs.changes.result }}"; fail=1; }
+          ok lint "${{ needs.lint.result }}" || fail=1
+          ok test "${{ needs.test.result }}" || fail=1
+          exit $fail

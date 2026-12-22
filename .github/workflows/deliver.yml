@@ -21,9 +21,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deliver-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: every merge to main keeps its own builds, and a
+# newer merge never cancels an older one's run.
 
 jobs:
   linux:
