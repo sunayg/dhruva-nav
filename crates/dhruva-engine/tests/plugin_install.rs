@@ -213,19 +213,23 @@ fn install_lays_out_the_folder_and_keeps_the_cache() {
 
 /// Pack `wasm` with the real `scripts/pack-plugin.sh`, as an author would.
 fn pack_with_script(dir: &TempDir, wasm: &[u8]) -> PathBuf {
-    let src = dir.path().join("src");
+    pack_as(dir, ID, wasm)
+}
+
+fn pack_as(dir: &TempDir, id: &str, wasm: &[u8]) -> PathBuf {
+    let src = dir.path().join(format!("src-{id}"));
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("plugin.wasm"), wasm).unwrap();
     std::fs::write(
         src.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Spin\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
+            "id = \"{id}\"\nname = \"Spin\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
              author = \"A. Author\"\nlicence = \"MIT\"\n\
              source = \"https://example.org/p\"\ndescription = \"A test plugin.\"\n"
         ),
     )
     .unwrap();
-    let p = dir.path().join("p.dhruvaplugin");
+    let p = dir.path().join(format!("{id}.dhruvaplugin"));
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pack-plugin.sh");
     let out = std::process::Command::new("bash")
         .arg(&script)
@@ -929,4 +933,56 @@ fn an_update_to_the_other_host_drops_the_old_hosts_late_messages() {
     assert_eq!(r.launcher.kills(), 0);
     h2.send(&loaded(ID, None));
     r.wait_state(ID, PluginState::Running);
+}
+
+/// A plugin whose offers are 5 MiB cannot be reported in one message. Its
+/// load fails with a plain reason, and the shared host and the plugins
+/// beside it are untouched.
+#[test]
+fn a_plugin_with_huge_offers_fails_its_own_load_only() {
+    let plugin = |n: &str| {
+        let p =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/plugins/{n}.wasm"));
+        std::fs::read(&p).unwrap_or_else(|_| panic!("build the test plugins first ({p:?})"))
+    };
+    let dir = scratch();
+    let clock = FakeClock::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(InProcessLauncher::new()));
+    let engine = common::open(cfg);
+    for (id, w) in [
+        ("org.example.spin", plugin("spin-quick")),
+        ("org.example.big", plugin("big-offers")),
+    ] {
+        let p = pack_as(&dir, id, &w);
+        let o = engine.plugin_inspect(&p).unwrap();
+        engine.plugin_install(o.token, true, false).unwrap();
+    }
+    let state = |id: &str| {
+        engine
+            .plugin_states()
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+    };
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let big = matches!(state("org.example.big"), Some(PluginState::Stopped { .. }));
+        let spin = state("org.example.spin") == Some(PluginState::Running);
+        if big && spin {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "big: {:?}, spin: {:?}",
+            state("org.example.big"),
+            state("org.example.spin")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // It stays so: the host was not killed and nothing restarted.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state("org.example.spin"), Some(PluginState::Running));
+    let st = PluginStore::open(&dir.path().join("data")).unwrap();
+    assert_eq!(st.strikes("org.example.spin").len(), 0);
 }

@@ -34,14 +34,21 @@ pub fn writer_loop(mut stream: UnixStream, rx: Receiver<Out>, done: Sender<()>) 
                 if broken {
                     continue;
                 }
-                match write_frame(&mut stream, &*m) {
+                // Nothing over the engine's per-message limit goes on the
+                // wire: it would cost the shared host its life. The plugin
+                // that made it takes the failure instead.
+                let Some(m) = crate::caps::fit_body(*m) else {
+                    eprintln!("dhruva-plugin-host: a message over the limit was dropped");
+                    continue;
+                };
+                match write_frame(&mut stream, &m) {
                     Ok(()) => {}
                     // Refused before anything was written: the stream is fine.
                     Err(FrameError::TooLarge(n)) => {
                         eprintln!(
                             "dhruva-plugin-host: a message of {n} bytes is over the frame cap"
                         );
-                        if let Some(short) = crate::caps::shrink(*m)
+                        if let Some(short) = crate::caps::shrink(m)
                             && write_frame(&mut stream, &short).is_err()
                         {
                             broken = true;

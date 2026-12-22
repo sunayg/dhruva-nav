@@ -22,9 +22,9 @@ use dhruva_plugin_protocol::{
 pub struct Invalid(pub String);
 
 /// Longest id (layer, panel, node, command, plugin), in bytes.
-pub const MAX_ID_BYTES: usize = 128;
+pub const MAX_ID_BYTES: usize = dhruva_plugin_protocol::MAX_ID_BYTES;
 /// Longest label or name, in chars.
-pub const MAX_LABEL_CHARS: usize = 200;
+pub const MAX_LABEL_CHARS: usize = dhruva_plugin_protocol::MAX_LABEL_CHARS;
 /// Longest object-sheet detail text, in chars.
 pub const MAX_DETAILS_CHARS: usize = 1000;
 /// Most text kept from a log line, a fault or a failure text, in chars.
@@ -368,6 +368,7 @@ pub fn clip(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use dhruva_plugin_protocol::*;
+    use dhruva_plugin_protocol::{MAX_ID_BYTES, MAX_LABEL_CHARS};
 
     fn me() -> PluginId {
         PluginId("org.a".into())

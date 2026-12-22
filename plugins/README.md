@@ -27,6 +27,7 @@ For the host's tests. Each does one thing, and nothing else.
 | Plugin | What it does | Where |
 |---|---|---|
 | `spin-quick` | loops forever | `on-event` |
+| `big-offers` | offers 256 commands with 20,000-character titles | `init` |
 | `spin-job` | loops forever, ignores the cancel flag | `run-job` (job `spin`) |
 | `memory-hog` | grows memory 1 MiB at a time, to 2 GiB | `init` |
 | `stack-overflow` | recurses without end | `run-command("go")` |

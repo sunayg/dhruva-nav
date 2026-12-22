@@ -163,6 +163,20 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
 
 /// `Offers` the decoders accept: the engine's `Loaded` must not be refused.
 pub fn check_offers(o: &p::Offers) -> Result<(), String> {
+    // The engine refuses longer ids and labels (its `validate`); the
+    // limits are the protocol's, so the two cannot differ.
+    let id = |s: &str| !s.is_empty() && s.len() <= p::MAX_ID_BYTES;
+    let label = |s: &str| s.chars().take(p::MAX_LABEL_CHARS + 1).count() <= p::MAX_LABEL_CHARS;
+    let strings = o.layers.iter().all(|l| id(&l.id) && label(&l.name))
+        && o.panels.iter().all(|x| id(&x.id) && label(&x.title))
+        && o.commands.iter().all(|c| id(&c.name) && label(&c.title));
+    if !strings {
+        return Err(format!(
+            "an id is longer than {} bytes or a name or title is longer than {} characters",
+            p::MAX_ID_BYTES,
+            p::MAX_LABEL_CHARS
+        ));
+    }
     let ok = o.layers.len() <= p::MAX_OFFER_ITEMS
         && o.panels.len() <= p::MAX_OFFER_ITEMS
         && o.commands.len() <= p::MAX_OFFER_COMMANDS
@@ -209,6 +223,17 @@ pub fn fit_loaded(m: p::FromHost) -> p::FromHost {
     }
 }
 
+/// The message to put on the wire: itself if its body is within
+/// `MAX_HOST_MSG_BODY`, else its short form (a failure that blames the
+/// plugin). `None`: nothing can be sent (it is logged and dropped).
+pub fn fit_body(m: p::FromHost) -> Option<p::FromHost> {
+    let size = |m: &p::FromHost| postcard::experimental::serialized_size(m).unwrap_or(usize::MAX);
+    if size(&m) <= MAX_REQUEST_BYTES {
+        return Some(m);
+    }
+    shrink(m).filter(|s| size(s) <= MAX_REQUEST_BYTES)
+}
+
 /// A short stand-in for a message too large to send, or `None` if there is
 /// none (then it is dropped, after being logged).
 pub fn shrink(m: p::FromHost) -> Option<p::FromHost> {
@@ -229,6 +254,13 @@ pub fn shrink(m: p::FromHost) -> Option<p::FromHost> {
         p::FromHost::LoadFailed { plugin, .. } => Some(p::FromHost::LoadFailed {
             plugin,
             text: "load failed".to_string(),
+        }),
+        // A request that cannot be sent is the plugin's fault, not the
+        // host's: the engine counts a strike against that plugin.
+        p::FromHost::Request { plugin, .. } => Some(p::FromHost::Fault {
+            plugin,
+            kind: p::FaultKind::Trap,
+            text: "a message of the plugin was too large".to_string(),
         }),
         _ => None,
     }
@@ -436,6 +468,90 @@ mod tests {
             fit_loaded(loaded(3 * 1024 * 1024)),
             p::FromHost::Loaded { compiled: None, .. }
         ));
+    }
+
+    #[test]
+    fn offers_with_long_strings_are_refused() {
+        let mut o = offers();
+        o.commands = (0..256)
+            .map(|i| p::CommandInfo {
+                name: format!("c{i}"),
+                title: "t".repeat(20_000),
+                effect: p::EffectClass::Computes,
+                is_job: false,
+                takes_position: false,
+            })
+            .collect();
+        assert!(check_offers(&o).is_err());
+        let mut o = offers();
+        o.layers = vec![p::LayerInfo {
+            id: "x".repeat(p::MAX_ID_BYTES + 1),
+            name: "n".into(),
+        }];
+        assert!(check_offers(&o).is_err());
+        let mut o = offers();
+        o.panels = vec![p::PanelInfo {
+            id: "p".into(),
+            title: "t".repeat(p::MAX_LABEL_CHARS + 1),
+        }];
+        assert!(check_offers(&o).is_err());
+        let mut o = offers();
+        o.panels = vec![p::PanelInfo {
+            id: "p".repeat(p::MAX_ID_BYTES),
+            title: "t".repeat(p::MAX_LABEL_CHARS),
+        }];
+        assert!(check_offers(&o).is_ok());
+    }
+
+    #[test]
+    fn the_writer_never_sends_a_body_over_the_limit() {
+        let size = |m: &p::FromHost| postcard::experimental::serialized_size(m).unwrap();
+        // Offers too big for one message: a load failure for that plugin.
+        let mut o = offers();
+        o.commands = (0..256)
+            .map(|i| p::CommandInfo {
+                name: format!("c{i}"),
+                title: "t".repeat(20_000),
+                effect: p::EffectClass::Computes,
+                is_job: false,
+                takes_position: false,
+            })
+            .collect();
+        let loaded = p::FromHost::Loaded {
+            plugin: p::PluginId("a".into()),
+            offers: o,
+            compiled: None,
+        };
+        assert!(size(&loaded) > p::MAX_HOST_MSG_BODY);
+        let Some(p::FromHost::LoadFailed { plugin, .. }) = fit_body(loaded) else {
+            panic!("a Loaded this big becomes a LoadFailed")
+        };
+        assert_eq!(plugin.0, "a");
+        // A result too big: a too-large error.
+        let big = p::FromHost::CallDone {
+            id: p::CallId(3),
+            result: Ok(p::CallOutput::Value(p::Value::Text("x".repeat(3 << 20)))),
+        };
+        assert!(matches!(
+            fit_body(big),
+            Some(p::FromHost::CallDone { result: Err(_), .. })
+        ));
+        // A request too big cannot shrink: it becomes a fault of its plugin.
+        let req = p::FromHost::Request {
+            plugin: p::PluginId("a".into()),
+            req: p::ReqId(1),
+            request: p::Request::Log(p::LogLine {
+                level: p::LogLevel::Info,
+                text: "x".repeat(3 << 20),
+            }),
+        };
+        let Some(f @ p::FromHost::Fault { .. }) = fit_body(req) else {
+            panic!("a Request this big becomes a Fault")
+        };
+        assert!(size(&f) < 1024);
+        // Small ones pass through unchanged.
+        let ok = p::FromHost::Pong { n: 1 };
+        assert_eq!(fit_body(ok.clone()), Some(ok));
     }
 
     #[test]

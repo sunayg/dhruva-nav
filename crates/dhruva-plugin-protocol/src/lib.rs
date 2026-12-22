@@ -31,6 +31,11 @@ pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// this stays under 2 MiB with room for the envelope. One number for the
 /// host's `fit_loaded` and request caps and the engine's compile cache.
 pub const MAX_HOST_MSG_BODY: usize = 2 * 1024 * 1024 - 64 * 1024;
+/// Longest id (layer, panel, node, command, plugin), in bytes. The engine
+/// refuses longer ones, so the host refuses them first.
+pub const MAX_ID_BYTES: usize = 128;
+/// Longest label, name or title, in chars.
+pub const MAX_LABEL_CHARS: usize = 200;
 /// Most file handles one frame may carry.
 pub const MAX_FDS_PER_FRAME: usize = 4;
 /// Most nodes a decoded panel tree may have (spec §6.6).
