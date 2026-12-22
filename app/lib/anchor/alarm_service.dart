@@ -1165,12 +1165,14 @@ class DesktopAlarmPlayer implements AlarmPlayer {
   /// The programs [play] tries, in order.
   static const players = ['pw-play', 'paplay', 'gst-launch-1.0'];
 
-  /// A program with an execute bit in a folder of PATH.
+  /// A program with an execute bit in a folder of PATH. A few `stat`
+  /// calls, done at once: real file I/O never completes under a widget
+  /// test's fake clock, which would leave the hub's check timer pending.
   static Future<bool> programOnPath(String program) async {
     final path = Platform.environment['PATH'] ?? '';
     for (final dir in path.split(':')) {
       if (dir.isEmpty) continue;
-      final stat = await FileStat.stat('$dir/$program');
+      final stat = FileStat.statSync('$dir/$program');
       if (stat.type == FileSystemEntityType.file && stat.mode & 0x49 != 0) {
         return true;
       }
