@@ -36,8 +36,10 @@ changes; new things arrive as new functions and interfaces, and older major
 versions stay supported side by side.
 
 Your manifest names the API version you built for (`api = "0.1.0"`). Dhruva
-runs a plugin built for an older API, and refuses one built for a newer API
-than it has, with "Needs a newer Dhruva".
+today supports API 0.1.x. It refuses a plugin built for a newer API (a newer
+minor or major version), with "Needs a newer Dhruva", and refuses one built
+for an older major version, with "api is older than this Dhruva supports".
+Older minor versions of the same major version are accepted.
 
 ## Build
 
@@ -45,19 +47,40 @@ You need Rust and the `wasm32-wasip2` target:
 
     rustup target add wasm32-wasip2
 
-`Cargo.toml` of the plugin (copy `plugins/range-rings/Cargo.toml`):
+For looking at a built component you also want `wasm-tools` (the project's
+CI uses version 1.264.0): `cargo install wasm-tools@1.264.0`.
+
+A complete `Cargo.toml` for a plugin in your own repository. (The sample's
+own `Cargo.toml` takes its version, edition and dependencies from
+`plugins/Cargo.toml`, so it cannot be copied alone.) This one was built with
+`cargo build --release --target wasm32-wasip2` against the sample's source:
 
 ```toml
+[package]
+name = "my-plugin"
+version = "0.1.0"
+edition = "2024"          # the SDK needs edition 2024, so Rust 1.85 or newer
+license = "MIT"
+publish = false
+
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-dhruva-plugin-sdk = { path = "../path/to/dhruva-nav/crates/dhruva-plugin-sdk" }
+dhruva-plugin-sdk = { path = "../dhruva-nav/crates/dhruva-plugin-sdk" }
+# Only if you use them, as the sample does for its settings:
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
 ```
 
-The SDK is not on crates.io. Point at a checkout of Dhruva, as the sample
-does. (The SDK reads the WIT files from the checkout, so a path or git
-dependency on the whole repository is needed, not a copy of one crate.)
+The SDK is not on crates.io. Point `path` at a checkout of Dhruva. The SDK
+reads the WIT files from the checkout (`crates/dhruva-plugin-api/wit`), so
+keep the whole checkout there. A git dependency was not tried.
 
 A plugin is a type that implements `Guest`, and one macro call:
 
@@ -117,6 +140,11 @@ marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`),
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
 each call. A call that breaks a permission or a limit returns a `HostError`;
 check it.
+
+Events need permissions. `Fix` is sent only to a plugin with `position`;
+`ActiveRoute` only to one with `routes_read`; `Follow` only to one with both.
+Without the permission the event is never sent, and nothing tells you.
+`SettingsChanged` is always sent.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
 
@@ -193,20 +221,20 @@ hosts.
 ### Memory and storage
 
 Optional: `memory_mib` (1 to 1024, default 128) and `storage_mib` (0 to
-1024, default 64, the size of the plugin's data folder). On Android the
-memory cap is at most 512 MiB. Ask for more only when you need it: an update
-that asks for more permissions, hosts, memory or storage makes the user
-confirm again.
+1024, default 64, the size of the plugin's data folder). Ask for more only when you need it. An update that asks for more
+permissions or more network hosts makes the user confirm again, and the
+install screen shows only what is new. (Memory and storage are always shown
+on the install screen, but a rise in them alone does not ask again today.)
 
 ## Pack
 
 Put `plugin.toml` and `plugin.wasm` (the component, renamed) in a folder.
 The sample, from the repository root, after `scripts/build-plugins.sh`:
 
-    mkdir -p build/range-rings
-    cp plugins/range-rings/plugin.toml build/range-rings/
-    cp target/plugins/range-rings.wasm build/range-rings/plugin.wasm
-    scripts/pack-plugin.sh build/range-rings -o range-rings.dhruvaplugin
+    mkdir -p target/pack/range-rings
+    cp plugins/range-rings/plugin.toml target/pack/range-rings/
+    cp target/plugins/range-rings.wasm target/pack/range-rings/plugin.wasm
+    scripts/pack-plugin.sh target/pack/range-rings -o target/pack/range-rings.dhruvaplugin
 
 The script needs `zip` and `sha256sum`. It adds the `[files]` table and
 writes the package. Without `-o` the file is `<id>-<version>.dhruvaplugin`
@@ -225,7 +253,7 @@ Make a key pair once, and keep the secret key safe:
 
 Then pack with the key:
 
-    scripts/pack-plugin.sh build/range-rings -k my-plugins.key -o range-rings.dhruvaplugin
+    scripts/pack-plugin.sh target/pack/range-rings -k my-plugins.key -o target/pack/range-rings.dhruvaplugin
 
 `minisign` asks for the key's password. The package then also holds
 `plugin.toml.minisig` and `plugin.toml.pub` (the packer takes the public key
@@ -263,11 +291,12 @@ plugin that keeps failing is turned off by Dhruva (see Limits).
 
 ## Limits
 
-The engine enforces these. Plan for them.
+The engine enforces these, except the Android memory figure below, which
+is a plan and not a per-plugin check yet. Plan for them.
 
 | What | Limit |
 |---|---|
-| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android) |
+| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android, planned; today only the whole plugin host is limited there) |
 | Data folder | 64 MiB default, up to 1 GiB |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
@@ -325,8 +354,8 @@ row). A closed **local** helper program is not possible on Android and is not
 offered: plugins cannot start programs.
 
 On Android, if the plugin host has to run inside the engine process (a
-fallback Dhruva may need), the third row gets weaker there. The app and the
-docs will say so.
+fallback Dhruva may need), the third row gets weaker there. Dhruva
+says so here and in the app.
 
 **The open risk.** A closed WebAssembly plugin is a legal grey area. Dhruva
 does not promise it is allowed. A seller of a closed plugin should take legal
