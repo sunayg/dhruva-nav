@@ -3408,14 +3408,6 @@ fn vector_pattern_cells_line_up_across_tiles() {
     assert_lattice(&all, "AIRARE02", px, true);
 }
 
-/// `v` without repeats (OBSTRN's portrayal lists its pattern twice, which
-/// is not this task's business: the second copy lies on the first).
-fn distinct(mut v: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    v.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
-    v.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01);
-    v
-}
-
 #[test]
 fn foul_area_draws_bitmap_pattern() {
     let px = LOGICAL_PX_PER_MM;
@@ -3425,13 +3417,11 @@ fn foul_area_draws_bitmap_pattern() {
     let (lo, hi) = (400.0, 3700.0);
     let ring = ring_units(t, &[(lo, lo), (hi, lo), (hi, hi), (lo, hi)]);
     let list = area_list(t, "OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")], ring, px);
-    let marks = distinct(
-        symbols(&list)
-            .into_iter()
-            .filter(|s| s.0 == id)
-            .map(|s| [f64::from(s.1[0]), f64::from(s.1[1])])
-            .collect(),
-    );
+    let marks = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == id)
+        .map(|s| [f64::from(s.1[0]), f64::from(s.1[1])])
+        .collect::<Vec<[f64; 2]>>();
     assert!(marks.len() >= 6, "{} bitmap marks", marks.len());
     for p in &marks {
         assert!(
@@ -3506,18 +3496,16 @@ fn bitmap_pattern_cells_line_up_across_tiles() {
             },
             lib(),
         );
-        distinct(
-            symbols(&list)
-                .into_iter()
-                .filter(|s| s.0 == id)
-                .map(|s| {
-                    [
-                        f64::from(s.1[0]) + f64::from(t.x) * TILE_UNITS,
-                        f64::from(s.1[1]) + f64::from(t.y) * TILE_UNITS,
-                    ]
-                })
-                .collect(),
-        )
+        symbols(&list)
+            .into_iter()
+            .filter(|s| s.0 == id)
+            .map(|s| {
+                [
+                    f64::from(s.1[0]) + f64::from(t.x) * TILE_UNITS,
+                    f64::from(s.1[1]) + f64::from(t.y) * TILE_UNITS,
+                ]
+            })
+            .collect()
     };
     let (a, b) = (marks(left), marks(right));
     assert!(a.len() >= 6 && b.len() >= 6, "{} and {}", a.len(), b.len());
@@ -3790,13 +3778,11 @@ fn pattern_grid_seamless_across_180() {
     let foul = wide_across_cell("OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")]);
     let t = tile_at(ll(0.0, 0.0), 0);
     let list = build_px(&foul, t, px);
-    let marks = distinct(
-        symbols(&list)
-            .into_iter()
-            .filter(|s| s.0 == id)
-            .map(|s| unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0))
-            .collect(),
-    );
+    let marks = symbols(&list)
+        .into_iter()
+        .filter(|s| s.0 == id)
+        .map(|s| unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0))
+        .collect::<Vec<[f64; 2]>>();
     assert!(marks.len() >= 10, "{} marks", marks.len());
     let sym = &lib().symbols()[usize::from(id)];
     let upm = f64::from(px) * 16.0;

@@ -70,7 +70,7 @@ cells across 180°). The design is `specs/2026-12-21-vector-hpgl-and-180-design.
 - Known limit: rings and closed lines under about 0.25 px across now draw as specks at low zoom (bounded, at most 16 points); before this work they were dropped.
 - Known limit: a `covers_nothing` cell counts in `quilt.rs` as an overlapping neighbour of every chart in its latitude band, which can change zoom ranges (rare).
 - Known limit: a feature that circles a pole is dropped, because its unwrapped ring spans 360°.
-- Known: OBSTRN CATOBS 6 portrayal emits `AP(FOULAR01)` twice. This is older than this work and is not fixed here.
+- Fixed (#23): OBSTRN CATOBS 6 portrayal emitted `AP(FOULAR01)` and its dotted edge twice: the lookup lists them after `CS(OBSTRN04)`, which returns them too. As OpenCPN does (`s52plib.cpp:7722`, `:9971`), nothing after a CS that returned rules is drawn.
 
 ## Deferred items
 

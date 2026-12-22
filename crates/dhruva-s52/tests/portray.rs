@@ -389,6 +389,54 @@ fn cs_is_expanded() {
 }
 
 #[test]
+fn foul_obstruction_draws_pattern_and_edge_once() {
+    // chartsymbols.xml lists `CS(OBSTRN04);AP(FOULAR01);LS(DOTT,2,CHBLK)`
+    // for CATOBS 6 areas, and OBSTRN04 itself returns the same pattern and
+    // edge. OpenCPN draws nothing after a CS that returned rules
+    // (s52plib.cpp:7722 and :9971), so each is drawn once.
+    let f = feature("OBSTRN", Prim::Area, &[("WATLEV", "3"), ("CATOBS", "6")]);
+    let all = S52Settings {
+        category: DisplayCategory::Other,
+        ..S52Settings::default()
+    };
+    let out = run(&f, &all);
+    let patterns = out
+        .iter()
+        .filter(|(i, _)| matches!(i, Instruction::AreaPattern { name } if name == "FOULAR01"))
+        .count();
+    let edges = out
+        .iter()
+        .filter(|(i, _)| matches!(i, Instruction::Line { .. }))
+        .count();
+    assert_eq!((patterns, edges), (1, 1), "{out:?}");
+}
+
+#[test]
+fn rules_before_cs_still_drawn() {
+    // `LC(NAVARE51);CS(RESTRN01)`: what comes before the CS stays.
+    let lib = Library::builtin();
+    let l = lib
+        .all_lookups()
+        .find(|l| l.instruction == "LC(NAVARE51);CS(RESTRN01)")
+        .expect("lookup");
+    let f = feature(&l.class, l.prim, &[]);
+    let out = dhruva_s52::portray_lookup(
+        &f,
+        l,
+        &S52Settings {
+            category: DisplayCategory::Other,
+            ..S52Settings::default()
+        },
+        &CellContext::empty(),
+    );
+    assert!(
+        out.iter()
+            .any(|(i, _)| matches!(i, Instruction::ComplexLine { style } if style == "NAVARE51")),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn rotation_attribute_is_resolved() {
     let f = feature("TSSLPT", Prim::Area, &[("ORIENT", "45")]);
     let out = run(&f, &S52Settings::default());

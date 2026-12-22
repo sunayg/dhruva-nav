@@ -240,11 +240,21 @@ pub fn portray_lookup(
     for p in instruction::parse(&l.instruction) {
         match p {
             Parsed::Cs(name) => {
-                for text in conditional(&name, f, s, ctx) {
+                let results = conditional(&name, f, s, ctx);
+                let stop = !results.is_empty();
+                for text in results {
                     // A procedure's own CS results are not expanded again.
                     for q in instruction::parse(&text) {
                         add(q, &mut out);
                     }
+                }
+                // As OpenCPN: once a CS returns rules, the rest of the
+                // lookup is not drawn (s52plib.cpp:7722, :9971 at commit
+                // 2a3f08c2). Only OBSTRN's CATOBS 6 lookups have rules
+                // after a CS, and OBSTRN04 returns the same ones, so
+                // drawing them would double the pattern and the edge.
+                if stop {
+                    break;
                 }
             }
             other => add(other, &mut out),
