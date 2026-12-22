@@ -53,9 +53,9 @@ pub struct TileRenderer {
     catalog: Arc<Catalog>,
     /// The charts: overlay packs are hidden from it, so they never limit or
     /// cut another chart's range.
-    quilt: Quilt,
+    quilt: Arc<Quilt>,
     /// The overlay packs: every other chart is hidden from it.
-    overlay_quilt: Quilt,
+    overlay_quilt: Arc<Quilt>,
     cache: Mutex<Cache>,
     overlay_cache: Mutex<OverlayCache>,
     chart_failures: AtomicU64,
@@ -69,8 +69,8 @@ impl TileRenderer {
             ..settings.clone()
         };
         TileRenderer {
-            quilt: catalog.quilt(with_hidden(&overlays)),
-            overlay_quilt: catalog.quilt(with_hidden(&others)),
+            quilt: Arc::new(catalog.quilt(with_hidden(&overlays))),
+            overlay_quilt: Arc::new(catalog.quilt(with_hidden(&others))),
             catalog,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(CACHE_TILES).expect("non-zero"),
@@ -82,6 +82,32 @@ impl TileRenderer {
         }
     }
 
+    /// The quilt of the charts (overlay packs are hidden from it).
+    pub fn chart_quilt(&self) -> Arc<Quilt> {
+        self.quilt.clone()
+    }
+
+    /// The quilt of the overlay packs (every other chart is hidden from it).
+    pub fn overlay_quilt(&self) -> Arc<Quilt> {
+        self.overlay_quilt.clone()
+    }
+
+    /// Count a chart's drawing result: damaged data draws the same every
+    /// time, so the tile stays final; any other error leaves `all_ok`
+    /// false so the tile is not cached.
+    fn note_drawn(&self, drawn: Result<(), ChartError>, all_ok: &mut bool) {
+        match drawn {
+            Ok(()) => {}
+            Err(ChartError::PartlyDamaged(_)) => {
+                self.chart_failures.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                self.chart_failures.fetch_add(1, Ordering::Relaxed);
+                *all_ok = false;
+            }
+        }
+    }
+
     /// How many times a chart failed to draw into a tile (the tile was still
     /// produced from the other charts).
     pub fn chart_failures(&self) -> u64 {
@@ -89,10 +115,11 @@ impl TileRenderer {
     }
 
     /// The vector charts `tile` draws, coarse to fine, and where raster
-    /// charts win over some of them: the coverage and scale of each
-    /// selected KAP strictly more detailed than the coarsest of them (tile
-    /// packs and base maps never cut vector charts) (the draw list's `clip_out`; the builder cuts only the cells
-    /// coarser than each raster). Both empty when no ENC is selected.
+    /// charts win over some of them (the draw list's `clip_out`): the
+    /// coverage and scale of each selected KAP strictly more detailed than
+    /// the coarsest of them. Tile packs and base maps never cut vector
+    /// charts. The builder cuts only the cells coarser than each raster.
+    /// Both are empty when no ENC is selected.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
         let cells: Vec<Arc<dyn ChartSource>> = charts
@@ -123,9 +150,9 @@ impl TileRenderer {
 
     /// PNG bytes of `tile`. Sea first, then base maps, then tile packs
     /// (never overlay packs: see [`TileRenderer::render_overlay_png`]), then
-    /// each KAP coarse to fine, each KAP
-    /// clipped out where a selected ENC of equal or finer scale covers. A
-    /// chart that fails (or panics) is skipped for that tile.
+    /// each KAP coarse to fine. Each KAP is clipped out where a selected
+    /// ENC of equal or finer scale covers. A chart that fails (or panics)
+    /// is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
         check_tile(tile)?;
         let key = (tile, mode);
@@ -165,16 +192,7 @@ impl TileRenderer {
             // the KAPs, and a vector chart draws over them anyway.
             if is_pack(chart) {
                 let drawn = catch_panic(|| chart.render_into(tile, mode, &mut canvas));
-                match drawn {
-                    Ok(()) => {}
-                    Err(ChartError::PartlyDamaged(_)) => {
-                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                        all_ok = false;
-                    }
-                }
+                self.note_drawn(drawn, &mut all_ok);
                 continue;
             }
             let scale = chart.info().scale;
@@ -198,17 +216,7 @@ impl TileRenderer {
             if let (Some(before), Clip::Part(mask)) = (before, &clip) {
                 restore_under(&mut canvas, &before, mask);
             }
-            match drawn {
-                Ok(()) => {}
-                // Damaged data draws the same every time: the tile is final.
-                Err(ChartError::PartlyDamaged(_)) => {
-                    self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => {
-                    self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                    all_ok = false;
-                }
-            }
+            self.note_drawn(drawn, &mut all_ok);
         }
         let png = Arc::new(encode_png(&canvas)?);
         if all_ok {
@@ -239,6 +247,9 @@ impl TileRenderer {
         mode: ColourMode,
     ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
         check_tile(tile)?;
+        if !self.overlay_quilt.has_charts() {
+            return Ok(None);
+        }
         let key = (tile, mode);
         if let Some(hit) = self.lock_overlay().get(&key) {
             return Ok(hit.clone());
@@ -256,16 +267,8 @@ impl TileRenderer {
             let mut canvas = tiny_skia::Pixmap::new(256, 256)
                 .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
             for pack in &packs {
-                match catch_panic(|| pack.render_into(tile, mode, &mut canvas)) {
-                    Ok(()) => {}
-                    Err(ChartError::PartlyDamaged(_)) => {
-                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        self.chart_failures.fetch_add(1, Ordering::Relaxed);
-                        all_ok = false;
-                    }
-                }
+                let drawn = catch_panic(|| pack.render_into(tile, mode, &mut canvas));
+                self.note_drawn(drawn, &mut all_ok);
             }
             Some(Arc::new(encode_png(&canvas)?))
         };

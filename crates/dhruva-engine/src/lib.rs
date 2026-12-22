@@ -20,8 +20,8 @@ pub use dhruva_tides::{Prediction, StationInfo, StationState};
 #[doc(hidden)]
 pub use engine::TickStage;
 pub use engine::{
-    CellSummary, ChartObject, Clock, Engine, EngineConfig, EngineEvent, GroupNotice,
-    MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol,
+    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Engine, EngineConfig, EngineEvent,
+    GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
 };
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};

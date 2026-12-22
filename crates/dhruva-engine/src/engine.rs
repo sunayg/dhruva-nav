@@ -84,8 +84,8 @@ use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, QuiltSettings,
-    ScanOptions, TileRenderer,
+    Catalog, ChartGroup, ChartInfo, ChartKind, GroupElement, PREPARED_CACHE_BYTES, Quilt,
+    QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
@@ -407,6 +407,30 @@ impl Core {
     }
 }
 
+/// The part of the map on screen, for [`Engine::charts_here`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewArea {
+    pub centre: LatLon,
+    pub bounds: dhruva_core::Bounds,
+    pub z: u8,
+}
+
+/// One chart in the "Charts here" list.
+#[derive(Clone, Debug)]
+pub struct ChartHere {
+    pub info: ChartInfo,
+    pub state: ChartHereState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartHereState {
+    On,
+    OnlyChartHere,
+    NotDrawnAtThisZoom,
+    OffThisSession,
+    HiddenInSettings,
+}
+
 struct Charts {
     dirs: Vec<PathBuf>,
     renderer: Arc<TileRenderer>,
@@ -455,22 +479,95 @@ struct Charts {
     /// instead of an empty sea; listed in `errors`. Forgotten by the next
     /// scan. Bounded by the catalog.
     failed_cells: HashSet<PathBuf>,
+    /// Charts and normal packs switched off until the app closes. Never
+    /// saved. Bounded by the catalog (pruned on install).
+    session_off: HashSet<PathBuf>,
+    /// Overlay packs switched on until the app closes: every overlay pack
+    /// starts off. Never saved. Bounded by the catalog.
+    overlay_on: HashSet<PathBuf>,
+    /// The quilts "Charts here" picks with: only the charts hidden in
+    /// Settings and the failed ones are out (not the ones switched off for
+    /// the session, nor the overlay packs that are off). These are the
+    /// renderer's own quilts while that makes no difference, so no second
+    /// `Quilt::new` is built then.
+    listing_chart_quilt: Arc<Quilt>,
+    listing_overlay_quilt: Arc<Quilt>,
 }
 
 impl Charts {
+    /// Charts the drawing leaves out: hidden in Settings, failed to load,
+    /// switched off for the session, and overlay packs not switched on.
+    fn effective_hidden(&self, overlays: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+        let mut h: HashSet<PathBuf> = self.hidden.union(&self.failed_cells).cloned().collect();
+        h.extend(self.session_off.iter().cloned());
+        h.extend(
+            overlays
+                .iter()
+                .filter(|p| !self.overlay_on.contains(*p))
+                .cloned(),
+        );
+        h
+    }
+
     /// Rebuild the renderer from the catalog and the current settings.
     /// Cells that failed to load are left out as if hidden (never saved as
     /// hidden).
     fn rebuild(&mut self) {
-        self.renderer = Arc::new(TileRenderer::new(
-            self.catalog.clone(),
-            QuiltSettings {
-                detail: self.detail,
-                group: self.group.clone(),
-                hidden: self.hidden.union(&self.failed_cells).cloned().collect(),
-            },
-        ));
+        self.rebuild_quilts();
         self.drawing_changed();
+    }
+
+    /// The renderer and the "Charts here" quilts, from the current state.
+    fn rebuild_quilts(&mut self) {
+        let (overlays, others) = self.catalog.split_overlay_paths();
+        let settings = |hidden| QuiltSettings {
+            detail: self.detail,
+            group: self.group.clone(),
+            hidden,
+        };
+        let renderer = Arc::new(TileRenderer::new(
+            self.catalog.clone(),
+            settings(self.effective_hidden(&overlays)),
+        ));
+        let settings_hidden: HashSet<PathBuf> =
+            self.hidden.union(&self.failed_cells).cloned().collect();
+        // The renderer's chart quilt hides the overlay packs and what is off.
+        self.listing_chart_quilt = if self.session_off.is_empty() {
+            renderer.chart_quilt()
+        } else {
+            let hidden = settings_hidden.union(&overlays).cloned().collect();
+            Arc::new(self.catalog.quilt(settings(hidden)))
+        };
+        // Its overlay quilt hides everything else, and the overlay packs off.
+        self.listing_overlay_quilt = if overlays.iter().all(|p| self.overlay_on.contains(p)) {
+            renderer.overlay_quilt()
+        } else {
+            let hidden = settings_hidden.union(&others).cloned().collect();
+            Arc::new(self.catalog.quilt(settings(hidden)))
+        };
+        self.renderer = renderer;
+    }
+
+    /// The charts that are on and under `centre`: in the active group, not
+    /// an overlay pack, not hidden, failed or switched off.
+    fn on_at(&self, centre: LatLon, overlays: &HashSet<PathBuf>) -> Vec<PathBuf> {
+        self.catalog
+            .charts()
+            .into_iter()
+            .filter(|i| {
+                i.kind != ChartKind::Basemap
+                    && !overlays.contains(&i.path)
+                    && !self.hidden.contains(&i.path)
+                    && !self.failed_cells.contains(&i.path)
+                    && !self.session_off.contains(&i.path)
+                    && self
+                        .group
+                        .as_ref()
+                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+                    && i.bounds.contains(centre)
+            })
+            .map(|i| i.path.clone())
+            .collect()
     }
 
     /// Record that the vector chart at `path` could not be loaded: listed
@@ -524,6 +621,14 @@ impl Charts {
         self.catalog = catalog;
         self.errors = errors;
         self.failed_cells.clear();
+        let known: HashSet<PathBuf> = self
+            .catalog
+            .charts()
+            .into_iter()
+            .map(|c| c.path.clone())
+            .collect();
+        self.session_off.retain(|p| known.contains(p));
+        self.overlay_on.retain(|p| known.contains(p));
         self.scanned = true;
         self.rebuild_auto();
         let extra = self.settle_auto_group(unreadable, store, db_path);
@@ -637,6 +742,59 @@ impl Charts {
         } else {
             Vec::new()
         };
+    }
+}
+
+/// What `charts_here` reads of the chart state, copied under the lock.
+struct HereSnapshot {
+    group: Option<ChartGroup>,
+    hidden: HashSet<PathBuf>,
+    failed: HashSet<PathBuf>,
+    off: HashSet<PathBuf>,
+    overlay_on: HashSet<PathBuf>,
+    overlays: HashSet<PathBuf>,
+    only_here: Option<PathBuf>,
+}
+
+/// The most tiles "Charts here" looks at.
+const MAX_LISTING_TILES: u64 = 100;
+
+/// The tiles of `bounds` at zoom `z`, or at the highest lower zoom where
+/// they number at most [`MAX_LISTING_TILES`].
+fn visible_tiles(bounds: dhruva_core::Bounds, z: u8) -> Vec<TileId> {
+    let mut z = z.min(22);
+    loop {
+        let n = 1u64 << z;
+        let last = n - 1;
+        let lons: Vec<(f64, f64)> = if bounds.west <= bounds.east {
+            vec![(bounds.west, bounds.east)]
+        } else {
+            vec![(bounds.west, 180.0), (-180.0, bounds.east)]
+        };
+        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
+        let tile = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last);
+        let (mut y0, mut y1) = (tile(px(bounds.north, 0.0).1), tile(px(bounds.south, 0.0).1));
+        if y0 > y1 {
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        let xs: Vec<(u64, u64)> = lons
+            .iter()
+            .map(|&(w, e)| (tile(px(0.0, w).0), tile(px(0.0, e).0)))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        let count: u64 = xs.iter().map(|&(a, b)| (b - a + 1) * (y1 - y0 + 1)).sum();
+        if count <= MAX_LISTING_TILES || z == 0 {
+            return xs
+                .iter()
+                .flat_map(|&(a, b)| (a..=b).flat_map(move |x| (y0..=y1).map(move |y| (x, y))))
+                .map(|(x, y)| TileId {
+                    z,
+                    x: x as u32,
+                    y: y as u32,
+                })
+                .collect();
+        }
+        z -= 1;
     }
 }
 
@@ -1152,6 +1310,7 @@ impl Engine {
             },
         ));
 
+        let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         // Opened after `core`'s store, so the migration has already run.
         let aux = Store::open(&db_path)?;
         let anchor_sent = anchor.state();
@@ -1226,6 +1385,10 @@ impl Engine {
                 s52_restore_error,
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
                 failed_cells: HashSet::new(),
+                session_off: HashSet::new(),
+                overlay_on: HashSet::new(),
+                listing_chart_quilt: renderer_quilts.0,
+                listing_overlay_quilt: renderer_quilts.1,
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
@@ -1953,7 +2116,7 @@ impl Engine {
     }
 
     /// Whether any chart (other than a base map) of group `id` (all charts
-    /// for `None`) that is not hidden has bounds containing `at`. An unknown
+    /// for `None`) that is not hidden or switched off has bounds containing `at`. An unknown
     /// id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
@@ -1971,7 +2134,8 @@ impl Engine {
         };
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
-            (c.catalog.clone(), c.hidden.clone())
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            (c.catalog.clone(), c.effective_hidden(&overlays))
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap
@@ -1981,6 +2145,145 @@ impl Engine {
                     .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
                 && i.bounds.contains(at)
         })
+    }
+
+    /// Switch a chart or pack on or off until the app closes (never
+    /// saved). Overlay packs start off; switching one on shows it.
+    /// `centre` is the middle of the map: the last chart that is on and
+    /// covers it cannot be switched off (`InvalidInput("only chart here")`,
+    /// so the group never leaves the map empty). That rule does not apply
+    /// to overlay packs, which do not count as a chart under the centre. An
+    /// unknown path (or a base map) is `InvalidInput`.
+    pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()> {
+        let path = normalise(path);
+        {
+            let mut c = lock(&self.inner.charts);
+            let known = c
+                .catalog
+                .charts()
+                .into_iter()
+                .any(|i| i.path == path && i.kind != ChartKind::Basemap);
+            if !known {
+                return Err(EngineError::InvalidInput(format!(
+                    "{} is not a chart",
+                    path.display()
+                )));
+            }
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            if overlays.contains(&path) {
+                if on {
+                    c.overlay_on.insert(path);
+                } else {
+                    c.overlay_on.remove(&path);
+                }
+            } else if on {
+                c.session_off.remove(&path);
+            } else {
+                let here = c.on_at(centre, &overlays);
+                if here.len() == 1 && here[0] == path {
+                    return Err(EngineError::InvalidInput("only chart here".into()));
+                }
+                c.session_off.insert(path);
+            }
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
+    /// Switch every chart and pack that was switched off for the session
+    /// back on. Overlay packs stay as they are.
+    pub fn switch_all_back_on(&self) {
+        {
+            let mut c = lock(&self.inner.charts);
+            c.session_off.clear();
+            c.rebuild();
+        }
+        self.inner.emit(EngineEvent::ChartsChanged);
+    }
+
+    /// Whether any chart or pack is switched off for the session (overlay
+    /// packs, which start off, do not count).
+    pub fn any_chart_switched(&self) -> bool {
+        !lock(&self.inner.charts).session_off.is_empty()
+    }
+
+    /// The charts of the active group that cover `view.centre`, and every
+    /// chart the quilt picks for the visible tiles (at most 100: the zoom
+    /// is lowered until they fit), most detailed first. Failed charts are
+    /// left out (they are in `chart_errors`).
+    pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
+        // Take what is needed under the lock, then pick without it.
+        let (catalog, chart_q, over_q, snap) = {
+            let c = lock(&self.inner.charts);
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            let only_here = match c.on_at(view.centre, &overlays).as_slice() {
+                [one] => Some(one.clone()),
+                _ => None,
+            };
+            (
+                c.catalog.clone(),
+                c.listing_chart_quilt.clone(),
+                c.listing_overlay_quilt.clone(),
+                HereSnapshot {
+                    group: c.group.clone(),
+                    hidden: c.hidden.clone(),
+                    failed: c.failed_cells.clone(),
+                    off: c.session_off.clone(),
+                    overlay_on: c.overlay_on.clone(),
+                    overlays,
+                    only_here,
+                },
+            )
+        };
+        let mut picked: HashSet<PathBuf> = HashSet::new();
+        for t in visible_tiles(view.bounds, view.z) {
+            for q in [&chart_q, &over_q] {
+                picked.extend(
+                    catalog
+                        .charts_for(t, q)
+                        .iter()
+                        .map(|c| c.info())
+                        .filter(|i| i.kind != ChartKind::Basemap)
+                        .map(|i| i.path.clone()),
+                );
+            }
+        }
+        let mut out: Vec<ChartHere> = catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && !snap.failed.contains(&i.path))
+            .filter(|i| {
+                picked.contains(&i.path)
+                    || (i.bounds.contains(view.centre)
+                        && snap
+                            .group
+                            .as_ref()
+                            .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g)))
+            })
+            .map(|i| {
+                let p = &i.path;
+                let off = snap.off.contains(p)
+                    || (snap.overlays.contains(p) && !snap.overlay_on.contains(p));
+                let state = if snap.hidden.contains(p) {
+                    ChartHereState::HiddenInSettings
+                } else if off {
+                    ChartHereState::OffThisSession
+                } else if snap.only_here.as_ref() == Some(p) {
+                    ChartHereState::OnlyChartHere
+                } else if !picked.contains(p) {
+                    ChartHereState::NotDrawnAtThisZoom
+                } else {
+                    ChartHereState::On
+                };
+                ChartHere {
+                    info: i.clone(),
+                    state,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| (a.info.scale, &a.info.path).cmp(&(b.info.scale, &b.info.path)));
+        out
     }
 
     // Position.

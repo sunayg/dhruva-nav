@@ -59,7 +59,8 @@ fn pack(
 struct Kap {
     info: ChartInfo,
     colour: [u8; 4],
-    /// Fill only the left half of the tile (x < 128).
+    /// Fill only the left half of the tile (x < 128). That is the west half
+    /// of the world only at z0: a stand-in for tests at z0 (see `west_kap`).
     west_half: bool,
 }
 
@@ -348,4 +349,76 @@ fn night_pack_never_white() {
         assert_eq!(max, want, "{mode:?}");
         assert_eq!(at(&img, 5, 5)[3], 255);
     }
+}
+
+/// A tile pack stand-in that cannot draw.
+struct BrokenPack {
+    info: ChartInfo,
+}
+
+impl ChartSource for BrokenPack {
+    fn info(&self) -> &ChartInfo {
+        &self.info
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        Err(ChartError::Unsupported("broken pack".into()))
+    }
+}
+
+#[test]
+fn pack_that_fails_to_draw_leaves_the_kap() {
+    // Zoom 8 is inside both the KAP's and the pack's range.
+    let t = TileId {
+        z: 8,
+        x: 60,
+        y: 100,
+    };
+    let broken: Arc<dyn ChartSource> = Arc::new(BrokenPack {
+        info: ChartInfo {
+            path: PathBuf::from("broken.mbtiles"),
+            name: "broken".into(),
+            kind: ChartKind::MbTiles,
+            bounds: Bounds {
+                south: -80.0,
+                west: -180.0,
+                north: 80.0,
+                east: 180.0,
+            },
+            scale: 1_000_000,
+        },
+    });
+    let r = renderer(vec![kap(RED), broken]);
+    let img = decode(&r.render_png(t, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 100, 100), RED);
+    assert!(img.pixels().all(|p| p.0 == RED), "the KAP did not fill");
+    assert_eq!(r.chart_failures(), 1, "the pack was not tried");
+}
+
+#[test]
+fn overlay_packs_are_picked_on_their_own() {
+    // A fine pack (zoom 6, 1:8.7 M) under a coarse overlay pack (zoom 3),
+    // no KAP. At zoom 3 (1:70 M) the fine pack only shows through the x24
+    // zoom-out a pack gets when no coarser chart of its kind overlaps it.
+    // Were the overlay pack in the chart quilt it would count as that coarser
+    // chart: the fine pack would stop at about 1:35 M, and drop out here
+    // (the coarse pack, not the fine one, would show).
+    let d = TempDir::new().unwrap();
+    let fine: Vec<_> = (0..8)
+        .flat_map(|x| (0..8).map(move |y| (6, x, y, RED)))
+        .collect();
+    let r = renderer(vec![
+        pack(&d, "fine", None, &fine),
+        pack(&d, "over", Some("overlay"), &[(3, 0, 0, BLUE)]),
+    ]);
+    let img = decode(&r.render_png(T3, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 100, 100), RED);
+    assert!(img.pixels().all(|p| p.0 != BLUE), "overlay in chart tile");
+    // The overlay pack still has its own tile.
+    let ov = decode(&r.render_overlay_png(T3, ColourMode::Day).unwrap().unwrap());
+    assert_eq!(at(&ov, 100, 100), BLUE);
 }
