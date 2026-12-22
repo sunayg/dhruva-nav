@@ -162,7 +162,9 @@ again with good data. Bad data is:
   is clamped to 0 or 1, more is refused);
 - an id (layer, panel, node, command) that is empty, longer than 128 bytes
   or has a control character; a route, mark or track id over 128 bytes;
-- a label, name or title over 200 characters; a fetch with a URL over 2048
+- a name or title over 200 characters in what the plugin offers at load,
+  or a file-picker title over 200 characters (labels on chart features are
+  cut, not refused); a fetch with a URL over 2048
   bytes, a header name over 256 or value over 4096 bytes, or a file name over
   255 bytes; a file-picker extension over 16 bytes.
 

@@ -159,8 +159,8 @@ pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
 }
 
 /// Bad data in one widget: a number that is not finite, a position off the
-/// globe, a bad box, a time outside 1970 to 9999. The engine stops the whole
-/// shared host for such a message, so it never gets one: the plugin is told
+/// globe, a bad box, a time outside 1970 to 9999. Such a message never goes
+/// to the engine (which would refuse it too): the plugin is told
 /// `invalid-input` and nothing else happens (no strike).
 fn check_data(k: &p::UiKind) -> Result<(), HostError> {
     p::kind_numbers(k)
@@ -225,8 +225,8 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
                 )));
             }
         }
-        // The engine stops the shared host for these values, so the plugin
-        // that sends one is told `invalid-input` here instead.
+        // Bad values never go to the engine (which would refuse them too):
+        // the plugin that sends one is told `invalid-input` here.
         p::Request::ReadVariation(at) => {
             p::check_position(at, "position").map_err(HostError::InvalidInput)?;
         }
