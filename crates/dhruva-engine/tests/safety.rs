@@ -2596,12 +2596,10 @@ fn an_unrelated_route_deleted_while_locked_still_lets_the_stored_follow_resume()
 
 #[test]
 fn a_press_on_a_locked_file_with_a_followed_route_tries_the_file_once() {
-    let (dir, clock, e, r) = following_leg_one();
+    let (dir, clock, e, _r) = following_leg_one();
     let held = lock(&safety_path(&dir));
-    let before = e.safety_write_attempts();
     e.push_fix(fix_at(pos(), &clock));
     let after_fix = e.safety_write_attempts();
-    let _ = (before, r);
     e.mark_mob();
     assert_eq!(
         e.safety_write_attempts() - after_fix,
@@ -2749,4 +2747,49 @@ fn mob_pressed_before_the_split_is_merged_with_the_v4_mob() {
     );
     let saved = safety_value(&dir, "mob").unwrap();
     assert_eq!(saved.matches("\"pressed_at\"").count(), 2, "{saved}");
+}
+
+#[test]
+fn clear_on_the_waiting_placeholder_keeps_an_unread_backup_file() {
+    let newer = mob_json_after(2);
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    drop(open(config(dir.path(), &clock)));
+    // The safety file is locked at open: the engine could not read the
+    // backup file, so it must not delete it.
+    std::fs::write(sidecar(&dir), &newer).unwrap();
+    let held = lock(&safety_path(&dir));
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(e.clear_mob().is_err(), "the write is refused while locked");
+    assert!(sidecar(&dir).exists(), "the unread backup file is kept");
+    held.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn a_late_main_that_changes_the_follow_note_sends_an_event_after_the_change() {
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    c.execute("DELETE FROM route_points", []).unwrap();
+    c.execute("DELETE FROM routes", []).unwrap();
+    drop(c);
+    let main_lock = lock(&main_path(&dir));
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let rx = e.subscribe();
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    // The app re-reads the note on `DataChanged`; the one that follows the
+    // note's change must come after it, not before (`DataStore` comes first).
+    let events: Vec<_> = rx.try_iter().collect();
+    let store = events
+        .iter()
+        .position(|ev| matches!(ev, dhruva_engine::EngineEvent::DataStore(None)));
+    let changed = events
+        .iter()
+        .rposition(|ev| matches!(ev, dhruva_engine::EngineEvent::DataChanged));
+    assert!(
+        matches!((store, changed), (Some(s), Some(c)) if c > s),
+        "{events:?}"
+    );
 }

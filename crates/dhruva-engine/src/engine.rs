@@ -44,10 +44,12 @@
 //! * A safety file that is missing (main paired), damaged or locked never
 //!   fails the open and never starts silent: the MOB sounds `StateLost` and
 //!   the anchor strip says the state was lost. A damaged file is kept as
-//!   `.bad-<time>` and a new one made; a locked one is not touched. Either
-//!   way a `lost` marker in the new file's `meta` makes every later open
-//!   sound too (also a second engine whose own split lost the race), until
-//!   `clear_mob` removes it. A missing file is only known once main is open
+//!   `.bad-<time>` and a new one made; a locked one is not touched and gets
+//!   no marker (the file is whole; this run only could not read it). A
+//!   `lost` marker in the `meta` of a new file (made after damage, or after
+//!   a missing file that main's pairing shows was lost) makes every later
+//!   open sound too (also a second engine whose own split lost the race),
+//!   until `clear_mob` removes it. A missing file is only known once main is open
 //!   and the split has run on `dhruva-data-open`: that thread then calls
 //!   `safety_lost_late`, which takes `core` only. For a locked file the
 //!   thread `dhruva-safety-open` tries again every 10 s and `merge_safety`
@@ -3687,12 +3689,6 @@ impl Engine {
                     }
                     continue;
                 }
-                // The old backup file goes before the MOB, so a cleared MOB
-                // never comes back on restart. If it cannot go, the clear
-                // fails and the MOB stays.
-                mob_sidecar::remove(&core.mob_sidecar).map_err(|e| {
-                    EngineError::Store(format!("cannot remove the MOB backup file: {e}"))
-                })?;
                 // The MOB leaves the safety file together with the
                 // unreadable copy, in one write.
                 let set: Vec<(&str, &str)> = plan
@@ -3701,6 +3697,17 @@ impl Engine {
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
                 core.safety.write(&set, &[KEY_MOB])?;
+                // The old backup file goes only after that write, and only
+                // when this MOB came from it: a file never read (the safety
+                // file was locked) may hold a MOB nobody has seen. If it
+                // cannot go, the clear fails and the file stays, so the next
+                // Clear tries again.
+                if core.mob_sidecar_pending {
+                    mob_sidecar::remove(&core.mob_sidecar).map_err(|e| {
+                        EngineError::Store(format!("cannot remove the MOB backup file: {e}"))
+                    })?;
+                    core.mob_sidecar_pending = false;
+                }
                 core.mob_gen += 1;
                 // The loss has been seen and answered: the marker goes.
                 // If it cannot, the next start sounds again (fail safe).
@@ -4232,7 +4239,10 @@ impl Drop for DataThreadEnd {
 /// a lock), brings it and the safety file into step (`split`), and does the
 /// rest of what needs main. A damaged file is never retried; a locked one is
 /// tried again every `DATA_RETRY`. It holds no engine reference while it
-/// waits, so dropping the engine is not delayed by it.
+/// waits on main's lock, on the opening of the safety file or between
+/// tries, so dropping the engine is not delayed by those. The split itself
+/// holds one (it needs `data`) while its safety write waits on a lock, up
+/// to 5 s; `Drop` does not wait for it longer than `DATA_JOIN_WAIT`.
 fn data_open_loop(
     weak: Weak<Inner>,
     stop: Receiver<()>,
@@ -4251,12 +4261,14 @@ fn data_open_loop(
     loop {
         if !opened {
             let attempt = open_main(&db_path);
+            // The safety file's open can wait on a lock (up to 5 s): no
+            // engine is held meanwhile.
+            let paired = matches!(&attempt, MainOpen::Open { created: true, .. })
+                && ensure_safety(&safety_path, &mut safety)
+                    .is_some_and(|s| s.is_new().is_ok_and(|new| !new));
             let Some(inner) = weak.upgrade() else { return };
             match attempt {
-                MainOpen::Open { store, created } => {
-                    let paired = created
-                        && ensure_safety(&safety_path, &mut safety)
-                            .is_some_and(|s| s.is_new().is_ok_and(|new| !new));
+                MainOpen::Open { store, .. } => {
                     inner.install_main(store, paired, first);
                     opened = true;
                 }
@@ -4354,11 +4366,12 @@ fn run_split(
     safety: &mut Option<SafetyStore>,
     core_new: bool,
 ) -> bool {
-    let Some(inner) = weak.upgrade() else {
-        return true;
-    };
+    // Opening the safety file can wait on a lock: no engine is held meanwhile.
     let Some(safety) = ensure_safety(safety_path, safety) else {
         return false;
+    };
+    let Some(inner) = weak.upgrade() else {
+        return true;
     };
     let now = (inner.clock)();
     let outcome = {
@@ -6061,10 +6074,20 @@ fn check_followed_route_exists(inner: &Inner) {
         Err(EngineError::NotFound)
     );
     if gone {
-        let mut core = lock(&inner.core);
-        if core.follower.as_ref().is_some_and(|f| f.route_id() == id) && core.follow_note.is_some()
-        {
-            core.follow_note = Some("Route deleted; following the saved copy".to_string());
+        let changed = {
+            let mut core = lock(&inner.core);
+            let note = "Route deleted; following the saved copy";
+            let changed = core.follower.as_ref().is_some_and(|f| f.route_id() == id)
+                && core.follow_note.as_deref().is_some_and(|n| n != note);
+            if changed {
+                core.follow_note = Some(note.to_string());
+            }
+            changed
+        };
+        if changed {
+            // The app re-reads the note on this event; `DataStore` came
+            // before the note changed.
+            inner.emit(EngineEvent::DataChanged);
         }
     }
 }

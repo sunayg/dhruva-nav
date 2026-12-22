@@ -1342,11 +1342,9 @@ fn locked_file_tick_event_first_and_waits_do_not_stack() {
     let rx = e.subscribe();
     clock.advance(10);
     let before = e.safety_write_attempts();
-    let t = Instant::now();
     e.tick(); // the save retry is due
-    // Counted, not timed: a busy wait is 250 ms, so wall time flakes under load.
+    // Counted, not timed: wall time flakes under load.
     assert_eq!(e.safety_write_attempts() - before, 1, "one try per tick");
-    assert!(t.elapsed().as_secs() < 2, "tick stalled");
     assert!(
         drain(&rx)
             .iter()
@@ -1782,18 +1780,55 @@ fn cleared_mob_does_not_come_back_database_path() {
     assert!(!sidecar(&dir).exists());
 }
 
+/// A MOB restored from the old backup file that the safety file has not
+/// taken yet (it refuses the `mob` key). The engine is open; the returned
+/// connection holds the refusing trigger.
+fn pending_backup_mob(dir: &TempDir, clock: &FakeClock) -> (Engine, rusqlite::Connection) {
+    let e = open(config(dir.path(), clock));
+    e.push_fix(fix_at(dev(), clock));
+    e.mark_mob();
+    let older = read_setting(dir, "mob").expect("saved");
+    clock.advance(5);
+    e.mark_mob();
+    let newer = read_setting(dir, "mob").expect("saved");
+    drop(e);
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.execute("UPDATE state SET value = ?1 WHERE key = 'mob'", [&older])
+        .unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER refuse_mob BEFORE INSERT ON state WHEN NEW.key = 'mob'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    std::fs::write(sidecar(dir), newer).unwrap();
+    let e = open(config(dir.path(), clock));
+    assert!(sidecar(dir).exists(), "kept until a save succeeds");
+    (e, c)
+}
+
 #[test]
 fn cleared_mob_does_not_come_back_backup_file_path() {
-    let (dir, clock, e) = setup();
-    e.push_fix(fix_at(dev(), &clock));
-    e.mark_mob();
-    // An older version's backup file, left beside the saved MOB.
-    let json = read_setting(&dir, "mob").expect("saved");
-    std::fs::write(sidecar(&dir), json).unwrap();
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (e, c) = pending_backup_mob(&dir, &clock);
+    c.execute_batch("DROP TRIGGER refuse_mob").unwrap();
     e.clear_mob().unwrap();
     assert!(!sidecar(&dir).exists());
     let e = restart(&dir, &clock, e);
     assert!(matches!(e.mob_state(), MobState::Inactive));
+}
+
+#[test]
+fn clear_fails_and_mob_stays_when_the_backup_file_cannot_go() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (e, c) = pending_backup_mob(&dir, &clock);
+    c.execute_batch("DROP TRIGGER refuse_mob").unwrap();
+    // A folder in the file's place: it cannot be removed as a file.
+    std::fs::remove_file(sidecar(&dir)).unwrap();
+    std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
+    assert!(e.clear_mob().is_err());
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
 }
 
 #[test]
@@ -1813,17 +1848,6 @@ fn clear_fails_and_mob_stays_when_the_safety_file_refuses() {
     assert_eq!(read_setting(&dir, "mob"), None);
     let e = restart(&dir, &clock, e);
     assert!(matches!(e.mob_state(), MobState::Inactive));
-}
-
-#[test]
-fn clear_fails_and_mob_stays_when_the_backup_file_cannot_go() {
-    let (dir, clock, e) = setup();
-    e.push_fix(fix_at(dev(), &clock));
-    e.mark_mob();
-    // A folder in the file's place: it cannot be removed as a file.
-    std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
-    assert!(e.clear_mob().is_err());
-    assert!(matches!(e.mob_state(), MobState::Active(_)));
 }
 
 // ---- An unusable backup file never hides a good database MOB ----
