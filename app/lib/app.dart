@@ -23,6 +23,7 @@ import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
 import 'tides/tide_prefs.dart';
+import 'widgets/side_strips.dart';
 
 /// The app once the engine is open. Owns the colour mode, since it sets
 /// the whole theme.
@@ -218,34 +219,55 @@ class _DhruvaAppState extends State<DhruvaApp> {
         final mobFull = _mob.active && _mob.showFullScreen;
         final error = _mob.error != null && !mobFull;
         final strip = _mob.stripShown;
-        return Column(
+        final shown = error || strip;
+        // On a short, wide screen the strip is a column beside the pages
+        // instead of a row above them, so it does not eat their height.
+        final beside = stripsBeside(context);
+        final strips = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // A failed press with no MOB up yet; once a MOB is up the
+            // error is the strip's own line.
+            if (error && !strip) MobErrorStrip(why: _mob.error!),
+            if (strip)
+              MobStrip(
+                error: _mob.error,
+                mob: _mob,
+                bearings: _bearingsNotifier,
+                onPlaceByHand: _placeByHand,
+              ),
+          ],
+        );
+        // One Flex either way round, so turning the phone keeps the pages'
+        // state.
+        return Flex(
+          direction: beside ? Axis.horizontal : Axis.vertical,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Always the first child, so the pages below keep their state.
-            if (error || strip)
-              SafeArea(
-                bottom: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // A failed press with no MOB up yet; once a MOB is up the
-                    // error is the strip's own line.
-                    if (error && !strip) MobErrorStrip(why: _mob.error!),
-                    if (strip)
-                      MobStrip(
-                        error: _mob.error,
-                        mob: _mob,
-                        bearings: _bearingsNotifier,
-                        onPlaceByHand: _placeByHand,
-                      ),
-                  ],
+            if (!shown)
+              const SizedBox.shrink()
+            else if (beside)
+              ColoredBox(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: SafeArea(
+                  right: false,
+                  // As narrow as the MOB lines allow: they never fold.
+                  child: FitWidth(
+                    minWidth: DhruvaSizes.of(context).sideStripWidth,
+                    maxWidth: DhruvaSizes.of(context).sideMobMax,
+                    child: strips,
+                  ),
                 ),
               )
             else
-              const SizedBox.shrink(),
+              SafeArea(bottom: false, child: strips),
             Expanded(
               child: MediaQuery.removePadding(
                 context: context,
-                removeTop: error || strip,
+                removeTop: shown && !beside,
+                removeLeft: shown && beside,
                 child: Stack(
                   children: [
                     if (child != null)
@@ -273,25 +295,29 @@ class _DhruvaAppState extends State<DhruvaApp> {
         );
       },
     ),
-    home: ChartScreen(
-      api: widget.api,
-      watch: _watch,
-      mob: _mob,
-      mode: _mode,
-      onCycleMode: _cycleMode,
-      modeListenable: _modeNotifier,
-      onSetMode: _setMode,
-      sizeListenable: _sizeNotifier,
-      onSetSize: _setSize,
-      bearingsListenable: _bearingsNotifier,
-      onSetBearings: _setBearings,
-      foldedListenable: _foldedNotifier,
-      onSetFolded: _setFolded,
-      mapController: widget.mapController,
-      gpsOff: widget.gpsOff,
-      tidePrefs: widget.tidePrefs,
-      gpxFiles: widget.gpxFiles,
-      openedGpx: widget.openedGpx,
+    // The chart page's strip column, so sheets over the chart leave it
+    // clear.
+    home: SideStripsScope(
+      child: ChartScreen(
+        api: widget.api,
+        watch: _watch,
+        mob: _mob,
+        mode: _mode,
+        onCycleMode: _cycleMode,
+        modeListenable: _modeNotifier,
+        onSetMode: _setMode,
+        sizeListenable: _sizeNotifier,
+        onSetSize: _setSize,
+        bearingsListenable: _bearingsNotifier,
+        onSetBearings: _setBearings,
+        foldedListenable: _foldedNotifier,
+        onSetFolded: _setFolded,
+        mapController: widget.mapController,
+        gpsOff: widget.gpsOff,
+        tidePrefs: widget.tidePrefs,
+        gpxFiles: widget.gpxFiles,
+        openedGpx: widget.openedGpx,
+      ),
     ),
   );
 }

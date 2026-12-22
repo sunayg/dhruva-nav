@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
 import 'tide_layer.dart' show formatHeight;
 import 'tide_prefs.dart';
 
@@ -77,7 +78,7 @@ Future<void> showTidePanel(
   }
   final maxHeight =
       MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
-  return showModalBottomSheet<void>(
+  return showBesideStrips<void>(
     context: context,
     isScrollControlled: true,
     enableDrag: false, // the sheet's own drag scrolls the panel

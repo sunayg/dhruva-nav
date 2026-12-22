@@ -175,6 +175,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.squeezedGap,
     required this.clusterBadge,
     required this.clusterCellPx,
+    required this.sideStripWidth,
+    required this.sideMobMax,
+    required this.sideStripsBelow,
+    required this.sideChartMin,
+    required this.sideChartFloor,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -233,6 +238,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedGap: 8,
     clusterBadge: 56,
     clusterCellPx: 64,
+    sideStripWidth: 240,
+    sideMobMax: 360,
+    sideStripsBelow: 560,
+    sideChartMin: 280,
+    sideChartFloor: 160,
   );
 
   static const compact = DhruvaSizes._(
@@ -291,6 +301,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedGap: 6,
     clusterBadge: 44,
     clusterCellPx: 52,
+    sideStripWidth: 220,
+    sideMobMax: 360,
+    sideStripsBelow: 480,
+    sideChartMin: 240,
+    sideChartFloor: 128,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -426,6 +441,20 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// target) and the cell, in px, the engine groups marks in.
   final double clusterBadge;
   final double clusterCellPx;
+
+  /// Short, wide screens (a phone on its side, see [stripsBeside]): the
+  /// safety strips and the SIMULATOR banner go in a column of this width
+  /// beside the chart, instead of across its top. They go there when the
+  /// screen is under [sideStripsBelow] tall and leaves the chart at least
+  /// [sideChartMin] wide. Each column widens until its strips fit the
+  /// height: the chart page's while the chart keeps [sideChartFloor] (room
+  /// for the map buttons), the MOB strip's (which holds the most lines) up
+  /// to [sideMobMax].
+  final double sideStripWidth;
+  final double sideMobMax;
+  final double sideStripsBelow;
+  final double sideChartMin;
+  final double sideChartFloor;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
@@ -717,3 +746,13 @@ const double shortScreenBelow = 720;
 /// Whether the screen is short (see [shortScreenBelow]).
 bool isShortScreen(BuildContext context) =>
     MediaQuery.sizeOf(context).height < shortScreenBelow;
+
+/// Whether the safety strips and the SIMULATOR banner go in a column
+/// beside the chart rather than across its top: a short, wide screen, so
+/// they do not eat the chart's height. See [DhruvaSizes.sideStripWidth].
+bool stripsBeside(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  final s = DhruvaSizes.of(context);
+  return size.height < s.sideStripsBelow &&
+      size.width >= s.sideStripWidth + s.sideChartMin;
+}
