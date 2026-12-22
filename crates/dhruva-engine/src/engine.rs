@@ -2469,6 +2469,13 @@ impl Engine {
         lock(&self.inner.core).safety.fail_writes(on);
     }
 
+    /// Test hook: how many writes to the safety file were tried. A busy
+    /// file makes each one wait, so a tick should add at most one.
+    #[doc(hidden)]
+    pub fn safety_write_attempts(&self) -> u64 {
+        lock(&self.inner.core).safety.write_attempts()
+    }
+
     /// Test hook: while on, saving or deleting any setting fails.
     #[doc(hidden)]
     pub fn fail_store_writes(&self, on: bool) {
@@ -5269,11 +5276,15 @@ impl Inner {
         let retry_due = (core.mob_save_error.is_some()
             || (core.mob_state_lost && !core.mob_unreadable_copied))
             && core.mob_next_save_retry.is_none_or(|t| now >= t);
+        // A busy file makes a write wait (250 ms) with `core` held: one
+        // tick tries it once. If the MOB save failed, the follow retry
+        // waits for the next tick (its retry time is still due then).
+        let mut file_busy = false;
         if retry_due {
-            self.save_mob(&mut core, now);
+            file_busy = self.save_mob(&mut core, now);
             self.send_mob(&mut core, now, false);
         }
-        if core.follow_dirty && core.follow_next_retry.is_none_or(|t| now >= t) {
+        if !file_busy && core.follow_dirty && core.follow_next_retry.is_none_or(|t| now >= t) {
             reconcile_follow(&mut core, now);
         }
         track_gone(&mut core, &self.tracks);

@@ -95,6 +95,8 @@ pub(crate) struct SafetyStore {
     conn: Connection,
     /// Test hook: every write fails while set.
     fail_writes: std::cell::Cell<bool>,
+    /// Test hook: write tries so far (each may wait the busy timeout).
+    attempts: std::cell::Cell<u64>,
 }
 
 impl SafetyStore {
@@ -117,6 +119,7 @@ impl SafetyStore {
         let mut store = SafetyStore {
             conn,
             fail_writes: std::cell::Cell::new(false),
+            attempts: std::cell::Cell::new(0),
         };
         store.migrate()?;
         match quick_check(&store.conn) {
@@ -283,7 +286,14 @@ impl SafetyStore {
         self.fail_writes.set(on);
     }
 
+    /// Test hook: how many writes were tried.
+    #[doc(hidden)]
+    pub fn write_attempts(&self) -> u64 {
+        self.attempts.get()
+    }
+
     fn check_writes(&self) -> Result<()> {
+        self.attempts.set(self.attempts.get() + 1);
         if self.fail_writes.get() {
             return Err(EngineError::Store("writes switched off for a test".into()));
         }
@@ -358,6 +368,15 @@ impl SafetySlot {
         match self {
             SafetySlot::Open(s) => s.synchronous(),
             SafetySlot::Waiting => -1,
+        }
+    }
+
+    /// Test hook: write tries so far (0 while waiting).
+    #[doc(hidden)]
+    pub fn write_attempts(&self) -> u64 {
+        match self {
+            SafetySlot::Open(s) => s.write_attempts(),
+            SafetySlot::Waiting => 0,
         }
     }
 

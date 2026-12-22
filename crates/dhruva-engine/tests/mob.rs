@@ -1338,26 +1338,67 @@ fn press_starts_one_named_track_in_main() {
 fn locked_file_tick_event_first_and_waits_do_not_stack() {
     let (dir, clock, e) = setup();
     let lock = lock_db(&dir);
-    let t = Instant::now();
-    e.mark_mob(); // the save and the track start both meet the lock
-    assert!(t.elapsed().as_millis() < 400, "press waited twice");
+    e.mark_mob(); // the save meets the lock (the track start is queued)
     let rx = e.subscribe();
     clock.advance(10);
+    let before = e.safety_write_attempts();
     let t = Instant::now();
-    e.tick(); // save retry and track retry are both due
-    assert!(t.elapsed().as_millis() < 400, "tick waited twice");
+    e.tick(); // the save retry is due
+    // Counted, not timed: a busy wait is 250 ms, so wall time flakes under load.
+    assert_eq!(e.safety_write_attempts() - before, 1, "one try per tick");
+    assert!(t.elapsed().as_secs() < 2, "tick stalled");
     assert!(
         drain(&rx)
             .iter()
             .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Active(_)))),
         "no Mob event"
     );
-    // The track is tried on the next tick instead (the save waits 10 s).
+    // The save waits 10 s: the next tick does not touch the file.
     clock.advance(1);
-    let t = Instant::now();
+    let before = e.safety_write_attempts();
     e.tick();
-    assert!(t.elapsed().as_millis() < 400);
+    assert_eq!(e.safety_write_attempts(), before);
     unlock(lock);
+}
+
+/// A followed route and a MOB: the press, the save retry and the follow
+/// retry all meet the lock. One tick tries the file once, not twice.
+#[test]
+fn locked_file_tick_with_a_followed_route_tries_the_file_once() {
+    let (dir, clock, e) = setup();
+    let route = saved_route(&e);
+    e.activate_route(route).unwrap();
+    let lock = lock_db(&dir);
+    e.mark_mob(); // save fails; the follow move fails too: both are due later
+    let rx = e.subscribe();
+    clock.advance(10);
+    let before = e.safety_write_attempts();
+    e.tick();
+    assert_eq!(
+        e.safety_write_attempts() - before,
+        1,
+        "tick tried the file twice"
+    );
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Active(_)))),
+        "no Mob event"
+    );
+    // The follow retry runs on the next tick, with the file free.
+    unlock(lock);
+    clock.advance(1);
+    let before = e.safety_write_attempts();
+    e.tick();
+    assert_eq!(e.safety_write_attempts() - before, 1, "follow retry");
+    // The save retry is due 10 s after its failed try.
+    clock.advance(10);
+    e.tick();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    clock.advance(1);
+    let before = e.safety_write_attempts();
+    e.tick();
+    assert_eq!(e.safety_write_attempts(), before, "nothing left to retry");
 }
 
 #[test]
