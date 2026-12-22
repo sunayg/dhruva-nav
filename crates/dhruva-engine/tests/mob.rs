@@ -1632,3 +1632,203 @@ fn tick_seq_advances_per_tick_not_per_action() {
     assert_eq!(seen, vec![first + 1, first + 2, first + 3]);
     assert_eq!(active(e.mob_state()).tick_seq, first + 3);
 }
+
+// ---- A busy database never loses a MOB, also across a kill ----
+
+fn sidecar(dir: &TempDir) -> PathBuf {
+    dir.path().join("data").join("mob.json")
+}
+
+fn mark_of(a: &MobActive) -> (Uuid, Option<LatLon>, chrono::DateTime<Utc>) {
+    let m = &a.marks[0];
+    (m.id, m.pos, m.pressed_at)
+}
+
+/// Another connection holds the write lock for `hold`; returns once it has
+/// the lock. The sleep is the holder's own beat, not a wait for a job.
+fn hold_lock_for(dir: &TempDir, hold: std::time::Duration) -> std::thread::JoinHandle<()> {
+    let path = db_path(dir);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let h = std::thread::spawn(move || {
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        ready_tx.send(()).unwrap();
+        std::thread::sleep(hold);
+        c.execute_batch("ROLLBACK").unwrap();
+    });
+    ready_rx.recv().unwrap();
+    h
+}
+
+#[test]
+fn mob_press_during_a_two_second_write_lock_is_kept_and_saved_later() {
+    let (dir, clock, e) = setup();
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(dev(), &clock));
+    e.arm_anchor(None, 50.0).unwrap();
+    let rx = e.subscribe();
+    let holder = hold_lock_for(&dir, std::time::Duration::from_secs(2));
+    // (a) quick, active, the position captured.
+    let t = Instant::now();
+    let st = active(e.mark_mob());
+    assert!(t.elapsed().as_secs_f64() < 1.0, "the press waited");
+    assert!(st.sounding);
+    let (id, pos, _) = mark_of(&st);
+    assert_eq!(pos, Some(dev()));
+    // (b) the save error is in the state and in the event the app gets.
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert!(drain(&rx).iter().any(|ev| matches!(
+        ev,
+        EngineEvent::Mob(MobState::Active(a)) if a.save_error.is_some()
+    )));
+    // (a, d) guidance is live on the next fixes; the tick and the anchor
+    // watch run on time while the lock is held.
+    // (Dragging needs 3 fixes outside over 5 s; the retry is due at 10 s.)
+    for i in 1..=7 {
+        clock.advance(1);
+        let t = Instant::now();
+        e.push_fix(fix_at(dev2(), &clock));
+        e.tick();
+        assert!(t.elapsed().as_secs_f64() < 1.0, "tick {i} waited");
+    }
+    let g = active(e.mob_state()).guidance.expect("live guidance");
+    assert!((g.distance_nm - distance_nm(dev2(), dev())).abs() < 1e-6);
+    assert!((g.bearing_deg - bearing_deg(dev2(), dev())).abs() < 1e-6);
+    assert!(
+        matches!(e.anchor_state(), AnchorState::Dragging { .. }),
+        "the anchor watch kept running: {:?}",
+        e.anchor_state()
+    );
+    holder.join().unwrap();
+    // The lock is free but the retry is not due yet (7 s of 10).
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert_eq!(read_setting(&dir, "mob"), None);
+    // (c) the retry saves it; the error clears.
+    clock.advance(3);
+    e.push_fix(fix_at(dev2(), &clock));
+    e.tick();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    assert!(read_setting(&dir, "mob").is_some());
+    let e = restart(&dir, &clock, e);
+    let a = active(e.mob_state());
+    assert_eq!(mark_of(&a).0, id);
+    assert_eq!(mark_of(&a).1, Some(dev()));
+}
+
+#[test]
+fn mob_survives_a_kill_when_the_database_never_took_it() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    let lock = lock_db(&dir);
+    let first = mark_of(&active(e.mark_mob()));
+    assert!(active(e.mob_state()).save_error.is_some());
+    assert_eq!(read_setting_while_locked(&dir), None);
+    // The kill: the engine goes, the database never had the MOB.
+    drop(e);
+    unlock(lock);
+    assert_eq!(read_setting(&dir, "mob"), None);
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(mark_of(&a), first);
+    assert!(a.restored);
+    // The database has it now and the backup file is gone.
+    assert!(read_setting(&dir, "mob").is_some());
+    assert!(!sidecar(&dir).exists());
+    assert_eq!(a.save_error, None);
+}
+
+/// The database file read while another connection holds the lock: a read
+/// is allowed (WAL), so this is what a kill would leave.
+fn read_setting_while_locked(dir: &TempDir) -> Option<String> {
+    read_setting(dir, "mob")
+}
+
+#[test]
+fn sidecar_and_database_with_the_same_mob_give_one_mark() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    let first = mark_of(&active(e.mark_mob()));
+    let json = read_setting(&dir, "mob").expect("saved");
+    drop(e);
+    // A kill between the write of the backup file and its removal.
+    std::fs::write(sidecar(&dir), &json).unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(a.marks.len(), 1, "no duplicate mark");
+    assert_eq!(mark_of(&a), first);
+    assert!(!sidecar(&dir).exists(), "the backup file is removed");
+    assert_eq!(saved_json(&dir)["marks"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn corrupt_sidecar_sounds_state_lost_and_is_kept() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(sidecar(&dir), b"{\"version\": 1, \"marks\": [tru").unwrap();
+    let e = open(config(dir.path(), &clock));
+    let a = active(e.mob_state());
+    assert_eq!(is_state_lost(&a), Some(false), "StateLost is sounding");
+    assert!(a.sounding);
+    let why = e.mob_restore_error().expect("the app is told");
+    assert!(why.contains("MOB STATE LOST ON RESTART"), "{why}");
+    let bad = dir.path().join("data").join("mob.json.bad");
+    assert_eq!(
+        std::fs::read(&bad).unwrap(),
+        b"{\"version\": 1, \"marks\": [tru".to_vec()
+    );
+    assert!(!sidecar(&dir).exists());
+}
+
+#[test]
+fn cleared_mob_does_not_come_back_database_path() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    assert!(read_setting(&dir, "mob").is_some());
+    e.clear_mob().unwrap();
+    let e = restart(&dir, &clock, e);
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert!(!sidecar(&dir).exists());
+}
+
+#[test]
+fn cleared_mob_does_not_come_back_backup_file_path() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    let lock = lock_db(&dir);
+    e.mark_mob();
+    unlock(lock);
+    assert!(sidecar(&dir).exists(), "only the backup file holds it");
+    e.clear_mob().unwrap();
+    assert!(!sidecar(&dir).exists());
+    let e = restart(&dir, &clock, e);
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+}
+
+#[test]
+fn clear_fails_and_mob_stays_when_the_backup_file_cannot_go() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    // A folder in the file's place: it cannot be removed as a file.
+    std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
+    assert!(e.clear_mob().is_err());
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+}
+
+#[test]
+fn failed_backup_write_still_starts_mob_and_warns() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    // A folder in the file's place: the rename onto it fails.
+    std::fs::create_dir_all(sidecar(&dir)).unwrap();
+    let st = active(e.mark_mob());
+    assert!(st.sounding);
+    assert_eq!(st.marks.len(), 1);
+    let err = active(e.mob_state())
+        .save_error
+        .expect("the warning is set");
+    assert!(err.contains("backup"), "{err}");
+}

@@ -207,6 +207,17 @@ flag:
 - If the save fails, `save_error` is set. The app shows it in the MOB strip ("MOB NOT
   SAVED — will be lost if Dhruva closes"). The engine retries every 10 s, not on every
   tick, so a stuck database can't turn every 1 s tick into a long wait.
+- **No silent loss (user decision, 2026-12-22):** a MOB survives an app kill even if the
+  database save never succeeded. Before every database save the engine writes the same JSON
+  to a backup file, `mob.json`, next to the database (temp file, fsync, rename, folder
+  fsync). It takes no database lock. When the database save succeeds the file is removed, so
+  it exists only while the database may be behind; while it exists it is the newest state.
+  On `open` a readable backup file is restored in preference to the database, saved into
+  the database at once (or at the tick's retry), and then removed; marks are never
+  duplicated, because the whole state is replaced, not merged. `clear_mob` removes the file
+  first; if that fails the clear fails and the MOB stays active. If the backup cannot be
+  written, the MOB still starts and `save_error` is set ("NOT SAVED"). An unreadable backup
+  file is renamed `mob.json.bad` and sounds `StateLost`, as an unreadable `mob` setting does.
 - **Keep `core` short for everyone** (this also guards the anchor watch):
   - `mark_mob` has to take `core`, so `core` must never be held for seconds by reads.
   - Today `list_tracks` walks every point of every track and `get_track` parses every

@@ -104,6 +104,7 @@ use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::mob::{LastKnown, MOB_FIX_MAX_AGE, MobState, MobWatch, PressContext, SavedMob};
+use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::store::Store;
@@ -366,6 +367,8 @@ struct Core {
     /// The copy has been written. Until then `mob` is never overwritten:
     /// it holds the only copy.
     mob_unreadable_copied: bool,
+    /// The MOB backup file next to the database (`mob_sidecar.rs`).
+    mob_sidecar: PathBuf,
 }
 
 impl Core {
@@ -874,7 +877,8 @@ impl Engine {
             }
         }
 
-        let restored = restore_mob(&store, now)?;
+        let sidecar = cfg.data_dir.join(mob_sidecar::SIDECAR_FILE);
+        let restored = restore_mob(&store, &sidecar, now)?;
 
         let recording = match store.get_setting(KEY_RECORDING)? {
             Some(s) => match Uuid::parse_str(&s) {
@@ -1008,7 +1012,10 @@ impl Engine {
                 mob_var: None,
                 mob_next_track_retry: None,
                 track_drop_logged_at: None,
-                mob_save_error: None,
+                // Restored from the backup file: not in the database yet.
+                mob_save_error: restored.from_sidecar.then(|| {
+                    "restored from the backup file; not yet saved to the database".to_string()
+                }),
                 mob_next_save_retry: None,
                 mob_tick_seq: 0,
                 mob_restored: restored.restored,
@@ -1017,6 +1024,7 @@ impl Engine {
                 mob_unreadable_json: restored.junk,
                 mob_unreadable_key: restored.copy_key,
                 mob_unreadable_copied: restored.copied,
+                mob_sidecar: sidecar,
                 mob_track_pending,
                 mob: restored.watch,
             }),
@@ -1118,6 +1126,12 @@ impl Engine {
         inner
             .tides
             .start(&CoreSettings(&inner.core), tide_notify(&inner));
+        // A MOB restored from the backup file goes into the database now (or
+        // at the tick's retry, if the file is busy).
+        if restored.from_sidecar {
+            let mut core = lock(&inner.core);
+            inner.save_mob(&mut core, opened_at);
+        }
         Ok(Engine {
             inner,
             stop,
@@ -2106,11 +2120,21 @@ impl Engine {
             }
             _ => None,
         };
-        core.store.clear_mob(
+        // The backup file goes first, so a cleared MOB never comes back on
+        // restart. If it cannot go, the clear fails and the MOB stays.
+        mob_sidecar::remove(&core.mob_sidecar)
+            .map_err(|e| EngineError::Store(format!("cannot remove the MOB backup file: {e}")))?;
+        if let Err(e) = core.store.clear_mob(
             &waypoints,
             KEY_MOB,
             extra.as_ref().map(|(k, v)| (k.as_str(), v.as_str())),
-        )?;
+        ) {
+            // The MOB stays active: put its backup back.
+            if let Ok(j) = serde_json::to_string(&core.mob.saved()) {
+                let _ = mob_sidecar::write(&core.mob_sidecar, &j);
+            }
+            return Err(e);
+        }
         report.resume_route = core
             .suspended
             .as_ref()
@@ -2719,17 +2743,44 @@ impl Inner {
             core.mob_next_save_retry = None;
             return false;
         }
-        let result = serde_json::to_string(&core.mob.saved())
-            .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")))
-            .and_then(|json| core.store.set_setting_quick(KEY_MOB, &json));
-        match result {
-            Ok(()) => {
+        let json = serde_json::to_string(&core.mob.saved())
+            .map_err(|e| EngineError::Store(format!("cannot write the MOB state: {e}")));
+        // The backup file first: it takes no database lock, so a busy
+        // database cannot keep the MOB from surviving a kill.
+        let side = match &json {
+            Ok(j) => mob_sidecar::write(&core.mob_sidecar, j).map_err(|e| {
+                EngineError::Store(format!(
+                    "the MOB backup file could not be written ({}): {e}",
+                    core.mob_sidecar.display()
+                ))
+            }),
+            Err(e) => Err(EngineError::Store(e.to_string())),
+        };
+        let result = json.and_then(|j| core.store.set_setting_quick(KEY_MOB, &j));
+        match (result, side) {
+            (Ok(()), Ok(())) => {
+                // The database holds it: the backup is no longer needed.
+                if let Err(e) = mob_sidecar::remove(&core.mob_sidecar) {
+                    eprintln!("dhruva: could not remove the MOB backup file: {e}");
+                }
                 core.mob_save_error = None;
                 core.mob_next_save_retry = None;
                 core.mob_state_lost = false;
                 false
             }
-            Err(e) => {
+            // The database has it but the backup could not be written (an
+            // older backup may remain): shown as not saved, and retried.
+            (Ok(()), Err(e)) => {
+                let _ = mob_sidecar::remove(&core.mob_sidecar);
+                if core.mob_save_error.is_none() {
+                    eprintln!("dhruva: could not save the MOB (will retry): {e}");
+                }
+                core.mob_state_lost = false;
+                core.mob_save_error = Some(e.to_string());
+                core.mob_next_save_retry = Some(now + MOB_SAVE_RETRY);
+                true
+            }
+            (Err(e), _) => {
                 if core.mob_save_error.is_none() {
                     eprintln!("dhruva: could not save the MOB (will retry): {e}");
                 }
@@ -2849,6 +2900,8 @@ struct MobRestore {
     /// The setting that holds its copy; `None` when no key could be found.
     copy_key: Option<String>,
     copied: bool,
+    /// The MOB came from the backup file, which the database may not hold.
+    from_sidecar: bool,
 }
 
 /// Where a copy of unreadable JSON `json` goes: `mob_unreadable`, unless it
@@ -2893,7 +2946,7 @@ fn state_lost_text(key: &str) -> String {
 /// to `mob_unreadable` before anything else is written, and the watch then
 /// sounds `StateLost`: never silence. The `mob` setting itself is not
 /// touched.
-fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
+fn restore_mob(store: &Store, sidecar: &Path, now: DateTime<Utc>) -> Result<MobRestore> {
     let ok = |watch, restored| MobRestore {
         watch,
         restored,
@@ -2902,7 +2955,28 @@ fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
         junk: None,
         copy_key: None,
         copied: true,
+        from_sidecar: false,
     };
+    match mob_sidecar::read(sidecar) {
+        Ok(None) => {}
+        Ok(Some(json)) => match serde_json::from_str::<SavedMob>(&json) {
+            // Newest state: every database save is preceded by a write of it.
+            Ok(saved) if saved_mob_is_usable(&saved) => {
+                let mut r = ok(MobWatch::restore(saved, now), true);
+                r.from_sidecar = true;
+                return Ok(r);
+            }
+            Ok(_) => return Ok(sidecar_lost(sidecar, now, "not usable")),
+            Err(e) => return Ok(sidecar_lost(sidecar, now, &format!("unreadable ({e})"))),
+        },
+        Err(e) => {
+            return Ok(sidecar_lost(
+                sidecar,
+                now,
+                &format!("could not be read ({e})"),
+            ));
+        }
+    }
     let Some(json) = store.get_setting(KEY_MOB)? else {
         return Ok(ok(MobWatch::new(), false));
     };
@@ -2949,7 +3023,29 @@ fn restore_mob(store: &Store, now: DateTime<Utc>) -> Result<MobRestore> {
         junk: Some(json),
         copy_key,
         copied,
+        from_sidecar: false,
     })
+}
+
+/// The backup file may have held a MOB and cannot be used: keep it for
+/// diagnosis (`mob.json.bad`) and sound `StateLost`, never silence.
+fn sidecar_lost(sidecar: &Path, now: DateTime<Utc>, why: &str) -> MobRestore {
+    let kept = match mob_sidecar::keep_bad(sidecar) {
+        Ok(bad) => format!("a copy is in {}", bad.display()),
+        Err(e) => format!("the file could not be kept: {e}"),
+    };
+    let msg = format!("{MOB_STATE_LOST_TEXT} (the backup file is {why}; {kept})");
+    eprintln!("dhruva: {msg}");
+    MobRestore {
+        watch: MobWatch::state_lost(now),
+        restored: false,
+        state_lost: true,
+        error: Some(msg),
+        junk: None,
+        copy_key: None,
+        copied: true,
+        from_sidecar: false,
+    }
 }
 
 /// Add a point to the recording track. Called with `core` held, so a busy

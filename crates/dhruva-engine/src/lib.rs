@@ -6,6 +6,7 @@ pub mod error;
 pub mod follow;
 pub mod gpx;
 pub mod mob;
+mod mob_sidecar;
 pub mod model;
 pub mod position;
 pub(crate) mod signal;
