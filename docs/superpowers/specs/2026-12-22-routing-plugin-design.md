@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Routing plugin (stage 5, part 2): design
 
-Date: 2026-12-22. Status: **draft for review**; its questions were
-answered on 2026-12-23. No code until approved (CLAUDE.md, "Design docs and notes").
+Date: 2026-12-22. Status: **scope agreed by the user for 1.0 (2026-12-23)**; all its
+questions are answered. No code until approved (CLAUDE.md, "Design docs and notes").
 
 This replaces the parked first draft,
 `2026-12-22-routing-plugin-design-draft.md`.
