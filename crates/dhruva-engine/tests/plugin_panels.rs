@@ -122,6 +122,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
+            ..Default::default()
         };
         let engine = common::open(cfg);
         Rig {

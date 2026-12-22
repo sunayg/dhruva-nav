@@ -9,6 +9,7 @@
 //!
 //! All durations come from [`PluginTime`], so tests move the clock by hand.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -29,6 +30,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
+use super::net;
 use super::outbox::Outbox;
 use super::perms;
 use super::services::{
@@ -144,6 +146,24 @@ pub(crate) enum Cmd {
     },
     /// The store changed (a permission was revoked).
     Sync,
+    /// A person picked a file for a pending `PickFile` (a handle, already
+    /// opened read-only), cancelled (`None`), or it could not be opened.
+    Picked {
+        req: u64,
+        result: Result<Option<OwnedFd>, HostError>,
+    },
+    /// Stop a plugin's job: a message of its own to the host.
+    CancelJob {
+        plugin: String,
+        job: u64,
+    },
+    /// Start a job of a plugin (tests: the engine has no way of its own to
+    /// start one before commands arrive).
+    TestJob {
+        plugin: String,
+        job: u64,
+        name: String,
+    },
     /// Answered once everything before it has been handled and the timers
     /// have been looked at. Tests.
     Barrier(Sender<()>),
@@ -383,6 +403,14 @@ struct Plug {
     nav_inflight: Arc<AtomicU32>,
     /// Why it was stopped and is kept stopped (not a fault: no strike).
     halt: Option<Halt>,
+    /// Counts up each time the plugin's run ends (off, reload, fault, host
+    /// gone): what the broker started for the old run stops.
+    epoch: Arc<AtomicU64>,
+    /// The job the call in flight runs, if it is one.
+    job: Option<u64>,
+    /// A job that was running when the plugin was stopped: told to cancel
+    /// just before the host is told to unload it.
+    cancel_job: Cell<Option<u64>>,
 }
 
 /// Why a plugin is kept stopped until the cause is gone.
@@ -419,6 +447,9 @@ impl Plug {
             wasm_sha: None,
             nav_inflight: Arc::new(AtomicU32::new(0)),
             halt: None,
+            epoch: Arc::new(AtomicU64::new(0)),
+            job: None,
+            cancel_job: Cell::new(None),
         }
     }
 
@@ -471,6 +502,10 @@ impl Plug {
         self.follow_sent = FollowState::Off;
         self.last_scan = None;
         self.reload_pending = false;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(j) = self.job.take() {
+            self.cancel_job.set(Some(j));
+        }
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -570,10 +605,22 @@ struct Sup {
     nav: Option<SyncSender<NavJob>>,
     /// Data-folder scans run on their own thread too.
     scans: Option<SyncSender<ScanJob>>,
+    /// File pickers the app was asked to show, by the number the app got.
+    picks: BTreeMap<u64, Pick>,
+    next_pick: u64,
     /// The free space was read last at this time.
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+}
+
+/// A `PickFile` waiting for the person.
+struct Pick {
+    plugin: String,
+    kind: HostKind,
+    req: ReqId,
+    epoch: Arc<AtomicU64>,
+    want: u64,
 }
 
 /// A navigation read, handed to the nav thread. The answer goes straight
@@ -616,7 +663,8 @@ const DISK_NOTICE: &str = "Plugins stopped: the disk is nearly full";
 /// What `serve` did with a request.
 enum Served {
     Now(Result<Reply, HostError>),
-    /// Handed to the nav thread, which answers.
+    /// Handed to the nav thread, a broker worker or the file picker, which
+    /// answer.
     Queued,
 }
 
@@ -649,6 +697,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         drafts,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
+    let net_test = hooks.net;
     let mut status = PluginsStatus::default();
     let mut store = None;
     match &launcher {
@@ -689,6 +738,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         notices: super::notices::Notices::default(),
         drafts,
         ui: Mutex::new(BTreeMap::new()),
+        fetches: Arc::new(net::FetchPool::default()),
+        disk_low: AtomicBool::new(false),
+        net_test,
     });
     {
         let s = shared.clone();
@@ -856,6 +908,8 @@ impl Sup {
             barriers: Vec::new(),
             nav: nav_tx,
             scans,
+            picks: BTreeMap::new(),
+            next_pick: 1,
             last_disk: None,
             disk_low: false,
         };
@@ -1140,6 +1194,7 @@ impl Sup {
         };
         if !self.disk_low && free < DISK_STOP_BELOW {
             self.disk_low = true;
+            self.shared.disk_low.store(true, Ordering::SeqCst);
             let ids: Vec<String> = self
                 .plugs
                 .iter()
@@ -1153,6 +1208,7 @@ impl Sup {
             self.set_notice(DISK_NOTICE);
         } else if self.disk_low && free > DISK_RESUME_ABOVE {
             self.disk_low = false;
+            self.shared.disk_low.store(false, Ordering::SeqCst);
             {
                 let mut st = lock(&self.shared.status);
                 if st.notice.as_deref() == Some(DISK_NOTICE) {
@@ -1679,6 +1735,7 @@ impl Sup {
         }
         if let Some(p) = self.plugs.get_mut(id) {
             p.reset_runtime();
+            p.cancel_job.set(None);
             p.load_sent_at = Some(now);
             p.wasm_sha = Some(wasm_sha);
         }
@@ -1950,6 +2007,7 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
+                p.job = None;
                 pid.clone()
             });
         // A host answers only calls it was given. A call of the other host is
@@ -2050,14 +2108,7 @@ impl Sup {
             }
         }
         self.set_state(id, PluginState::TurnedOff { reason });
-        if self.slots[si(kind)].hello {
-            self.send(
-                kind,
-                ToHost::Unload {
-                    plugin: PluginId(id.to_string()),
-                },
-            );
-        }
+        self.unload(kind, id);
     }
 
     /// Every plugin off for this run (not saved): the user is told.
@@ -2286,12 +2337,69 @@ impl Sup {
             Cmd::Remove(id) => self.forget(&id),
             Cmd::Master(on) => self.set_master(on),
             Cmd::Sync => self.sync_plugins(),
+            Cmd::Picked { req, result } => self.on_picked(req, result),
+            Cmd::CancelJob { plugin, job } => {
+                // Straight to the host: the call that runs the job is still
+                // running, and the cancel must not wait for it.
+                if let Some(p) = self.plugs.get(&plugin)
+                    && p.state == PluginState::Running
+                {
+                    let kind = p.kind();
+                    self.send(
+                        kind,
+                        ToHost::Cancel {
+                            plugin: PluginId(plugin),
+                            job,
+                        },
+                    );
+                }
+            }
+            Cmd::TestJob { plugin, job, name } => self.test_job(&plugin, job, name),
+        }
+    }
+
+    fn test_job(&mut self, id: &str, job: u64, name: String) {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let kind = p.kind();
+        if p.state != PluginState::Running || p.inflight.is_some() {
+            return;
+        }
+        let Some(conn) = self.slots[si(kind)].conn.as_ref() else {
+            return;
+        };
+        let call_id = CallId(self.next_call);
+        let msg = ToHost::Call {
+            id: call_id,
+            plugin: PluginId(id.to_string()),
+            call: Call::Job {
+                job,
+                name,
+                args: vec![],
+            },
+        };
+        if conn.outbox.push(msg).is_ok() {
+            self.next_call += 1;
+            p.inflight = Some(call_id);
+            p.job = Some(job);
         }
     }
 
     /// Tell the host to drop a plugin, if one is up.
     fn unload(&self, kind: HostKind, id: &str) {
         if self.slots[si(kind)].hello {
+            // A job that was running is asked to stop first (a plugin that
+            // ignores it is ended by the unload).
+            if let Some(job) = self.plugs.get(id).and_then(|p| p.cancel_job.take()) {
+                self.send(
+                    kind,
+                    ToHost::Cancel {
+                        plugin: PluginId(id.to_string()),
+                        job,
+                    },
+                );
+            }
             self.send(
                 kind,
                 ToHost::Unload {
@@ -2697,6 +2805,11 @@ impl Sup {
         request: Request,
         now: Duration,
     ) -> Served {
+        if let Some(req) = req
+            && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
+        {
+            return self.serve_io(kind, id, req, request, now);
+        }
         let perm = match &request {
             Request::ReadRoutes
             | Request::ReadRoute(_)
@@ -2772,7 +2885,10 @@ impl Sup {
         }
         if matches!(
             request,
-            Request::SetPanel { .. } | Request::UpdateNode { .. } | Request::Notice(_)
+            Request::SetPanel { .. }
+                | Request::UpdateNode { .. }
+                | Request::Notice(_)
+                | Request::Progress { .. }
         ) {
             return self.serve_ui(id, request, now);
         }
@@ -2781,7 +2897,6 @@ impl Sup {
             self.settle_drafts();
         }
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
-        let over_quota = p.quota.over();
         let offers = p.offers.as_ref();
         let offered = |what: &str, ok: bool| {
             if ok {
@@ -2795,7 +2910,7 @@ impl Sup {
         let soon = || Err(HostError::Unavailable("not available yet".into()));
         match &request {
             // Written above.
-            Request::Log(_) | Request::Progress { .. } => Ok(Reply::Done),
+            Request::Log(_) => Ok(Reply::Done),
             Request::ReadFix => {
                 self.may(id, Permission::Position)?;
                 Ok(Reply::Fix(lock(&self.shared.snapshot).fix))
@@ -2818,20 +2933,9 @@ impl Sup {
                 self.may(id, Permission::Propose)?;
                 self.propose(id, d)
             }
-            Request::Fetch(f) => {
-                self.may(id, Permission::Network)?;
-                // The one request the engine sees that writes to the data
-                // folder: over its limit, it is refused. (What the plugin
-                // writes itself between scans is not stopped; see
-                // `services::scan_folder`.)
-                if f.to_file.is_some() && over_quota {
-                    return Err(HostError::TooLarge);
-                }
-                soon()
-            }
-            Request::PickFile { .. } => {
-                self.may(id, Permission::Files)?;
-                soon()
+            // Handled by `serve_io`.
+            Request::Fetch(_) | Request::PickFile { .. } => {
+                Err(HostError::Failed("not handled here".into()))
             }
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
@@ -2884,8 +2988,193 @@ impl Sup {
                 }
                 Ok(Reply::Done)
             }
+            // A job's progress is the progress bar of that job in the
+            // plugin's panel (if it has one).
+            Request::Progress {
+                job,
+                fraction,
+                text,
+            } => match self
+                .shared
+                .panels
+                .set_progress(id, job, fraction, &text, now)
+            {
+                None => Ok(Reply::Done),
+                Some((panel, r)) => self.panel_done(id, panel, r, now),
+            },
             _ => Err(HostError::Failed("not handled here".into())),
         }
+    }
+
+    /// The network and the file picker (plan Task 13). Neither waits: a fetch
+    /// goes to the broker's workers, which answer into the host's outbox; a
+    /// pick waits for the person.
+    fn serve_io(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+        now: Duration,
+    ) -> Served {
+        let queued = match request {
+            Request::Fetch(f) => self
+                .rate_ok(id, now)
+                .and_then(|()| self.queue_fetch(kind, id, req, f)),
+            Request::PickFile { title, extensions } => self
+                .rate_ok(id, now)
+                .and_then(|()| self.may(id, Permission::Files))
+                .and_then(|()| self.queue_pick(kind, id, req, title, extensions)),
+            _ => Err(HostError::Failed("not handled here".into())),
+        };
+        match queued {
+            Ok(()) => Served::Queued,
+            Err(e) => Served::Now(Err(e)),
+        }
+    }
+
+    fn queue_fetch(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        f: dhruva_plugin_protocol::FetchRequest,
+    ) -> Result<(), HostError> {
+        self.may(id, Permission::Network)?;
+        // The whole broker is unused when the switch is off.
+        if !self.store.internet_on() {
+            return Err(HostError::Unavailable(
+                "Plugins may not use the internet".into(),
+            ));
+        }
+        if self.disk_low {
+            return Err(HostError::Unavailable("The disk is nearly full".into()));
+        }
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        net::precheck(&f, p.info.storage_bytes, p.quota.over())?;
+        let outbox = self.slots[si(kind)]
+            .conn
+            .as_ref()
+            .map(|c| c.outbox.clone())
+            .ok_or_else(|| HostError::Unavailable("not available".into()))?;
+        let ctx = net::Ctx {
+            shared: self.shared.clone(),
+            plugin: id.to_string(),
+            folder: self
+                .shared
+                .files
+                .as_ref()
+                .and_then(|files| files.folder(id).ok()),
+            storage_bytes: p.info.storage_bytes,
+            quota: p.quota.clone(),
+            epoch: p.epoch.clone(),
+            want: p.epoch.load(Ordering::SeqCst),
+        };
+        let pool = self.shared.fetches.clone();
+        pool.submit(
+            id,
+            Box::new(move || {
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| net::run(&ctx, &f)))
+                    .unwrap_or_else(|_| {
+                        Err(net::Stop::Answer(HostError::Failed(
+                            "the request failed".into(),
+                        )))
+                    });
+                match result {
+                    // The plugin went away meanwhile: nobody to tell.
+                    Err(net::Stop::Gone) => {}
+                    Ok(r) => {
+                        if outbox.push(ToHost::Reply { req, result: Ok(r) }).is_err() {
+                            let _ = outbox.push(ToHost::Reply {
+                                req,
+                                result: Err(HostError::Busy),
+                            });
+                        }
+                    }
+                    Err(net::Stop::Answer(e)) => {
+                        let _ = outbox.push(ToHost::Reply {
+                            req,
+                            result: Err(e),
+                        });
+                    }
+                }
+            }),
+        )
+    }
+
+    fn queue_pick(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        title: String,
+        extensions: Vec<String>,
+    ) -> Result<(), HostError> {
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        // One picker at a time for a plugin; one left from an earlier run
+        // does not count.
+        self.picks
+            .retain(|_, k| k.epoch.load(Ordering::SeqCst) == k.want);
+        if self.picks.values().any(|k| k.plugin == id) {
+            return Err(HostError::Busy);
+        }
+        let n = self.next_pick;
+        self.next_pick += 1;
+        self.picks.insert(
+            n,
+            Pick {
+                plugin: id.to_string(),
+                kind,
+                req,
+                epoch,
+                want,
+            },
+        );
+        self.emit(PluginEvent::PickFile {
+            plugin: id.to_string(),
+            req: n,
+            title,
+            extensions,
+        });
+        Ok(())
+    }
+
+    /// The person chose (or cancelled), or the app could not open the file.
+    fn on_picked(&mut self, n: u64, result: Result<Option<OwnedFd>, HostError>) {
+        // An answer for a picker nobody asked for is ignored.
+        let Some(k) = self.picks.remove(&n) else {
+            return;
+        };
+        if k.epoch.load(Ordering::SeqCst) != k.want {
+            return;
+        }
+        let Some(p) = self.plugs.get(&k.plugin) else {
+            return;
+        };
+        if p.state != PluginState::Running {
+            return;
+        }
+        // The permission may have been taken back while the picker was open.
+        let result = match self.may(&k.plugin, Permission::Files) {
+            Err(e) => Err(e),
+            Ok(()) => result,
+        };
+        let Some(conn) = self.slots[si(k.kind)].conn.as_ref() else {
+            return;
+        };
+        let (reply, fds) = match result {
+            Ok(Some(fd)) => (Ok(Reply::File(FdIndex(0))), vec![fd]),
+            Ok(None) => (Ok(Reply::Cancelled), vec![]),
+            Err(e) => (Err(e), vec![]),
+        };
+        let _ = conn.outbox.push_with_fds(
+            ToHost::Reply {
+                req: k.req,
+                result: reply,
+            },
+            fds,
+        );
     }
 
     fn panel_offered(&self, id: &str, panel: &str) -> Result<(), HostError> {

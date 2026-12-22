@@ -58,6 +58,10 @@ pub struct InstallOffer {
     pub new_permissions: Vec<Permission>,
     /// Network hosts that are new in the same way.
     pub new_hosts: Vec<HostRule>,
+    /// Hosts the plugin may reach with plain HTTP (no TLS), new in the same
+    /// way. They are also in `new_hosts` when new; the install screen says
+    /// "not encrypted" for these.
+    pub new_plain_http_hosts: Vec<HostRule>,
     /// "It can send your boat's position to: …" (§8.2).
     pub position_and_network: bool,
 }
@@ -138,7 +142,7 @@ fn prune(q: &mut VecDeque<Held>, now: Duration) {
 
 /// What the installed version asked for: permissions, and hosts if its
 /// manifest could be read.
-type Asks = (Vec<Permission>, Option<Vec<HostRule>>);
+type Asks = (Vec<Permission>, Option<(Vec<HostRule>, Vec<HostRule>)>);
 
 /// The old version's permissions and hosts, to show only what is new.
 fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<Option<Asks>> {
@@ -150,7 +154,7 @@ fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<O
         .ok()
         .and_then(|d| fs::read(d.join(MANIFEST)).ok())
         .and_then(|b| read_manifest(&b).ok())
-        .map(|m| m.hosts);
+        .map(|m| (m.hosts, m.http_hosts));
     Ok(Some((row.granted, hosts)))
 }
 
@@ -177,7 +181,16 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
         .hosts
         .iter()
         .filter(|h| match &old {
-            Some((_, Some(had))) => !had.contains(h),
+            Some((_, Some((had, _)))) => !had.contains(h),
+            Some((_, None)) | None => true,
+        })
+        .cloned()
+        .collect();
+    let new_plain_http_hosts = manifest
+        .http_hosts
+        .iter()
+        .filter(|h| match &old {
+            Some((_, Some((_, had)))) => !had.contains(h),
             Some((_, None)) | None => true,
         })
         .cloned()
@@ -193,6 +206,7 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
         trust,
         new_permissions,
         new_hosts,
+        new_plain_http_hosts,
         position_and_network,
     };
     let held = Held {

@@ -2,14 +2,17 @@
 
 //! The plugin methods of [`Engine`].
 
-use std::path::Path;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 
-use dhruva_plugin_protocol::{ColourModeKind, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode};
+use dhruva_plugin_protocol::{
+    ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
+};
 
 use super::panels::ActionError;
 use super::{
     InstallOffer, NoticeView, PluginInfo, PluginState, PluginStore, PluginsStatus, UI_QUEUE_MAX,
-    install, services,
+    files, install, services,
 };
 use crate::engine::Engine;
 use crate::error::EngineError;
@@ -182,6 +185,68 @@ impl Engine {
         }
         m.shared.inbox.wake();
         Ok(())
+    }
+
+    /// The person picked a file for a plugin that asked (`PluginEvent::
+    /// PickFile`, `req`), or cancelled (`path` is `None`). The engine opens
+    /// that one file read-only (never through a link, only a plain file) and
+    /// hands the host a handle to it; the plugin learns the file's name and
+    /// nothing else about where it is. An answer for a `req` that nobody
+    /// asked, or that the plugin stopped waiting for, is ignored.
+    pub fn plugin_file_picked(&self, req: u64, path: Option<PathBuf>) {
+        let result = match path {
+            None => Ok(None),
+            Some(p) => files::open_picked(&p).map(Some),
+        };
+        self.plugin_picked(req, result);
+    }
+
+    /// The same on Android, where the picker gives a handle, not a path. It
+    /// must be a plain file open for reading only. The engine takes it over.
+    pub fn plugin_file_picked_fd(&self, req: u64, fd: OwnedFd) {
+        self.plugin_picked(req, files::check_picked(fd).map(Some));
+    }
+
+    fn plugin_picked(&self, req: u64, result: std::result::Result<Option<OwnedFd>, HostError>) {
+        if let Some(m) = self.plugin_manager()
+            && !m.file_picked(req, result)
+        {
+            eprintln!("dhruva: plugins: the answer of a file picker was dropped (busy)");
+        }
+    }
+
+    /// Stop a plugin's running job. A message of its own to the host: it
+    /// does not wait behind the call that runs the job.
+    pub fn plugin_cancel_job(&self, id: &str, job: u64) {
+        if let Some(m) = self.plugin_manager() {
+            m.cancel_job(id, job);
+        }
+    }
+
+    /// "Plugins may use the internet" (spec §10.2). Off, every plugin
+    /// request and every download under way stops.
+    pub fn plugins_set_internet(&self, on: bool) -> Result<()> {
+        self.plugin_store()?.set_internet_on(on)?;
+        Ok(())
+    }
+
+    /// Requests of a plugin the broker runs and holds back. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_fetch_counts(&self, id: &str) -> (usize, usize) {
+        self.plugin_manager().map_or((0, 0), |m| m.fetch_counts(id))
+    }
+
+    /// Start a job of a plugin: the engine has no way of its own before
+    /// plugin commands exist. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_test_start_job(&self, id: &str, job: u64, name: &str) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.inbox.push_ctl(super::supervisor::Cmd::TestJob {
+                plugin: id.to_string(),
+                job,
+                name: name.to_string(),
+            });
+        }
     }
 
     /// Mute (or not) the sound of one plugin's notices. Saved in the plugin

@@ -120,6 +120,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: Some(Arc::new(FakeCode) as Arc<dyn PluginCode>),
+            ..Default::default()
         };
         let engine = common::open(cfg);
         Rig {
@@ -545,11 +546,47 @@ fn turning_off_drops_drafts_layers_and_late_messages() {
             features: vec![],
         }),
     );
-    // Task 13: job cancelled (a running `spin-job` is cancelled when the
-    // plugin is turned off: add the assertion when jobs exist)
+    // A job that ignores its cancel flag (the `spin-job` test plugin) is
+    // running.
+    r.engine.plugin_test_start_job(A, 7, "spin");
+    assert!(
+        h.wait_for(WAIT, |m| matches!(
+            m,
+            ToHost::Call {
+                call: Call::Job { job: 7, .. },
+                ..
+            }
+        ))
+        .is_some()
+    );
     r.engine.plugin_set_on(A, false).unwrap();
     r.engine.plugins_barrier();
     assert_eq!(r.state(A), Some(PluginState::Off));
+    // Job cancelled: the host is told to cancel it, and then to unload the
+    // plugin, which ends what is still running at its next epoch tick (5 s
+    // at most; the host's own tests hold it to that).
+    assert!(
+        h.wait_for(WAIT, |m| matches!(m, ToHost::Unload { .. }))
+            .is_some(),
+        "the host is told to unload it"
+    );
+    let order: Vec<ToHost> = h
+        .all()
+        .into_iter()
+        .filter(|m| matches!(m, ToHost::Cancel { .. } | ToHost::Unload { .. }))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ToHost::Cancel {
+                plugin: PluginId(A.into()),
+                job: 7
+            },
+            ToHost::Unload {
+                plugin: PluginId(A.into())
+            },
+        ]
+    );
     let left = r.engine.drafts();
     assert_eq!(left.len(), 1, "only B's draft is left");
     assert_eq!(left[0].id, kept.id);

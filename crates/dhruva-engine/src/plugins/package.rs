@@ -163,6 +163,9 @@ pub struct Manifest {
     /// Sorted by permission name; each with the plugin's reason.
     pub permissions: Vec<(Permission, String)>,
     pub hosts: Vec<HostRule>,
+    /// The hosts (also in `hosts`) the manifest marks for plain HTTP. Every
+    /// other host is HTTPS only.
+    pub http_hosts: Vec<HostRule>,
     pub memory_bytes: u64,
     pub storage_bytes: u64,
     /// sha256 of every file other than the manifest and its signature.
@@ -633,6 +636,10 @@ struct RawManifest {
 struct RawNetwork {
     #[serde(default)]
     hosts: Vec<String>,
+    /// Hosts that may also be reached with plain HTTP (spec §10.2). Each is
+    /// allowed over HTTPS as well, and shown at install with the others.
+    #[serde(default)]
+    http_hosts: Vec<String>,
 }
 
 /// Unicode format characters (category Cf: zero-width, bidi controls and
@@ -756,13 +763,26 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         permissions.push((p, reason.clone()));
     }
 
-    let host_strs = raw.network.map(|n| n.hosts).unwrap_or_default();
-    if host_strs.len() > MAX_HOSTS {
+    let (host_strs, http_strs) = raw
+        .network
+        .map(|n| (n.hosts, n.http_hosts))
+        .unwrap_or_default();
+    if host_strs.len() + http_strs.len() > MAX_HOSTS {
         return Err(bad("too many network hosts"));
     }
     let mut hosts = Vec::new();
     for h in &host_strs {
         let r = HostRule::parse(h)?;
+        if !hosts.contains(&r) {
+            hosts.push(r);
+        }
+    }
+    let mut http_hosts = Vec::new();
+    for h in &http_strs {
+        let r = HostRule::parse(h)?;
+        if !http_hosts.contains(&r) {
+            http_hosts.push(r.clone());
+        }
         if !hosts.contains(&r) {
             hosts.push(r);
         }
@@ -809,6 +829,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         description: raw.description,
         permissions,
         hosts,
+        http_hosts,
         memory_bytes: mem * 1024 * 1024,
         storage_bytes: sto * 1024 * 1024,
         files,

@@ -1406,3 +1406,52 @@ fn big_listed_files_are_hashed_not_kept() {
     // (The zip's own checksum or the manifest's hash catches it.)
     assert!(dhruva_engine::plugins::package::open_package_file(&p).is_err());
 }
+
+fn open_with_extra(extra: &str) -> Result<dhruva_engine::plugins::package::Package, PackageError> {
+    let m = manifest_with(
+        "org.example.h",
+        "Wx",
+        "1.0.0",
+        "0.1.0",
+        "MIT",
+        extra,
+        &[("plugin.wasm", COMPONENT)],
+    );
+    open_package(&pkg_with_manifest(&m))
+}
+
+#[test]
+fn http_hosts_are_hosts_marked_for_plain_http() {
+    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nhttp_hosts = [\"b.example.org\", \"a.example.org\"]\n";
+    let p = open_with_extra(extra).unwrap();
+    assert_eq!(
+        p.manifest.hosts,
+        vec![
+            HostRule::Exact("a.example.org".into()),
+            HostRule::Exact("b.example.org".into())
+        ],
+        "a plain-http host is a host"
+    );
+    assert_eq!(
+        p.manifest.http_hosts,
+        vec![
+            HostRule::Exact("b.example.org".into()),
+            HostRule::Exact("a.example.org".into())
+        ]
+    );
+    // None marked: https only.
+    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\n";
+    assert!(
+        open_with_extra(extra)
+            .unwrap()
+            .manifest
+            .http_hosts
+            .is_empty()
+    );
+    // A bad name in it is refused like any host.
+    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nhttp_hosts = [\"*.com\"]\n";
+    assert!(matches!(
+        open_with_extra(extra),
+        Err(PackageError::BadManifest(_))
+    ));
+}

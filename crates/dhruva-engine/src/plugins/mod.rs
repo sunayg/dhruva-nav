@@ -39,8 +39,10 @@
 
 mod code;
 mod engine_api;
+pub mod files;
 pub(crate) mod install;
 mod launcher;
+pub mod net;
 pub mod notices;
 mod outbox;
 pub mod package;
@@ -132,6 +134,15 @@ pub enum PluginEvent {
     },
     Notice(NoticeView),
     DraftsChanged,
+    /// A plugin asks the person to pick a file (spec §10.3). The app shows
+    /// its picker and answers with `Engine::plugin_file_picked` (or
+    /// `plugin_file_picked_fd`) for this `req`, with nothing if they cancel.
+    PickFile {
+        plugin: String,
+        req: u64,
+        title: String,
+        extensions: Vec<String>,
+    },
     /// The host ended while these plugins had a call running (ids).
     HostRestarted {
         names: Vec<String>,
@@ -237,6 +248,9 @@ impl std::fmt::Debug for PluginTime {
 pub struct PluginHooks {
     pub time: Option<PluginTime>,
     pub code: Option<Arc<dyn PluginCode>>,
+    /// The network broker's test settings (a resolver, one address let
+    /// through, a certificate trusted).
+    pub net: Option<net::NetTest>,
 }
 
 /// Tells the engine's subscribers about a plugin event.
@@ -344,6 +358,12 @@ pub(crate) struct Shared {
     /// What people did in panels, waiting for each plugin (at most
     /// [`UI_QUEUE_MAX`] each); sent as `Call::Ui`, one call at a time.
     pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
+    /// The network broker's workers.
+    pub fetches: Arc<net::FetchPool>,
+    /// The disk is nearly full (set by the supervisor, read by downloads).
+    pub disk_low: AtomicBool,
+    /// Test settings of the broker.
+    pub net_test: Option<net::NetTest>,
 }
 
 /// A person's action in a panel: panel, node, what they did.
@@ -371,6 +391,7 @@ impl PluginManager {
     /// plugin thread, or while a host is slow to die).
     pub fn shutdown(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
+        self.shared.fetches.close();
         self.shared.inbox.close();
         if let Some(l) = &self.launcher {
             l.kill(HostKind::Gpl);
@@ -445,6 +466,31 @@ impl PluginManager {
 
     pub(crate) fn set_master(&self, on: bool) -> bool {
         self.shared.inbox.push_ctl(supervisor::Cmd::Master(on))
+    }
+
+    /// A person picked a file (or cancelled) for a pending `PickFile`.
+    pub(crate) fn file_picked(
+        &self,
+        req: u64,
+        result: Result<Option<std::os::fd::OwnedFd>, dhruva_plugin_protocol::HostError>,
+    ) -> bool {
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::Picked { req, result })
+    }
+
+    /// Tell a plugin's running job to stop. A message of its own to the
+    /// host, not a call: it never waits behind the call that runs the job.
+    pub(crate) fn cancel_job(&self, id: &str, job: u64) -> bool {
+        self.shared.inbox.push_ctl(supervisor::Cmd::CancelJob {
+            plugin: id.to_string(),
+            job,
+        })
+    }
+
+    /// Requests of a plugin the broker runs and holds back. Test hook.
+    pub fn fetch_counts(&self, id: &str) -> (usize, usize) {
+        self.shared.fetches.counts(id)
     }
 
     /// The store changed (a permission was revoked): look again.

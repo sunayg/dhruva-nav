@@ -177,6 +177,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: Some(code.unwrap_or_else(|| Arc::new(FakeCode))),
+            ..Default::default()
         };
         let engine = common::open(cfg);
         let rx = engine.subscribe();
@@ -838,6 +839,7 @@ fn a_bad_row_is_skipped_and_reported_by_id() {
     cfg.plugin_hooks = PluginHooks {
         time: Some(PluginTime::test()),
         code: Some(Arc::new(FakeCode)),
+        ..Default::default()
     };
     let e = common::open(cfg);
     wait_until("status", || {

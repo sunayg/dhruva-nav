@@ -37,9 +37,17 @@ base64 = "0.22"
 toml = "0.9"
 semver = "1"
 psl = "2"
+# The plugin network broker (spec §10.2): rustls with the bundled web roots.
+# No env proxy and no cookie jar; the resolver is replaced by our own.
+# `ring` as the crypto provider (not aws-lc: its C build needs more on
+# Android and its licence list has OpenSSL); web roots bundled (webpki-roots),
+# no platform verifier (no JNI on Android).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tempfile.workspace = true
 image.workspace = true
 dhruva-cm93 = { path = "../dhruva-cm93" }
 dhruva-engine = { path = ".", features = ["in-process-host"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

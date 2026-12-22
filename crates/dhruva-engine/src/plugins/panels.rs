@@ -241,6 +241,46 @@ impl Panels {
         Ok(e.gate.touch(now))
     }
 
+    /// A job reports progress: the `Progress` node of this job in one of the
+    /// plugin's panels takes the new fraction and text. `None`: no panel has
+    /// one (nothing to do). Otherwise the panel and the result of the
+    /// update (true: tell the app now).
+    pub fn set_progress(
+        &self,
+        plugin: &str,
+        job: u64,
+        fraction: Option<f32>,
+        text: &str,
+        now: Duration,
+    ) -> Option<(String, Result<bool, PanelError>)> {
+        let (panel, id) = {
+            let g = lock(&self.m);
+            g.iter()
+                .filter(|((p, _), _)| p == plugin)
+                .find_map(|((_, panel), e)| {
+                    let mut stack = vec![&e.tree];
+                    while let Some(n) = stack.pop() {
+                        if matches!(n.kind, UiKind::Progress { job: Some(j), .. } if j == job) {
+                            return Some((panel.clone(), n.id.clone()));
+                        }
+                        stack.extend(n.children.iter());
+                    }
+                    None
+                })?
+        };
+        let node = UiNode::new(
+            id,
+            UiKind::Progress {
+                job: Some(job),
+                fraction,
+                text: text.to_string(),
+            },
+            vec![],
+        );
+        let r = self.update_node(plugin, &panel, node, now);
+        Some((panel, r))
+    }
+
     /// The current tree.
     pub fn get(&self, plugin: &str, panel: &str) -> Option<UiNode> {
         lock(&self.m)

@@ -629,6 +629,9 @@ pub fn scan_folder(dir: &Path, max_entries: usize, max_depth: usize) -> Scan {
 pub struct QuotaCell {
     over: AtomicBool,
     busy: AtomicBool,
+    /// Bytes the broker's downloads of this plugin hold back (the host
+    /// never sees what the engine writes itself, so the broker counts it).
+    reserved: std::sync::atomic::AtomicU64,
 }
 
 impl QuotaCell {
@@ -653,6 +656,27 @@ impl QuotaCell {
 
     pub fn over(&self) -> bool {
         self.over.load(Ordering::Acquire)
+    }
+
+    /// Hold back `n` more bytes for a download: false (and nothing held) if
+    /// `base` (what the folder holds) plus everything held plus `n` would
+    /// pass `limit`.
+    pub fn reserve(&self, n: u64, base: u64, limit: u64) -> bool {
+        let before = self.reserved.fetch_add(n, Ordering::AcqRel);
+        if base.saturating_add(before).saturating_add(n) > limit {
+            self.reserved.fetch_sub(n, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    pub fn release(&self, n: u64) {
+        self.reserved.fetch_sub(n, Ordering::AcqRel);
+    }
+
+    /// Bytes held back for downloads now.
+    pub fn reserved(&self) -> u64 {
+        self.reserved.load(Ordering::Acquire)
     }
 
     /// The plugin starts again: what the last scan said is old.

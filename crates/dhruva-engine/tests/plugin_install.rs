@@ -93,6 +93,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: None,
+            ..Default::default()
         };
         let engine = common::open(cfg);
         Rig {
