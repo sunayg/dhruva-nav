@@ -1,41 +1,45 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Weather and routing plugins (stage 5): design
+# Weather plugin (stage 5, part 1): design
 
-Date: 2026-12-22. Status: **draft, for review.** No code until approved
-(CLAUDE.md, "Design docs and notes").
+Date: 2026-12-22. Status: **draft, being worked through with the user.**
+No code until approved (CLAUDE.md, "Design docs and notes").
+
+Stage 5 is split in two (decided by the user, 2026-12-22): **this design
+covers the weather plugin only.** Weather routing comes after it, in its
+own design; the first draft of that is parked in
+`2026-12-22-routing-plugin-design-draft.md` and is not part of this
+review.
 
 Builds on:
 - the main design, `2026-12-19-dhruva-nav-design.md` §8 stage 5;
 - the plugin system design, `2026-12-21-plugin-system-design.md` (branch
   `claude/plugins-design-1a133b`), called **"stage 4 §n"** below, and its
   WIT package `crates/dhruva-plugin-api/wit/` on that branch;
-- research done for this design, with sources:
-  `2026-12-22-weather-and-routing-research-notes.md` (W-numbers below point
-  into it).
+- research with sources: `2026-12-22-weather-and-routing-research-notes.md`
+  (W-numbers below point into it).
 
 Marks: **(decided)** comes from the user, CLAUDE.md, the main design or the
 stage 4 design. **(my call)** was chosen by the designer and can change at
-review. **(pending)** waits for the user's answer through the coordinator.
+review. **(pending)** waits for the user's answer.
 
 ## Decided before this design
 
-- Weather and routing are **plugins**, each in **its own GitHub repo**
-  (for example `dhruva-weather` and `dhruva-routing`), built against the
-  published SDK like any outside author. The SDK, WIT and samples stay in
-  `dhruva-nav`. (decided)
-- Routing **ports OpenCPN's `weather_routing_pi` 1.x** to Rust and stays
-  GPL. (decided)
-- Both ship **after** the plugin system ships as app 1.0. (decided)
+- Weather is a **plugin** in **its own GitHub repo** (for example
+  `dhruva-weather`), built against the published SDK like any outside
+  author. The SDK, WIT and samples stay in `dhruva-nav`. (decided)
+- It ships **after** the plugin system ships as app 1.0. (decided)
 - **Safety features never depend on a plugin or the internet.** Nothing
   here touches the anchor watch, MOB, route following or alarms. (decided)
-- The engine's GRIB-shaped pieces (field store, field renderers, chart
-  time, time bar, chart queries) were designed in stage 4 §7.5, §9.3, §9.4
-  and are **built in stage 5, in the main repo**. This design adds to them
-  only where the plugins showed a need. (decided)
+- The engine's weather pieces (field store, field renderers, chart time,
+  time bar) were designed in stage 4 §7.5, §9.3, §9.4 and are **built in
+  stage 5, in the main repo**. This design adds to them only where the
+  plugin showed a need. (decided)
+- Stage 5 is split: weather first, routing after, each with its own
+  design. (decided, 2026-12-22)
 
 ---
 
-## 1. What stage 5 delivers
+## 1. What the weather plugin delivers
 
 A sailor can:
 1. pick an area, a forecast length and a model, see the download size,
@@ -43,27 +47,24 @@ A sailor can:
    some other way (email, USB stick, Saildocs);
 2. see wind, gusts, pressure, waves, rain, current and more on the chart,
    in Day, Dusk and Night, and step through time with the time bar;
-3. use those files with no internet at sea;
-4. give a start, an end, a departure time and a boat polar, and get a
-   weather route computed by isochrones, checked against land and chart
-   depths;
-5. see the isochrones and the route on the chart, and save the route by
-   approving a draft. Activating it stays a separate, normal step.
+3. use those files with no internet at sea.
 
-Not in stage 5 (later, by the main design): climatology, departure-time
-optimisation, ensemble forecasts, routing on the watch.
+What it publishes (fields in the engine's store) is also what weather
+routing will read later (stage 4 §7.5); nothing here is shaped only for
+routing.
+
+Not in this part: weather routing; climatology; ensemble forecasts;
+weather alerts along a route.
 
 ## 2. Where the work lives
 
 | Piece | Repo | Licence |
 |---|---|---|
-| Field store, field renderers, tap-to-read values, chart time, time bar, `chart-query`, WIT and SDK changes, test host | `dhruva-nav` (engine, app, `crates/dhruva-plugin-*`) | GPL-3.0-or-later; WIT, SDK, host and protocol "Apache-2.0 OR MIT" (stage 4 §11) |
-| GRIB reader, download planner, source catalogue, weather panel | `dhruva-weather` | GPL-3.0-or-later (my call, §8.2) |
-| Isochrone router, polars, safety check, routing panel, reference runner | `dhruva-routing` | GPL-3.0-or-later (decided: ports GPL code) |
+| Field store, field renderers, tap-to-read values, chart time, time bar, WIT and SDK changes, test host | `dhruva-nav` (engine, app, `crates/dhruva-plugin-*`) | GPL-3.0-or-later; WIT, SDK, host and protocol "Apache-2.0 OR MIT" (stage 4 §11) |
+| GRIB reader, download planner, source catalogue, weather panel | `dhruva-weather` | GPL-3.0-or-later (my call, §7.2) |
 
 The weather plugin never draws pixels: it decodes GRIB into **fields** and
-publishes them. The engine draws them (stage 4 §5.3 (c), §9.3). The routing
-plugin never reads GRIB: it reads **fields** from the engine (§6.2).
+publishes them. The engine draws them (stage 4 §5.3 (c), §9.3).
 
 ---
 
@@ -84,7 +85,7 @@ plugin never reads GRIB: it reads **fields** from the engine (§6.2).
 Surface **currents**: no keyless GRIB source over HTTPS was confirmed
 (NOMADS lists RTOFS, but its filter was not found, W1 §1). Currents come
 from GRIB files the user opens in the first release. Finding a current
-source is a task for the plan (§12).
+source is a task for the plan (§11).
 
 ### 3.2 Sources in the first release
 
@@ -170,7 +171,7 @@ memory) in CI.
 - Each GRIB parameter becomes one **field** (stage 4 §9.3): a regular
   lat/lon grid, one grid per time step, `f32`, NaN for "no data", vectors
   as u (east) and v (north) in m/s. Units are converted by the plugin to
-  the field quantity's fixed unit (§7, gap G5): m/s, Pa, m, s, kg m⁻²
+  the field quantity's fixed unit (§6, gap G5): m/s, Pa, m, s, kg m⁻²
   s⁻¹ (rain rate), K, J kg⁻¹, %, degrees true for wave direction (the
   direction waves come **from**, as GRIB gives it).
 - Grids that are not regular lat/lon (Gaussian 3.40, Lambert 3.30,
@@ -179,7 +180,7 @@ memory) in CI.
   only one grid shape.
 - Longitudes: the plugin publishes west-to-east grids in −180…180 and
   splits a grid that crosses the antimeridian into two parts
-  (§7, gap G5).
+  (§6, gap G5).
 - One GRIB file (one download) is a **dataset**: its fields share a model
   name, a run time and an id. Opening a newer dataset for the same area
   and model replaces the older one's fields (my call).
@@ -316,257 +317,9 @@ header.
 
 ---
 
-## 6. Routing plugin
+## 6. Plugin-interface gaps
 
-### 6.1 What is ported, and from which version
-
-`weather_routing_pi` "1.x" is not one code base today (W2 §8):
-- Sean D'Epagnier's original repo is dead.
-- The live repo, `rgleason/weather_routing_pi`, is at 1.52.4 (2026-12-19)
-  and holds about 76,000 lines: the classic isochrone engine plus six newer
-  engines (Quick, Quick2, Atlas, Meridian, Corridor, Wayfinder), chart
-  safety code and a headless runner for the newer engines.
-- The **classic isochrone algorithm** is also kept as a standalone library
-  with no wx or OpenCPN dependency, `vendor/original-routing-engine/`
-  ("port of catalogue v1.15.45.7", GPL-3.0; `Contour.cpp` 1,420 and
-  `Engine.cpp` 2,457 lines).
-
-**The reference is the classic algorithm as in
-`vendor/original-routing-engine/`, pinned to one commit of
-`rgleason/weather_routing_pi`** (my call; the commit is recorded in the
-routing repo). It matches catalogue v1.15.45.7, it builds without OpenCPN,
-so it can produce reference results in CI (§6.7), and it is the "1.x" most
-sailors used. The newer engines are not ported.
-
-Port scope, first release:
-
-| Part | Source (W2 §2) | Ported |
-|---|---|---|
-| Isochrone propagation: headings by true wind angle `From`…`To` by `By` on both tacks, polar speed, current added, Newton (great circle) or Runge-Kutta step | `Position.cpp`, `RouteMap.cpp`, `RoutePoint.cpp` | Yes |
-| Isochrone merging (polygon union with skip lists, `Normalize`, close-point reduction), inverted regions | `IsoRoute.cpp` | Yes: the hard part (W2 §3) |
-| Adaptive time step near start and end (10% within 40 nm, at least 60 s) | `RouteMap.cpp` | Yes |
-| Constraints: max true wind, max apparent wind, max swell, max latitude, max course angle, max diverted course, max search angle, wind against current | `ConstraintChecker.cpp`, `Position.cpp` | Yes |
-| Tacking, jibing and sail-plan-change time penalties; upwind, downwind and night efficiency; motor below a speed threshold | `RoutePoint.cpp` | Yes |
-| Polars: text tables (`TWA/TWS` header; space, `;`, `,` or tab), bilinear interpolation, best VMG angles; several polars per boat with cross-over by TWS/TWA (boat XML) | `Polar.cpp`, `Boat.cpp` | Yes; `.gz`/`.bz2` too |
-| Land check | `RoutePoint::CrossesLand` (GSHHS) | Replaced by `chart-query` (§6.4) |
-| Depth check | none in the classic plugin (W2 §4) | **New** (§6.4) |
-| Weather input by plugin messages and pointers | `WeatherDataProvider.cpp` | Replaced by fields (§6.2) |
-| Climatology, departure-time optimisation, cyclone avoidance, boundaries (OCPN Draw), "Anchoring", comfort routes, the newer engines | — | **Later** (main design §8) |
-| Configuration dialogs, plotting, report windows | `RouteMapOverlay.cpp`, `WeatherRouting.cpp` and others | No: Dhruva's own panel and layers |
-
-Defaults are the classic plugin's (W2 §3): time step 1 h, Newton, true
-wind angles 40…160 by 10 (24 headings a point), max diverted course 120°,
-max course angle 180°, max search angle 120°, max true and apparent wind
-50 kn, max swell 20 m, penalties 0, motor off.
-
-Licence notes: the port is GPL-3.0-or-later. Files ported from GPLv2+ or
-GPLv3+ sources keep their notices; any Apache-2.0 SuperCPN code that is
-ported keeps its notice (main design §8; W2 §1).
-
-**Polars are not bundled.** The ~700 polar files in the OpenCPN repo carry
-no licence (W2 §5). The user opens their own polar or boat file
-(`files.pick-file`, copied into the folder). The routing repo ships only a
-few polars written for the tests under its own licence, and the panel
-links nowhere (no network for polars). Asking the polar collection's
-authors for a licence is a later, optional step (my call).
-
-### 6.2 How routing gets weather: through the field store
-
-Plugins cannot call each other (stage 4 §7.3), and should not: the engine's
-**field store** is the typed channel between them (stage 4 §7.3, §9.3).
-
-- The weather plugin publishes fields; the routing plugin, with
-  `fields-read`, lists them and copies what it needs **once per run** with
-  `fields.read-grid(field, area, from, to)`. It then samples in its own
-  memory, with the same bilinear-in-space, linear-in-time interpolation the
-  reference uses.
-- Routing needs wind (required), current (optional, on by the "Currents"
-  setting) and significant wave height (for max swell). If two publishers
-  offer the same quantity for the area, the routing panel shows a choice
-  (stage 4 §7.5: "no silent winner"); the default is the newest run.
-- **Area and time** read: the box around start and end, grown so the max
-  diverted course can be reached (start–end distance on each side, at
-  most 20°), from the departure time to the end of the forecast.
-- **Fields are read in parts** (gap G1): the reply to any one host message
-  is capped at about 1.9 MiB, so the host splits a `read-grid` into time
-  slices, as it already splits layers into parts. The plugin sees one call.
-- **The GRIB plugin need not be running** while routing runs: the store
-  answers from what was published (stage 4 §9.3).
-- **No GRIB reader in routing** (my call). A user with a GRIB file opens it
-  in the weather plugin, which publishes it, and routing reads it as any
-  other field. One reader, one set of bugs, one place to fix them.
-  Without the weather plugin, routing has no wind and says so: "Routing
-  needs a wind forecast. Install or turn on a weather plugin."
-- **The forecast runs out:** a route that reaches the last forecast step
-  stops there and the panel says "Forecast ends Wed 06:00, 112 nm short of
-  the end" (the classic plugin's behaviour without climatology).
-
-### 6.3 Inputs, outputs and what the user sees
-
-The routing panel (stage 4 widgets):
-- **Start**: boat position, a mark, or a point on the chart; **End**: a
-  mark or a point; or **"Along route"**: the start and end of a saved route
-  (the route itself is not followed, as in the classic plugin).
-- **Departure time** (date/time widget), default now.
-- **Boat**: polar or boat file (opened once, kept in the folder), and
-  settings: the constraints and penalties above, as a settings page
-  (stage 4 §9.7), with the classic defaults.
-- **Safety**: draft of the boat (m) plus a margin (m), and what to do with
-  "unknown depth" (§6.4).
-- **Compute** starts a job; a progress row shows the step, the time
-  reached and a Cancel button. Isochrones appear on the chart as they grow
-  (the layer is replaced at most once a second).
-
-Results:
-- **Isochrones** as a time-based vector layer (gap G4): one line per step
-  in the ramp roles, labelled every 6 h, so the time bar shows the
-  isochrone for the chart time in bold.
-- **The best route** as a polyline in `primary`, with the boat's predicted
-  position at the chart time as a `boat` symbol on it.
-- **A table** (time, position, course, speed, TWS, TWA, waves) and a
-  **chart** of TWS and boat speed against time, in the panel.
-- **Warnings**: legs with unknown depth, legs over a limit the user
-  relaxed, "data deficient" steps.
-- **"Save as route"** proposes a **draft new route** (stage 4 §9.5): the
-  route thinned to one point per course change of more than 10° or one per
-  6 h, named "Weather route to <End> <date>". The engine writes the
-  summary; the plugin's note carries the departure time and ETA ("Leaves
-  Tue 08:00 UTC, arrives Thu 14:30 UTC. Depths not checked on 2 legs.").
-  On Approve it is a saved route, nothing more. Activating it is the
-  normal, separate step. Per-point times are kept in the plugin's own
-  result file until the draft kinds can carry them (gap G7).
-
-### 6.4 The safety check against chart depths
-
-The classic plugin checks only land, on OpenCPN's GSHHS base map (W2 §4).
-The main design asks for a check against chart depths. This is **new
-work** with no reference result.
-
-- Every candidate segment of every step is checked, as the classic land
-  check is, but in two passes so the engine is not flooded:
-  1. **Land mask first:** at the start of a run the plugin asks
-     `chart-query.land-mask(area, cell)` once for the run's area (cell
-     about 0.01°, about 1 km; finer near start and end is left to the
-     plan) and keeps it in memory. A segment whose cells are all clear
-     water, far from any land cell, needs no more checks.
-  2. **Then `check-segments(segments, min-depth-m)`** in batches of up to
-     10,000 for the rest, with `min-depth-m` = draft + margin. One answer
-     each: land, shallow, clear or unknown.
-- **land** and **shallow** reject the candidate, as land does in the
-  classic plugin.
-- **unknown** (no vector chart with depths there; raster charts only)
-  is never treated as clear. Default (my call): the candidate is kept, and
-  the final route lists those legs: "Depths not checked on 2 legs (no
-  vector chart)". A setting "Avoid areas with unknown depth" rejects them
-  instead. Land from the base map is always checked, whatever the depth
-  answer.
-- The final route is checked once more, leg by leg, and the result shown
-  in the panel and in the draft's note.
-- The app's "Not for primary navigation" notice applies. The panel says
-  plainly that the check uses the charts installed on this device.
-
-### 6.5 Run time and memory on a budget Android tablet
-
-**Reference device** (my call): Android 10 or newer, 3–4 GB RAM, eight
-Cortex-A53 or A55 cores near 2 GHz (the class of a low-cost 10-inch
-tablet). The plugin runs at low priority in the plugin host (stage 4
-§6.3), one job on one worker.
-
-**Targets** (to be measured in the plan's first task, a spike):
-
-| Case | Target time | Plugin memory |
-|---|---|---|
-| Coastal, 60 nm, 1 day, 1 h step | under 10 s | under 64 MiB |
-| Passage, 300 nm, 3 days, 1 h step | under 60 s | under 128 MiB |
-| Ocean, 1,500 nm, 10 days, 3 h step | under 5 min | under 256 MiB |
-
-How the design stays inside them:
-- **Weather in plugin memory:** a 20° × 20° box at 0.25° is 81 × 81
-  points; wind u/v over 41 steps is 2.2 MB; with current and waves under
-  10 MB. A 0.5° ocean box of 40° × 60° over 81 steps is about 25 MB.
-- **Isochrones:** points are bounded by merging and close-point reduction
-  (W2 §3). The plugin also caps points per isochrone (default 5,000, my
-  call) by thinning evenly, and stops with "Route too big for this device:
-  use a larger time step" if its own memory passes 80% of its cap.
-- **Manifest memory ask: 384 MiB** (my call; stage 4 allows up to 512 MiB
-  on Android and 1 GiB on Linux).
-- **Land and depth checks** are the likely bottleneck near coasts; the land
-  mask keeps open-water steps free of engine calls, and the engine's own
-  CPU budget per second (stage 4 §7.5) keeps a run from starving the chart.
-- **Parallel instances** (stage 4 §6.3) are not needed for the targets
-  above; they come later if the spike says so (gap G11).
-- **Android background:** the host may be frozen when the app is in the
-  background (stage 4 §6.2). A run then pauses or is lost; the panel says
-  "Routing stopped: Dhruva was in the background. Run again." It is never
-  a strike.
-
-### 6.6 Polar and boat files
-
-- Read: the classic text format (W2 §5) and boat XML
-  (`<OpenCPNWeatherRoutingBoat>` with one or more `<Polar>` entries and
-  cross-over contours). Errors name the line ("polar.pol line 7: wind
-  speeds must increase").
-- Missing cells are estimated as the classic plugin does, and the panel
-  says which cells were estimated.
-- No network: polars come from files the user picks.
-
-### 6.7 Checking results against the reference
-
-There is **no golden output** for the classic engine in the upstream repo:
-its 846 unit tests check pieces, and `testdata/scenarios/*.json` are inputs
-only (W2 §7). So the routing repo makes its own:
-
-1. **Reference runner** (`reference/` in the routing repo, GPL): a small
-   C++ program that builds the pinned `vendor/original-routing-engine`
-   (no wx, no OpenCPN) and runs a scenario file: start, end, departure,
-   settings, a polar, and a GRIB file (decoded with the upstream
-   `GribRecord` code). It writes every isochrone and the best route as
-   JSON. Land detection is off in reference runs (it needs OpenCPN's
-   GSHHS); land is tested separately (point 4).
-2. **Scenarios** (about 15): uniform wind from 8 directions (the upstream
-   synthetic `irish-sea-uniform-wind.grb` is one); wind turning with time;
-   a wind-speed gradient; a light-wind hole; a current across the route;
-   one real GFS file (US government work) for a coastal and an ocean passage;
-   each with Newton and Runge-Kutta, with and without penalties and
-   motor. Polars: the five upstream test polars and two of our own.
-3. **Golden files** are produced by a manual CI job and committed, with
-   the upstream commit and compiler noted in each. Normal CI never builds
-   the C++ code; it compares the Rust port against the committed files.
-4. **Tolerances** (my call; isochrone merge order is not stable, W2 §7):
-   - arrival time within 1% of passage time or 10 min, whichever is larger;
-   - the route's track within 0.5 nm of the reference (Hausdorff
-     distance), or 1% of the passage length on ocean scenarios;
-   - each isochrone within 1 nm of the reference (Hausdorff) and its area
-     within 2%;
-   - the number of isochrones equal.
-   A scenario out of tolerance fails CI and names the first step that
-   diverged.
-5. **Land and depth** have no reference: their tests use the SDK test
-   host's fake `chart-query` (gap G13) with drawn islands and shoals:
-   the route goes round; `shallow` with the boat's draft is avoided;
-   `unknown` is listed, or avoided with the setting on; a route through a
-   one-cell gap is refused.
-6. **Unit tests** port the upstream ones that check pieces (polar reading
-   and interpolation, Runge-Kutta step, merge cases), with their expected
-   numbers.
-
-The port must pass 1–5 before the plugin is released (main design §8:
-"must match them within tolerance before it replaces anything").
-
-### 6.8 Manifest
-
-| | Routing (`org.dhruva.routing`) |
-|---|---|
-| Permissions | `fields-read` (wind, current, waves), `chart-query` (land and depth), `routes-read` (start and end from marks and routes), `position` (start at the boat), `propose` (save as route, as a draft), `files` (open a polar or boat file) |
-| Not asked | `network`: routing never goes online, so its install screen has no "can send your boat's position" line |
-| Memory | 384 MiB |
-| Storage | 64 MiB (polars, last results) |
-
----
-
-## 7. Plugin-interface gaps
-
-What the two plugins need that stage 4 does not provide yet. The question
+What the weather plugin needs that stage 4 does not provide yet. The question
 for each: **must it land in stage 4 before the API freezes, or can it wait**
 (added later without breaking)?
 
@@ -582,20 +335,22 @@ Whether the freeze is at app 1.0 or at the end of stage 5 is **pending**
 | # | Gap | Who needs it | What to add | When |
 |---|---|---|---|---|
 | G1 | **Big data across the host boundary.** Every host message is capped at about 1.9 MiB (`MAX_HOST_MSG_BODY`), but `fields.publish(meta, list<grid>)` and `read-grid` are single calls. A 30° × 30° box at 0.25° with u/v over 40 steps is about 4.7 MB. | both | Split into parts by the host, as layers already are (`LayerPart`): the guest call stays one call. Same for any future big reply. Also a per-call limit stated in the WIT docs. | Stage 5 (host and protocol; `fields` is a new interface) |
-| G2 | **Permissions** `fields-read` and `chart-query` are not in the `permission` enum. | routing | Two enum cases. | **Before 1.0** (changes an enum) |
 | G3 | **Chart time events.** `time-events` is reserved, but the plugin cannot say it wants them (`event-kind` is closed) and `on-event` takes the closed `event` variant. | both | `chart-time` and `fields-changed` cases in `event-kind`; a new guest export `on-time-event` in a new interface (new exports are additive). | **Before 1.0** (the `event-kind` cases); the rest stage 5 |
-| G4 | **Time-based layers.** Stage 4 §9.2 says features may carry a time range; `feature` has none. | routing (isochrones, boat on route) | A new `set-timed-layer` function taking a new record (feature plus `from-ms`, `to-ms`). | Can wait (additive) |
 | G5 | **The `fields` interface itself**, before it is made stable: a fixed quantity list with units (today a string); height or level (10 m wind, 2 m air); dataset id grouping fields of one file; the publisher stamped by the engine, not sent by the plugin; longitudes −180…180 and antimeridian handling; replacing and removing a field; limits (fields per plugin, cells per grid, bytes per plugin in the store). | both | Change the reserved `fields` interface (it is `@unstable`, so it may change). | Stage 5, before `fields` leaves `@unstable` |
 | G6 | **Panel units.** The panel `quantity` enum has no wind angle relative to the boat (TWA must not be shown as a true bearing, and must never be converted to magnetic), no height in m (waves), no rain rate, no percent, no m/s. | both | Cases `angle-rel-deg`, `height-m`, `rain-mm-h`, `percent`, `speed-ms`. | **Before 1.0** (changes an enum) |
-| G7 | **Route drafts with names and times per point.** `route-data` is a name and points only; the engine's `Waypoint` has a name and a note. A weather route has an ETA per point. | routing | A new draft function with a richer record (points with name, note, ETA). | Can wait (additive); until then ETAs go in the draft's note |
 | G8 | **Picking an area on the chart.** The panel can pick a point (`ui-position`) but not a box, and a plugin cannot read the visible chart area. | weather | A `ui-area` widget case and a `set-area` action, or a `view` interface with the visible box. | **Before 1.0** for the widget (changes `ui-kind` and `ui-action`); a `view` interface can wait |
 | G9 | **Reserved ids from a file.** The engine refuses every `org.dhruva.*` package from a file (`package.rs`). If the project's plugins install from files (pending choice), the engine must accept a reserved id when it is signed by a project key the app ships. | both | Engine install rule plus shipped public keys. | Can wait for the app release before weather ships; not a WIT change |
 | G10 | **Jobs a plugin starts itself, and timers.** Jobs start only from a person's command. Auto-refresh of forecasts and "re-route when a new forecast arrives" need a timer and a self-started job. | weather (later), routing (later) | A `timers` interface and `jobs.start`, bounded (one timer per plugin, at least 15 min apart). | Can wait (additive; not needed for the first release) |
-| G11 | **One job on several instances** (parallel routing), named in stage 4 §6.3 but not designed. | routing | Host-side; a `jobs.fan-out` call later. | Can wait (first release is single-threaded) |
-| G12 | **Plugin sets chart time** ("show arrival"). | routing | `chart-time.set(utc-ms)` in a new interface; the time bar still shows "not now". | Can wait (additive) |
 | G13 | **A test host for outside authors.** Plugin repos need to run their plugin in CI without the app: fake fields, fake `chart-query`, recorded network replies, and checks on layer and panel output. | both | A `dhruva-plugin-testkit` crate (Apache-2.0 OR MIT) beside the SDK. | Needed when stage 5 starts; not a WIT change, can come after 1.0 |
 | G14 | **Download size and time.** The broker allows 10 minutes per download, fine for small parts (§5.4). | weather | No change now. Revisit if a source cannot be split. | No gap today |
 | G15 | **Field store budget.** Stage 4 §6.6 leaves the store's budget to stage 5. | both | 256 MiB on disk in app cache, 64 MiB in RAM on Linux; 128 MiB on disk, 32 MiB in RAM on Android; per plugin at most half (my call). | Stage 5 (engine) |
+
+Routing's gaps (G2 permissions, G4 time-based layers, G7 timed route
+drafts, G11 parallel jobs, G12 setting chart time, and `chart-query`)
+are kept in the parked routing draft,
+`2026-12-22-routing-plugin-design-draft.md`. G2 changes an enum, so it
+still has to be settled before the freeze even though routing comes
+later.
 
 Not gaps (already there): user-picked files (read in parts); downloads to
 the plugin folder; HTTP `Range`; job progress and cancel; layers updated
@@ -604,41 +359,42 @@ and progress.
 
 ---
 
-## 8. Two-repo setup
+---
 
-### 8.1 Layout
+## 7. Repo setup
 
-Each repo is a Cargo workspace building one component for
-`wasm32-wasip2`, plus host-side crates for tests:
+### 7.1 Layout
+
+The repo is a Cargo workspace building one component for
+`wasm32-wasip2`, plus host-side crates for tests. The routing repo will
+follow the same pattern.
 
 ```
-dhruva-weather/                       dhruva-routing/
-  Cargo.toml (workspace)                Cargo.toml (workspace)
-  plugin.toml (manifest template)       plugin.toml
-  crates/grib/      GRIB1/2 reader      crates/polar/     polars, boat XML
-  crates/sources/   source catalogue,   crates/isochrone/ the port (no I/O)
-                    request planner     crates/safety/    land mask, checks
-  crates/plugin/    the component       crates/plugin/    the component
-  tests/            testkit tests       reference/        C++ runner (GPL)
-  testdata/         small GRIBs         testdata/         scenarios, golden
-  LICENSE (GPL-3.0)  COPYING notices    LICENSE (GPL-3.0)
+dhruva-weather/
+  Cargo.toml (workspace)
+  plugin.toml          manifest template
+  crates/grib/         GRIB1/2 reader
+  crates/sources/      source catalogue, request planner
+  crates/plugin/       the component
+  tests/               testkit tests
+  testdata/            small GRIBs, with their sources and licences
+  LICENSE (GPL-3.0)
 ```
 
 The algorithm crates have no plugin dependency and test on the build
 machine with plain `cargo test`; only `crates/plugin` imports the SDK.
 
-### 8.2 Licences
+### 7.2 Licences
 
-- **dhruva-routing**: GPL-3.0-or-later (decided). Upstream notices kept.
 - **dhruva-weather**: GPL-3.0-or-later (my call). Its GRIB reader is
   written fresh. It may port pieces of grib_pi's decoders (GPLv2+/v3+)
   if that saves time. JPEG2000 and CCSDS decoding use permissively
   licensed crates where they exist (§4).
-- Both run in the first plugin host, beside other GPL-compatible plugins
+- It runs in the first plugin host, beside other GPL-compatible plugins
   (stage 4 §6.1).
 - Every source file starts with an SPDX header, as in the main repo.
 
-### 8.3 Pinning the SDK and WIT
+### 7.3 Pinning the SDK and WIT
 
 - Each repo depends on the SDK at an **exact version** (`=1.1.0`), and
   its `plugin.toml` names the API version (`api = "1.1"`, stage 4 §8.1).
@@ -649,7 +405,7 @@ machine with plain `cargo test`; only `crates/plugin` imports the SDK.
 - CI checks the built component with `wasm-tools component wit` and fails
   if it imports anything newer than the API version in `plugin.toml`.
 
-### 8.4 How interface changes reach the plugin repos
+### 7.4 How interface changes reach the plugin repos
 
 - A WIT change in `dhruva-nav` that is not additive is a new major, and
   the old major stays supported (stage 4 §7.1). So a plugin never breaks
@@ -661,16 +417,14 @@ machine with plain `cargo test`; only `crates/plugin` imports the SDK.
 - After an SDK release, Dependabot (or Renovate) in each plugin repo opens
   a PR to bump the pin; normal review and CI decide.
 
-### 8.5 CI in each plugin repo
+### 7.5 CI in each plugin repo
 
 On every PR: `cargo fmt --check`, `cargo clippy -- -D warnings`,
 `cargo test` (host target), the component build for `wasm32-wasip2`, the
 `wasm-tools` API check, and testkit tests that load the component in the
-test host (G13). The routing repo adds the reference comparison (§6.7)
-against committed golden files; the golden files are regenerated only by
-a manual job.
+test host (G13). A fuzz run of the GRIB reader (§4).
 
-### 8.6 Release and signing
+### 7.6 Release and signing
 
 - A tag `v1.2.3` runs the release workflow: a pinned Rust toolchain and
   `--locked` build (reproducible: `SOURCE_DATE_EPOCH`, no paths in the
@@ -692,23 +446,19 @@ a manual job.
   app alone and the plugins update on their own schedule).
 
 ---
-
-## 9. Main-repo work in stage 5
+## 8. Main-repo work in stage 5
 
 So the plan can split it: the engine and app side, in `dhruva-nav`,
 before or beside the plugin repos:
-1. WIT: make `fields`, `chart-query` and `time-events` real (G2, G3, G5),
-   parts for big data (G1), timed layers (G4) if taken.
+1. WIT: make `fields` and `time-events` real (G3, G5), parts for big
+   data (G1).
 2. Engine: field store with its budget (G15), field renderers (barbs,
    isolines, shading, arrows, numbers) with Day, Dusk and Night tables,
    tap-to-read, chart time.
-3. Engine: `chart-query` (`check-segments`, `land-mask`) from the base map
-   and vector charts, on the plugin worker pool with its CPU budget.
-4. App: time bar, field rows in Overlays with legend and age, "Weather
+3. App: time bar, field rows in Overlays with legend and age, "Weather
    here" in the object sheet; both sizes, Night without white.
-5. SDK: the testkit (G13).
-
-## 10. Failure cases
+4. SDK: the testkit (G13).
+## 9. Failure cases
 
 | Case | What happens |
 |---|---|
@@ -717,29 +467,31 @@ before or beside the plugin repos:
 | GRIB file is damaged or uses an unsupported packing | Named and skipped ("gfs.grb2: message 7 uses PNG packing, not supported"); other messages in the file still load |
 | Storage quota full | The oldest dataset is offered for deletion; nothing is deleted without a tap |
 | Weather plugin stopped or crashed | Its fields stay, marked "(stopped)" and with their age (stage 4 §6.4, §9.3) |
-| Forecast ends before the route does | The route stops there, and the panel says how far short |
-| No wind field | "Routing needs a wind forecast" |
-| Polar file bad | Named with its line |
-| Route impossible (land everywhere, limits too tight) | "No route found", with the counts of rejections by reason (as the classic plugin keeps) |
-| Depth unknown on legs | Listed; never shown as checked |
-| Run too big for the device | Stopped with advice to use a larger time step |
-| App goes to background on Android | Routing job may stop; no strike; panel says so |
 | A core alarm sounds | No effect: alarms never wait on plugins (stage 4) |
+## 10. Questions for the user
 
-## 11. Questions sent to the user (pending)
+Asked one at a time through the coordinator; answers are written in here
+as they come.
 
-1. **Bundled or installed:** are weather and routing bundled with the app
-   (reserved ids, built into each app release) or installed from the
-   repos' releases? Recommended: installed from releases, with the app
-   accepting the reserved ids when signed by a shipped project key (G9).
-2. **When the WIT freezes:** at app 1.0 (with the "before 1.0" gaps
-   G2, G3, G6, G8 done in stage 4) or at the end of stage 5? Recommended:
-   at app 1.0.
+1. **Which sources** to offer, and which is the default (§3.2).
+   (pending; recommended: NOAA GFS default, ECMWF offered with its size
+   shown)
+2. **What shows on the chart** in the first version (§5.2). (to ask)
+3. **How big a download may be** by default (§5.4). (to ask)
+4. **Bundled or installed:** is the weather plugin bundled with the app
+   or installed from its repo's releases? (pending; recommended:
+   installed, with the app accepting the reserved id when signed by a
+   shipped project key, G9)
+5. **When the plugin API freezes:** at app 1.0 (with G3, G6, G8 and
+   routing's G2 done in stage 4 first) or at the end of stage 5?
+   (pending; recommended: at app 1.0)
 
-## 12. Left to the plan
+Settled without asking (my calls, can change): weather works fully
+offline from downloaded files and from GRIB files the user opens (§5.4);
+the plugin never asks for the boat's position (§5.6).
+
+## 11. Left to the plan
 
 - Exact WIT for G1–G8 and the field quantity list.
-- Land-mask cell size and refinement near the coast.
 - Renderer details: barb thinning, isoline smoothing, label placement.
-- The spike: the merge port's speed on the reference tablet, and the
-  `check-segments` cost near a coast with ENCs loaded.
+- A keyless source for surface currents.
