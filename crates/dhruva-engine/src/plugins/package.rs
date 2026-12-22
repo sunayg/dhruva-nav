@@ -1,0 +1,951 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `.dhruvaplugin` packages: checks and signatures (spec §8.1–§8.3).
+//!
+//! A package is a downloaded file and is hostile input. [`open_package`]
+//! reads it with bounds that hold even when the zip headers lie: sizes are
+//! counted as bytes are read, not taken from the headers. Nothing here
+//! extracts to disk, follows a link or panics on bad input.
+//!
+//! # Package layout
+//!
+//! - `plugin.toml`: the manifest (see [`Manifest`]); its `[files]` table
+//!   lists the sha256 (hex) of every other file except the two below;
+//! - `plugin.wasm`: the component, always listed;
+//! - `plugin.toml.minisig` and `plugin.toml.pub`: a minisign signature over
+//!   the bytes of `plugin.toml` and the author's minisign public key. Both
+//!   or neither. They are not listed in `[files]` (they cannot be: the
+//!   manifest is what they sign).
+//!
+//! The public key travels in the package because the spec's trust is on
+//! first use (§8.3): the key is whatever signed the first install, then
+//! kept for the plugin id. A `.minisig` holds only an 8-byte key id, so the
+//! key has to come with it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read};
+
+use base64::Engine as _;
+use blake2::{Blake2b512, Digest};
+use dhruva_plugin_protocol::Permission;
+use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
+use semver::Version;
+use serde::Deserialize;
+use sha2::Sha256;
+use zip::ZipArchive;
+
+use super::{HostKind, PluginStore};
+
+/// The `dhruva:plugin` API this build supports (same as the host's).
+pub const SUPPORTED_API: Version = Version::new(0, 1, 0);
+/// At most this many zip entries (spec §8.2).
+pub const MAX_ENTRIES: usize = 64;
+/// At most this many bytes unpacked in total.
+pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+/// `plugin.wasm` at most this long.
+pub const MAX_WASM_BYTES: u64 = 64 * 1024 * 1024;
+/// `plugin.toml` at most this long.
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+/// The package file itself: all of it unpacked, plus zip overhead.
+pub const MAX_PACKAGE_BYTES: usize = (MAX_UNPACKED_BYTES as usize) + 16 * 1024 * 1024;
+const MAX_SIG_BYTES: u64 = 4096;
+const MAX_PATH_BYTES: usize = 200;
+const MAX_HOSTS: usize = 50;
+const MAX_MEMORY_MIB: u64 = 1024;
+const MAX_STORAGE_MIB: u64 = 1024;
+const DEFAULT_MEMORY_MIB: u64 = 128;
+const DEFAULT_STORAGE_MIB: u64 = 64;
+
+const MANIFEST: &str = "plugin.toml";
+const WASM: &str = "plugin.wasm";
+const MINISIG: &str = "plugin.toml.minisig";
+const PUBKEY: &str = "plugin.toml.pub";
+
+/// Names of built-in plugins and of the plugin system itself. Compared
+/// without case and with spaces folded. (Spec §8.2.)
+const RESERVED_NAMES: &[&str] = &[
+    "weather",
+    "weather routing",
+    "routing",
+    "tides",
+    "charts",
+    "anchor watch",
+    "plugins",
+    "dhruva",
+];
+
+/// A network host a plugin may reach (spec §8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostRule {
+    /// This name only (lower case).
+    Exact(String),
+    /// Any name under this one (`*.noaa.gov` is `Wildcard("noaa.gov")`),
+    /// not the name itself.
+    Wildcard(String),
+}
+
+impl HostRule {
+    /// Parse `name` or `*.name`. A wildcard on a public suffix (`*.com`,
+    /// `*.co.uk`) is refused.
+    pub fn parse(s: &str) -> Result<HostRule, PackageError> {
+        let bad = |why: &str| PackageError::BadManifest(format!("host {s:?}: {why}"));
+        let lower = s.to_ascii_lowercase();
+        let (wild, name) = match lower.strip_prefix("*.") {
+            Some(rest) => (true, rest),
+            None => (false, lower.as_str()),
+        };
+        if !valid_host_name(name) {
+            return Err(bad("not a plain host name"));
+        }
+        if wild {
+            let is_suffix = psl::suffix(name.as_bytes())
+                .map(|sfx| sfx.as_bytes().len() == name.len())
+                .unwrap_or(true);
+            if is_suffix {
+                return Err(bad("a wildcard needs a name that is not a public suffix"));
+            }
+            Ok(HostRule::Wildcard(name.to_string()))
+        } else {
+            Ok(HostRule::Exact(name.to_string()))
+        }
+    }
+
+    /// Does this rule allow `host`?
+    pub fn matches(&self, host: &str) -> bool {
+        let h = host.to_ascii_lowercase();
+        match self {
+            HostRule::Exact(n) => h == *n,
+            HostRule::Wildcard(n) => {
+                h.len() > n.len() + 1 && h.ends_with(n.as_str()) && {
+                    let cut = h.len() - n.len() - 1;
+                    h.as_bytes()[cut] == b'.'
+                }
+            }
+        }
+    }
+}
+
+/// Letters, digits and hyphens in dot-separated labels; the last label not
+/// all digits (so no IPv4 address). A single label (`localhost`, a LAN
+/// name) is a valid exact host; a wildcard on one is refused as a public
+/// suffix by the caller.
+fn valid_host_name(n: &str) -> bool {
+    if n.is_empty() || n.len() > 253 {
+        return false;
+    }
+    let mut last = "";
+    for l in n.split('.') {
+        let b = l.as_bytes();
+        if b.is_empty() || b.len() > 63 || b[0] == b'-' || b[b.len() - 1] == b'-' {
+            return false;
+        }
+        if !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-') {
+            return false;
+        }
+        last = l;
+    }
+    !last.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// What `plugin.toml` says (spec §8.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: Version,
+    pub api: Version,
+    pub author: String,
+    pub licence: String,
+    pub source: Option<String>,
+    pub description: String,
+    /// Sorted by permission name; each with the plugin's reason.
+    pub permissions: Vec<(Permission, String)>,
+    pub hosts: Vec<HostRule>,
+    pub memory_bytes: u64,
+    pub storage_bytes: u64,
+    /// sha256 of every file other than the manifest and its signature.
+    pub files: BTreeMap<String, [u8; 32]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PackageError {
+    #[error("the package has too many files")]
+    TooManyEntries,
+    #[error("the package is too big")]
+    TooBig,
+    #[error("a path in the package is not allowed: {0}")]
+    PathEscape(String),
+    #[error("the package holds a link: {0}")]
+    Link(String),
+    #[error("the package holds {0} twice")]
+    Duplicate(String),
+    #[error("the package holds a file plugin.toml does not list: {0}")]
+    Unlisted(String),
+    #[error("the package lacks a file plugin.toml lists: {0}")]
+    Missing(String),
+    #[error("the sha256 of {0} does not match plugin.toml")]
+    HashMismatch(String),
+    #[error("plugin.toml is not valid: {0}")]
+    BadManifest(String),
+    #[error("the plugin id or name is reserved: {0}")]
+    ReservedId(String),
+    #[error("Needs a newer Dhruva (plugin API {0})")]
+    ApiTooNew(Version),
+    #[error("the signature does not match")]
+    BadSignature,
+    #[error("plugin.wasm is not a WebAssembly component")]
+    NotAPluginWasm,
+}
+
+/// A package that passed every check except the signature.
+#[derive(Debug)]
+pub struct Package {
+    pub manifest: Manifest,
+    /// The exact bytes of `plugin.toml` (what the signature covers).
+    pub manifest_bytes: Vec<u8>,
+    /// Every file but `plugin.toml` and the signature files; includes
+    /// `plugin.wasm`.
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// `plugin.toml.minisig`, if present.
+    pub signature: Option<Vec<u8>>,
+    /// `plugin.toml.pub`, if present.
+    pub public_key: Option<Vec<u8>>,
+}
+
+fn bad(why: impl Into<String>) -> PackageError {
+    PackageError::BadManifest(why.into())
+}
+
+fn is_regular_mode(mode: u32) -> bool {
+    matches!(mode & 0o170000, 0 | 0o100000)
+}
+
+/// A path inside the package: plain relative names, `/` separators.
+fn check_path(name: &str) -> Result<(), PackageError> {
+    let esc = || PackageError::PathEscape(name.chars().take(80).collect());
+    if name.is_empty() || name.len() > MAX_PATH_BYTES {
+        return Err(esc());
+    }
+    if name.starts_with('/') || name.contains('\\') || name.contains(':') {
+        return Err(esc());
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(esc());
+    }
+    for part in name.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(esc());
+        }
+    }
+    Ok(())
+}
+
+/// Read `limit` bytes at most from a zip entry; more than `limit` is an
+/// error, whatever the header said.
+fn read_bounded<R: Read>(r: R, limit: u64) -> Result<Vec<u8>, PackageError> {
+    let mut out = Vec::new();
+    r.take(limit.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| bad(format!("cannot read the package: {e}")))?;
+    if out.len() as u64 > limit {
+        return Err(PackageError::TooBig);
+    }
+    Ok(out)
+}
+
+/// The first name that the central directory holds twice, for the message
+/// only. Walks the directory records with bounds checks.
+fn duplicate_name(bytes: &[u8], start: u64) -> String {
+    let mut seen = BTreeSet::new();
+    let mut pos = usize::try_from(start).unwrap_or(usize::MAX);
+    for _ in 0..65_536 {
+        let Some(h) = pos.checked_add(46).and_then(|end| bytes.get(pos..end)) else {
+            break;
+        };
+        if h[..4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let n = u16::from_le_bytes([h[28], h[29]]) as usize;
+        let x = u16::from_le_bytes([h[30], h[31]]) as usize;
+        let c = u16::from_le_bytes([h[32], h[33]]) as usize;
+        let Some(name) = bytes.get(pos + 46..pos + 46 + n) else {
+            break;
+        };
+        let name = String::from_utf8_lossy(name)
+            .chars()
+            .take(80)
+            .collect::<String>();
+        if !seen.insert(name.clone()) {
+            return name;
+        }
+        pos += 46 + n + x + c;
+    }
+    "(a name used twice)".to_string()
+}
+
+/// Check a package and read it into memory. The signature is not checked
+/// here: see [`verify`].
+pub fn open_package(bytes: &[u8]) -> Result<Package, PackageError> {
+    if bytes.len() > MAX_PACKAGE_BYTES {
+        return Err(PackageError::TooBig);
+    }
+    let mut zip = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| bad(format!("not a valid package file: {e}")))?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(PackageError::TooManyEntries);
+    }
+    // The reader keeps one of two entries with the same name and drops the
+    // other; another unzip tool might keep the other one. Refuse the file.
+    if zip.has_duplicate_names() {
+        return Err(PackageError::Duplicate(duplicate_name(
+            bytes,
+            zip.central_directory_start(),
+        )));
+    }
+
+    // Pass 1: names, kinds and declared sizes. Nothing is decompressed.
+    struct Entry {
+        index: usize,
+        size: u64,
+    }
+    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut folded: BTreeSet<String> = BTreeSet::new();
+    let mut declared: u64 = 0;
+    for index in 0..zip.len() {
+        let f = zip
+            .by_index_raw(index)
+            .map_err(|e| bad(format!("cannot read the package: {e}")))?;
+        let name = f
+            .name()
+            .map_err(|_| PackageError::PathEscape("(a name that is not text)".into()))?
+            .into_owned();
+        check_path(&name)?;
+        if f.is_dir() {
+            return Err(PackageError::PathEscape(name));
+        }
+        if f.is_symlink() || f.unix_mode().is_some_and(|m| !is_regular_mode(m)) {
+            return Err(PackageError::Link(name));
+        }
+        if f.encrypted() {
+            return Err(bad(format!("{name} is encrypted")));
+        }
+        if !folded.insert(name.to_ascii_lowercase()) || entries.contains_key(&name) {
+            return Err(PackageError::Duplicate(name));
+        }
+        let size = f.size();
+        declared = declared.saturating_add(size);
+        if declared > MAX_UNPACKED_BYTES
+            || (name == WASM && size > MAX_WASM_BYTES)
+            || (name == MANIFEST && size > MAX_MANIFEST_BYTES)
+            || ((name == MINISIG || name == PUBKEY) && size > MAX_SIG_BYTES)
+        {
+            return Err(PackageError::TooBig);
+        }
+        entries.insert(name, Entry { index, size });
+    }
+
+    // Everything read below counts against what is left of the budget.
+    let mut budget = MAX_UNPACKED_BYTES;
+    let mut read = |zip: &mut ZipArchive<Cursor<&[u8]>>,
+                    name: &str,
+                    cap: u64|
+     -> Result<Vec<u8>, PackageError> {
+        let e = &entries[name];
+        let limit = e.size.min(cap).min(budget);
+        let f = zip
+            .by_index(e.index)
+            .map_err(|er| bad(format!("cannot read {name}: {er}")))?;
+        let data = read_bounded(f, limit)?;
+        // The header must not have lied in the other direction either.
+        if data.len() as u64 != e.size {
+            return Err(bad(format!("{name} is shorter than its header says")));
+        }
+        budget -= data.len() as u64;
+        Ok(data)
+    };
+
+    // The manifest first: it decides what else is allowed.
+    if !entries.contains_key(MANIFEST) {
+        return Err(PackageError::Missing(MANIFEST.into()));
+    }
+    let manifest_bytes = read(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
+    let manifest = parse_manifest(&manifest_bytes)?;
+
+    if manifest.id.starts_with("org.dhruva.") || is_reserved_name(&manifest.name) {
+        let what = if manifest.id.starts_with("org.dhruva.") {
+            manifest.id.clone()
+        } else {
+            manifest.name.clone()
+        };
+        return Err(PackageError::ReservedId(what));
+    }
+
+    // Which files must exist, which may.
+    let mut wanted: Vec<&str> = manifest.files.keys().map(|k| k.as_str()).collect();
+    if !manifest.files.contains_key(WASM) {
+        wanted.push(WASM);
+    }
+    for n in &wanted {
+        if !entries.contains_key(*n) && *n != WASM {
+            return Err(PackageError::Missing((*n).to_string()));
+        }
+    }
+    for n in entries.keys() {
+        let special = n == MANIFEST || n == MINISIG || n == PUBKEY;
+        if !special && !manifest.files.contains_key(n) {
+            return Err(PackageError::Unlisted(n.clone()));
+        }
+    }
+    if !entries.contains_key(WASM) {
+        return Err(PackageError::Missing(WASM.into()));
+    }
+
+    let mut files = BTreeMap::new();
+    for (name, want) in &manifest.files {
+        let cap = if name == WASM {
+            MAX_WASM_BYTES
+        } else {
+            MAX_UNPACKED_BYTES
+        };
+        let data = read(&mut zip, name, cap)?;
+        let got: [u8; 32] = Sha256::digest(&data).into();
+        if &got != want {
+            return Err(PackageError::HashMismatch(name.clone()));
+        }
+        files.insert(name.clone(), data);
+    }
+
+    if manifest.api.major != SUPPORTED_API.major {
+        if manifest.api.major > SUPPORTED_API.major {
+            return Err(PackageError::ApiTooNew(manifest.api.clone()));
+        }
+        return Err(bad("api is older than this Dhruva supports"));
+    }
+    if manifest.api.minor > SUPPORTED_API.minor {
+        return Err(PackageError::ApiTooNew(manifest.api.clone()));
+    }
+
+    if !is_component(&files[WASM]) {
+        return Err(PackageError::NotAPluginWasm);
+    }
+
+    let signature = if entries.contains_key(MINISIG) {
+        Some(read(&mut zip, MINISIG, MAX_SIG_BYTES)?)
+    } else {
+        None
+    };
+    let public_key = if entries.contains_key(PUBKEY) {
+        Some(read(&mut zip, PUBKEY, MAX_SIG_BYTES)?)
+    } else {
+        None
+    };
+
+    Ok(Package {
+        manifest,
+        manifest_bytes,
+        files,
+        signature,
+        public_key,
+    })
+}
+
+/// The 8-byte header of a component: `\0asm`, version 13, layer 1. A core
+/// module has layer 0. The host does the full validation when it compiles
+/// (the engine never links Wasmtime, §6.3); this only turns away files
+/// that are plainly something else.
+fn is_component(wasm: &[u8]) -> bool {
+    wasm.len() >= 8 && wasm[..4] == *b"\0asm" && wasm[4..8] == [0x0d, 0x00, 0x01, 0x00]
+}
+
+fn is_reserved_name(name: &str) -> bool {
+    let folded = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    RESERVED_NAMES.contains(&folded.as_str())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    id: String,
+    name: String,
+    version: String,
+    api: String,
+    author: String,
+    licence: String,
+    source: Option<String>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    permissions: BTreeMap<String, String>,
+    network: Option<RawNetwork>,
+    memory_mib: Option<u64>,
+    storage_mib: Option<u64>,
+    #[serde(default)]
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetwork {
+    #[serde(default)]
+    hosts: Vec<String>,
+}
+
+fn plain_text(s: &str, max_chars: usize, multiline: bool) -> bool {
+    s.chars().count() <= max_chars
+        && !s
+            .chars()
+            .any(|c| c.is_control() && !(multiline && c == '\n'))
+}
+
+fn valid_id(id: &str) -> bool {
+    if id.len() > 128 {
+        return false;
+    }
+    let labels: Vec<&str> = id.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            let b = l.as_bytes();
+            !b.is_empty()
+                && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                && b.iter().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_'
+                })
+        })
+}
+
+fn permission_from_name(n: &str) -> Option<Permission> {
+    Some(match n {
+        "position" => Permission::Position,
+        "routes_read" => Permission::RoutesRead,
+        "notices" => Permission::Notices,
+        "propose" => Permission::Propose,
+        "files" => Permission::Files,
+        "network" => Permission::Network,
+        _ => return None,
+    })
+}
+
+fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in b.chunks(2).enumerate() {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out[i] = (hi * 16 + lo) as u8;
+    }
+    Some(out)
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| bad("not UTF-8 text"))?;
+    let raw: RawManifest = toml::from_str(text).map_err(|e| {
+        // The message names a line; it never echoes the whole file.
+        let m = e.message().chars().take(200).collect::<String>();
+        bad(m)
+    })?;
+
+    if !valid_id(&raw.id) {
+        return Err(bad(
+            "id must be reverse-DNS in lower case, like org.example.name",
+        ));
+    }
+    if raw.name.trim().is_empty() || !plain_text(&raw.name, 60, false) {
+        return Err(bad("name is empty or too long"));
+    }
+    if raw.author.trim().is_empty() || !plain_text(&raw.author, 100, false) {
+        return Err(bad("author is empty or too long"));
+    }
+    if !plain_text(&raw.description, 1000, true) {
+        return Err(bad("description is too long"));
+    }
+    let version = Version::parse(&raw.version).map_err(|_| bad("version is not semver"))?;
+    let api = Version::parse(&raw.api).map_err(|_| bad("api is not semver"))?;
+
+    if raw.licence.len() > 128 || spdx_eval(&raw.licence).is_none() {
+        return Err(bad("licence is not an SPDX expression"));
+    }
+    let proprietary = raw.licence == "LicenseRef-Proprietary";
+    match (&raw.source, proprietary) {
+        (None, false) => return Err(bad("source is needed unless the licence is proprietary")),
+        (Some(s), _) => {
+            let ok = (s.starts_with("https://") || s.starts_with("http://"))
+                && s.len() <= 2048
+                && !s.chars().any(|c| c.is_control() || c.is_whitespace());
+            if !ok {
+                return Err(bad("source is not a web address"));
+            }
+        }
+        (None, true) => {}
+    }
+
+    let mut permissions = Vec::new();
+    for (n, reason) in &raw.permissions {
+        let p = permission_from_name(n).ok_or_else(|| bad(format!("unknown permission {n}")))?;
+        if reason.trim().is_empty() || !plain_text(reason, 200, false) {
+            return Err(bad(format!("permission {n} needs a short reason")));
+        }
+        permissions.push((p, reason.clone()));
+    }
+
+    let host_strs = raw.network.map(|n| n.hosts).unwrap_or_default();
+    if host_strs.len() > MAX_HOSTS {
+        return Err(bad("too many network hosts"));
+    }
+    let mut hosts = Vec::new();
+    for h in &host_strs {
+        let r = HostRule::parse(h)?;
+        if !hosts.contains(&r) {
+            hosts.push(r);
+        }
+    }
+    let has_net = permissions.iter().any(|(p, _)| *p == Permission::Network);
+    if !hosts.is_empty() && !has_net {
+        return Err(bad("network hosts need the network permission"));
+    }
+    if has_net && hosts.is_empty() {
+        return Err(bad("the network permission needs network hosts"));
+    }
+
+    let mem = raw.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
+    if mem == 0 || mem > MAX_MEMORY_MIB {
+        return Err(bad("memory_mib must be 1 to 1024"));
+    }
+    let sto = raw.storage_mib.unwrap_or(DEFAULT_STORAGE_MIB);
+    if sto > MAX_STORAGE_MIB {
+        return Err(bad("storage_mib must be 0 to 1024"));
+    }
+
+    let mut files = BTreeMap::new();
+    for (name, hex) in &raw.files {
+        check_path(name)?;
+        if name == MANIFEST || name == MINISIG || name == PUBKEY {
+            return Err(bad(format!("{name} cannot be listed in files")));
+        }
+        let h = parse_hex32(hex)
+            .ok_or_else(|| bad(format!("sha256 of {name} is not 64 hex digits")))?;
+        files.insert(name.clone(), h);
+    }
+    if files.len() + 3 > MAX_ENTRIES {
+        return Err(PackageError::TooManyEntries);
+    }
+
+    Ok(Manifest {
+        id: raw.id,
+        name: raw.name,
+        version,
+        api,
+        author: raw.author,
+        licence: raw.licence,
+        source: raw.source,
+        description: raw.description,
+        permissions,
+        hosts,
+        memory_bytes: mem * 1024 * 1024,
+        storage_bytes: sto * 1024 * 1024,
+        files,
+    })
+}
+
+/// Who signed a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signature {
+    /// Ed25519 public key of a valid minisign signature over `plugin.toml`.
+    Signed {
+        key: [u8; 32],
+    },
+    Unsigned,
+}
+
+/// Check the minisign signature over `plugin.toml` (spec §8.3).
+///
+/// Both signature files absent: `Unsigned`. One without the other, or a
+/// signature that does not match: `BadSignature` (never "unsigned").
+/// Handles the `Ed` and prehashed `ED` (BLAKE2b-512) algorithms and checks
+/// the signature over the trusted comment too.
+pub fn verify(pkg: &Package) -> Result<Signature, PackageError> {
+    let (sig, pubf) = match (&pkg.signature, &pkg.public_key) {
+        (None, None) => return Ok(Signature::Unsigned),
+        (Some(s), Some(p)) => (s, p),
+        _ => return Err(PackageError::BadSignature),
+    };
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let sig_text = std::str::from_utf8(sig).map_err(|_| PackageError::BadSignature)?;
+    let pub_text = std::str::from_utf8(pubf).map_err(|_| PackageError::BadSignature)?;
+
+    // Public key file: [untrusted comment line], then base64 of
+    // "Ed" + 8-byte key id + 32-byte key.
+    let mut pl = pub_text.lines().map(|l| l.trim_end_matches('\r'));
+    let mut first = pl.next().ok_or(PackageError::BadSignature)?;
+    if first.starts_with("untrusted comment:") {
+        first = pl.next().ok_or(PackageError::BadSignature)?;
+    }
+    let pk = b64
+        .decode(first.trim())
+        .map_err(|_| PackageError::BadSignature)?;
+    if pk.len() != 42 || &pk[..2] != b"Ed" {
+        return Err(PackageError::BadSignature);
+    }
+    let key_id = &pk[2..10];
+    let key_bytes: [u8; 32] = pk[10..42]
+        .try_into()
+        .map_err(|_| PackageError::BadSignature)?;
+    let vk = VerifyingKey::from_bytes(&key_bytes).map_err(|_| PackageError::BadSignature)?;
+
+    // Signature file: comment, base64(alg + key id + 64-byte signature),
+    // "trusted comment: ...", base64(64-byte global signature).
+    let lines: Vec<&str> = sig_text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    if lines.len() < 4 || !lines[0].starts_with("untrusted comment:") {
+        return Err(PackageError::BadSignature);
+    }
+    let trusted = lines[2]
+        .strip_prefix("trusted comment: ")
+        .ok_or(PackageError::BadSignature)?;
+    let body = b64
+        .decode(lines[1].trim())
+        .map_err(|_| PackageError::BadSignature)?;
+    if body.len() != 74 || &body[2..10] != key_id {
+        return Err(PackageError::BadSignature);
+    }
+    let sig_arr: [u8; 64] = body[10..74]
+        .try_into()
+        .map_err(|_| PackageError::BadSignature)?;
+    let prehashed = match &body[..2] {
+        b"ED" => true,
+        b"Ed" => false,
+        _ => return Err(PackageError::BadSignature),
+    };
+    let gbody = b64
+        .decode(lines[3].trim())
+        .map_err(|_| PackageError::BadSignature)?;
+    let gsig: [u8; 64] = gbody.try_into().map_err(|_| PackageError::BadSignature)?;
+
+    let ok = if prehashed {
+        let h = Blake2b512::digest(&pkg.manifest_bytes);
+        vk.verify_strict(&h, &EdSignature::from_bytes(&sig_arr))
+    } else {
+        vk.verify_strict(&pkg.manifest_bytes, &EdSignature::from_bytes(&sig_arr))
+    };
+    ok.map_err(|_| PackageError::BadSignature)?;
+    let mut g = sig_arr.to_vec();
+    g.extend_from_slice(trusted.as_bytes());
+    vk.verify_strict(&g, &EdSignature::from_bytes(&gsig))
+        .map_err(|_| PackageError::BadSignature)?;
+
+    Ok(Signature::Signed { key: key_bytes })
+}
+
+/// How an install relates to what the engine knows about the plugin id
+/// (spec §8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+    /// Never seen this id.
+    New,
+    /// Signed by the key we trust for this id.
+    SameKey,
+    /// An update of an unsigned plugin, unsigned too: the plain warning.
+    UnsignedUpdate,
+    /// A different key than the trusted one, no signature where there was
+    /// one, or a signature where there was none: the warning that says the
+    /// author changed.
+    DifferentKey,
+    /// The version is not higher than the installed one: refused.
+    Downgrade,
+}
+
+pub fn trust(store: &PluginStore, m: &Manifest, sig: &Signature) -> Trust {
+    let installed = store.get(&m.id).ok().flatten();
+    if let Some(p) = &installed
+        && let Ok(have) = Version::parse(&p.version)
+        && m.version <= have
+    {
+        return Trust::Downgrade;
+    }
+    let known = store
+        .trusted_key(&m.id)
+        .or(installed.as_ref().and_then(|p| p.key));
+    match (known, installed.is_some(), sig) {
+        (Some(k), _, Signature::Signed { key }) if k == *key => Trust::SameKey,
+        (Some(_), _, _) => Trust::DifferentKey,
+        (None, false, _) => Trust::New,
+        (None, true, Signature::Unsigned) => Trust::UnsignedUpdate,
+        (None, true, Signature::Signed { .. }) => Trust::DifferentKey,
+    }
+}
+
+/// The host a plugin of this licence runs in: GPL-compatible ones share a
+/// host with GPL plugins, the rest get the second host (spec §11.6).
+pub fn host_kind(spdx: &str) -> HostKind {
+    if is_gpl_compatible(spdx) {
+        HostKind::Gpl
+    } else {
+        HostKind::Other
+    }
+}
+
+/// Licences that may be linked with a GPL-3.0-or-later program, in lower
+/// case. A trailing `+` on a name is written out.
+const GPL_COMPATIBLE: &[&str] = &[
+    "gpl-3.0-or-later",
+    "gpl-3.0-only",
+    "gpl-3.0",
+    "gpl-3.0+",
+    "gpl-2.0-or-later",
+    "gpl-2.0+",
+    "lgpl-2.1-or-later",
+    "lgpl-2.1-only",
+    "lgpl-2.1",
+    "lgpl-2.1+",
+    "lgpl-3.0-or-later",
+    "lgpl-3.0-only",
+    "lgpl-3.0",
+    "lgpl-3.0+",
+    "agpl-3.0-or-later",
+    "agpl-3.0-only",
+    "agpl-3.0",
+    "agpl-3.0+",
+    "mit",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "apache-2.0",
+    "isc",
+    "zlib",
+    "mpl-2.0",
+    "unlicense",
+    "0bsd",
+];
+
+/// Can a GPL-3.0-or-later program use code under this SPDX expression?
+/// `A OR B` needs one side, `A AND B` both; `WITH exception` counts as its
+/// base licence. `LicenseRef-*`, unknown names and anything that does not
+/// parse give `false`.
+pub fn is_gpl_compatible(spdx: &str) -> bool {
+    spdx_eval(spdx).unwrap_or(false)
+}
+
+const MAX_SPDX_BYTES: usize = 256;
+const MAX_SPDX_DEPTH: usize = 16;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Open,
+    Close,
+    Word(String),
+}
+
+fn spdx_tokens(s: &str) -> Option<Vec<Tok>> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut Vec<Tok>| {
+        if !word.is_empty() {
+            out.push(Tok::Word(std::mem::take(word)));
+        }
+    };
+    for c in s.chars() {
+        match c {
+            '(' => {
+                flush(&mut word, &mut out);
+                out.push(Tok::Open);
+            }
+            ')' => {
+                flush(&mut word, &mut out);
+                out.push(Tok::Close);
+            }
+            c if c.is_ascii_whitespace() => flush(&mut word, &mut out),
+            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | ':') => word.push(c),
+            _ => return None,
+        }
+    }
+    flush(&mut word, &mut out);
+    Some(out)
+}
+
+struct SpdxParser {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl SpdxParser {
+    fn peek_op(&self, op: &str) -> bool {
+        matches!(self.toks.get(self.pos), Some(Tok::Word(w)) if w == op)
+    }
+
+    fn or(&mut self, depth: usize) -> Option<bool> {
+        let mut v = self.and(depth)?;
+        while self.peek_op("OR") {
+            self.pos += 1;
+            let r = self.and(depth)?;
+            v = v || r;
+        }
+        Some(v)
+    }
+
+    fn and(&mut self, depth: usize) -> Option<bool> {
+        let mut v = self.with(depth)?;
+        while self.peek_op("AND") {
+            self.pos += 1;
+            let r = self.with(depth)?;
+            v = v && r;
+        }
+        Some(v)
+    }
+
+    fn with(&mut self, depth: usize) -> Option<bool> {
+        let v = self.atom(depth)?;
+        if self.peek_op("WITH") {
+            self.pos += 1;
+            match self.toks.get(self.pos) {
+                Some(Tok::Word(w)) if !is_op(w) => self.pos += 1,
+                _ => return None,
+            }
+        }
+        Some(v)
+    }
+
+    fn atom(&mut self, depth: usize) -> Option<bool> {
+        match self.toks.get(self.pos)?.clone() {
+            Tok::Open => {
+                if depth >= MAX_SPDX_DEPTH {
+                    return None;
+                }
+                self.pos += 1;
+                let v = self.or(depth + 1)?;
+                if self.toks.get(self.pos) != Some(&Tok::Close) {
+                    return None;
+                }
+                self.pos += 1;
+                Some(v)
+            }
+            Tok::Close => None,
+            Tok::Word(w) => {
+                if is_op(&w) {
+                    return None;
+                }
+                self.pos += 1;
+                Some(GPL_COMPATIBLE.contains(&w.to_ascii_lowercase().as_str()))
+            }
+        }
+    }
+}
+
+fn is_op(w: &str) -> bool {
+    matches!(w, "AND" | "OR" | "WITH")
+}
+
+/// `None`: not a well-formed SPDX expression. `Some(true)`: it can be
+/// satisfied with GPL-compatible licences only.
+fn spdx_eval(s: &str) -> Option<bool> {
+    if s.is_empty() || s.len() > MAX_SPDX_BYTES {
+        return None;
+    }
+    let toks = spdx_tokens(s)?;
+    let mut p = SpdxParser { toks, pos: 0 };
+    let v = p.or(0)?;
+    (p.pos == p.toks.len()).then_some(v)
+}

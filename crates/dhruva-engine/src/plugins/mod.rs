@@ -31,6 +31,7 @@
 mod engine_api;
 mod launcher;
 mod outbox;
+pub mod package;
 mod store;
 mod supervisor;
 pub mod validate;

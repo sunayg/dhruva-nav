@@ -1,0 +1,1001 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Package checks and signatures (spec §8.1–§8.3). Fixtures are built here;
+//! no binary files are committed.
+
+use std::io::{Cursor, Write};
+
+use base64::Engine as _;
+use blake2::{Blake2b512, Digest};
+use dhruva_engine::plugins::package::{
+    HostRule, PackageError, Signature, Trust, host_kind, is_gpl_compatible, open_package, trust,
+    verify,
+};
+use dhruva_engine::{HostKind, InstallSource, InstalledPlugin, PluginStore};
+use dhruva_plugin_protocol::Permission;
+use ed25519_dalek::{Signer, SigningKey};
+use sha2::Sha256;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0 some component bytes";
+const CORE_MODULE: &[u8] = b"\0asm\x01\0\0\0 some core module bytes";
+
+fn sha(data: &[u8]) -> String {
+    use sha2::Digest as _;
+    let d = Sha256::digest(data);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A manifest listing `files` with their real hashes.
+fn manifest(id: &str, name: &str, version: &str, api: &str, files: &[(&str, &[u8])]) -> String {
+    manifest_with(id, name, version, api, "MIT", "", files)
+}
+
+fn manifest_with(
+    id: &str,
+    name: &str,
+    version: &str,
+    api: &str,
+    licence: &str,
+    extra: &str,
+    files: &[(&str, &[u8])],
+) -> String {
+    let mut s = format!(
+        "id = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\napi = \"{api}\"\n\
+         author = \"A. Author\"\nlicence = \"{licence}\"\n\
+         source = \"https://example.org/p\"\ndescription = \"A test plugin.\"\n{extra}\n[files]\n"
+    );
+    for (n, d) in files {
+        s.push_str(&format!("\"{n}\" = \"{}\"\n", sha(d)));
+    }
+    s
+}
+
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let o = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (n, d) in entries {
+        w.start_file(*n, o).unwrap();
+        w.write_all(d).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A good unsigned package with these ids and versions.
+fn good(id: &str, version: &str) -> Vec<u8> {
+    let m = manifest(
+        id,
+        "Range rings",
+        version,
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", COMPONENT)])
+}
+
+fn key(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+/// minisign files for `msg`: (`.minisig` text, `.pub` text).
+fn minisign(sk: &SigningKey, msg: &[u8], prehash: bool) -> (String, String) {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let keyid = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let sig = if prehash {
+        sk.sign(&Blake2b512::digest(msg)).to_bytes()
+    } else {
+        sk.sign(msg).to_bytes()
+    };
+    let mut line = Vec::new();
+    line.extend_from_slice(if prehash { b"ED" } else { b"Ed" });
+    line.extend_from_slice(&keyid);
+    line.extend_from_slice(&sig);
+    let trusted = "timestamp:1 file:plugin.toml";
+    let mut g = sig.to_vec();
+    g.extend_from_slice(trusted.as_bytes());
+    let gsig = sk.sign(&g).to_bytes();
+    let minisig = format!(
+        "untrusted comment: signature from minisign secret key\n{}\ntrusted comment: {trusted}\n{}\n",
+        b64.encode(&line),
+        b64.encode(gsig)
+    );
+    let mut p = Vec::new();
+    p.extend_from_slice(b"Ed");
+    p.extend_from_slice(&keyid);
+    p.extend_from_slice(sk.verifying_key().as_bytes());
+    let pubf = format!(
+        "untrusted comment: minisign public key\n{}\n",
+        b64.encode(&p)
+    );
+    (minisig, pubf)
+}
+
+fn signed(id: &str, version: &str, sk: &SigningKey, prehash: bool) -> Vec<u8> {
+    let m = manifest(
+        id,
+        "Range rings",
+        version,
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let (sig, pubf) = minisign(sk, m.as_bytes(), prehash);
+    zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("plugin.toml.minisig", sig.as_bytes()),
+        ("plugin.toml.pub", pubf.as_bytes()),
+    ])
+}
+
+fn pkg_with_manifest(m: &str) -> Vec<u8> {
+    zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", COMPONENT)])
+}
+
+#[test]
+fn good_package_opens() {
+    let p = open_package(&good("org.example.rings", "1.2.3")).unwrap();
+    assert_eq!(p.manifest.id, "org.example.rings");
+    assert_eq!(p.manifest.version.to_string(), "1.2.3");
+    assert_eq!(p.manifest.api.to_string(), "0.1.0");
+    assert_eq!(p.manifest.licence, "MIT");
+    assert_eq!(p.manifest.memory_bytes, 128 * 1024 * 1024);
+    assert_eq!(p.manifest.storage_bytes, 64 * 1024 * 1024);
+    assert_eq!(p.files["plugin.wasm"], COMPONENT);
+    assert_eq!(p.manifest.files["plugin.wasm"].len(), 32);
+}
+
+#[test]
+fn manifest_fields_parse() {
+    let extra = "memory_mib = 256\nstorage_mib = 10\n[permissions]\nposition = \"Draws rings\"\nnetwork = \"Gets data\"\n[network]\nhosts = [\"api.example.org\", \"*.noaa.gov\"]\n";
+    let m = manifest_with(
+        "org.example.w",
+        "Wx",
+        "1.0.0",
+        "0.1.0",
+        "MIT",
+        extra,
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let p = open_package(&pkg_with_manifest(&m)).unwrap();
+    assert_eq!(p.manifest.memory_bytes, 256 * 1024 * 1024);
+    assert_eq!(p.manifest.storage_bytes, 10 * 1024 * 1024);
+    assert_eq!(
+        p.manifest.permissions,
+        // sorted by permission name
+        vec![
+            (Permission::Network, "Gets data".to_string()),
+            (Permission::Position, "Draws rings".to_string())
+        ]
+    );
+    assert_eq!(
+        p.manifest.hosts,
+        vec![
+            HostRule::Exact("api.example.org".into()),
+            HostRule::Wildcard("noaa.gov".into())
+        ]
+    );
+}
+
+#[test]
+fn not_a_zip_is_an_error() {
+    assert!(open_package(b"").is_err());
+    assert!(open_package(b"PK\x03\x04 garbage garbage garbage").is_err());
+    assert!(open_package(&[0xff; 4096]).is_err());
+}
+
+#[test]
+fn too_many_entries() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let mut e: Vec<(String, Vec<u8>)> = vec![
+        ("plugin.toml".into(), m.into_bytes()),
+        ("plugin.wasm".into(), COMPONENT.to_vec()),
+    ];
+    for i in 0..63 {
+        e.push((format!("f{i}.txt"), vec![1]));
+    }
+    assert_eq!(e.len(), 65);
+    let refs: Vec<(&str, &[u8])> = e.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
+    assert_eq!(
+        open_package(&zip_of(&refs)).unwrap_err(),
+        PackageError::TooManyEntries
+    );
+}
+
+#[test]
+fn too_big_unpacked() {
+    // 257 MiB in five listed files; every header is honest.
+    let chunk = vec![0u8; 52 * 1024 * 1024];
+    let names = ["a.bin", "b.bin", "c.bin", "d.bin", "e.bin"];
+    let mut files: Vec<(&str, &[u8])> = vec![("plugin.wasm", COMPONENT)];
+    for n in names {
+        files.push((n, chunk.as_slice()));
+    }
+    let m = manifest("org.example.big", "Big", "1.0.0", "0.1.0", &files);
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let o = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    w.start_file("plugin.toml", o).unwrap();
+    w.write_all(m.as_bytes()).unwrap();
+    for (n, d) in &files {
+        w.start_file(*n, o).unwrap();
+        w.write_all(d).unwrap();
+    }
+    let z = w.finish().unwrap().into_inner();
+    assert_eq!(open_package(&z).unwrap_err(), PackageError::TooBig);
+}
+
+#[test]
+fn wasm_over_64_mib_is_too_big() {
+    let mut wasm = COMPONENT.to_vec();
+    wasm.resize(64 * 1024 * 1024 + 1, 0);
+    let m = manifest(
+        "org.example.big",
+        "Big",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", &wasm)],
+    );
+    let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &wasm)]);
+    assert_eq!(open_package(&z).unwrap_err(), PackageError::TooBig);
+}
+
+#[test]
+fn lying_header_is_an_error_not_a_panic() {
+    // Make the size fields smaller than the data. Whatever the zip reader
+    // does, we must get an `Err`, never a panic or a big read.
+    let data = vec![7u8; 4096];
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT), ("big.bin", &data)],
+    );
+    let mut z = zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("big.bin", &data),
+    ]);
+    // 4096 = 00 10 00 00 (le). Patch to 16.
+    let needle = [0u8, 0x10, 0, 0];
+    let mut hits = 0;
+    for i in 0..z.len() - 4 {
+        if z[i..i + 4] == needle {
+            z[i] = 16;
+            z[i + 1] = 0;
+            hits += 1;
+        }
+    }
+    assert!(hits >= 2, "patched {hits}");
+    assert!(open_package(&z).is_err());
+}
+
+#[test]
+fn path_escape() {
+    for bad in [
+        "../x",
+        "a/../../x",
+        "/etc/passwd",
+        "a\\b.txt",
+        "C:\\x",
+        "./x",
+        "a//b",
+        "dir/",
+    ] {
+        let m = manifest(
+            "org.example.a",
+            "A",
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT)],
+        );
+        let z = zip_of(&[
+            ("plugin.toml", m.as_bytes()),
+            ("plugin.wasm", COMPONENT),
+            (bad, b"x"),
+        ]);
+        match open_package(&z) {
+            Err(PackageError::PathEscape(_)) => {}
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn path_escape_in_manifest_list() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT), ("../x", b"x")],
+    );
+    assert!(matches!(
+        open_package(&pkg_with_manifest(&m)),
+        Err(PackageError::PathEscape(_))
+    ));
+}
+
+#[test]
+fn symlink_entry() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let o = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    w.start_file("plugin.toml", o).unwrap();
+    w.write_all(m.as_bytes()).unwrap();
+    w.start_file("plugin.wasm", o).unwrap();
+    w.write_all(COMPONENT).unwrap();
+    w.add_symlink("link", "/etc/passwd", o).unwrap();
+    let z = w.finish().unwrap().into_inner();
+    assert_eq!(
+        open_package(&z).unwrap_err(),
+        PackageError::Link("link".into())
+    );
+}
+
+#[test]
+fn duplicate_entry() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let mut z = zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("plugin.wasX", COMPONENT),
+    ]);
+    // Rename the third entry (local and central headers) to the second's name.
+    let (a, b) = (b"plugin.wasX", b"plugin.wasm");
+    for i in 0..z.len() - a.len() {
+        if &z[i..i + a.len()] == a {
+            z[i..i + b.len()].copy_from_slice(b);
+        }
+    }
+    match open_package(&z) {
+        Err(PackageError::Duplicate(n)) => assert_eq!(n, "plugin.wasm"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unlisted_file() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let z = zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("extra.txt", b"hi"),
+    ]);
+    assert_eq!(
+        open_package(&z).unwrap_err(),
+        PackageError::Unlisted("extra.txt".into())
+    );
+}
+
+#[test]
+fn listed_file_missing() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT), ("data.json", b"{}")],
+    );
+    assert_eq!(
+        open_package(&pkg_with_manifest(&m)).unwrap_err(),
+        PackageError::Missing("data.json".into())
+    );
+}
+
+#[test]
+fn wasm_must_be_present_and_listed() {
+    let m = manifest("org.example.a", "A", "1.0.0", "0.1.0", &[]);
+    assert_eq!(
+        open_package(&zip_of(&[
+            ("plugin.toml", m.as_bytes()),
+            ("plugin.wasm", COMPONENT)
+        ]))
+        .unwrap_err(),
+        PackageError::Unlisted("plugin.wasm".into())
+    );
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert_eq!(
+        open_package(&zip_of(&[("plugin.toml", m.as_bytes())])).unwrap_err(),
+        PackageError::Missing("plugin.wasm".into())
+    );
+    assert!(matches!(
+        open_package(&zip_of(&[("plugin.wasm", COMPONENT)])).unwrap_err(),
+        PackageError::Missing(_)
+    ));
+}
+
+#[test]
+fn wrong_sha256() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let mut other = COMPONENT.to_vec();
+    other[10] ^= 1;
+    let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &other)]);
+    assert_eq!(
+        open_package(&z).unwrap_err(),
+        PackageError::HashMismatch("plugin.wasm".into())
+    );
+}
+
+#[test]
+fn reserved_id() {
+    let m = manifest(
+        "org.dhruva.x",
+        "X",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert_eq!(
+        open_package(&pkg_with_manifest(&m)).unwrap_err(),
+        PackageError::ReservedId("org.dhruva.x".into())
+    );
+}
+
+#[test]
+fn reserved_name() {
+    for name in ["Weather routing", "weather  ROUTING", " Weather "] {
+        let m = manifest(
+            "org.example.x",
+            name,
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT)],
+        );
+        assert!(
+            matches!(
+                open_package(&pkg_with_manifest(&m)),
+                Err(PackageError::ReservedId(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn api_too_new() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "9.0.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert_eq!(
+        open_package(&pkg_with_manifest(&m)).unwrap_err(),
+        PackageError::ApiTooNew("9.0.0".parse().unwrap())
+    );
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.2.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert!(matches!(
+        open_package(&pkg_with_manifest(&m)),
+        Err(PackageError::ApiTooNew(_))
+    ));
+}
+
+#[test]
+fn bad_manifests() {
+    let ok = |extra: &str, id: &str, ver: &str, lic: &str| {
+        manifest_with(
+            id,
+            "A",
+            ver,
+            "0.1.0",
+            lic,
+            extra,
+            &[("plugin.wasm", COMPONENT)],
+        )
+    };
+    let cases = [
+        ok("", "Not An Id", "1.0.0", "MIT"),
+        ok("", "x", "1.0.0", "MIT"),
+        ok("", "org.example.a", "one", "MIT"),
+        ok("", "org.example.a", "1.0.0", "MIT AND"),
+        ok("", "org.example.a", "1.0.0", ""),
+        ok(
+            "[permissions]\nteleport = \"x\"\n",
+            "org.example.a",
+            "1.0.0",
+            "MIT",
+        ),
+        ok(
+            "[permissions]\nposition = \"\"\n",
+            "org.example.a",
+            "1.0.0",
+            "MIT",
+        ),
+        // network host without the network permission, and the reverse
+        ok(
+            "[network]\nhosts = [\"a.example.org\"]\n",
+            "org.example.a",
+            "1.0.0",
+            "MIT",
+        ),
+        ok(
+            "[permissions]\nnetwork = \"x\"\n",
+            "org.example.a",
+            "1.0.0",
+            "MIT",
+        ),
+        ok("memory_mib = 0\n", "org.example.a", "1.0.0", "MIT"),
+        ok("memory_mib = 2000\n", "org.example.a", "1.0.0", "MIT"),
+        ok("storage_mib = 5000\n", "org.example.a", "1.0.0", "MIT"),
+        ok("unknown_key = 1\n", "org.example.a", "1.0.0", "MIT"),
+        "this is = not [ toml".to_string(),
+        String::new(),
+    ];
+    for (i, c) in cases.iter().enumerate() {
+        match open_package(&pkg_with_manifest(c)) {
+            Err(PackageError::BadManifest(_)) => {}
+            other => panic!("case {i}: {other:?}\n{c}"),
+        }
+    }
+    // A non-proprietary licence needs a source.
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    )
+    .replace("source = \"https://example.org/p\"\n", "");
+    assert!(matches!(
+        open_package(&pkg_with_manifest(&m)),
+        Err(PackageError::BadManifest(_))
+    ));
+    let m = manifest_with(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        "LicenseRef-Proprietary",
+        "",
+        &[("plugin.wasm", COMPONENT)],
+    )
+    .replace("source = \"https://example.org/p\"\n", "");
+    assert!(open_package(&pkg_with_manifest(&m)).is_ok());
+}
+
+#[test]
+fn huge_manifest_is_refused() {
+    let mut m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    m.push_str(&"# padding padding padding padding\n".repeat(40_000));
+    assert!(m.len() > 1024 * 1024);
+    assert!(open_package(&pkg_with_manifest(&m)).is_err());
+}
+
+#[test]
+fn deep_toml_is_an_error_not_a_stack_overflow() {
+    for body in [
+        format!("a = {}1{}\n", "[".repeat(100_000), "]".repeat(100_000)),
+        format!("a = {}1{}\n", "{ b = ".repeat(50_000), "}".repeat(50_000)),
+        format!("[{}]\n", "a.".repeat(50_000) + "a"),
+    ] {
+        assert!(body.len() < 1024 * 1024);
+        assert!(open_package(&pkg_with_manifest(&body)).is_err());
+    }
+}
+
+#[test]
+fn not_a_plugin_wasm() {
+    for bad in [
+        CORE_MODULE,
+        b"not wasm at all".as_slice(),
+        b"\0asm".as_slice(),
+        b"".as_slice(),
+    ] {
+        let m = manifest(
+            "org.example.a",
+            "A",
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", bad)],
+        );
+        let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", bad)]);
+        assert_eq!(open_package(&z).unwrap_err(), PackageError::NotAPluginWasm);
+    }
+}
+
+#[test]
+fn signed_package_verifies() {
+    for prehash in [true, false] {
+        let sk = key(5);
+        let p = open_package(&signed("org.example.a", "1.0.0", &sk, prehash)).unwrap();
+        assert_eq!(
+            verify(&p).unwrap(),
+            Signature::Signed {
+                key: *sk.verifying_key().as_bytes()
+            }
+        );
+    }
+}
+
+#[test]
+fn unsigned_package_is_unsigned() {
+    let p = open_package(&good("org.example.a", "1.0.0")).unwrap();
+    assert_eq!(verify(&p).unwrap(), Signature::Unsigned);
+}
+
+#[test]
+fn flipped_signature_byte_is_refused() {
+    let sk = key(5);
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (sig, pubf) = minisign(&sk, m.as_bytes(), true);
+    let lines: Vec<&str> = sig.lines().collect();
+    // Flip a byte in the signature itself, in the decoded form, and also
+    // in the global signature and in the trusted comment.
+    let mut raw = b64.decode(lines[1]).unwrap();
+    raw[20] ^= 1;
+    let s1 = format!(
+        "{}\n{}\n{}\n{}\n",
+        lines[0],
+        b64.encode(&raw),
+        lines[2],
+        lines[3]
+    );
+    let mut graw = b64.decode(lines[3]).unwrap();
+    graw[3] ^= 1;
+    let s2 = format!(
+        "{}\n{}\n{}\n{}\n",
+        lines[0],
+        lines[1],
+        lines[2],
+        b64.encode(&graw)
+    );
+    let s3 = format!("{}\n{}\n{}x\n{}\n", lines[0], lines[1], lines[2], lines[3]);
+    // A different key's public file.
+    let (_, other_pub) = minisign(&key(6), m.as_bytes(), true);
+    for (s, p) in [
+        (s1, pubf.clone()),
+        (s2, pubf.clone()),
+        (s3, pubf.clone()),
+        (sig.clone(), other_pub),
+        ("garbage".to_string(), pubf.clone()),
+        (sig.clone(), "garbage".to_string()),
+    ] {
+        let z = zip_of(&[
+            ("plugin.toml", m.as_bytes()),
+            ("plugin.wasm", COMPONENT),
+            ("plugin.toml.minisig", s.as_bytes()),
+            ("plugin.toml.pub", p.as_bytes()),
+        ]);
+        let pkg = open_package(&z).unwrap();
+        assert_eq!(verify(&pkg).unwrap_err(), PackageError::BadSignature);
+    }
+    // A signature without its public key, and the reverse.
+    for entries in [
+        vec![("plugin.toml.minisig", sig.as_bytes())],
+        vec![("plugin.toml.pub", pubf.as_bytes())],
+    ] {
+        let mut e = vec![("plugin.toml", m.as_bytes()), ("plugin.wasm", COMPONENT)];
+        e.extend(entries);
+        let pkg = open_package(&zip_of(&e)).unwrap();
+        assert_eq!(verify(&pkg).unwrap_err(), PackageError::BadSignature);
+    }
+}
+
+#[test]
+fn signature_over_another_manifest_is_refused() {
+    let sk = key(5);
+    let other = manifest(
+        "org.example.b",
+        "B",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let (sig, pubf) = minisign(&sk, other.as_bytes(), true);
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let z = zip_of(&[
+        ("plugin.toml", m.as_bytes()),
+        ("plugin.wasm", COMPONENT),
+        ("plugin.toml.minisig", sig.as_bytes()),
+        ("plugin.toml.pub", pubf.as_bytes()),
+    ]);
+    let pkg = open_package(&z).unwrap();
+    assert_eq!(verify(&pkg).unwrap_err(), PackageError::BadSignature);
+}
+
+fn installed(id: &str, version: &str, key: Option<[u8; 32]>) -> InstalledPlugin {
+    InstalledPlugin {
+        id: id.to_string(),
+        version: version.to_string(),
+        sha256: [0; 32],
+        key,
+        source: InstallSource::File,
+        on: true,
+        granted: vec![],
+        revoked: vec![],
+        memory_bytes: 1,
+        storage_bytes: 1,
+        licence: "MIT".into(),
+        host: HostKind::Gpl,
+        notices_muted: false,
+    }
+}
+
+fn manifest_of(id: &str, version: &str) -> dhruva_engine::plugins::package::Manifest {
+    open_package(&good(id, version)).unwrap().manifest
+}
+
+#[test]
+fn trust_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    let m = manifest_of("org.example.a", "1.0.0");
+    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::New);
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        Trust::New
+    );
+}
+
+#[test]
+fn trust_same_key_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&installed("org.example.a", "1.0.0", Some([1; 32])))
+        .unwrap();
+    s.set_trusted_key("org.example.a", [1; 32]).unwrap();
+    let m = manifest_of("org.example.a", "1.1.0");
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        Trust::SameKey
+    );
+}
+
+#[test]
+fn trust_different_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&installed("org.example.a", "1.0.0", Some([1; 32])))
+        .unwrap();
+    s.set_trusted_key("org.example.a", [1; 32]).unwrap();
+    let m = manifest_of("org.example.a", "1.1.0");
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [2; 32] }),
+        Trust::DifferentKey
+    );
+    // Dropping the signature of a signed plugin is also a change of author.
+    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::DifferentKey);
+}
+
+#[test]
+fn trust_key_survives_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&installed("org.example.a", "1.0.0", Some([1; 32])))
+        .unwrap();
+    s.set_trusted_key("org.example.a", [1; 32]).unwrap();
+    s.remove("org.example.a").unwrap();
+    let m = manifest_of("org.example.a", "0.5.0");
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        Trust::SameKey
+    );
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [2; 32] }),
+        Trust::DifferentKey
+    );
+}
+
+#[test]
+fn trust_unsigned_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&installed("org.example.a", "1.0.0", None))
+        .unwrap();
+    let m = manifest_of("org.example.a", "1.0.1");
+    assert_eq!(trust(&s, &m, &Signature::Unsigned), Trust::UnsignedUpdate);
+    // An unsigned plugin is not taken over by a signed file.
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        Trust::DifferentKey
+    );
+}
+
+#[test]
+fn trust_downgrade_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&installed("org.example.a", "2.0.0", Some([1; 32])))
+        .unwrap();
+    s.set_trusted_key("org.example.a", [1; 32]).unwrap();
+    for v in ["1.9.9", "2.0.0"] {
+        let m = manifest_of("org.example.a", v);
+        assert_eq!(
+            trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+            Trust::Downgrade,
+            "{v}"
+        );
+    }
+    let m = manifest_of("org.example.a", "2.0.1");
+    assert_eq!(
+        trust(&s, &m, &Signature::Signed { key: [1; 32] }),
+        Trust::SameKey
+    );
+}
+
+#[test]
+fn wildcard_on_public_suffix_refused() {
+    for bad in [
+        "*.com",
+        "*.co.uk",
+        "*.github.io",
+        "*.nosuchtld",
+        "*",
+        "*.",
+        "*.*.noaa.gov",
+        "a.*.noaa.gov",
+    ] {
+        assert!(
+            matches!(HostRule::parse(bad), Err(PackageError::BadManifest(_))),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        HostRule::parse("*.noaa.gov").unwrap(),
+        HostRule::Wildcard("noaa.gov".into())
+    );
+    assert_eq!(
+        HostRule::parse("*.example.co.uk").unwrap(),
+        HostRule::Wildcard("example.co.uk".into())
+    );
+    // The same through a package.
+    let extra = "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"*.com\"]\n";
+    let m = manifest_with(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        "MIT",
+        extra,
+        &[("plugin.wasm", COMPONENT)],
+    );
+    assert!(matches!(
+        open_package(&pkg_with_manifest(&m)),
+        Err(PackageError::BadManifest(_))
+    ));
+}
+
+#[test]
+fn host_rules() {
+    for bad in [
+        "",
+        "http://a.org",
+        "a.org:8080",
+        "a.org/x",
+        "a b.org",
+        "192.168.1.1",
+        "-a.org",
+        "a..org",
+        "[::1]",
+        "ex\u{e4}mple.org",
+    ] {
+        assert!(HostRule::parse(bad).is_err(), "{bad:?}");
+    }
+    let e = HostRule::parse("Api.Example.ORG").unwrap();
+    assert_eq!(e, HostRule::Exact("api.example.org".into()));
+    assert!(e.matches("api.example.org"));
+    assert!(e.matches("API.example.org"));
+    assert!(!e.matches("x.api.example.org"));
+    let w = HostRule::parse("*.noaa.gov").unwrap();
+    assert!(w.matches("www.noaa.gov"));
+    assert!(w.matches("a.b.noaa.gov"));
+    assert!(!w.matches("noaa.gov"));
+    assert!(!w.matches("evilnoaa.gov"));
+    assert!(!w.matches("noaa.gov.evil.org"));
+}
+
+#[test]
+fn licence_kinds() {
+    assert!(is_gpl_compatible("MIT"));
+    assert_eq!(host_kind("MIT"), HostKind::Gpl);
+    assert_eq!(host_kind("LicenseRef-Proprietary"), HostKind::Other);
+    for ok in [
+        "GPL-3.0-or-later",
+        "GPL-3.0-only",
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later",
+        "LGPL-3.0-only",
+        "AGPL-3.0-or-later",
+        "MIT",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "Apache-2.0",
+        "ISC",
+        "Zlib",
+        "MPL-2.0",
+        "Unlicense",
+        "0BSD",
+        "Apache-2.0 OR MIT",
+        "MIT OR LicenseRef-Proprietary",
+        "(MIT AND ISC) OR LicenseRef-X",
+        "GPL-3.0-or-later WITH GCC-exception-3.1",
+        "mit",
+        "GPL-3.0+",
+    ] {
+        assert!(is_gpl_compatible(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "LicenseRef-Proprietary",
+        "LicenseRef-Anything",
+        "Proprietary",
+        "MIT AND LicenseRef-Proprietary",
+        "GPL-2.0-only",
+        "CC-BY-NC-4.0",
+        "MIT OR",
+        "(MIT",
+        "MIT)",
+        "AND MIT",
+        "MIT MIT",
+        "WITH",
+    ] {
+        assert!(!is_gpl_compatible(bad), "{bad:?}");
+    }
+    // Hostile nesting does not overflow the stack.
+    let deep = format!("{}MIT{}", "(".repeat(100_000), ")".repeat(100_000));
+    assert!(!is_gpl_compatible(&deep));
+    assert!(!is_gpl_compatible(&"MIT OR ".repeat(100_000)));
+}
