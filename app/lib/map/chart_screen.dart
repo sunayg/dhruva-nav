@@ -514,9 +514,11 @@ class _ChartScreenState extends State<ChartScreen> {
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
         _reloadMarks();
+        _sayChangedFollowNote();
       case EngineEventKind.dataStore:
         setState(() => _dataStoreError = e.dataStore);
         if (e.dataStore == null) _reloadMarks();
+        _sayChangedFollowNote();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
     }
@@ -544,21 +546,47 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// The follow note last shown, so one note is shown once.
+  String? _lastFollowNote;
+
   /// The data file's one-off notice and the restored-follow note, as one
-  /// snackbar. Read once, after the first frame.
+  /// snackbar. Each is read on its own, so one failing read loses nothing.
   void _sayDataNotices() {
     if (!mounted) return;
     final lines = <String>[];
     try {
       final notice = widget.api.takeDataNotice();
       if (notice != null) lines.add(notice);
-      final note = widget.api.followNote();
-      if (note != null) lines.add(note);
-    } on BridgeError {
-      return;
+    } catch (e) {
+      debugPrint('Could not read the data notice: $e');
     }
+    final note = _readFollowNote();
+    if (note != null) lines.add(note);
     if (lines.isEmpty) return;
     _say(lines.join('\n'), duration: const Duration(seconds: 8));
+  }
+
+  /// The follow note if it is new (not the one last shown), else null.
+  String? _readFollowNote() {
+    String? note;
+    try {
+      note = widget.api.followNote();
+    } catch (e) {
+      debugPrint('Could not read the follow note: $e');
+      return null;
+    }
+    if (note == _lastFollowNote) return null;
+    _lastFollowNote = note;
+    return note;
+  }
+
+  /// The engine can change the note later (a start-up that finishes late,
+  /// a new data file): show it once when it changes.
+  void _sayChangedFollowNote() {
+    final note = _readFollowNote();
+    if (note != null && mounted) {
+      _say(note, duration: const Duration(seconds: 8));
+    }
   }
 
   Future<void> _startNewDataFile() async {
@@ -1259,8 +1287,6 @@ class _ChartScreenState extends State<ChartScreen> {
                   simulating: widget.api.simulating.value,
                   page: page!,
                   children: [
-                    if (_dataStoreError case final err?)
-                      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
                     if (widget.watch.soundMayBeOn)
                       SoundMayBeOnStrip(watch: widget.watch),
                     if (widget.gpsOff?.value case final why?)
@@ -1301,6 +1327,10 @@ class _ChartScreenState extends State<ChartScreen> {
                       ),
                     if (widget.watch.armed)
                       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
+                    // Last: under every safety strip, which keep priority. In the
+                    // side column it is reached by scrolling.
+                    if (_dataStoreError case final err?)
+                      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
                   ],
                 ),
                 child: Scaffold(

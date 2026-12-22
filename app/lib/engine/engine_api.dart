@@ -641,7 +641,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   DataStoreErrorDto? dataStoreError() => _engine.dataStoreError();
   @override
-  Future<void> startNewDataFile() async => _engine.startNewDataFile();
+  Future<void> startNewDataFile() => _engine.startNewDataFile();
   @override
   String? takeDataNotice() => _engine.takeDataNotice();
   @override

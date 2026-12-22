@@ -63,7 +63,7 @@ class DataStoreStrip extends StatelessWidget {
         width: double.infinity,
         constraints: BoxConstraints(minHeight: sizes.bannerMin),
         padding: EdgeInsets.symmetric(
-          vertical: short ? sizes.gapSmall : sizes.gap,
+          vertical: short ? 2 : sizes.gap,
           horizontal: sizes.gapLarge,
         ),
         decoration: BoxDecoration(
@@ -71,33 +71,71 @@ class DataStoreStrip extends StatelessWidget {
             bottom: BorderSide(color: colors.bannerText, width: 3),
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              error.message,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: colors.bannerText,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            if (error.canStartNew) ...[
-              SizedBox(height: sizes.gapSmall),
-              OutlinedButton(
-                key: const Key('dataStoreStartNew'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: colors.bannerText,
-                  side: BorderSide(color: colors.bannerText, width: 2),
-                  minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-                ),
-                onPressed: () => _ask(context),
-                child: const Text(buttonText),
-              ),
-            ],
-          ],
+        child: LayoutBuilder(
+          builder: (context, box) => short && box.maxWidth >= 560
+              ? _row(context, colors, sizes)
+              : _column(context, colors, sizes, short),
         ),
       ),
+    );
+  }
+
+  Widget _message(BuildContext context, DhruvaColors colors, bool short) {
+    final style = short
+        ? Theme.of(context).textTheme.bodyMedium
+        : Theme.of(context).textTheme.titleMedium;
+    return Text(
+      error.message,
+      style: style?.copyWith(
+        color: colors.bannerText,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+  }
+
+  Widget _button(BuildContext context, DhruvaColors colors, DhruvaSizes sizes) {
+    return OutlinedButton(
+      key: const Key('dataStoreStartNew'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: colors.bannerText,
+        side: BorderSide(color: colors.bannerText, width: 2),
+        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+      ),
+      onPressed: () => _ask(context),
+      child: const Text(buttonText),
+    );
+  }
+
+  /// Message, then the button under it.
+  Widget _column(
+    BuildContext context,
+    DhruvaColors colors,
+    DhruvaSizes sizes,
+    bool short,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _message(context, colors, short),
+        if (error.canStartNew) ...[
+          SizedBox(height: sizes.gapSmall),
+          _button(context, colors, sizes),
+        ],
+      ],
+    );
+  }
+
+  /// Short and wide screens: one row, so the strip takes the least height.
+  Widget _row(BuildContext context, DhruvaColors colors, DhruvaSizes sizes) {
+    return Row(
+      children: [
+        Expanded(child: _message(context, colors, true)),
+        if (error.canStartNew) ...[
+          SizedBox(width: sizes.gap),
+          _button(context, colors, sizes),
+        ],
+      ],
     );
   }
 }

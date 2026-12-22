@@ -353,7 +353,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// "Start a new data file": only while the file is damaged. The old
   /// file is kept as a `.bad` copy. Sends `DataStore` and `DataChanged`.
-  void startNewDataFile();
+  /// Not sync: it can wait seconds for the track writer.
+  Future<void> startNewDataFile();
 
   String startTrack({required String name});
 

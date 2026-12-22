@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'package:dhruva/app.dart';
+import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -9,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 
 const _broken = DataStoreErrorDto(
@@ -115,6 +117,22 @@ void main() {
     }
   }
 
+  for (final density in UiDensity.values) {
+    testWidgets('confirm_dialog_buttons_meet_the_tap_floor_${density.name}', (
+      tester,
+    ) async {
+      await pumpStrip(tester, _broken, () {}, density: density);
+      await tester.tap(find.text('Start a new data file'));
+      await tester.pumpAndSettle();
+      final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
+      for (final k in ['dataStoreCancel', 'dataStoreConfirm']) {
+        final size = tester.getSize(find.byKey(Key(k)));
+        expect(size.height, greaterThanOrEqualTo(floor), reason: k);
+        expect(size.width, greaterThanOrEqualTo(floor), reason: k);
+      }
+    });
+  }
+
   testWidgets('night_mode_has_no_white', (tester) async {
     await pumpStrip(tester, _broken, () {}, mode: ColourModeDto.night);
     bool white(Color c) => c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5;
@@ -213,5 +231,136 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets('a_changed_follow_note_is_shown_once_after_an_event', (
+      tester,
+    ) async {
+      api.followNoteText = 'Following Harbour run (restored)';
+      await pumpApp(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Route deleted'), findsNothing);
+
+      // The same note again: nothing.
+      api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Following Harbour run'), findsNothing);
+
+      // The engine changes the note: shown once.
+      api.followNoteText = 'Route deleted; following the saved copy';
+      api.setDataStoreError(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.text('Route deleted; following the saved copy'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Route deleted'), findsNothing);
+    });
+
+    testWidgets('a_failing_follow_note_keeps_the_data_notice', (tester) async {
+      api.dataNoticeText = 'Marks, routes and tracks file was missing.';
+      api.followNoteError = StateError('boom');
+      await pumpApp(tester);
+      expect(
+        find.textContaining('Marks, routes and tracks file was missing.'),
+        findsOneWidget,
+      );
+    });
+
+    for (final density in UiDensity.values) {
+      for (final linux in [false, true]) {
+        testWidgets('all_safety_strips_stay_with_the_data_strip_${density.name}'
+            '${linux ? '_as_linux' : ''}', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
+          final gps = ValueNotifier<String?>(null);
+          addTearDown(gps.dispose);
+          final player = FakeAlarmPlayer();
+          api.boat = true;
+          api.fix = const PositionFixDto(
+            pos: LatLonDto(lat: 15, lon: 73.8),
+            sogKn: 0,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          );
+          tester.view.physicalSize = const Size(800, 1200);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              gpsOff: gps,
+              alarmService: FakeAlarmService(),
+              alarmPlayer: player,
+              initialSize: density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          // Arm, drag, fail the stop three times, close anyway.
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Anchor'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('dropAnchorButton')));
+          await tester.pumpAndSettle();
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.dragging,
+              isAlarm: true,
+              distanceM: 87,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          player.failStop = StateError('player hung');
+          for (var i = 0; i < 3; i++) {
+            await tester.tap(find.byKey(const Key('stopAlarmButton')));
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.byKey(const Key('closeAlarmButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+
+          // Armed again (the Stop disarmed it).
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.watching,
+              isAlarm: false,
+              distanceM: 0,
+              bearingDeg: 0,
+            ),
+          );
+          gps.value = 'Location is off';
+          api.setDataStoreError(_broken);
+          tester.view.physicalSize = const Size(640, 360);
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          final sound = find.byKey(const Key('soundMayBeOnStrip'));
+          final gpsOff = find.byKey(const Key('gpsOffBanner'));
+          final data = find.byKey(const Key('dataStoreStrip'));
+          final anchorStrip = find.byType(AnchorStrip);
+          for (final f in [sound, gpsOff, data, anchorStrip]) {
+            expect(f, findsOneWidget);
+          }
+          // The data strip is below the safety strips.
+          final dataTop = tester.getTopLeft(data).dy;
+          for (final f in [sound, gpsOff, anchorStrip]) {
+            expect(dataTop, greaterThanOrEqualTo(tester.getBottomLeft(f).dy));
+          }
+        });
+      }
+    }
   });
 }

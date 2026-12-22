@@ -2214,7 +2214,7 @@ impl DhruvaEngine {
 
     /// "Start a new data file": only while the file is damaged. The old
     /// file is kept as a `.bad` copy. Sends `DataStore` and `DataChanged`.
-    #[frb(sync)]
+    /// Not sync: it can wait seconds for the track writer.
     pub fn start_new_data_file(&self) -> Result<(), BridgeError> {
         Ok(self.engine.start_new_data_file()?)
     }

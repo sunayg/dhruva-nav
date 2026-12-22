@@ -480,7 +480,9 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiDhruvaEngineSilenceMob({required DhruvaEngine that});
 
-  void crateApiDhruvaEngineStartNewDataFile({required DhruvaEngine that});
+  Future<void> crateApiDhruvaEngineStartNewDataFile({
+    required DhruvaEngine that,
+  });
 
   String crateApiDhruvaEngineStartTrack({
     required DhruvaEngine that,
@@ -3569,16 +3571,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineStartNewDataFile({required DhruvaEngine that}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+  Future<void> crateApiDhruvaEngineStartNewDataFile({
+    required DhruvaEngine that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 90)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 90,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -9595,7 +9604,8 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// "Start a new data file": only while the file is damaged. The old
   /// file is kept as a `.bad` copy. Sends `DataStore` and `DataChanged`.
-  void startNewDataFile() =>
+  /// Not sync: it can wait seconds for the track writer.
+  Future<void> startNewDataFile() =>
       RustLib.instance.api.crateApiDhruvaEngineStartNewDataFile(that: this);
 
   String startTrack({required String name}) => RustLib.instance.api

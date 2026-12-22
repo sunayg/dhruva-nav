@@ -1211,8 +1211,14 @@ class FakeEngineApi extends EngineApi {
     return t;
   }
 
+  /// If set, [followNote] throws it.
+  Object? followNoteError;
+
   @override
-  String? followNote() => followNoteText;
+  String? followNote() {
+    if (followNoteError != null) throw followNoteError!;
+    return followNoteText;
+  }
 
   /// Fails with [clearMobError] if set (the MOB then stays active). Else
   /// every mark with a position is saved, and the MOB goes inactive.
