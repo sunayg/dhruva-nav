@@ -41,8 +41,8 @@ void main() {
   });
   tearDown(() => api.close());
 
-  void expectInvalid(void Function() f) => expect(
-    f,
+  Future<void> expectInvalid(Future<void> Function() f) => expectLater(
+    f(),
     throwsA(
       isA<BridgeError>().having(
         (e) => e.kind,
@@ -53,12 +53,12 @@ void main() {
   );
 
   test('fake_matches_rules: delete active falls back to all charts', () async {
-    api.saveChartGroup(group('a', 'Coast'));
-    api.setActiveChartGroup('a');
+    await api.saveChartGroup(group('a', 'Coast'));
+    await api.setActiveChartGroup('a');
     expect(api.activeChartGroup(), 'a');
-    api.deleteChartGroup('a');
+    await api.deleteChartGroup('a');
     expect(api.activeChartGroup(), isNull);
-    expect(api.listChartGroups(), isEmpty);
+    expect(await api.listChartGroups(), isEmpty);
     await Future<void>.delayed(Duration.zero);
     expect(kinds, [
       EngineEventKind.chartsChanged,
@@ -66,38 +66,40 @@ void main() {
     ]);
   });
 
-  test('fake_matches_rules: names are checked', () {
-    api.saveChartGroup(group('a', 'Coast'));
-    expectInvalid(() => api.saveChartGroup(group('b', '  coast ')));
-    expectInvalid(() => api.saveChartGroup(group('b', '   ')));
-    api.saveChartGroup(group('a', ' COAST ')); // same id may keep its name
-    expect(api.listChartGroups().single.name, 'COAST');
+  test('fake_matches_rules: names are checked', () async {
+    await api.saveChartGroup(group('a', 'Coast'));
+    await expectInvalid(() => api.saveChartGroup(group('b', '  coast ')));
+    await expectInvalid(() => api.saveChartGroup(group('b', '   ')));
+    await api.saveChartGroup(
+      group('a', ' COAST '),
+    ); // same id may keep its name
+    expect((await api.listChartGroups()).single.name, 'COAST');
   });
 
   test('fake_matches_rules: detail range and events', () async {
     expect(api.chartDetail(), 0);
-    expectInvalid(() => api.setChartDetail(6));
-    expectInvalid(() => api.setChartDetail(-6));
-    api.setChartDetail(-5);
-    api.setChartDetail(5);
+    await expectInvalid(() => api.setChartDetail(6));
+    await expectInvalid(() => api.setChartDetail(-6));
+    await api.setChartDetail(-5);
+    await api.setChartDetail(5);
     expect(api.chartDetail(), 5);
     await Future<void>.delayed(Duration.zero);
     expect(kinds.length, 2);
   });
 
   test('fake_matches_rules: active group, hidden, covers', () async {
-    expectInvalid(() => api.setActiveChartGroup('nope'));
-    api.setActiveChartGroup(null);
-    expect(api.groupCovers('nope', 10, 10), isFalse);
+    await expectInvalid(() => api.setActiveChartGroup('nope'));
+    await api.setActiveChartGroup(null);
+    expect(await api.groupCovers('nope', 10, 10), isFalse);
     api.chartList = [chart('/c/a.kap', 0, 0, 20, 20)];
-    api.saveChartGroup(group('g', 'G', ['/c/']));
-    expect(api.groupCovers('g', 10, 10), isTrue);
-    expect(api.groupCovers(null, 10, 10), isTrue);
-    expect(api.groupCovers('g', 30, 10), isFalse);
-    api.setChartHidden('/c/./a.kap', true);
+    await api.saveChartGroup(group('g', 'G', ['/c/']));
+    expect(await api.groupCovers('g', 10, 10), isTrue);
+    expect(await api.groupCovers(null, 10, 10), isTrue);
+    expect(await api.groupCovers('g', 30, 10), isFalse);
+    await api.setChartHidden('/c/./a.kap', true);
     expect(api.hiddenCharts(), ['/c/a.kap']);
-    expect(api.groupCovers('g', 10, 10), isFalse);
-    api.setChartHidden('/c/a.kap', false);
+    expect(await api.groupCovers('g', 10, 10), isFalse);
+    await api.setChartHidden('/c/a.kap', false);
     expect(api.hiddenCharts(), isEmpty);
     await Future<void>.delayed(Duration.zero);
     expect(kinds, [
@@ -107,14 +109,14 @@ void main() {
     ]);
   });
 
-  test('fake_matches_rules: covers skips out-of-group and excluded', () {
+  test('fake_matches_rules: covers skips out-of-group and excluded', () async {
     api.chartList = [
       chart('/c/in/a.kap', 0, 0, 20, 20),
       chart('/c/out/b.kap', 0, 0, 20, 20),
     ];
-    api.saveChartGroup(group('g', 'G', ['/c/in']));
-    expect(api.groupCovers('g', 10, 10), isTrue);
-    api.saveChartGroup(
+    await api.saveChartGroup(group('g', 'G', ['/c/in']));
+    expect(await api.groupCovers('g', 10, 10), isTrue);
+    await api.saveChartGroup(
       ChartGroupDto(
         id: 'g',
         name: 'G',
@@ -123,20 +125,20 @@ void main() {
         ],
       ),
     );
-    expect(api.groupCovers('g', 10, 10), isFalse);
-    expect(api.groupCovers(null, 10, 10), isTrue);
+    expect(await api.groupCovers('g', 10, 10), isFalse);
+    expect(await api.groupCovers(null, 10, 10), isTrue);
   });
 
   test('fake_matches_rules: saving the active group emits', () async {
-    api.saveChartGroup(group('a', 'A'));
-    api.saveChartGroup(group('b', 'B'));
-    api.setActiveChartGroup('a');
+    await api.saveChartGroup(group('a', 'A'));
+    await api.saveChartGroup(group('b', 'B'));
+    await api.setActiveChartGroup('a');
     await Future<void>.delayed(Duration.zero);
     kinds.clear();
-    api.saveChartGroup(group('b', 'B2')); // not active: silent
+    await api.saveChartGroup(group('b', 'B2')); // not active: silent
     await Future<void>.delayed(Duration.zero);
     expect(kinds, isEmpty);
-    api.saveChartGroup(group('a', 'A2'));
+    await api.saveChartGroup(group('a', 'A2'));
     await Future<void>.delayed(Duration.zero);
     expect(kinds, [EngineEventKind.chartsChanged]);
   });
@@ -156,7 +158,7 @@ void main() {
 
   // R24: a cache miss builds on the bridge's worker thread, never on the
   // UI thread, so the call hands back a Future.
-  test('vector tile is fetched asynchronously', () {
+  test('vector tile is fetched asynchronously', () async {
     final EngineApi engine = api;
     final Object pending = engine.vectorTile(16, 0, 0, 1);
     expect(pending, isA<Future<Uint8List?>>());
@@ -254,11 +256,11 @@ void main() {
       s(2, 3, double.infinity),
       s(2, 3, 1000.5),
     ]) {
-      expectInvalid(() => api.setS52Settings(bad));
+      await expectInvalid(() => api.setS52Settings(bad));
     }
     await Future<void>.delayed(Duration.zero);
     expect(kinds, isEmpty);
-    api.setS52Settings(s(2, 10, 12));
+    await api.setS52Settings(s(2, 10, 12));
     expect(api.s52Settings(), s(2, 10, 12));
     await Future<void>.delayed(Duration.zero);
     expect(kinds, [EngineEventKind.chartsChanged]);
@@ -294,20 +296,20 @@ void main() {
     api.moveMobMark(id, const LatLonDto(lat: 1, lon: 2));
     expect(api.mobState().marks.single.pos, const LatLonDto(lat: 1, lon: 2));
     expect(() => api.setMobTarget('nope'), throwsA(isA<BridgeError>()));
-    final r = api.clearMob();
+    final r = await api.clearMob();
     expect(r.saved, 1);
     expect(api.mobState().active, isFalse);
     expect(api.mobCalls, contains('silenceMob'));
     expect(api.mobCalls.last, 'clearMob');
   });
 
-  test('fake mob: clearMobError makes clear fail and keeps the MOB', () {
+  test('fake mob: clearMobError makes clear fail and keeps the MOB', () async {
     api.markMob();
     api.clearMobError = BridgeError(
       kind: BridgeErrorKind.store,
       message: 'disk full',
     );
-    expect(() => api.clearMob(), throwsA(isA<BridgeError>()));
+    await expectLater(api.clearMob(), throwsA(isA<BridgeError>()));
     expect(api.mobState().active, isTrue);
   });
 
@@ -331,7 +333,7 @@ void main() {
     expect(got.single.mob, s);
   });
 
-  test('new ids differ', () {
+  test('new ids differ', () async {
     expect(api.newChartGroupId(), isNot(api.newChartGroupId()));
   });
 
@@ -430,7 +432,7 @@ void main() {
       );
     });
 
-    test('tides: a station day is a pair of UTC times', () {
+    test('tides: a station day is a pair of UTC times', () async {
       api.tideDay = const TideDayDto(startMs: 100, endMs: 90000100);
       final d = api.tideStationDay('builtin:xtide#7', 2026, 12, 20);
       expect(d.endMs - d.startMs, 90000000);
@@ -461,7 +463,7 @@ void main() {
     ];
   }
 
-  test('auto groups and Charts here come from the fixture folders', () {
+  test('auto groups and Charts here come from the fixture folders', () async {
     seed();
     expect(api.listAutoChartGroups().length, 3);
     api.chartsHereList = [
@@ -471,29 +473,32 @@ void main() {
     expect(api.calls, contains('chartsHere 8'));
   });
 
-  test('auto switch: off empties the list and drops an active auto', () {
+  test('auto switch: off empties the list and drops an active auto', () async {
     seed();
     expect(api.autoChartGroupsOn(), isTrue);
-    api.setActiveChartGroup('auto:/c/KAP');
+    await api.setActiveChartGroup('auto:/c/KAP');
     expect(api.activeChartGroup(), 'auto:/c/KAP');
-    api.setAutoChartGroupsOn(false);
+    await api.setAutoChartGroupsOn(false);
     expect(api.autoChartGroupsOn(), isFalse);
     expect(api.listAutoChartGroups(), isEmpty);
     expect(api.activeChartGroup(), isNull);
-    expectInvalid(() => api.setActiveChartGroup('auto:/c/KAP'));
+    await expectInvalid(() => api.setActiveChartGroup('auto:/c/KAP'));
   });
 
-  test('copy of an auto group is hand-made; an unknown id is invalid', () {
-    seed();
-    final copy = api.copyAutoChartGroup('auto:/c/KAP');
-    expect(copy.id, isNot(startsWith('auto:')));
-    expect(copy.name, 'KAP');
-    expect(api.listChartGroups().single.id, copy.id);
-    expect(api.copyAutoChartGroup('auto:/c/KAP').name, 'KAP 2');
-    expectInvalid(() => api.copyAutoChartGroup('auto:/nope'));
-  });
+  test(
+    'copy of an auto group is hand-made; an unknown id is invalid',
+    () async {
+      seed();
+      final copy = await api.copyAutoChartGroup('auto:/c/KAP');
+      expect(copy.id, isNot(startsWith('auto:')));
+      expect(copy.name, 'KAP');
+      expect((await api.listChartGroups()).single.id, copy.id);
+      expect((await api.copyAutoChartGroup('auto:/c/KAP')).name, 'KAP 2');
+      await expectInvalid(() => api.copyAutoChartGroup('auto:/nope'));
+    },
+  );
 
-  test('a notice is taken once', () {
+  test('a notice is taken once', () async {
     seed();
     api.notice = const GroupNoticeDto(kind: GroupNoticeKind.gone, name: 'KAP');
     expect(api.takeGroupNotice()?.name, 'KAP');

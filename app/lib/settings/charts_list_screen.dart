@@ -73,15 +73,16 @@ class _ChartsListScreenState extends State<ChartsListScreen> {
     }
   }
 
-  void _setShown(_Entry e, bool shown) {
+  Future<void> _setShown(_Entry e, bool shown) async {
     try {
-      _api.setChartHidden(e.chart.path, !shown);
+      await _api.setChartHidden(e.chart.path, !shown);
+      if (!mounted) return;
       setState(() {
         _hidden = {for (final p in _api.hiddenCharts()) normPath(p)};
         _error = null;
       });
     } catch (err) {
-      setState(() => _error = errorText(err));
+      if (mounted) setState(() => _error = errorText(err));
     }
   }
 

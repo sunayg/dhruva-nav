@@ -205,7 +205,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     );
     if (!ok || !mounted) return;
     await _run(() async {
-      widget.api.deleteRoute(r.id);
+      await widget.api.deleteRoute(r.id);
       widget.onRouteDeleted(r.id);
       await _reload();
     });
@@ -338,7 +338,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
                                 ),
                                 onPressed: () => _run(() async {
                                   final route = await widget.api.getRoute(r.id);
-                                  widget.api.activateRoute(r.id);
+                                  await widget.api.activateRoute(r.id);
                                   widget.onActivate(route);
                                 }),
                                 child: const Text('Activate'),

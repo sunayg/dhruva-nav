@@ -21,9 +21,9 @@ class _Api extends FakeEngineApi {
   List<ChartHereDto> base = [];
 
   @override
-  void setActiveChartGroup(String? id) {
+  Future<void> setActiveChartGroup(String? id) {
     setCalls.add(id);
-    super.setActiveChartGroup(id);
+    return super.setActiveChartGroup(id);
   }
 
   @override

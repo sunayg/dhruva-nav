@@ -97,7 +97,6 @@ class _ChartSheetState extends State<_ChartSheet> {
   void _read() {
     final api = widget.api;
     try {
-      _groups = api.listChartGroups();
       _auto = api.listAutoChartGroups();
       _anySwitched = api.anyChartSwitched();
       final b = widget.bounds;
@@ -114,19 +113,43 @@ class _ChartSheetState extends State<_ChartSheet> {
     } on BridgeError {
       // Keep what is shown.
     }
+    unawaited(_loadGroups());
   }
 
-  bool _covered(String? id) => _covers.putIfAbsent(id, () {
+  /// Bumped by every [_loadGroups]; an older load that finishes late is
+  /// dropped.
+  int _loadGen = 0;
+
+  /// The hand-made groups and where each covers the view come from the
+  /// data file, off the UI isolate. Until they arrive the sheet shows the
+  /// previous list, and a group counts as covering.
+  Future<void> _loadGroups() async {
+    final gen = ++_loadGen;
+    final api = widget.api;
     try {
-      return widget.api.groupCovers(
-        id,
-        widget.centre.latitude,
-        widget.centre.longitude,
-      );
+      final groups = await api.listChartGroups();
+      if (!mounted || gen != _loadGen) return;
+      setState(() => _groups = groups);
+      final ids = <String?>[null, for (final g in _groups) g.id];
+      ids.addAll([for (final g in _auto) g.id]);
+      final covers = await Future.wait([
+        for (final id in ids)
+          api
+              .groupCovers(id, widget.centre.latitude, widget.centre.longitude)
+              .then((c) => c, onError: (_) => true),
+      ]);
+      if (!mounted || gen != _loadGen) return;
+      setState(() {
+        for (var i = 0; i < ids.length; i++) {
+          _covers[ids[i]] = covers[i];
+        }
+      });
     } on BridgeError {
-      return true;
+      // Keep what is shown.
     }
-  });
+  }
+
+  bool _covered(String? id) => _covers[id] ?? true;
 
   void _toggle(String path, bool on) {
     try {

@@ -137,10 +137,10 @@ class _MarksScreenState extends State<MarksScreen> {
     );
     if (!ok || !mounted) return;
     try {
-      widget.api.deleteWaypoint(m.id);
+      await widget.api.deleteWaypoint(m.id);
       await _reload();
     } on BridgeError catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     }
   }
 

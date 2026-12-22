@@ -1648,14 +1648,12 @@ impl DhruvaEngine {
 
     /// Depths out of order, below 0, above 1000 m or not finite are
     /// invalidInput and change nothing.
-    #[frb(sync)]
     pub fn set_s52_settings(&self, s: S52SettingsDto) -> Result<(), BridgeError> {
         Ok(self.engine.set_s52_settings(s.into())?)
     }
 
     /// As set_s52_settings, from the user's "Save depths": the depths
     /// count as confirmed even when unchanged, clearing a restore error.
-    #[frb(sync)]
     pub fn save_s52_depths(&self, s: S52SettingsDto) -> Result<(), BridgeError> {
         Ok(self.engine.save_s52_depths(s.into())?)
     }
@@ -1737,7 +1735,6 @@ impl DhruvaEngine {
 
     // Chart groups and quilt settings.
 
-    #[frb(sync)]
     pub fn list_chart_groups(&self) -> Result<Vec<ChartGroupDto>, BridgeError> {
         Ok(self
             .engine
@@ -1748,12 +1745,10 @@ impl DhruvaEngine {
     }
 
     /// Insert or update by id. A blank or duplicate name is InvalidInput.
-    #[frb(sync)]
     pub fn save_chart_group(&self, g: ChartGroupDto) -> Result<(), BridgeError> {
         Ok(self.engine.save_chart_group(&g.into())?)
     }
 
-    #[frb(sync)]
     pub fn delete_chart_group(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.delete_chart_group(&id)?)
     }
@@ -1764,7 +1759,6 @@ impl DhruvaEngine {
     }
 
     /// `None` is all charts; an unknown id is InvalidInput.
-    #[frb(sync)]
     pub fn set_active_chart_group(&self, id: Option<String>) -> Result<(), BridgeError> {
         Ok(self.engine.set_active_chart_group(id.as_deref())?)
     }
@@ -1784,14 +1778,12 @@ impl DhruvaEngine {
         self.engine.auto_chart_groups_on()
     }
 
-    #[frb(sync)]
     pub fn set_auto_chart_groups_on(&self, on: bool) -> Result<(), BridgeError> {
         Ok(self.engine.set_auto_chart_groups_on(on)?)
     }
 
     /// Save a hand-made copy of an automatic group. An unknown id is
     /// InvalidInput.
-    #[frb(sync)]
     pub fn copy_auto_chart_group(&self, id: String) -> Result<ChartGroupDto, BridgeError> {
         Ok(self.engine.copy_auto_chart_group(&id)?.into())
     }
@@ -1862,7 +1854,6 @@ impl DhruvaEngine {
     }
 
     /// Outside -5..=5 is InvalidInput.
-    #[frb(sync)]
     pub fn set_chart_detail(&self, d: i8) -> Result<(), BridgeError> {
         Ok(self.engine.set_chart_detail(d)?)
     }
@@ -1876,7 +1867,6 @@ impl DhruvaEngine {
             .collect()
     }
 
-    #[frb(sync)]
     pub fn set_chart_hidden(&self, path: String, hidden: bool) -> Result<(), BridgeError> {
         Ok(self
             .engine
@@ -1885,7 +1875,6 @@ impl DhruvaEngine {
 
     /// Whether the group (all charts for `None`) has a visible chart
     /// covering the point; an unknown id covers nothing.
-    #[frb(sync)]
     pub fn group_covers(&self, id: Option<String>, lat: f64, lon: f64) -> bool {
         self.engine.group_covers(id.as_deref(), LatLon { lat, lon })
     }
@@ -1990,7 +1979,6 @@ impl DhruvaEngine {
 
     /// `Some`: a manual value, east positive, within 180 degrees
     /// (else `InvalidInput`). `None`: automatic.
-    #[frb(sync)]
     pub fn set_manual_variation(&self, var_deg: Option<f64>) -> Result<(), BridgeError> {
         let s = match var_deg {
             None => VariationSource::Auto,
@@ -2030,7 +2018,6 @@ impl DhruvaEngine {
 
     // Waypoints and routes.
 
-    #[frb(sync)]
     pub fn save_waypoint(&self, w: WaypointDto) -> Result<(), BridgeError> {
         Ok(self.engine.save_waypoint(&w.try_into()?)?)
     }
@@ -2105,12 +2092,10 @@ impl DhruvaEngine {
         Ok(MarkListDto::new(marks, total))
     }
 
-    #[frb(sync)]
     pub fn delete_waypoint(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.delete_waypoint(parse_id(&id)?)?)
     }
 
-    #[frb(sync)]
     pub fn save_route(&self, r: RouteDto) -> Result<(), BridgeError> {
         Ok(self.engine.save_route(&r.try_into()?)?)
     }
@@ -2131,12 +2116,10 @@ impl DhruvaEngine {
         })
     }
 
-    #[frb(sync)]
     pub fn delete_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.delete_route(parse_id(&id)?)?)
     }
 
-    #[frb(sync)]
     pub fn activate_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
@@ -2242,7 +2225,6 @@ impl DhruvaEngine {
         self.engine.mob_restore_error()
     }
 
-    #[frb(sync)]
     pub fn clear_mob(&self) -> Result<MobClearReportDto, BridgeError> {
         Ok(self.engine.clear_mob()?.into())
     }
@@ -2274,7 +2256,6 @@ impl DhruvaEngine {
 
     // Tracks.
 
-    #[frb(sync)]
     pub fn start_track(&self, name: String) -> Result<String, BridgeError> {
         Ok(self.engine.start_track(&name)?.to_string())
     }
@@ -3041,10 +3022,137 @@ mod tests {
     }
 
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("dhruva-api-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // Under TMPDIR; callers remove the folder.
+        let dir = tempfile::TempDir::new().unwrap().keep();
         let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false).unwrap();
         (e, dir)
+    }
+
+    /// Every call still marked `#[frb(sync)]` runs on the UI isolate, so it
+    /// must never wait on the main data file (issue #50).
+    fn run_sync_calls(e: &DhruvaEngine, mut check: impl FnMut(&str, &mut dyn FnMut())) {
+        let a = || LatLonDto {
+            lat: 10.0,
+            lon: 20.0,
+        };
+        macro_rules! call {
+            ($name:expr, $e:expr) => {
+                check($name, &mut || {
+                    let _ = $e;
+                })
+            };
+        }
+        call!("overlay_packs_on", e.overlay_packs_on());
+        call!("s52_colours", e.s52_colours(ColourModeDto::Day));
+        call!("s52_atlas", e.s52_atlas(ColourModeDto::Day));
+        call!("s52_symbols", e.s52_symbols());
+        call!("s52_settings", e.s52_settings());
+        call!("s52_restore_error", e.s52_restore_error());
+        call!("chart_dirs", e.chart_dirs());
+        call!("charts", e.charts());
+        call!("chart_errors", e.chart_errors());
+        call!("active_chart_group", e.active_chart_group());
+        call!("list_auto_chart_groups", e.list_auto_chart_groups());
+        call!("auto_chart_groups_on", e.auto_chart_groups_on());
+        call!("take_group_notice", e.take_group_notice());
+        call!(
+            "set_chart_on",
+            e.set_chart_on("/no/such/chart".into(), true, 10.0, 20.0)
+        );
+        call!("switch_all_back_on", e.switch_all_back_on());
+        call!("any_chart_switched", e.any_chart_switched());
+        call!(
+            "charts_here",
+            e.charts_here(10.0, 20.0, 9.0, 19.0, 11.0, 21.0, 8)
+        );
+        call!("chart_detail", e.chart_detail());
+        call!("hidden_charts", e.hidden_charts());
+        call!(
+            "push_fix",
+            e.push_fix(PositionFixDto {
+                pos: a(),
+                sog_kn: Some(1.0),
+                cog_deg: Some(90.0),
+                accuracy_m: Some(5.0),
+                time_ms: 1_700_000_000_000,
+                source: FixSourceDto::Device,
+            })
+        );
+        call!("set_simulator", e.set_simulator(None));
+        call!("last_fix", e.last_fix());
+        call!("boat_gps", e.boat_gps());
+        call!("set_boat_gps", e.set_boat_gps(true));
+        call!("variation_at", e.variation_at(10.0, 20.0));
+        call!(
+            "range_bearing",
+            e.range_bearing(
+                a(),
+                LatLonDto {
+                    lat: 11.0,
+                    lon: 21.0
+                }
+            )
+        );
+        call!("magnetic_bearing", e.magnetic_bearing(10.0, 20.0, 90.0));
+        call!("magnetic_model", e.magnetic_model());
+        call!("manual_variation", e.manual_variation());
+        call!("arm_anchor", e.arm_anchor(Some(a()), 30.0));
+        call!("anchor_state", e.anchor_state());
+        call!("anchor_restore_error", e.anchor_restore_error());
+        call!("anchor_config", e.anchor_config());
+        call!("disarm_anchor", e.disarm_anchor());
+        call!("mark_mob", e.mark_mob());
+        call!("silence_mob", e.silence_mob());
+        call!("set_mob_target", e.set_mob_target("none".into()));
+        call!("move_mob_mark", e.move_mob_mark("none".into(), a()));
+        call!("data_store_error", e.data_store_error());
+        call!("take_data_notice", e.take_data_notice());
+        call!("follow_note", e.follow_note());
+        call!("mob_state", e.mob_state());
+        call!("mob_restore_error", e.mob_restore_error());
+        call!("resume_suspended_route", e.resume_suspended_route());
+        call!("discard_suspended_route", e.discard_suspended_route());
+        call!("deactivate_route", e.deactivate_route());
+        call!("active_route_id", e.active_route_id());
+        call!("follow_status", e.follow_status());
+        call!("stop_track", e.stop_track());
+        call!("recording_track", e.recording_track());
+        call!("tide_sources", e.tide_sources());
+        call!("remove_tide_source", e.remove_tide_source("none".into()));
+        call!("move_tide_source", e.move_tide_source("none".into(), true));
+        call!(
+            "set_builtin_tides_enabled",
+            e.set_builtin_tides_enabled("none".into(), true)
+        );
+    }
+
+    #[test]
+    fn sync_calls_never_touch_the_main_file_on_the_calling_thread() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false).unwrap();
+        run_sync_calls(&e, |name, f| {
+            let before = dhruva_engine::Engine::main_ways_on_this_thread();
+            f();
+            let after = dhruva_engine::Engine::main_ways_on_this_thread();
+            assert_eq!(before, after, "sync call `{name}` took the main file");
+        });
+    }
+
+    /// Same check with the main file held by another connection: a call
+    /// that reached it would wait. Counted, not timed.
+    #[test]
+    fn sync_calls_skip_the_main_file_while_another_connection_holds_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false).unwrap();
+        let other = rusqlite::Connection::open(dir.path().join("dhruva.sqlite")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        run_sync_calls(&e, |name, f| {
+            let before = dhruva_engine::Engine::main_ways_on_this_thread();
+            f();
+            let after = dhruva_engine::Engine::main_ways_on_this_thread();
+            assert_eq!(before, after, "sync call `{name}` took the main file");
+        });
+        other.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]

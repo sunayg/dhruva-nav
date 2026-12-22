@@ -218,10 +218,12 @@ class FakeEngineApi extends EngineApi {
 
   /// Checks the depths as the engine does (`InvalidInput`).
   @override
-  void setS52Settings(S52SettingsDto s) => _saveS52(s, depthsConfirmed: false);
+  Future<void> setS52Settings(S52SettingsDto s) async =>
+      _saveS52(s, depthsConfirmed: false);
 
   @override
-  void saveS52Depths(S52SettingsDto s) => _saveS52(s, depthsConfirmed: true);
+  Future<void> saveS52Depths(S52SettingsDto s) async =>
+      _saveS52(s, depthsConfirmed: true);
 
   /// As the engine: a save that leaves the depths as they are does not
   /// clear a restore error unless it comes from "Save depths".
@@ -286,10 +288,10 @@ class FakeEngineApi extends EngineApi {
       emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
 
   @override
-  List<ChartGroupDto> listChartGroups() => List.of(groups);
+  Future<List<ChartGroupDto>> listChartGroups() async => List.of(groups);
 
   @override
-  void saveChartGroup(ChartGroupDto g) {
+  Future<void> saveChartGroup(ChartGroupDto g) async {
     final name = g.name.trim();
     if (name.isEmpty) throw _invalid('group name must not be blank');
     for (final o in groups) {
@@ -318,7 +320,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  void deleteChartGroup(String id) {
+  Future<void> deleteChartGroup(String id) async {
     groups.removeWhere((x) => x.id == id);
     if (activeGroup == id) {
       activeGroup = null;
@@ -330,7 +332,7 @@ class FakeEngineApi extends EngineApi {
   String? activeChartGroup() => activeGroup;
 
   @override
-  void setActiveChartGroup(String? id) {
+  Future<void> setActiveChartGroup(String? id) async {
     final auto = id != null && autoOn && autoGroups.any((g) => g.id == id);
     if (id != null && !auto && !groups.any((g) => g.id == id)) {
       throw _invalid('no chart group with id $id');
@@ -367,7 +369,7 @@ class FakeEngineApi extends EngineApi {
   bool autoChartGroupsOn() => autoOn;
 
   @override
-  void setAutoChartGroupsOn(bool on) {
+  Future<void> setAutoChartGroupsOn(bool on) async {
     autoOn = on;
     if (!on && activeGroup != null && activeGroup!.startsWith('auto:')) {
       activeGroup = null;
@@ -376,7 +378,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  ChartGroupDto copyAutoChartGroup(String id) {
+  Future<ChartGroupDto> copyAutoChartGroup(String id) async {
     final auto = autoGroups.where((g) => g.id == id).firstOrNull;
     if (auto == null) throw _invalid('no automatic chart group with id $id');
     final taken = {for (final g in groups) g.name.trim().toLowerCase()};
@@ -453,7 +455,7 @@ class FakeEngineApi extends EngineApi {
   int chartDetail() => detail;
 
   @override
-  void setChartDetail(int d) {
+  Future<void> setChartDetail(int d) async {
     if (d < -5 || d > 5) throw _invalid('chart detail $d is outside -5..=5');
     detail = d;
     _chartsChanged();
@@ -463,7 +465,7 @@ class FakeEngineApi extends EngineApi {
   List<String> hiddenCharts() => hidden.toList()..sort();
 
   @override
-  void setChartHidden(String path, bool h) {
+  Future<void> setChartHidden(String path, bool h) async {
     final p = _norm(path);
     if (h) {
       hidden.add(p);
@@ -474,7 +476,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  bool groupCovers(String? id, double lat, double lon) {
+  Future<bool> groupCovers(String? id, double lat, double lon) async {
     ChartGroupDto? g;
     if (id != null) {
       final i = groups.indexWhere((x) => x.id == id);
@@ -646,7 +648,7 @@ class FakeEngineApi extends EngineApi {
   @override
   double? manualVariation() => manual;
   @override
-  void setManualVariation(double? varDeg) {
+  Future<void> setManualVariation(double? varDeg) async {
     if (failSetManualVar != null) throw failSetManualVar!;
     manualVarSet.add(varDeg);
     manual = varDeg;
@@ -724,7 +726,7 @@ class FakeEngineApi extends EngineApi {
   final savedWaypoints = <WaypointDto>[];
   final deletedWaypoints = <String>[];
   @override
-  void saveWaypoint(WaypointDto w) {
+  Future<void> saveWaypoint(WaypointDto w) async {
     savedWaypoints.add(w);
     waypoints.removeWhere((x) => x.id == w.id);
     waypoints.add(w);
@@ -864,7 +866,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  void deleteWaypoint(String id) {
+  Future<void> deleteWaypoint(String id) async {
     deletedWaypoints.add(id);
     waypoints.removeWhere((x) => x.id == id);
   }
@@ -876,7 +878,7 @@ class FakeEngineApi extends EngineApi {
   final activated = <String>[];
   int deactivations = 0;
   @override
-  void saveRoute(RouteDto r) {
+  Future<void> saveRoute(RouteDto r) async {
     savedRoutes.add(r);
     routes[r.id] = r;
   }
@@ -913,7 +915,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  void deleteRoute(String id) {
+  Future<void> deleteRoute(String id) async {
     deletedRoutes.add(id);
     routes.remove(id);
     // Like the engine: deleting the followed route stops following it.
@@ -934,7 +936,7 @@ class FakeEngineApi extends EngineApi {
   BridgeError? failActivate;
   BridgeError? failListWaypoints;
   @override
-  void activateRoute(String id) {
+  Future<void> activateRoute(String id) async {
     if (failActivate != null) throw failActivate!;
     activated.add(id);
     activeId = id;
@@ -981,6 +983,9 @@ class FakeEngineApi extends EngineApi {
   /// The position of the last [moveMobMark] call.
   LatLonDto? movedMobTo;
   Object? clearMobError;
+
+  /// While set, [clearMob] waits for it to complete (a slow engine).
+  Completer<void>? clearMobGate;
 
   /// When set, [markMob] throws it (the engine cannot really fail here).
   Object? markMobError;
@@ -1223,8 +1228,11 @@ class FakeEngineApi extends EngineApi {
   /// Fails with [clearMobError] if set (the MOB then stays active). Else
   /// every mark with a position is saved, and the MOB goes inactive.
   @override
-  MobClearReportDto clearMob() {
+  Future<MobClearReportDto> clearMob() async {
     mobCalls.add('clearMob');
+    // A test can hold the call open to see the screen while it is pending.
+    final gate = clearMobGate;
+    if (gate != null) await gate.future;
     final err = clearMobError;
     if (err != null) throw err;
     final saved = mob.marks.where((m) => m.pos != null).length;
@@ -1258,7 +1266,7 @@ class FakeEngineApi extends EngineApi {
   void discardSuspendedRoute() => mobCalls.add('discardSuspendedRoute');
 
   @override
-  String startTrack(String name) {
+  Future<String> startTrack(String name) async {
     startedTracks.add(name);
     recording = 'rec${startedTracks.length}';
     return recording!;

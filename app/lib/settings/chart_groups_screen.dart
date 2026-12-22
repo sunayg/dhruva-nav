@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -29,24 +31,39 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
   @override
   void initState() {
     super.initState();
-    _reload();
+    unawaited(_reload());
   }
 
-  void _reload() {
+  /// Reads the groups off the UI isolate; the list shown stays as it is
+  /// until the new one arrives.
+  Future<void> _reload() async {
+    List<ChartGroupDto> groups = _groups;
+    List<ChartGroupDto> auto = _autoGroups;
+    bool autoOn = _autoOn;
+    String? error;
     try {
-      _groups = _api.listChartGroups();
-      _autoOn = _api.autoChartGroupsOn();
-      _autoGroups = _autoOn ? _api.listAutoChartGroups() : const [];
-      _error = null;
+      groups = await _api.listChartGroups();
+      autoOn = _api.autoChartGroupsOn();
+      auto = autoOn ? _api.listAutoChartGroups() : const [];
     } catch (e) {
-      _error = 'Could not read the chart groups: ${errorText(e)}';
+      error = 'Could not read the chart groups: ${errorText(e)}';
     }
+    if (!mounted) return;
+    setState(() {
+      _groups = groups;
+      _autoOn = autoOn;
+      _autoGroups = auto;
+      _error = error;
+    });
   }
 
   /// Saves [make] of the typed name; the engine's error, if any, in words.
-  String? _save(ChartGroupDto Function(String name) make, String name) {
+  Future<String?> _save(
+    ChartGroupDto Function(String name) make,
+    String name,
+  ) async {
     try {
-      _api.saveChartGroup(make(name));
+      await _api.saveChartGroup(make(name));
       return null;
     } catch (e) {
       return errorText(e);
@@ -65,7 +82,8 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       ),
     );
     if (!saved || !mounted) return;
-    setState(_reload);
+    await _reload();
+    if (!mounted) return;
     final group = _groups.where((g) => g.id == id).firstOrNull;
     if (group != null) await _edit(group);
   }
@@ -80,7 +98,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
         name,
       ),
     );
-    if (saved && mounted) setState(_reload);
+    if (saved && mounted) await _reload();
   }
 
   Future<void> _delete(ChartGroupDto g) async {
@@ -90,37 +108,36 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       body: 'The charts themselves are not deleted.',
     );
     if (!ok || !mounted) return;
-    setState(() {
-      try {
-        _api.deleteChartGroup(g.id);
-        _reload();
-      } catch (e) {
-        _error = errorText(e);
-      }
-    });
+    try {
+      await _api.deleteChartGroup(g.id);
+    } catch (e) {
+      if (mounted) setState(() => _error = errorText(e));
+      return;
+    }
+    await _reload();
   }
 
-  void _setAuto(bool on) {
-    setState(() {
-      try {
-        _api.setAutoChartGroupsOn(on);
-        _reload();
-      } catch (e) {
-        _error = errorText(e);
-      }
-    });
+  Future<void> _setAuto(bool on) async {
+    try {
+      await _api.setAutoChartGroupsOn(on);
+    } catch (e) {
+      if (mounted) setState(() => _error = errorText(e));
+      return;
+    }
+    await _reload();
   }
 
-  void _copy(ChartGroupDto g) {
+  Future<void> _copy(ChartGroupDto g) async {
     final messenger = ScaffoldMessenger.of(context);
     String message;
     try {
-      final copy = _api.copyAutoChartGroup(g.id);
+      final copy = await _api.copyAutoChartGroup(g.id);
       message = 'Copied to my groups as ${copy.name}';
     } catch (e) {
       message = errorText(e);
     }
-    setState(_reload);
+    if (!mounted) return;
+    unawaited(_reload());
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
@@ -132,7 +149,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
         builder: (_) => ChartGroupEditScreen(api: _api, group: g),
       ),
     );
-    if (mounted) setState(_reload);
+    if (mounted) await _reload();
   }
 
   @override
@@ -293,7 +310,7 @@ Future<bool> askGroupName(
   BuildContext context, {
   required String title,
   required String initial,
-  required String? Function(String name) save,
+  required Future<String?> Function(String name) save,
 }) async =>
     await showDialog<bool>(
       context: context,
@@ -312,7 +329,7 @@ class _GroupNameDialog extends StatefulWidget {
 
   final String title;
   final String initial;
-  final String? Function(String name) save;
+  final Future<String?> Function(String name) save;
 
   @override
   State<_GroupNameDialog> createState() => _GroupNameDialogState();
@@ -328,8 +345,14 @@ class _GroupNameDialogState extends State<_GroupNameDialog> {
     super.dispose();
   }
 
-  void _ok() {
-    final error = widget.save(_controller.text);
+  bool _saving = false;
+
+  Future<void> _ok() async {
+    if (_saving) return;
+    _saving = true;
+    final error = await widget.save(_controller.text);
+    _saving = false;
+    if (!mounted) return;
     if (error == null) {
       Navigator.of(context).pop(true);
     } else {

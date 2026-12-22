@@ -122,16 +122,22 @@ class RenderFitWidth extends RenderProxyBox {
 /// [child] in a scroll view that shows, while there is more below, a
 /// scroll bar and a "More below" cue at the bottom (a tap on it scrolls
 /// on). Only used where safety lines would otherwise not fit: nothing is
-/// ever cut, and the crew can see that there is more.
+/// ever cut, and the crew can see that there is more. Used for the strips
+/// beside the chart and, with [shrinkWrap], across the top.
 class ScrollWithCue extends StatefulWidget {
   const ScrollWithCue({
     super.key,
     required this.child,
     this.background,
     this.foreground,
+    this.shrinkWrap = false,
   });
 
   final Widget child;
+
+  /// Take only the height [child] needs (up to the room given) instead of
+  /// all of it. For strips across the top, above the chart.
+  final bool shrinkWrap;
 
   /// The cue's colours; the theme's primary and on-primary by default.
   final Color? background;
@@ -191,10 +197,17 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
             Scrollbar(
               controller: _scroll,
               thumbVisibility: _more,
-              child: SingleChildScrollView(
-                controller: _scroll,
-                child: widget.child,
-              ),
+              child: widget.shrinkWrap
+                  ? ListView(
+                      controller: _scroll,
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      children: [widget.child],
+                    )
+                  : SingleChildScrollView(
+                      controller: _scroll,
+                      child: widget.child,
+                    ),
             ),
             if (_more)
               Positioned(

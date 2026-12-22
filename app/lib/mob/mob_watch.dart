@@ -498,17 +498,27 @@ class MobWatch extends ChangeNotifier {
     _notify();
   }
 
+  /// A clear is under way. The engine can take seconds to answer when the
+  /// data file is busy, so the Clear control is off meanwhile.
+  bool clearing = false;
+
   /// Clear the MOB (saves its marks). Null, with [error] set, on failure:
-  /// the MOB stays active.
+  /// the MOB stays active. Null too, with nothing changed, while another
+  /// clear is under way.
   Future<MobClearReportDto?> clear() async {
+    if (clearing) return null;
+    clearing = true;
+    _notify();
     try {
-      final report = api.clearMob();
+      final report = await api.clearMob();
       error = null;
+      clearing = false;
       _readBack();
       _notify();
       return report;
     } catch (e) {
       error = 'Could not clear MOB: ${_errorText(e)}. It is still on.';
+      clearing = false;
       _notify();
       return null;
     }

@@ -557,6 +557,7 @@ dependencies = [
  "dhruva-s52",
  "dhruva-tides",
  "flutter_rust_bridge",
+ "rusqlite",
  "tempfile",
  "uuid",
 ]

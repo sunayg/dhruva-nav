@@ -74,12 +74,12 @@ abstract class EngineApi {
 
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput. Sends chartsChanged.
-  void setS52Settings(S52SettingsDto s);
+  Future<void> setS52Settings(S52SettingsDto s);
 
   /// [setS52Settings] from the user's "Save depths": the depths count as
   /// confirmed even when unchanged, which clears [s52RestoreError]. A
   /// plain [setS52Settings] that leaves the depths as they are does not.
-  void saveS52Depths(S52SettingsDto s);
+  Future<void> saveS52Depths(S52SettingsDto s);
 
   /// Why the S-52 settings saved before the last shutdown could not be
   /// read: the defaults are in use until the user saves. Null when fine.
@@ -95,28 +95,28 @@ abstract class EngineApi {
   );
 
   // Chart groups and quilt settings. Errors are BridgeError (invalidInput).
-  List<ChartGroupDto> listChartGroups();
+  Future<List<ChartGroupDto>> listChartGroups();
 
   /// Insert or update by id. A blank name, or one another group has
   /// (ignoring case and spaces at the ends), is invalidInput.
-  void saveChartGroup(ChartGroupDto g);
+  Future<void> saveChartGroup(ChartGroupDto g);
 
   /// Deleting the active group makes all charts active.
-  void deleteChartGroup(String id);
+  Future<void> deleteChartGroup(String id);
   String? activeChartGroup();
 
   /// Null is all charts; an unknown id is invalidInput.
-  void setActiveChartGroup(String? id);
+  Future<void> setActiveChartGroup(String? id);
 
   /// One automatic group per chart folder; empty with the switch off.
   List<ChartGroupDto> listAutoChartGroups();
   bool autoChartGroupsOn();
 
   /// Off while an auto group is active makes all charts active.
-  void setAutoChartGroupsOn(bool on);
+  Future<void> setAutoChartGroupsOn(bool on);
 
   /// Saves a hand-made copy; an unknown id is invalidInput.
-  ChartGroupDto copyAutoChartGroup(String id);
+  Future<ChartGroupDto> copyAutoChartGroup(String id);
 
   /// Why the active auto group was dropped; returned once.
   GroupNoticeDto? takeGroupNotice();
@@ -144,13 +144,13 @@ abstract class EngineApi {
 
   /// OpenCPN's chart zoom modifier, -5 to 5; outside that is invalidInput.
   int chartDetail();
-  void setChartDetail(int d);
+  Future<void> setChartDetail(int d);
   List<String> hiddenCharts();
-  void setChartHidden(String path, bool hidden);
+  Future<void> setChartHidden(String path, bool hidden);
 
   /// Whether a visible chart of the group (all charts for null) covers the
   /// point; an unknown id covers nothing.
-  bool groupCovers(String? id, double lat, double lon);
+  Future<bool> groupCovers(String? id, double lat, double lon);
 
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
@@ -188,7 +188,7 @@ abstract class EngineApi {
   double? manualVariation();
 
   /// East positive; null for automatic.
-  void setManualVariation(double? varDeg);
+  Future<void> setManualVariation(double? varDeg);
 
   // Anchor watch.
   void armAnchor(LatLonDto? at, double radiusM);
@@ -198,7 +198,7 @@ abstract class EngineApi {
   AnchorConfigDto? anchorConfig();
 
   // Waypoints and routes.
-  void saveWaypoint(WaypointDto w);
+  Future<void> saveWaypoint(WaypointDto w);
 
   /// What the chart draws for the marks in a box: every mark up to 300,
   /// clusters above that, grouped on cells [cellPx] wide at [zoom]. MOB
@@ -219,16 +219,16 @@ abstract class EngineApi {
   /// One page of marks by name (case-insensitive), with how many marks
   /// match [query] (a name search) in all.
   Future<MarkListDto> listMarksPage(int offset, int limit, {String? query});
-  void deleteWaypoint(String id);
-  void saveRoute(RouteDto r);
+  Future<void> deleteWaypoint(String id);
+  Future<void> saveRoute(RouteDto r);
 
   /// A route with its points. Async: a route can have 10,000 points.
   Future<RouteDto> getRoute(String id);
 
   /// One page of route summaries (no points) and the number of routes.
   Future<RouteListDto> listRoutesPage(int offset, int limit);
-  void deleteRoute(String id);
-  void activateRoute(String id);
+  Future<void> deleteRoute(String id);
+  Future<void> activateRoute(String id);
   void deactivateRoute();
   FollowStatusDto? followStatus();
   String? activeRouteId();
@@ -256,12 +256,12 @@ abstract class EngineApi {
 
   /// A note about a followed route that came back after a restart.
   String? followNote();
-  MobClearReportDto clearMob();
+  Future<MobClearReportDto> clearMob();
   void resumeSuspendedRoute();
   void discardSuspendedRoute();
 
   // Tracks.
-  String startTrack(String name);
+  Future<String> startTrack(String name);
   void stopTrack();
   String? recordingTrack();
   // These three are async: a track can have millions of points, and a
@@ -425,9 +425,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   S52SettingsDto s52Settings() => _engine.s52Settings();
   @override
-  void setS52Settings(S52SettingsDto s) => _engine.setS52Settings(s: s);
+  Future<void> setS52Settings(S52SettingsDto s) => _engine.setS52Settings(s: s);
   @override
-  void saveS52Depths(S52SettingsDto s) => _engine.saveS52Depths(s: s);
+  Future<void> saveS52Depths(S52SettingsDto s) => _engine.saveS52Depths(s: s);
   @override
   String? s52RestoreError() => _engine.s52RestoreError();
 
@@ -450,23 +450,25 @@ class BridgeEngineApi extends EngineApi {
   }
 
   @override
-  List<ChartGroupDto> listChartGroups() => _engine.listChartGroups();
+  Future<List<ChartGroupDto>> listChartGroups() => _engine.listChartGroups();
   @override
-  void saveChartGroup(ChartGroupDto g) => _engine.saveChartGroup(g: g);
+  Future<void> saveChartGroup(ChartGroupDto g) => _engine.saveChartGroup(g: g);
   @override
-  void deleteChartGroup(String id) => _engine.deleteChartGroup(id: id);
+  Future<void> deleteChartGroup(String id) => _engine.deleteChartGroup(id: id);
   @override
   String? activeChartGroup() => _engine.activeChartGroup();
   @override
-  void setActiveChartGroup(String? id) => _engine.setActiveChartGroup(id: id);
+  Future<void> setActiveChartGroup(String? id) =>
+      _engine.setActiveChartGroup(id: id);
   @override
   List<ChartGroupDto> listAutoChartGroups() => _engine.listAutoChartGroups();
   @override
   bool autoChartGroupsOn() => _engine.autoChartGroupsOn();
   @override
-  void setAutoChartGroupsOn(bool on) => _engine.setAutoChartGroupsOn(on_: on);
+  Future<void> setAutoChartGroupsOn(bool on) =>
+      _engine.setAutoChartGroupsOn(on_: on);
   @override
-  ChartGroupDto copyAutoChartGroup(String id) =>
+  Future<ChartGroupDto> copyAutoChartGroup(String id) =>
       _engine.copyAutoChartGroup(id: id);
   @override
   GroupNoticeDto? takeGroupNotice() => _engine.takeGroupNotice();
@@ -507,7 +509,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   int chartDetail() => _engine.chartDetail();
   @override
-  void setChartDetail(int d) {
+  Future<void> setChartDetail(int d) async {
     // The bridge sends an i8 and keeps only the low 8 bits, so 256 would
     // arrive as 0. Check here, as the engine does.
     if (d < -5 || d > 5) {
@@ -516,16 +518,16 @@ class BridgeEngineApi extends EngineApi {
         message: 'chart detail $d is outside -5..=5',
       );
     }
-    _engine.setChartDetail(d: d);
+    await _engine.setChartDetail(d: d);
   }
 
   @override
   List<String> hiddenCharts() => _engine.hiddenCharts();
   @override
-  void setChartHidden(String path, bool hidden) =>
+  Future<void> setChartHidden(String path, bool hidden) =>
       _engine.setChartHidden(path: path, hidden: hidden);
   @override
-  bool groupCovers(String? id, double lat, double lon) =>
+  Future<bool> groupCovers(String? id, double lat, double lon) =>
       _engine.groupCovers(id: id, lat: lat, lon: lon);
   @override
   String newChartGroupId() => rust.newChartGroupId();
@@ -569,7 +571,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   double? manualVariation() => _engine.manualVariation();
   @override
-  void setManualVariation(double? varDeg) =>
+  Future<void> setManualVariation(double? varDeg) =>
       _engine.setManualVariation(varDeg: varDeg);
 
   @override
@@ -585,7 +587,7 @@ class BridgeEngineApi extends EngineApi {
   AnchorConfigDto? anchorConfig() => _engine.anchorConfig();
 
   @override
-  void saveWaypoint(WaypointDto w) => _engine.saveWaypoint(w: w);
+  Future<void> saveWaypoint(WaypointDto w) => _engine.saveWaypoint(w: w);
   @override
   Future<MarksInViewDto> marksInView(
     double south,
@@ -606,18 +608,18 @@ class BridgeEngineApi extends EngineApi {
   Future<MarkListDto> listMarksPage(int offset, int limit, {String? query}) =>
       _engine.listMarksPage(offset: offset, limit: limit, query: query);
   @override
-  void deleteWaypoint(String id) => _engine.deleteWaypoint(id: id);
+  Future<void> deleteWaypoint(String id) => _engine.deleteWaypoint(id: id);
   @override
-  void saveRoute(RouteDto r) => _engine.saveRoute(r: r);
+  Future<void> saveRoute(RouteDto r) => _engine.saveRoute(r: r);
   @override
   Future<RouteDto> getRoute(String id) => _engine.getRoute(id: id);
   @override
   Future<RouteListDto> listRoutesPage(int offset, int limit) =>
       _engine.listRoutesPage(offset: offset, limit: limit);
   @override
-  void deleteRoute(String id) => _engine.deleteRoute(id: id);
+  Future<void> deleteRoute(String id) => _engine.deleteRoute(id: id);
   @override
-  void activateRoute(String id) => _engine.activateRoute(id: id);
+  Future<void> activateRoute(String id) => _engine.activateRoute(id: id);
   @override
   void deactivateRoute() => _engine.deactivateRoute();
   @override
@@ -647,14 +649,14 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? followNote() => _engine.followNote();
   @override
-  MobClearReportDto clearMob() => _engine.clearMob();
+  Future<MobClearReportDto> clearMob() => _engine.clearMob();
   @override
   void resumeSuspendedRoute() => _engine.resumeSuspendedRoute();
   @override
   void discardSuspendedRoute() => _engine.discardSuspendedRoute();
 
   @override
-  String startTrack(String name) => _engine.startTrack(name: name);
+  Future<String> startTrack(String name) => _engine.startTrack(name: name);
   @override
   void stopTrack() => _engine.stopTrack();
   @override

@@ -257,10 +257,14 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
     _changed = true;
   });
 
-  void _back() {
+  bool _saving = false;
+
+  Future<void> _back() async {
+    if (_saving) return;
     if (_changed) {
+      _saving = true;
       try {
-        _api.saveChartGroup(
+        await _api.saveChartGroup(
           ChartGroupDto(
             id: widget.group.id,
             name: widget.group.name,
@@ -268,11 +272,15 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
           ),
         );
       } catch (e) {
-        setState(() => _error = 'Could not save the group: ${errorText(e)}');
+        _saving = false;
+        if (mounted) {
+          setState(() => _error = 'Could not save the group: ${errorText(e)}');
+        }
         return;
       }
+      _saving = false;
     }
-    Navigator.of(context).pop();
+    if (mounted) Navigator.of(context).pop();
   }
 
   @override

@@ -83,22 +83,23 @@ class _MagneticSectionState extends State<MagneticSection> {
 
   bool get _isManual => _manualValue != null || _typing;
 
-  void _useAutomatic() {
+  Future<void> _useAutomatic() async {
     try {
-      _api.setManualVariation(null);
+      await _api.setManualVariation(null);
+      if (!mounted) return;
       setState(() {
         _manualValue = null;
         _typing = false;
         _varError = null;
       });
     } catch (e) {
-      setState(() => _varError = errorText(e));
+      if (mounted) setState(() => _varError = errorText(e));
     }
   }
 
   void _useManual() => setState(() => _typing = true);
 
-  void _setManual() {
+  Future<void> _setManual() async {
     final v = parseVariation(_manual.text);
     if (v == null) {
       setState(
@@ -108,7 +109,8 @@ class _MagneticSectionState extends State<MagneticSection> {
       return;
     }
     try {
-      _api.setManualVariation(v);
+      await _api.setManualVariation(v);
+      if (!mounted) return;
       setState(() {
         _manualValue = v;
         _typing = false;
@@ -116,7 +118,7 @@ class _MagneticSectionState extends State<MagneticSection> {
         _manual.text = _formatManual(v);
       });
     } catch (e) {
-      setState(() => _varError = errorText(e));
+      if (mounted) setState(() => _varError = errorText(e));
     }
   }
 

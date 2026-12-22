@@ -25,7 +25,7 @@ class RefusingApi extends FakeEngineApi {
   int attempts = 0;
 
   @override
-  void setS52Settings(S52SettingsDto s) {
+  Future<void> setS52Settings(S52SettingsDto s) async {
     attempts++;
     throw const BridgeError(
       kind: BridgeErrorKind.invalidInput,
@@ -34,7 +34,7 @@ class RefusingApi extends FakeEngineApi {
   }
 
   @override
-  void saveS52Depths(S52SettingsDto s) => setS52Settings(s);
+  Future<void> saveS52Depths(S52SettingsDto s) => setS52Settings(s);
 }
 
 const _shallow = Key('vectorShallowField');

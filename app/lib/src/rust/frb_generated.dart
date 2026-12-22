@@ -81,7 +81,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
-  void crateApiDhruvaEngineActivateRoute({
+  Future<void> crateApiDhruvaEngineActivateRoute({
     required DhruvaEngine that,
     required String id,
   });
@@ -136,7 +136,9 @@ abstract class RustLibApi extends BaseApi {
     required int z,
   });
 
-  MobClearReportDto crateApiDhruvaEngineClearMob({required DhruvaEngine that});
+  Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
+    required DhruvaEngine that,
+  });
 
   Future<List<LatLonDto>?> crateApiDhruvaEngineCm93AreaOutline({
     required DhruvaEngine that,
@@ -145,7 +147,7 @@ abstract class RustLibApi extends BaseApi {
     required double northM,
   });
 
-  ChartGroupDto crateApiDhruvaEngineCopyAutoChartGroup({
+  Future<ChartGroupDto> crateApiDhruvaEngineCopyAutoChartGroup({
     required DhruvaEngine that,
     required String id,
   });
@@ -156,12 +158,12 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiDhruvaEngineDeactivateRoute({required DhruvaEngine that});
 
-  void crateApiDhruvaEngineDeleteChartGroup({
+  Future<void> crateApiDhruvaEngineDeleteChartGroup({
     required DhruvaEngine that,
     required String id,
   });
 
-  void crateApiDhruvaEngineDeleteRoute({
+  Future<void> crateApiDhruvaEngineDeleteRoute({
     required DhruvaEngine that,
     required String id,
   });
@@ -171,7 +173,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
   });
 
-  void crateApiDhruvaEngineDeleteWaypoint({
+  Future<void> crateApiDhruvaEngineDeleteWaypoint({
     required DhruvaEngine that,
     required String id,
   });
@@ -222,7 +224,7 @@ abstract class RustLibApi extends BaseApi {
     required String path,
   });
 
-  bool crateApiDhruvaEngineGroupCovers({
+  Future<bool> crateApiDhruvaEngineGroupCovers({
     required DhruvaEngine that,
     String? id,
     required double lat,
@@ -237,7 +239,7 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
   });
 
-  List<ChartGroupDto> crateApiDhruvaEngineListChartGroups({
+  Future<List<ChartGroupDto>> crateApiDhruvaEngineListChartGroups({
     required DhruvaEngine that,
   });
 
@@ -386,32 +388,32 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
   });
 
-  void crateApiDhruvaEngineSaveChartGroup({
+  Future<void> crateApiDhruvaEngineSaveChartGroup({
     required DhruvaEngine that,
     required ChartGroupDto g,
   });
 
-  void crateApiDhruvaEngineSaveRoute({
+  Future<void> crateApiDhruvaEngineSaveRoute({
     required DhruvaEngine that,
     required RouteDto r,
   });
 
-  void crateApiDhruvaEngineSaveS52Depths({
+  Future<void> crateApiDhruvaEngineSaveS52Depths({
     required DhruvaEngine that,
     required S52SettingsDto s,
   });
 
-  void crateApiDhruvaEngineSaveWaypoint({
+  Future<void> crateApiDhruvaEngineSaveWaypoint({
     required DhruvaEngine that,
     required WaypointDto w,
   });
 
-  void crateApiDhruvaEngineSetActiveChartGroup({
+  Future<void> crateApiDhruvaEngineSetActiveChartGroup({
     required DhruvaEngine that,
     String? id,
   });
 
-  void crateApiDhruvaEngineSetAutoChartGroupsOn({
+  Future<void> crateApiDhruvaEngineSetAutoChartGroupsOn({
     required DhruvaEngine that,
     required bool on_,
   });
@@ -427,7 +429,7 @@ abstract class RustLibApi extends BaseApi {
     required bool on_,
   });
 
-  void crateApiDhruvaEngineSetChartDetail({
+  Future<void> crateApiDhruvaEngineSetChartDetail({
     required DhruvaEngine that,
     required int d,
   });
@@ -437,7 +439,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> dirs,
   });
 
-  void crateApiDhruvaEngineSetChartHidden({
+  Future<void> crateApiDhruvaEngineSetChartHidden({
     required DhruvaEngine that,
     required String path,
     required bool hidden,
@@ -458,7 +460,7 @@ abstract class RustLibApi extends BaseApi {
     required double northM,
   });
 
-  void crateApiDhruvaEngineSetManualVariation({
+  Future<void> crateApiDhruvaEngineSetManualVariation({
     required DhruvaEngine that,
     double? varDeg,
   });
@@ -468,7 +470,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
   });
 
-  void crateApiDhruvaEngineSetS52Settings({
+  Future<void> crateApiDhruvaEngineSetS52Settings({
     required DhruvaEngine that,
     required S52SettingsDto s,
   });
@@ -484,7 +486,7 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
   });
 
-  String crateApiDhruvaEngineStartTrack({
+  Future<String> crateApiDhruvaEngineStartTrack({
     required DhruvaEngine that,
     required String name,
   });
@@ -564,20 +566,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  void crateApiDhruvaEngineActivateRoute({
+  Future<void> crateApiDhruvaEngineActivateRoute({
     required DhruvaEngine that,
     required String id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 1,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1064,16 +1071,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  MobClearReportDto crateApiDhruvaEngineClearMob({required DhruvaEngine that}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+  Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
+    required DhruvaEngine that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_mob_clear_report_dto,
@@ -1135,20 +1149,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  ChartGroupDto crateApiDhruvaEngineCopyAutoChartGroup({
+  Future<ChartGroupDto> crateApiDhruvaEngineCopyAutoChartGroup({
     required DhruvaEngine that,
     required String id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_chart_group_dto,
@@ -1228,20 +1247,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineDeleteChartGroup({
+  Future<void> crateApiDhruvaEngineDeleteChartGroup({
     required DhruvaEngine that,
     required String id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 22,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1261,20 +1285,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineDeleteRoute({
+  Future<void> crateApiDhruvaEngineDeleteRoute({
     required DhruvaEngine that,
     required String id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1332,20 +1361,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineDeleteWaypoint({
+  Future<void> crateApiDhruvaEngineDeleteWaypoint({
     required DhruvaEngine that,
     required String id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 25,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1748,15 +1782,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  bool crateApiDhruvaEngineGroupCovers({
+  Future<bool> crateApiDhruvaEngineGroupCovers({
     required DhruvaEngine that,
     String? id,
     required double lat,
     required double lon,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
@@ -1765,7 +1799,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_String(id, serializer);
           sse_encode_f_64(lat, serializer);
           sse_encode_f_64(lon, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1874,18 +1913,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  List<ChartGroupDto> crateApiDhruvaEngineListChartGroups({
+  Future<List<ChartGroupDto>> crateApiDhruvaEngineListChartGroups({
     required DhruvaEngine that,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_chart_group_dto,
@@ -2957,20 +3001,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSaveChartGroup({
+  Future<void> crateApiDhruvaEngineSaveChartGroup({
     required DhruvaEngine that,
     required ChartGroupDto g,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_box_autoadd_chart_group_dto(g, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 72)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 72,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2990,20 +3039,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSaveRoute({
+  Future<void> crateApiDhruvaEngineSaveRoute({
     required DhruvaEngine that,
     required RouteDto r,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_box_autoadd_route_dto(r, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 73,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3023,20 +3077,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSaveS52Depths({
+  Future<void> crateApiDhruvaEngineSaveS52Depths({
     required DhruvaEngine that,
     required S52SettingsDto s,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_box_autoadd_s_52_settings_dto(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 74)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 74,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3056,20 +3115,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSaveWaypoint({
+  Future<void> crateApiDhruvaEngineSaveWaypoint({
     required DhruvaEngine that,
     required WaypointDto w,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_box_autoadd_waypoint_dto(w, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 75,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3089,20 +3153,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetActiveChartGroup({
+  Future<void> crateApiDhruvaEngineSetActiveChartGroup({
     required DhruvaEngine that,
     String? id,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_opt_String(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 76,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3122,20 +3191,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetAutoChartGroupsOn({
+  Future<void> crateApiDhruvaEngineSetAutoChartGroupsOn({
     required DhruvaEngine that,
     required bool on_,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_bool(on_, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 77)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 77,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3223,20 +3297,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetChartDetail({
+  Future<void> crateApiDhruvaEngineSetChartDetail({
     required DhruvaEngine that,
     required int d,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_i_8(d, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 80)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 80,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3294,14 +3373,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetChartHidden({
+  Future<void> crateApiDhruvaEngineSetChartHidden({
     required DhruvaEngine that,
     required String path,
     required bool hidden,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
@@ -3309,7 +3388,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(path, serializer);
           sse_encode_bool(hidden, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 82,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3410,20 +3494,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetManualVariation({
+  Future<void> crateApiDhruvaEngineSetManualVariation({
     required DhruvaEngine that,
     double? varDeg,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_opt_box_autoadd_f_64(varDeg, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 85)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 85,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3476,20 +3565,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiDhruvaEngineSetS52Settings({
+  Future<void> crateApiDhruvaEngineSetS52Settings({
     required DhruvaEngine that,
     required S52SettingsDto s,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_box_autoadd_s_52_settings_dto(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 87)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 87,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3607,20 +3701,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  String crateApiDhruvaEngineStartTrack({
+  Future<String> crateApiDhruvaEngineStartTrack({
     required DhruvaEngine that,
     required String name,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
             that,
             serializer,
           );
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 91)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 91,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -9092,7 +9191,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
         RustLib.instance.api.rust_arc_decrement_strong_count_DhruvaEnginePtr,
   );
 
-  void activateRoute({required String id}) => RustLib.instance.api
+  Future<void> activateRoute({required String id}) => RustLib.instance.api
       .crateApiDhruvaEngineActivateRoute(that: this, id: id);
 
   String? activeChartGroup() =>
@@ -9165,7 +9264,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     z: z,
   );
 
-  MobClearReportDto clearMob() =>
+  Future<MobClearReportDto> clearMob() =>
       RustLib.instance.api.crateApiDhruvaEngineClearMob(that: this);
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
@@ -9184,7 +9283,9 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// Save a hand-made copy of an automatic group. An unknown id is
   /// InvalidInput.
-  ChartGroupDto copyAutoChartGroup({required String id}) => RustLib.instance.api
+  Future<ChartGroupDto> copyAutoChartGroup({required String id}) => RustLib
+      .instance
+      .api
       .crateApiDhruvaEngineCopyAutoChartGroup(that: this, id: id);
 
   /// Why the main data file cannot be used, or `None` while it is open.
@@ -9194,16 +9295,16 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   void deactivateRoute() =>
       RustLib.instance.api.crateApiDhruvaEngineDeactivateRoute(that: this);
 
-  void deleteChartGroup({required String id}) => RustLib.instance.api
+  Future<void> deleteChartGroup({required String id}) => RustLib.instance.api
       .crateApiDhruvaEngineDeleteChartGroup(that: this, id: id);
 
-  void deleteRoute({required String id}) =>
+  Future<void> deleteRoute({required String id}) =>
       RustLib.instance.api.crateApiDhruvaEngineDeleteRoute(that: this, id: id);
 
   Future<void> deleteTrack({required String id}) =>
       RustLib.instance.api.crateApiDhruvaEngineDeleteTrack(that: this, id: id);
 
-  void deleteWaypoint({required String id}) => RustLib.instance.api
+  Future<void> deleteWaypoint({required String id}) => RustLib.instance.api
       .crateApiDhruvaEngineDeleteWaypoint(that: this, id: id);
 
   void disarmAnchor() =>
@@ -9269,13 +9370,16 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// Whether the group (all charts for `None`) has a visible chart
   /// covering the point; an unknown id covers nothing.
-  bool groupCovers({String? id, required double lat, required double lon}) =>
-      RustLib.instance.api.crateApiDhruvaEngineGroupCovers(
-        that: this,
-        id: id,
-        lat: lat,
-        lon: lon,
-      );
+  Future<bool> groupCovers({
+    String? id,
+    required double lat,
+    required double lon,
+  }) => RustLib.instance.api.crateApiDhruvaEngineGroupCovers(
+    that: this,
+    id: id,
+    lat: lat,
+    lon: lon,
+  );
 
   List<String> hiddenCharts() =>
       RustLib.instance.api.crateApiDhruvaEngineHiddenCharts(that: this);
@@ -9287,7 +9391,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   List<ChartGroupDto> listAutoChartGroups() =>
       RustLib.instance.api.crateApiDhruvaEngineListAutoChartGroups(that: this);
 
-  List<ChartGroupDto> listChartGroups() =>
+  Future<List<ChartGroupDto>> listChartGroups() =>
       RustLib.instance.api.crateApiDhruvaEngineListChartGroups(that: this);
 
   /// One page of marks sorted by name, and how many marks match `query`
@@ -9505,25 +9609,25 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
       RustLib.instance.api.crateApiDhruvaEngineS52Symbols(that: this);
 
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
-  void saveChartGroup({required ChartGroupDto g}) =>
+  Future<void> saveChartGroup({required ChartGroupDto g}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveChartGroup(that: this, g: g);
 
-  void saveRoute({required RouteDto r}) =>
+  Future<void> saveRoute({required RouteDto r}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveRoute(that: this, r: r);
 
   /// As set_s52_settings, from the user's "Save depths": the depths
   /// count as confirmed even when unchanged, clearing a restore error.
-  void saveS52Depths({required S52SettingsDto s}) =>
+  Future<void> saveS52Depths({required S52SettingsDto s}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveS52Depths(that: this, s: s);
 
-  void saveWaypoint({required WaypointDto w}) =>
+  Future<void> saveWaypoint({required WaypointDto w}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveWaypoint(that: this, w: w);
 
   /// `None` is all charts; an unknown id is InvalidInput.
-  void setActiveChartGroup({String? id}) => RustLib.instance.api
+  Future<void> setActiveChartGroup({String? id}) => RustLib.instance.api
       .crateApiDhruvaEngineSetActiveChartGroup(that: this, id: id);
 
-  void setAutoChartGroupsOn({required bool on_}) => RustLib.instance.api
+  Future<void> setAutoChartGroupsOn({required bool on_}) => RustLib.instance.api
       .crateApiDhruvaEngineSetAutoChartGroupsOn(that: this, on_: on_);
 
   void setBoatGps({required bool v}) =>
@@ -9537,7 +9641,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
       );
 
   /// Outside -5..=5 is InvalidInput.
-  void setChartDetail({required int d}) =>
+  Future<void> setChartDetail({required int d}) =>
       RustLib.instance.api.crateApiDhruvaEngineSetChartDetail(that: this, d: d);
 
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs}) =>
@@ -9546,7 +9650,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
         dirs: dirs,
       );
 
-  void setChartHidden({required String path, required bool hidden}) =>
+  Future<void> setChartHidden({required String path, required bool hidden}) =>
       RustLib.instance.api.crateApiDhruvaEngineSetChartHidden(
         that: this,
         path: path,
@@ -9582,7 +9686,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
-  void setManualVariation({double? varDeg}) => RustLib.instance.api
+  Future<void> setManualVariation({double? varDeg}) => RustLib.instance.api
       .crateApiDhruvaEngineSetManualVariation(that: this, varDeg: varDeg);
 
   void setMobTarget({required String id}) =>
@@ -9590,7 +9694,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
-  void setS52Settings({required S52SettingsDto s}) =>
+  Future<void> setS52Settings({required S52SettingsDto s}) =>
       RustLib.instance.api.crateApiDhruvaEngineSetS52Settings(that: this, s: s);
 
   /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
@@ -9608,7 +9712,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   Future<void> startNewDataFile() =>
       RustLib.instance.api.crateApiDhruvaEngineStartNewDataFile(that: this);
 
-  String startTrack({required String name}) => RustLib.instance.api
+  Future<String> startTrack({required String name}) => RustLib.instance.api
       .crateApiDhruvaEngineStartTrack(that: this, name: name);
 
   void stopTrack() =>

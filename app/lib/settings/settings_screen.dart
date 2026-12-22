@@ -281,12 +281,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       Navigator.of(context)
           .push(MaterialPageRoute<void>(builder: (_) => page()));
 
-  void _setDetail(double v) {
+  Future<void> _setDetail(double v) async {
     try {
-      _api.setChartDetail(v.round());
-      setState(() => _detailError = null);
+      await _api.setChartDetail(v.round());
+      if (mounted) setState(() => _detailError = null);
     } catch (e) {
-      setState(() => _detailError = errorText(e));
+      if (mounted) setState(() => _detailError = errorText(e));
     }
   }
 

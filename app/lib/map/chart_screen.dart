@@ -193,7 +193,17 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The automatic groups, one per chart folder, after the hand-made ones.
   List<ChartGroupDto> _autoGroups = const [];
-  String? _activeGroup;
+
+  /// The engine's active group id as last read.
+  String? _activeRaw;
+  bool _groupsLoaded = false;
+
+  /// The active group; none when it no longer exists. Until the hand-made
+  /// groups have arrived the engine's answer is trusted.
+  String? get _activeGroup =>
+      !_groupsLoaded || _allGroups.any((g) => g.id == _activeRaw)
+      ? _activeRaw
+      : null;
 
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
@@ -272,15 +282,31 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The groups and the active one as the engine has them now. A group
   /// that no longer exists is not active.
   void _readGroups() {
+    unawaited(_loadGroups());
     try {
-      _groups = widget.api.listChartGroups();
       _autoGroups = widget.api.listAutoChartGroups();
       final active = widget.api.activeChartGroup();
-      _activeGroup = _allGroups.any((g) => g.id == active) ? active : null;
+      _activeRaw = active;
       _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
     }
+  }
+
+  /// The hand-made groups come off the UI isolate (they are read from the
+  /// data file): until they arrive the previous list stays shown.
+  Future<void> _loadGroups() async {
+    final List<ChartGroupDto> groups;
+    try {
+      groups = await widget.api.listChartGroups();
+    } on BridgeError {
+      return; // Keep what is shown.
+    }
+    if (!mounted) return;
+    setState(() {
+      _groups = groups;
+      _groupsLoaded = true;
+    });
   }
 
   /// The hand-made groups, then the automatic ones: the order of the sheet
@@ -323,7 +349,7 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     if (mounted) setState(_readGroups);
     if (choice == null || !mounted) return;
-    _switchGroup(choice == allChartsChoice ? null : choice);
+    await _switchGroup(choice == allChartsChoice ? null : choice);
   }
 
   /// Why the active automatic group was dropped, once per notice.
@@ -343,27 +369,29 @@ class _ChartScreenState extends State<ChartScreen> {
     });
   }
 
-  void _switchGroup(String? id) {
+  Future<void> _switchGroup(String? id) async {
     if (id == _activeGroup) return;
     try {
-      widget.api.setActiveChartGroup(id);
+      await widget.api.setActiveChartGroup(id);
     } on BridgeError catch (e) {
+      if (!mounted) return;
       // E.g. the group was deleted meanwhile: show what the engine has.
       setState(_readGroups);
       _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
       return;
     }
+    if (!mounted) return;
     setState(_readGroups);
     final at = _mapReady
         ? _map.camera.center
         : (_fix == null ? ChartScreen.home : toLatLng(_fix!.pos));
     bool covered;
     try {
-      covered = widget.api.groupCovers(id, at.latitude, at.longitude);
+      covered = await widget.api.groupCovers(id, at.latitude, at.longitude);
     } on BridgeError {
       return;
     }
-    if (!covered) {
+    if (!covered && mounted) {
       _say(
         'No charts in $_groupName cover this area',
         duration: const Duration(seconds: 4),
@@ -414,7 +442,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     final all = _allGroups;
     if (n > all.length) return false;
-    _switchGroup(n == 0 ? null : all[n - 1].id);
+    unawaited(_switchGroup(n == 0 ? null : all[n - 1].id));
     return true;
   }
 
@@ -439,6 +467,20 @@ class _ChartScreenState extends State<ChartScreen> {
       return true;
     } on BridgeError catch (e) {
       _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      return false;
+    }
+  }
+
+  /// [_try] for a call that runs off the UI isolate. False also when the
+  /// screen went away meanwhile (nothing is shown then).
+  Future<bool> _tryAsync(Future<void> Function() action) async {
+    try {
+      await action();
+      return mounted;
+    } on BridgeError catch (e) {
+      if (mounted) {
+        _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      }
       return false;
     }
   }
@@ -651,7 +693,7 @@ class _ChartScreenState extends State<ChartScreen> {
       name: 'Mark ${marks + 1}',
       pos: LatLonDto(lat: at.latitude, lon: at.longitude),
     );
-    if (!_try(() => widget.api.saveWaypoint(mark))) return;
+    if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
     _reloadMarks();
     _say('${mark.name} dropped');
   }
@@ -826,7 +868,7 @@ class _ChartScreenState extends State<ChartScreen> {
       initial: mark.name,
     );
     if (name == null || name.trim().isEmpty || !mounted) return;
-    if (!_try(
+    if (!await _tryAsync(
       () => widget.api.saveWaypoint(
         WaypointDto(
           id: mark.id,
@@ -850,12 +892,12 @@ class _ChartScreenState extends State<ChartScreen> {
       body: '"${mark.name}" will be deleted.',
     );
     if (!ok || !mounted) return;
-    if (!_try(() => widget.api.deleteWaypoint(mark.id))) return;
+    if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) return;
     _reloadMarks();
   }
 
   /// A one-point route from the boat to [mark], activated at once.
-  void _goTo(WaypointDto mark) {
+  Future<void> _goTo(WaypointDto mark) async {
     if (_fix == null) {
       _say('No position yet');
       return;
@@ -865,10 +907,10 @@ class _ChartScreenState extends State<ChartScreen> {
       name: 'Go to ${mark.name}',
       points: [WaypointDto(id: newId(), name: mark.name, pos: mark.pos)],
     );
-    if (!_try(() => widget.api.saveRoute(route))) return;
-    if (!_try(() => widget.api.activateRoute(route.id))) {
+    if (!await _tryAsync(() => widget.api.saveRoute(route))) return;
+    if (!await _tryAsync(() => widget.api.activateRoute(route.id))) {
       // Do not leave a route the user never made in the list.
-      _try(() => widget.api.deleteRoute(route.id));
+      await _tryAsync(() => widget.api.deleteRoute(route.id));
       return;
     }
     setState(() => _activeRoute = route);
@@ -971,18 +1013,20 @@ class _ChartScreenState extends State<ChartScreen> {
     if (choice ?? false) edit.removeAt(i);
   }
 
-  void _finishEdit() {
+  Future<void> _finishEdit() async {
     final edit = _edit;
     if (edit == null) return;
     final route = edit.toRoute(DateTime.now());
-    if (!_try(() => widget.api.saveRoute(route))) return;
+    if (!await _tryAsync(() => widget.api.saveRoute(route))) return;
     // The engine follows its own copy of the route: after editing the
     // active route, hand it the new points.
     final wasActive = _activeRoute?.id == route.id;
     var stillActive = wasActive;
-    if (wasActive && !_try(() => widget.api.activateRoute(route.id))) {
+    if (wasActive &&
+        !await _tryAsync(() => widget.api.activateRoute(route.id))) {
       stillActive = false;
     }
+    if (!mounted) return;
     setState(() {
       _edit = null;
       if (wasActive) _activeRoute = stillActive ? route : null;
@@ -1053,12 +1097,14 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _toggleRecording() {
+  Future<void> _toggleRecording() async {
     if (_isRecording()) {
       if (_try(widget.api.stopTrack)) _say('Recording stopped');
     } else {
       final name = 'Track ${dateStamp(DateTime.now())}';
-      if (_try(() => widget.api.startTrack(name))) _say('Recording $name');
+      if (await _tryAsync(() => widget.api.startTrack(name))) {
+        _say('Recording $name');
+      }
     }
   }
 
@@ -1602,10 +1648,11 @@ class _SafetyStrips extends StatelessWidget {
   final Widget page;
 
   @override
-  Widget build(BuildContext context) =>
-      LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _build(context, box.maxWidth, box.maxHeight),
+  );
 
-  Widget _build(BuildContext context, double pageWidth) {
+  Widget _build(BuildContext context, double pageWidth, double pageHeight) {
     final beside = stripsBeside(context);
     final strips = [if (simulating) const SimulatorBanner(), ...children];
     final inset = SideStripsScope.maybeOf(context);
@@ -1639,16 +1686,26 @@ class _SafetyStrips extends StatelessWidget {
         ),
       );
     } else {
+      // On a short, narrow window the strips can be taller than the
+      // screen: they scroll, with a cue, and the last (the data-file
+      // strip, with its button) is reached by scrolling. Never cut.
       top = Material(
+        key: const Key('topStrips'),
         color: theme.scaffoldBackgroundColor,
-        child: SafeArea(
-          // The banner keeps clear of the status bar itself.
-          top: !simulating,
-          bottom: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: strips,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: pageHeight),
+          child: SafeArea(
+            // The banner keeps clear of the status bar itself.
+            top: !simulating,
+            bottom: false,
+            child: ScrollWithCue(
+              shrinkWrap: true,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: strips,
+              ),
+            ),
           ),
         ),
       );

@@ -414,7 +414,11 @@ class _MobScreenState extends State<MobScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _ClearButton(look: look, onHold: _askClear),
+              _ClearButton(
+                look: look,
+                busy: widget.mob.clearing,
+                onHold: _askClear,
+              ),
               Padding(
                 padding: EdgeInsets.only(top: look.sizes.gapSmall),
                 child: Text('Hold 1 s, then confirm', style: look.label),
@@ -432,44 +436,61 @@ class _MobScreenState extends State<MobScreen> {
 
 /// Clear MOB: small, filled by a 1 s hold; a dialog follows.
 class _ClearButton extends StatelessWidget {
-  const _ClearButton({required this.look, required this.onHold});
+  const _ClearButton({
+    required this.look,
+    required this.onHold,
+    required this.busy,
+  });
 
   final _Look look;
   final VoidCallback onHold;
 
-  @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: 'Clear MOB: hold 1 s',
-    onLongPress: onHold,
-    excludeSemantics: true,
-    child: HoldDetector(
-      onHold: onHold,
-      builder: (context, ring) => AnimatedBuilder(
-        animation: ring,
-        builder: (context, _) => Container(
-          key: const Key('mobClearButton'),
-          constraints: BoxConstraints(
-            minWidth: look.sizes.buttonMinWidth * 2,
-            minHeight: look.sizes.smallButton,
-          ),
-          padding: EdgeInsets.symmetric(horizontal: look.sizes.gapLarge),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            border: Border.all(color: look.fg, width: look.sizes.noteBorder),
-            gradient: LinearGradient(
-              colors: [look.fg.withValues(alpha: 0.4), look.bg],
-              stops: [ring.value, ring.value],
-            ),
-          ),
-          child: Text(
-            'Clear MOB',
-            style: look.text.titleMedium!.copyWith(color: look.fg),
-          ),
-        ),
+  /// A clear is under way: the button is off, so it cannot be used twice.
+  final bool busy;
+
+  Widget _box(double fill, String label) => Container(
+    key: const Key('mobClearButton'),
+    constraints: BoxConstraints(
+      minWidth: look.sizes.buttonMinWidth * 2,
+      minHeight: look.sizes.smallButton,
+    ),
+    padding: EdgeInsets.symmetric(horizontal: look.sizes.gapLarge),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      border: Border.all(color: look.fg, width: look.sizes.noteBorder),
+      gradient: LinearGradient(
+        colors: [look.fg.withValues(alpha: 0.4), look.bg],
+        stops: [fill, fill],
       ),
     ),
+    child: Text(label, style: look.text.titleMedium!.copyWith(color: look.fg)),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    if (busy) {
+      return Semantics(
+        button: true,
+        enabled: false,
+        label: 'Clearing MOB',
+        excludeSemantics: true,
+        child: _box(1, 'Clearing…'),
+      );
+    }
+    return Semantics(
+      button: true,
+      label: 'Clear MOB: hold 1 s',
+      onLongPress: onHold,
+      excludeSemantics: true,
+      child: HoldDetector(
+        onHold: onHold,
+        builder: (context, ring) => AnimatedBuilder(
+          animation: ring,
+          builder: (context, _) => _box(ring.value, 'Clear MOB'),
+        ),
+      ),
+    );
+  }
 }
 
 /// After a clear that worked: say what was not saved, and offer the route

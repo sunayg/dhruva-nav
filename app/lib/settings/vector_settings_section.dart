@@ -183,16 +183,17 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     showLightDescriptions: showLightDescriptions ?? s.showLightDescriptions,
   );
 
-  void _save(S52SettingsDto s, {bool depths = false}) {
+  Future<void> _save(S52SettingsDto s, {bool depths = false}) async {
     try {
       // "Save depths" confirms the depths even when unchanged; a category
       // or text change sends the engine's depths and does not.
       if (depths) {
-        widget.api.saveS52Depths(s);
+        await widget.api.saveS52Depths(s);
       } else {
-        widget.api.setS52Settings(s);
+        await widget.api.setS52Settings(s);
       }
     } catch (e) {
+      if (!mounted) return;
       // Nothing was saved; the typed values stay.
       setState(() {
         _error = errorText(e);
@@ -200,6 +201,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       });
       return;
     }
+    if (!mounted) return;
     setState(() {
       _saved = s;
       _error = null;

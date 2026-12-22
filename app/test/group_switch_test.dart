@@ -17,10 +17,10 @@ class _Api extends FakeEngineApi {
   BridgeError? failSet;
 
   @override
-  void setActiveChartGroup(String? id) {
+  Future<void> setActiveChartGroup(String? id) async {
     setCalls.add(id);
     if (failSet != null) throw failSet!;
-    super.setActiveChartGroup(id);
+    await super.setActiveChartGroup(id);
   }
 }
 

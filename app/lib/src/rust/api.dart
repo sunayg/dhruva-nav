@@ -16,7 +16,7 @@ String newChartGroupId() => RustLib.instance.api.crateApiNewChartGroupId();
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>>
 abstract class DhruvaEngine implements RustOpaqueInterface {
-  void activateRoute({required String id});
+  Future<void> activateRoute({required String id});
 
   String? activeChartGroup();
 
@@ -61,7 +61,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required int z,
   });
 
-  MobClearReportDto clearMob();
+  Future<MobClearReportDto> clearMob();
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
   /// `north_m`) applied; null when the area is not known. Async: it may
@@ -74,20 +74,20 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Save a hand-made copy of an automatic group. An unknown id is
   /// InvalidInput.
-  ChartGroupDto copyAutoChartGroup({required String id});
+  Future<ChartGroupDto> copyAutoChartGroup({required String id});
 
   /// Why the main data file cannot be used, or `None` while it is open.
   DataStoreErrorDto? dataStoreError();
 
   void deactivateRoute();
 
-  void deleteChartGroup({required String id});
+  Future<void> deleteChartGroup({required String id});
 
-  void deleteRoute({required String id});
+  Future<void> deleteRoute({required String id});
 
   Future<void> deleteTrack({required String id});
 
-  void deleteWaypoint({required String id});
+  Future<void> deleteWaypoint({required String id});
 
   void disarmAnchor();
 
@@ -130,7 +130,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Whether the group (all charts for `None`) has a visible chart
   /// covering the point; an unknown id covers nothing.
-  bool groupCovers({String? id, required double lat, required double lon});
+  Future<bool> groupCovers({
+    String? id,
+    required double lat,
+    required double lon,
+  });
 
   List<String> hiddenCharts();
 
@@ -139,7 +143,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// One automatic group per chart folder (empty with the switch off).
   List<ChartGroupDto> listAutoChartGroups();
 
-  List<ChartGroupDto> listChartGroups();
+  Future<List<ChartGroupDto>> listChartGroups();
 
   /// One page of marks sorted by name, and how many marks match `query`
   /// (a case-insensitive name search) in all. Async.
@@ -292,31 +296,31 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   List<S52SymbolDto> s52Symbols();
 
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
-  void saveChartGroup({required ChartGroupDto g});
+  Future<void> saveChartGroup({required ChartGroupDto g});
 
-  void saveRoute({required RouteDto r});
+  Future<void> saveRoute({required RouteDto r});
 
   /// As set_s52_settings, from the user's "Save depths": the depths
   /// count as confirmed even when unchanged, clearing a restore error.
-  void saveS52Depths({required S52SettingsDto s});
+  Future<void> saveS52Depths({required S52SettingsDto s});
 
-  void saveWaypoint({required WaypointDto w});
+  Future<void> saveWaypoint({required WaypointDto w});
 
   /// `None` is all charts; an unknown id is InvalidInput.
-  void setActiveChartGroup({String? id});
+  Future<void> setActiveChartGroup({String? id});
 
-  void setAutoChartGroupsOn({required bool on_});
+  Future<void> setAutoChartGroupsOn({required bool on_});
 
   void setBoatGps({required bool v});
 
   void setBuiltinTidesEnabled({required String key, required bool on_});
 
   /// Outside -5..=5 is InvalidInput.
-  void setChartDetail({required int d});
+  Future<void> setChartDetail({required int d});
 
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
 
-  void setChartHidden({required String path, required bool hidden});
+  Future<void> setChartHidden({required String path, required bool hidden});
 
   /// Switch a chart on or off until the app closes. `lat`/`lon` is the
   /// map centre.
@@ -336,13 +340,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
-  void setManualVariation({double? varDeg});
+  Future<void> setManualVariation({double? varDeg});
 
   void setMobTarget({required String id});
 
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
-  void setS52Settings({required S52SettingsDto s});
+  Future<void> setS52Settings({required S52SettingsDto s});
 
   /// Start (`Some`) or stop (`None`) the simulator. `InvalidInput` for a
   /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
@@ -356,7 +360,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Not sync: it can wait seconds for the track writer.
   Future<void> startNewDataFile();
 
-  String startTrack({required String name});
+  Future<String> startTrack({required String name});
 
   void stopTrack();
 
