@@ -14,9 +14,21 @@ use std::time::{Duration, Instant};
 
 use dhruva_cm93::{Dictionary, Level, ReadContext, read_cell, read_cell_file};
 
-/// Most cells that may fail, in parts per thousand. A real set can carry a
-/// few broken cells; OpenCPN rejects them too.
-const MAX_FAIL_PER_MILLE: usize = 1;
+/// Cells of the reference set that are known to be bad. Exactly these must
+/// fail, no more and no fewer. Names are `<block>/<level>/<file>`, relative
+/// to the root. A cell is listed only when OpenCPN rejects it too, so the
+/// fault is in the file, not in our reader. If you test another set, add its
+/// own known-bad cells here with the reason.
+const KNOWN_BAD: &[(&str, &str)] = &[
+    (
+        "02700420/F/02870471.F",
+        "bad cell file: OpenCPN rejects it too (PR #41)",
+    ),
+    (
+        "03900060/E/03940087.E",
+        "bad cell file: OpenCPN rejects it too (PR #41)",
+    ),
+];
 /// The largest cell may not take longer than this to read and build.
 const LIMIT: Duration = Duration::from_millis(100);
 const RUNS: u32 = 10;
@@ -167,11 +179,24 @@ fn every_cell_opens() {
         eprintln!("FAILED {rel}: {why}");
     }
     assert_eq!(panics, 0, "a cell read panicked");
+    let unexpected: Vec<&str> = failed
+        .iter()
+        .map(|(rel, _)| rel.as_str())
+        .filter(|rel| !KNOWN_BAD.iter().any(|(k, _)| k == rel))
+        .collect();
     assert!(
-        failed.len() * 1000 <= all.len() * MAX_FAIL_PER_MILLE,
-        "{} of {} cells failed (over 0.1%)",
-        failed.len(),
-        all.len()
+        unexpected.is_empty(),
+        "cells fail that are not known-bad: {unexpected:?}"
+    );
+    let now_good: Vec<&str> = KNOWN_BAD
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| all.iter().any(|c| c.rel == *k))
+        .filter(|k| !failed.iter().any(|(rel, _)| rel == k))
+        .collect();
+    assert!(
+        now_good.is_empty(),
+        "known-bad cells now load (remove them from KNOWN_BAD): {now_good:?}"
     );
 }
 
