@@ -85,8 +85,7 @@ use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
     Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement, PREPARED_CACHE_BYTES,
-    Quilt,
-    QuiltSettings, ScanOptions, TileRenderer,
+    Quilt, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{

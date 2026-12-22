@@ -43,6 +43,7 @@ fn open(root: &Path) -> (TempDir, Engine) {
         no_tick_thread: true,
         prepared_cache_bytes: None,
         no_tides: true,
+        storage_limited: false,
     })
     .unwrap();
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(600)));

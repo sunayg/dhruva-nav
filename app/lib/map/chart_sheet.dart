@@ -154,6 +154,7 @@ class _ChartSheetState extends State<_ChartSheet> {
   static String _kind(ChartKindDto k) => switch (k) {
     ChartKindDto.bsb => 'KAP',
     ChartKindDto.enc => 'vector',
+    ChartKindDto.cm93 => 'CM93',
     ChartKindDto.mbTiles || ChartKindDto.basemap => 'pack',
   };
 
