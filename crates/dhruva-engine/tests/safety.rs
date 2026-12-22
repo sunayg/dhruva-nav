@@ -425,6 +425,12 @@ fn safety_calls_on_time_while_main_locked_5s() {
     let ticker = Ticker::start(&e);
     // Main stays locked for the whole run (and well past it).
     let main_lock = lock(&main_path(&dir));
+    // A chart setting waits on main (5 s) all the while: it must not hold
+    // anything the safety calls need.
+    let contender = {
+        let e = e.clone();
+        std::thread::spawn(move || e.set_chart_detail(1))
+    };
     timed_within("set_boat_gps", quick, || e.set_boat_gps(true).unwrap());
     timed_within("push_fix", quick, || e.push_fix(live_fix(here)));
     timed_within("arm_anchor", quick, || e.arm_anchor(None, 50.0).unwrap());
@@ -450,6 +456,7 @@ fn safety_calls_on_time_while_main_locked_5s() {
     }
     let (worst, ticks) = ticker.finish();
     main_lock.execute_batch("ROLLBACK").unwrap();
+    let _ = contender.join().unwrap();
     assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
     // A gap between ticks is the 100 ms beat plus the tick itself.
     assert!(
@@ -484,5 +491,32 @@ fn chart_setting_while_main_locked_does_not_block_tick() {
     assert!(
         worst.as_secs_f64() + 0.1 < 1.2,
         "a tick took {worst:?} while a chart setting waited for main"
+    );
+}
+
+#[test]
+fn delete_recording_track_while_main_locked_does_not_block_tick() {
+    use common::timing::{Ticker, real_clock_engine};
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let id = e.start_track("T").unwrap();
+    let ticker = Ticker::start(&e);
+    let main_lock = lock(&main_path(&dir));
+    let deleter = {
+        let e = e.clone();
+        std::thread::spawn(move || e.delete_track(id))
+    };
+    assert!(deleter.join().unwrap().is_err(), "main is locked");
+    let (worst, ticks) = ticker.finish();
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(ticks >= 20, "only {ticks} ticks ran in 5 s");
+    assert!(
+        worst.as_secs_f64() + 0.1 < 1.2,
+        "a tick took {worst:?} while delete_track waited for main"
+    );
+    assert_eq!(
+        e.recording_track(),
+        Some(id),
+        "a failed delete keeps recording"
     );
 }

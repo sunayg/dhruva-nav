@@ -1547,6 +1547,17 @@ impl Store {
         Ok(())
     }
 
+    /// Like `delete_setting`, but gives up after `SAFETY_BUSY_TIMEOUT`,
+    /// because the engine calls it with its `core` lock held.
+    pub fn delete_setting_quick(&self, key: &str) -> Result<()> {
+        self.conn.busy_timeout(SAFETY_BUSY_TIMEOUT)?;
+        let result = self.delete_setting(key);
+        if let Err(e) = self.conn.busy_timeout(BUSY_TIMEOUT) {
+            eprintln!("dhruva: could not restore the database busy timeout: {e}");
+        }
+        result
+    }
+
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         self.check_setting_writes()?;
         self.conn

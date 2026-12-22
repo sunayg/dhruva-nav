@@ -3472,10 +3472,18 @@ impl Engine {
     pub fn delete_track(&self, id: Uuid) -> Result<()> {
         {
             let mut data = lock(&self.inner.data);
-            let mut core = lock(&self.inner.core);
-            if core.recording.as_ref().is_some_and(|r| r.id == id) {
+            // Peek, let go of `core`, write main under `data`, then take
+            // `core` again: `core` never waits on main.
+            let recording_it = lock(&self.inner.core)
+                .recording
+                .as_ref()
+                .is_some_and(|r| r.id == id);
+            if recording_it {
                 data.store()?.delete_setting(KEY_RECORDING)?;
-                core.recording = None;
+                let mut core = lock(&self.inner.core);
+                if core.recording.as_ref().is_some_and(|r| r.id == id) {
+                    core.recording = None;
+                }
             }
         }
         lock(&self.inner.aux).delete_track_begin(id)?;
@@ -4419,7 +4427,8 @@ fn record_track_point(core: &mut Core, fix: &PositionFix, now: DateTime<Utc>) {
             // The track was deleted under us: stop recording.
             eprintln!("dhruva: recording track {} no longer exists", rec.id);
             core.recording = None;
-            if let Err(e) = core.track_store.delete_setting(KEY_RECORDING) {
+            // Quick: `core` is held. (`track_store` goes with Task 5.)
+            if let Err(e) = core.track_store.delete_setting_quick(KEY_RECORDING) {
                 eprintln!("dhruva: could not clear recording track: {e}");
             }
         }
