@@ -3,6 +3,8 @@
 //! opened on it.
 #![allow(dead_code)]
 
+pub mod timing;
+
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};

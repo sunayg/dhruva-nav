@@ -3455,6 +3455,24 @@ impl Engine {
             .store(after_rows, Ordering::SeqCst);
     }
 
+    /// Test hook: `PRAGMA synchronous` of the connection behind `core`,
+    /// which saves the anchor watch and the MOB (2 is FULL).
+    #[doc(hidden)]
+    pub fn store_synchronous(&self) -> i64 {
+        lock(&self.inner.core)
+            .store
+            .conn()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap_or(-1)
+    }
+
+    /// Test hook: times the running (or last) import synced the WAL after a
+    /// commit, outside the write lock.
+    #[doc(hidden)]
+    pub fn import_wal_syncs(&self) -> usize {
+        self.inner.import_hooks.wal_syncs.load(Ordering::Relaxed)
+    }
+
     /// Test hook: rows the running (or last) import has written so far.
     #[doc(hidden)]
     pub fn import_rows_written(&self) -> usize {

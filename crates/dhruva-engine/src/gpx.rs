@@ -19,6 +19,19 @@
 //! * An import tags only rows it creates new, with a plain `INSERT`, never
 //!   an upsert. A known id is skipped or given a new id (design §2.5), so a
 //!   crash can never leave the user's own row tagged for the cleanup.
+//! * The import's connection runs with `synchronous = NORMAL`: a commit
+//!   writes the WAL but does not wait for the disk, so the write lock is
+//!   not held through an fsync (on slow storage one took 300 ms, issue
+//!   #40). After each commit the import syncs the WAL file itself, with
+//!   the lock free, so a FULL commit on the engine's connection (an anchor,
+//!   MOB or track-point save, under `core`) does not have to flush the
+//!   import's pages. SQLite still syncs the WAL header under the lock when
+//!   the WAL starts over after a checkpoint (about once per 4 MB). WAL mode
+//!   stays safe from corruption with NORMAL; a power cut between a commit
+//!   and its sync can lose that commit, which leaves hidden rows the next
+//!   start deletes, or part of a big import's reveal (as a crash part way
+//!   does). Every other connection keeps FULL, and a FULL commit syncs the
+//!   whole WAL, so a save after the import is as durable as before.
 //! * Whole-file errors are `BadFile`, naming the file. Any error after rows
 //!   were written deletes this import's rows at once.
 
@@ -104,6 +117,8 @@ pub(crate) struct ImportHooks {
     pub rows: AtomicUsize,
     /// Items and points the reader has handed to the import so far.
     pub calls: AtomicUsize,
+    /// Times the running (or last) import synced the WAL after a commit.
+    pub wal_syncs: AtomicUsize,
 }
 
 impl Default for ImportHooks {
@@ -113,6 +128,7 @@ impl Default for ImportHooks {
             crash: AtomicBool::new(false),
             rows: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
+            wal_syncs: AtomicUsize::new(0),
         }
     }
 }
@@ -727,6 +743,10 @@ struct ImportSink<'a> {
     error: Option<EngineError>,
     /// The crash hook fired: leave the hidden rows, as a crash would.
     crashed: bool,
+    /// The database's WAL file, synced after each commit (see the module
+    /// docs). `None` if it could not be opened: then the next commit on a
+    /// FULL connection syncs it instead.
+    wal: Option<std::fs::File>,
 }
 
 impl ImportSink<'_> {
@@ -745,8 +765,30 @@ impl ImportSink<'_> {
             self.in_tx = false;
             self.opened = None;
             self.pending = 0;
+            self.sync_wal();
         }
         Ok(())
+    }
+
+    /// Put the commits so far on the disk, with the write lock free: other
+    /// writers go on meanwhile, and a FULL commit on the engine's
+    /// connection (which holds `core`) then finds little left to flush. A
+    /// failure is only logged: the rows are committed, and the next FULL
+    /// commit syncs them.
+    fn sync_wal(&mut self) {
+        if let Some(f) = &self.wal {
+            match f.sync_data() {
+                Ok(()) => {
+                    self.hooks.wal_syncs.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    eprintln!(
+                        "dhruva: could not sync the database log after an import commit: {e}"
+                    );
+                    self.wal = None;
+                }
+            }
+        }
     }
 
     /// The write lock is held for milliseconds, never for as long as the
@@ -1218,12 +1260,29 @@ pub(crate) fn import(
 ) -> Result<GpxImportReport> {
     hooks.rows.store(0, Ordering::Relaxed);
     hooks.calls.store(0, Ordering::Relaxed);
+    hooks.wal_syncs.store(0, Ordering::Relaxed);
     if sel.waypoints.is_empty() && sel.routes.is_empty() && sel.tracks.is_empty() {
         return Ok(GpxImportReport::default());
     }
     let name = file_name(path);
     // A connection of its own: neither `core` nor `aux` is held.
     let store = Store::open(db_path)?;
+    // Commits on this connection do not wait for the disk (see the module
+    // docs): an fsync under the write lock is what held it for 300-450 ms
+    // on slow storage (issue #40).
+    store.conn().pragma_update(None, "synchronous", "NORMAL")?;
+    // SQLite takes no locks on the WAL file itself, so a handle of our own
+    // is safe to open and close. It exists while the engine's connections
+    // are open.
+    let mut wal_path = db_path.as_os_str().to_owned();
+    wal_path.push("-wal");
+    let wal = match std::fs::File::open(&wal_path) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!("dhruva: could not open the database log to sync imports: {e}");
+            None
+        }
+    };
     let mut sink = ImportSink {
         store,
         import_id: Uuid::new_v4().to_string(),
@@ -1246,6 +1305,7 @@ pub(crate) fn import(
         track: None,
         error: None,
         crashed: false,
+        wal,
     };
     let outcome = match read_file(path, &Limits::default(), &mut sink) {
         Ok(summary) => sink.finish(&name).map(|()| summary.truncated),

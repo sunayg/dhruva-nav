@@ -4,18 +4,18 @@
 
 mod common;
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
+use common::timing::*;
 use common::{FakeClock, config, drain, fix_at, open};
 use dhruva_core::LatLon;
 use dhruva_engine::{
-    Engine, EngineConfig, EngineError, EngineEvent, ExportSelection, GpxSelection, MobState, Route,
-    Waypoint,
+    Engine, EngineError, EngineEvent, ExportSelection, GpxSelection, MobState, Route, Waypoint,
 };
-use dhruva_gpx::{Collect, GpxPoint, GpxTrackHead, GpxWriter, Limits, read_file};
+use dhruva_gpx::{Collect, GpxPoint, GpxWriter, Limits, read_file};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -769,208 +769,139 @@ fn export_skips_points_it_cannot_write() {
 
 // ---- Timing: an import must not delay the watches ----
 
-fn write_big_track(path: &Path, points: usize) {
-    let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    let mut w = GpxWriter::new(f, "test").unwrap();
-    w.begin_track(&GpxTrackHead {
-        name: Some("Big".into()),
-        guid: None,
-    })
-    .unwrap();
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-    for i in 0..points {
-        let pos = LatLon {
-            lat: 10.0 + i as f64 * 1e-6,
-            lon: 70.0 + (i % 1000) as f64 * 1e-5,
-        };
-        w.track_point(0, pos, Some(t0 + Duration::seconds(i as i64)))
-            .unwrap();
-    }
-    w.end_track().unwrap();
-    w.finish().unwrap().flush().unwrap();
-}
-
-fn real_clock_engine(dir: &TempDir) -> Arc<Engine> {
-    let cfg = EngineConfig {
-        no_tick_thread: true,
-        no_tides: true,
-        storage_limited: false,
-        ..EngineConfig::new(dir.path().join("data"), vec![])
-    };
-    let e = Engine::open(cfg).unwrap();
-    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
-    Arc::new(e)
-}
-
-fn live_fix(pos: LatLon) -> dhruva_engine::PositionFix {
-    dhruva_engine::PositionFix {
-        pos,
-        sog_kn: Some(0.0),
-        cog_deg: None,
-        accuracy_m: Some(5.0),
-        time: Utc::now(),
-        source: dhruva_engine::FixSource::Device,
-    }
-}
-
-/// Ticks every 100 ms on a real clock until stopped; keeps the slowest tick.
-struct Ticker {
-    stop: Arc<AtomicBool>,
-    worst: Arc<Mutex<std::time::Duration>>,
-    ticks: Arc<std::sync::atomic::AtomicUsize>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Ticker {
-    fn start(e: &Arc<Engine>) -> Ticker {
-        let stop = Arc::new(AtomicBool::new(false));
-        let worst = Arc::new(Mutex::new(std::time::Duration::ZERO));
-        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let handle = {
-            let (e, stop, worst, ticks) = (e.clone(), stop.clone(), worst.clone(), ticks.clone());
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    // The 100 ms beat of the test clock, not a wait for a job.
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let t = Instant::now();
-                    e.tick();
-                    let d = t.elapsed();
-                    let mut w = worst.lock().unwrap();
-                    *w = (*w).max(d);
-                    ticks.fetch_add(1, Ordering::Relaxed);
-                }
-            })
-        };
-        Ticker {
-            stop,
-            worst,
-            ticks,
-            handle: Some(handle),
-        }
-    }
-    fn finish(mut self) -> (std::time::Duration, usize) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.handle.take().unwrap().join().unwrap();
-        (
-            *self.worst.lock().unwrap(),
-            self.ticks.load(Ordering::Relaxed),
-        )
-    }
-}
-
-fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    let t = Instant::now();
-    let r = f();
-    assert!(
-        t.elapsed().as_secs_f64() < 1.0,
-        "{what} took {:?}",
-        t.elapsed()
-    );
-    r
-}
-
-/// Spin until the import has written `rows` rows, or ends.
-fn wait_for_rows(e: &Engine, rows: usize, imp: &std::thread::JoinHandle<()>) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(120);
-    while e.import_rows_written() < rows && !imp.is_finished() {
-        assert!(Instant::now() < deadline, "the import did not start");
-        std::thread::yield_now();
-    }
-}
-
-/// The 100k-row timing tests measure the machine as well as the code, so
-/// they never run beside each other.
-static TIMING: Mutex<()> = Mutex::new(());
-
-fn one_timing_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    TIMING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn timing_scenario(points: usize) {
-    let _one = one_timing_test_at_a_time();
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let file = dir.path().join("big.gpx");
-    write_big_track(&file, points);
-    let here = LatLon {
-        lat: 15.4,
-        lon: 73.8,
-    };
-    e.set_boat_gps(true).unwrap();
-    e.push_fix(live_fix(here));
-    let ticker = Ticker::start(&e);
-
-    let imp = {
-        let e = e.clone();
-        let f = file.clone();
-        std::thread::spawn(move || {
-            let sel = GpxSelection {
-                tracks: vec![0],
-                ..Default::default()
-            };
-            let r = e.gpx_import(&f, &sel).unwrap();
-            assert_eq!(r.tracks, 1);
-        })
-    };
-    wait_for_rows(&e, 6_000, &imp);
-    assert!(
-        !imp.is_finished(),
-        "the import ended before the watches were used"
-    );
-    // Both writes go through `core` while the import is writing.
-    timed("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
-    let st = timed("mark_mob", || e.mark_mob());
-    assert!(matches!(st, MobState::Active(_)));
-    assert!(
-        !imp.is_finished(),
-        "the import ended too soon to prove anything"
-    );
-    timed("push_fix", || e.push_fix(live_fix(here)));
-    imp.join().unwrap();
-    assert!(matches!(e.mob_state(), MobState::Active(ref a) if a.save_error.is_none()));
-    assert!(e.anchor_config().is_some());
-
-    // The big track: list, open and delete keep the same bound.
-    let list = timed("list_tracks", || e.list_tracks().unwrap());
-    // The MOB press recorded a short track of its own.
-    let big: Vec<_> = list.iter().filter(|t| t.points == points).collect();
-    assert_eq!(big.len(), 1, "{list:?}");
-    let id = big[0].id;
-    let t = e.get_track(id).unwrap();
-    assert_eq!(t.points.len(), points);
-    drop(t);
-    e.delete_track(id).unwrap();
-    assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
-    let (worst, ticks) = ticker.finish();
-    assert!(ticks >= 5, "only {ticks} ticks ran");
-    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
-    // The delete is chunked, but it removes every point.
-    assert_eq!(
-        points_of(&dir.path().join("data").join("dhruva.sqlite"), id),
-        0
-    );
-}
-
-fn points_of(db: &Path, track: Uuid) -> i64 {
-    rusqlite::Connection::open(db)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM track_points2 WHERE track_id = ?1",
-            [track.to_string()],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
 #[test]
 fn import_does_not_delay_ticks() {
     timing_scenario(100_000);
 }
 
+/// The watches during imports at five times real use (issue #40): a fresh
+/// import of 10,000 marks and a 100,000-point track, then 2,500 of those
+/// marks re-imported from new positions. The anchor is armed and a track is
+/// recording, so every fix writes a point to the same file. Every anchor
+/// tick and every fix returns within 1 s. The stricter write-lock limits are
+/// in the speed suite (`gpx_speed.rs`).
 #[test]
-#[ignore = "2,000,000 points; run with --release"]
-fn import_does_not_delay_ticks_2m() {
-    timing_scenario(2_000_000);
+fn imports_at_five_times_real_size_never_delay_ticks_or_fixes() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    // Swinging at anchor: two spots 15 m apart, well inside a 50 m radius,
+    // and far enough apart that every fix records a track point.
+    let a = LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    };
+    let b = LatLon {
+        lat: 15.4 + 15.0 / 1852.0 / 60.0,
+        lon: 73.8,
+    };
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(a));
+    e.arm_anchor(Some(a), 50.0).unwrap();
+    let rec = e.start_track("Passage").unwrap();
+
+    let fresh = dir.path().join("fresh.gpx");
+    write_marks_file(&fresh, 10_000, 100_000);
+    let sel = GpxSelection {
+        waypoints: (0..10_000).collect(),
+        tracks: vec![0],
+        ..Default::default()
+    };
+    let r = watch_ticks_and_fixes(&e, &fresh, sel, [a, b]);
+    assert_eq!((r.waypoints, r.tracks), (10_000, 1));
+
+    // The same guids, a little east: each is a moved mark, so the import
+    // looks up its position and adds a copy with a -Dup- name.
+    let moved = dir.path().join("moved.gpx");
+    write_marks_at(&moved, 2_500, 0, 0.0, 5e-5, None);
+    let sel = GpxSelection {
+        waypoints: (0..2_500).collect(),
+        ..Default::default()
+    };
+    let r = watch_ticks_and_fixes(&e, &moved, sel, [a, b]);
+    assert_eq!(r.waypoints, 2_500);
+    assert_eq!(e.list_waypoints().unwrap().len(), 12_500);
+
+    // The watch is still armed, and fixes reached the track.
+    assert_eq!(
+        e.anchor_config().map(|c| c.radius_m),
+        Some(50.0),
+        "the anchor watch was disarmed"
+    );
+    assert_eq!(e.recording_track(), Some(rec));
+    assert!(e.get_track(rec).unwrap().points.len() > 1);
+}
+
+/// The import's own connection commits without waiting for the disk
+/// (issue #40); it syncs the WAL itself after each commit, outside the
+/// write lock, so an anchor, MOB or track-point save on the engine's
+/// connection (still FULL) never has to flush the import's pages under
+/// `core`.
+#[test]
+fn import_syncs_its_commits_outside_the_lock_and_the_watch_stays_full() {
+    let (dir, _clock, e) = setup();
+    let file = dir.path().join("marks.gpx");
+    write_marks_file(&file, 600, 50);
+    let r = e.gpx_import(&file, &sel_all(&e, &file)).unwrap();
+    assert_eq!((r.waypoints, r.tracks), (600, 1));
+    // 600 marks and a track: more than one transaction (the reveal is one).
+    assert!(
+        e.import_wal_syncs() >= 2,
+        "the import synced the WAL {} times",
+        e.import_wal_syncs()
+    );
+    // 2 is FULL.
+    assert_eq!(e.store_synchronous(), 2);
+}
+
+/// Import `sel` from `file` while a ticker ticks and a GPS pushes a fix
+/// (alternating between `spots`) every 100 ms. Every tick and every fix
+/// must return within 1 s.
+fn watch_ticks_and_fixes(
+    e: &Arc<Engine>,
+    file: &Path,
+    sel: GpxSelection,
+    spots: [LatLon; 2],
+) -> dhruva_engine::GpxImportReport {
+    let done = Arc::new(AtomicBool::new(false));
+    let ticker = Ticker::start(e);
+    let gps = {
+        let (e, done) = (e.clone(), done.clone());
+        std::thread::spawn(move || {
+            let (mut worst, mut fixes) = (std::time::Duration::ZERO, 0usize);
+            while !done.load(Ordering::Relaxed) {
+                // The 100 ms beat of a GPS, not a wait for a job.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let t = Instant::now();
+                e.push_fix(live_fix(spots[fixes % 2]));
+                worst = worst.max(t.elapsed());
+                fixes += 1;
+            }
+            (worst, fixes)
+        })
+    };
+    let t = Instant::now();
+    let report = e.gpx_import(file, &sel).unwrap();
+    let took = t.elapsed();
+    done.store(true, Ordering::Relaxed);
+    let (fix_worst, fixes) = gps.join().unwrap();
+    let (tick_worst, ticks) = ticker.finish();
+    eprintln!(
+        "import of {} took {took:?}: worst tick {tick_worst:?} of {ticks}, \
+         worst fix {fix_worst:?} of {fixes}",
+        file.display()
+    );
+    assert!(ticks >= 3, "only {ticks} ticks ran during the import");
+    assert!(fixes >= 3, "only {fixes} fixes came during the import");
+    assert!(
+        tick_worst < std::time::Duration::from_secs(1),
+        "an anchor tick took {tick_worst:?}"
+    );
+    assert!(
+        fix_worst < std::time::Duration::from_secs(1),
+        "a fix took {fix_worst:?}"
+    );
+    report
 }
 
 #[test]
@@ -1055,246 +986,6 @@ fn mob_pressed_during_import_sounds_at_once() {
     }
 }
 
-// ---- Fix round 1: the write lock is held for milliseconds, whatever the file holds ----
-
-/// A file of `n` marks with fixed guids (so a second import finds them),
-/// then, if `track_points > 0`, one track.
-fn write_marks_file(path: &Path, n: usize, track_points: usize) {
-    write_marks_at(path, n, track_points, 0.0, 0.0, None);
-}
-
-/// Like `write_marks_file`, with the marks `shift` degrees north of where
-/// they were, and the track (if any) with the guid `track_guid`.
-fn write_marks_at(
-    path: &Path,
-    n: usize,
-    track_points: usize,
-    shift: f64,
-    lon_shift: f64,
-    track_guid: Option<Uuid>,
-) {
-    let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    let mut w = GpxWriter::new(f, "test").unwrap();
-    for i in 0..n {
-        w.waypoint(&GpxPoint {
-            pos: LatLon {
-                lat: 10.0 + shift + (i / 1000) as f64 * 1e-3,
-                lon: 70.0 + lon_shift + (i % 1000) as f64 * 1e-4,
-            },
-            name: Some(format!("M{i}")),
-            time: None,
-            sym: None,
-            desc: None,
-            cmt: None,
-            guid: Some(Uuid::from_u128(i as u128 + 1).to_string()),
-        })
-        .unwrap();
-    }
-    if track_points > 0 {
-        w.begin_track(&GpxTrackHead {
-            name: Some("Big".into()),
-            guid: track_guid.map(|g| g.to_string()),
-        })
-        .unwrap();
-        for i in 0..track_points {
-            let pos = LatLon {
-                lat: 20.0 + i as f64 * 1e-6,
-                lon: 70.0,
-            };
-            w.track_point(0, pos, None).unwrap();
-        }
-        w.end_track().unwrap();
-    }
-    w.finish().unwrap().flush().unwrap();
-}
-
-/// Tries to take the write lock with no wait, over and over, until `done`.
-/// Returns how often it got it and the longest stretch it was refused.
-fn lock_probe(
-    db: PathBuf,
-    done: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<(usize, std::time::Duration)> {
-    std::thread::spawn(move || {
-        let c = rusqlite::Connection::open(db).unwrap();
-        c.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let (mut got, mut longest) = (0usize, std::time::Duration::ZERO);
-        let mut busy_since: Option<Instant> = None;
-        let mut last_try = Instant::now();
-        while !done.load(Ordering::Relaxed) {
-            // A gap between two tries (the probe was not scheduled) is not
-            // time the lock was held.
-            if last_try.elapsed() > std::time::Duration::from_millis(50) {
-                busy_since = None;
-            }
-            last_try = Instant::now();
-            if c.execute_batch("BEGIN IMMEDIATE").is_ok() {
-                c.execute_batch("ROLLBACK").unwrap();
-                got += 1;
-                if let Some(t) = busy_since.take() {
-                    longest = longest.max(t.elapsed());
-                }
-            } else {
-                busy_since.get_or_insert_with(Instant::now);
-            }
-            std::thread::yield_now();
-        }
-        if let Some(t) = busy_since {
-            longest = longest.max(t.elapsed());
-        }
-        (got, longest)
-    })
-}
-
-/// A writer like the MOB save: every 100 ms it writes with a 250 ms busy
-/// wait. One refusal is allowed (the save retries); two in a row are not.
-/// Returns its writes and whether it was refused twice running.
-fn write_waiter(db: PathBuf, done: Arc<AtomicBool>) -> std::thread::JoinHandle<(usize, bool)> {
-    std::thread::spawn(move || {
-        let c = rusqlite::Connection::open(db).unwrap();
-        c.busy_timeout(std::time::Duration::from_millis(250))
-            .unwrap();
-        let (mut writes, mut in_row, mut twice) = (0usize, 0usize, false);
-        while !done.load(Ordering::Relaxed) {
-            let r = c.execute(
-                "INSERT INTO settings (key, value) VALUES ('waiter', 'x')
-                 ON CONFLICT(key) DO UPDATE SET value = 'y'",
-                [],
-            );
-            if r.is_ok() {
-                writes += 1;
-                in_row = 0;
-            } else {
-                in_row += 1;
-                twice |= in_row >= 2;
-            }
-            // The 100 ms beat of the test, not a wait for a job.
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        (writes, twice)
-    })
-}
-
-/// Run `sel` on `file` while the watches work: ticks every 100 ms, an
-/// anchor arm, a MOB press and a fix, each under a second, and the write
-/// lock never refused for a stretch near the MOB save's 250 ms.
-fn watched_import(e: &Arc<Engine>, db: &Path, file: &Path, sel: GpxSelection, wait_calls: usize) {
-    let _one = one_timing_test_at_a_time();
-    watched_import_locked(e, db, file, sel, wait_calls);
-}
-
-/// `watched_import` for a caller that already holds the timing lock.
-fn watched_import_locked(
-    e: &Arc<Engine>,
-    db: &Path,
-    file: &Path,
-    sel: GpxSelection,
-    wait_calls: usize,
-) {
-    let here = LatLon {
-        lat: 15.4,
-        lon: 73.8,
-    };
-    e.set_boat_gps(true).unwrap();
-    e.push_fix(live_fix(here));
-    let ticker = Ticker::start(e);
-    let done = Arc::new(AtomicBool::new(false));
-    let imp = {
-        let (e, f, done) = (e.clone(), file.to_path_buf(), done.clone());
-        std::thread::spawn(move || {
-            let r = e.gpx_import(&f, &sel).map(|_| ());
-            done.store(true, Ordering::Relaxed);
-            r
-        })
-    };
-    let deadline = Instant::now() + std::time::Duration::from_secs(120);
-    while e.import_calls_seen() < wait_calls {
-        assert!(Instant::now() < deadline, "the import did not start");
-        assert!(!imp.is_finished(), "the import ended early");
-        std::thread::yield_now();
-    }
-    let probe = lock_probe(db.to_path_buf(), done.clone());
-    let waiter = write_waiter(db.to_path_buf(), done.clone());
-    timed("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
-    let st = timed("mark_mob", || e.mark_mob());
-    assert!(matches!(st, MobState::Active(_)));
-    timed("push_fix", || e.push_fix(live_fix(here)));
-    imp.join().unwrap().unwrap();
-    let (writes, failed_twice) = waiter.join().unwrap();
-    assert!(writes >= 3, "the waiting writer made only {writes} writes");
-    assert!(
-        !failed_twice,
-        "a writer with a 250 ms wait failed twice in a row"
-    );
-    let (got, longest) = probe.join().unwrap();
-    assert!(got > 0, "the write lock was never free");
-    assert!(
-        longest.as_millis() < 200,
-        "the write lock was held for {longest:?} at a stretch"
-    );
-    let (worst, ticks) = ticker.finish();
-    assert!(ticks >= 3, "only {ticks} ticks ran");
-    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
-    e.tick();
-    assert!(matches!(e.mob_state(), MobState::Active(ref a) if a.save_error.is_none()));
-}
-
-fn db_in(dir: &TempDir) -> PathBuf {
-    dir.path().join("data").join("dhruva.sqlite")
-}
-
-#[test]
-fn reimport_100k_duplicate_marks_does_not_delay_ticks() {
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let file = dir.path().join("marks.gpx");
-    write_marks_file(&file, 100_000, 0);
-    let first = e.gpx_import(&file, &sel_all(&e, &file)).unwrap();
-    assert_eq!(first.waypoints, 100_000);
-    let sel = GpxSelection {
-        waypoints: (0..100_000).collect(),
-        ..Default::default()
-    };
-    watched_import(&e, &db_in(&dir), &file, sel, 2_000);
-    // Nothing was added by the second import.
-    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
-}
-
-#[test]
-// The import paces its write transactions by the wall clock (50 ms). In a
-// release build this small import finishes before the waiting writer gets
-// enough turns, so the count proves nothing there. It runs in debug, which
-// is how the gates run it.
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "timing proof only holds in debug: a release import ends too fast"
-)]
-fn selected_mark_then_big_unselected_track_does_not_delay_ticks() {
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let file = dir.path().join("mark_track.gpx");
-    write_marks_file(&file, 1, 300_000);
-    let sel = GpxSelection {
-        waypoints: vec![0],
-        ..Default::default()
-    };
-    watched_import(&e, &db_in(&dir), &file, sel, 6_000);
-    assert_eq!(e.list_waypoints().unwrap().len(), 1);
-}
-
-#[test]
-fn fresh_import_of_100k_marks_does_not_delay_ticks() {
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let file = dir.path().join("marks.gpx");
-    write_marks_file(&file, 100_000, 0);
-    let sel = GpxSelection {
-        waypoints: (0..100_000).collect(),
-        ..Default::default()
-    };
-    watched_import(&e, &db_in(&dir), &file, sel, 6_000);
-    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
-}
-
 #[test]
 fn reimport_same_files_adds_nothing() {
     let (dir, _clock, e) = setup();
@@ -1368,63 +1059,6 @@ fn import_id_columns_are_indexed() {
     }
 }
 
-/// `n` marks as `write_marks_file` makes them, saved straight into the store.
-fn store_marks(db: &Path, n: usize, name_of: impl Fn(usize) -> String) {
-    let mut c = rusqlite::Connection::open(db).unwrap();
-    let tx = c.transaction().unwrap();
-    {
-        let mut ins = tx
-            .prepare("INSERT INTO waypoints (id, name, lat, lon) VALUES (?1, ?2, ?3, ?4)")
-            .unwrap();
-        for i in 0..n {
-            ins.execute(rusqlite::params![
-                Uuid::from_u128(i as u128 + 1).to_string(),
-                name_of(i),
-                10.0 + (i / 1000) as f64 * 1e-3,
-                70.0 + (i % 1000) as f64 * 1e-4
-            ])
-            .unwrap();
-        }
-    }
-    tx.commit().unwrap();
-}
-
-#[test]
-fn selected_marks_then_known_big_track_does_not_delay_ticks() {
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let db = db_in(&dir);
-    // A stored track of a million points, which the file's track names.
-    let stored = Uuid::new_v4();
-    {
-        let c = rusqlite::Connection::open(&db).unwrap();
-        c.execute(
-            "INSERT INTO tracks (id, name, started, length_nm, points)
-             VALUES (?1, 'Stored', '2026-01-01T00:00:00Z', 1.0, 1000000)",
-            [stored.to_string()],
-        )
-        .unwrap();
-        c.execute(
-            "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000000)
-             INSERT INTO track_points2 (track_id, lat, lon, segment)
-             SELECT ?1, 10.0 + i * 1e-7, 70.0, 0 FROM c",
-            [stored.to_string()],
-        )
-        .unwrap();
-    }
-    let file = dir.path().join("marks_known_track.gpx");
-    write_marks_at(&file, 30_000, 3, 0.0, 0.0, Some(stored));
-    let sel = GpxSelection {
-        waypoints: (0..30_000).collect(),
-        tracks: vec![0],
-        ..Default::default()
-    };
-    watched_import(&e, &db, &file, sel, 5_000);
-    // Same id, other points: it came in as a copy.
-    assert_eq!(e.list_tracks().unwrap().len(), 2 + 1);
-    assert_eq!(e.list_waypoints().unwrap().len(), 30_000);
-}
-
 #[test]
 fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
     let _one = one_timing_test_at_a_time();
@@ -1473,27 +1107,6 @@ fn preview_and_import_judge_a_long_named_moved_mark_alike() {
     assert!(p.waypoints[0].skip_reason.is_some(), "{p:?}");
     assert_eq!(p.waypoints[0].name.chars().count(), 200);
     assert_eq!(e.gpx_import(&f2, &sel_all(&e, &f2)).unwrap().waypoints, 0);
-}
-
-#[test]
-fn reimport_20k_moved_marks_does_not_delay_ticks() {
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let db = db_in(&dir);
-    // 20,000 stored marks, and a file with the same marks (same guids) at
-    // the same latitudes, 0.00005 degrees east: every one is a moved mark,
-    // and its position search reads the index entries of a real row of
-    // 1,000 marks at that latitude.
-    store_marks(&db, 20_000, |i| format!("M{i}"));
-    let file = dir.path().join("moved.gpx");
-    write_marks_at(&file, 20_000, 0, 0.0, 5e-5, None);
-    let sel = GpxSelection {
-        waypoints: (0..20_000).collect(),
-        ..Default::default()
-    };
-    watched_import(&e, &db, &file, sel, 1_000);
-    // Each came in as a copy with a -Dup- name.
-    assert_eq!(e.list_waypoints().unwrap().len(), 40_000);
 }
 
 #[test]
@@ -2119,78 +1732,4 @@ fn clusters_of_100k_marks_are_quick_and_the_watches_stay_free() {
     assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
     assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
     assert!(worst.as_secs_f64() < 1.0, "the call took {worst:?}");
-}
-
-// ---- A slow CPU: the write lock is held for a time, not a row count ----
-
-/// Every row of a big delete or reveal batch costs 40 µs more while its
-/// transaction is open (a 5,000-row batch then holds the lock for over
-/// 200 ms, as a slow shared CI runner does). The write lock must still never
-/// be held near the 250 ms a MOB save waits.
-struct SlowCpu;
-
-impl SlowCpu {
-    fn on() -> SlowCpu {
-        dhruva_engine::store::set_test_row_cost_ns(40_000);
-        SlowCpu
-    }
-}
-
-impl Drop for SlowCpu {
-    fn drop(&mut self) {
-        dhruva_engine::store::set_test_row_cost_ns(0);
-    }
-}
-
-#[test]
-fn slow_cpu_fresh_import_of_100k_marks_keeps_lock_holds_short() {
-    let _one = one_timing_test_at_a_time();
-    let _slow = SlowCpu::on();
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let file = dir.path().join("marks.gpx");
-    write_marks_file(&file, 100_000, 0);
-    let sel = GpxSelection {
-        waypoints: (0..100_000).collect(),
-        ..Default::default()
-    };
-    watched_import_locked(&e, &db_in(&dir), &file, sel, 6_000);
-    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
-}
-
-#[test]
-fn slow_cpu_known_big_track_keeps_lock_holds_short() {
-    let _one = one_timing_test_at_a_time();
-    let _slow = SlowCpu::on();
-    let dir = TempDir::new().unwrap();
-    let e = real_clock_engine(&dir);
-    let db = db_in(&dir);
-    // A stored track the file's track names: it is dropped at the end, in
-    // delete chunks, while marks are still coming in.
-    let stored = Uuid::new_v4();
-    {
-        let c = rusqlite::Connection::open(&db).unwrap();
-        c.execute(
-            "INSERT INTO tracks (id, name, started, length_nm, points)
-             VALUES (?1, 'Stored', '2026-01-01T00:00:00Z', 1.0, 200000)",
-            [stored.to_string()],
-        )
-        .unwrap();
-        c.execute(
-            "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 200000)
-             INSERT INTO track_points2 (track_id, lat, lon, segment)
-             SELECT ?1, 10.0 + i * 1e-7, 70.0, 0 FROM c",
-            [stored.to_string()],
-        )
-        .unwrap();
-    }
-    let file = dir.path().join("marks_known_track.gpx");
-    write_marks_at(&file, 30_000, 3, 0.0, 0.0, Some(stored));
-    let sel = GpxSelection {
-        waypoints: (0..30_000).collect(),
-        tracks: vec![0],
-        ..Default::default()
-    };
-    watched_import_locked(&e, &db, &file, sel, 5_000);
-    assert_eq!(e.list_waypoints().unwrap().len(), 30_000);
 }
