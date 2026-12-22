@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 
 /// In-memory [EngineApi] for widget tests. Push events with [emit].
 class FakeEngineApi extends EngineApi {
@@ -1465,4 +1466,384 @@ class FakeEngineApi extends EngineApi {
     tideCalls.add('day $id $year-$month-$day');
     return tideDay;
   }
+
+  // Plugins (plan Task 15). The fake follows the engine's rules: an offer
+  // is used up by one install try, a downgrade never installs, a different
+  // author installs only when accepted, a draft needs the hash the person
+  // saw, and every change is announced as a plugins event.
+
+  static BridgeError _plugErr(BridgeErrorKind k, String m) =>
+      BridgeError(kind: k, message: m);
+
+  /// What [pluginInspect] offers next (null: "not a package").
+  InstallOfferDto? nextOffer;
+
+  /// Makes [pluginInspect] fail with badFile.
+  bool failInspect = false;
+
+  /// The package bytes of every [pluginInspect] call.
+  final inspected = <Uint8List>[];
+  final _offers = <int, InstallOfferDto>{};
+  final _plugins = <String, _FakePlugin>{};
+  bool masterOn = true;
+  bool internetOn = false;
+  String? pluginsOffReasonText;
+
+  /// The settings pages the "plugins" describe (JSON schema text).
+  final settingsSchemas = <String, String>{};
+  final _settings = <String, String>{};
+
+  /// Panel trees by (plugin, panel).
+  final panels = <(String, String), UiNodeDto>{};
+
+  /// Every [pluginUi] call.
+  final uiActions =
+      <({String plugin, String panel, String node, UiActionDto action})>[];
+  List<PluginLayerInfoDto> pluginLayerList = [];
+
+  /// What [pluginLayerTile] returns (null: nothing in the tile) and every
+  /// request.
+  Uint8List? pluginTileBytes;
+  final pluginTileRequests = <(String, String, int, int, int, double)>[];
+  ColourModeDto? pluginColourMode;
+  List<DraftDto> draftList = [];
+  final approvedDrafts = <String>[];
+  final pickedFiles = <(int, String?)>[];
+  final cancelledJobs = <(String, int)>[];
+  bool foreground = true;
+
+  /// Announce a plugin event, as the engine does.
+  void emitPluginEvent(PluginEventDto e) =>
+      emit(EngineEventDto(kind: EngineEventKind.plugins, plugin: e));
+
+  void _changed(String id) => emitPluginEvent(
+    PluginEventDto(
+      kind: PluginEventKind.stateChanged,
+      plugin: id,
+      extensions: const [],
+      names: const [],
+    ),
+  );
+
+  _FakePlugin _plugin(String id) =>
+      _plugins[id] ?? (throw _plugErr(BridgeErrorKind.notFound, 'no $id'));
+
+  @override
+  Future<List<PluginInfoDto>> plugins() async => [
+    for (final p in _plugins.values) p.dto(),
+  ];
+
+  @override
+  String? pluginsOffReason() => pluginsOffReasonText;
+
+  @override
+  Future<InstallOfferDto> pluginInspect(Uint8List package) async {
+    inspected.add(package);
+    final o = nextOffer;
+    if (failInspect || o == null) {
+      throw _plugErr(BridgeErrorKind.badFile, 'This is not a plugin package');
+    }
+    _offers[o.token] = o;
+    return o;
+  }
+
+  @override
+  Future<void> pluginInstall(
+    int token, {
+    required bool turnOn,
+    bool acceptNewKey = false,
+  }) async {
+    final o = _offers.remove(token);
+    if (o == null) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'This install ran out of time. Choose the file again.',
+      );
+    }
+    if (o.trust == TrustDto.downgrade) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'This version is not newer than the one you have.',
+      );
+    }
+    if (o.trust == TrustDto.differentKey && !acceptNewKey) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'This is signed by a different author than the version you have.',
+      );
+    }
+    final m = o.manifest;
+    _plugins[m.id] = _FakePlugin(
+      id: m.id,
+      name: m.name,
+      version: m.version,
+      author: m.author,
+      licence: m.licence,
+      signed: o.signed,
+      keyFingerprint: o.keyFingerprint,
+      state: turnOn ? PluginStateDto.running : PluginStateDto.off,
+      permissions: {
+        for (final p in m.permissions) p.permission: (p.reason, true),
+      },
+      memoryBytes: m.memoryBytes,
+      storageBytes: m.storageBytes,
+    );
+    _changed(m.id);
+  }
+
+  @override
+  Future<void> pluginRemove(String id) async {
+    _plugin(id);
+    _plugins.remove(id);
+    _settings.remove(id);
+    _changed(id);
+  }
+
+  @override
+  Future<void> pluginSetOn(String id, bool on) async {
+    _plugin(id).state = on ? PluginStateDto.running : PluginStateDto.off;
+    _changed(id);
+  }
+
+  @override
+  Future<void> pluginTurnOn(String id) => pluginSetOn(id, true);
+
+  @override
+  Future<void> pluginsSetMaster(bool on) async => masterOn = on;
+
+  @override
+  Future<void> pluginsSetInternet(bool on) async => internetOn = on;
+
+  @override
+  Future<void> pluginRevoke(String id, PermissionDto p, bool revoked) async {
+    final plugin = _plugin(id);
+    final had = plugin.permissions[p];
+    if (had == null) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'this plugin never had that permission',
+      );
+    }
+    plugin.permissions[p] = (had.$1, !revoked);
+    _changed(id);
+  }
+
+  @override
+  Future<void> pluginMuteNotices(String id, bool muted) async {
+    _plugin(id).noticesMuted = muted;
+  }
+
+  @override
+  String? pluginSettingsSchema(String id) => settingsSchemas[id];
+
+  @override
+  Future<String> pluginSettings(String id) async {
+    _plugin(id);
+    return _settings[id] ?? '{}';
+  }
+
+  @override
+  Future<void> pluginSetSettings(String id, String json) async {
+    _plugin(id);
+    _settings[id] = json;
+  }
+
+  @override
+  UiNodeDto? pluginPanel(String id, String panel) => panels[(id, panel)];
+
+  @override
+  Future<void> pluginUi(
+    String id,
+    String panel,
+    String node,
+    UiActionDto a,
+  ) async {
+    final p = _plugin(id);
+    if (p.state != PluginStateDto.running) {
+      throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
+    }
+    uiActions.add((plugin: id, panel: panel, node: node, action: a));
+  }
+
+  @override
+  Future<List<PluginLayerInfoDto>> pluginLayers() async =>
+      List.of(pluginLayerList);
+
+  @override
+  Future<Uint8List?> pluginLayerTile(
+    String plugin,
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) async {
+    if (z < 0 || z > 22 || x < 0 || y < 0 || x >= 1 << z || y >= 1 << z) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'tile $z/$x/$y is off the world',
+      );
+    }
+    pluginTileRequests.add((plugin, layer, z, x, y, pxPerMm));
+    return pluginTileBytes;
+  }
+
+  @override
+  Uint8List pluginPalette(ColourModeDto mode) {
+    // 16 colours, RGBA. Night is red on black.
+    final night = mode == ColourModeDto.night;
+    final out = Uint8List(64);
+    for (var i = 0; i < 16; i++) {
+      out[i * 4] = 40 + i * 12;
+      out[i * 4 + 1] = night ? 0 : 40 + i * 12;
+      out[i * 4 + 2] = night ? 0 : 40 + i * 12;
+      out[i * 4 + 3] = 255;
+    }
+    return out;
+  }
+
+  @override
+  void pluginSetColourMode(ColourModeDto mode) => pluginColourMode = mode;
+
+  @override
+  Future<void> setPluginLayer(
+    String plugin,
+    String layer,
+    bool on,
+    double opacity,
+  ) async {
+    if (!opacity.isFinite || opacity < 0.1 || opacity > 1.0) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'opacity must be between 0.1 and 1',
+      );
+    }
+    final i = pluginLayerList.indexWhere(
+      (l) => l.plugin == plugin && l.layer == layer,
+    );
+    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such layer');
+    final l = pluginLayerList[i];
+    pluginLayerList = List.of(pluginLayerList)
+      ..[i] = PluginLayerInfoDto(
+        plugin: l.plugin,
+        layer: l.layer,
+        name: l.name,
+        on_: on,
+        opacity: opacity,
+        stopped: l.stopped,
+      );
+    emitPluginEvent(
+      PluginEventDto(
+        kind: PluginEventKind.layerChanged,
+        plugin: plugin,
+        layer: layer,
+        extensions: const [],
+        names: const [],
+      ),
+    );
+  }
+
+  @override
+  List<DraftDto> drafts() => List.of(draftList);
+
+  void _draftsChanged() => emitPluginEvent(
+    const PluginEventDto(
+      kind: PluginEventKind.draftsChanged,
+      extensions: [],
+      names: [],
+    ),
+  );
+
+  @override
+  Future<void> approveDraft(String id, Uint8List hash) async {
+    if (hash.length != 32) {
+      throw _plugErr(
+        BridgeErrorKind.invalidInput,
+        'a draft hash is 32 bytes, not ${hash.length}',
+      );
+    }
+    final i = draftList.indexWhere((d) => d.id == id);
+    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such draft');
+    if (!listEquals(draftList[i].hash, hash)) {
+      throw _plugErr(BridgeErrorKind.invalidInput, 'draft changed');
+    }
+    draftList = List.of(draftList)..removeAt(i);
+    approvedDrafts.add(id);
+    _draftsChanged();
+  }
+
+  @override
+  void dismissDraft(String id) {
+    final i = draftList.indexWhere((d) => d.id == id);
+    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such draft');
+    draftList = List.of(draftList)..removeAt(i);
+    _draftsChanged();
+  }
+
+  @override
+  Future<void> pluginFilePicked(int req, String? path) async =>
+      pickedFiles.add((req, path));
+
+  @override
+  void pluginCancelJob(String id, int job) => cancelledJobs.add((id, job));
+
+  @override
+  void setForeground(bool fg) => foreground = fg;
+}
+
+/// One installed plugin of [FakeEngineApi].
+class _FakePlugin {
+  _FakePlugin({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.author,
+    required this.licence,
+    required this.signed,
+    required this.keyFingerprint,
+    required this.state,
+    required this.permissions,
+    required this.memoryBytes,
+    required this.storageBytes,
+  });
+
+  final String id;
+  final String name;
+  final String version;
+  final String author;
+  final String licence;
+  final bool signed;
+  final String? keyFingerprint;
+  PluginStateDto state;
+  bool noticesMuted = false;
+
+  /// Permission to (reason, granted).
+  final Map<PermissionDto, (String, bool)> permissions;
+  final int memoryBytes;
+  final int storageBytes;
+
+  PluginInfoDto dto() => PluginInfoDto(
+    id: id,
+    name: name,
+    version: version,
+    author: author,
+    licence: licence,
+    signed: signed,
+    keyFingerprint: keyFingerprint,
+    state: state,
+    permissions: [
+      for (final e in permissions.entries)
+        PluginPermissionDto(
+          permission: e.key,
+          reason: e.value.$1,
+          granted: e.value.$2,
+        ),
+    ],
+    memoryBytes: 0,
+    storageUsedBytes: 0,
+    storageBytes: storageBytes,
+    builtIn: false,
+    host: PluginHostDto.gpl,
+    noticesMuted: noticesMuted,
+  );
 }

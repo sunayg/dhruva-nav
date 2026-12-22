@@ -576,6 +576,9 @@ class _ChartScreenState extends State<ChartScreen> {
         _sayDataNotices();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+      case EngineEventKind.plugins:
+        // The plugin layers and drafts strip come with plan Tasks 17 and 18.
+        break;
     }
   }
 

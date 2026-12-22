@@ -987,3 +987,21 @@ fn a_plugin_with_huge_offers_fails_its_own_load_only() {
     let st = PluginStore::open(&dir.path().join("data")).unwrap();
     assert_eq!(st.strikes("org.example.spin").len(), 0);
 }
+
+#[test]
+fn offer_shows_the_same_key_fingerprint_as_the_installed_row() {
+    let r = Rig::new();
+    let k = pkg::key(9);
+    let signed = pkg::package(ID, "1.0.0", &wasm_v(1), "", Some(&k));
+    let o = r.inspect("signed.dhruvaplugin", &signed);
+    let fp = o.key_fingerprint().expect("a signed offer has one");
+    assert_eq!(fp.split(' ').count(), 8);
+    assert!(fp.split(' ').all(|g| g.len() == 4));
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    assert_eq!(r.engine.plugins()[0].key_fingerprint, Some(fp));
+
+    let r = Rig::new();
+    let unsigned = pkg::package(ID, "1.0.0", &wasm_v(1), "", None);
+    let o = r.inspect("unsigned.dhruvaplugin", &unsigned);
+    assert_eq!(o.key_fingerprint(), None);
+}

@@ -74,6 +74,29 @@ impl Engine {
         Ok(())
     }
 
+    /// The settings page a running plugin described (its JSON schema), or
+    /// `None` while it has none (not loaded, or it has no settings).
+    pub fn plugin_settings_schema(&self, id: &str) -> Option<String> {
+        self.plugin_manager()
+            .and_then(|p| super::lock(&p.shared.schemas).get(id).cloned())
+    }
+
+    /// The plugin's saved settings as JSON. What was never saved is the
+    /// defaults of its settings page, or `{}` when it has none.
+    pub fn plugin_settings(&self, id: &str) -> Result<String> {
+        let store = self.plugin_store()?;
+        if store.get(id)?.is_none() {
+            return Err(EngineError::NotFound);
+        }
+        let saved = store.settings(id).unwrap_or_else(|| "{}".to_string());
+        Ok(match self.plugin_settings_schema(id) {
+            // The saved text already fits the page it was saved under; a
+            // changed page fills in or fails and shows what is saved.
+            Some(schema) => services::validate_settings(&schema, &saved).unwrap_or(saved),
+            None => saved,
+        })
+    }
+
     /// Turn a plugin on again after strikes or a safe start.
     pub fn plugin_turn_on(&self, id: &str) -> Result<()> {
         let store = self.plugin_store()?;

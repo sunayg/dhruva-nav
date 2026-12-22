@@ -13,9 +13,13 @@ dhruva-core = { path = "../../crates/dhruva-core" }
 dhruva-charts = { path = "../../crates/dhruva-charts" }
 dhruva-s52 = { path = "../../crates/dhruva-s52" }
 dhruva-tides = { path = "../../crates/dhruva-tides" }
+dhruva-plugin-protocol = { path = "../../crates/dhruva-plugin-protocol" }
 flutter_rust_bridge = "=2.13.0"
 chrono.workspace = true
 uuid.workspace = true
+# The plugin tile pool hands its answer back through a oneshot channel
+# (already in the tree through flutter_rust_bridge).
+futures-channel = "0.3"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

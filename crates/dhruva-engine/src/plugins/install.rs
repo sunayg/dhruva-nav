@@ -492,6 +492,17 @@ fn folder_bytes(dir: &Path) -> u64 {
     total
 }
 
+impl InstallOffer {
+    /// The signing key as 8 groups of 4 hex digits, for the install screen
+    /// (the same text Settings → Plugins shows later); `None` if unsigned.
+    pub fn key_fingerprint(&self) -> Option<String> {
+        match &self.signature {
+            Signature::Signed { key } => Some(fingerprint(key)),
+            Signature::Unsigned => None,
+        }
+    }
+}
+
 fn fingerprint(key: &[u8; 32]) -> String {
     let d = Sha256::digest(key);
     d[..16]

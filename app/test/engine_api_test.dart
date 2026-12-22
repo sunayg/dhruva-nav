@@ -538,4 +538,279 @@ void main() {
       (1, 0, 0, ColourModeDto.night),
     ]);
   });
+
+  PluginManifestDto manifest({List<String> hosts = const []}) =>
+      PluginManifestDto(
+        id: 'org.example.rings',
+        name: 'Rings',
+        version: '1.0.0',
+        api: '0.1.0',
+        author: 'Someone',
+        licence: 'MIT',
+        description: 'Range rings',
+        permissions: const [
+          PluginPermissionDto(
+            permission: PermissionDto.position,
+            reason: 'Centre the rings on the boat',
+            granted: false,
+          ),
+        ],
+        hosts: hosts,
+        memoryBytes: 128 << 20,
+        storageBytes: 64 << 20,
+      );
+
+  Future<void> expectKind(BridgeErrorKind kind, Future<void> Function() f) =>
+      expectLater(
+        f(),
+        throwsA(isA<BridgeError>().having((e) => e.kind, 'kind', kind)),
+      );
+
+  InstallOfferDto offer({
+    TrustDto trust = TrustDto.newPlugin,
+    int token = 42,
+  }) => InstallOfferDto(
+    token: token,
+    manifest: manifest(),
+    signed: true,
+    keyFingerprint: 'aaaa bbbb cccc dddd eeee ffff 0000 1111',
+    trust: trust,
+    newPermissions: const [PermissionDto.position],
+    newHosts: const [],
+    positionAndNetwork: false,
+  );
+
+  test('plugins: plugin calls round-trip through the fake', () async {
+    final seen = <EngineEventDto>[];
+    final sub = api.events().listen(seen.add);
+    addTearDown(sub.cancel);
+
+    // Install: inspect, then install and turn on.
+    expect(await api.plugins(), isEmpty);
+    api.nextOffer = offer();
+    final o = await api.pluginInspect(Uint8List.fromList([1, 2, 3]));
+    expect(o.manifest.id, 'org.example.rings');
+    expect(api.inspected.single, [1, 2, 3]);
+    await api.pluginInstall(o.token, turnOn: true);
+    final list = await api.plugins();
+    expect(list.single.id, 'org.example.rings');
+    expect(list.single.state, PluginStateDto.running);
+    expect(list.single.permissions.single.granted, isTrue);
+    expect(api.pluginsOffReason(), isNull);
+
+    // Switches and rows.
+    await api.pluginSetOn('org.example.rings', false);
+    expect((await api.plugins()).single.state, PluginStateDto.off);
+    await api.pluginSetOn('org.example.rings', true);
+    await api.pluginRevoke('org.example.rings', PermissionDto.position, true);
+    expect((await api.plugins()).single.permissions.single.granted, isFalse);
+    await api.pluginMuteNotices('org.example.rings', true);
+    expect((await api.plugins()).single.noticesMuted, isTrue);
+    await api.pluginsSetMaster(false);
+    await api.pluginsSetInternet(true);
+    expect(api.masterOn, isFalse);
+    expect(api.internetOn, isTrue);
+
+    // Settings.
+    api.settingsSchemas['org.example.rings'] = '{"type":"object"}';
+    expect(api.pluginSettingsSchema('org.example.rings'), isNotNull);
+    expect(api.pluginSettingsSchema('nope'), isNull);
+    expect(await api.pluginSettings('org.example.rings'), '{}');
+    await api.pluginSetSettings('org.example.rings', '{"step":2}');
+    expect(await api.pluginSettings('org.example.rings'), '{"step":2}');
+    await expectKind(
+      BridgeErrorKind.notFound,
+      () => api.pluginSetSettings('nope', '{}'),
+    );
+
+    // Panels and actions.
+    api.panels[('org.example.rings', 'main')] = const UiNodeDto(
+      id: 'root',
+      kind: UiKindDto.column,
+      children: [],
+      facts: [],
+      columns: [],
+      rows: [],
+      options: [],
+    );
+    expect(api.pluginPanel('org.example.rings', 'main')?.id, 'root');
+    expect(api.pluginPanel('org.example.rings', 'other'), isNull);
+    const press = UiActionDto(kind: UiActionKind.press);
+    await api.pluginUi('org.example.rings', 'main', 'go', press);
+    expect(api.uiActions.single.node, 'go');
+    await expectKind(
+      BridgeErrorKind.notFound,
+      () => api.pluginUi('nope', 'main', 'go', press),
+    );
+
+    // Layers: the row, the tile, the palette.
+    api.pluginLayerList = const [
+      PluginLayerInfoDto(
+        plugin: 'org.example.rings',
+        layer: 'ring',
+        name: 'Rings',
+        on_: false,
+        opacity: 1,
+        stopped: false,
+      ),
+    ];
+    await api.setPluginLayer('org.example.rings', 'ring', true, 0.5);
+    final row = (await api.pluginLayers()).single;
+    expect((row.on_, row.opacity), (true, 0.5));
+    await expectInvalid(
+      () => api.setPluginLayer('org.example.rings', 'ring', true, 0.05),
+    );
+    await expectKind(
+      BridgeErrorKind.notFound,
+      () => api.setPluginLayer('org.example.rings', 'nope', true, 1),
+    );
+    expect(
+      await api.pluginLayerTile('org.example.rings', 'ring', 3, 1, 2, 4),
+      isNull,
+    );
+    api.pluginTileBytes = Uint8List.fromList([9]);
+    expect(await api.pluginLayerTile('org.example.rings', 'ring', 3, 1, 2, 4), [
+      9,
+    ]);
+    await expectInvalid(
+      () => api.pluginLayerTile('org.example.rings', 'ring', 3, 8, 0, 4),
+    );
+    expect(api.pluginPalette(ColourModeDto.day), hasLength(64));
+    api.pluginSetColourMode(ColourModeDto.night);
+    expect(api.pluginColourMode, ColourModeDto.night);
+
+    // Drafts need the hash the person saw.
+    final hash = Uint8List.fromList(List.filled(32, 7));
+    api.draftList = [
+      DraftDto(
+        id: 'd1',
+        plugin: 'org.example.rings',
+        sourceName: 'Rings',
+        kind: DraftKindDto.marks,
+        points: const [DraftPointDto(at: LatLonDto(lat: 1, lon: 2), name: 'A')],
+        summary: '1 mark',
+        createdMs: 0,
+        hash: hash,
+      ),
+      DraftDto(
+        id: 'd2',
+        plugin: 'org.example.rings',
+        sourceName: 'Rings',
+        kind: DraftKindDto.route,
+        name: 'R',
+        points: const [],
+        summary: 'A route',
+        createdMs: 0,
+        hash: hash,
+      ),
+    ];
+    expect(api.drafts(), hasLength(2));
+    await expectInvalid(() => api.approveDraft('d1', Uint8List(32)));
+    await expectInvalid(() => api.approveDraft('d1', Uint8List(5)));
+    expect(api.drafts(), hasLength(2));
+    await api.approveDraft('d1', hash);
+    expect(api.approvedDrafts, ['d1']);
+    api.dismissDraft('d2');
+    expect(api.drafts(), isEmpty);
+    expect(
+      () => api.dismissDraft('d2'),
+      throwsA(
+        isA<BridgeError>().having(
+          (e) => e.kind,
+          'kind',
+          BridgeErrorKind.notFound,
+        ),
+      ),
+    );
+
+    // Small calls.
+    await api.pluginFilePicked(7, '/x/a.gpx');
+    await api.pluginFilePicked(8, null);
+    expect(api.pickedFiles, [(7, '/x/a.gpx'), (8, null)]);
+    api.pluginCancelJob('org.example.rings', 3);
+    expect(api.cancelledJobs, [('org.example.rings', 3)]);
+    api.setForeground(false);
+    expect(api.foreground, isFalse);
+
+    // Events: every change above came as a plugins event, never as a
+    // charts event.
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, isNotEmpty);
+    expect(seen.map((e) => e.kind), everyElement(EngineEventKind.plugins));
+    expect(
+      seen.map((e) => e.plugin!.kind),
+      containsAll([
+        PluginEventKind.stateChanged,
+        PluginEventKind.layerChanged,
+        PluginEventKind.draftsChanged,
+      ]),
+    );
+
+    // Removing it takes it away.
+    await api.pluginRemove('org.example.rings');
+    expect(await api.plugins(), isEmpty);
+    await expectKind(
+      BridgeErrorKind.notFound,
+      () => api.pluginRemove('org.example.rings'),
+    );
+  });
+
+  test('plugins: a different author installs only when accepted', () async {
+    api.nextOffer = offer(trust: TrustDto.differentKey);
+    final o = await api.pluginInspect(Uint8List(1));
+    await expectInvalid(() => api.pluginInstall(o.token, turnOn: false));
+    expect(await api.plugins(), isEmpty);
+    // The offer was used up by the refusal: the person chooses the file
+    // again, sees the warning, and accepts.
+    final again = await api.pluginInspect(Uint8List(1));
+    await api.pluginInstall(again.token, turnOn: false, acceptNewKey: true);
+    expect((await api.plugins()).single.state, PluginStateDto.off);
+  });
+
+  test(
+    'plugins: a downgrade never installs and an old token is refused',
+    () async {
+      api.nextOffer = offer(trust: TrustDto.downgrade);
+      final o = await api.pluginInspect(Uint8List(1));
+      await expectInvalid(
+        () => api.pluginInstall(o.token, turnOn: false, acceptNewKey: true),
+      );
+      // An offer is used once.
+      await expectInvalid(() => api.pluginInstall(999, turnOn: false));
+    },
+  );
+
+  test('plugins: a bad package is a badFile error', () async {
+    api.failInspect = true;
+    await expectLater(
+      api.pluginInspect(Uint8List(1)),
+      throwsA(
+        isA<BridgeError>().having(
+          (e) => e.kind,
+          'kind',
+          BridgeErrorKind.badFile,
+        ),
+      ),
+    );
+  });
+
+  test('plugins: plugin events carry what the app needs', () async {
+    final got = <EngineEventDto>[];
+    final sub = api.events().listen(got.add);
+    addTearDown(sub.cancel);
+    api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.pickFile,
+        plugin: 'a.b',
+        req: 5,
+        title: 'Pick a file',
+        extensions: ['gpx'],
+        names: [],
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(got.single.kind, EngineEventKind.plugins);
+    expect(got.single.plugin!.req, 5);
+    expect(got.single.plugin!.extensions, ['gpx']);
+  });
 }

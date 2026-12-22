@@ -1439,3 +1439,29 @@ fn plugins_start_and_reads_fail_cleanly_when_the_main_file_is_broken() {
     );
     assert_eq!(r.state(A), Some(PluginState::Running));
 }
+
+#[test]
+fn settings_and_schema_can_be_read_by_the_app() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    // No host has loaded the plugin yet: no page, and the settings are
+    // empty.
+    assert_eq!(r.engine.plugin_settings_schema(A), None);
+    assert_eq!(r.engine.plugin_settings(A).unwrap(), "{}");
+    let _h = r.up_with(&[A], offers_with(vec![], Some(SCHEMA)));
+    assert_eq!(r.engine.plugin_settings_schema(A).as_deref(), Some(SCHEMA));
+    assert_eq!(r.engine.plugin_settings_schema(B), None);
+    // What was never saved shows the defaults of the page.
+    let v = json(&r.engine.plugin_settings(A).unwrap());
+    assert_eq!(v["count"], 3);
+    r.engine
+        .plugin_set_settings(A, r#"{"ring_step_nm": 2}"#)
+        .unwrap();
+    let v = json(&r.engine.plugin_settings(A).unwrap());
+    assert_eq!(v["ring_step_nm"], 2);
+    assert_eq!(v["count"], 3);
+    // A plugin that is not installed has no settings.
+    assert!(matches!(
+        r.engine.plugin_settings(B),
+        Err(dhruva_engine::EngineError::NotFound)
+    ));
+}

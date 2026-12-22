@@ -4,6 +4,8 @@
 /// tests can swap in a fake without loading the native library.
 library;
 
+import 'dart:io' show File, Platform;
+
 import 'package:flutter/foundation.dart';
 
 import '../src/rust/api.dart';
@@ -325,6 +327,110 @@ abstract class EngineApi {
 
   /// The UTC start and end of a calendar day in the station's own zone.
   TideDayDto tideStationDay(String id, int year, int month, int day);
+
+  // Plugins. The engine runs plugin code in a separate host process and
+  // keeps everything a plugin gives (layers, panels, notices, drafts); the
+  // app only shows it. Safety features never wait on any of this.
+  //
+  // Rule of the bridge (issue #50): a call that only reads memory, or sends
+  // a message to the plugin system, is sync; one that reads or writes the
+  // plugin database, a plugin file or a package is a Future.
+
+  /// Every installed plugin and what it is doing. Reads manifests and
+  /// measures data folders, so it is async.
+  Future<List<PluginInfoDto>> plugins();
+
+  /// Why plugins are off as a whole (no host, a bad plugin database, a
+  /// phone that cannot run plugins), if they are.
+  String? pluginsOffReason();
+
+  /// Check a package (the bytes of a plugin file) and describe it for the
+  /// install screen. A bad package is a [BridgeError] of kind badFile. The
+  /// offer waits 10 minutes.
+  Future<InstallOfferDto> pluginInspect(Uint8List package);
+
+  /// Install or update what [pluginInspect] offered. [acceptNewKey] is
+  /// needed only when the offer's trust is [TrustDto.differentKey], after
+  /// the person has seen the warning. A version that is not newer never
+  /// installs.
+  Future<void> pluginInstall(
+    int token, {
+    required bool turnOn,
+    bool acceptNewKey = false,
+  });
+  Future<void> pluginRemove(String id);
+  Future<void> pluginSetOn(String id, bool on);
+
+  /// Turn a plugin on again after strikes or a safe start.
+  Future<void> pluginTurnOn(String id);
+
+  /// The master switch: off, no plugin runs.
+  Future<void> pluginsSetMaster(bool on);
+
+  /// "Plugins may use the internet".
+  Future<void> pluginsSetInternet(bool on);
+  Future<void> pluginRevoke(String id, PermissionDto p, bool revoked);
+  Future<void> pluginMuteNotices(String id, bool muted);
+
+  /// The settings page a running plugin described (a JSON schema), if any.
+  String? pluginSettingsSchema(String id);
+
+  /// The saved settings as JSON; what was never saved shows the page's
+  /// defaults.
+  Future<String> pluginSettings(String id);
+  Future<void> pluginSetSettings(String id, String json);
+
+  /// The current tree of a panel. Ask when a plugins event of kind
+  /// [PluginEventKind.panelChanged] comes.
+  UiNodeDto? pluginPanel(String id, String panel);
+
+  /// A person acted in a panel widget.
+  Future<void> pluginUi(String id, String panel, String node, UiActionDto a);
+  Future<List<PluginLayerInfoDto>> pluginLayers();
+
+  /// One tile of a plugin layer as a draw list whose colour ids index
+  /// [pluginPalette]; null when it has nothing. The engine runs it on a
+  /// pool of its own, so it never holds up chart tiles. Fails with
+  /// invalidInput "plugin layers are busy" when too many wait: ask again,
+  /// never keep it as an empty tile.
+  Future<Uint8List?> pluginLayerTile(
+    String plugin,
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  );
+
+  /// 16 colours (RGBA, 4 bytes each) a plugin draw list indexes.
+  Uint8List pluginPalette(ColourModeDto mode);
+
+  /// Tell the plugin system which colour mode is shown.
+  void pluginSetColourMode(ColourModeDto mode);
+
+  /// The Overlays row of a plugin layer; [opacity] is 0.1 to 1.
+  Future<void> setPluginLayer(
+    String plugin,
+    String layer,
+    bool on,
+    double opacity,
+  );
+
+  /// Proposals waiting for a yes, newest first.
+  List<DraftDto> drafts();
+
+  /// Apply a draft; [hash] is the [DraftDto.hash] the person saw.
+  Future<void> approveDraft(String id, Uint8List hash);
+  void dismissDraft(String id);
+
+  /// The person picked a file for a plugin that asked ([req] of the
+  /// pickFile event), or cancelled ([path] null).
+  Future<void> pluginFilePicked(int req, String? path);
+  void pluginCancelJob(String id, int job);
+
+  /// The app is in front (true) or in the background. Plugins pause in the
+  /// background; none of it counts as a fault.
+  void setForeground(bool fg);
 }
 
 /// [EngineApi] over the real engine through flutter_rust_bridge.
@@ -334,17 +440,35 @@ class BridgeEngineApi extends EngineApi {
   final DhruvaEngine _engine;
 
   /// Open the engine off the UI thread. `RustLib.init` must have run.
+  ///
+  /// [pluginHost] overrides where the plugin-host program is; leave it out
+  /// to use the one that ships with the app ([defaultPluginHost]).
   static Future<BridgeEngineApi> open({
     required String dataDir,
     required List<String> chartDirs,
     bool storageLimited = false,
+    String? pluginHost,
   }) async => BridgeEngineApi._(
     await DhruvaEngine.open(
       dataDir: dataDir,
       chartDirs: chartDirs,
       storageLimited: storageLimited,
+      pluginHost: pluginHost ?? defaultPluginHost(),
     ),
   );
+
+  /// The plugin-host program next to the app: on Linux
+  /// `<folder of the app>/lib/dhruva-plugin-host`. Null where plugins are
+  /// off for now.
+  static String? defaultPluginHost() {
+    if (Platform.isLinux) {
+      final dir = File(Platform.resolvedExecutable).parent.path;
+      return '$dir/lib/dhruva-plugin-host';
+    }
+    // TODO(plan Task 19): Android runs the host as its own isolated
+    // service; until that exists plugins are off there.
+    return null;
+  }
 
   /// If the engine cannot start forwarding events (a BridgeError, or a
   /// Rust panic), the stream ends at once: the anchor watch treats that as
@@ -741,4 +865,110 @@ class BridgeEngineApi extends EngineApi {
     }
     return _engine.tideStationDay(id: id, year: year, month: month, day: day);
   }
+
+  @override
+  Future<List<PluginInfoDto>> plugins() => _engine.plugins();
+  @override
+  String? pluginsOffReason() => _engine.pluginsOffReason();
+  @override
+  Future<InstallOfferDto> pluginInspect(Uint8List package) =>
+      _engine.pluginInspect(package: package);
+  @override
+  Future<void> pluginInstall(
+    int token, {
+    required bool turnOn,
+    bool acceptNewKey = false,
+  }) => _engine.pluginInstall(
+    token: token,
+    turnOn: turnOn,
+    acceptNewKey: acceptNewKey,
+  );
+  @override
+  Future<void> pluginRemove(String id) => _engine.pluginRemove(id: id);
+  @override
+  Future<void> pluginSetOn(String id, bool on) =>
+      _engine.pluginSetOn(id: id, on_: on);
+  @override
+  Future<void> pluginTurnOn(String id) => _engine.pluginTurnOn(id: id);
+  @override
+  Future<void> pluginsSetMaster(bool on) => _engine.pluginsSetMaster(on_: on);
+  @override
+  Future<void> pluginsSetInternet(bool on) =>
+      _engine.pluginsSetInternet(on_: on);
+  @override
+  Future<void> pluginRevoke(String id, PermissionDto p, bool revoked) =>
+      _engine.pluginRevoke(id: id, permission: p, revoked: revoked);
+  @override
+  Future<void> pluginMuteNotices(String id, bool muted) =>
+      _engine.pluginMuteNotices(id: id, muted: muted);
+  @override
+  String? pluginSettingsSchema(String id) =>
+      _engine.pluginSettingsSchema(id: id);
+  @override
+  Future<String> pluginSettings(String id) => _engine.pluginSettings(id: id);
+  @override
+  Future<void> pluginSetSettings(String id, String json) =>
+      _engine.pluginSetSettings(id: id, json: json);
+  @override
+  UiNodeDto? pluginPanel(String id, String panel) =>
+      _engine.pluginPanel(id: id, panel: panel);
+  @override
+  Future<void> pluginUi(String id, String panel, String node, UiActionDto a) =>
+      _engine.pluginUi(id: id, panel: panel, node: node, action: a);
+  @override
+  Future<List<PluginLayerInfoDto>> pluginLayers() => _engine.pluginLayers();
+
+  @override
+  Future<Uint8List?> pluginLayerTile(
+    String plugin,
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.pluginLayerTile(
+      plugin: plugin,
+      layer: layer,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+    );
+  }
+
+  @override
+  Uint8List pluginPalette(ColourModeDto mode) =>
+      _engine.pluginPalette(mode: mode);
+  @override
+  void pluginSetColourMode(ColourModeDto mode) =>
+      _engine.pluginSetColourMode(mode: mode);
+  @override
+  Future<void> setPluginLayer(
+    String plugin,
+    String layer,
+    bool on,
+    double opacity,
+  ) => _engine.setPluginLayer(
+    plugin: plugin,
+    layer: layer,
+    on_: on,
+    opacity: opacity,
+  );
+  @override
+  List<DraftDto> drafts() => _engine.drafts();
+  @override
+  Future<void> approveDraft(String id, Uint8List hash) =>
+      _engine.approveDraft(id: id, hash: hash);
+  @override
+  void dismissDraft(String id) => _engine.dismissDraft(id: id);
+  @override
+  Future<void> pluginFilePicked(int req, String? path) =>
+      _engine.pluginFilePicked(req: req, path: path);
+  @override
+  void pluginCancelJob(String id, int job) =>
+      _engine.pluginCancelJob(id: id, job: job);
+  @override
+  void setForeground(bool fg) => _engine.setForeground(fg: fg);
 }
