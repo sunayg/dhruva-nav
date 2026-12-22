@@ -703,9 +703,12 @@ So the routing repo makes its own.
 `reference/` in the routing repo: a small C++ program that builds the
 classic files at tag `v1.15.45.7` (§3.1) against wxBase, with a stub for
 `PlugIn_Waypoint` and the GSHHS land call. It reads a scenario file
-(start, end, departure, settings, polar or boat file, GRIB file), reads
-the GRIB with the tag's own `GribRecord` code, runs the classic
-`RouteMap`, and writes every isochrone and the best route as JSON.
+(start, end, departure, settings, polar or boat file, and the weather
+as a `.wgrid` file: a plain grid in the field store's layout), feeds that
+weather to the classic code, runs the classic `RouteMap`, and writes
+every isochrone and the best route as JSON. (Changed in the plan,
+2026-12-23: weather is a `.wgrid`, not GRIB, so both sides read the very
+same numbers and the routing repo needs no GRIB reader even in tests.)
 
 - Built with `-O2 -ffp-contract=off` (GCC fuses multiply-adds by default,
   R2 §4) by a pinned compiler in a pinned container image.
@@ -832,10 +835,10 @@ machine with plain `cargo test`; only `crates/plugin` imports the SDK.
 `crates/isochrone` takes weather and land through traits, so tests and
 the reference comparison give it plain grids and a fake land check.
 
-**GRIB in tests:** the reference comparison needs the GRIB files the C++
-runner reads. The Rust tests read them with the weather repo's
-`crates/grib`, used as a **dev-dependency only**, pinned to a tag (my
-call). The shipped component never contains a GRIB reader (§4.2).
+**Weather in tests** is `.wgrid` files (§9.1). Real GRIB cut-outs (NOAA,
+the upstream irish-sea file) are converted once, by hand, with a small
+tool in the weather repo, and the output is committed with its source
+noted. No GRIB reader in the routing repo at all (§4.2).
 
 ### 10.2 CI
 
