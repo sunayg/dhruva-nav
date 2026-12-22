@@ -1232,3 +1232,94 @@ fn trust_fails_closed_on_store_errors() {
     .unwrap();
     assert!(trust(&s, &m, &sig).is_err());
 }
+
+// ---- fix round 2 ----
+
+/// A file whose real end record points at a directory range with no
+/// `PK\1\2`, with a fake zip64 locator, zip64 record and end record (five
+/// million entries) before it. A reader that falls back to an earlier end
+/// record would try to load five million entries.
+fn fallback_bypass_zip() -> Vec<u8> {
+    // 200,000 directory records (the zip crate checks the claimed count
+    // against the size of the directory), then a zip64 end record that
+    // claims them.
+    const N: u64 = 200_000;
+    let mut f = directory_only_zip(N as usize, 0);
+    f.truncate(f.len() - 22);
+    let cdfh_len = f.len() as u64;
+    let eocd64_at = f.len() as u64;
+    f.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+    f.extend_from_slice(&44u64.to_le_bytes());
+    f.extend_from_slice(&[45, 0, 45, 0]);
+    f.extend_from_slice(&[0; 8]);
+    f.extend_from_slice(&N.to_le_bytes());
+    f.extend_from_slice(&N.to_le_bytes());
+    f.extend_from_slice(&cdfh_len.to_le_bytes());
+    f.extend_from_slice(&0u64.to_le_bytes());
+    // zip64 locator
+    f.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+    f.extend_from_slice(&0u32.to_le_bytes());
+    f.extend_from_slice(&eocd64_at.to_le_bytes());
+    f.extend_from_slice(&1u32.to_le_bytes());
+    // fake end record asking for zip64
+    f.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    f.extend_from_slice(&[0xff; 8]);
+    f.extend_from_slice(&[0, 0]);
+    // our end record: one entry, directory range = everything after the records
+    let n = (f.len() as u64 - cdfh_len) as u32;
+    f.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0]);
+    f.extend_from_slice(&n.to_le_bytes());
+    f.extend_from_slice(&(cdfh_len as u32).to_le_bytes());
+    f.extend_from_slice(&[0, 0]);
+    f
+}
+
+#[test]
+fn hidden_zip64_end_record_is_refused() {
+    let z = fallback_bypass_zip();
+    let t = std::time::Instant::now();
+    assert!(matches!(
+        open_package(&z),
+        Err(PackageError::BadManifest(_))
+    ));
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}
+
+#[test]
+fn another_end_record_or_locator_in_the_tail_is_refused() {
+    for sig in [
+        [0x50u8, 0x4b, 0x05, 0x06],
+        [0x50, 0x4b, 0x06, 0x07],
+        [0x50, 0x4b, 0x06, 0x06],
+    ] {
+        // Otherwise valid: a listed data file that happens to hold the bytes.
+        let mut data = b"data ".to_vec();
+        data.extend_from_slice(&sig);
+        data.extend_from_slice(b" more");
+        let m = manifest(
+            "org.example.a",
+            "A",
+            "1.0.0",
+            "0.1.0",
+            &[("plugin.wasm", COMPONENT), ("d.bin", &data)],
+        );
+        let z = zip_of(&[
+            ("plugin.toml", m.as_bytes()),
+            ("plugin.wasm", COMPONENT),
+            ("d.bin", &data),
+        ]);
+        assert!(
+            matches!(open_package(&z), Err(PackageError::BadManifest(_))),
+            "{sig:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_zip_is_refused() {
+    let z = zip_of(&[]);
+    assert!(matches!(
+        open_package(&z),
+        Err(PackageError::BadManifest(_))
+    ));
+}

@@ -307,6 +307,9 @@ fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
     if total as usize > MAX_ENTRIES || on_disk as usize > MAX_ENTRIES {
         return Err(PackageError::TooManyEntries);
     }
+    if total == 0 {
+        return Err(bad("the package holds no files"));
+    }
     if size == u32::MAX || offset == u32::MAX {
         return Err(bad("zip64 packages are not allowed"));
     }
@@ -320,6 +323,28 @@ fn check_end_record(bytes: &[u8]) -> Result<(), PackageError> {
         return Err(bad(
             "not a valid package file: the directory does not end at the end record",
         ));
+    }
+    if bytes.get(offset as usize..offset as usize + 4) != Some(&[0x50, 0x4b, 0x01, 0x02][..]) {
+        return Err(bad(
+            "not a valid package file: no directory at the directory offset",
+        ));
+    }
+    // The zip crate falls back to an earlier end record when ours does not
+    // check out, and a fake zip64 one there would make it load millions of
+    // entries. Any other end record or zip64 signature near the end is
+    // refused, wherever it sits.
+    let tail_from = bytes.len().saturating_sub(64 * 1024 + EOCD);
+    for (i, w) in bytes[tail_from..].windows(4).enumerate() {
+        let hit = match w {
+            [0x50, 0x4b, 0x05, 0x06] => tail_from + i != start,
+            [0x50, 0x4b, 0x06, 0x07] | [0x50, 0x4b, 0x06, 0x06] => true,
+            _ => false,
+        };
+        if hit {
+            return Err(bad(
+                "not a valid package file: a second end record or a zip64 record",
+            ));
+        }
     }
     Ok(())
 }
