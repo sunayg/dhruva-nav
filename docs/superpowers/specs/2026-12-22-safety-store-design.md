@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Storage: a small safety store beside the main store
 
-Date: 2026-12-22. Status: draft, waiting for the user's approval. Issue #34.
+Date: 2026-12-22. Status: approved 2026-12-22, with the user's answers to Q1, Q2 and Q4–Q6
+and a coordinator ruling on Q3 (§9). Issue #34.
 Build after #20 (what shows on the chart), #27 (CM93) and the plugin system land.
 No code yet.
 
@@ -93,7 +94,7 @@ Today following is not saved: `active_route_id` "survives no restart", and the f
 holds its own clone of the route. Editing a route while following it does not change the
 legs being followed.
 
-Proposal (see question Q1):
+Decided (Q1, the user):
 
 - `follow` holds a **self-contained copy**: route id, name, the points (name and
   position), the next index, the leg start and the arrival radius. A route has at most a
@@ -133,7 +134,7 @@ there are two steps:
 A crash between 2 and 3 leaves the MOB active and its waypoints saved. After restart
 the MOB is restored and Clear writes the same ids again. If step 2 fails (main busy past
 its timeout, or broken), Clear fails, the MOB stays active and the error is returned:
-today's rule. See Q2 for whether Clear should instead finish and write the waypoints later.
+today's rule (decided, Q2).
 
 ### 4.3 Track recording and the MOB track
 
@@ -149,7 +150,9 @@ on main at all:
   id X, name N" on the queue ahead of the points. The writer creates the row and sets
   `recording_track` in one main transaction. The MOB never waits for it.
 - After a kill, points still in the queue are lost (at most a few seconds' worth, unless
-  main was stuck). That is no worse than today's dropped points. See Q3.
+  main was stuck). That is no worse than today's dropped points. Decided (Q3, coordinator
+  ruling): the MOB track is best effort; the MOB position itself never is, since the marks
+  are saved in the safety store.
 
 ### 4.4 Other cross references
 
@@ -222,16 +225,16 @@ Order in `open`:
 So a broken or busy main never delays the alarms. This also closes the gap noted in the
 navigation-basics design §1.2: today `Engine::open` fails as a whole if the store cannot
 open. **API change:** `open` succeeds without main, and a new `data_store_error()` plus
-an event tell the app (a Flutter strip, both UI sizes). See Q4.
+an event tell the app (a Flutter strip, both UI sizes). Decided (Q4, the user).
 
 | Case | What happens |
 |---|---|
 | **Main missing, never paired** | Fresh main (first run, or data cleared). |
 | **Main missing, safety paired with a main** | Create a new main. The app shows "Marks, routes and tracks file was missing; a new one was started." Safety state is unaffected. |
-| **Main corrupt** (open fails with not-a-database or corrupt, or `quick_check` fails) | The engine runs without main: anchor, MOB and following work. Lists are empty, and saving a mark or route is refused with the reason. The strip says "Marks, routes and tracks could not be opened: <reason>. The file has not been changed." Dhruva never moves, deletes or rewrites it by itself. See Q5. |
+| **Main corrupt** (open fails with not-a-database or corrupt, or `quick_check` fails) | The engine runs without main: anchor, MOB and following work. Lists are empty, and saving a mark or route is refused with the reason. The strip says "Marks, routes and tracks could not be opened: <reason>. The file has not been changed." Dhruva never moves, deletes or rewrites it by itself. The strip has a button "Start a new data file": on the user's tap, the old file and its `-wal` and `-shm` are renamed to `.bad-<UTC time>` and a fresh main is made and paired (decided, Q5). |
 | **Main locked at open** (another engine is migrating or importing) | Wait up to the normal 5 s on a background thread, not in `open`, then retry every 10 s, with the strip shown meanwhile. |
 | **Safety missing, main is version 4** | Migration (§5). |
-| **Safety missing, main is version 5 or paired** | The safety state is gone, and we cannot know whether a watch was armed or a MOB active. Fail safe: create a fresh safety store, raise the MOB `StateLost` alarm (it sounds), and set the anchor restore-error strip ("Anchor watch state was lost. Arm again if needed."). Boat GPS is asked again. See Q6. |
+| **Safety missing, main is version 5 or paired** | The safety state is gone, and we cannot know whether a watch was armed or a MOB active. Fail safe: create a fresh safety store, raise the MOB `StateLost` alarm (it sounds), and set the anchor restore-error strip ("Anchor watch state was lost. Arm again if needed."). Boat GPS is asked again. Decided (Q6, the user). |
 | **Safety corrupt** (open fails, or `quick_check` fails; the file is tiny, so the check is quick) | Rename it and its `-wal` and `-shm` to `dhruva-safety.sqlite.bad-<UTC time>`, never overwriting an older `.bad`. Then as "safety missing". Never re-copy from main's leftover keys: they may be older than what was lost. |
 | **One unreadable key in a healthy safety store** | Today's per-key rules, unchanged: anchor gets the restore-error strip and is kept; MOB gets STATE LOST with a never-overwritten copy. |
 | **Safety locked at open** (only another engine can hold it, for milliseconds) | Wait the normal 5 s. If still locked, treat it like unreadable for this run (STATE LOST, strip) but **do not** rename the file, and retry in the background. |
@@ -255,10 +258,10 @@ the 250 ms timeout, the in-memory MOB and the "NOT SAVED" strip stay.
 - **Android Auto Backup** is on by default: the manifest sets no `allowBackup`, and the
   data folder is backed up. Restoring an old safety store on a new or reset phone could
   bring back an armed anchor watch, an old MOB, or "this device is the Boat GPS" on a
-  phone that is not. Proposal: exclude `dhruva-safety.sqlite*` from backup, using both
+  phone that is not. Decided (Q6): exclude `dhruva-safety.sqlite*` from backup, using both
   `dataExtractionRules` (Android 12 and later) and `fullBackupContent` (older), and keep
   main backed up. After a restore, Boat GPS is asked again. A restored main with no
-  safety store is "paired, safety missing" (§6) and sounds once. See Q6.
+  safety store is "paired, safety missing" (§6) and sounds once.
 - **Copying the data folder** while Dhruva runs can catch either file mid-write (WAL).
   A later "Back up my data" feature should use `VACUUM INTO` or SQLite's backup API on
   main. Not part of this work.
@@ -336,26 +339,22 @@ folder reads it.
     connection. For example, main held locked plus a fix and a tick must not block: run
     it as a mutant check that moves one safety write back to main.
 
-## 9. Open questions for the user
+## 9. Decisions (2026-12-22)
 
-- **Q1. Following across a restart.** Today the active route is lost on restart. Should
-  following resume from the saved copy after a kill or reboot? (Recommended: yes, with a
-  "restored" note.) And should the route suspended by a MOB survive a restart too?
-  (Recommended: yes.)
-- **Q2. Clear while the data file is busy.** Should Clear fail and leave the MOB active
-  (today's rule, recommended)? Or should it finish at once and write the MOB waypoints to
-  main later from a pending list in the safety store?
-- **Q3. MOB track is best effort.** The MOB track and its points stay in main through a
-  bounded queue. Points still in the queue are lost if the app is killed. Is that
-  acceptable? (Recommended: yes; the MOB marks themselves are in the safety store.)
-- **Q4. Opening without the data file.** Should Dhruva open and run its alarms when the
-  marks, routes and tracks file is broken, with a strip saying so? (Recommended: yes.
-  This changes `open` and needs a Flutter strip.)
-- **Q5. A corrupt data file.** Should the app offer a button "Start a new data file (keep
-  the old one as .bad)"? Or should it only report and leave the user to deal with the
-  file? (Recommended: offer the button, never act alone.)
-- **Q6. Lost safety state sounds an alarm.** When the safety file is missing or corrupt
-  we cannot tell whether a watch was armed or a MOB active, so the design sounds once. This
-  also happens once after an Android backup restore. Is a loud alarm right here, or
-  a silent strip? (Recommended: loud, fail safe.) Also: exclude the safety file from
-  Android backup? (Recommended: yes.)
+The user answered Q1, Q2 and Q4–Q6. The coordinator session ruled on Q3. They are
+written into the sections above.
+
+- **Q1. Following across a restart:** yes. Following resumes from the saved copy after a
+  kill or reboot, and a route suspended by a MOB comes back suspended (the user).
+- **Q2. Clear while the data file is busy:** Clear fails and the MOB stays active, as
+  today (the user).
+- **Q3. MOB track:** best effort. Queued points lost on a kill are acceptable; the MOB
+  position itself is never best effort (coordinator ruling, not decided by the user).
+- **Q4. Opening without the data file:** yes. `Engine::open` succeeds without it, and a
+  Flutter strip says so (the user).
+- **Q5. A corrupt data file:** a button "Start a new data file" keeps the old one as
+  `.bad`. Dhruva never does this on its own (the user).
+- **Q6. Lost safety state:** a missing or corrupt safety file sounds the loud StateLost
+  alarm, and the safety file is left out of Android Auto Backup (the user).
+
+Next: the plan and the build wait until #20, #27 and the plugin system land.
