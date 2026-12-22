@@ -2848,21 +2848,16 @@ impl Sup {
         d: &dhruva_plugin_protocol::DraftProposal,
     ) -> Result<Reply, HostError> {
         let drafts = &self.shared.drafts;
+        let source = crate::drafts::DraftSource::Plugin(id.to_string());
+        // Refuse the 21st before building anything.
+        if !drafts.has_room(&source) {
+            return Err(too_many_drafts());
+        }
         let (data, note) =
             crate::drafts::build(d, drafts.now()).map_err(HostError::InvalidInput)?;
         let draft = drafts
-            .add(
-                crate::drafts::DraftSource::Plugin(id.to_string()),
-                self.plugin_name(id),
-                data,
-                note,
-            )
-            .map_err(|_| {
-                HostError::InvalidInput(format!(
-                    "too many drafts waiting ({} at most); wait for a person to answer",
-                    crate::drafts::MAX_PER_SOURCE
-                ))
-            })?;
+            .add(source, self.plugin_name(id), data, note)
+            .map_err(|_| too_many_drafts())?;
         self.emit(PluginEvent::DraftsChanged);
         Ok(Reply::Proposed {
             draft: draft.id.to_string(),
@@ -3119,6 +3114,13 @@ fn reader_loop(
         conn_gen,
         reason,
     });
+}
+
+fn too_many_drafts() -> HostError {
+    HostError::InvalidInput(format!(
+        "too many drafts waiting ({} at most); wait for a person to answer",
+        crate::drafts::MAX_PER_SOURCE
+    ))
 }
 
 #[cfg(test)]

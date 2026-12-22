@@ -105,14 +105,39 @@ fn core_pos(p: &dhruva_plugin_protocol::LatLon) -> std::result::Result<LatLon, S
     })
 }
 
-/// A name as it is shown: plain text, at most 200 characters, or `fallback`.
+/// Longest name in a summary, in characters.
+pub const MAX_SUMMARY_NAME_CHARS: usize = 40;
+
+/// A name as it is shown: plain text, no quote marks (they would let a name
+/// close the summary's own quotes), whitespace runs made one space, at most
+/// 200 characters, or `fallback`.
 fn clean_name(s: &str, fallback: &str) -> String {
-    let n = cut_chars(strip_text(s).trim(), MAX_LABEL_CHARS);
+    let plain: String = strip_text(s)
+        .chars()
+        .map(|c| {
+            if matches!(
+                c,
+                '"' | '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' | '\u{FF02}'
+            ) {
+                '\''
+            } else {
+                c
+            }
+        })
+        .collect();
+    let one_line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n = cut_chars(&one_line, MAX_LABEL_CHARS);
     if n.trim().is_empty() {
         fallback.to_string()
     } else {
         n
     }
+}
+
+/// The name as the summary shows it: at most 40 characters, so the facts
+/// after it (legs, length) are always on screen.
+fn summary_name(s: &str) -> String {
+    cut_chars(s, MAX_SUMMARY_NAME_CHARS).trim_end().to_string()
 }
 
 fn clean_note(s: &Option<String>) -> Option<String> {
@@ -137,7 +162,7 @@ pub fn summarise(data: &DraftData) -> String {
     match data {
         DraftData::NewRoute(r) => format!(
             "New route \"{}\", {} {}, {:.1} nm",
-            r.name,
+            summary_name(&r.name),
             r.points.len().saturating_sub(1),
             if r.points.len() == 2 { "leg" } else { "legs" },
             path_nm(r.points.iter().map(|p| p.pos))
@@ -146,7 +171,7 @@ pub fn summarise(data: &DraftData) -> String {
         DraftData::NewMarks(m) => format!("{} new marks", m.len()),
         DraftData::NewTrack(t) => format!(
             "New track \"{}\", {:.1} nm",
-            t.name,
+            summary_name(&t.name),
             path_nm(t.points.iter().map(|p| p.pos))
         ),
     }
@@ -188,7 +213,8 @@ pub fn check(data: &DraftData) -> std::result::Result<(), String> {
             if t.points.len() > MAX_POINTS {
                 return Err(format!("a track may have at most {MAX_POINTS} points"));
             }
-            t.points.iter().try_for_each(|p| pos(&p.pos))
+            t.points.iter().try_for_each(|p| pos(&p.pos))?;
+            crate::store::check_track_times(t)
         }
     }
 }
@@ -247,7 +273,10 @@ pub(crate) fn build(
             for (ms, q) in &t.points {
                 points.push(TrackPoint {
                     pos: core_pos(q)?,
-                    time: DateTime::from_timestamp_millis(*ms),
+                    time: Some(
+                        DateTime::from_timestamp_millis(*ms)
+                            .ok_or("a track time is out of range")?,
+                    ),
                     segment: 0,
                 });
             }
@@ -437,6 +466,17 @@ impl Drafts {
             draft: draft.clone(),
         });
         Ok(draft)
+    }
+
+    /// Whether `source` may queue one more (a cheap look before the proposal
+    /// is built).
+    pub(crate) fn has_room(&self, source: &DraftSource) -> bool {
+        lock(&self.m)
+            .items
+            .iter()
+            .filter(|i| i.draft.source == *source)
+            .count()
+            < MAX_PER_SOURCE
     }
 
     /// Drafts older than 24 hours leave the queue; they are returned so the

@@ -151,6 +151,31 @@ pub(crate) fn format_time(t: &DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
+/// Latest track time stored: 9999-12-31T23:59:59.999Z (a later year is
+/// written with a `+` that cannot be read back).
+const MAX_TRACK_TIME_MS: i64 = 253_402_300_799_999;
+
+/// Track times must be inside 1970..9999 and must not go backwards (points
+/// without a time are skipped).
+pub fn check_track_times(t: &Track) -> std::result::Result<(), String> {
+    let mut last = 0i64;
+    for ms in t
+        .points
+        .iter()
+        .filter_map(|p| p.time)
+        .map(|t| t.timestamp_millis())
+    {
+        if !(0..=MAX_TRACK_TIME_MS).contains(&ms) {
+            return Err("a track time is outside 1970 to 9999".into());
+        }
+        if ms < last {
+            return Err("track times go backwards".into());
+        }
+        last = ms;
+    }
+    Ok(())
+}
+
 fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     let mut total = 0.0;
     let mut prev: Option<LatLon> = None;
@@ -1180,6 +1205,7 @@ impl Store {
     /// never replaced. `now` is the start time of a track whose points have
     /// no times.
     pub fn save_track(&self, t: &Track, now: DateTime<Utc>) -> Result<()> {
+        check_track_times(t).map_err(EngineError::InvalidInput)?;
         let key = t.id.to_string();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let taken: bool = tx
