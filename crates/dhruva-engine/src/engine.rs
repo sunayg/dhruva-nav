@@ -2116,7 +2116,8 @@ impl Engine {
     }
 
     /// Whether any chart (other than a base map) of group `id` (all charts
-    /// for `None`) that is not hidden or switched off has bounds containing `at`. An unknown
+    /// for `None`) that is not hidden or switched off, and not an overlay
+    /// pack, has bounds containing `at`. An unknown
     /// id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
@@ -2135,7 +2136,10 @@ impl Engine {
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
-            (c.catalog.clone(), c.effective_hidden(&overlays))
+            let mut hidden = c.effective_hidden(&overlays);
+            // A see-through overlay is not a chart: it never covers.
+            hidden.extend(overlays);
+            (c.catalog.clone(), hidden)
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap

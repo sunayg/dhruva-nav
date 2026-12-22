@@ -2031,6 +2031,21 @@ mod groups {
     }
 
     #[test]
+    fn group_covers_ignores_overlay_packs() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let e = open_fx(&f);
+        let po = f.b.join("pack.mbtiles");
+        e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
+        e.set_chart_on(&po, true, here()).unwrap();
+        assert!(e.overlay_packs_on());
+        // The group holds only a see-through overlay: it covers nothing.
+        assert!(!e.group_covers(Some("gb"), here()));
+        // All charts still has the normal pack.
+        assert!(e.group_covers(None, here()));
+    }
+
+    #[test]
     #[ignore = "timing: run with `--release -- --ignored`"]
     fn charts_here_bounded() {
         // `--release -- --ignored`: z 18 over the whole world must stay
