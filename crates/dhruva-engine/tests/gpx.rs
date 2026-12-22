@@ -1178,6 +1178,17 @@ fn write_waiter(db: PathBuf, done: Arc<AtomicBool>) -> std::thread::JoinHandle<(
 /// lock never refused for a stretch near the MOB save's 250 ms.
 fn watched_import(e: &Arc<Engine>, db: &Path, file: &Path, sel: GpxSelection, wait_calls: usize) {
     let _one = one_timing_test_at_a_time();
+    watched_import_locked(e, db, file, sel, wait_calls);
+}
+
+/// `watched_import` for a caller that already holds the timing lock.
+fn watched_import_locked(
+    e: &Arc<Engine>,
+    db: &Path,
+    file: &Path,
+    sel: GpxSelection,
+    wait_calls: usize,
+) {
     let here = LatLon {
         lat: 15.4,
         lon: 73.8,
@@ -2107,4 +2118,78 @@ fn clusters_of_100k_marks_are_quick_and_the_watches_stay_free() {
     assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
     assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
     assert!(worst.as_secs_f64() < 1.0, "the call took {worst:?}");
+}
+
+// ---- A slow CPU: the write lock is held for a time, not a row count ----
+
+/// Every row of a big delete or reveal batch costs 40 µs more while its
+/// transaction is open (a 5,000-row batch then holds the lock for over
+/// 200 ms, as a slow shared CI runner does). The write lock must still never
+/// be held near the 250 ms a MOB save waits.
+struct SlowCpu;
+
+impl SlowCpu {
+    fn on() -> SlowCpu {
+        dhruva_engine::store::set_test_row_cost_ns(40_000);
+        SlowCpu
+    }
+}
+
+impl Drop for SlowCpu {
+    fn drop(&mut self) {
+        dhruva_engine::store::set_test_row_cost_ns(0);
+    }
+}
+
+#[test]
+fn slow_cpu_fresh_import_of_100k_marks_keeps_lock_holds_short() {
+    let _one = one_timing_test_at_a_time();
+    let _slow = SlowCpu::on();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let file = dir.path().join("marks.gpx");
+    write_marks_file(&file, 100_000, 0);
+    let sel = GpxSelection {
+        waypoints: (0..100_000).collect(),
+        ..Default::default()
+    };
+    watched_import_locked(&e, &db_in(&dir), &file, sel, 6_000);
+    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+}
+
+#[test]
+fn slow_cpu_known_big_track_keeps_lock_holds_short() {
+    let _one = one_timing_test_at_a_time();
+    let _slow = SlowCpu::on();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let db = db_in(&dir);
+    // A stored track the file's track names: it is dropped at the end, in
+    // delete chunks, while marks are still coming in.
+    let stored = Uuid::new_v4();
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute(
+            "INSERT INTO tracks (id, name, started, length_nm, points)
+             VALUES (?1, 'Stored', '2026-01-01T00:00:00Z', 1.0, 200000)",
+            [stored.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 200000)
+             INSERT INTO track_points2 (track_id, lat, lon, segment)
+             SELECT ?1, 10.0 + i * 1e-7, 70.0, 0 FROM c",
+            [stored.to_string()],
+        )
+        .unwrap();
+    }
+    let file = dir.path().join("marks_known_track.gpx");
+    write_marks_at(&file, 30_000, 3, 0.0, 0.0, Some(stored));
+    let sel = GpxSelection {
+        waypoints: (0..30_000).collect(),
+        tracks: vec![0],
+        ..Default::default()
+    };
+    watched_import_locked(&e, &db, &file, sel, 5_000);
+    assert_eq!(e.list_waypoints().unwrap().len(), 30_000);
 }

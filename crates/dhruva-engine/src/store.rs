@@ -290,6 +290,62 @@ const TRACK_TABLES_NEWEST_FIRST: [&str; 2] = ["track_points2", "track_points"];
 pub(crate) const DELETE_CHUNK: usize = 5_000;
 pub(crate) const DELETE_YIELD: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// A big batch (a delete or reveal chunk) is sized by the time it takes,
+/// not by a row count: the write lock is held for a batch plus its commit,
+/// and a slow CPU makes a row count worth many times the milliseconds. A
+/// MOB save waits only 250 ms for the lock. Batches start small, halve when
+/// one runs over `BATCH_TARGET` and double (up to the cap) when one is fast.
+pub(crate) const BATCH_START: usize = 500;
+const BATCH_MIN: usize = 50;
+const BATCH_TARGET: std::time::Duration = std::time::Duration::from_millis(25);
+
+pub(crate) struct Batcher {
+    size: usize,
+    max: usize,
+}
+
+impl Batcher {
+    /// Batches of at most `max` rows.
+    pub(crate) fn new(max: usize) -> Batcher {
+        Batcher {
+            size: BATCH_START.min(max).max(1),
+            max,
+        }
+    }
+
+    /// Rows for the next batch.
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Learn from a batch that took `took` (statement and commit).
+    pub(crate) fn observe(&mut self, took: std::time::Duration) {
+        if took > BATCH_TARGET {
+            self.size = (self.size / 2).max(BATCH_MIN.min(self.max)).max(1);
+        } else if took < BATCH_TARGET / 2 {
+            self.size = (self.size * 2).min(self.max);
+        }
+    }
+}
+
+static TEST_ROW_COST_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook: make every row of a big batch (a delete or reveal chunk) cost
+/// `ns` more while its transaction is open, as on a slow CPU. 0 is off.
+/// Global: set it only while holding the timing tests' lock.
+#[doc(hidden)]
+pub fn set_test_row_cost_ns(ns: u64) {
+    TEST_ROW_COST_NS.store(ns, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The test hook's delay for a batch of `rows`, inside its transaction.
+pub(crate) fn slow_rows(rows: usize) {
+    let ns = TEST_ROW_COST_NS.load(std::sync::atomic::Ordering::Relaxed);
+    if ns > 0 && rows > 0 {
+        std::thread::sleep(std::time::Duration::from_nanos(ns * rows as u64));
+    }
+}
+
 /// How long a man-overboard save waits for a lock. Short, because it runs
 /// with the engine's `core` lock held and the alarm must not wait on a
 /// busy file.
@@ -1174,11 +1230,14 @@ impl Store {
     ) -> Result<()> {
         self.delete_track_begin(id)?;
         let mut done = 0;
+        let mut batch = Batcher::new(chunk);
         loop {
             if stop_after.is_some_and(|n| done >= n) {
                 return Ok(());
             }
-            let n = self.delete_track_chunk(id, chunk)?;
+            let t = std::time::Instant::now();
+            let n = self.delete_track_chunk(id, batch.size())?;
+            batch.observe(t.elapsed());
             done += 1;
             if n == 0 {
                 break;
@@ -1215,6 +1274,7 @@ impl Store {
                 ),
                 params![key, chunk as i64],
             )?;
+            slow_rows(n);
             tx.commit()?;
             if n > 0 {
                 return Ok(n);
@@ -1318,6 +1378,7 @@ impl Store {
             )?;
             budget -= n;
         }
+        slow_rows(chunk - budget);
         tx.commit()?;
         Ok(chunk - budget)
     }

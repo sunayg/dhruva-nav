@@ -7,7 +7,9 @@
 //! * The import writes on a connection of its own, and holds neither `core`
 //!   nor `aux` while it parses or writes. The engine takes `core` only to
 //!   send `DataChanged` at the end.
-//! * Rows go in short transactions of at most `DELETE_CHUNK` rows, each
+//! * Rows go in short transactions (at most `DELETE_CHUNK` rows, and a
+//!   transaction open for `MAX_TX_OPEN` is committed; the reveal and delete
+//!   batches are sized by the time they take, see `Batcher`), each
 //!   followed by a pause of `DELETE_YIELD`. The pause is pacing, not a wait
 //!   for a job: SQLite's busy handler is not a fair queue, so an import that
 //!   took the write lock again at once could starve a MOB or anchor save
@@ -21,7 +23,9 @@
 //!   were written deletes this import's rows at once.
 
 use crate::error::EngineError;
-use crate::store::{DELETE_CHUNK, DELETE_YIELD, Store, format_time, parse_time};
+use crate::store::{
+    BATCH_START, Batcher, DELETE_CHUNK, DELETE_YIELD, Store, format_time, parse_time,
+};
 use chrono::{DateTime, Utc};
 use dhruva_core::{Bounds, LatLon, distance_nm};
 pub use dhruva_gpx::TRACK_POINT_LIMIT;
@@ -1098,28 +1102,36 @@ impl ImportSink<'_> {
         // lock for too long, so it does it a chunk at a time; a crash part
         // way then leaves part of the import (the rest is cleaned up).
         let parents: usize = self.imported.iter().sum();
-        if parents <= DELETE_CHUNK {
+        if parents <= BATCH_START {
             self.begin()?;
             for table in ["waypoints", "routes", "tracks"] {
-                self.store.conn().execute(
+                let n = self.store.conn().execute(
                     &format!("UPDATE {table} SET import_id = NULL WHERE import_id = ?1"),
                     [&self.import_id],
                 )?;
+                crate::store::slow_rows(n);
             }
             return self.commit();
         }
+        // A statement cannot be cut short, so the chunk is sized by the time
+        // the last one took (see `Batcher`), not by a row count.
+        let mut batch = Batcher::new(DELETE_CHUNK);
         for table in ["tracks", "routes", "waypoints"] {
             loop {
+                let size = batch.size();
                 self.begin()?;
+                let t = std::time::Instant::now();
                 let n = self.store.conn().execute(
                     &format!(
                         "UPDATE {table} SET import_id = NULL WHERE rowid IN
                          (SELECT rowid FROM {table} WHERE import_id = ?1 LIMIT ?2)"
                     ),
-                    params![self.import_id, DELETE_CHUNK as i64],
+                    params![self.import_id, size as i64],
                 )?;
+                crate::store::slow_rows(n);
                 self.commit()?;
-                if n < DELETE_CHUNK {
+                batch.observe(t.elapsed());
+                if n < size {
                     break;
                 }
                 std::thread::sleep(DELETE_YIELD);
@@ -1137,8 +1149,12 @@ impl ImportSink<'_> {
             self.in_tx = false;
         }
         let ids = [self.import_id.clone()];
+        let mut batch = Batcher::new(DELETE_CHUNK);
         loop {
-            match self.store.delete_unfinished_imports(DELETE_CHUNK, &ids) {
+            let t = std::time::Instant::now();
+            let r = self.store.delete_unfinished_imports(batch.size(), &ids);
+            batch.observe(t.elapsed());
+            match r {
                 Ok(0) => break,
                 Ok(_) => std::thread::sleep(DELETE_YIELD),
                 Err(e) => {

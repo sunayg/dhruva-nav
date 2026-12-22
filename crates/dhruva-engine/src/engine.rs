@@ -2241,8 +2241,11 @@ impl Engine {
             }
         }
         lock(&self.inner.aux).delete_track_begin(id)?;
+        let mut batch = crate::store::Batcher::new(crate::store::DELETE_CHUNK);
         loop {
-            let n = lock(&self.inner.aux).delete_track_chunk(id, crate::store::DELETE_CHUNK)?;
+            let t = std::time::Instant::now();
+            let n = lock(&self.inner.aux).delete_track_chunk(id, batch.size())?;
+            batch.observe(t.elapsed());
             if n == 0 {
                 break;
             }
@@ -2401,9 +2404,12 @@ const IMPORT_CLEANUP_CHUNK: usize = 5_000;
 /// and track points are never starved. Holds the engine only while a chunk
 /// runs, so it never delays a drop and ends soon after one.
 fn import_cleanup_loop(weak: Weak<Inner>, ids: Vec<String>) {
+    let mut batch = crate::store::Batcher::new(IMPORT_CLEANUP_CHUNK);
     loop {
         let Some(inner) = weak.upgrade() else { return };
-        let n = lock(&inner.aux).delete_unfinished_imports(IMPORT_CLEANUP_CHUNK, &ids);
+        let t = std::time::Instant::now();
+        let n = lock(&inner.aux).delete_unfinished_imports(batch.size(), &ids);
+        batch.observe(t.elapsed());
         drop(inner);
         match n {
             Ok(0) => return,
