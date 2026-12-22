@@ -183,6 +183,9 @@ impl Runtime {
             Some(Duration::from_millis(u64::from(init_ms))),
             None,
         );
+        // Whatever way this function ends, the window closes: a failed load
+        // must not leave the watchdog a deadline that has long passed.
+        let _window = ExecWindow(entry.shared.clone());
 
         let finish = |store: &Store<PluginState>, e: wasmtime::Error| {
             let (kind, text) = classify(&e, store.data().limiter.hit, entry.limits.memory_bytes);
@@ -348,6 +351,15 @@ impl Runtime {
     }
 }
 
+/// Closes the plugin's execution window when dropped.
+struct ExecWindow(Arc<PluginShared>);
+
+impl Drop for ExecWindow {
+    fn drop(&mut self) {
+        self.0.end_exec();
+    }
+}
+
 /// Mark the start of a call: its deadline counts from now.
 fn begin_call(
     store: &mut Store<PluginState>,
@@ -410,4 +422,58 @@ fn classify(e: &wasmtime::Error, hit_memory_cap: bool, cap_bytes: u64) -> (Fault
         format!("{head}: {first}")
     };
     (kind, caps::truncate_chars(&text, MAX_TEXT_CHARS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Outbox;
+
+    /// A failed load must not leave the plugin with an open execution
+    /// window: the watchdog would judge a later, healthy call by the dead
+    /// init's deadline.
+    #[test]
+    fn a_failed_load_closes_the_execution_window() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let (out, _rx) = Outbox::new(closing.clone());
+        let host = Arc::new(HostShared::new(
+            out,
+            closing,
+            None,
+            None,
+            Duration::from_millis(100),
+        ));
+        let rt = Runtime::new(host).expect("runtime");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/plugins/trap-init.wasm"
+        );
+        let wasm = std::fs::read(path).expect("scripts/build-plugins.sh has run");
+        let entry = PluginEntry {
+            shared: Arc::new(PluginShared::new(
+                dhruva_plugin_protocol::PluginId("org.test.trap".into()),
+                "{}".into(),
+            )),
+            inst: Mutex::new(None),
+            limits: Limits {
+                memory_bytes: 128 << 20,
+                init_ms: 50,
+                quick_ms: 50,
+            },
+        };
+        let args = LoadArgs {
+            wasm,
+            compiled: None,
+            first_run: false,
+            settings_json: "{}".into(),
+            permissions: vec![],
+            data_dir: None,
+        };
+        assert!(rt.try_load(&entry, args).is_err(), "init traps");
+        assert_eq!(
+            entry.shared.stuck_after(Duration::ZERO),
+            None,
+            "no code is running, so nothing can be stuck"
+        );
+    }
 }
