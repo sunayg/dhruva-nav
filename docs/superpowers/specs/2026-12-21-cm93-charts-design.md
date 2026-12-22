@@ -153,8 +153,10 @@ Light sector arcs of any light with no SCAMIN are shrunk to about
 rule applies to every chart.
 
 **Offsets.** Each `M_COVR` may carry `_wgsox` and `_wgsoy`: a shift to
-WGS 84 in metres. OpenCPN reads and shows them but does not apply them
-(the subtractions are commented out, `cm93.cpp:232-235`, 5444-5447). It
+WGS 84 in Mercator metres, subtracted from the position like a user
+offset (`Transform`, 2913-2927). OpenCPN reads and shows the raw values
+but does not apply them (the subtractions are commented out,
+`cm93.cpp:232-235`, 5444-5447). It
 applies only *user* offsets: the "CM93 Offset Dialog" (context menu,
 `canvas_menu.cpp:572-574`, `1435-1450`; dialog `cm93.cpp:6400-6705`) lists
 the `M_COVR` areas in view and lets the user set an X and Y offset in
@@ -539,7 +541,11 @@ quilting, from the tap-for-details sheet.
   difference)*
 - Range ±10,000 m each way, as OpenCPN.
 - `_wgsox`/`_wgsoy` are not applied, as OpenCPN; the screen shows them as
-  "chart's own WGS 84 shift" so a user can copy them by hand.
+  "chart's own WGS 84 shift" so a user can copy them by hand. It shows
+  them as the East and North to type in for the same effect: the sign is
+  flipped (OpenCPN subtracts them) and Mercator metres become ground
+  metres (× cos of the area's middle latitude). So `_wgsox = 12` at 50° N
+  shows as "8 m W".
 - An offset is a setting: an AI assistant (stage 6) may only propose one,
   as a draft a person approves.
 

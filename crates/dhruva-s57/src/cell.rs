@@ -99,7 +99,9 @@ pub struct CellArea {
     pub mid_lat: f64,
     /// (east, north) offset in metres, as applied.
     pub offset_m: (f64, f64),
-    /// The chart's own WGS 84 shift in metres (east, north), if it has one.
+    /// The chart's own WGS 84 shift, if it has one, as the offset that
+    /// applies it: ground metres (east, north), the same units and sign
+    /// as `offset_m`.
     pub wgs_shift_m: Option<(f64, f64)>,
 }
 

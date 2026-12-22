@@ -188,8 +188,8 @@ pub struct Cm93AreaInfo {
     /// The offset in force, ground metres.
     pub east_m: f64,
     pub north_m: f64,
-    /// The chart's own WGS 84 shift (east, north) in metres, if any. Not
-    /// applied.
+    /// The chart's own WGS 84 shift, if any, as the offset that applies
+    /// it: ground metres (east, north). Not applied.
     pub wgs_shift_m: Option<(f64, f64)>,
 }
 

@@ -29,7 +29,9 @@
 //! Mercator position before the inverse to lat/lon, in the same space as
 //! `Transform`. OpenCPN subtracts both X and Y (`cm93.cpp:2921-2922`), so
 //! its positive X and Y move the chart west and south; Dhruva's offsets are
-//! east and north. The chart's own WGS 84 shift is reported, never applied.
+//! east and north. The chart's own WGS 84 shift is reported, never applied:
+//! as the east/north offset that would apply it (OpenCPN subtracts it, so
+//! the sign flips; Mercator metres times cos(mid_lat) give ground metres).
 
 use crate::level::{Level, cell_origin};
 use crate::mapping::{attributes, coverage_date, map_feature};
@@ -752,12 +754,17 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
                 (0.0, 0.0)
             };
             let num = |k: &str| attrs.get(k).and_then(|v| v.parse::<f64>().ok());
+            // OpenCPN subtracts `_wgsox`/`_wgsoy` (Mercator metres) from
+            // the position (`Transform`, 2913-2927). As an offset that
+            // applies it: the sign flipped, and ground metres (x cos).
+            let cos = mid_lat.to_radians().cos();
+            let ground = |v: Option<f64>| {
+                let g = -v.filter(|v| v.is_finite()).unwrap_or(0.0) * cos;
+                if g.is_finite() { g + 0.0 } else { 0.0 }
+            };
             let wgs = match (num("_wgsox"), num("_wgsoy")) {
                 (None, None) => None,
-                (x, y) => Some((
-                    x.filter(|v| v.is_finite()).unwrap_or(0.0),
-                    y.filter(|v| v.is_finite()).unwrap_or(0.0),
-                )),
+                (x, y) => Some((ground(x), ground(y))),
             };
             set.rings.push(cell_ring);
             set.shifts.push(safe_shift(offset_m.0, offset_m.1, mid_lat));

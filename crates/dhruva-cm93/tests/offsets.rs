@@ -302,7 +302,9 @@ fn wgs_shift_reported_not_applied() {
     w.object_n(M_COVR, 0x84, &area_payload(&[a, b]), 2, &attrs);
     point(&mut w, 32000, 32000);
     let with = read0(&w);
-    assert_eq!(with.areas[0].wgs_shift_m, Some((5.0, -2.5)));
+    let c = with.areas[0].mid_lat.to_radians().cos();
+    let (e, n) = with.areas[0].wgs_shift_m.unwrap();
+    assert!((e - -5.0 * c).abs() < 1e-9 && (n - 2.5 * c).abs() < 1e-9);
     let mut w2 = cell();
     covr(&mut w2, 10000, 10000, 55000, 55000);
     point(&mut w2, 32000, 32000);
@@ -339,4 +341,47 @@ fn non_finite_offsets_are_zero() {
     }
     let r = shifted_ring(&a.areas[0], f64::NAN, 1e308);
     assert!(r.iter().all(|q| q.lat.is_finite() && q.lon.is_finite()));
+}
+
+/// OpenCPN subtracts `_wgsox` and `_wgsoy` (Mercator metres) from the
+/// Mercator position (`Transform`, cm93.cpp:2913-2927). The shift Dhruva
+/// shows is ground metres east and north: typed into the East and North
+/// fields, it moves the area exactly as OpenCPN's shift would.
+#[test]
+fn wgs_shift_is_east_north_in_ground_metres() {
+    const R: f64 = 6_378_388.0;
+    let (ox, oy) = (100.0f32, -40.0f32);
+    let attrs = [&[WGSOX][..], &ox.to_le_bytes(), &[WGSOY], &oy.to_le_bytes()].concat();
+    let mut w = cell();
+    let [a, b] = square(&mut w, 10000, 10000, 55000, 55000);
+    w.object_n(M_COVR, 0x84, &area_payload(&[a, b]), 2, &attrs);
+    point(&mut w, 32000, 32000);
+    let c = read0(&w);
+    let area = &c.areas[0];
+    // Lat 50: cos is well below 1, so the scale is pinned too.
+    assert!(area.mid_lat > 49.0 && area.mid_lat < 51.0);
+    let cos = area.mid_lat.to_radians().cos();
+    let (e, n) = area.wgs_shift_m.unwrap();
+    assert!((e - -100.0 * cos).abs() < 1e-9, "east {e}");
+    assert!((n - 40.0 * cos).abs() < 1e-9, "north {n}");
+
+    // Copy it into the area's offset: the point lands where OpenCPN's
+    // subtraction puts it.
+    let p = pt(&c, "BOYLAT");
+    let moved = read_off(&w, &|_| (e, n));
+    let q = pt(&moved, "BOYLAT");
+    let vx = R * p.lon.to_radians() - f64::from(ox);
+    let vy = R
+        * (std::f64::consts::FRAC_PI_4 + p.lat.to_radians() / 2.0)
+            .tan()
+            .ln()
+        - f64::from(oy);
+    let want = LatLon {
+        lat: (2.0 * (vy / R).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees(),
+        lon: (vx / R).to_degrees(),
+    };
+    assert!((q.lat - want.lat).abs() < 1e-9, "{q:?} vs {want:?}");
+    assert!((q.lon - want.lon).abs() < 1e-9, "{q:?} vs {want:?}");
+    // West and north of the unshifted point.
+    assert!(east_of(p, q) < -60.0 && north_of(p, q) > 20.0);
 }
