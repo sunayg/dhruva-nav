@@ -1085,3 +1085,237 @@ fn closed_socket_with_a_stuck_writer_ends_run_with_ok() {
     let r = h.finish(S(5)).expect("run returned");
     assert!(r.is_ok(), "{r:?}");
 }
+
+// ---------------------------------------------------------------- hard storage quota
+
+/// A scratch folder on the disk (`/tmp` is RAM here). Needs
+/// `~/.cache/dhruva-scratch/plugins`.
+fn scratch() -> tempfile::TempDir {
+    let base = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".cache/dhruva-scratch/plugins");
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::Builder::new().tempdir_in(base).unwrap()
+}
+
+/// What is really in a data folder: bytes (each file once, whatever its
+/// names) and the number of names.
+fn folder_stats(dir: &std::path::Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = std::collections::HashSet::new();
+    let (mut bytes, mut names) = (0u64, 0u64);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            names += 1;
+            let md = std::fs::symlink_metadata(e.path()).unwrap();
+            if md.is_dir() {
+                stack.push(e.path());
+            } else if md.is_file() && seen.insert((md.dev(), md.ino())) {
+                bytes += md.len();
+            }
+        }
+    }
+    (bytes, names)
+}
+
+const QUOTA: u64 = 4 * MIB;
+const ENTRY: u64 = 4096;
+
+/// Run `quota-fill` in `mode` in a folder that already holds `pre` bytes.
+/// `cap` is the plugin's own stop (four times the quota unless given), so a
+/// host without a quota does not fill the disk. Returns the plugin's answer
+/// and the folder's bytes and names after.
+fn fill(quota: u64, pre: u64, mode: &str, cap: u64, chunk: i64) -> (String, u64, u64) {
+    let dir = scratch();
+    if pre > 0 {
+        std::fs::write(dir.path().join("pre"), vec![1u8; pre as usize]).unwrap();
+    }
+    let f = std::fs::File::open(dir.path()).unwrap();
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new("org.test.quota", plugin_wasm("quota-fill"));
+    spec.limits.storage_bytes = quota;
+    spec.limits.storage_used_bytes = pre;
+    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
+    r.expect("loads");
+    h.call(
+        1,
+        "org.test.quota",
+        Call::Command {
+            name: "go".into(),
+            args: vec![
+                ("mode".into(), Value::Text(mode.into())),
+                ("cap".into(), Value::Int(cap as i64)),
+                ("chunk".into(), Value::Int(chunk)),
+            ],
+        },
+    );
+    let out = text_of(h.wait_done(1, S(20)).expect("done"));
+    let (bytes, names) = folder_stats(dir.path());
+    (out, bytes, names)
+}
+
+/// The number after `key=` in the plugin's answer.
+fn field(out: &str, key: &str) -> u64 {
+    out.split_whitespace()
+        .find_map(|w| w.strip_prefix(&format!("{key}=")))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no {key} in {out:?}"))
+}
+
+/// A writer that goes by `mode` stops at the quota: what is on the disk
+/// never passes it, and what was accepted is all that is there.
+fn stops_at_quota(mode: &str, chunk: i64) {
+    let (out, bytes, _) = fill(QUOTA, 0, mode, 4 * QUOTA, chunk);
+    assert!(
+        out.contains("err=insufficient-space"),
+        "{mode}: refused with insufficient-space: {out}"
+    );
+    // The file entry itself costs 4 KiB; the rest is the file. Overshoot 0.
+    assert!(
+        bytes <= QUOTA,
+        "{mode}: {bytes} bytes on disk, quota {QUOTA}"
+    );
+    assert!(
+        bytes + ENTRY + ENTRY > QUOTA,
+        "{mode}: stopped far short of the quota ({bytes} of {QUOTA}): {out}"
+    );
+    assert_eq!(field(&out, "bytes"), bytes, "{mode}: {out}");
+}
+
+#[test]
+fn write_in_big_chunks_stops_at_the_quota() {
+    stops_at_quota("write", 1_000_000);
+}
+
+#[test]
+fn write_in_small_chunks_stops_at_the_quota() {
+    stops_at_quota("write", 512);
+}
+
+#[test]
+fn blocking_stream_write_stops_at_the_quota() {
+    stops_at_quota("blocking", 4096);
+}
+
+#[test]
+fn checked_stream_write_stops_at_the_quota() {
+    stops_at_quota("checked", 5000);
+}
+
+#[test]
+fn stream_zeroes_stop_at_the_quota() {
+    stops_at_quota("zeroes", 4096);
+}
+
+#[test]
+fn append_stream_stops_at_the_quota() {
+    stops_at_quota("append", 4096);
+}
+
+#[test]
+fn set_size_cannot_grow_past_the_quota() {
+    let (out, bytes, _) = fill(QUOTA, 0, "setsize", 1 << 40, 1);
+    assert!(out.contains("err=insufficient-space"), "{out}");
+    assert_eq!(bytes, 0, "{out}");
+    // A size that fits is fine.
+    let (out, bytes, _) = fill(QUOTA, 0, "setsize", QUOTA / 2, 1);
+    assert!(out.contains("err=none"), "{out}");
+    assert_eq!(bytes, QUOTA / 2);
+}
+
+#[test]
+fn the_engines_starting_usage_counts() {
+    let pre = MIB;
+    let (out, bytes, _) = fill(QUOTA, pre, "write", 4 * QUOTA, 100_000);
+    assert!(out.contains("err=insufficient-space"), "{out}");
+    assert!(bytes <= QUOTA, "{bytes} on disk with {pre} already there");
+    assert!(bytes + 2 * ENTRY > QUOTA, "{bytes}");
+}
+
+/// Entries cost 4 KiB each, so a loop that makes empty files, folders or
+/// links ends at the quota too.
+fn entries_stop(mode: &str) {
+    let (out, _, names) = fill(QUOTA, 0, mode, 100_000, 1);
+    assert!(out.contains("err=insufficient-space"), "{mode}: {out}");
+    assert!(names * ENTRY <= QUOTA, "{mode}: {names} names");
+    assert!(names + 2 >= QUOTA / ENTRY, "{mode}: only {names} names");
+}
+
+#[test]
+fn creating_files_in_a_loop_is_stopped() {
+    entries_stop("files");
+}
+
+#[test]
+fn creating_folders_in_a_loop_is_stopped() {
+    entries_stop("dirs");
+}
+
+#[test]
+fn creating_hard_links_in_a_loop_is_stopped() {
+    entries_stop("links");
+}
+
+#[test]
+fn creating_symlinks_in_a_loop_is_stopped() {
+    entries_stop("symlinks");
+}
+
+#[test]
+fn a_hard_link_keeps_the_bytes_counted() {
+    // Write, link, unlink the first name, again and again: every round must
+    // still be charged.
+    let (out, bytes, _) = fill(QUOTA, 0, "link-cycle", 4 * QUOTA, 100_000);
+    assert!(bytes <= QUOTA, "{bytes} bytes: {out}");
+}
+
+#[test]
+fn an_unlinked_file_still_open_keeps_the_bytes_counted() {
+    // The bytes of an unlinked file are on the disk until it is closed. The
+    // plugin holds each one open; the folder shows nothing.
+    let (out, _, _) = fill(QUOTA, 0, "unlink-open", 4 * QUOTA, 100_000);
+    assert!(field(&out, "bytes") <= QUOTA, "{out}");
+}
+
+#[test]
+fn overwrite_costs_nothing_and_unlink_truncate_and_shrink_give_bytes_back() {
+    let (out, bytes, _) = fill(QUOTA, 0, "reuse", 4 * QUOTA, 1_000_000);
+    let r1 = field(&out, "r1");
+    assert!(r1 + ENTRY <= QUOTA && r1 + 2 * ENTRY > QUOTA, "{out}");
+    assert!(out.contains("e1=insufficient-space"), "{out}");
+    // Overwriting inside the file: all of it, no error.
+    assert_eq!(field(&out, "r2"), r1, "{out}");
+    assert!(out.contains("e2=none"), "{out}");
+    assert!(out.contains("unlinked=true"), "{out}");
+    // Each way of giving space back lets the same amount in again.
+    for k in ["r3", "r4", "r5"] {
+        assert_eq!(field(&out, k), r1, "{k}: {out}");
+    }
+    assert!(bytes <= QUOTA, "{bytes}");
+}
+
+#[test]
+fn a_plugin_with_a_quota_of_zero_has_no_file_system() {
+    let dir = scratch();
+    let f = std::fs::File::open(dir.path()).unwrap();
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new("org.test.quota", plugin_wasm("quota-fill"));
+    spec.limits.storage_bytes = 0;
+    // The handle comes anyway, as from an engine that did not look at it.
+    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
+    r.expect("loads");
+    h.call(
+        1,
+        "org.test.quota",
+        Call::Command {
+            name: "go".into(),
+            args: vec![
+                ("mode".into(), Value::Text("write".into())),
+                ("cap".into(), Value::Int(1 << 20)),
+                ("chunk".into(), Value::Int(4096)),
+            ],
+        },
+    );
+    assert_eq!(text_of(h.wait_done(1, S(10)).expect("done")), "no-folder");
+    assert_eq!(folder_stats(dir.path()), (0, 0), "nothing was written");
+}

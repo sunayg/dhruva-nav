@@ -129,6 +129,8 @@ fn load(permissions: Vec<Permission>) -> ToHost {
             memory_bytes: 0,
             init_ms: 0,
             quick_ms: 0,
+            storage_bytes: 0,
+            storage_used_bytes: 0,
         },
         first_run: false,
         settings_json: s(),

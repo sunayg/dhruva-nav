@@ -146,7 +146,13 @@ impl Runtime {
         wasi.allow_tcp(false)
             .allow_udp(false)
             .allow_ip_name_lookup(false);
-        if let Some(fd) = &args.data_dir {
+        // A plugin with no quota has no file system at all: no folder is
+        // opened for it, whatever handle came.
+        if let Some(fd) = args
+            .data_dir
+            .as_ref()
+            .filter(|_| entry.limits.storage_bytes > 0)
+        {
             // The engine opened the folder and gave us the handle; the plugin
             // sees only that folder, as the root of its file system.
             wasi.preopened_dir(
@@ -163,6 +169,10 @@ impl Runtime {
             call: CallInfo::default(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
+            quota: crate::quota::Account::new(
+                entry.limits.storage_bytes,
+                entry.limits.storage_used_bytes,
+            ),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);
@@ -459,6 +469,8 @@ mod tests {
                 memory_bytes: 128 << 20,
                 init_ms: 50,
                 quick_ms: 50,
+                storage_bytes: 0,
+                storage_used_bytes: 0,
             },
         };
         let args = LoadArgs {

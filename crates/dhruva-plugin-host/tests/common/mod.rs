@@ -23,6 +23,8 @@ pub fn limits() -> Limits {
         memory_bytes: 128 * MIB,
         init_ms: 5000,
         quick_ms: 2000,
+        storage_bytes: 64 * MIB,
+        storage_used_bytes: 0,
     }
 }
 

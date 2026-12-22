@@ -97,6 +97,8 @@ fn load_msg(data_dir: Option<FdIndex>) -> ToHost {
             memory_bytes: 128 << 20,
             init_ms: 5000,
             quick_ms: 2000,
+            storage_bytes: 8 << 20,
+            storage_used_bytes: 1 << 20,
         },
         first_run: true,
         settings_json: "{\"rings\":3}".into(),

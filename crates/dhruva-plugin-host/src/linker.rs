@@ -95,6 +95,9 @@ pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Plugin
             )?,))
         },
     )?;
+    // Every call that can add bytes or entries to the data folder is counted
+    // against the plugin's quota, and refused before it lands.
+    crate::quota::install(&mut fs)?;
     linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
     Ok(linker)
@@ -125,15 +128,21 @@ fn open_regular(
     oflags: fst::OpenFlags,
     flags: fst::DescriptorFlags,
 ) -> wasmtime::Result<Result<Resource<fst::Descriptor>, fst::ErrorCode>> {
+    let creates = oflags.contains(fst::OpenFlags::CREATE);
+    let truncates = oflags.contains(fst::OpenFlags::TRUNCATE);
     let mut view = WasiFilesystemView::filesystem(state);
     let dir = || Resource::<fst::Descriptor>::new_borrow(fd.rep());
     // A missing file or any other error here is the real open's to report
     // (or to fix, by creating the file).
-    if let Ok(st) = fst::HostDescriptor::stat_at(&mut view, dir(), path_flags, path.clone())
-        && !may_open(st.type_)
-    {
+    let existing = fst::HostDescriptor::stat_at(&mut view, dir(), path_flags, path.clone()).ok();
+    if existing.as_ref().is_some_and(|st| !may_open(st.type_)) {
         return Ok(Err(fst::ErrorCode::Access));
     }
+    // A new name costs room, and is refused before anything is made.
+    if !crate::quota::open_check(state, creates, &existing) {
+        return Ok(Err(fst::ErrorCode::InsufficientSpace));
+    }
+    let mut view = WasiFilesystemView::filesystem(state);
     let opened =
         match fst::HostDescriptor::open_at(&mut view, dir(), path_flags, path, oflags, flags) {
             Ok(d) => d,
@@ -144,8 +153,12 @@ fn open_regular(
         Resource::<fst::Descriptor>::new_borrow(opened.rep()),
     );
     if ty.is_ok_and(is_file_or_folder) {
+        // The open made the file or emptied it: count it.
+        crate::quota::open_done(state, creates, truncates, &existing);
+        crate::quota::opened(state, &Resource::new_borrow(opened.rep()))?;
         Ok(Ok(opened))
     } else {
+        let mut view = WasiFilesystemView::filesystem(state);
         fst::HostDescriptor::drop(&mut view, opened)?;
         Ok(Err(fst::ErrorCode::Access))
     }

@@ -73,6 +73,13 @@ pub struct Limits {
     pub memory_bytes: u64,
     pub init_ms: u32,
     pub quick_ms: u32,
+    /// The plugin's storage quota in bytes. 0: the plugin gets no data
+    /// folder at all.
+    pub storage_bytes: u64,
+    /// What the engine's last measure found in the data folder. The host
+    /// counts from here: every write that would take the plugin over
+    /// `storage_bytes` is refused before it lands.
+    pub storage_used_bytes: u64,
 }
 
 // ---------------------------------------------------------------- engine -> host

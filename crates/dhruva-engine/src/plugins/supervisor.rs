@@ -565,7 +565,7 @@ struct Sup {
     scans: Option<SyncSender<ScanJob>>,
     /// The free space was read last at this time.
     last_disk: Option<Duration>,
-    /// The disk is nearly full: plugins with storage stay stopped.
+    /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
 }
 
@@ -600,7 +600,7 @@ const NAV_PER_PLUGIN: u32 = 4;
 const NAV_QUEUE_AGE: Duration = Duration::from_millis(500);
 /// How often the free space on the plugins' disk is looked at.
 const DISK_EVERY: Duration = Duration::from_secs(1);
-/// Plugins with storage stop when less than this is free ...
+/// Plugins stop when less than this is free ...
 const DISK_STOP_BELOW: u64 = 512 << 20;
 /// ... and start again only when more than this is free.
 const DISK_RESUME_ABOVE: u64 = 768 << 20;
@@ -1004,7 +1004,10 @@ impl Sup {
             .plugs
             .iter()
             .filter(|(_, p)| {
-                p.state == PluginState::Running
+                // Starting too: a plugin writes from its first instruction,
+                // in `init`. (One with no quota has no folder to measure.)
+                matches!(p.state, PluginState::Starting | PluginState::Running)
+                    && p.info.storage_bytes > 0
                     && p.last_scan
                         .is_none_or(|t| now.saturating_sub(t) >= SCAN_EVERY)
             })
@@ -1041,7 +1044,9 @@ impl Sup {
         let over: Vec<String> = self
             .plugs
             .iter()
-            .filter(|(_, p)| p.state == PluginState::Running && p.quota.over())
+            .filter(|(_, p)| {
+                matches!(p.state, PluginState::Starting | PluginState::Running) && p.quota.over()
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in over {
@@ -1075,10 +1080,10 @@ impl Sup {
     fn watching_disk(&self) -> bool {
         self.shared.files.is_some()
             && (self.disk_low
-                || self.plugs.values().any(|p| {
-                    p.info.storage_bytes > 0
-                        && matches!(p.state, PluginState::Starting | PluginState::Running)
-                }))
+                || self
+                    .plugs
+                    .values()
+                    .any(|p| matches!(p.state, PluginState::Starting | PluginState::Running)))
     }
 
     fn disk_free(&self) -> Option<u64> {
@@ -1090,7 +1095,7 @@ impl Sup {
     }
 
     /// Once a second: when the disk the plugins write to is nearly full,
-    /// every plugin with storage stops, so the anchor watch and the MOB
+    /// every plugin stops, so the anchor watch and the MOB
     /// record can still be saved. They come back with room to spare.
     fn check_disk(&mut self, now: Duration) {
         if !self.watching_disk() {
@@ -1111,10 +1116,7 @@ impl Sup {
             let ids: Vec<String> = self
                 .plugs
                 .iter()
-                .filter(|(_, p)| {
-                    p.info.storage_bytes > 0
-                        && matches!(p.state, PluginState::Starting | PluginState::Running)
-                })
+                .filter(|(_, p)| matches!(p.state, PluginState::Starting | PluginState::Running))
                 .map(|(id, _)| id.clone())
                 .collect();
             eprintln!("dhruva: the disk is nearly full ({free} bytes free): stopping plugins");
@@ -1192,10 +1194,14 @@ impl Sup {
 
     /// Open the plugin's data folder (made if it is not there). A link in
     /// its place is refused: the folder is the plugin's whole file system.
+    /// A plugin with a quota of 0 gets no folder at all (and none is made).
     fn open_data_dir(&self, id: &str) -> std::io::Result<Option<OwnedFd>> {
         let Some(files) = &self.shared.files else {
             return Ok(None);
         };
+        if self.plugs.get(id).is_none_or(|p| p.info.storage_bytes == 0) {
+            return Ok(None);
+        }
         let dir = files.folder(id)?.join("data");
         std::fs::create_dir_all(&dir)?;
         let md = std::fs::symlink_metadata(&dir)?;
@@ -1506,7 +1512,7 @@ impl Sup {
         let Some(p) = self.plugs.get(id) else {
             return;
         };
-        if self.disk_low && p.info.storage_bytes > 0 {
+        if self.disk_low {
             self.halt(id, Halt::Disk, "The disk is nearly full");
             return;
         }
@@ -1555,6 +1561,17 @@ impl Sup {
             }
         };
         let p = &self.plugs[id];
+        // What the folder holds now: the host counts from here and refuses
+        // each write that would pass the quota. A scan that cannot finish
+        // counts the folder as full (fail safe).
+        let quota = p.info.storage_bytes;
+        let used = match (&data_fd, self.data_dir_path(id)) {
+            (Some(_), Some(dir)) => {
+                let scan = services::scan_folder(&dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH);
+                if scan.complete { scan.bytes } else { quota }
+            }
+            _ => 0,
+        };
         let msg = ToHost::Load {
             plugin: PluginId(id.to_string()),
             wasm,
@@ -1563,6 +1580,8 @@ impl Sup {
                 memory_bytes: p.info.memory_bytes,
                 init_ms: if first_run { 10_000 } else { 5_000 },
                 quick_ms: 2_000,
+                storage_bytes: quota,
+                storage_used_bytes: used,
             },
             first_run,
             settings_json,

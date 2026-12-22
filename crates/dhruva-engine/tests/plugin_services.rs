@@ -99,6 +99,11 @@ struct Rig {
 
 impl Rig {
     fn new(plugins: Vec<InstalledPlugin>) -> Rig {
+        Rig::prepared(plugins, |_| {})
+    }
+
+    /// `prepare` gets the engine's data folder before the engine starts.
+    fn prepared(plugins: Vec<InstalledPlugin>, prepare: impl FnOnce(&std::path::Path)) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
@@ -108,6 +113,7 @@ impl Rig {
                 store.upsert(p).unwrap();
             }
         }
+        prepare(&data);
         let clock = FakeClock::new();
         let time = PluginTime::test();
         let (launcher, hosts) = FakeLauncher::new();
@@ -1014,6 +1020,60 @@ fn the_data_folder_is_handed_over_as_a_handle() {
     assert!(f.metadata().unwrap().is_dir());
 }
 
+#[test]
+fn the_load_carries_the_quota_and_what_the_folder_holds() {
+    let mut p = plug(A, &[]);
+    p.storage_bytes = 8 * 1024 * 1024;
+    let r = Rig::prepared(vec![p], |data| {
+        let folder = data.join("plugins").join(A).join("data");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.bin"), vec![1u8; 3000]).unwrap();
+    });
+    let h = r.host();
+    let Some(ToHost::Load { limits, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!()
+    };
+    assert_eq!(limits.storage_bytes, 8 * 1024 * 1024);
+    assert_eq!(limits.storage_used_bytes, 3000);
+}
+
+#[test]
+fn a_plugin_with_a_quota_of_zero_gets_no_folder() {
+    let mut p = plug(A, &[]);
+    p.storage_bytes = 0;
+    let r = Rig::new(vec![p]);
+    let h = r.host();
+    let Some(ToHost::Load {
+        data_dir, limits, ..
+    }) = h.wait_for(WAIT, is_load)
+    else {
+        panic!()
+    };
+    assert_eq!(data_dir, None, "no folder handle");
+    assert_eq!(limits.storage_bytes, 0);
+    let folder = r.data().join("plugins").join(A).join("data");
+    assert!(!folder.exists(), "no folder is made: {folder:?}");
+}
+
+#[test]
+fn a_plugin_still_starting_is_measured_and_stopped_over_its_quota() {
+    let mut p = plug(A, &[]);
+    p.storage_bytes = 1000;
+    let r = Rig::new(vec![p]);
+    let h = r.host();
+    // It has its Load but has not answered: still starting.
+    let Some(ToHost::Load { .. }) = h.wait_for(WAIT, is_load) else {
+        panic!()
+    };
+    assert_eq!(r.state(A), Some(PluginState::Starting));
+    let folder = r.data().join("plugins").join(A).join("data");
+    std::fs::write(folder.join("big.bin"), vec![7u8; 4096]).unwrap();
+    wait_until("stopped for its storage while starting", || {
+        r.advance(5);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+}
+
 // ------------------------------------------------- the disk (fix round 1)
 
 fn unloads(h: &FakeHost, id: &str) -> usize {
@@ -1071,7 +1131,7 @@ fn notices(rx: &Receiver<dhruva_engine::EngineEvent>) -> usize {
 }
 
 #[test]
-fn low_disk_stops_plugins_with_storage() {
+fn low_disk_stops_every_plugin() {
     let mut b = plug(B, &[]);
     b.storage_bytes = 0;
     let r = Rig::new(vec![plug(A, &[]), b]);
@@ -1088,8 +1148,8 @@ fn low_disk_stops_plugins_with_storage() {
     assert_eq!(r.state(A), Some(PluginState::Running));
     assert_eq!(notices(&events), 0);
 
-    // Under 512 MiB: the plugin that has storage stops; one without keeps
-    // going. One notice, however long the disk stays low.
+    // Under 512 MiB: every plugin stops, one with no quota too. One notice,
+    // however long the disk stays low.
     free.store(100 * MIB, std::sync::atomic::Ordering::SeqCst);
     wait_until("stopped for the disk", || {
         r.advance(1);
@@ -1099,9 +1159,13 @@ fn low_disk_stops_plugins_with_storage() {
         panic!()
     };
     assert_eq!(reason, "The disk is nearly full");
-    assert_eq!(r.state(B), Some(PluginState::Running));
-    wait_until("A was unloaded", || unloads(&h, A) == 1);
-    assert_eq!(unloads(&h, B), 0);
+    wait_until("B stopped for the disk", || {
+        r.advance(1);
+        matches!(r.state(B), Some(PluginState::Stopped { .. }))
+    });
+    wait_until("both were unloaded", || {
+        unloads(&h, A) == 1 && unloads(&h, B) == 1
+    });
     for _ in 0..5 {
         r.advance(1);
     }
@@ -1123,19 +1187,21 @@ fn low_disk_stops_plugins_with_storage() {
     assert!(matches!(r.state(A), Some(PluginState::Stopped { .. })));
     assert_eq!(h.count(is_load), 2, "no new load yet (A and B once each)");
 
-    // Above 768 MiB: it comes back.
+    // Above 768 MiB: they come back.
     free.store(800 * MIB, std::sync::atomic::Ordering::SeqCst);
     r.advance(1);
-    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
-        panic!("no load after the disk cleared")
-    };
-    assert_eq!(plugin.0, A);
-    h.send(&FromHost::Loaded {
-        plugin,
-        offers: offers_with(vec![EventKind::Fix], None),
-        compiled: None,
-    });
+    for _ in 0..2 {
+        let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+            panic!("no load after the disk cleared")
+        };
+        h.send(&FromHost::Loaded {
+            plugin,
+            offers: offers_with(vec![EventKind::Fix], None),
+            compiled: None,
+        });
+    }
     r.wait_state(A, |s| *s == PluginState::Running);
+    r.wait_state(B, |s| *s == PluginState::Running);
     assert_eq!(r.engine.plugins_off_reason(), None);
     assert_eq!(notices(&events), 0, "nothing more is announced");
 }

@@ -41,6 +41,7 @@ mod io;
 mod linker;
 mod pool;
 mod probe;
+mod quota;
 mod runtime;
 mod store;
 

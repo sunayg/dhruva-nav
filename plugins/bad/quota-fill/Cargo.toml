@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "quota-fill"
+description = "Test plugin that misbehaves on purpose: quota-fill"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dhruva-plugin-sdk.workspace = true
+# Raw WASI 0.2 calls: the test must reach `descriptor.write` and the
+# output-stream calls one by one, which `std::fs` does not do.
+wasip2 = "=2.0.2"

@@ -440,6 +440,8 @@ pub struct PluginState {
     pub call: CallInfo,
     pub wasi: WasiCtx,
     pub table: ResourceTable,
+    /// What the plugin may still write to its data folder.
+    pub quota: crate::quota::Shared,
 }
 
 impl WasiView for PluginState {
