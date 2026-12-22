@@ -231,6 +231,11 @@ memory) in CI.
 
 ### 5.2 What shows on the chart
 
+**The sailing set** (decided by the user, 2026-12-22): wind, gusts,
+pressure, waves, rain, and currents from opened files. Air and sea
+temperature, CAPE and cloud are not drawn in the first release; if a file
+holds them, the panel lists them as "in the file, not shown yet".
+
 Drawn by the **engine's built-in field renderers** (stage 4 §9.3), never by
 the plugin. Stage 5 builds these renderers in the main repo:
 
@@ -243,7 +248,6 @@ the plugin. Stage 5 builds these renderers in the main repo:
 | Wave direction and period | Arrows (from direction), length by period | Numbers |
 | Rain rate | Shading, nothing drawn below 0.1 mm/h | — |
 | Current (surface u/v) | Arrows, coloured by speed | Speed shading; numbers |
-| Air temperature, sea temperature, CAPE, cloud | Shading | Isolines; numbers |
 
 - **Colours come from engine tables per colour mode**, as stage 4 §9.3
   says. Day ramps are colour-blind safe (my call; e.g. viridis-like for
@@ -339,9 +343,9 @@ picker, gap G8):
 - **Model**: from the source list (§3), with resolution and licence shown.
 - **Forecast length**: 1 to 10 days (by model), and **step** 1, 3 or 6 h
   where the model offers it.
-- **What to get**: wind (always), gust, pressure, waves, rain, current,
-  air temperature, CAPE, cloud. Defaults: wind, gust, pressure, waves,
-  rain.
+- **What to get** (NOAA only): wind (always), gust, pressure, waves,
+  rain; all on by default. grib.bosun.io takes no list of parameters: it
+  sends the model's set, and the plugin shows the sailing set from it.
 - **Estimated size** and **Download**. A progress row with Cancel while it
   runs.
 - **Auto-refresh** (later, gap G10): fetch the same request again when a
@@ -526,7 +530,9 @@ as they come.
    (default) and ECMWF from grib.bosun.io, labelled as a community
    server, with NOAA offered when it fails. User-added servers and
    Saildocs e-mail requests come later.
-2. **What shows on the chart** in the first version (§5.2). (to ask)
+2. **What shows on the chart** in the first version (§5.2). **Decided
+   2026-12-22:** the sailing set (wind, gusts, pressure, waves, rain,
+   currents from opened files); temperatures, CAPE and cloud later.
 3. **How big a download may be** by default (§5.4). (to ask)
 4. **Bundled or installed:** is the weather plugin bundled with the app
    or installed from its repo's releases? (pending; recommended:
