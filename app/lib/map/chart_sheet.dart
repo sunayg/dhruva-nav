@@ -177,12 +177,12 @@ class _ChartSheetState extends State<_ChartSheet> {
       child: Text(text, style: theme.textTheme.titleSmall),
     );
 
-    var groupRow = 0;
-    Widget groupItem(String? id, String name) {
+    // The row's place in the group list is fixed here, not when the lazy
+    // list builds the row, so scrolling cannot change the key hints.
+    Widget groupItem(String? id, String name, int n) {
       final current = id == widget.active;
       final key = id ?? 'all';
       final here = _covered(id);
-      final n = groupRow++;
       final grey = here ? null : theme.disabledColor;
       return ListTile(
         key: Key('groupChoice_$key'),
@@ -202,14 +202,17 @@ class _ChartSheetState extends State<_ChartSheet> {
       );
     }
 
-    rows.add((_) => groupItem(null, allChartsName));
+    var index = 0;
+    rows.add((_) => groupItem(null, allChartsName, 0));
     for (final g in _groups) {
-      rows.add((_) => groupItem(g.id, g.name));
+      final n = ++index;
+      rows.add((_) => groupItem(g.id, g.name, n));
     }
     if (_auto.isNotEmpty) {
       rows.add((_) => heading('From chart folders'));
       for (final g in _auto) {
-        rows.add((_) => groupItem(g.id, g.name));
+        final n = ++index;
+        rows.add((_) => groupItem(g.id, g.name, n));
       }
     }
     rows.add((_) => heading('Overlays'));

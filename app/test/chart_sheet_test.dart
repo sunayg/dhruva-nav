@@ -291,6 +291,33 @@ void main() {
       });
     }
 
+    testWidgets('key_hints_stable_after_scroll_${ui.name}', (tester) async {
+      for (var i = 4; i <= 11; i++) {
+        api.groups.add(group('g$i', 'Group $i'));
+      }
+      api.base = [
+        for (var i = 0; i < 30; i++) here('/c/x$i.kap', ChartHereStateDto.on_),
+      ];
+      await pumpApp(tester, ui, linux: true, size: const Size(800, 600));
+      await openSheet(tester);
+      final list = find
+          .descendant(of: sheet, matching: find.byType(Scrollable))
+          .first;
+      Finder hint(String id, int n) => find.descendant(
+        of: find.byKey(Key('groupChoice_$id')),
+        matching: find.byKey(Key('groupKeyHint_$n')),
+      );
+      for (var round = 0; round < 2; round++) {
+        await tester.drag(list, const Offset(0, -3000));
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, 3000));
+        await tester.pumpAndSettle();
+        expect(hint('all', 0), findsOneWidget, reason: 'round $round');
+        expect(hint('g1', 1), findsOneWidget, reason: 'round $round');
+        expect(hint('g2', 2), findsOneWidget, reason: 'round $round');
+      }
+    });
+
     testWidgets('key_hints_on_linux_only_${ui.name}', (tester) async {
       for (var i = 4; i <= 11; i++) {
         api.groups.add(group('g$i', 'Group $i'));
