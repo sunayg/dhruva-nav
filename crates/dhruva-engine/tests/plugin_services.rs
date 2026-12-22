@@ -25,7 +25,8 @@ use dhruva_plugin_protocol::*;
 use fake_host::{FakeHost, FakeLauncher};
 use tempfile::TempDir;
 
-const WAIT: Duration = Duration::from_secs(10);
+/// A hang guard, not a timing check: generous so a slow, busy machine passes.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn wait_until(what: &str, f: impl Fn() -> bool) {
     let end = Instant::now() + WAIT;
@@ -146,6 +147,18 @@ impl Rig {
     fn advance(&self, secs: u64) {
         self.time.advance(Duration::from_secs(secs));
         self.engine.plugins_barrier();
+    }
+
+    /// `advance`, but only once host `h` has answered every ping it was sent.
+    /// The fake clock can run far ahead of the fake host's reader thread on a
+    /// busy machine; without this the heartbeat (10 fake seconds) ends a
+    /// healthy host and the test fails for the wrong reason.
+    fn advance_alive(&self, h: &FakeHost, secs: u64) {
+        let pings = h.count(|m| matches!(m, ToHost::Ping { .. })) as u64;
+        wait_until("the host answered its pings", || {
+            self.engine.plugin_pongs() >= pings
+        });
+        self.advance(secs);
     }
 
     fn state(&self, id: &str) -> Option<PluginState> {
@@ -1180,7 +1193,7 @@ fn a_plugin_over_its_storage_is_stopped() {
     let folder = r.data().join("plugins").join(A).join("data");
     std::fs::write(folder.join("big.bin"), vec![7u8; 4096]).unwrap();
     wait_until("stopped for its storage", || {
-        r.advance(5);
+        r.advance_alive(&h, 5);
         matches!(r.state(A), Some(PluginState::Stopped { .. }))
     });
     let Some(PluginState::Stopped { reason }) = r.state(A) else {
@@ -1192,7 +1205,7 @@ fn a_plugin_over_its_storage_is_stopped() {
     });
     // A stop, not a strike; and it stays stopped while it is still over.
     for _ in 0..5 {
-        r.advance(300);
+        r.advance_alive(&h, 300);
     }
     assert!(
         matches!(r.state(A), Some(PluginState::Stopped { .. })),
@@ -1233,7 +1246,7 @@ fn low_disk_stops_every_plugin() {
     }
     let events = r.engine.subscribe();
     let h = r.up(&[A, B]);
-    r.advance(2);
+    r.advance_alive(&h, 2);
     assert_eq!(r.state(A), Some(PluginState::Running));
     assert_eq!(notices(&events), 0);
 
@@ -1241,7 +1254,7 @@ fn low_disk_stops_every_plugin() {
     // however long the disk stays low.
     free.store(100 * MIB, std::sync::atomic::Ordering::SeqCst);
     wait_until("stopped for the disk", || {
-        r.advance(1);
+        r.advance_alive(&h, 1);
         matches!(r.state(A), Some(PluginState::Stopped { .. }))
     });
     let Some(PluginState::Stopped { reason }) = r.state(A) else {
@@ -1249,14 +1262,14 @@ fn low_disk_stops_every_plugin() {
     };
     assert_eq!(reason, "The disk is nearly full");
     wait_until("B stopped for the disk", || {
-        r.advance(1);
+        r.advance_alive(&h, 1);
         matches!(r.state(B), Some(PluginState::Stopped { .. }))
     });
     wait_until("both were unloaded", || {
         unloads(&h, A) == 1 && unloads(&h, B) == 1
     });
     for _ in 0..5 {
-        r.advance(1);
+        r.advance_alive(&h, 1);
     }
     assert_eq!(notices(&events), 1);
     assert_eq!(
@@ -1271,14 +1284,14 @@ fn low_disk_stops_every_plugin() {
     // Between the two limits: still stopped.
     free.store(600 * MIB, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..5 {
-        r.advance(1);
+        r.advance_alive(&h, 1);
     }
     assert!(matches!(r.state(A), Some(PluginState::Stopped { .. })));
     assert_eq!(h.count(is_load), 2, "no new load yet (A and B once each)");
 
     // Above 768 MiB: they come back.
     free.store(800 * MIB, std::sync::atomic::Ordering::SeqCst);
-    r.advance(1);
+    r.advance_alive(&h, 1);
     for _ in 0..2 {
         let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
             panic!("no load after the disk cleared")

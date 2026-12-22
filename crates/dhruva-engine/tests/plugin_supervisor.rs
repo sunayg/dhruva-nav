@@ -704,18 +704,27 @@ fn request(plugin: &str, request: Request) -> FromHost {
 /// (A layer with NaN points is no longer one: since plan Task 14 the engine
 /// drops those features and counts them, and neither the host nor the plugin
 /// pays for it; see `bad_feature_dropped_and_counted` in `plugin_layers.rs`.)
+/// A message a working host never sends: a panel 17 levels deep (the frame
+/// does not decode). A bad layer id is not one: that only gets
+/// `invalid-input`, see `plugin_panels.rs`.
 fn bad_layer_id() -> Request {
-    Request::SetLayer(LayerData {
-        layer: String::new(),
-        features: vec![],
-    })
+    let mut n = UiNode::new("n", UiKind::Column, vec![]);
+    for _ in 1..17 {
+        n = UiNode::new("n", UiKind::Column, vec![n]);
+    }
+    Request::SetPanel {
+        panel: "main".into(),
+        tree: n,
+    }
 }
 
 #[test]
 fn bad_message_kills_host_and_strikes_named_plugin() {
     let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
     let h = r.up(&[A, B]);
-    h.send(&request(A, bad_layer_id()));
+    // A second `Loaded` for a running plugin: a working host never sends it,
+    // and it names A.
+    h.send(&loaded(A));
     wait_until("killed", || r.launcher.kills() == 1);
     wait_until("strike", || r.strikes(A) == 1);
     assert_eq!(r.strikes(B), 0);
@@ -1002,7 +1011,7 @@ fn held_content_is_dropped_if_the_load_fails() {
 }
 
 #[test]
-fn too_many_requests_during_init_is_a_bad_message() {
+fn too_many_requests_during_init_get_busy_and_nothing_is_killed() {
     let r = Rig::new(vec![plug(A, &[Permission::Position])]);
     let h = r.host();
     h.wait_for(WAIT, is_load).expect("load");
@@ -1013,8 +1022,11 @@ fn too_many_requests_during_init_is_a_bad_message() {
             request: Request::RemoveLayer("x".into()),
         });
     }
-    wait_until("killed", || r.launcher.kills() == 1);
-    wait_until("strike", || r.strikes(A) == 1);
+    // 64 are held; the other 6 are told `busy`. No kill, no strike.
+    wait_until("6 busy", || h.count(is_busy) == 6);
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(r.strikes(A), 0);
 }
 
 #[test]
@@ -1212,7 +1224,7 @@ fn hostile_host_never_delays_anchor_case() -> Duration {
     h.send(&loaded(B));
     r.wait_state(A, |s| *s == PluginState::Running);
 
-    // 3. A layer with no id (a NaN layer is only dropped now: Task 14).
+    // 3. A panel 17 levels deep (a bad id is only refused now: Task 21).
     h.send(&request(A, bad_layer_id()));
     for _ in 0..3 {
         r.tick();
@@ -1380,10 +1392,10 @@ fn big_layer() -> Request {
 }
 
 #[test]
-fn flood_of_large_valid_requests_during_init_is_a_bad_message() {
+fn flood_of_large_valid_requests_during_init_get_busy_and_nothing_is_killed() {
     // B1: the host never says Loaded and sends valid, large requests. They
     // are held until `Loaded`; the held bytes are capped, and going over the
-    // cap kills the host and strikes the plugin. (A count cap of 64 would
+    // cap gets `busy` for that request, with no kill and no strike. (A count cap of 64 would
     // let 64 x 640 KB x decode growth sit in memory for 180 s.)
     let r = Rig::new(vec![plug(A, &[])]);
     let h = r.host();
@@ -1393,8 +1405,11 @@ fn flood_of_large_valid_requests_during_init_is_a_bad_message() {
     for _ in 0..40 {
         h.send(&request(A, big_layer()));
     }
-    wait_until("killed", || r.launcher.kills() == 1);
-    wait_until("strike", || r.strikes(A) == 1);
+    // About 640 KB each: the 4 MiB cap holds a few, the rest are told `busy`.
+    wait_until("some busy", || h.count(is_busy) > 0);
+    r.engine.plugins_barrier();
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(r.strikes(A), 0);
 }
 
 #[test]
@@ -1466,16 +1481,26 @@ fn other(id: &str) -> InstalledPlugin {
     p
 }
 
+fn is_busy(m: &ToHost) -> bool {
+    matches!(
+        m,
+        ToHost::Reply {
+            result: Err(HostError::Busy),
+            ..
+        }
+    )
+}
+
 fn is_reply(m: &ToHost) -> bool {
     matches!(m, ToHost::Reply { .. })
 }
 
 #[test]
-fn held_bytes_over_the_host_total_strike_nobody() {
+fn held_bytes_over_the_host_total_get_busy_and_strike_nobody() {
     // Three plugins of the Other host never finish loading and each holds
     // about 3.7 MiB. Each is under its own cap, but together they are over the
-    // total for the host: the host is killed (an unclear death) and no
-    // plugin is struck, least of all the one whose request came last.
+    // total for the host: the last requests are told `busy`; the host is
+    // not killed and no plugin is struck.
     let r = Rig::new(vec![other(A), other(B), other(C)]);
     let ho = r.host();
     ho.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
@@ -1488,8 +1513,9 @@ fn held_bytes_over_the_host_total_strike_nobody() {
             ho.send(&request(id, big_layer()));
         }
     }
-    wait_until("killed", || r.launcher.kills() == 1);
+    wait_until("some busy", || ho.count(is_busy) > 0);
     r.settle();
+    assert_eq!(r.launcher.kills(), 0);
     for id in [A, B, C] {
         assert_eq!(r.strikes(id), 0, "{id} is not to blame");
     }
@@ -1517,8 +1543,10 @@ fn over_budget_held_bytes_on_the_other_host_never_touch_the_gpl_host() {
             ho.send(&request(id, big_layer()));
         }
     }
-    wait_until("other host killed", || r.launcher.kills() == 1);
+    wait_until("busy on the other host", || ho.count(is_busy) > 0);
     r.settle();
+    assert_eq!(r.launcher.kills(), 0);
+    assert_eq!(hg.count(is_busy), 0);
     for id in [A, B, C, D] {
         assert_eq!(r.strikes(id), 0, "{id} is not to blame");
     }
