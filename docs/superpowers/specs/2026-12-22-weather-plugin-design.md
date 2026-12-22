@@ -96,18 +96,31 @@ came back as one 580 KB GRIB2 file.
 
 ### 3.2 Sources in the first release
 
-Decided by the user (2026-12-22): **keep the first release simple: NOAA,
-and ECMWF from grib.bosun.io.** The user does not want a sailor
-mid-passage to depend on one volunteer's server, so:
+Decided by the user (2026-12-22): **NOAA, plus every model grib.bosun.io
+serves.** The user does not want a sailor mid-passage to depend on one
+volunteer's server, so NOAA stays the default and the fallback:
 
 - **NOAA NOMADS is the default and the dependable path** (my call on the
   default, from the user's concern): GFS 0.25° (wind, gust, pressure, rain,
   air temperature) and GFS-Wave 0.25° (waves), from NOAA's own servers.
   Host: `nomads.ncep.noaa.gov`.
-- **ECMWF IFS 0.25° from grib.bosun.io, labelled as a community server**:
-  "ECMWF via grib.bosun.io (community server, best effort)". Only the
-  ECMWF models are used from it in the first release. Host:
-  `grib.bosun.io`. **The operator was told on 2026-12-22**, as the
+- **All grib.bosun.io models, labelled as a community server**
+  ("via grib.bosun.io, community server, best effort"): ECMWF IFS 0.25°
+  and 0.1°, ECMWF AIFS 0.25°, DWD ICON 0.25° and 0.125°, ECCC GDPS 0.15°,
+  Météo-France ARPEGE 0.25°, and **currents**: NOAA RTOFS 0.25° and
+  0.1°, Copernicus SMOC 1/12° (with tides). GFS is taken from NOAA
+  directly, not through grib.bosun.io. Host: `grib.bosun.io`.
+- **The model list is data in the plugin**, one entry per model: its
+  name on the server, title, resolution, longest forecast, area limits,
+  which GRIB parameters map to which fields, and the licence text to
+  show. `/models` says which are up to date; a model the plugin has no
+  entry for is not offered until a plugin update adds it (my call: its
+  parameters and licence must be checked first).
+- **Model picker:** wind models first (ECMWF IFS 0.25° at the top, then
+  GFS from NOAA, ICON, AIFS, ARPEGE, GDPS, ECMWF 0.1°), then a "Currents"
+  group (SMOC, RTOFS). Each shows resolution, longest forecast and
+  licence. A current model downloads alongside a wind model as a second
+  file. **The operator was told on 2026-12-22**, as the
   server asks ("please first let me know"), so they can warn the project
   of API changes. If they ask us not to use it, 1.0 ships NOAA only.
 - **When grib.bosun.io fails** (no answer, an error, or the model marked
@@ -118,8 +131,7 @@ mid-passage to depend on one volunteer's server, so:
   file…" sits beside Download as an equal, not a hidden extra. A sailor
   can get a file from anywhere (Saildocs, a club, another app, a USB
   stick, a provider Dhruva does not know) and load it. It works offline
-  and is the answer when every server is out of reach. Currents come this
-  way in the first release (§5.4).
+  and is the answer when every server is out of reach.
 
 Later, each its own decision (not in the first release):
 - **User-added servers**: servers described by a small source file
@@ -132,13 +144,18 @@ Later, each its own decision (not in the first release):
   send from their own mail (works over Iridium and Sailmail); the reply's
   GRIB file is opened as any other. Which models Saildocs offers today is
   to be checked.
-- **More models from grib.bosun.io** (ICON, GDPS, ARPEGE, RTOFS and SMOC
-  currents), regional fixed files (MET.NO, HARMONIE, BSH, Baltic), and
-  ECMWF direct from `data.ecmwf.int` for fast links.
+- Regional fixed files (MET.NO, HARMONIE, BSH, Baltic), and ECMWF direct
+  from `data.ecmwf.int` for fast links.
 
 Every field shows its source and licence in its Overlays row and in the
-panel ("GFS, NOAA"; "ECMWF IFS, CC BY 4.0, via grib.bosun.io"), as the
-licences ask.
+panel, with the wording each provider asks for (W4): "ECMWF IFS, CC BY
+4.0"; "DWD ICON, CC BY 4.0"; "Contains information licensed under the
+Data Server End-use Licence of Environment and Climate Change Canada"
+(GDPS); "Météo-France, Licence Ouverte 2.0" (ARPEGE); "Generated using
+E.U. Copernicus Marine Service Information" (SMOC); "NOAA" (GFS,
+GFS-Wave, RTOFS). Each grib.bosun.io model adds "via grib.bosun.io".
+Currents from a community server have no official fallback in 1.0; the
+panel says so, and the last current forecast stays on the chart.
 
 ### 3.3 Being a good client
 
@@ -235,7 +252,8 @@ memory) in CI.
 ### 5.2 What shows on the chart
 
 **The sailing set** (decided by the user, 2026-12-22): wind, gusts,
-pressure, waves, rain, and currents from opened files. Air and sea
+pressure, waves, rain, and currents (RTOFS and SMOC downloads, or opened
+files). Air and sea
 temperature, CAPE and cloud are not drawn in the first release; if a file
 holds them, the panel lists them as "in the file, not shown yet".
 
@@ -538,12 +556,13 @@ before or beside the plugin repos:
 Asked one at a time; all answered on 2026-12-22.
 
 1. **Which sources** to offer (§3.2). **Decided 2026-12-22:** NOAA
-   (default) and ECMWF from grib.bosun.io, labelled as a community
-   server, with NOAA offered when it fails. User-added servers and
+   (default and fallback) and every model grib.bosun.io serves (ECMWF,
+   ICON, AIFS, ARPEGE, GDPS, RTOFS and SMOC currents), labelled as a
+   community server, with NOAA offered when it fails. User-added servers and
    Saildocs e-mail requests come later.
 2. **What shows on the chart** in the first version (§5.2). **Decided
    2026-12-22:** the sailing set (wind, gusts, pressure, waves, rain,
-   currents from opened files); temperatures, CAPE and cloud later.
+   currents); temperatures, CAPE and cloud later.
 3. **How big a download may be** (§5.4). **Decided 2026-12-22:** always
    show the size; ask once more above 10 MB (the user can change the
    limit); never block.
