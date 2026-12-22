@@ -10,6 +10,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/map/vector/draw_list.dart';
 import 'package:dhruva/map/vector/symbol_atlas.dart';
+import 'package:dhruva/map/vector/tile_images.dart';
 import 'package:dhruva/map/vector/vector_layer.dart';
 import 'package:dhruva/map/vector/vector_painter.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -146,6 +147,25 @@ List<int> symbolItem(int id, double x, double y, double rot) => [
   ...f32(x),
   ...f32(y),
   ...f32(rot),
+];
+
+List<int> patternMarkItem(int id, double x, double y) => [
+  6,
+  ...u16(id),
+  ...f32(x),
+  ...f32(y),
+];
+
+List<int> lineItem() => [
+  1,
+  ...u16(1),
+  ...f32(2),
+  0,
+  ...u32(2),
+  ...f32(0),
+  ...f32(2048),
+  ...f32(4096),
+  ...f32(2048),
 ];
 
 List<int> trianglesItem() => [
@@ -673,6 +693,71 @@ void main() {
       // Tile clips are not anti-aliased, so neighbours meet without a seam.
       expect(canvas.clipRectAa, everyElement(isFalse));
       expect(canvas.depth, 0);
+    });
+
+    test('pattern_marks_paint_between_their_area_and_lines', () {
+      // Issue #22: a bitmap pattern's marks are part of the area, drawn
+      // after its fill and under the lines that follow, cut at the tile
+      // edge; point symbols still wait for the label pass.
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([
+          ...trianglesItem(),
+          ...patternMarkItem(7, 1024, 1024),
+          ...patternMarkItem(7, 4094, 1024),
+          ...lineItem(),
+          ...symbolItem(7, 2048, 3000, 0),
+        ], 5),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+      final drawn = canvas.calls
+          .where((c) => c == 'vertices' || c == 'atlas' || c == 'path')
+          .toList();
+      expect(drawn, ['vertices', 'atlas', 'path', 'atlas']);
+      // The marks, in one batch, then the point symbol alone.
+      expect(canvas.atlasTransforms.map((t) => t.length ~/ 4), [2, 1]);
+      // The marks are cut to the tile: a clip comes between the fill and
+      // them.
+      final marks = canvas.calls.indexOf('atlas');
+      expect(
+        canvas.calls.sublist(canvas.calls.indexOf('vertices'), marks),
+        contains('clipRect'),
+      );
+      expect(canvas.depth, 0);
+    });
+
+    test('pattern_marks_wait_for_the_atlas', () {
+      // A tile drawn into an image before the atlas is decoded is drawn
+      // again once it is, so its marks show.
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([...trianglesItem(), ...patternMarkItem(7, 1024, 1024)], 2),
+      );
+      final tile = PreparedTile(list);
+      final images = VectorTileImages();
+      final noAtlas = VectorStyle(
+        mode: ColourModeDto.day,
+        rgba: Uint8List.fromList(const [0, 0, 0, 255, 10, 20, 30, 255]),
+        symbols: const [sym],
+      );
+      void paintWith(VectorStyle s) => VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, tile)],
+        style: s,
+        images: images,
+      ).paint(RecordingCanvas(), size);
+      paintWith(noAtlas);
+      expect(images.debugRenders, 1);
+      paintWith(noAtlas);
+      expect(images.debugRenders, 1);
+      paintWith(style());
+      expect(images.debugRenders, 2);
+      images.clear();
     });
 
     test('clip_out_covers_view_and_reset_restores', () {

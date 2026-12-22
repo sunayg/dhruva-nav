@@ -111,6 +111,16 @@ class ClipResetItem extends DrawItem {
   const ClipResetItem();
 }
 
+/// One mark of a bitmap area pattern (FOULAR01 and the like), its pivot at
+/// ([x], [y]), upright. Part of the area, not a label: painted in list
+/// order with the areas and lines, cut at the tile's edge.
+class PatternMarkItem extends DrawItem {
+  const PatternMarkItem(this.id, this.x, this.y);
+  final int id;
+  final double x;
+  final double y;
+}
+
 class DrawList {
   const DrawList(this.items);
   final List<DrawItem> items;
@@ -189,6 +199,8 @@ class DrawList {
           items.add(ClipOutItem([for (var j = 0; j < n; j++) r.points()]));
         case 5:
           items.add(const ClipResetItem());
+        case 6:
+          items.add(PatternMarkItem(r.u16(), r.f32(), r.f32()));
         default:
           throw FormatException('unknown item kind $kind');
       }

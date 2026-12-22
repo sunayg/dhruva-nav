@@ -1008,6 +1008,23 @@ impl Builder<'_> {
         px.max(1.0) as f32
     }
 
+    /// How far past the tile a mark of pattern `name` can reach, in tile
+    /// units: its bitmap's larger side for a bitmap pattern, else 0.
+    fn bitmap_reach(&self, name: &str) -> f64 {
+        self.lib
+            .pattern(name)
+            .and_then(|d| d.raster_symbol)
+            .and_then(|id| self.lib.symbols().get(usize::from(id)))
+            .map_or(0.0, |sym| {
+                let [w, h] = bitmap_units(sym, self.fr.units_per_mm);
+                if w.is_finite() && h.is_finite() {
+                    w.max(h)
+                } else {
+                    0.0
+                }
+            })
+    }
+
     fn symbol_id(&self, name: &str) -> Option<u16> {
         match self.lib.symbol(name) {
             Some(d) => Some(d.id),
@@ -1229,10 +1246,18 @@ impl Builder<'_> {
                     let Shape::Area(world, _, shifts) = &shape else {
                         continue;
                     };
+                    // A bitmap pattern's marks reach past the tile by up to
+                    // their size: the rings are cut that much wider, so a
+                    // mark crossing the edge is found from both tiles.
+                    let reach = self.bitmap_reach(&name);
+                    let square = Square {
+                        min: -reach,
+                        max: TILE + reach,
+                    };
                     let mut groups: Vec<(f64, Vec<Vec<P>>)> = Vec::new();
                     for (r, shift) in world.iter().zip(shifts) {
                         let local: Vec<P> = r.iter().map(|p| self.fr.local(*p)).collect();
-                        let ring = tessellate::clip_ring(&local, TILE_SQUARE);
+                        let ring = tessellate::clip_ring(&local, square);
                         if ring.is_empty() {
                             continue;
                         }
@@ -1826,18 +1851,24 @@ impl Builder<'_> {
                     [local[0] + foot_hi_units[0], local[1] + foot_hi_units[1]],
                 );
                 if let Some(sym) = raster {
+                    // The bitmap runs from the grid point, its pivot at
+                    // `at`. Every tile it touches draws it, cut at the edge.
                     let at = box_lo;
-                    if !self.fr.owns([at[0] + o[0], at[1] + o[1]]) || !index.inside(at) {
+                    let size = bitmap_units(sym, upm);
+                    let touches = local[0] < TILE
+                        && local[0] + size[0] > 0.0
+                        && local[1] < TILE
+                        && local[1] + size[1] > 0.0;
+                    if !touches || !index.inside(at) {
                         continue;
                     }
                     drawn += 1;
                     if drawn > MAX_GRID_ANCHORS {
                         return;
                     }
-                    let item = DrawItem::Symbol {
+                    let item = DrawItem::PatternMark {
                         id: sym.id,
                         at: f32s(at),
-                        rotation_deg: 0.0,
                     };
                     self.push(section, priority, RANK_PATTERN, item);
                     continue;
@@ -2207,6 +2238,16 @@ impl Builder<'_> {
 /// its bitmap is already drawn at (the light flares' 135). A
 /// `definition R` symbol is drawn upright: OpenCPN's `RenderRasterSymbol`
 /// never reads the angle, `ORIENT` included.
+/// A raster symbol's bitmap width and height in tile units, at `upm`
+/// units a millimetre.
+fn bitmap_units(sym: &SymbolDef, upm: f64) -> [f64; 2] {
+    let px = f64::from(RASTER_MM_PER_PX) * upm;
+    [
+        f64::from(sym.atlas_rect[2]) * px,
+        f64::from(sym.atlas_rect[3]) * px,
+    ]
+}
+
 fn symbol_rotation(def: &SymbolDef, rotation: &Rotation) -> f32 {
     if !def.rotates {
         return 0.0;

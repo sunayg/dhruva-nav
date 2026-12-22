@@ -267,6 +267,17 @@ fn symbols(list: &DrawList) -> Vec<(u16, [f32; 2])> {
         .collect()
 }
 
+/// Bitmap area-pattern marks: (symbol id, pivot point).
+fn pattern_marks(list: &DrawList) -> Vec<(u16, [f32; 2])> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::PatternMark { id, at } => Some((*id, *at)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn near(a: [f32; 2], b: [f64; 2], eps: f64) -> bool {
     (f64::from(a[0]) - b[0]).abs() < eps && (f64::from(a[1]) - b[1]).abs() < eps
 }
@@ -3418,7 +3429,7 @@ fn foul_area_draws_bitmap_pattern() {
     let (lo, hi) = (400.0, 3700.0);
     let ring = ring_units(t, &[(lo, lo), (hi, lo), (hi, hi), (lo, hi)]);
     let list = area_list(t, "OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")], ring, px);
-    let marks = symbols(&list)
+    let marks = pattern_marks(&list)
         .into_iter()
         .filter(|s| s.0 == id)
         .map(|s| [f64::from(s.1[0]), f64::from(s.1[1])])
@@ -3497,7 +3508,7 @@ fn bitmap_pattern_cells_line_up_across_tiles() {
             },
             lib(),
         );
-        symbols(&list)
+        pattern_marks(&list)
             .into_iter()
             .filter(|s| s.0 == id)
             .map(|s| {
@@ -3510,14 +3521,32 @@ fn bitmap_pattern_cells_line_up_across_tiles() {
     };
     let (a, b) = (marks(left), marks(right));
     assert!(a.len() >= 6 && b.len() >= 6, "{} and {}", a.len(), b.len());
-    // Each mark belongs to one tile only.
+    // A mark whose bitmap crosses the edge is in both tiles, at the same
+    // world point (each painter draws its part, cut at the edge); every
+    // other mark is in one tile only.
+    let sym = &lib().symbols()[usize::from(id)];
+    let upm = f64::from(px) * 16.0;
+    let mm = f64::from(dhruva_s52::RASTER_MM_PER_PX) * upm;
+    let pivot_x = f64::from(sym.pivot[0]) * mm;
+    let width = f64::from(def.atlas_rect.unwrap()[2]) * mm;
+    let edge = f64::from(right.x) * TILE_UNITS;
+    let crosses = |p: &[f64; 2]| p[0] - pivot_x < edge && p[0] - pivot_x + width > edge;
+    let same = |p: &[f64; 2], q: &[f64; 2]| (q[0] - p[0]).abs() < 0.5 && (q[1] - p[1]).abs() < 0.5;
+    let mut shared = 0;
     for p in &a {
-        assert!(
-            !b.iter()
-                .any(|q| (q[0] - p[0]).abs() < 0.5 && (q[1] - p[1]).abs() < 0.5)
-        );
+        let in_b = b.iter().any(|q| same(p, q));
+        assert_eq!(in_b, crosses(p), "{p:?}");
+        shared += usize::from(in_b);
     }
-    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+    for q in &b {
+        assert_eq!(a.iter().any(|p| same(p, q)), crosses(q), "{q:?}");
+    }
+    assert!(shared > 0, "no mark crosses the edge");
+    let all: Vec<[f64; 2]> = a
+        .iter()
+        .chain(b.iter().filter(|q| !a.iter().any(|p| same(p, q))))
+        .copied()
+        .collect();
     assert_lattice(&all, "FOULAR01", px, def.staggered);
 }
 
@@ -3773,17 +3802,25 @@ fn pattern_grid_seamless_across_180() {
         );
         assert_lattice(&all, "AIRARE02", px, true);
     }
-    // Bitmap marks: one lattice, and no mark doubled where copies meet.
+    // Bitmap marks: one lattice where copies meet. At z 0 the tile is the
+    // whole world, so a mark crossing 180 degrees is listed once from each
+    // world copy (each half drawn at its own side of the tile); unwrapped,
+    // the two are one point and count once.
     let def = lib().pattern("FOULAR01").unwrap();
     let id = def.raster_symbol.unwrap();
     let foul = wide_across_cell("OBSTRN", &[("WATLEV", "3"), ("CATOBS", "6")]);
     let t = tile_at(ll(0.0, 0.0), 0);
     let list = build_px(&foul, t, px);
-    let marks = symbols(&list)
-        .into_iter()
-        .filter(|s| s.0 == id)
-        .map(|s| unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0))
-        .collect::<Vec<[f64; 2]>>();
+    let mut marks: Vec<[f64; 2]> = Vec::new();
+    for s in pattern_marks(&list).into_iter().filter(|s| s.0 == id) {
+        let p = unwrapped([f64::from(s.1[0]), f64::from(s.1[1])], 0);
+        if !marks
+            .iter()
+            .any(|q| (q[0] - p[0]).abs() < 0.01 && (q[1] - p[1]).abs() < 0.01)
+        {
+            marks.push(p);
+        }
+    }
     assert!(marks.len() >= 10, "{} marks", marks.len());
     let sym = &lib().symbols()[usize::from(id)];
     let upm = f64::from(px) * 16.0;

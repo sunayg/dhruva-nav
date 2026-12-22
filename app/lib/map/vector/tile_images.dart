@@ -3,8 +3,9 @@
 /// Cached tile images (ruling R36): each vector tile's areas and lines,
 /// drawn once into an image the GPU then only copies. Redrawing every
 /// line and area on every frame was most of a frame's GPU time on a budget
-/// tablet. Symbols and text are not cached: they are de-cluttered across
-/// the whole screen on every frame (rulings R33, R35).
+/// tablet. Bitmap pattern marks are part of the areas and are cached with
+/// them. Point symbols and text are not cached: they are de-cluttered
+/// across the whole screen on every frame (rulings R33, R35).
 library;
 
 import 'dart:ui' as ui;
@@ -27,6 +28,7 @@ class VectorTileImage {
     required this.scale,
     required this.devicePixelRatio,
     required this.colours,
+    this.atlas,
   });
 
   final ui.Image image;
@@ -41,6 +43,10 @@ class VectorTileImage {
 
   /// The colour table it was drawn with: one per colour mode.
   final List<ui.Color> colours;
+
+  /// The symbol atlas its pattern marks were drawn from; null if it was
+  /// not decoded yet (the marks are then missing, and it is drawn again).
+  final ui.Image? atlas;
 
   int get bytes => image.width * image.height * 4;
 }

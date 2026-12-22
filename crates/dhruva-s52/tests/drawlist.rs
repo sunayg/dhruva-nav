@@ -49,6 +49,10 @@ fn sample() -> DrawList {
                 ],
             },
             DrawItem::ClipReset,
+            DrawItem::PatternMark {
+                id: 17,
+                at: [-12.25, 4100.0],
+            },
         ],
     }
 }
@@ -65,6 +69,25 @@ fn round_trip_every_kind() {
     assert_eq!(DrawList::decode(&list.encode()).unwrap(), list);
     let empty = DrawList { items: vec![] };
     assert_eq!(DrawList::decode(&empty.encode()).unwrap(), empty);
+}
+
+#[test]
+fn pattern_mark_layout() {
+    // kind 6: u16 id | f32 at_x | f32 at_y.
+    let list = DrawList {
+        items: vec![DrawItem::PatternMark {
+            id: 0x0102,
+            at: [1.0, -2.0],
+        }],
+    };
+    let b = list.encode();
+    let mut want = header(1);
+    want.push(6);
+    want.extend_from_slice(&0x0102u16.to_le_bytes());
+    want.extend_from_slice(&1.0f32.to_le_bytes());
+    want.extend_from_slice(&(-2.0f32).to_le_bytes());
+    assert_eq!(b, want);
+    assert_eq!(DrawList::decode(&b).unwrap(), list);
 }
 
 #[test]
@@ -104,7 +127,7 @@ fn decode_rejects_trailing_bytes() {
 
 #[test]
 fn decode_rejects_unknown_kind_and_line_kind() {
-    for kind in [6, 9, 255] {
+    for kind in [7, 9, 255] {
         let mut b = header(1);
         b.push(kind);
         assert!(DrawList::decode(&b).is_err(), "kind {kind}");
@@ -320,6 +343,9 @@ fn json(list: &DrawList) -> String {
                 rings.iter().map(|r| pts(r)).collect::<Vec<_>>().join(",")
             ),
             DrawItem::ClipReset => "{\"kind\":\"clip_reset\"}".to_string(),
+            DrawItem::PatternMark { id, at } => {
+                format!("{{\"kind\":\"pattern_mark\",\"id\":{id},\"at\":{}}}", pt(at))
+            }
         })
         .collect();
     format!("{{\"items\":[{}]}}\n", items.join(","))

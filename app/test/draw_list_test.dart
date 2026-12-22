@@ -112,6 +112,10 @@ void main() {
           );
         case 'clip_reset':
           expect(got, isA<ClipResetItem>());
+        case 'pattern_mark':
+          got as PatternMarkItem;
+          expect(got.id, w['id']);
+          expect([got.x, got.y], nums(w['at'] as List));
         default:
           fail('unknown kind ${w['kind']}');
       }
@@ -150,7 +154,7 @@ void main() {
   });
 
   test('decode_rejects_unknown_kind_and_line_kind', () {
-    for (final kind in [6, 9, 255]) {
+    for (final kind in [7, 9, 255]) {
       expect(
         () => DrawList.decode((header(1)..u8(kind)).out),
         throwsFormatException,

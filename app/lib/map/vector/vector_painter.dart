@@ -110,8 +110,19 @@ class PreparedTile {
       texts = [];
     }
 
+    // Pattern marks in a row: one drawRawAtlas call, in the geometry, at
+    // their place among the areas and lines (issue #22).
+    var marks = <SymbolItem>[];
+    void flushMarks() {
+      if (marks.isNotEmpty) geom.add(_Symbols(marks));
+      marks = [];
+    }
+
     for (final item in list.items) {
+      if (item is! PatternMarkItem) flushMarks();
       switch (item) {
+        case PatternMarkItem():
+          marks.add(SymbolItem(item.id, item.x, item.y, 0));
         case TrianglesItem():
           final v = _vertices(item.vertices);
           if (v != null) geom.add(_Tris(item.colour, item.alpha, v));
@@ -141,6 +152,7 @@ class PreparedTile {
       }
     }
     flush();
+    flushMarks();
     final kept = anyLabel ? _labelOps(labels) : <_Op>[];
     return PreparedTile._(
       ppm,
@@ -482,6 +494,7 @@ class VectorPainter extends CustomPainter {
     var img = cache.lookup(view);
     if (img != null &&
         (!identical(img.colours, style.colours) ||
+            !identical(img.atlas, style.atlas) ||
             img.devicePixelRatio != dpr)) {
       img = null;
     }
@@ -561,6 +574,7 @@ class VectorPainter extends CustomPainter {
       scale: xf.scale,
       devicePixelRatio: dpr,
       colours: style.colours,
+      atlas: style.atlas,
     );
   }
 
@@ -612,7 +626,27 @@ class VectorPainter extends CustomPainter {
           closeRun();
           canvas.restore();
           canvas.save();
-        case _Symbols() || _Text():
+        case _Symbols():
+          // Pattern marks (labels are not in the geometry): drawn in
+          // screen space, cut to the tile like the areas.
+          closeRun();
+          final atlas = style.atlas;
+          if (atlas == null) break;
+          op.resolve(atlas, style.symbols, tile.pxPerMm);
+          canvas.save();
+          if (xf.axisAligned) {
+            canvas.clipRect(clip ?? xf.screenRect, doAntiAlias: false);
+          } else {
+            canvas.transform(xf.m);
+            canvas.clipRect(
+              const Rect.fromLTWH(0, 0, kTileUnits, kTileUnits),
+              doAntiAlias: false,
+            );
+            canvas.transform(xf.inv);
+          }
+          _drawSymbols(canvas, op, atlas, xf);
+          canvas.restore();
+        case _Text():
           break;
       }
     }

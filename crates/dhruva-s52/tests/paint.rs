@@ -1272,7 +1272,7 @@ fn hpgl_lines_and_patterns_paint_in_every_mode() {
     let marks = list
         .items
         .iter()
-        .filter(|i| matches!(i, DrawItem::Symbol { id: s, .. } if *s == id))
+        .filter(|i| matches!(i, DrawItem::PatternMark { id: s, .. } if *s == id))
         .count();
     assert!(marks >= 4, "{marks} FOULAR01 marks");
     let cable_lines = list

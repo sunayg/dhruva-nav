@@ -27,7 +27,11 @@
 //!                   | u8 vjust | u8 important
 //! kind 4 ClipOut:   u32 ring_count | points * ring_count
 //! kind 5 ClipReset: (no fields)
+//! kind 6 PatternMark: u16 id | f32 at_x | f32 at_y
 //! ```
+//!
+//! Kind 6 came later than the "DDL2" magic: a reader that does not know it
+//! rejects the list as an unknown kind, as it must.
 //!
 //! The list ends exactly after the last item: trailing bytes are an error.
 //! `decode` also rejects a bad magic (the first format, "DDL1", had no
@@ -57,13 +61,21 @@
 //!   up to the next `ClipReset`.
 //! - `ClipReset`: clears every `ClipOut` before it; later items are drawn
 //!   unclipped until the next `ClipOut`.
+//! - `PatternMark`: one mark of a bitmap area pattern (FOULAR01, MARSHES1
+//!   and the like). `id` is the pattern's bitmap symbol and `at` its
+//!   pivot; it is never turned. It is part of the area, not a label: it
+//!   is drawn in list order with the areas and lines (so lines drawn
+//!   after it lie on top, as in S-52 and OpenCPN) and cut at the tile's
+//!   edge. A mark whose bitmap crosses a tile edge is in the lists of all
+//!   the tiles it touches, at the same point, so the parts meet.
 //!
 //! # Painter contract (ruling R15)
 //!
 //! A painter draws one tile's list into the tile's square. It clips
 //! `Triangles` and `Line` items to the tile rect: lines run up to 64 units
 //! past the edge so their stroke ends meet the neighbour's without a
-//! notch, and areas are cut at the edge exactly. It draws `Symbol` and
+//! notch, and areas are cut at the edge exactly. `PatternMark` items are
+//! cut at the edge exactly too. It draws `Symbol` and
 //! `Text` items *unclipped* by the tile rect: only the tile that holds a
 //! label's anchor emits it, so a label near an edge spills into the
 //! neighbour rather than being cut. `ClipOut` applies to all kinds.
@@ -99,7 +111,7 @@
 //!   that S-52 itself asks for 3.6 mm on, 1.8 mm off for a dash, and draws
 //!   it shorter because that looks better. OpenCPN restarts the pattern
 //!   at each segment; Dhruva carries it on across vertices.
-//! - **Symbols.** The symbol's atlas bitmap (`atlas_rect`) is scaled
+//! - **Symbols and pattern marks.** The symbol's atlas bitmap (`atlas_rect`) is scaled
 //!   evenly so its width is `size_mm[0] × px_per_mm` pixels, placed with
 //!   its `pivot` pixel on the anchor, then turned `rotation_deg` clockwise
 //!   about the pivot, with bilinear filtering. A symbol with an empty
@@ -149,7 +161,9 @@
 //!
 //! # Item order the builder makes
 //!
-//! All cells' Triangles and Lines, finest cell first. Before the coarser
+//! All cells' Triangles, Lines and PatternMarks, finest cell first, each
+//! cell's in S-52 display priority order (a pattern's marks after its
+//! area's fill and before its lines). Before the coarser
 //! cells come the finer cell's coverage `ClipOut` (one per cell, all its
 //! rings, so a hole in its coverage is not cut) and the `ClipOut`s of
 //! raster charts more detailed than the next cell: a raster's `ClipOut`
@@ -210,6 +224,9 @@ pub enum DrawItem {
     ClipOut { rings: Vec<Vec<[f32; 2]>> },
     /// Clears every `ClipOut` before it.
     ClipReset,
+    /// One mark of a bitmap area pattern, at its pivot, upright. Drawn
+    /// with the areas and lines, in list order, cut at the tile edge.
+    PatternMark { id: u16, at: [f32; 2] },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -290,6 +307,12 @@ impl DrawList {
                     }
                 }
                 DrawItem::ClipReset => o.push(5),
+                DrawItem::PatternMark { id, at } => {
+                    o.push(6);
+                    o.extend_from_slice(&id.to_le_bytes());
+                    put_f32(&mut o, at[0]);
+                    put_f32(&mut o, at[1]);
+                }
             }
         }
         o
@@ -364,6 +387,10 @@ impl DrawList {
                     DrawItem::ClipOut { rings }
                 }
                 5 => DrawItem::ClipReset,
+                6 => DrawItem::PatternMark {
+                    id: r.u16()?,
+                    at: [r.f32()?, r.f32()?],
+                },
                 k => return Err(format!("unknown item kind {k}")),
             };
             items.push(item);
