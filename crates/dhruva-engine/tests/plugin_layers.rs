@@ -1522,10 +1522,15 @@ fn replaced_layers_are_not_prepared_nor_kept() {
 /// A big zone: four long straight sides and a coast of `n` detailed
 /// points in one corner (a graph over longitude, so it never crosses).
 fn zone(n: usize) -> Feature {
+    zone_coast(n, 0.01, 0.03)
+}
+
+/// The same with the coast's wave (radians a vertex, degrees high) chosen.
+fn zone_coast(n: usize, wave: f64, amp: f64) -> Feature {
     let mut pts: Vec<LatLon> = (0..n)
         .map(|i| {
             let x = 0.4 * i as f64 / (n - 1) as f64;
-            pt(0.03 * (i as f64 * 0.01).sin(), x)
+            pt(amp * (i as f64 * wave).sin(), x)
         })
         .collect();
     pts.push(pt(0.0, 10.0));
@@ -1591,4 +1596,60 @@ fn a_skipped_fill_is_logged_once_per_feature() {
         .filter(|l| l.contains("not filled"))
         .count();
     assert_eq!(n, 1, "{:?}", sink.lock().unwrap());
+}
+
+// ------------------------------------------------------------ fix round 4
+
+#[test]
+fn a_zone_with_a_very_detailed_coast_is_filled() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // The harsh coast of the first try: a wave every 2 vertices, which is
+    // well over 1,000 vertices in the corner tile after the simplify, but
+    // never crosses itself.
+    r.set_layer(&h, A, RING, vec![zone_coast(5000, 0.5, 0.02)])
+        .unwrap();
+    for (lat, lon) in [(0.1, 0.2), (5.0, 5.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, 7);
+        let start = Instant::now();
+        let l = r.tile(A, RING, 7, x, y).expect("drawn");
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
+    }
+}
+
+#[test]
+fn skipped_fill_lines_are_rate_limited() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 1,000 small stars, about 5,000 crossings each: none is filled.
+    let stars: Vec<Feature> = (0..1000)
+        .map(|k| star_at(101, 50, 20.0 + k as f64 * 1e-5, 20.0, 0.05))
+        .collect();
+    for (k, chunk) in stars.chunks(250).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 4).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let (x, y, _, _) = tile_at(20.0, 20.0, 9);
+    let _ = r.engine.plugin_layer_tile(A, RING, 9, x, y, PPM).unwrap();
+    let n = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("not filled"))
+        .count();
+    assert!(n >= 1, "the first ones are said");
+    assert!(
+        n <= dhruva_engine::plugins::services::LOG_LINES_PER_SECOND as usize,
+        "{n} lines"
+    );
 }

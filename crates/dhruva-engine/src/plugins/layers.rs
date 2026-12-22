@@ -53,12 +53,12 @@ use dhruva_plugin_protocol::{
 };
 use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use dhruva_s52::{
-    CacheKey, DrawListCache, LOGICAL_PX_PER_MM, fill_ring, tile_clip_line, tile_clip_polygon,
+    CacheKey, DrawListCache, LOGICAL_PX_PER_MM, MAX_FILL_VERTICES, fill_ring, tile_clip_line,
     tile_clip_ring,
 };
 
 use super::lock;
-use super::services::strip_text;
+use super::services::{LOG_LINES_PER_SECOND, LogGate, strip_text};
 use super::validate::{MAX_DETAILS_CHARS, MAX_LABEL_CHARS};
 
 /// Engine-side plugin data, all plugins together (spec §6.6).
@@ -266,7 +266,7 @@ struct Stored {
     /// only from then on.
     slow: Mutex<Vec<(u32, u8)>>,
     /// Polygons left without a fill: (number, said in the log yet).
-    skipped: Mutex<Vec<(u32, bool)>>,
+    skipped: Mutex<Vec<(u32, Why, bool)>>,
     hooks: Hooks,
 }
 
@@ -277,21 +277,21 @@ impl Drop for Stored {
 }
 
 impl Stored {
-    fn note_skipped(&self, i: u32) {
+    fn note_skipped(&self, i: u32, why: Why) {
         let mut v = lock(&self.skipped);
         if v.len() < 4096 && !v.iter().any(|e| e.0 == i) {
-            v.push((i, false));
+            v.push((i, why, false));
         }
     }
 
     /// The polygons left without a fill that the log has not said yet.
-    fn take_unsaid(&self) -> Vec<u32> {
+    fn take_unsaid(&self) -> Vec<(u32, Why)> {
         let mut v = lock(&self.skipped);
         v.iter_mut()
-            .filter(|e| !e.1)
+            .filter(|e| !e.2)
             .map(|e| {
-                e.1 = true;
-                e.0
+                e.2 = true;
+                (e.0, e.1)
             })
             .collect()
     }
@@ -360,6 +360,9 @@ pub struct Layers {
     data_max: AtomicUsize,
     night: AtomicBool,
     hooks: Hooks,
+    /// The log's rate limit, per plugin, for lines about skipped fills.
+    gates: Mutex<BTreeMap<String, LogGate>>,
+    epoch: Instant,
 }
 
 impl Default for Layers {
@@ -379,6 +382,8 @@ impl Layers {
             data_max: AtomicUsize::new(DATA_BYTES),
             night: AtomicBool::new(false),
             hooks: Hooks::default(),
+            gates: Mutex::new(BTreeMap::new()),
+            epoch: Instant::now(),
         }
     }
 
@@ -935,10 +940,25 @@ impl Layers {
                 None
             }
         };
-        for i in stored.take_unsaid() {
-            log(&format!(
-                "dhruva: plugin {plugin}: layer {layer}: polygon {i} not filled, drawn as an outline: its edges cross too often",
-            ));
+        // At most as many lines a second as a plugin's own log: a layer
+        // sent again every second must not flood it.
+        for (i, why) in stored.take_unsaid() {
+            let admit = lock(&self.gates)
+                .entry(plugin.to_string())
+                .or_default()
+                .admit(self.epoch.elapsed());
+            if let Some(n) = admit.summary {
+                log(&format!(
+                    "dhruva: plugin {plugin}: {n} log lines dropped (more than {} a second)",
+                    LOG_LINES_PER_SECOND
+                ));
+            }
+            if admit.write {
+                log(&format!(
+                    "dhruva: plugin {plugin}: layer {layer}: polygon {i} not filled, drawn as an outline: {}",
+                    why_text(why)
+                ));
+            }
         }
         result
     }
@@ -998,12 +1018,34 @@ impl Prepared {
     }
 }
 
+/// The test allowance for the ring a tile draws (at most 10,000 vertices,
+/// so about 4 million tests): more than at commit, where every polygon of
+/// the layer pays it, because a detailed coast in a big zone is dense in
+/// the grid of its whole bbox.
+const TILE_TESTS_PER_VERTEX: usize = 400;
+
 /// What `crossing_state` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Crossing {
     Crossed,
     Clear,
     Unknown,
+}
+
+/// Why a polygon was left without its fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Crossings,
+    Slow,
+    TooManyPoints,
+}
+
+fn why_text(w: Why) -> &'static str {
+    match w {
+        Why::Crossings => "its edges cross too often",
+        Why::Slow => "fill too slow",
+        Why::TooManyPoints => "too many points to fill",
+    }
 }
 
 /// Whether a polygon is filled in a tile.
@@ -1025,6 +1067,16 @@ const MAX_CROSSINGS: usize = 2000;
 /// one cell are tested against each other. Stops at the limit, and after a
 /// number of tests in proportion to n.
 fn crossing_state(ring: &[[f64; 2]]) -> Crossing {
+    crossing_state_max(ring, MAX_CROSSINGS, 50)
+}
+
+/// `crossing_state` with the number of crossings allowed chosen: 0 asks
+/// whether the ring is simple.
+fn crossing_state_max(
+    ring: &[[f64; 2]],
+    max_crossings: usize,
+    tests_per_vertex: usize,
+) -> Crossing {
     let n = ring.len();
     if n < 4 {
         return Crossing::Clear;
@@ -1077,7 +1129,7 @@ fn crossing_state(ring: &[[f64; 2]]) -> Crossing {
         (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
     };
     let mut tests = 0usize;
-    let max_tests = 50 * n + 10_000;
+    let max_tests = tests_per_vertex * n + 10_000;
     let mut found: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for cell in &cells {
         for (k, &a) in cell.iter().enumerate() {
@@ -1097,7 +1149,7 @@ fn crossing_state(ring: &[[f64; 2]]) -> Crossing {
                 if d1 * d2 < 0.0
                     && d3 * d4 < 0.0
                     && found.insert((a, b))
-                    && found.len() > MAX_CROSSINGS
+                    && found.len() > max_crossings
                 {
                     return Crossing::Crossed;
                 }
@@ -1446,9 +1498,10 @@ fn build_tile(
             &mut labels,
             &hooks.fills_skipped,
             fill,
+            overran,
         );
-        if left_out {
-            st.note_skipped(i);
+        if let Some(why) = left_out {
+            st.note_skipped(i, why);
         }
         // A fill that took more than a quarter of the time is not tried
         // again: that polygon is an outline from now on.
@@ -1476,6 +1529,7 @@ fn build_tile(
     Ok(DrawList { items }.encode())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_feature(
     f: &Feature,
     z: u8,
@@ -1484,8 +1538,9 @@ fn draw_feature(
     labels: &mut Vec<DrawItem>,
     skipped: &AtomicU64,
     fill: Fill,
-) -> (bool, bool) {
-    let (mut filled, mut left_out) = (false, false);
+    slow: bool,
+) -> (bool, Option<Why>) {
+    let (mut filled, mut left_out) = (false, None);
     let colour = colour_id(f.role);
     match &f.geometry {
         Geometry::Polyline {
@@ -1524,13 +1579,37 @@ fn draw_feature(
                 let ring: Vec<[f64; 2]> = w.iter().map(|p| c.unit(*p, o)).collect();
                 if alpha > 0 {
                     filled = fill != Fill::No;
+                    let mut why = Why::Crossings;
                     let tri = match fill {
                         Fill::No => None,
-                        Fill::Yes => tile_clip_polygon(&ring),
-                        Fill::Check => tile_clip_ring(&ring).and_then(|r| {
-                            (r.len() < 4 || crossing_state(&r) == Crossing::Clear)
-                                .then(|| fill_ring(&r))
-                        }),
+                        _ => match tile_clip_ring(&ring) {
+                            None => {
+                                why = Why::TooManyPoints;
+                                None
+                            }
+                            Some(r) => {
+                                // A ring of over 1,000 vertices must not
+                                // cross itself at all; one that could not be
+                                // counted whole is counted here, on what is
+                                // drawn.
+                                let max = if r.len() > MAX_FILL_VERTICES {
+                                    Some(0)
+                                } else if fill == Fill::Check {
+                                    Some(MAX_CROSSINGS)
+                                } else {
+                                    None
+                                };
+                                match max {
+                                    Some(m)
+                                        if crossing_state_max(&r, m, TILE_TESTS_PER_VERTEX)
+                                            != Crossing::Clear =>
+                                    {
+                                        None
+                                    }
+                                    _ => Some(fill_ring(&r)),
+                                }
+                            }
+                        },
                     };
                     match tri {
                         Some(tri) if !tri.is_empty() => items.push(DrawItem::Triangles {
@@ -1542,7 +1621,11 @@ fn draw_feature(
                         // Too complex to fill in time: the outline stays.
                         None => {
                             skipped.fetch_add(1, Ordering::Relaxed);
-                            left_out = true;
+                            left_out = Some(if fill == Fill::No && slow {
+                                Why::Slow
+                            } else {
+                                why
+                            });
                         }
                     }
                 }
@@ -1693,5 +1776,17 @@ fn symbol_items(
                 [0.0, -0.5],
             ]));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_fill_is_said_to_be_slow() {
+        assert!(why_text(Why::Slow).contains("too slow"));
+        assert!(!why_text(Why::Slow).contains("cross"));
+        assert!(why_text(Why::Crossings).contains("cross"));
     }
 }

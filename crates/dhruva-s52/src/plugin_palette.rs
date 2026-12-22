@@ -117,6 +117,10 @@ pub fn tile_clip_line(points: &[[f64; 2]]) -> Vec<Vec<[f32; 2]>> {
 /// too complex to fill within a tile's time: it is drawn as an outline.
 pub const MAX_FILL_VERTICES: usize = 1000;
 
+/// A ring that does not cross itself at all may have this many vertices
+/// (a detailed coast); a lyon fill of it takes milliseconds.
+pub const MAX_SIMPLE_FILL_VERTICES: usize = 10_000;
+
 /// Half a pixel, in tile units (16 per pixel).
 const SIMPLIFY_UNITS: f64 = 8.0;
 
@@ -151,18 +155,22 @@ fn simplify(ring: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
 /// the shape cannot be filled.
 pub fn tile_clip_polygon(ring: &[[f64; 2]]) -> Option<Vec<[f32; 2]>> {
     let clipped = tile_clip_ring(ring)?;
+    if clipped.len() > MAX_FILL_VERTICES {
+        return None;
+    }
     Some(fill_ring(&clipped))
 }
 
 /// The ring cut to the tile and simplified (the step before filling).
-/// `None` if more than `MAX_FILL_VERTICES` are left.
+/// `None` if more than `MAX_SIMPLE_FILL_VERTICES` are left. Over
+/// `MAX_FILL_VERTICES` the caller must know the ring does not cross itself.
 pub fn tile_clip_ring(ring: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
     let sq = Square {
         min: -MARGIN,
         max: 4096.0 + MARGIN,
     };
     let clipped = simplify(&clip_ring(ring, sq), SIMPLIFY_UNITS);
-    if clipped.len() > MAX_FILL_VERTICES {
+    if clipped.len() > MAX_SIMPLE_FILL_VERTICES {
         return None;
     }
     Some(clipped)
