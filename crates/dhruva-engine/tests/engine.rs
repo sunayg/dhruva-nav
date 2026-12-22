@@ -626,14 +626,13 @@ fn tick_thread_runs_and_drop_does_not_hang() {
     assert!(matches!(ev, EngineEvent::Fix { .. }));
     // A hang guard, not a speed check. Drop may legitimately wait for the
     // data-open thread (up to DATA_JOIN_WAIT, 500 ms) and the track writer
-    // (up to a second), so a 500 ms bound had no margin. A drop that waits
-    // for a thread that never ends takes seconds.
-    let _one = common::timing::one_timing_test_at_a_time();
+    // (up to a second): about 1.5 s at most. The guard is ten times that,
+    // so only a drop that waits for a thread that never ends reaches it.
     let t = std::time::Instant::now();
     drop(e);
     assert!(
-        t.elapsed() < std::time::Duration::from_secs(4),
-        "drop took {:?}",
+        t.elapsed() < std::time::Duration::from_secs(15),
+        "drop hung: {:?}",
         t.elapsed()
     );
     // Senders went away with the engine.
@@ -3928,13 +3927,16 @@ fn background_backfill_fills_old_tracks() {
 
 #[test]
 fn big_track_delete_does_not_stall_arming_the_anchor() {
-    // A cascade delete of a huge track would hold the write lock for its
-    // whole run, and `arm_anchor` (which saves its setting under `core`)
-    // could time out. The delete is chunked, so writers get in between.
+    // A cascade delete of a huge track would hold main's write lock for its
+    // whole run. The delete runs on the second connection in chunks, and
+    // arming and fixes save only to the safety file: they take no way to
+    // main, so the delete cannot make them wait. Counted, not timed.
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();
     let e = Arc::new(open(config(dir.path(), &clock)));
     let id = e.start_track("huge").unwrap();
+    // The track row is written by the track writer.
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     {
         let c = rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite")).unwrap();
         c.execute_batch("BEGIN").unwrap();
@@ -3957,30 +3959,24 @@ fn big_track_delete_does_not_stall_arming_the_anchor() {
     let deleter = {
         let e = e.clone();
         std::thread::spawn(move || {
-            let t = std::time::Instant::now();
+            let before = Engine::aux_gets_on_this_thread();
             e.delete_track(id).unwrap();
-            t.elapsed()
+            Engine::aux_gets_on_this_thread() - before
         })
     };
-    let mut worst = std::time::Duration::ZERO;
     let mut armed = false;
-    let mut calls = 0;
-    while !deleter.is_finished() {
-        let t = std::time::Instant::now();
-        e.push_fix(fix_at(start(), &clock));
+    while !deleter.is_finished() || !armed {
+        common::timing::off_main("push_fix", || e.push_fix(fix_at(start(), &clock)));
         if !armed {
-            e.arm_anchor(None, 30.0).unwrap();
+            common::timing::off_main("arm_anchor", || e.arm_anchor(None, 30.0).unwrap());
             armed = true;
         }
-        worst = worst.max(t.elapsed());
-        calls += 1;
     }
-    let took = deleter.join().unwrap();
-    // 30,000 points are 6 chunks of 5,000 with a pause of 50 ms between:
-    // a delete in one statement would be done much sooner.
-    assert!(took >= std::time::Duration::from_millis(250), "{took:?}");
-    assert!(armed && calls > 0);
-    assert!(worst < std::time::Duration::from_secs(1), "{worst:?}");
+    let gets = deleter.join().unwrap();
+    // 30,000 points in chunks of at most 5,000, each its own turn on `aux`
+    // (with begin and finish): a delete in one statement would take 2.
+    assert!(gets > 30_000 / 5_000, "the delete took `aux` {gets} times");
+    assert!(e.anchor_config().is_some());
     assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
 }
 
@@ -4017,18 +4013,10 @@ fn unfinished_import_cleaned_after_restart_not_in_open() {
         let c = rusqlite::Connection::open(&db).unwrap();
         c.query_row(sql, [], |r| r.get(0)).unwrap()
     };
-    let t = std::time::Instant::now();
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
-    let open_time = t.elapsed();
-    // The cleanup did not run inside `open`.
+    // The cleanup did not run inside `open`: the hidden points are still
+    // there when it returns. (Counted, not timed.)
     assert!(count("SELECT COUNT(*) FROM track_points2") > 0);
-    eprintln!("open with 200,000 hidden points took {open_time:?}");
-    // Cleanup is paced (5,000 rows per 50 ms pause), so `open` cannot have
-    // waited for it.
-    assert!(
-        open_time < std::time::Duration::from_secs(1),
-        "open took {open_time:?}"
-    );
     assert!(e.list_tracks().unwrap().is_empty(), "hidden while it lasts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while count("SELECT COUNT(*) FROM tracks WHERE id = 'half'") > 0 {

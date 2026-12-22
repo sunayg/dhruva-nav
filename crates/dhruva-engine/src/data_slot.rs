@@ -159,6 +159,16 @@ impl DataSlot {
     }
 }
 
+thread_local! {
+    /// How often this thread has asked for the `aux` connection (test hook).
+    static AUX_GETS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the calling thread has asked for the `aux` connection.
+pub(crate) fn aux_gets_on_this_thread() -> u64 {
+    AUX_GETS.with(std::cell::Cell::get)
+}
+
 /// The second connection to main, for reads and long deletes. Opened when
 /// first needed, and closed while main is unavailable.
 pub(crate) struct Aux {
@@ -211,8 +221,17 @@ impl Aux {
         *self.down() = None;
     }
 
+    /// Some thread holds the connection now (test hook).
+    pub(crate) fn held(&self) -> bool {
+        matches!(
+            self.store.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// The connection, or `DataUnavailable`.
     pub(crate) fn get(&self) -> Result<AuxGuard<'_>, EngineError> {
+        AUX_GETS.with(|c| c.set(c.get() + 1));
         if let Some(why) = self.down().clone() {
             return Err(EngineError::DataUnavailable(why));
         }

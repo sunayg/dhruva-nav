@@ -119,6 +119,10 @@ pub(crate) struct ImportHooks {
     pub calls: AtomicUsize,
     /// Times the running (or last) import synced the WAL after a commit.
     pub wal_syncs: AtomicUsize,
+    /// Once this many rows are written, `pause` runs once, inside the open
+    /// write transaction (the import holds the file's write lock).
+    pub pause_at: AtomicUsize,
+    pub pause: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for ImportHooks {
@@ -129,6 +133,8 @@ impl Default for ImportHooks {
             rows: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             wal_syncs: AtomicUsize::new(0),
+            pause_at: AtomicUsize::new(usize::MAX),
+            pause: std::sync::Mutex::new(None),
         }
     }
 }
@@ -809,6 +815,18 @@ impl ImportSink<'_> {
         if self.written > self.hooks.fail_after.load(Ordering::SeqCst) {
             self.hooks.fail_after.store(usize::MAX, Ordering::SeqCst);
             return Err(EngineError::Store("injected import failure".into()));
+        }
+        if self.in_tx && self.written >= self.hooks.pause_at.load(Ordering::SeqCst) {
+            self.hooks.pause_at.store(usize::MAX, Ordering::SeqCst);
+            let pause = self
+                .hooks
+                .pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(pause) = pause {
+                pause();
+            }
         }
         if self.pending >= DELETE_CHUNK {
             self.commit()?;

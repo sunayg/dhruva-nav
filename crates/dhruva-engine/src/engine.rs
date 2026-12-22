@@ -1246,11 +1246,21 @@ thread_local! {
     /// How often this thread has taken the `data` lock (test hook: a safety
     /// call must never take it, as that is the way to main's waits).
     static DATA_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often this thread has taken the `core` lock (test hook: a bulk
+    /// job on main takes it only to send an event, so it never makes the
+    /// watches wait).
+    static CORE_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// `lock` for the `data` slot, counting the calls of this thread.
 fn lock_data(m: &Mutex<DataSlot>) -> MutexGuard<'_, DataSlot> {
     DATA_LOCKS.with(|c| c.set(c.get() + 1));
+    lock(m)
+}
+
+/// `lock` for `core`, counting the calls of this thread.
+fn lock_core(m: &Mutex<Core>) -> MutexGuard<'_, Core> {
+    CORE_LOCKS.with(|c| c.set(c.get() + 1));
     lock(m)
 }
 
@@ -1934,7 +1944,7 @@ impl Engine {
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
-            let mut core = lock(&inner.core);
+            let mut core = lock_core(&inner.core);
             inner.save_mob(&mut core, opened_at);
         }
         // A main file that opens at once is open when `open` returns, so
@@ -2011,7 +2021,7 @@ impl Engine {
         }
         let mut store = Store::open(&inner.db_path)?;
         let id = {
-            let core = lock(&inner.core);
+            let core = lock_core(&inner.core);
             core.safety
                 .meta("store_id")
                 .and_then(|t| {
@@ -2025,7 +2035,7 @@ impl Engine {
         // A safety file that never saw the split (main was damaged before it
         // ran) is marked, so the next start does not alarm a second time.
         let marked = {
-            let mut core = lock(&inner.core);
+            let mut core = lock_core(&inner.core);
             if matches!(core.safety.meta("migrated"), Ok(None)) {
                 match core.safety.mark_lost(now) {
                     Ok(()) => true,
@@ -2060,7 +2070,7 @@ impl Engine {
             .errors
             .retain(|(p, m)| !(p == &inner.db_path && m == &old_message));
         check_followed_route_exists(inner);
-        let _core = lock(&inner.core);
+        let _core = lock_core(&inner.core);
         inner.emit(EngineEvent::DataChanged);
         Ok(())
     }
@@ -2540,22 +2550,50 @@ impl Engine {
     /// Test hook: while on, every write to the safety file fails.
     #[doc(hidden)]
     pub fn fail_safety_writes(&self, on: bool) {
-        lock(&self.inner.core).safety.fail_writes(on);
+        lock_core(&self.inner.core).safety.fail_writes(on);
     }
 
     /// Test hook: how many writes to the safety file were tried. A busy
     /// file makes each one wait, so a tick should add at most one.
     #[doc(hidden)]
     pub fn safety_write_attempts(&self) -> u64 {
-        lock(&self.inner.core).safety.write_attempts()
+        lock_core(&self.inner.core).safety.write_attempts()
     }
 
     /// Test hook: how many times the calling thread has taken the `data`
-    /// lock (the only way to main). The safety calls (arm, Boat GPS, MOB,
-    /// fixes, tick) take it never, so main's waits cannot reach them.
+    /// lock (one of the two ways to main, with `aux`). The safety calls
+    /// (arm, Boat GPS, MOB, fixes, tick) take it never, so main's waits
+    /// cannot reach them.
     #[doc(hidden)]
     pub fn data_locks_on_this_thread() -> u64 {
         DATA_LOCKS.with(std::cell::Cell::get)
+    }
+
+    /// Test hook: how many times the calling thread has asked for the
+    /// second connection to main (`aux`), the other way to main.
+    #[doc(hidden)]
+    pub fn aux_gets_on_this_thread() -> u64 {
+        crate::data_slot::aux_gets_on_this_thread()
+    }
+
+    /// Test hook: every way to main the calling thread has taken (`data`
+    /// locks and `aux` gets). A call that adds none cannot wait on main.
+    #[doc(hidden)]
+    pub fn main_ways_on_this_thread() -> u64 {
+        Self::data_locks_on_this_thread() + Self::aux_gets_on_this_thread()
+    }
+
+    /// Test hook: how many times the calling thread has taken `core`.
+    #[doc(hidden)]
+    pub fn core_locks_on_this_thread() -> u64 {
+        CORE_LOCKS.with(std::cell::Cell::get)
+    }
+
+    /// Test hook: some thread holds the `aux` connection now (a list, a
+    /// track read or a chunk of a delete is running on it).
+    #[doc(hidden)]
+    pub fn aux_held(&self) -> bool {
+        self.inner.aux.held()
     }
 
     /// Test hook: some thread holds the `data` lock now (for example one
@@ -3194,7 +3232,7 @@ impl Engine {
     pub fn push_fix(&self, fix: PositionFix) {
         let now = (self.inner.clock)();
         let var = self.inner.variation_for_fix(&fix, now);
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         self.inner.handle_fix(&mut core, fix, now, var);
     }
 
@@ -3207,7 +3245,7 @@ impl Engine {
     /// from the new config but is not a start: the latch stays.
     pub fn set_simulator(&self, cfg: Option<SimConfig>) {
         let now = (self.inner.clock)();
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         let was_off = core.sim.is_none();
         core.sim = cfg.map(|c| Simulator::new(c, now));
         if was_off && core.sim.is_some() {
@@ -3226,7 +3264,7 @@ impl Engine {
     }
 
     pub fn last_fix(&self) -> Option<PositionFix> {
-        lock(&self.inner.core).last_fix.clone()
+        lock_core(&self.inner.core).last_fix.clone()
     }
 
     // Magnetic variation.
@@ -3295,7 +3333,7 @@ impl Engine {
     }
 
     pub fn variation_source(&self) -> VariationSource {
-        lock(&self.inner.core).variation_source
+        lock_core(&self.inner.core).variation_source
     }
 
     /// `InvalidInput` unless a manual value is finite and within 180 degrees.
@@ -3309,7 +3347,7 @@ impl Engine {
         // `data` across both, so two setters cannot interleave.
         let mut data = lock_data(&self.inner.data);
         data.store()?.set_setting(KEY_VARIATION, &json)?;
-        lock(&self.inner.core).variation_source = s;
+        lock_core(&self.inner.core).variation_source = s;
         Ok(())
     }
 
@@ -3318,13 +3356,13 @@ impl Engine {
     /// Whether this device's GPS is the boat's GPS; `None` until the user
     /// has answered.
     pub fn boat_gps(&self) -> Option<bool> {
-        lock(&self.inner.core).boat_gps
+        lock_core(&self.inner.core).boat_gps
     }
 
     /// Setting this to `false` while the anchor watch is armed does not
     /// disarm it: fixes stop reaching it and it raises GpsLost after 30 s.
     pub fn set_boat_gps(&self, v: bool) -> Result<()> {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.safety
             .set(KEY_BOAT_GPS, if v { "true" } else { "false" })?;
         core.boat_gps = Some(v);
@@ -3339,7 +3377,7 @@ impl Engine {
     /// saving fails, the watch is left as it was and the error returned.
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
         let now = (self.inner.clock)();
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         if core.boat_gps != Some(true) {
             return Err(EngineError::NotBoatGps);
         }
@@ -3364,7 +3402,7 @@ impl Engine {
     /// the watch stays armed (so a restart cannot bring back a watch the user
     /// thinks is off) and the error is returned.
     pub fn disarm_anchor(&self) -> Result<()> {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.safety.delete(KEY_ANCHOR)?;
         core.anchor.disarm();
         core.anchor_touched = true;
@@ -3374,18 +3412,18 @@ impl Engine {
     }
 
     pub fn anchor_state(&self) -> AnchorState {
-        lock(&self.inner.core).anchor.state()
+        lock_core(&self.inner.core).anchor.state()
     }
 
     /// Set when the anchor watch saved before the last shutdown could not be
     /// restored on open (the engine then started disarmed and the setting
     /// was kept). Cleared by `arm_anchor` and `disarm_anchor`.
     pub fn anchor_restore_error(&self) -> Option<String> {
-        lock(&self.inner.core).anchor_restore_error.clone()
+        lock_core(&self.inner.core).anchor_restore_error.clone()
     }
 
     pub fn anchor_config(&self) -> Option<AnchorConfig> {
-        lock(&self.inner.core).anchor.config()
+        lock_core(&self.inner.core).anchor.config()
     }
 
     // Waypoints and routes.
@@ -3493,7 +3531,7 @@ impl Engine {
     /// delete its saved follow state and drop it. If the safety file cannot
     /// be written nothing changes and the delete fails.
     fn stop_following_route(&self, id: Uuid) -> Result<()> {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         // While the safety file is locked the stored `follow` is unseen: a
         // stored copy of a route deleted now is dropped when the file opens.
         if !core.safety.is_open() && !core.deleted_routes.contains(&id) {
@@ -3533,7 +3571,7 @@ impl Engine {
         // Read the route on `aux` first and let go of it: `core` is never
         // taken while `aux` is held.
         let route = self.get_route(id)?;
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
@@ -3558,7 +3596,7 @@ impl Engine {
     pub fn mark_mob(&self) -> MobState {
         let now = (self.inner.clock)();
         self.inner.refresh_mob_var(now);
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.rebase(now);
         let was_active = core.mob.is_active();
         // Simulator fixes are out for this press once a device fix came since
@@ -3648,7 +3686,7 @@ impl Engine {
     /// Stop the sound for every cause raised now. Not a clear.
     pub fn silence_mob(&self) {
         let now = (self.inner.clock)();
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.rebase(now);
         core.mob.silence();
         core.mob_gen += 1;
@@ -3658,7 +3696,7 @@ impl Engine {
     /// Point the guidance at mark `id`. `NotFound` for an unknown mark.
     pub fn set_mob_target(&self, id: Uuid) -> Result<()> {
         let now = (self.inner.clock)();
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.rebase(now);
         core.mob.set_target(id)?;
         core.mob_gen += 1;
@@ -3670,7 +3708,7 @@ impl Engine {
     /// kept in the mark's history.
     pub fn move_mob_mark(&self, id: Uuid, to: LatLon) -> Result<()> {
         let now = (self.inner.clock)();
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.rebase(now);
         core.mob.move_mark(id, to, now)?;
         core.mob_gen += 1;
@@ -3701,7 +3739,7 @@ impl Engine {
         let (mut core, plan, now) = 'tries: {
             for _ in 0..CLEAR_TRIES {
                 let now = (self.inner.clock)();
-                let mut core = lock(&self.inner.core);
+                let mut core = lock_core(&self.inner.core);
                 core.rebase(now);
                 let Some(plan) = self.inner.plan_clear(&mut core, now)? else {
                     return Ok(MobClearReport::default());
@@ -3720,7 +3758,7 @@ impl Engine {
                     f();
                 }
                 let now = (self.inner.clock)();
-                let mut core = lock(&self.inner.core);
+                let mut core = lock_core(&self.inner.core);
                 core.rebase(now);
                 if core.mob_gen != plan.seen_gen {
                     // A mark pressed after Clear is a newer emergency: it
@@ -3790,13 +3828,13 @@ impl Engine {
     /// Why the saved MOB could not be restored on open, if so. Cleared by
     /// `clear_mob`.
     pub fn mob_restore_error(&self) -> Option<String> {
-        lock(&self.inner.core).mob_restore_error.clone()
+        lock_core(&self.inner.core).mob_restore_error.clone()
     }
 
     /// Bring back the route that the MOB suspended. `NotFound` if there is
     /// none (also after a restart); refused while a MOB is active.
     pub fn resume_suspended_route(&self) -> Result<()> {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
@@ -3811,7 +3849,7 @@ impl Engine {
 
     /// Drop the route the MOB suspended.
     pub fn discard_suspended_route(&self) {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.follow_touched = true;
         core.suspended = None;
         // Also removes a `follow` the press could not move.
@@ -3821,7 +3859,7 @@ impl Engine {
     pub fn mob_state(&self) -> MobState {
         let now = (self.inner.clock)();
         self.inner.refresh_mob_var(now);
-        let core = lock(&self.inner.core);
+        let core = lock_core(&self.inner.core);
         self.inner.mob_view(&core, now)
     }
 
@@ -3903,7 +3941,7 @@ impl Engine {
     }
 
     pub fn deactivate_route(&self) {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         // Following stops either way. A failed delete is tried again by the
         // tick. An unreadable saved `follow` goes too.
         core.follow_touched = true;
@@ -3918,7 +3956,7 @@ impl Engine {
     /// Id of the route being followed, if any. A copy of the route is kept
     /// in the safety file, so following comes back after a restart.
     pub fn active_route_id(&self) -> Option<Uuid> {
-        lock(&self.inner.core)
+        lock_core(&self.inner.core)
             .follower
             .as_ref()
             .map(RouteFollower::route_id)
@@ -3927,11 +3965,11 @@ impl Engine {
     /// A note about a followed route that came back after a restart, until
     /// `deactivate_route` or a new `activate_route`.
     pub fn follow_note(&self) -> Option<String> {
-        lock(&self.inner.core).follow_note.clone()
+        lock_core(&self.inner.core).follow_note.clone()
     }
 
     pub fn follow_status(&self) -> Option<FollowStatus> {
-        lock(&self.inner.core).follow_status.clone()
+        lock_core(&self.inner.core).follow_status.clone()
     }
 
     // Tracks.
@@ -3946,14 +3984,14 @@ impl Engine {
     pub fn start_track(&self, name: &str) -> Result<Uuid> {
         let mut data = lock_data(&self.inner.data);
         let store = data.store()?;
-        let seq = lock(&self.inner.core).mob_track_seq;
+        let seq = lock_core(&self.inner.core).mob_track_seq;
         let id = store.start_track(name)?;
         let pause = lock(&self.inner.start_track_pause).clone();
         if let Some(pause) = pause {
             pause();
         }
         {
-            let mut core = lock(&self.inner.core);
+            let mut core = lock_core(&self.inner.core);
             if core.mob_track_seq == seq {
                 core.recording = Some(Recording { id, last: None });
                 self.inner.tracks.push(TrackOp::Start {
@@ -3980,14 +4018,14 @@ impl Engine {
     /// Stop recording. Only `core` is taken: the setting goes through the
     /// track queue.
     pub fn stop_track(&self) -> Result<()> {
-        let mut core = lock(&self.inner.core);
+        let mut core = lock_core(&self.inner.core);
         core.recording = None;
         self.inner.tracks.push(TrackOp::Stop);
         Ok(())
     }
 
     pub fn recording_track(&self) -> Option<Uuid> {
-        lock(&self.inner.core).recording.as_ref().map(|r| r.id)
+        lock_core(&self.inner.core).recording.as_ref().map(|r| r.id)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
@@ -4013,7 +4051,7 @@ impl Engine {
         // failure keeps the recording.
         self.inner.aux.get()?.delete_track_begin(id)?;
         {
-            let mut core = lock(&self.inner.core);
+            let mut core = lock_core(&self.inner.core);
             if core.recording.as_ref().is_some_and(|r| r.id == id) {
                 core.recording = None;
                 self.inner.tracks.push(TrackOp::Stop);
@@ -4064,7 +4102,7 @@ impl Engine {
             &self.inner.import_hooks,
         )?;
         if report.waypoints + report.routes + report.tracks > 0 {
-            let _core = lock(&self.inner.core);
+            let _core = lock_core(&self.inner.core);
             self.inner.emit(EngineEvent::DataChanged);
         }
         Ok(report)
@@ -4087,7 +4125,18 @@ impl Engine {
         crate::gpx::export(&self.inner.aux, sel, path)
     }
 
-    /// Test hook: the import fails once it has written this many rows.
+    /// Test hook: the next import runs `pause` once it has written
+    /// `after_rows` rows, inside its open write transaction, so a test can
+    /// use the watches while the import holds the main file's write lock.
+    #[doc(hidden)]
+    pub fn pause_import_in_write(&self, after_rows: usize, pause: InstallPause) {
+        let h = &self.inner.import_hooks;
+        *h.pause.lock().unwrap_or_else(|e| e.into_inner()) = Some(pause);
+        h.pause_at.store(after_rows, Ordering::SeqCst);
+    }
+
+    /// Test hook: the next import fails once it has written `after_rows`
+    /// rows.
     #[doc(hidden)]
     pub fn inject_import_failure(&self, after_rows: usize) {
         self.inner
@@ -4100,7 +4149,7 @@ impl Engine {
     /// which saves the anchor watch and the MOB (2 is FULL).
     #[doc(hidden)]
     pub fn store_synchronous(&self) -> i64 {
-        lock(&self.inner.core).safety.synchronous()
+        lock_core(&self.inner.core).safety.synchronous()
     }
 
     /// Test hook: times the running (or last) import synced the WAL after a
@@ -4716,7 +4765,7 @@ impl Inner {
             c.drawing_changed();
         }
         {
-            let mut core = lock(&self.core);
+            let mut core = lock_core(&self.core);
             core.variation_source = settings.variation_source;
             if let Some(id) = settings.recording {
                 if core.recording.is_none() {
@@ -4796,7 +4845,7 @@ impl Inner {
     /// `mob_unreadable*` key). Its marks join the live MOB.
     fn restore_late(&self, dropped_mob: Option<String>) {
         let now = (self.clock)();
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         let c = &mut *core;
         // Waiting: the thread that opens the file takes up what it holds.
         if !c.safety.is_open() {
@@ -4917,7 +4966,7 @@ impl Inner {
     /// `core` only. A real MOB already pressed meanwhile is left alone.
     fn safety_lost_late(&self) {
         let now = (self.clock)();
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         if core.safety_lost {
             return;
         }
@@ -4950,7 +4999,7 @@ impl Inner {
     /// is first copied to the next free `mob_unreadable*` key.
     fn merge_safety(&self, mut store: SafetyStore, mut lost: Option<String>) -> Result<()> {
         let now = (self.clock)();
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         let c = &mut *core;
         // A damaged file was moved aside in this run and the new one could
         // not be opened then: the loss is recorded now, so that no later
@@ -5403,7 +5452,7 @@ impl Inner {
         device_time: Option<DateTime<Utc>>,
     ) -> Variation {
         let (source, last) = {
-            let core = lock(&self.core);
+            let core = lock_core(&self.core);
             (
                 core.variation_source,
                 core.last_device_fix.as_ref().map(|(f, _)| f.time),
@@ -5453,11 +5502,11 @@ impl Inner {
 
     fn tick_simulator(&self, now: DateTime<Utc>) {
         // The variation is worked out before `core` is taken for the tick.
-        let sim_fix = lock(&self.core).sim.as_ref().map(|s| s.fix_at(now));
+        let sim_fix = lock_core(&self.core).sim.as_ref().map(|s| s.fix_at(now));
         let sim_var = sim_fix
             .as_ref()
             .and_then(|f| self.variation_for_fix(f, now).map(|v| (f.pos, v)));
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         core.rebase(now);
         if let Some(fix) = core.sim.as_ref().map(|s| s.fix_at(now)) {
             // The simulator may have been changed in between: then the
@@ -5468,7 +5517,7 @@ impl Inner {
     }
 
     fn tick_anchor(&self, now: DateTime<Utc>) {
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         self.maybe_inject_panic(TickStage::Anchor);
         core.rebase(now);
         core.anchor.on_tick(now);
@@ -5477,7 +5526,7 @@ impl Inner {
 
     fn tick_mob(&self, now: DateTime<Utc>) {
         self.refresh_mob_var(now);
-        let mut core = lock(&self.core);
+        let mut core = lock_core(&self.core);
         self.maybe_inject_panic(TickStage::Mob);
         core.rebase(now);
         core.mob.on_tick(now);
@@ -5780,13 +5829,13 @@ impl Inner {
     /// Work out the variation at the boat's MOB position (without holding
     /// `core` while the model is read) and keep it for `mob_view`.
     fn refresh_mob_var(&self, now: DateTime<Utc>) {
-        let boat = match lock(&self.core).mob.state() {
+        let boat = match lock_core(&self.core).mob.state() {
             MobState::Active(a) => a.guidance.map(|g| g.boat),
             MobState::Inactive => None,
         };
         if let Some(boat) = boat {
             let v = self.variation_at(boat, now, None);
-            lock(&self.core).mob_var = Some((boat, v));
+            lock_core(&self.core).mob_var = Some((boat, v));
         }
     }
 
@@ -6142,7 +6191,7 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
 /// followed from the saved copy, and the note says so. Main is read with
 /// `core` not held. A read error changes nothing.
 fn check_followed_route_exists(inner: &Inner) {
-    let Some(id) = lock(&inner.core)
+    let Some(id) = lock_core(&inner.core)
         .follower
         .as_ref()
         .map(RouteFollower::route_id)
@@ -6155,7 +6204,7 @@ fn check_followed_route_exists(inner: &Inner) {
     );
     if gone {
         let changed = {
-            let mut core = lock(&inner.core);
+            let mut core = lock_core(&inner.core);
             let note = "Route deleted; following the saved copy";
             let changed = core.follower.as_ref().is_some_and(|f| f.route_id() == id)
                 && core.follow_note.as_deref().is_some_and(|n| n != note);

@@ -107,9 +107,10 @@ fn mob_json_pair() -> (String, String) {
 
 /// How a safety call is checked while main is busy.
 ///
-/// CI counts (`Count`): the call never takes the `data` lock, which is the
-/// only way to main's waits (a wait on main costs 5 s, a wait for a writer
-/// 250 ms or more), and no clock decides. The hand-run `--release` perf
+/// CI counts (`Count`): the call takes no way to main, neither the `data`
+/// lock nor the second connection (`aux`), so main's waits cannot reach it
+/// (a wait on main costs 5 s, a wait for a writer 250 ms or more), and no
+/// clock decides. The hand-run `--release` perf
 /// tests also hold each call to 250 ms (`Strict`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
@@ -127,13 +128,13 @@ const ON_TIME: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Run a safety call and check it as `check` says.
 fn on_time<T>(check: Check, what: &str, f: impl FnOnce() -> T) -> T {
-    let locks = Engine::data_locks_on_this_thread();
+    let ways = Engine::main_ways_on_this_thread();
     let t = Instant::now();
     let r = f();
     assert_eq!(
-        Engine::data_locks_on_this_thread(),
-        locks,
-        "{what} took the data lock (a way to main's waits)"
+        Engine::main_ways_on_this_thread(),
+        ways,
+        "{what} took a way to main (the data lock or aux)"
     );
     if check == Check::Strict {
         assert!(t.elapsed() < ON_TIME, "{what} took {:?}", t.elapsed());
@@ -468,14 +469,10 @@ fn unreadable_copy_and_new_mob_land_together_or_not_at_all() {
 
 // Task 4: the main file is out of the `core` lock.
 
-/// Wait (up to a hang guard of 10 s) until some thread holds the `data`
-/// lock, as a call waiting on a locked main does. No bound decides the test:
-/// if it is never held the calls after it just prove less.
+/// Wait until some thread holds the `data` lock, as a call waiting on a
+/// locked main does. Only a hang reaches the guard.
 fn wait_for_data_lock_held(e: &Engine) {
-    let guard = Instant::now() + std::time::Duration::from_secs(10);
-    while !e.data_lock_held() && Instant::now() < guard {
-        std::thread::yield_now();
-    }
+    common::timing::wait_until("the data lock", || e.data_lock_held());
 }
 
 fn safety_calls_on_time_while_main_locked_body(check: Check) {
@@ -496,6 +493,8 @@ fn safety_calls_on_time_while_main_locked_body(check: Check) {
         std::thread::spawn(move || e.set_chart_detail(1))
     };
     wait_for_data_lock_held(&e);
+    // The contender waits on main holding `data`, never `core`.
+    assert!(!e.core_held(), "the call waiting on main holds core");
     on_time(check, "set_boat_gps", || e.set_boat_gps(true).unwrap());
     on_time(check, "push_fix", || e.push_fix(live_fix(here)));
     on_time(check, "arm_anchor", || e.arm_anchor(None, 50.0).unwrap());
@@ -560,20 +559,16 @@ fn ticks_never_wait_on_main(
     waiting: &dyn Fn() -> bool,
     finish: Box<dyn FnOnce() + '_>,
 ) {
-    let guard = Instant::now() + std::time::Duration::from_secs(10);
-    while !waiting() && Instant::now() < guard {
-        std::thread::yield_now();
-    }
-    assert!(waiting(), "the call is waiting on main");
+    common::timing::wait_until("the wait on main", waiting);
     assert!(!e.core_held(), "the waiting call holds core");
-    let before = Engine::data_locks_on_this_thread();
+    let before = Engine::main_ways_on_this_thread();
     for _ in 0..50 {
         e.tick();
     }
     assert_eq!(
-        Engine::data_locks_on_this_thread(),
+        Engine::main_ways_on_this_thread(),
         before,
-        "a tick took the data lock"
+        "a tick took a way to main"
     );
     assert!(waiting(), "main was still locked for the ticks");
     main_lock.execute_batch("ROLLBACK").unwrap();
@@ -644,10 +639,12 @@ fn delete_recording_track_while_main_locked_does_not_take_data_in_tick() {
             r
         })
     };
+    // The delete's first write waits on main (5 s) holding `aux`: wait for
+    // that, not merely for the call to be unfinished.
     ticks_never_wait_on_main(
         &e,
         &main_lock,
-        &|| !done.load(std::sync::atomic::Ordering::SeqCst),
+        &|| e.aux_held() && !done.load(std::sync::atomic::Ordering::SeqCst),
         Box::new(|| {
             let _ = deleter.join().unwrap();
         }),

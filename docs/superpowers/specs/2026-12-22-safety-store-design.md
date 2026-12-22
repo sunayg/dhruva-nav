@@ -322,8 +322,9 @@ folder reads it.
 
 **Built:** the 250 ms figure is checked only by the hand-run `--release` perf tests
 (`#[ignore]`, names starting `perf_`). The CI tests check by counting, so a loaded runner
-cannot fail them: a safety call never takes the `data` lock (the only way to main's
-waits), `core` is not held while a call waits for main, and writes and waits are
+cannot fail them: a safety call takes no way to main (neither the `data` lock nor the
+second connection, `aux`; both are counted per thread), `core` is not held while a call
+waits for main, and writes and waits are
 counted (`safety_write_attempts`). A clock decides only where nothing else can (a drop or
 an open that waits on a locked main), as a hang guard of several seconds.
 

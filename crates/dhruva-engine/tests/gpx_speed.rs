@@ -12,14 +12,16 @@
 mod common;
 
 use common::timing::*;
-use dhruva_engine::GpxSelection;
+use dhruva_core::LatLon;
+use dhruva_engine::{GpxSelection, MarkItem, MarkView, MobState};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use uuid::Uuid;
 
 #[test]
 #[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
 fn import_does_not_delay_ticks_2m() {
-    timing_scenario(2_000_000);
+    timing_scenario(2_000_000, Check::Strict);
 }
 
 #[test]
@@ -188,4 +190,197 @@ fn slow_cpu_known_big_track_keeps_lock_holds_short() {
     };
     watched_import_locked(&e, &db, &file, sel, 5_000);
     assert_eq!(e.list_waypoints().unwrap().len(), 30_000);
+}
+
+// ---- Reads of big lists (issue #48): the CI versions in `gpx.rs` count;
+// these hold them to time limits.
+
+fn here() -> LatLon {
+    LatLon {
+        lat: 15.4,
+        lon: 73.8,
+    }
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn list_tracks_is_quick_while_a_big_track_is_deleted() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let id = Uuid::new_v4();
+    insert_big_track(&db_in(&dir), id, 150_000);
+    let deleter = {
+        let e = e.clone();
+        std::thread::spawn(move || e.delete_track(id).unwrap())
+    };
+    let (mut calls, mut worst) = (0, Duration::ZERO);
+    while !deleter.is_finished() {
+        let t = Instant::now();
+        let _ = e.list_tracks().unwrap();
+        worst = worst.max(t.elapsed());
+        calls += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    deleter.join().unwrap();
+    assert!(
+        worst < Duration::from_secs(1),
+        "list_tracks waited {worst:?} behind the delete ({calls} calls)"
+    );
+    assert!(calls >= 5, "the delete ended after only {calls} calls");
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn big_mark_list_does_not_delay_the_tick_or_mob() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_big_notes_marks(&db_in(&dir));
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here()));
+    let ticker = Ticker::start(&e);
+    let lister = {
+        let e = e.clone();
+        std::thread::spawn(move || {
+            for _ in 0..10 {
+                assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+            }
+        })
+    };
+    let (mut worst, mut presses) = (Duration::ZERO, 0);
+    while !lister.is_finished() {
+        let t = Instant::now();
+        let _ = e.anchor_config();
+        if presses == 0 {
+            assert!(matches!(e.mark_mob(), MobState::Active(_)));
+        }
+        worst = worst.max(t.elapsed());
+        presses += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lister.join().unwrap();
+    let (tick_worst, ticks) = ticker.finish();
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(
+        tick_worst < Duration::from_secs(1),
+        "a tick took {tick_worst:?}"
+    );
+    // A list of 100k marks takes about half a second; a call that needs
+    // `core` must not wait for it.
+    assert!(
+        worst < Duration::from_millis(250),
+        "a call on `core` waited {worst:?} behind the list"
+    );
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn marks_in_a_city_box_of_100k_marks_is_quick() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here()));
+    let ticker = Ticker::start(&e);
+    let (mut worst, mut mob) = (Duration::ZERO, Duration::ZERO);
+    for round in 0..20 {
+        let t = Instant::now();
+        let (got, _) = e.marks_in_box(15.0, 73.0, 15.3, 73.3, 300).unwrap();
+        worst = worst.max(t.elapsed());
+        assert!(!got.is_empty());
+        if round == 5 {
+            let t = Instant::now();
+            assert!(matches!(e.mark_mob(), MobState::Active(_)));
+            mob = t.elapsed();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (tick_worst, ticks) = ticker.finish();
+    assert!(worst < Duration::from_millis(200), "a box took {worst:?}");
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(
+        tick_worst < Duration::from_secs(1),
+        "a tick took {tick_worst:?}"
+    );
+    assert!(mob < Duration::from_secs(1), "mark_mob took {mob:?}");
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn a_page_of_100k_marks_is_quick() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    let t = Instant::now();
+    let (p, total) = e.list_marks_page(50_000, 100, None).unwrap();
+    let took = t.elapsed();
+    assert_eq!((p.len(), total), (100, 100_000));
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn clusters_of_100k_marks_are_quick() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(live_fix(here()));
+    let ticker = Ticker::start(&e);
+    let (mut worst, mut mob) = (Duration::ZERO, Duration::ZERO);
+    for round in 0..10 {
+        let v = MarkView {
+            south: 9.0,
+            west: 69.0,
+            north: 21.0,
+            east: 81.0,
+            zoom: 5.0,
+            cell_px: 56.0,
+        };
+        let t = Instant::now();
+        let got = e.marks_in_view(&v).unwrap();
+        worst = worst.max(t.elapsed());
+        let n: usize = got
+            .items
+            .iter()
+            .map(|i| match i {
+                MarkItem::Mark(_) => 1,
+                MarkItem::Cluster { count, .. } => *count,
+            })
+            .sum();
+        assert_eq!(n, 100_000);
+        if round == 3 {
+            let t = Instant::now();
+            assert!(matches!(e.mark_mob(), MobState::Active(_)));
+            mob = t.elapsed();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (tick_worst, ticks) = ticker.finish();
+    assert!(ticks >= 3, "only {ticks} ticks ran");
+    assert!(
+        tick_worst < Duration::from_secs(1),
+        "a tick took {tick_worst:?}"
+    );
+    assert!(mob < Duration::from_secs(1), "mark_mob took {mob:?}");
+    assert!(worst < Duration::from_secs(1), "the call took {worst:?}");
+}
+
+#[test]
+#[ignore = "speed suite: cargo test --release -p dhruva-engine --test gpx_speed -- --ignored"]
+fn moved_mark_preview_against_100k_marks_is_quick() {
+    let _one = one_timing_test_at_a_time();
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    store_marks(&db_in(&dir), 100_000, |i| format!("M{i}"));
+    let file = dir.path().join("moved.gpx");
+    write_marks_at(&file, 1_000, 0, 0.5, 0.0, None);
+    let t = Instant::now();
+    let p = e.gpx_preview(&file).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert_eq!(p.waypoints.len(), 1_000);
 }

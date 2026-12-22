@@ -16,7 +16,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -466,13 +465,10 @@ fn store_failure_part_way_deletes_the_rows_at_once() {
         &format!("{}{}", wpt("A", 15.0, 73.0, None), trk("Big", None, &pts)),
     );
     e.inject_import_failure(7_000);
-    let t = Instant::now();
     match e.gpx_import(&f, &sel_all(&e, &f)) {
         Err(EngineError::Store(m)) => assert!(m.contains("injected"), "{m}"),
         other => panic!("{other:?}"),
     }
-    let took = t.elapsed();
-    assert!(took.as_secs() < 30, "{took:?}");
     assert!(e.list_waypoints().unwrap().is_empty());
     assert!(e.list_tracks().unwrap().is_empty());
     // Deleted before the call returned: no hidden row waits for a restart.
@@ -771,15 +767,15 @@ fn export_skips_points_it_cannot_write() {
 
 #[test]
 fn import_does_not_delay_ticks() {
-    timing_scenario(100_000);
+    timing_scenario(100_000, Check::Count);
 }
 
 /// The watches during imports at five times real use (issue #40): a fresh
 /// import of 10,000 marks and a 100,000-point track, then 2,500 of those
 /// marks re-imported from new positions. The anchor is armed and a track is
-/// recording, so every fix writes a point to the same file. Every anchor
-/// tick and every fix returns within 1 s. The stricter write-lock limits are
-/// in the speed suite (`gpx_speed.rs`).
+/// recording, so every fix writes a point to the same file. Counted, not
+/// timed: ticks and fixes take no way to main, even while the import holds
+/// the write lock. The time limits are in the speed suite (`gpx_speed.rs`).
 #[test]
 fn imports_at_five_times_real_size_never_delay_ticks_or_fixes() {
     let _one = one_timing_test_at_a_time();
@@ -807,7 +803,7 @@ fn imports_at_five_times_real_size_never_delay_ticks_or_fixes() {
         tracks: vec![0],
         ..Default::default()
     };
-    let r = watch_ticks_and_fixes(&e, &fresh, sel, [a, b]);
+    let r = watch_ticks_and_fixes(&e, &db_in(&dir), &fresh, sel, [a, b], 6_000);
     assert_eq!((r.waypoints, r.tracks), (10_000, 1));
 
     // The same guids, a little east: each is a moved mark, so the import
@@ -818,7 +814,7 @@ fn imports_at_five_times_real_size_never_delay_ticks_or_fixes() {
         waypoints: (0..2_500).collect(),
         ..Default::default()
     };
-    let r = watch_ticks_and_fixes(&e, &moved, sel, [a, b]);
+    let r = watch_ticks_and_fixes(&e, &db_in(&dir), &moved, sel, [a, b], 1_000);
     assert_eq!(r.waypoints, 2_500);
     assert_eq!(e.list_waypoints().unwrap().len(), 12_500);
 
@@ -855,51 +851,62 @@ fn import_syncs_its_commits_outside_the_lock_and_the_watch_stays_full() {
 }
 
 /// Import `sel` from `file` while a ticker ticks and a GPS pushes a fix
-/// (alternating between `spots`) every 100 ms. Every tick and every fix
-/// must return within 1 s.
+/// (alternating between `spots`) every 100 ms. The import pauses inside a
+/// write transaction once it has written `pause_rows` rows; a tick and a
+/// fix must then finish (they never wait for main's write lock). No tick
+/// or fix takes a way to main, and the import takes `core` only to send
+/// `DataChanged`.
 fn watch_ticks_and_fixes(
     e: &Arc<Engine>,
+    db: &Path,
     file: &Path,
     sel: GpxSelection,
     spots: [LatLon; 2],
+    pause_rows: usize,
 ) -> dhruva_engine::GpxImportReport {
     let done = Arc::new(AtomicBool::new(false));
+    let fixes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let ticker = Ticker::start(e);
     let gps = {
-        let (e, done) = (e.clone(), done.clone());
+        let (e, done, fixes) = (e.clone(), done.clone(), fixes.clone());
         std::thread::spawn(move || {
-            let (mut worst, mut fixes) = (std::time::Duration::ZERO, 0usize);
+            let mut ways = 0;
             while !done.load(Ordering::Relaxed) {
                 // The 100 ms beat of a GPS, not a wait for a job.
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                let t = Instant::now();
-                e.push_fix(live_fix(spots[fixes % 2]));
-                worst = worst.max(t.elapsed());
-                fixes += 1;
+                let n = fixes.load(Ordering::Relaxed);
+                let before = Engine::main_ways_on_this_thread();
+                e.push_fix(live_fix(spots[n % 2]));
+                ways += Engine::main_ways_on_this_thread() - before;
+                fixes.fetch_add(1, Ordering::Relaxed);
             }
-            (worst, fixes)
+            ways
         })
     };
-    let t = Instant::now();
-    let report = e.gpx_import(file, &sel).unwrap();
-    let took = t.elapsed();
+    let pause = ImportPause::set(e, pause_rows);
+    let imp = {
+        let (e, file) = (e.clone(), file.to_path_buf());
+        std::thread::spawn(move || core_takes(|| e.gpx_import(&file, &sel).unwrap()))
+    };
+    pause.wait(db);
+    let (ticks_from, fixes_from) = (ticker.count(), fixes.load(Ordering::Relaxed));
+    ticker.wait_for_ticks(ticks_from, 1);
+    wait_until("a fix", || fixes.load(Ordering::Relaxed) > fixes_from);
+    assert!(!imp.is_finished(), "the import went on past its pause");
+    pause.release();
+    let (report, import_core) = imp.join().unwrap();
     done.store(true, Ordering::Relaxed);
-    let (fix_worst, fixes) = gps.join().unwrap();
-    let (tick_worst, ticks) = ticker.finish();
+    let fix_ways = gps.join().unwrap();
+    let (_, ticks) = ticker.finish();
     eprintln!(
-        "import of {} took {took:?}: worst tick {tick_worst:?} of {ticks}, \
-         worst fix {fix_worst:?} of {fixes}",
-        file.display()
+        "import of {}: {ticks} ticks, {} fixes, `core` taken {import_core} times by the import",
+        file.display(),
+        fixes.load(Ordering::Relaxed)
     );
-    assert!(ticks >= 3, "only {ticks} ticks ran during the import");
-    assert!(fixes >= 3, "only {fixes} fixes came during the import");
+    assert_eq!(fix_ways, 0, "fixes took {fix_ways} ways to main");
     assert!(
-        tick_worst < std::time::Duration::from_secs(1),
-        "an anchor tick took {tick_worst:?}"
-    );
-    assert!(
-        fix_worst < std::time::Duration::from_secs(1),
-        "a fix took {fix_worst:?}"
+        import_core <= 1,
+        "the import took `core` {import_core} times (only to send DataChanged)"
     );
     report
 }
@@ -919,6 +926,7 @@ fn mob_pressed_during_import_sounds_at_once() {
     let file = dir.path().join("big.gpx");
     write_big_track(&file, 100_000);
     let rx = e.subscribe();
+    let pause = ImportPause::set(&e, 6_000);
     let imp = {
         let e = e.clone();
         std::thread::spawn(move || {
@@ -932,21 +940,11 @@ fn mob_pressed_during_import_sounds_at_once() {
             .map(|_| ())
         })
     };
-    // Wait until the import is writing.
-    let deadline = Instant::now() + std::time::Duration::from_secs(120);
-    while e.import_rows_written() < 6_000 {
-        assert!(Instant::now() < deadline, "the import did not start");
-        assert!(!imp.is_finished(), "the import ended early");
-        std::thread::yield_now();
-    }
+    // The import holds the write lock, paused inside a transaction. The
+    // press takes no way to main, so it cannot wait for it.
+    pause.wait(&db_path(&dir));
     drain(&rx);
-    let t = Instant::now();
-    let st = e.mark_mob();
-    assert!(
-        t.elapsed().as_secs_f64() < 1.0,
-        "the press waited {:?}",
-        t.elapsed()
-    );
+    let st = off_main("the press", || e.mark_mob());
     let MobState::Active(a) = st else {
         panic!("not active")
     };
@@ -959,6 +957,7 @@ fn mob_pressed_during_import_sounds_at_once() {
         "{evs:?}"
     );
     assert!(!imp.is_finished(), "the import ended before the press");
+    pause.release();
     imp.join().unwrap().unwrap();
     clock.advance(1);
     e.tick();
@@ -1062,8 +1061,7 @@ fn import_id_columns_are_indexed() {
 }
 
 #[test]
-fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
-    let _one = one_timing_test_at_a_time();
+fn moved_mark_lookups_use_the_position_index() {
     let (dir, _clock, e) = setup();
     let db = db_path(&dir);
     store_marks(&db, 100_000, |i| format!("M{i}"));
@@ -1087,9 +1085,8 @@ fn moved_mark_lookups_use_the_position_index_and_stay_fast() {
     // The same 1,000 guids, each now 0.5 degrees north: all moved marks.
     let file = dir.path().join("moved.gpx");
     write_marks_at(&file, 1_000, 0, 0.5, 0.0, None);
-    let t = Instant::now();
+    // The plan above is the check; the time limit is in the speed suite.
     let p = e.gpx_preview(&file).unwrap();
-    assert!(t.elapsed().as_secs_f64() < 1.0, "{:?}", t.elapsed());
     assert_eq!(p.waypoints.len(), 1_000);
     assert!(p.waypoints.iter().all(|w| w.skip_reason.is_none()));
 }
@@ -1178,85 +1175,48 @@ fn reimport_dup_named_mark_three_times_adds_one() {
 // ---- Reads and deletes stay off the watch lock ----
 
 /// Insert `points` points into a new track straight on the file.
-fn insert_big_track(db: &Path, id: Uuid, points: usize) {
-    let c = rusqlite::Connection::open(db).unwrap();
-    c.execute(
-        "INSERT INTO tracks (id, name, started, length_nm, points) VALUES (?1, 'huge', '2026-12-20T02:00:00Z', 0.0, ?2)",
-        rusqlite::params![id.to_string(), points as i64],
-    )
-    .unwrap();
-    c.execute_batch("BEGIN").unwrap();
-    {
-        let mut ins = c
-            .prepare(
-                "INSERT INTO track_points (track_id, lat, lon, time)
-                 VALUES (?1, ?2, 73.8, '2026-12-20T02:00:00Z')",
-            )
-            .unwrap();
-        for i in 0..points {
-            ins.execute(rusqlite::params![id.to_string(), 15.0 + i as f64 * 1e-7])
-                .unwrap();
-        }
-    }
-    c.execute_batch("COMMIT").unwrap();
-}
-
+/// The delete of a big track lets go of the second connection between
+/// chunks, so a track list waits at most one chunk. Counted: the delete
+/// asks for the connection once per chunk. The time limit is in the speed
+/// suite.
 #[test]
-fn list_tracks_is_quick_while_a_big_track_is_deleted() {
-    let _one = one_timing_test_at_a_time();
+fn list_tracks_gets_in_between_the_chunks_of_a_big_delete() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     let id = Uuid::new_v4();
     insert_big_track(&db_in(&dir), id, 150_000);
     let deleter = {
         let e = e.clone();
-        std::thread::spawn(move || e.delete_track(id).unwrap())
+        std::thread::spawn(move || {
+            let before = Engine::aux_gets_on_this_thread();
+            let (r, core) = core_takes(|| e.delete_track(id));
+            r.unwrap();
+            (Engine::aux_gets_on_this_thread() - before, core)
+        })
     };
-    let mut calls = 0;
-    let mut worst = std::time::Duration::ZERO;
     while !deleter.is_finished() {
-        let t = Instant::now();
         let _ = e.list_tracks().unwrap();
-        worst = worst.max(t.elapsed());
-        calls += 1;
+        // A user's pace, not a wait for a job.
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    deleter.join().unwrap();
-    assert!(
-        worst < std::time::Duration::from_secs(1),
-        "list_tracks waited {worst:?} behind the delete ({calls} calls)"
-    );
-    assert!(calls >= 5, "the delete ended after only {calls} calls");
+    let (gets, core) = deleter.join().unwrap();
+    // 150,000 points in chunks of at most 5,000, each its own turn.
+    assert!(gets > 150_000 / 5_000, "the delete took `aux` {gets} times");
+    assert!(core <= 1, "the delete took `core` {core} times");
+    assert!(matches!(e.get_track(id), Err(EngineError::NotFound)));
 }
 
+/// A list of 100k marks reads on the second connection and never takes
+/// `core`, so a MOB press or a tick cannot wait behind it. Counted, not
+/// timed (issue #48): the press and the ticks take no way to main while
+/// the list holds `aux`, and the lists take `core` never. What a press
+/// still costs is its own save to the small safety file, after the alarm
+/// event is out. The time limit is in the speed suite.
 #[test]
 fn big_mark_list_does_not_delay_the_tick_or_mob() {
-    let _one = one_timing_test_at_a_time();
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
-    {
-        let c = rusqlite::Connection::open(db_in(&dir)).unwrap();
-        c.execute_batch("BEGIN").unwrap();
-        {
-            let mut ins = c
-                .prepare(
-                    "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
-                     VALUES (?1, ?2, ?3, 73.8, 'x', ?4, '2026-12-20T02:00:00Z')",
-                )
-                .unwrap();
-            let note = "n".repeat(2_000);
-            for i in 0..100_000 {
-                ins.execute(rusqlite::params![
-                    Uuid::new_v4().to_string(),
-                    format!("mark {i}"),
-                    15.0 + i as f64 * 1e-6,
-                    note
-                ])
-                .unwrap();
-            }
-        }
-        c.execute_batch("COMMIT").unwrap();
-    }
+    insert_big_notes_marks(&db_in(&dir));
     let here = LatLon {
         lat: 15.4,
         lon: 73.8,
@@ -1264,44 +1224,33 @@ fn big_mark_list_does_not_delay_the_tick_or_mob() {
     e.set_boat_gps(true).unwrap();
     e.push_fix(live_fix(here));
     let ticker = Ticker::start(&e);
-    let done = Arc::new(AtomicBool::new(false));
+    let rx = e.subscribe();
     let lister = {
-        let (e, done) = (e.clone(), done.clone());
+        let e = e.clone();
         std::thread::spawn(move || {
-            let mut total = std::time::Duration::ZERO;
-            for _ in 0..10 {
-                let t = Instant::now();
-                assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
-                total += t.elapsed();
-            }
-            done.store(true, Ordering::Relaxed);
-            total
+            core_takes(|| {
+                for _ in 0..3 {
+                    assert_eq!(e.list_waypoints().unwrap().len(), 100_000);
+                }
+            })
+            .1
         })
     };
-    let mut mob_worst = std::time::Duration::ZERO;
-    let mut presses = 0;
-    while !done.load(Ordering::Relaxed) {
-        let t = Instant::now();
-        let _ = e.anchor_config();
-        if presses == 0 {
-            let st = e.mark_mob();
-            assert!(matches!(st, MobState::Active(_)));
-        }
-        mob_worst = mob_worst.max(t.elapsed());
-        presses += 1;
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    lister.join().unwrap();
-    let (worst, ticks) = ticker.finish();
-    assert!(ticks >= 3, "only {ticks} ticks ran");
-    assert!(worst.as_secs_f64() < 1.0, "a tick took {worst:?}");
-    assert!(mob_worst.as_secs_f64() < 1.0, "mark_mob took {mob_worst:?}");
-    // A list of 100k marks takes about half a second; a call that needs
-    // `core` must not wait for it.
+    wait_until("the list", || e.aux_held() || lister.is_finished());
+    let st = off_main("mark_mob", || e.mark_mob());
+    assert!(matches!(st, MobState::Active(_)));
     assert!(
-        mob_worst < std::time::Duration::from_millis(250),
-        "a call on `core` waited {mob_worst:?} behind the list"
+        drain(&rx)
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Active(a)) if a.sounding)),
+        "the alarm event is out as the press returns"
     );
+    off_main("anchor_config", || e.anchor_config());
+    let from = ticker.count();
+    ticker.wait_for_ticks(from, 1);
+    let core = lister.join().unwrap();
+    assert_eq!(core, 0, "the mark list took `core` {core} times");
+    ticker.finish();
 }
 
 // ---- Marks in a box, pages of marks and routes ----
@@ -1436,88 +1385,45 @@ fn routes_page_has_summaries_and_the_total() {
     assert_eq!(p.len(), 1);
 }
 
-fn insert_many_marks(db: &Path, n: usize) {
-    let c = rusqlite::Connection::open(db).unwrap();
-    c.execute_batch("BEGIN").unwrap();
-    {
-        let mut ins = c
-            .prepare(
-                "INSERT INTO waypoints (id, name, lat, lon, sym, note, created)
-                 VALUES (?1, ?2, ?3, ?4, 'x', ?5, '2026-12-20T02:00:00Z')",
-            )
-            .unwrap();
-        let note = "n".repeat(500);
-        for i in 0..n {
-            // A 1000 × 100 grid over 10° × 10°; one mark every 0.01°.
-            let lat = 10.0 + (i / 1000 % 100) as f64 * 0.1;
-            let lon = 70.0 + (i % 1000) as f64 * 0.01;
-            ins.execute(rusqlite::params![
-                Uuid::new_v4().to_string(),
-                format!("mark {i}"),
-                lat,
-                lon,
-                note
-            ])
-            .unwrap();
-        }
-    }
-    c.execute_batch("COMMIT").unwrap();
-}
-
+/// Marks in a city-sized box of 100k marks read on the second connection,
+/// never `core`; a MOB press meanwhile takes no way to main. Counted, not
+/// timed; the time limits are in the speed suite.
 #[test]
-fn marks_in_a_city_box_of_100k_marks_is_quick_and_the_watches_stay_free() {
-    let _one = one_timing_test_at_a_time();
+fn marks_in_a_city_box_of_100k_marks_leave_the_watches_free() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     insert_many_marks(&db_in(&dir), 100_000);
     e.set_boat_gps(true).unwrap();
-    let here = LatLon {
+    e.push_fix(live_fix(LatLon {
         lat: 15.4,
         lon: 73.8,
-    };
-    e.push_fix(live_fix(here));
+    }));
     let ticker = Ticker::start(&e);
-    let mut worst = std::time::Duration::ZERO;
-    let mut pressed = false;
-    let mut mob_took = std::time::Duration::ZERO;
-    for round in 0..20 {
-        let t = Instant::now();
+    for round in 0..5 {
         // About 0.3° × 0.3°: 30 × 3 marks of the grid, plus its neighbours.
-        let (got, total) = e.marks_in_box(15.0, 73.0, 15.3, 73.3, 300).unwrap();
-        worst = worst.max(t.elapsed());
+        let ((got, total), core) =
+            core_takes(|| e.marks_in_box(15.0, 73.0, 15.3, 73.3, 300).unwrap());
+        assert_eq!(core, 0, "marks_in_box took `core`");
         assert!(!got.is_empty() && got.len() <= 300);
         assert_eq!(got.len(), total.min(300));
-        if round == 5 && !pressed {
-            let t = Instant::now();
-            let st = e.mark_mob();
-            mob_took = t.elapsed();
+        if round == 2 {
+            let st = off_main("mark_mob", || e.mark_mob());
             assert!(matches!(st, MobState::Active(_)));
-            pressed = true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let (tick_worst, ticks) = ticker.finish();
-    eprintln!("marks_in_box worst {worst:?}, tick {tick_worst:?}, mob {mob_took:?}");
-    assert!(
-        worst < std::time::Duration::from_millis(200),
-        "a box of 100k marks took {worst:?}"
-    );
-    assert!(ticks >= 3, "only {ticks} ticks ran");
-    assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
-    assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
+    let from = ticker.count();
+    ticker.wait_for_ticks(from, 1);
+    ticker.finish();
 }
 
 #[test]
-fn a_page_of_100k_marks_and_a_search_are_quick() {
-    let _one = one_timing_test_at_a_time();
+fn a_page_of_100k_marks_and_a_search() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     insert_many_marks(&db_in(&dir), 100_000);
-    let t = Instant::now();
-    let (p, total) = e.list_marks_page(50_000, 100, None).unwrap();
-    let took = t.elapsed();
+    let ((p, total), core) = core_takes(|| e.list_marks_page(50_000, 100, None).unwrap());
+    assert_eq!(core, 0, "a page took `core`");
     assert_eq!((p.len(), total), (100, 100_000));
-    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
     let (p, total) = e.list_marks_page(0, 100, Some("mark 99999")).unwrap();
     assert_eq!((names(&p), total), (vec!["mark 99999"], 1));
 }
@@ -1695,9 +1601,11 @@ fn clusters_continue_across_the_date_line() {
     );
 }
 
+/// Clusters of 100k marks read on the second connection, never `core`; a
+/// MOB press meanwhile takes no way to main. Counted, not timed; the time
+/// limits are in the speed suite.
 #[test]
-fn clusters_of_100k_marks_are_quick_and_the_watches_stay_free() {
-    let _one = one_timing_test_at_a_time();
+fn clusters_of_100k_marks_leave_the_watches_free() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     insert_many_marks(&db_in(&dir), 100_000);
@@ -1707,31 +1615,23 @@ fn clusters_of_100k_marks_are_quick_and_the_watches_stay_free() {
         lon: 73.8,
     }));
     let ticker = Ticker::start(&e);
-    let mut worst = std::time::Duration::ZERO;
-    let mut mob_took = std::time::Duration::ZERO;
-    let mut pressed = false;
-    for round in 0..10 {
-        let t = Instant::now();
+    for round in 0..3 {
         // The whole 10° × 10° grid in view at zoom 5.
         let mut v = view(9.0, 69.0, 21.0, 81.0);
         v.zoom = 5.0;
-        let got = e.marks_in_view(&v).unwrap();
-        worst = worst.max(t.elapsed());
+        let (got, core) = core_takes(|| e.marks_in_view(&v).unwrap());
+        assert_eq!(core, 0, "marks_in_view took `core`");
         assert_eq!(got.total, 100_000);
         assert_eq!(got.items.iter().map(item_count).sum::<usize>(), 100_000);
         assert!(got.items.len() < 5_000, "{} items", got.items.len());
-        if round == 3 && !pressed {
-            let t = Instant::now();
-            assert!(matches!(e.mark_mob(), MobState::Active(_)));
-            mob_took = t.elapsed();
-            pressed = true;
+        if round == 1 {
+            assert!(matches!(
+                off_main("mark_mob", || e.mark_mob()),
+                MobState::Active(_)
+            ));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let (tick_worst, ticks) = ticker.finish();
-    eprintln!("marks_in_view 100k: worst {worst:?}, tick {tick_worst:?}, mob {mob_took:?}");
-    assert!(ticks >= 3, "only {ticks} ticks ran");
-    assert!(tick_worst.as_secs_f64() < 1.0, "a tick took {tick_worst:?}");
-    assert!(mob_took.as_secs_f64() < 1.0, "mark_mob took {mob_took:?}");
-    assert!(worst.as_secs_f64() < 1.0, "the call took {worst:?}");
+    let from = ticker.count();
+    ticker.wait_for_ticks(from, 1);
+    ticker.finish();
 }

@@ -4,6 +4,7 @@
 mod common;
 
 use chrono::{Duration, TimeZone, Utc};
+use common::timing::off_main;
 use common::{FakeClock, config, drain, fix_at, open};
 use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use dhruva_engine::{
@@ -12,7 +13,6 @@ use dhruva_engine::{
 };
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
-use std::time::Instant;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -546,6 +546,15 @@ fn write_setting(dir: &TempDir, key: &str, value: &str) {
     .unwrap();
 }
 
+/// Runs `f` and returns how many safety-file writes it tried. Each try
+/// on a busy file waits its short busy time, so counting tries bounds the
+/// wait with no clock.
+fn safety_tries<T>(e: &Engine, f: impl FnOnce() -> T) -> (T, u64) {
+    let before = e.safety_write_attempts();
+    let r = f();
+    (r, e.safety_write_attempts() - before)
+}
+
 /// A second connection that holds the database's write lock.
 fn lock_db(dir: &TempDir) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(db_path(dir)).unwrap();
@@ -594,9 +603,11 @@ fn locked_database_press_emits_first_and_tick_is_not_delayed() {
     let (dir, clock, e) = setup();
     let rx = e.subscribe();
     let lock = lock_db(&dir);
-    let t = Instant::now();
-    let st = active(e.mark_mob());
-    assert!(t.elapsed().as_secs_f64() < 1.0, "the press waited");
+    // Counted, not timed: the press tries the busy file once (one short
+    // wait) and takes no way to main.
+    let (st, tries) = safety_tries(&e, || off_main("the press", || e.mark_mob()));
+    let st = active(st);
+    assert_eq!(tries, 1, "the press tried the busy file {tries} times");
     assert!(st.sounding);
     // The press event is in the channel when mark_mob returns, and it is
     // the first Mob event, sent before the save was tried.
@@ -619,9 +630,9 @@ fn locked_database_press_emits_first_and_tick_is_not_delayed() {
     let mut lock = Some(lock);
     for i in 1..=9 {
         clock.advance(1);
-        let t = Instant::now();
-        e.tick();
-        assert!(t.elapsed().as_secs_f64() < 1.0, "tick {i} waited");
+        // The retry is due at +10 s: no tick before that waits on the file.
+        let ((), tries) = safety_tries(&e, || off_main("tick", || e.tick()));
+        assert_eq!(tries, 0, "tick {i} tried the file");
         if i == 5 {
             unlock(lock.take().unwrap());
         }
@@ -952,10 +963,15 @@ fn clear_transaction_fails_no_waypoints_and_still_active() {
     let saved_before = read_setting(&dir, "mob").unwrap();
     let rx = e.subscribe();
     let lock = lock_main(&dir);
-    let t = Instant::now();
+    let locks = Engine::data_locks_on_this_thread();
     assert!(e.clear_mob().is_err());
-    // Main waits its usual 5 s, with `core` released (tests/safety.rs).
-    assert!(t.elapsed().as_secs_f64() < 8.0, "the clear waited too long");
+    // Main waits its usual 5 s once, with `core` released
+    // (tests/safety.rs): one turn on `data`, no retry. Counted, not timed.
+    assert_eq!(
+        Engine::data_locks_on_this_thread() - locks,
+        1,
+        "the clear waited on main more than once"
+    );
     unlock(lock);
     assert!(e.list_waypoints().unwrap().is_empty());
     assert_eq!(read_setting(&dir, "mob").as_deref(), Some(&*saved_before));
@@ -1554,16 +1570,11 @@ fn track_point_on_locked_db_does_not_stall_ticks() {
     e.arm_anchor(None, 50.0).unwrap();
     clock.advance(20);
     let lock = lock_main(&dir);
-    let t = Instant::now();
-    e.push_fix(fix_at(dev2(), &clock));
-    assert!(
-        t.elapsed().as_millis() < 600,
-        "push_fix waited for the file"
-    );
+    // Counted, not timed: the point goes to the queue; neither call takes
+    // a way to main.
+    off_main("push_fix", || e.push_fix(fix_at(dev2(), &clock)));
     clock.advance(1);
-    let t = Instant::now();
-    e.tick();
-    assert!(t.elapsed().as_millis() < 600, "tick waited");
+    off_main("tick", || e.tick());
     unlock(lock);
     clock.advance(20);
     e.push_fix(fix_at(dev(), &clock));
@@ -1582,20 +1593,11 @@ fn mob_track_point_on_locked_db_does_not_stall_ticks() {
     let id = e.recording_track().expect("MOB track");
     clock.advance(20);
     let lock = lock_main(&dir);
-    let t = Instant::now();
-    e.push_fix(fix_at(dev2(), &clock));
-    assert!(
-        t.elapsed().as_millis() < 600,
-        "push_fix waited for the file"
-    );
-    let t = Instant::now();
-    let a = active(e.mark_mob());
-    assert!(t.elapsed().as_millis() < 600, "press waited");
+    off_main("push_fix", || e.push_fix(fix_at(dev2(), &clock)));
+    let a = active(off_main("the press", || e.mark_mob()));
     assert!(a.sounding);
     clock.advance(1);
-    let t = Instant::now();
-    e.tick();
-    assert!(t.elapsed().as_millis() < 600, "tick waited");
+    off_main("tick", || e.tick());
     unlock(lock);
     clock.advance(20);
     e.push_fix(fix_at(dev(), &clock));
@@ -1684,10 +1686,11 @@ fn mob_press_during_a_two_second_write_lock_is_kept_and_saved_later() {
     e.arm_anchor(None, 50.0).unwrap();
     let rx = e.subscribe();
     let holder = hold_lock_for(&dir, std::time::Duration::from_secs(2));
-    // (a) quick, active, the position captured.
-    let t = Instant::now();
-    let st = active(e.mark_mob());
-    assert!(t.elapsed().as_secs_f64() < 1.0, "the press waited");
+    // (a) quick (one short wait on the busy file, no way to main), active,
+    // the position captured.
+    let (st, tries) = safety_tries(&e, || off_main("the press", || e.mark_mob()));
+    let st = active(st);
+    assert_eq!(tries, 1, "the press tried the busy file {tries} times");
     assert!(st.sounding);
     let (id, pos, _) = mark_of(&st);
     assert_eq!(pos, Some(dev()));
@@ -1702,10 +1705,11 @@ fn mob_press_during_a_two_second_write_lock_is_kept_and_saved_later() {
     // (Dragging needs 3 fixes outside over 5 s; the retry is due at 10 s.)
     for i in 1..=7 {
         clock.advance(1);
-        let t = Instant::now();
-        e.push_fix(fix_at(dev2(), &clock));
-        e.tick();
-        assert!(t.elapsed().as_secs_f64() < 1.0, "tick {i} waited");
+        let ((), tries) = safety_tries(&e, || {
+            off_main("push_fix", || e.push_fix(fix_at(dev2(), &clock)));
+            off_main("tick", || e.tick());
+        });
+        assert_eq!(tries, 0, "tick {i} waited on the busy file");
     }
     let g = active(e.mob_state()).guidance.expect("live guidance");
     assert!((g.distance_nm - distance_nm(dev2(), dev())).abs() < 1e-6);
