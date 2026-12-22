@@ -1267,7 +1267,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openPluginPanel(PluginPanelInfoDto p) {
     final name = _pluginNames[p.plugin] ?? p.plugin;
-    if (panelBesideChart(context)) {
+    // The chart page's own width: a strips column beside the chart is not
+    // room for a panel.
+    final pageWidth =
+        _bodyKey.currentContext?.size?.width ??
+        MediaQuery.sizeOf(context).width;
+    if (panelBesideChart(context, pageWidth)) {
       setState(() {
         _tidePanelId = null;
         _pluginSide = (plugin: p.plugin, panel: p.panel);
@@ -1433,9 +1438,11 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The plugin panel beside the chart, if one is open.
-  Widget? _pluginSidePanel() {
+  Widget? _pluginSidePanel(double pageWidth) {
     final side = _pluginSide;
-    if (side == null) return null;
+    // No room (strips came up beside the chart): the chart wins, and the
+    // panel waits until there is.
+    if (side == null || !panelBesideChart(context, pageWidth)) return null;
     PluginPanelInfoDto? info;
     for (final p in _pluginPanels) {
       if (p.plugin == side.plugin && p.panel == side.panel) info = p;
@@ -1443,7 +1450,7 @@ class _ChartScreenState extends State<ChartScreen> {
     return _withBearings(
       (mode) => PluginSidePanel(
         key: ValueKey(side),
-        availableWidth: MediaQuery.sizeOf(context).width,
+        availableWidth: pageWidth,
         api: widget.api,
         plugin: side.plugin,
         pluginName: _pluginNames[side.plugin] ?? side.plugin,
@@ -1554,7 +1561,7 @@ class _ChartScreenState extends State<ChartScreen> {
                   prefs: _tidePrefs,
                   stationId: _tidePanelId,
                   onClose: () => setState(() => _tidePanelId = null),
-                  sidePanel: _pluginSidePanel(),
+                  sidePanel: _pluginSidePanel,
                   child: Stack(
                     children: [
                       MouseRegion(

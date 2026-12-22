@@ -122,7 +122,8 @@ class TideBeside extends StatelessWidget {
 
   /// Another panel beside the chart (a plugin's); never shown together with
   /// a station panel.
-  final Widget? sidePanel;
+  /// Given the width of the chart page; may answer null (no room).
+  final Widget? Function(double pageWidth)? sidePanel;
 
   @override
   Widget build(BuildContext context) {
@@ -142,7 +143,7 @@ class TideBeside extends StatelessWidget {
                 stationId: id,
                 onClose: onClose,
               ),
-            ?sidePanel,
+            ?sidePanel?.call(box.maxWidth),
           ],
         ),
       ),

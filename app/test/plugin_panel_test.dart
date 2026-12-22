@@ -7,6 +7,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
 import 'package:material_ui/material_ui.dart';
@@ -630,6 +631,55 @@ void main() {
     await expectNoWhite(tester, v);
   });
 
+  group('Night: what a panel opens has no white', () {
+    Future<void> pumpNight(WidgetTester tester, Variant v) async {
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [
+          n('dt', UiKindDto.dateTime, label: 'When', utcMs: 1766000000000),
+          n(
+            'cho',
+            UiKindDto.choice,
+            label: 'Pick',
+            options: const ['One', 'Two'],
+            selected: 0,
+          ),
+        ],
+      );
+      await pumpPage(tester, v, Scaffold(body: view()));
+    }
+
+    for (final linux in [false, true]) {
+      for (final density in UiDensity.values) {
+        final v = Variant(density, linux, ColourModeDto.night);
+        testWidgets('date and time pickers [${v.name}]', (tester) async {
+          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          await pumpNight(tester, v);
+          await tester.tap(find.byKey(const Key('panelDate_dt')));
+          await tester.pumpAndSettle();
+          expect(find.byType(DatePickerDialog), findsOneWidget);
+          await expectNoWhite(tester, v);
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+          expect(find.byType(TimePickerDialog), findsOneWidget);
+          await expectNoWhite(tester, v);
+        });
+
+        testWidgets('choice menu [${v.name}]', (tester) async {
+          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          await pumpNight(tester, v);
+          await tester.tap(find.byKey(const Key('panelChoice_cho')));
+          await tester.pumpAndSettle();
+          expect(find.text('Two'), findsOneWidget);
+          await expectNoWhite(tester, v);
+        });
+      }
+    }
+  });
+
   group('on the chart', () {
     PluginPanelInfoDto info() => const PluginPanelInfoDto(
       plugin: ringsId,
@@ -682,6 +732,65 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
     });
+
+    for (final ui in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets(
+        'a panel never squeezes the chart: strips beside it, ${ui.name}',
+        (tester) async {
+          // Short and wide: the strips go in a column beside the chart.
+          // The screen alone is wide enough for two panels (915 >= 840),
+          // the chart page is not.
+          final gps = ValueNotifier<String?>('Location is turned off');
+          addTearDown(gps.dispose);
+          api.simulating.value = true;
+          api.s52RestoreErrorText = 'Saved depths could not be read.';
+          tester.view.physicalSize = const Size(915, 412);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          api.pluginPanelList = [info()];
+          api.panels[(ringsId, _panel)] = n(
+            'root',
+            UiKindDto.column,
+            children: [n('t', UiKindDto.text, text: 'Panel body')],
+          );
+          await tester.pumpWidget(
+            DhruvaApp(api: api, gpsOff: gps, initialSize: ui),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            find.text('Range rings'),
+            80,
+            scrollable: find
+                .descendant(
+                  of: find.byType(BottomSheet),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await tester.ensureVisible(find.text('Range rings'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Range rings'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+          expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+          await tester.tap(find.byKey(const Key('pluginPanelClose')));
+          await tester.pumpAndSettle();
+          // The chart and its buttons keep their size and can be hit.
+          final mob = find.byKey(const Key('mobButton'));
+          expect(mob.hitTestable(), findsOneWidget);
+          final floor = ui == UiSize.compact ? 40.0 : 48.0;
+          expect(tester.getSize(mob).shortestSide, greaterThanOrEqualTo(floor));
+          expect(
+            find.byKey(const Key('menuButton')).hitTestable(),
+            findsOneWidget,
+          );
+        },
+      );
+    }
 
     testWidgets('a narrow screen opens the panel as a bottom sheet', (
       tester,

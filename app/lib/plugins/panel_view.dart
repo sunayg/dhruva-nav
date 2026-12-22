@@ -25,10 +25,12 @@ abstract final class PanelStats {
   static int built = 0;
 }
 
-/// Whether a panel opens beside the chart on a screen [width] wide: when
-/// there is room for two panels. Else it is a bottom sheet.
-bool panelBesideChart(BuildContext context) =>
-    MediaQuery.sizeOf(context).width >= 2 * DhruvaSizes.of(context).panelWidth;
+/// Whether a panel opens beside the chart, given the width of the chart
+/// page (the screen less any strips column beside it): when there is room
+/// for two panels, so the chart always keeps at least a panel's width.
+/// Else it is a bottom sheet.
+bool panelBesideChart(BuildContext context, double pageWidth) =>
+    pageWidth >= 2 * DhruvaSizes.of(context).panelWidth;
 
 class PluginPanelView extends StatefulWidget {
   const PluginPanelView({
