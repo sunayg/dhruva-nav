@@ -80,6 +80,10 @@ pub const JIT_OFF_TEXT: &str = "Plugins need a newer phone system";
 /// Shown when no host program can be started.
 pub const HOST_NOT_FOUND_TEXT: &str = "Plugin host not found";
 
+/// Why a plugin whose signing key the project withdrew does not run.
+pub const KEY_WITHDRAWN_TEXT: &str =
+    "This plugin's signature key was withdrawn. Reinstall it from its source.";
+
 /// What a plugin is doing now (spec §6.4, §8.4).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginState {
@@ -378,6 +382,15 @@ pub(crate) struct Shared {
     pub net_test: Option<net::NetTest>,
     /// The project keys that may sign reserved ids.
     pub project_keys: Option<package::ProjectKeys>,
+}
+
+impl Shared {
+    /// The project keys in force: the test hook's, else the shipped ones.
+    pub(crate) fn project_keys(&self) -> &package::ProjectKeys {
+        self.project_keys
+            .as_ref()
+            .unwrap_or_else(|| package::ProjectKeys::shipped())
+    }
 }
 
 /// A person's action in a panel: panel, node, what they did.

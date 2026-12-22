@@ -447,21 +447,24 @@ fn different_key_update_needs_trust_flag() {
     assert_eq!(st.trusted_key(ID), Some(k2.verifying_key().to_bytes()));
 }
 
+const KEPT: &str = "kept for Dhruva's own plugins";
+const RESERVED: &str = "org.dhruva.weather";
+
+fn keys(k: &ed25519_dalek::SigningKey, revoked: bool) -> ProjectKeys {
+    ProjectKeys::none().with_key(k.verifying_key().to_bytes(), revoked)
+}
+
 #[test]
 fn reserved_id_installs_only_with_a_project_key() {
     let project = pkg::key(50);
-    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
-    let r = Rig::start_with(scratch(), Some(keys));
-    let id = "org.dhruva.weather";
+    let r = Rig::start_with(scratch(), Some(keys(&project, false)));
+    let id = RESERVED;
     // Unsigned and signed by another key: refused at inspect.
     for sk in [None, Some(pkg::key(51))] {
         let b = pkg::package(id, "1.0.0", &wasm_v(1), "", sk.as_ref());
         let p = r.file("r.dhruvaplugin", &b);
         let e = r.engine.plugin_inspect(&p).unwrap_err();
-        assert!(
-            e.to_string().contains("kept for Dhruva's own plugins"),
-            "{e}"
-        );
+        assert!(e.to_string().contains(KEPT), "{e}");
     }
     assert!(
         PluginStore::open(&r.data())
@@ -476,12 +479,89 @@ fn reserved_id_installs_only_with_a_project_key() {
     r.engine.plugin_install(o.token, false, false).unwrap();
     let st = PluginStore::open(&r.data()).unwrap();
     assert_eq!(st.get(id).unwrap().unwrap().version, "1.0.0");
-    // A revoked project key: refused like any other signer.
-    let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), true);
-    let r2 = Rig::start_with(scratch(), Some(keys));
+    assert_eq!(st.trusted_key(id), Some(project.verifying_key().to_bytes()));
+    drop(st);
+    // An update with no signature, or another key, is refused too.
+    for sk in [None, Some(pkg::key(51))] {
+        let b = pkg::package(id, "2.0.0", &wasm_v(2), "", sk.as_ref());
+        let p = r.file("u.dhruvaplugin", &b);
+        let e = r.engine.plugin_inspect(&p).unwrap_err();
+        assert!(e.to_string().contains(KEPT), "{e}");
+    }
+    let st = PluginStore::open(&r.data()).unwrap();
+    assert_eq!(st.get(id).unwrap().unwrap().version, "1.0.0");
+    drop(st);
+    // A revoked project key: refused like any other signer, same text.
+    let r2 = Rig::start_with(scratch(), Some(keys(&project, true)));
     let b = pkg::package(id, "1.0.0", &wasm_v(1), "", Some(&project));
     let p = r2.file("rev.dhruvaplugin", &b);
-    assert!(r2.engine.plugin_inspect(&p).is_err());
+    let e = r2.engine.plugin_inspect(&p).unwrap_err();
+    assert!(e.to_string().contains(KEPT), "{e}");
+}
+
+#[test]
+fn project_key_rotation_is_the_same_author() {
+    let (k1, k2) = (pkg::key(50), pkg::key(52));
+    let both = ProjectKeys::none()
+        .with_key(k1.verifying_key().to_bytes(), false)
+        .with_key(k2.verifying_key().to_bytes(), false);
+    let r = Rig::start_with(scratch(), Some(both));
+    let v1 = pkg::package(RESERVED, "1.0.0", &wasm_v(1), "", Some(&k1));
+    let o = r.inspect("v1.dhruvaplugin", &v1);
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    let v2 = pkg::package(RESERVED, "2.0.0", &wasm_v(2), "", Some(&k2));
+    let o = r.inspect("v2.dhruvaplugin", &v2);
+    assert_eq!(o.trust, Trust::SameKey, "not 'a different author'");
+    // No accept-new-key flag needed.
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    let st = PluginStore::open(&r.data()).unwrap();
+    assert_eq!(
+        st.trusted_key(RESERVED),
+        Some(k2.verifying_key().to_bytes())
+    );
+}
+
+#[test]
+fn plugin_signed_by_a_withdrawn_key_stops_at_start() {
+    let project = pkg::key(50);
+    let r = Rig::start_with(scratch(), Some(keys(&project, false)));
+    // Installed and on, while the key is good.
+    let b = pkg::package(RESERVED, "1.0.0", &wasm_v(1), "", Some(&project));
+    let o = r.inspect("w.dhruvaplugin", &b);
+    r.engine.plugin_install(o.token, true, false).unwrap();
+    r.install(ID, "1.0.0", &wasm_v(9), "", true);
+    let h = r.up(&[RESERVED, ID], None);
+    drop(h);
+    // The project withdraws the key; the engine starts again.
+    let Rig { dir, engine, .. } = r;
+    drop(engine);
+    let r = Rig::start_with(dir, Some(keys(&project, true)));
+    let h = r.host();
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    // Only the other plugin is loaded.
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    assert_eq!(plugin.0, ID);
+    h.send(&loaded(&plugin.0, None));
+    r.wait_state(ID, PluginState::Running);
+    r.wait_state(
+        RESERVED,
+        PluginState::Stopped {
+            reason: "This plugin's signature key was withdrawn. Reinstall it from its source."
+                .into(),
+        },
+    );
+    assert_eq!(r.strikes(RESERVED), 0);
+    assert_eq!(r.strikes(ID), 0);
+    // Turning it on again does not run it.
+    let _ = r.engine.plugin_set_on(RESERVED, true);
+    r.engine.plugins_barrier();
+    assert!(matches!(
+        r.state(RESERVED),
+        Some(PluginState::Stopped { .. })
+    ));
 }
 
 #[test]

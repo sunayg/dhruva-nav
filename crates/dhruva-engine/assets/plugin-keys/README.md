@@ -23,8 +23,10 @@ signature, is refused with "This name is kept for Dhruva's own plugins."
 
 Rename the file from `<name>.pub` to `<name>.pub.revoked` (`git mv`). The
 key stays in the repo as a record, but packages signed by it are refused
-like any other signer, with the same text. Plugins already installed keep
-running; an update signed by a revoked key is refused.
+like any other signer, with the same text. A plugin already installed
+that was signed by a revoked key does not run: it stops at its next start
+with "This plugin's signature key was withdrawn. Reinstall it from its
+source." (no strike).
 
 `crates/dhruva-engine/build.rs` reads this folder when the engine is
 built. A file that is not a minisign public key is skipped, and the test

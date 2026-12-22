@@ -1981,15 +1981,13 @@ fn the_limits_are_those_of_the_spec() {
 
 #[test]
 fn slow_download_continues_past_ten_minutes() {
-    // The in-memory limit is shrunk to 300 ms and the file limit to 10 s;
-    // the same slow reply (about 800 ms, never quiet for long) ends in
-    // memory and goes on to the end in a file. In the app the same gap
-    // is 2 minutes against 60 minutes: a download is not cut at the old
-    // 10 minutes.
+    // The standard limits divided by 1800: 2 minutes in memory is 67 ms,
+    // the old 10 minutes for a file would be 333 ms, the new 60 minutes
+    // is 2 s. A reply that takes about 800 ms (never quiet for long) ends
+    // in memory, and in a file goes on past the old limit to the end.
     let s = Server::https(&[HOST], trickle(8, Duration::from_millis(100)));
     let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
-        n.memory_timeout = Some(Duration::from_millis(300));
-        n.file_timeout = Some(Duration::from_secs(10));
+        n.limit_divisor = Some(1800);
         n.idle_timeout = Some(Duration::from_secs(5));
     });
     let host = r.up(&[A], &[]);
@@ -2010,12 +2008,12 @@ fn slow_download_continues_past_ten_minutes() {
 }
 
 #[test]
-fn download_ends_at_the_overall_limit() {
+fn download_ends_at_sixty_minutes() {
     // Bytes keep coming (so the idle rule never fires) but the whole takes
-    // longer than the file limit (60 minutes in the app, 400 ms here).
-    let s = Server::https(&[HOST], trickle(40, Duration::from_millis(50)));
+    // 3 s, longer than 60 minutes divided by 1800 (2 s).
+    let s = Server::https(&[HOST], trickle(60, Duration::from_millis(50)));
     let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
-        n.file_timeout = Some(Duration::from_millis(400));
+        n.limit_divisor = Some(1800);
         n.idle_timeout = Some(Duration::from_secs(5));
     });
     let host = r.up(&[A], &[]);
@@ -2050,7 +2048,6 @@ fn stall_still_ends_after_30_s() {
     });
     let s = Server::https(&[HOST], h);
     let r = Rig::build(&[spec(A)], &s.cert_der, true, |n| {
-        n.file_timeout = Some(Duration::from_secs(120));
         n.idle_timeout = Some(Duration::from_millis(300));
     });
     let host = r.up(&[A], &[]);

@@ -216,11 +216,10 @@ pub struct NetTest {
     /// The overall time of a request, redirects included, whatever it
     /// does with the answer.
     pub total_timeout: Option<Duration>,
-    /// The overall time of a request whose answer is kept in memory (2
-    /// minutes in the app). `total_timeout` wins if both are set.
-    pub memory_timeout: Option<Duration>,
-    /// The overall time of a download to a file (60 minutes in the app).
-    pub file_timeout: Option<Duration>,
+    /// Divide the standard overall limits (2 minutes in memory, 60 minutes
+    /// to a file) by this, so a test sees the real ratios in milliseconds.
+    /// `total_timeout` wins if both are set.
+    pub limit_divisor: Option<u32>,
     /// Called with the file name of a download once the folder has been
     /// measured and before anything is held for it.
     pub after_scan: Option<ScanHook>,
@@ -691,19 +690,17 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     let test = ctx.shared.net_test.as_ref();
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One deadline for all of it, redirects included.
+    let standard = if used_by_fetch {
+        FILE_TIMEOUT
+    } else {
+        MEMORY_TIMEOUT
+    };
     let total = test
         .and_then(|t| {
-            t.total_timeout.or(if used_by_fetch {
-                t.file_timeout
-            } else {
-                t.memory_timeout
-            })
+            t.total_timeout
+                .or(t.limit_divisor.map(|d| standard / d.max(1)))
         })
-        .unwrap_or(if used_by_fetch {
-            FILE_TIMEOUT
-        } else {
-            MEMORY_TIMEOUT
-        });
+        .unwrap_or(standard);
     let deadline = Instant::now() + total;
 
     let mut method = f.method;

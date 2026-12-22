@@ -32,7 +32,7 @@ use super::code::{
 };
 use super::package::{
     self, HostRule, MAX_PACKAGE_BYTES, Manifest, Signature, Trust, host_kind, open_package_file,
-    read_manifest, verify,
+    read_manifest,
 };
 use super::{
     HostKind, InstallSource, InstalledPlugin, PluginManager, PluginState, PluginStore, lock,
@@ -113,10 +113,7 @@ fn verify_for(
     m: &PluginManager,
     pkg: &package::Package,
 ) -> std::result::Result<Signature, package::PackageError> {
-    match &m.shared.project_keys {
-        Some(k) => package::verify_with(pkg, k),
-        None => verify(pkg),
-    }
+    package::verify_with(pkg, m.shared.project_keys())
 }
 
 fn files(m: &PluginManager) -> Result<(&Arc<PluginStore>, &Arc<PackageCode>)> {
@@ -169,7 +166,7 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
     let (store, code) = files(m)?;
     let pkg = open_package_file(path).map_err(pkg_err)?;
     let signature = verify_for(m, &pkg).map_err(pkg_err)?;
-    let trust = package::trust(store, &pkg.manifest, &signature)?;
+    let trust = package::trust_with(store, &pkg.manifest, &signature, m.shared.project_keys())?;
     let (file_sha256, file_len) =
         sha256_file(path).map_err(|e| bad_file(format!("cannot read the package: {e}")))?;
     if file_len > MAX_PACKAGE_BYTES as u64 {
@@ -274,7 +271,12 @@ pub(crate) fn install(
     }
 
     // Things may have changed since the offer: look again.
-    let trust = package::trust(store, &held.offer.manifest, &held.offer.signature)?;
+    let trust = package::trust_with(
+        store,
+        &held.offer.manifest,
+        &held.offer.signature,
+        m.shared.project_keys(),
+    )?;
     if trust != held.offer.trust {
         return Err(invalid(
             "The installed plugins changed. Choose the file again.",
@@ -386,7 +388,6 @@ pub(crate) fn install(
         return Err(e);
     }
     if let Signature::Signed { key } = sig
-        && matches!(trust, Trust::New | Trust::DifferentKey)
         && let Err(e) = store.set_trusted_key(&id, key)
     {
         eprintln!("dhruva: plugin {id}: cannot remember its author key: {e}");

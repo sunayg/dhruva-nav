@@ -853,7 +853,7 @@ pub fn verify_with(pkg: &Package, keys: &ProjectKeys) -> Result<Signature, Packa
     let sig = check_signature(pkg)?;
     let m = &pkg.manifest;
     let reserved_id = m.id.starts_with("org.dhruva.");
-    if reserved_id || is_reserved_name(&m.name) {
+    if is_reserved(m) {
         let by_project = matches!(sig, Signature::Signed { key } if keys.is_active(&key));
         if !by_project {
             return Err(PackageError::ReservedId(if reserved_id {
@@ -864,6 +864,30 @@ pub fn verify_with(pkg: &Package, keys: &ProjectKeys) -> Result<Signature, Packa
         }
     }
     Ok(sig)
+}
+
+/// Does this manifest use an id or a name kept for the project?
+pub fn is_reserved(m: &Manifest) -> bool {
+    m.id.starts_with("org.dhruva.") || is_reserved_name(&m.name)
+}
+
+/// [`trust`], with one rule more: for a reserved id, any active project
+/// key is the same author as any other (the project rotating its key is
+/// not "a different author").
+pub fn trust_with(
+    store: &PluginStore,
+    m: &Manifest,
+    sig: &Signature,
+    keys: &ProjectKeys,
+) -> Result<Trust, crate::error::EngineError> {
+    let t = trust(store, m, sig)?;
+    if t == Trust::DifferentKey
+        && is_reserved(m)
+        && matches!(sig, Signature::Signed { key } if keys.is_active(key))
+    {
+        return Ok(Trust::SameKey);
+    }
+    Ok(t)
 }
 
 /// The signing keys of the project (public halves only). A package with a
@@ -911,6 +935,11 @@ impl ProjectKeys {
     /// (a test checks it).
     pub fn unreadable(&self) -> usize {
         self.unreadable
+    }
+
+    /// Is this key one the project has withdrawn?
+    pub fn is_revoked(&self, key: &[u8; 32]) -> bool {
+        self.keys.iter().any(|(k, revoked)| k == key && *revoked)
     }
 
     /// Is this key a project key that is not revoked? A key listed both

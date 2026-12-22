@@ -1729,6 +1729,22 @@ impl Sup {
             self.halt(id, Halt::Disk, "The disk is nearly full");
             return;
         }
+        // A key the project withdrew may be stolen: what it signed does not
+        // run, whatever else is true. Not a fault, so no strike. Decided
+        // here, where every start (a turn-on, a restart, engine start)
+        // passes.
+        if p.info
+            .key
+            .is_some_and(|k| self.shared.project_keys().is_revoked(&k))
+        {
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: super::KEY_WITHDRAWN_TEXT.into(),
+                },
+            );
+            return;
+        }
         let kind = p.kind();
         let wasm = match self.code.wasm(id) {
             Ok(w) if w.len() < MAX_FRAME_BYTES as usize - (1 << 20) => w,
