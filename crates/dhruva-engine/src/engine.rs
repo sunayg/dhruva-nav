@@ -515,6 +515,9 @@ struct Core {
     sim_latched_out: bool,
     /// Why the stored anchor watch could not be restored on open.
     anchor_restore_error: Option<String>,
+    /// The restore error the last Anchor event went out with: a change is
+    /// sent as an event even when the watch itself did not change.
+    anchor_restore_sent: Option<String>,
     sim: Option<Simulator>,
     follower: Option<RouteFollower>,
     follow_status: Option<FollowStatus>,
@@ -558,6 +561,8 @@ struct Core {
     mob_state_lost: bool,
     /// Why the saved MOB could not be restored on open.
     mob_restore_error: Option<String>,
+    /// As `anchor_restore_sent`, for the MOB.
+    mob_restore_sent: Option<String>,
     /// The unreadable JSON still held by the `mob` key (state lost).
     mob_unreadable_json: Option<String>,
     /// The setting that holds (or will hold) a copy of that JSON; `None`
@@ -1768,6 +1773,7 @@ impl Engine {
                 clock_seen: opened_at,
                 variation_source,
                 sim_latched_out: false,
+                anchor_restore_sent: anchor_restore_error.clone(),
                 anchor_restore_error,
                 sim: None,
                 follower: follow.follower,
@@ -1791,6 +1797,7 @@ impl Engine {
                 mob_tick_seq: 0,
                 mob_restored: restored.restored,
                 mob_state_lost: restored.state_lost,
+                mob_restore_sent: restored.error.clone(),
                 mob_restore_error: restored.error,
                 mob_unreadable_json: restored.junk,
                 mob_unreadable_key: restored.copy_key,
@@ -5808,21 +5815,25 @@ impl Inner {
         st
     }
 
-    /// Send the MOB state if it changed since the last event (or always
-    /// when `force`).
+    /// Send the MOB state if it, or its restore error, changed since the
+    /// last event (or always when `force`).
     fn send_mob(&self, core: &mut Core, now: DateTime<Utc>, force: bool) {
         let st = self.mob_view(core, now);
-        if force || st != core.mob_sent {
+        let error_changed = core.mob_restore_error != core.mob_restore_sent;
+        if force || error_changed || st != core.mob_sent {
+            core.mob_restore_sent = core.mob_restore_error.clone();
             core.mob_sent = st.clone();
             self.emit(EngineEvent::Mob(st));
         }
     }
 
-    /// Send the anchor state if it changed since the last event (or always
-    /// when `force`).
+    /// Send the anchor state if it, or its restore error, changed since
+    /// the last event (or always when `force`).
     fn send_anchor(&self, core: &mut Core, force: bool) {
         let st = core.anchor.state();
-        if force || st != core.anchor_sent {
+        let error_changed = core.anchor_restore_error != core.anchor_restore_sent;
+        if force || error_changed || st != core.anchor_sent {
+            core.anchor_restore_sent = core.anchor_restore_error.clone();
             core.anchor_sent = st.clone();
             self.emit(EngineEvent::Anchor(st));
         }

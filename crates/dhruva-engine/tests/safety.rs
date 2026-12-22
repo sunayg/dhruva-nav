@@ -550,8 +550,60 @@ fn e_silence(e: &Engine) -> impl FnOnce() + '_ {
     move || e.silence_mob()
 }
 
+/// While a call waits on the locked main, ticks run on this thread and
+/// never take `data`, nor find `core` held by the waiting call. Counted,
+/// not timed. `waiting` says the call is still waiting; `finish` lets main
+/// go and joins the call.
+fn ticks_never_wait_on_main(
+    e: &Engine,
+    main_lock: &Connection,
+    waiting: &dyn Fn() -> bool,
+    finish: Box<dyn FnOnce() + '_>,
+) {
+    let guard = Instant::now() + std::time::Duration::from_secs(10);
+    while !waiting() && Instant::now() < guard {
+        std::thread::yield_now();
+    }
+    assert!(waiting(), "the call is waiting on main");
+    assert!(!e.core_held(), "the waiting call holds core");
+    let before = Engine::data_locks_on_this_thread();
+    for _ in 0..50 {
+        e.tick();
+    }
+    assert_eq!(
+        Engine::data_locks_on_this_thread(),
+        before,
+        "a tick took the data lock"
+    );
+    assert!(waiting(), "main was still locked for the ticks");
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    finish();
+}
+
 #[test]
-fn chart_setting_while_main_locked_does_not_block_tick() {
+fn chart_setting_while_main_locked_does_not_take_data_in_tick() {
+    use common::timing::real_clock_engine;
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let main_lock = lock(&main_path(&dir));
+    // Waits for main's 5 s busy timeout, holding `data`.
+    let setter = {
+        let e = e.clone();
+        std::thread::spawn(move || e.set_chart_detail(2))
+    };
+    ticks_never_wait_on_main(
+        &e,
+        &main_lock,
+        &|| e.data_lock_held(),
+        Box::new(|| {
+            let _ = setter.join().unwrap();
+        }),
+    );
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_chart_setting_while_main_locked_does_not_block_tick() {
     use common::timing::{Ticker, real_clock_engine};
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
@@ -576,7 +628,35 @@ fn chart_setting_while_main_locked_does_not_block_tick() {
 }
 
 #[test]
-fn delete_recording_track_while_main_locked_does_not_block_tick() {
+fn delete_recording_track_while_main_locked_does_not_take_data_in_tick() {
+    use common::timing::real_clock_engine;
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    let id = e.start_track("T").unwrap();
+    let main_lock = lock(&main_path(&dir));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deleter = {
+        let e = e.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let r = e.delete_track(id);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r
+        })
+    };
+    ticks_never_wait_on_main(
+        &e,
+        &main_lock,
+        &|| !done.load(std::sync::atomic::Ordering::SeqCst),
+        Box::new(|| {
+            let _ = deleter.join().unwrap();
+        }),
+    );
+}
+
+#[test]
+#[ignore = "speed test: run by hand with --release"]
+fn perf_delete_recording_track_while_main_locked_does_not_block_tick() {
     use common::timing::{Ticker, real_clock_engine};
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
@@ -2905,4 +2985,53 @@ fn a_late_main_that_changes_the_follow_note_sends_an_event_after_the_change() {
         matches!((store, changed), (Some(s), Some(c)) if c > s),
         "{events:?}"
     );
+}
+
+fn has_anchor_event(events: &[dhruva_engine::EngineEvent]) -> bool {
+    events
+        .iter()
+        .any(|ev| matches!(ev, dhruva_engine::EngineEvent::Anchor(_)))
+}
+
+fn has_mob_event(events: &[dhruva_engine::EngineEvent]) -> bool {
+    events
+        .iter()
+        .any(|ev| matches!(ev, dhruva_engine::EngineEvent::Mob(_)))
+}
+
+#[test]
+fn a_late_loss_sends_anchor_and_mob_events_with_the_new_errors() {
+    let (dir, clock) = paired_folder_with_state();
+    remove_safety(&dir);
+    let main_lock = lock(&main_path(&dir));
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    let rx = e.subscribe();
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    // The app re-reads both errors on these events.
+    let events: Vec<_> = rx.try_iter().collect();
+    assert_eq!(e.anchor_restore_error().as_deref(), Some(ANCHOR_LOST));
+    assert!(e.mob_restore_error().is_some());
+    assert!(has_anchor_event(&events), "{events:?}");
+    assert!(has_mob_event(&events), "{events:?}");
+}
+
+#[test]
+fn a_late_merge_that_clears_the_anchor_error_sends_an_anchor_event() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert_eq!(e.anchor_restore_error().as_deref(), Some(ANCHOR_LOST));
+    let rx = e.subscribe();
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    // The watch stays disarmed, so only the error changed.
+    assert!(matches!(e.anchor_state(), AnchorState::Disarmed));
+    assert_eq!(e.anchor_restore_error(), None);
+    let events: Vec<_> = rx.try_iter().collect();
+    assert!(has_anchor_event(&events), "{events:?}");
+    assert_eq!(e.mob_restore_error(), None);
+    assert!(has_mob_event(&events), "{events:?}");
 }
