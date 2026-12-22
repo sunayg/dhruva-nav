@@ -427,8 +427,9 @@ both plugins prove the API before it is fixed. In the table:
 
 Routing's gaps (G2 permissions, G4 time-based layers, G7 timed route
 drafts, G11 parallel jobs, G12 setting chart time, and `chart-query`)
-are kept in the parked routing draft,
-`2026-12-22-routing-plugin-design-draft.md`. G2 changes an enum, so it
+are in the routing design,
+`2026-12-22-routing-plugin-design.md` §12 (it replaced the parked
+draft). G2 changes an enum, so it
 still has to be settled before the freeze even though routing comes
 later.
 
