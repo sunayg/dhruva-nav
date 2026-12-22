@@ -421,6 +421,10 @@ pub struct Store {
 impl Store {
     /// The connection, for the GPX import and export, which keep their own
     /// SQL in `gpx.rs`.
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -433,7 +437,9 @@ impl Store {
     /// [`Store::open`], telling a file that is not a database, or damaged,
     /// from one that is locked and from other failures.
     pub(crate) fn open_checked(path: &Path) -> std::result::Result<Store, MainOpenError> {
-        let conn = Connection::open(path).map_err(classify_main)?;
+        let mut conn = Connection::open(path).map_err(classify_main)?;
+        // Checkpoints run on the checkpoint thread, never inside a commit.
+        crate::checkpoint::install(&mut conn).map_err(classify_main)?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(classify_main)?;
         conn.pragma_update(None, "foreign_keys", true)
             .map_err(classify_main)?;
@@ -464,10 +470,11 @@ impl Store {
         if !path.exists() {
             return Err(EngineError::Store("the data file is missing".into()));
         }
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        crate::checkpoint::install(&mut conn)?;
         conn.busy_timeout(busy)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let mode = enable_wal(&conn, busy)?;
@@ -2125,6 +2132,22 @@ mod tests {
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, 2, "2 = FULL");
+    }
+
+    /// SQLite's own auto-checkpoint would run inside a commit, under
+    /// whatever engine lock the writer holds (issue #43). Every connection
+    /// the engine opens turns it off; the checkpoint thread does it.
+    #[test]
+    fn engine_connections_never_checkpoint_in_a_commit() {
+        let (d, s) = open();
+        let auto = |c: &Connection| -> i64 {
+            c.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(auto(&s.conn), 0, "open");
+        let p = d.path().join("dhruva.db");
+        let other = Store::open_existing(&p, std::time::Duration::from_millis(100)).unwrap();
+        assert_eq!(auto(&other.conn), 0, "open_existing");
     }
 
     #[test]

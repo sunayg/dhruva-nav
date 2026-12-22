@@ -104,7 +104,10 @@ impl SafetyStore {
     /// IMMEDIATE transaction, so engines opening a new file at once cannot
     /// clash. Afterwards writes wait only `SAFETY_BUSY_TIMEOUT`.
     pub fn open(path: &Path) -> std::result::Result<SafetyStore, SafetyOpenError> {
-        let conn = Connection::open(path).map_err(classify)?;
+        let mut conn = Connection::open(path).map_err(classify)?;
+        // This connection is used under `core`: its commits never run a
+        // checkpoint; the checkpoint thread does.
+        crate::checkpoint::install(&mut conn).map_err(classify)?;
         conn.busy_timeout(OPEN_BUSY_TIMEOUT).map_err(classify)?;
         let mode = enable_wal(&conn, OPEN_BUSY_TIMEOUT).map_err(classify)?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -371,6 +374,19 @@ impl SafetySlot {
         }
     }
 
+    /// `PRAGMA wal_autocheckpoint` of the connection; -1 while waiting.
+    /// Test hook.
+    #[doc(hidden)]
+    pub fn autocheckpoint(&self) -> i64 {
+        match self {
+            SafetySlot::Open(s) => s
+                .conn
+                .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+                .unwrap_or(-1),
+            SafetySlot::Waiting => -1,
+        }
+    }
+
     /// Test hook: write tries so far (0 while waiting).
     #[doc(hidden)]
     pub fn write_attempts(&self) -> u64 {
@@ -472,6 +488,13 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
         assert_eq!(timeout, 250);
+        // No checkpoint inside a commit: this connection is used under
+        // `core` (issue #43).
+        let auto: i64 = s
+            .conn
+            .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto, 0);
     }
 
     #[test]

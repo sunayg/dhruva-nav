@@ -4154,6 +4154,13 @@ impl Engine {
         lock_core(&self.inner.core).safety.synchronous()
     }
 
+    /// Test hook: `PRAGMA wal_autocheckpoint` of the connection behind
+    /// `core` (0: its commits never run a checkpoint; -1 while waiting).
+    #[doc(hidden)]
+    pub fn store_autocheckpoint(&self) -> i64 {
+        lock_core(&self.inner.core).safety.autocheckpoint()
+    }
+
     /// Test hook: times the running (or last) import synced the WAL after a
     /// commit, outside the write lock.
     #[doc(hidden)]

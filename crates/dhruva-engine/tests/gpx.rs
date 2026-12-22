@@ -848,6 +848,8 @@ fn import_syncs_its_commits_outside_the_lock_and_the_watch_stays_full() {
     );
     // 2 is FULL.
     assert_eq!(e.store_synchronous(), 2);
+    // A commit under `core` never runs a checkpoint (issue #43).
+    assert_eq!(e.store_autocheckpoint(), 0);
 }
 
 /// Import `sel` from `file` while a ticker ticks and a GPS pushes a fix

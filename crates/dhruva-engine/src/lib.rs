@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod anchor;
+mod checkpoint;
 mod data_slot;
 pub mod engine;
 pub mod error;
