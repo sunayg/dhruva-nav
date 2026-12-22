@@ -1,0 +1,123 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Troubleshooting
+
+Dhruva fails loudly: when it can't do something that matters for safety,
+it says so in a strip on the chart, and a lost GPS raises an alarm rather
+than going quiet. Safety strips never fold away or hide. On a short, wide
+screen they move to a column at the left of the chart; if there are more
+than fit, the column scrolls and shows `▼ More below — scroll`.
+
+## GPS
+
+### `NO DEVICE GPS — …`
+
+This device's GPS gives Dhruva nothing. The text after the dash says why:
+
+| Reason | What to do |
+|---|---|
+| `Location is turned off on this device` | Turn location on. |
+| `Location permission refused` | Allow location for Dhruva in the system settings. |
+| `Location permission unknown` | Allow location for Dhruva in the system settings. |
+| `The device GPS stopped sending positions` | Dhruva tries again by itself. Check the GPS. |
+| `Device GPS error: …` | Dhruva tries again by itself. |
+
+While this strip shows, an armed anchor watch gets no positions and will
+raise its GPS lost alarm after 30 seconds. That is on purpose.
+
+On a Linux computer with no GPS you may see this strip, or the system
+may give a rough position from the network instead (the boat then shows
+somewhere near you, with poor accuracy). Use the
+[simulator](first-start.md#the-simulator) to try Dhruva.
+
+### GPS lost and poor accuracy alarms
+
+See [Anchor watch](anchor-watch.md#the-alarms) and
+[MOB](mob.md#alarms-during-a-mob). Move the device where it can see the
+sky, and check that no other app holds the GPS.
+
+## Restore errors
+
+Dhruva saves the anchor watch, a MOB and route following to a safety file
+on the device, so they survive a restart. If it can't read them back:
+
+- **Anchor**: a strip says `Anchor alarm could not be restored — re-arm
+  it`, with the reason under it (for example "Anchor watch state was lost.
+  Arm again if needed."). Tap **Re-arm** to open the Anchor page, or
+  **Dismiss**.
+- **MOB**: `MOB STATE LOST ON RESTART — mark again if still needed`, and
+  the MOB alarm sounds (`MAN OVERBOARD — SAVED POSITION LOST`). Press MOB
+  again if someone is still in the water.
+- **Route following**: "Saved route following could not be restored".
+  Activate the route again.
+- **Vector chart depths**: "Saved depth settings could not be read. Using
+  defaults: check Shallow, Safety and Deep." The defaults may be shallower
+  than your boat needs. Tap the strip to open Settings, check the depths
+  and tap **Save depths**.
+
+If the safety file itself was damaged, Dhruva keeps a copy of it and
+names where in the reason.
+
+## The data file strip
+
+Marks, routes and tracks are kept in a data file, apart from the safety
+file. If that file can't be used, a strip on the chart says so:
+
+- `Marks, routes and tracks are still opening.`: wait a moment.
+- `Marks, routes and tracks could not be opened: …. The file has not been
+  changed.`: the reason follows the colon.
+
+The chart, the anchor watch and MOB keep working meanwhile; only marks,
+routes and tracks wait.
+
+When the file is damaged, the strip has a button, **Start a new data
+file**. (It never shows when the file is only locked, for example by
+another copy of Dhruva.) It asks first: "Start a new data file? The old
+one is kept as a .bad copy." **Yes** starts an empty file. The old file is
+kept beside it, renamed with `.bad-` and the time, but its marks, routes
+and tracks no longer show.
+
+If the data file was missing, Dhruva starts a new one and says once:
+"Marks, routes and tracks file was missing; a new one was started."
+
+## A chart file failed
+
+A chart file that can't be read is skipped: every other chart still
+loads. **Menu → Settings → Chart folders** shows `1 file failed` (or how
+many), and lists each failed file by its path with the reason.
+
+A common reason is a file cut short by a broken download. Encrypted
+charts (oeSENC) are not read at all, so they are not listed here either.
+
+Other chart messages:
+
+- `No charts in … cover this area`: the chart group you picked has no
+  chart here. Pick another group or `All charts` with the chart group
+  button.
+- `Group … is gone: showing all charts`: the folder behind an automatic
+  group was removed.
+- A missing or unreadable chart folder is listed in Settings too.
+
+## Alarm sound
+
+- `THE ALARM SOUND FAILED (…). Stay on watch.`: Dhruva could not play the
+  alarm. On Linux, install PipeWire (`pw-play`), PulseAudio (`paplay`) or
+  GStreamer (`gst-launch-1.0`).
+- `SOUND MAY STILL BE ON`: stopping the sound may have failed. Tap
+  **Stop**.
+
+## Dhruva stopped watching
+
+- `ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates.
+  Restart Dhruva.`
+- `MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart
+  Dhruva.`
+- On Android, an `ANCHOR WATCH STOPPED` or `MOB WATCH STOPPED — open
+  Dhruva` notification means Dhruva itself stopped. Open Dhruva now.
+
+## Reporting a problem
+
+Report bugs on the
+[issue tracker](https://github.com/sunayg/dhruva-nav/issues). Say which
+device and version you use (**Settings → About**), what you did, and what
+the strip or message said, word for word.

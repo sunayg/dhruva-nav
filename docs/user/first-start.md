@@ -1,0 +1,61 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# First start and the simulator
+
+## The first start
+
+Dhruva opens on the chart screen. The chart fills the screen. There is no
+menu bar:
+
+- **Buttons on the right**: the red MOB button first, then the chart group
+  button, **Menu**, the colour button (Day, Dusk, Night) and the centre
+  button (`Centre on boat` / `Following boat`).
+- **Instruments along the bottom**: SOG (speed over ground, kn), COG
+  (course over ground), POS (position). While you follow a route, DTW,
+  BTW and XTE join them (see [Following a route](following.md)). Tap POS
+  for the position panel.
+
+With no charts yet you see the built-in world base map: land outlines,
+enough to find your way round the globe but not for navigation.
+
+**On Android** Dhruva asks for your location. Allow it, or the boat
+position, the anchor watch and MOB get nothing from the device GPS.
+Dhruva also asks to show notifications the first time the anchor watch
+or a MOB starts; allow that too, so the alarm can show on the lock screen.
+
+**On Linux** the position comes from the system location service
+(GeoClue). Many laptops have no GPS; they may show no position or only a
+rough one from the network. Use the simulator to try things out.
+
+Until the first position arrives, the chart opens at a default place.
+Once a position comes in, the centre button keeps the boat in the middle
+of the chart. Pan the chart by hand and it stops following; tap the
+centre button to follow again.
+
+Next: [add your charts](charts.md).
+
+## The simulator
+
+The simulator is a pretend boat, for trying Dhruva on land.
+
+1. Open **Menu → Settings** and scroll to **Simulator**.
+2. Type a **Speed (kn)** (0 to 99) and a **Course (°)** (0 to 360).
+3. Turn on the **Simulator** switch.
+
+The pretend boat starts at the centre of the chart and sails at that speed
+and course. While it runs, a banner at the top of every screen says
+`SIMULATOR — not real GPS`, so a pretend position is never taken for a
+real one. The simulator is off again after Dhruva restarts.
+
+On Linux you can also start Dhruva with the simulator already running:
+set `DHRUVA_SIM=1` in the environment before you start it.
+
+How the simulator meets the safety features:
+
+- **Anchor watch**: uses simulator positions only until the first real
+  GPS position arrives, then real ones only. See
+  [Anchor watch](anchor-watch.md#the-simulator-and-the-anchor-watch).
+- **MOB**: uses a simulator position only when no real GPS position has
+  come in since the simulator started.
+- **Everything else** (the boat on the chart, route following, track
+  recording) uses only the simulator while it runs.
