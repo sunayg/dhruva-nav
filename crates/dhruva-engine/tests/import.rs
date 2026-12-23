@@ -231,14 +231,6 @@ fn refuses_escaping_names() {
         d.path(),
         "ok",
         SRC,
-        vec![entry(".dhruva-import", 1, 1)],
-        plenty,
-    );
-    assert!(matches!(r, Err(ImportError::BadName(_))));
-    let r = plan(
-        d.path(),
-        "ok",
-        SRC,
         vec![entry("a.kap", 1, 1), entry("a.kap", 2, 1)],
         plenty,
     );
@@ -642,17 +634,11 @@ fn short_source_is_an_error_naming_the_file() {
 }
 
 #[test]
-fn own_names_and_long_parts_are_refused_at_any_depth() {
+fn long_parts_are_refused_and_own_names_are_skipped() {
     let d = tempfile::tempdir().unwrap();
     let long = "x".repeat(256);
     let ok255 = "x".repeat(255);
-    for bad in [
-        "a/.dhruva-import".to_owned(),
-        "a/.importing-1/b".to_owned(),
-        ".importing-x".to_owned(),
-        long.clone(),
-        format!("a/{long}"),
-    ] {
+    for bad in [long.clone(), format!("a/{long}"), format!("a/{long}/../b")] {
         let r = plan(d.path(), "ok", SRC, vec![entry(&bad, 1, 1)], plenty);
         assert!(matches!(r, Err(ImportError::BadName(_))), "{bad}: {r:?}");
     }
@@ -661,6 +647,34 @@ fn own_names_and_long_parts_are_refused_at_any_depth() {
         Err(ImportError::BadName(_))
     ));
     assert!(plan(d.path(), "ok", SRC, vec![entry(&ok255, 1, 1)], plenty).is_ok());
+    // A folder copied out of another Charts folder: our own names are
+    // skipped and counted, the rest is planned.
+    let p = plan(
+        d.path(),
+        "ok",
+        SRC,
+        vec![
+            entry("a/.dhruva-import", 1, 1),
+            entry("a/.importing-1/b", 1, 1),
+            entry(".importing-x", 1, 1),
+            entry(".dhruva-import", 1, 1),
+            entry("keep.kap", 7, 1),
+        ],
+        plenty,
+    )
+    .unwrap();
+    assert_eq!(p.skipped, 4);
+    assert_eq!(p.copy.len(), 1);
+    assert_eq!(p.bytes, 7);
+    // An own name does not hide an unsafe one.
+    let r = plan(
+        d.path(),
+        "ok",
+        SRC,
+        vec![entry(".dhruva-import/../x", 1, 1)],
+        plenty,
+    );
+    assert!(matches!(r, Err(ImportError::BadName(_))));
 }
 
 #[test]
@@ -908,4 +922,96 @@ fn update_refuses_bad_folder_names() {
         let r = plan_update(d.path(), bad, SRC, vec![], plenty);
         assert!(matches!(r, Err(ImportError::BadName(_))), "{bad:?}: {r:?}");
     }
+}
+
+#[test]
+fn failed_move_then_abort_still_ends_all_new() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    // Something in the way of the second rename (a folder named b.kap).
+    fs::create_dir(dest.join("b.kap")).unwrap();
+    fs::write(dest.join("b.kap/x"), b"x").unwrap();
+    let new = [
+        ("a.kap", vec![2u8; 11]),
+        ("b.kap", vec![2u8; 11]),
+        ("c.kap", vec![2u8; 11]),
+    ];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    let r = commit(&p);
+    assert!(matches!(r, Err(ImportError::Folder { .. })), "{r:?}");
+    // Half done now. Abort must not throw the rest away.
+    abort(&p);
+    assert!(p.staging.exists());
+    assert!(p.staging.join("c.kap").exists());
+    // The cause goes away; the next start finishes the update.
+    fs::remove_dir_all(dest.join("b.kap")).unwrap();
+    assert_eq!(clean_stale(d.path()), std::slice::from_ref(&p.staging));
+    for (rel, bytes) in &new {
+        assert_eq!(&fs::read(dest.join(rel)).unwrap(), bytes, "{rel}");
+    }
+    assert_eq!(names(d.path()), ["Set"]);
+}
+
+#[test]
+fn abort_after_complete_list_rolls_forward() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![2u8; 11]), ("b.kap", vec![2u8; 11])];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    commit_update_partial(&p, 1).unwrap();
+    abort(&p);
+    assert!(!p.staging.exists());
+    for (rel, bytes) in &new {
+        assert_eq!(&fs::read(dest.join(rel)).unwrap(), bytes, "{rel}");
+    }
+}
+
+#[test]
+fn commit_update_with_a_file_never_copied_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![2u8; 11]), ("sub/b.kap", vec![2u8; 11])];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    let cancel = AtomicBool::new(false);
+    // Only the first file is copied.
+    copy_file(&p, 0, Cursor::new(new[0].1.clone()), &cancel, &mut |_| {}).unwrap();
+    let r = commit(&p);
+    match r {
+        Err(ImportError::Io { file, .. }) => assert_eq!(file, "sub/b.kap"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    assert!(!p.staging.join("MOVES").exists());
+    abort(&p);
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    assert_eq!(names(&dest), [".dhruva-import", "a.kap"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn update_refuses_to_move_through_a_symlink() {
+    use std::os::unix::fs::symlink;
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("Charts");
+    fs::create_dir(&root).unwrap();
+    let elsewhere = outer.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let (_, dest) = import_all(&root, "Set", &[("a.kap", vec![1u8; 10])]);
+    // A subfolder that is a link out of the library.
+    symlink(&elsewhere, dest.join("sub")).unwrap();
+    let new = [("sub/b.kap", vec![2u8; 5])];
+    let p = plan_update(&root, "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    assert!(commit(&p).is_err());
+    assert!(names(&elsewhere).is_empty());
+    abort(&p);
+    assert!(names(&elsewhere).is_empty());
+    // The destination folder itself being a link is refused up front.
+    let linked = root.join("Linked");
+    symlink(&elsewhere, &linked).unwrap();
+    assert!(plan_update(&root, "Linked", SRC, vec![], plenty).is_err());
+    assert!(names(&elsewhere).is_empty());
 }

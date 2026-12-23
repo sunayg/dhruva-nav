@@ -134,20 +134,26 @@ pub fn free_bytes(_path: &Path) -> io::Result<u64> {
     ))
 }
 
-/// One path part: not empty, not `.` or `..`, no `/` or NUL, at most 255
-/// bytes, and not one of our own names (a staging folder or the record).
-fn part_ok(p: &str) -> bool {
-    !p.is_empty()
-        && p.len() <= 255
-        && p != "."
-        && p != ".."
-        && !p.contains(['/', '\0'])
-        && p != RECORD_NAME
-        && !p.starts_with(STAGING_PREFIX)
+/// One of our own names: the record or a staging folder.
+fn is_own(p: &str) -> bool {
+    p == RECORD_NAME || p.starts_with(STAGING_PREFIX)
 }
 
+/// A path part that is safe to use: not empty, not `.` or `..`, no `/` or
+/// NUL, at most 255 bytes.
+fn part_safe(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 255 && p != "." && p != ".." && !p.contains(['/', '\0'])
+}
+
+/// A part safe to use for a folder we make: also not one of our own names.
+fn part_ok(p: &str) -> bool {
+    part_safe(p) && !is_own(p)
+}
+
+/// Every part of a source path is safe to use (own names allowed: those
+/// files are skipped, not refused).
 fn rel_ok(rel: &str) -> bool {
-    rel.split('/').all(part_ok)
+    rel.split('/').all(part_safe)
         // Our own files at the top of a staging folder.
         && rel != MOVES_NAME
         && rel != MOVES_TMP_NAME
@@ -196,7 +202,7 @@ pub fn plan(
     if !part_ok(name) {
         return Err(ImportError::BadName(name.to_owned()));
     }
-    check_entries(&entries)?;
+    let (entries, own) = check_entries(entries)?;
 
     let mut n = 1u32;
     let (dest, update) = loop {
@@ -213,7 +219,7 @@ pub fn plan(
             Ok(_) => n += 1,
         }
     };
-    build_plan(root, dest, update, source, entries, free)
+    build_plan(root, dest, update, source, entries, own, free)
 }
 
 /// Plan an update of the existing folder `<root>/<folder>`: only new or
@@ -230,7 +236,7 @@ pub fn plan_update(
     if !part_ok(folder) {
         return Err(ImportError::BadName(folder.to_owned()));
     }
-    check_entries(&entries)?;
+    let (entries, own) = check_entries(entries)?;
     let dest = root.join(folder);
     if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
         return Err(ImportError::Folder {
@@ -238,17 +244,27 @@ pub fn plan_update(
             source: io::Error::from(io::ErrorKind::AlreadyExists),
         });
     }
-    build_plan(root, dest, true, source, entries, free)
+    build_plan(root, dest, true, source, entries, own, free)
 }
 
-fn check_entries(entries: &[SourceEntry]) -> Result<(), ImportError> {
+/// Refuse unsafe names. Entries with one of our own names in their path
+/// (for example a folder copied out of another Charts folder) are dropped
+/// and counted. Returns the rest and that count.
+fn check_entries(entries: Vec<SourceEntry>) -> Result<(Vec<SourceEntry>, usize), ImportError> {
     let mut seen = std::collections::HashSet::new();
+    let mut keep = Vec::new();
+    let mut own = 0;
     for e in entries {
-        if !rel_ok(&e.rel_path) || !seen.insert(e.rel_path.as_str()) {
-            return Err(ImportError::BadName(e.rel_path.clone()));
+        if !rel_ok(&e.rel_path) || !seen.insert(e.rel_path.clone()) {
+            return Err(ImportError::BadName(e.rel_path));
+        }
+        if e.rel_path.split('/').any(is_own) {
+            own += 1;
+        } else {
+            keep.push(e);
         }
     }
-    Ok(())
+    Ok((keep, own))
 }
 
 fn build_plan(
@@ -257,10 +273,11 @@ fn build_plan(
     update: bool,
     source: &str,
     entries: Vec<SourceEntry>,
+    own_skipped: usize,
     free: impl Fn(&Path) -> io::Result<u64>,
 ) -> Result<ImportPlan, ImportError> {
     let mut copy = Vec::new();
-    let mut skipped = 0;
+    let mut skipped = own_skipped;
     let mut bytes = 0u64;
     for e in entries {
         let same = update
@@ -437,8 +454,10 @@ struct MovesHeader {
 /// dies in between, [`clean_stale`] finds the list and finishes the moves,
 /// so the folder ends all new. Without the list the staging folder is just
 /// deleted and the folder is as it was. The record is written only when the
-/// folder has none. On error the staging folder stays; the caller calls
-/// [`abort`] (or [`clean_stale`] finishes it at the next start).
+/// folder has none. Every file in `copy` must be in staging first, else it
+/// is an error naming the file and nothing changes. If a rename fails after
+/// the list is written, the staging folder stays and [`abort`] rolls the
+/// update forward like [`clean_stale`].
 pub fn commit_update(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
     commit_update_limited(plan, usize::MAX)
 }
@@ -462,6 +481,23 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         .filter(|n| part_ok(n))
         .ok_or_else(|| ImportError::BadName(plan.dest.display().to_string()))?;
     fs::create_dir_all(&plan.staging).map_err(folder("staging folder"))?;
+    // Every file must have been copied. Once MOVES exists a missing file
+    // means "already moved", so this is the last chance to tell.
+    for e in &plan.copy {
+        let ok = fs::symlink_metadata(plan.staging.join(&e.rel_path)).is_ok_and(|m| m.is_file());
+        if !ok {
+            return Err(ImportError::Io {
+                file: e.rel_path.clone(),
+                source: io::ErrorKind::NotFound.into(),
+            });
+        }
+    }
+    if fs::symlink_metadata(&plan.dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(ImportError::Folder {
+            what: plan.dest.display().to_string(),
+            source: io::Error::other("not a folder"),
+        });
+    }
     let mut moves: Vec<String> = plan.copy.iter().map(|e| e.rel_path.clone()).collect();
     if !plan.dest.join(RECORD_NAME).exists() {
         let rec = Record {
@@ -474,6 +510,7 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         })?;
         let mut f = File::create(plan.staging.join(RECORD_NAME)).map_err(folder(RECORD_NAME))?;
         f.write_all(&json).map_err(folder(RECORD_NAME))?;
+        f.sync_all().map_err(folder(RECORD_NAME))?;
         moves.push(RECORD_NAME.to_owned());
     }
     sync_tree(&plan.staging).map_err(folder("staging folder"))?;
@@ -515,6 +552,12 @@ fn apply_moves(
     limit: usize,
 ) -> io::Result<()> {
     let dest = root.join(dest_name);
+    if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(io::Error::other("destination is not a real folder"));
+    }
+    if fs::symlink_metadata(&dest).is_err() {
+        fs::create_dir(&dest)?;
+    }
     let mut done = 0usize;
     for rel in moves {
         let from = staging.join(rel);
@@ -525,15 +568,29 @@ fn apply_moves(
             return Ok(());
         }
         let to = dest.join(rel);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        make_real_dirs(&dest, rel)?;
         fs::rename(&from, &to)?;
         done += 1;
     }
     let _ = sync_tree(&dest);
     let _ = File::open(root).and_then(|d| d.sync_all());
     fs::remove_dir_all(staging)
+}
+
+/// Make the folders for `rel` below `base`, one part at a time, refusing a
+/// link or a file where a folder belongs.
+fn make_real_dirs(base: &Path, rel: &str) -> io::Result<()> {
+    let mut cur = base.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(io::Error::other("not a real folder")),
+            Err(_) => fs::create_dir(&cur)?,
+        }
+    }
+    Ok(())
 }
 
 /// Read a complete `MOVES` list: the destination folder name and the files.
@@ -556,16 +613,40 @@ fn read_moves(staging: &Path) -> Option<(String, Vec<String>)> {
     Some((header.dest, moves))
 }
 
-/// Remove the plan's staging folder. Never fails loudly, and only touches a
-/// folder named like a staging folder.
+/// Finish or delete one staging folder: a complete `MOVES` list is rolled
+/// forward (the folder ends all new); anything else is deleted. True when
+/// the staging folder is gone.
+fn recover_staging(root: &Path, staging: &Path) -> bool {
+    let done = match read_moves(staging) {
+        Some((dest, moves)) => apply_moves(staging, root, &dest, &moves, usize::MAX).is_ok(),
+        None => fs::remove_dir_all(staging).is_ok(),
+    };
+    done && !staging.exists()
+}
+
+/// Give up on the plan's staging folder. Never fails loudly, and only
+/// touches a folder named like a staging folder.
+///
+/// Before the move list exists the folder is deleted and the Charts folder
+/// is as it was. Once the list exists the update is committed: abort rolls
+/// it forward like [`clean_stale`] does, and if that fails again the staging
+/// folder stays for the next start.
 pub fn abort(plan: &ImportPlan) {
-    let is_staging = plan
+    let name_ok = plan
         .staging
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with(STAGING_PREFIX));
-    if is_staging {
-        let _ = fs::remove_dir_all(&plan.staging);
+    if !name_ok {
+        return;
+    }
+    match plan.staging.parent() {
+        Some(root) => {
+            recover_staging(root, &plan.staging);
+        }
+        None => {
+            let _ = fs::remove_dir_all(&plan.staging);
+        }
     }
 }
 
@@ -584,16 +665,8 @@ pub fn clean_stale(root: &Path) -> Vec<PathBuf> {
             .to_str()
             .is_some_and(|n| n.starts_with(STAGING_PREFIX));
         let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
-        if !(is_staging && is_dir) {
-            continue;
-        }
-        let path = ent.path();
-        let finished = match read_moves(&path) {
-            Some((dest, moves)) => apply_moves(&path, root, &dest, &moves, usize::MAX).is_ok(),
-            None => fs::remove_dir_all(&path).is_ok(),
-        };
-        if finished && !path.exists() {
-            gone.push(path);
+        if is_staging && is_dir && recover_staging(root, &ent.path()) {
+            gone.push(ent.path());
         }
     }
     gone
