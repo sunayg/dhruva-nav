@@ -45,7 +45,11 @@ const SAVE_EVERY_BYTES: u64 = 8 * 1024 * 1024;
 const IMPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 /// ... trying again this often.
 const IMPORT_RETRY: Duration = Duration::from_secs(1);
-/// How long closing the engine waits for the download thread.
+/// How long closing the engine waits for the download thread. A worker
+/// stuck in a network read is let go after this: it may outlive the
+/// engine's drop by up to one read timeout (`timeout_per_read` in
+/// dhruva-download's client, 60 s), then sees its stop flag, saves the
+/// job and ends.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// Finished jobs kept in the list (the oldest go first).
 const MAX_DONE_JOBS: usize = 20;
@@ -53,12 +57,19 @@ const MAX_DONE_JOBS: usize = 20;
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
 /// The text of the last event of a cancelled job.
 const CANCELLED: &str = "Cancelled";
+/// A user-started network call while another is still running.
+const ONE_AT_A_TIME: &str =
+    "Another check with the server is still running. Try again when it ends.";
 /// A second Download of a pack that is queued, running or paused.
 const ALREADY_LISTED: &str = "This pack is already in Downloads.";
 /// Cancel or pause after the move into the Charts folder began.
 const INSTALLING: &str = "Already installing";
 /// The end of a job whose step panicked.
 const INTERNAL_ERROR: &str = "Internal error";
+/// A cancelled job whose old edition could not be put back: the job and
+/// the old edition at `.replaced-<id>` are kept.
+const CANCEL_KEPT_OLD: &str = "Cancelled, but the old charts could not be put back: \
+     a folder with their name is in the way. Move it, then tap Discard.";
 /// A job stopped inside its swap: the old edition was put back at start.
 const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
 /// Ending of a discarded job's folder (`.download-<id>.gone`) waiting to
@@ -410,6 +421,10 @@ pub(crate) struct Downloads {
     later: Mutex<Vec<Vec<PathBuf>>>,
     /// Test hook: `OpenHooks::before_download_discard`.
     before_discard: Option<InstallPause>,
+    /// A network call a person started (size check, Download, Refresh
+    /// list, Check for updates) is running. One at a time: they run on
+    /// the app's shared worker threads, which also draw the chart.
+    net_busy: AtomicBool,
     /// The threads that deal with discarded jobs' folders (finished ones
     /// are dropped as new ones start).
     discards: Mutex<Vec<JoinHandle<()>>>,
@@ -459,7 +474,21 @@ impl Downloads {
             later: Mutex::new(later),
             before_discard: hooks.before_download_discard.clone(),
             discards: Mutex::new(Vec::new()),
+            net_busy: AtomicBool::new(false),
         }
+    }
+
+    /// Take the one slot for a user-started network call, or `Busy`.
+    /// The slot is free again when the guard drops (also on a panic).
+    fn net_slot(&self) -> Result<NetSlot<'_>> {
+        if self
+            .net_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(EngineError::Busy(ONE_AT_A_TIME.into()));
+        }
+        Ok(NetSlot(&self.net_busy))
     }
 
     /// The commit test hook's answer at `step`.
@@ -610,6 +639,15 @@ impl Downloads {
     /// The job's file as it is now.
     fn snapshot(&self, id: &str) -> Option<JobFile> {
         lock(&self.state).job(id).and_then(|j| j.file.clone())
+    }
+}
+
+/// Holds `Downloads::net_busy` while a user-started network call runs.
+struct NetSlot<'a>(&'a AtomicBool);
+
+impl Drop for NetSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -797,10 +835,13 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
                 // A failure stays a failure. Anything else waits for the
                 // user's tap. A job stopped in its commit before anything
                 // moved goes back to paused too: its archive is whole.
-                // A job paused for room still needs it.
+                // A job paused for room still needs it; one waiting for
+                // Wi-Fi still waits (the row says to tap Resume on Wi-Fi).
                 None if matches!(
                     f.phase,
-                    JobPhase::Failed(_) | JobPhase::Paused(PauseWhy::NoRoom)
+                    JobPhase::Failed(_)
+                        | JobPhase::Paused(PauseWhy::NoRoom)
+                        | JobPhase::Paused(PauseWhy::Metered)
                 ) => {}
                 None => f.phase = JobPhase::Paused(PauseWhy::Restarted),
             }
@@ -1050,9 +1091,11 @@ impl Engine {
 
     /// Fetch the newest source list (network; a person tapped "Refresh
     /// list"). `true` when it was newer and is now used. A broken list is
-    /// `BadFile` and the old list stays.
+    /// `BadFile` and the old list stays. `Busy` while another
+    /// user-started network call runs.
     pub fn refresh_chart_sources(&self) -> Result<bool> {
         let d = &self.inner.downloads;
+        let _slot = d.net_slot()?;
         let url = lock(&d.list_url).clone();
         let text = d.client.get_text(&url, MAX_LIST_BYTES).map_err(net_error)?;
         sources::accept_newer(&d.data_dir, &text).map_err(|e| match e {
@@ -1113,6 +1156,8 @@ impl Engine {
     /// The size check before a download (network: one HEAD, and for an
     /// archive a few range requests for its header). A header that breaks
     /// a limit is `BadArchive`, before any byte of the pack is downloaded.
+    /// While another user-started network call runs (a check, Download,
+    /// Refresh list or Check for updates) it is refused with `Busy`.
     pub fn check_pack(&self, source_id: &str, pack_id: &str) -> Result<PackCheck> {
         self.check_pack_full(source_id, pack_id).map(|c| c.0)
     }
@@ -1126,7 +1171,10 @@ impl Engine {
         let (src, pack) = self.find_pack(source_id, pack_id)?;
         let dest_name = folder_name(&src, &pack)?;
         let d = &self.inner.downloads;
-        let (remote, unpacked_bytes) = d.check_remote(&src, &pack)?;
+        let (remote, unpacked_bytes) = {
+            let _slot = d.net_slot()?;
+            d.check_remote(&src, &pack)?
+        };
         let free_bytes = d.free_bytes(&lib)?;
         let need = need_bytes(remote.length, unpacked_bytes, src.archive);
         let replaces = fs::symlink_metadata(lib.join(&dest_name))
@@ -1147,7 +1195,8 @@ impl Engine {
     /// Check the pack and queue its download; returns the job id at once
     /// (the transfer runs on the download thread). Refused with `NoRoom`
     /// when it does not fit. A pack already in the list, not finished,
-    /// is refused with `Busy`.
+    /// is refused with `Busy`, as is any Download while another
+    /// user-started network call runs (its size check is one).
     ///
     /// `metered`: the user agreed to download on mobile data. A first
     /// download may; an update of an installed pack is refused with
@@ -1472,9 +1521,10 @@ impl Engine {
     /// "Check for updates" (network: one HEAD per installed pack still in
     /// the source list). A pack is newer when the server's ETag,
     /// Last-Modified or length differs from its folder's record. Nothing
-    /// is downloaded.
+    /// is downloaded. `Busy` while another user-started network call runs.
     pub fn check_updates(&self) -> Result<Vec<PackUpdate>> {
         let d = &self.inner.downloads;
+        let _slot = d.net_slot()?;
         let mut out = Vec::new();
         for p in self.installed_packs() {
             let failed = |pack, why: String| PackUpdate {
@@ -1665,6 +1715,13 @@ fn run_job(d: &Downloads, inner: &Inner, id: &str) {
             file,
         }
     };
+    // An old edition a failed try left at `.replaced-<id>` goes back
+    // first, so its charts stay in use while this run downloads. The
+    // first scan deletes folders named at open: let it end first.
+    inner.wait_first_scan();
+    if put_back_old(inner, &run.lib, &run.file, id).renamed {
+        inner.rescan_library();
+    }
     d.set_phase(inner, id, JobPhase::Downloading);
     let steps = [step_download, step_unpack, step_commit];
     for step in steps {
@@ -1696,6 +1753,16 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
         }
         Some(StopFor::Metered) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::Metered)),
         Some(StopFor::Cancel) => {
+            // The job folder holds the only record of an old edition left
+            // aside: it goes only once that edition is back or superseded.
+            let back = put_back_old(inner, &run.lib, &run.file, id);
+            if back.renamed {
+                inner.rescan_library();
+            }
+            if !back.done {
+                d.set_phase(inner, id, JobPhase::Failed(CANCEL_KEPT_OLD.into()));
+                return;
+            }
             remove_dir(&run.dir);
             let gone = {
                 let mut st = lock(&d.state);

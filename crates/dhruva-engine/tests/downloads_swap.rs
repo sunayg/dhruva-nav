@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dhruva_core::LatLon;
 use dhruva_engine::downloads::{CommitStep, JobPhase, PauseWhy, StepAction};
-use dhruva_engine::{AnchorState, Engine, EngineError, FixSource, OpenHooks, PositionFix};
+use dhruva_engine::{
+    AnchorState, Engine, EngineError, EngineEvent, FixSource, OpenHooks, PositionFix,
+};
 use dl_support::*;
 
 /// The second edition of the KAP bundle: a.kap kept, b.kap dropped, c.kap
@@ -788,4 +790,86 @@ fn metered_change_pauses_job() {
     e.resume_download(&id, false).unwrap();
     wait_job(&rx, &mut seen, &id, "Done", is_done);
     assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+}
+
+/// An update paused part way (2000 bytes), with the old edition aside at
+/// `.replaced-<id>` as an earlier failed try can leave it, and the
+/// catalog rescanned without it. Then Resume, with the server holding the
+/// download after a few more bytes; returns once the job reports them.
+fn retry_with_old_aside(f: &Fx, foreign: bool) -> (Server, Engine, String, Receiver<EngineEvent>) {
+    let (s, l) = first_then_second(f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    s.cut_plain_get_after(2000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    fs::rename(f.lib.join(BALTIC), f.lib.join(format!(".replaced-{id}"))).unwrap();
+    if foreign {
+        // A folder no download made took the pack's name meanwhile.
+        fs::create_dir(f.lib.join(BALTIC)).unwrap();
+        fs::write(f.lib.join(BALTIC).join("mine.txt"), b"mine").unwrap();
+    }
+    e.set_chart_dirs(Vec::new());
+    assert_eq!(charts_under(&e, &f.lib.join(BALTIC), ChartKind::Bsb), 0);
+    s.stall_next(Some(1000));
+    e.resume_download(&id, false).unwrap();
+    // Progress events are spaced out: read the job instead (bounded).
+    let end = std::time::Instant::now() + WAIT;
+    while job(&e, &id).done_bytes <= 2000 {
+        assert!(std::time::Instant::now() < end, "{:?}", job(&e, &id));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    (s, e, id, rx)
+}
+
+#[test]
+fn old_edition_is_back_while_the_retry_downloads() {
+    let f = fx();
+    let (s, e, id, rx) = retry_with_old_aside(&f, false);
+    // Back in place, and in the catalog, while the new edition downloads.
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert!(!f.lib.join(format!(".replaced-{id}")).exists());
+    assert_old_charts_listed(&e, &f);
+    s.release();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}
+
+#[test]
+fn cancel_during_a_retry_keeps_the_old_edition() {
+    let f = fx();
+    let (s, e, id, rx) = retry_with_old_aside(&f, false);
+    e.cancel_download(&id).unwrap();
+    s.release();
+    let j = wait_job(&rx, &mut Vec::new(), &id, "Failed", |j| {
+        matches!(j.phase, JobPhase::Failed(_))
+    });
+    assert_eq!(j.phase, JobPhase::Failed("Cancelled".into()));
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert_old_charts_listed(&e, &f);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    assert!(e.downloads().is_empty());
+}
+
+#[test]
+fn cancel_keeps_the_job_while_the_old_edition_cannot_go_back() {
+    let f = fx();
+    let (s, e, id, rx) = retry_with_old_aside(&f, true);
+    e.cancel_download(&id).unwrap();
+    s.release();
+    let j = wait_job(&rx, &mut Vec::new(), &id, "Failed", |j| {
+        matches!(j.phase, JobPhase::Failed(_))
+    });
+    assert!(
+        matches!(&j.phase, JobPhase::Failed(m) if m.starts_with("Cancelled, but the old charts")),
+        "{j:?}"
+    );
+    // Nothing is lost: the old edition and the job's record stay.
+    assert_eq!(files_in(&f.lib.join(format!(".replaced-{id}"))), OLD_FILES);
+    assert!(f.lib.join(format!(".download-{id}/job.json")).is_file());
+    assert_eq!(files_in(&f.lib.join(BALTIC)), ["mine.txt"]);
+    assert!(e.downloads().iter().any(|j| j.id == id));
 }

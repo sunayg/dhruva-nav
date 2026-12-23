@@ -1004,3 +1004,97 @@ fn cancel_and_pause_refused_while_installing_mbtiles() {
         &[("baltic-mbtiles.mbtiles", len)],
     );
 }
+
+/// Wait, bounded, until the server has seen `n` requests.
+fn wait_requests(s: &Server, n: u64) {
+    let end = std::time::Instant::now() + WAIT;
+    while s.requests() < n {
+        assert!(
+            std::time::Instant::now() < end,
+            "no request reached the server"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn one_user_network_call_at_a_time() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    e.set_chart_sources_url_for_tests(&s.url("/list.json"));
+    s.stall_next(None);
+    std::thread::scope(|sc| {
+        let first = sc.spawn(|| e.check_pack("osm-kap", "baltic-kap"));
+        wait_requests(&s, 1);
+        // Every other user-started network call is refused at once.
+        let busy = |r: Result<(), EngineError>| {
+            assert!(matches!(r, Err(EngineError::Busy(_))), "{r:?}");
+        };
+        busy(e.check_pack("osm-kap", "baltic-kap").map(|_| ()));
+        busy(e.download_pack("osm-kap", "baltic-kap", false).map(|_| ()));
+        busy(e.refresh_chart_sources().map(|_| ()));
+        busy(e.check_updates().map(|_| ()));
+        assert!(e.downloads().is_empty());
+        s.release();
+        first.join().unwrap().unwrap();
+    });
+    // The slot is free again.
+    e.check_pack("osm-kap", "baltic-kap").unwrap();
+    // Also after an error.
+    s.status("/baltic.7z", 500);
+    assert!(e.check_pack("osm-kap", "baltic-kap").is_err());
+    assert!(matches!(
+        e.check_pack("osm-kap", "baltic-kap"),
+        Err(EngineError::Server(_))
+    ));
+}
+
+#[test]
+fn stalled_server_check_times_out() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    // The test client's bound is 3 s; the per-read timeout is 60 s.
+    let bound = Duration::from_secs(15);
+    // The HEAD stalls before any answer.
+    s.stall_next(None);
+    let t = std::time::Instant::now();
+    let r = e.check_pack("osm-kap", "baltic-kap");
+    assert!(matches!(r, Err(EngineError::NoInternet)), "{r:?}");
+    assert!(t.elapsed() < bound, "{:?}", t.elapsed());
+    s.release();
+    // A range read of the archive's header stalls mid-body.
+    s.stall_next(Some(10));
+    let t = std::time::Instant::now();
+    let r = e.check_pack("osm-kap", "baltic-kap");
+    assert!(matches!(r, Err(EngineError::NoInternet)), "{r:?}");
+    assert!(t.elapsed() < bound, "{:?}", t.elapsed());
+    s.release();
+    e.check_pack("osm-kap", "baltic-kap").unwrap();
+}
+
+#[test]
+fn waiting_for_wifi_survives_a_restart() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let id = {
+        let e = f.open(&l);
+        e.set_metered(true);
+        let rx = e.subscribe();
+        let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+        let j = wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
+            matches!(j.phase, JobPhase::Paused(_))
+        });
+        assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Metered));
+        id
+    };
+    let served = s.bytes_served();
+    let e = f.open(&l);
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Metered));
+    // Nothing starts by itself; Resume on Wi-Fi does.
+    assert_eq!(s.bytes_served(), served);
+    let rx = e.subscribe();
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+}
