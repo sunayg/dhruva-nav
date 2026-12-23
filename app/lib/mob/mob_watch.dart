@@ -82,6 +82,7 @@ class MobWatch extends ChangeNotifier {
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
   StreamSubscription<void>? _recoveredSub;
+  StreamSubscription<AlarmKind>? _stopTapSub;
 
   /// The engine's latest MOB state.
   MobStateDto state = _inactive;
@@ -181,6 +182,9 @@ class MobWatch extends ChangeNotifier {
 
   /// Subscribe to engine events FIRST, then read the state, as the anchor
   /// watch does. Never throws.
+  /// [start] read the engine's MOB state: whether one is active is known.
+  bool stateRead = false;
+
   void start() {
     try {
       _sub = api.events().listen(
@@ -194,6 +198,11 @@ class MobWatch extends ChangeNotifier {
     }
     hub.addListener(_notify);
     _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    // Stop on the MOB alarm notification: the same as the screen's
+    // Silence. The MOB stays active.
+    _stopTapSub = hub.stopTaps.listen((kind) {
+      if (kind == AlarmKind.mob && !_disposed && state.active) silence();
+    });
     _recoveredSub = hub.recovered.listen((_) {
       if (soundError == null || !_soundOn) return;
       soundError = null;
@@ -206,6 +215,7 @@ class MobWatch extends ChangeNotifier {
     }
     try {
       _apply(api.mobState(), heard: true);
+      stateRead = true;
     } catch (e) {
       // The MOB may be active but unseen: say so where the crew will see it.
       debugPrint('MOB watch: could not read the state: $e');
@@ -222,6 +232,7 @@ class MobWatch extends ChangeNotifier {
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
+    _stopTapSub?.cancel();
     _watchdog?.cancel();
     _resound?.cancel();
     _placeNoticeTimer?.cancel();

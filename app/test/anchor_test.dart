@@ -2,7 +2,9 @@
 
 import 'dart:async';
 
-import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
+import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
+import 'package:dhruva/anchor/alarm_service.dart'
+    show fullScreenOffText, notificationsOffText;
 import 'package:dhruva/anchor/anchor_watch.dart'
     show alarmReason, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
@@ -646,6 +648,67 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  // Issue #80: full-screen intents refused (Android 14+).
+  testWidgets('full_screen_off_notice_offers_to_turn_it_on', (tester) async {
+    service.fullScreenWarning = fullScreenOffText;
+    await armed(tester);
+    expect(find.text(fullScreenOffText), findsOneWidget);
+    await tester.tap(find.byKey(const Key('fullScreenTurnOn')));
+    await tester.pumpAndSettle();
+    expect(service.fullScreenSettingsOpened, 1);
+  });
+
+  testWidgets('full_screen_off_alarm_still_sounds_and_notifies', (
+    tester,
+  ) async {
+    service.fullScreenWarning = fullScreenOffText;
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 1);
+    expect(player.playing, isTrue);
+    expect(service.shown.map((s) => s.$1), [AlarmKind.anchor]);
+    expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
+  });
+
+  testWidgets('full_screen_notice_goes_after_resume_once_allowed', (
+    tester,
+  ) async {
+    service.fullScreenWarning = fullScreenOffText;
+    await armed(tester);
+    service.fullScreenWarning = null; // turned on in the system settings
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(fullScreenOffText), findsNothing);
+  });
+
+  testWidgets('notification_stop_tap_stops_the_anchor_alarm', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.playing, isTrue);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1, reason: 'the same path as the Stop button');
+  });
+
+  testWidgets('notification_stop_tap_when_quiet_does_nothing', (tester) async {
+    await armed(tester);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(api.disarms, 0);
   });
 
   testWidgets('engine_events_ending_shows_warning', (tester) async {

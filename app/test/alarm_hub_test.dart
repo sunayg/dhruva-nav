@@ -401,4 +401,93 @@ void main() {
     await hub.showOverLockScreen(AlarmKind.mob, true);
     expect(service.lockScreen, [true]);
   });
+
+  // Issue #80: from Android 14 full-screen intents may be refused. The
+  // alarm notifications must still sound and carry a Stop of their own.
+  test('alarm_notifications_work_without_full_screen', () {
+    for (final kind in AlarmKind.values) {
+      final d = alarmNotificationFor(kind, 'why').details;
+      expect(d.importance, Importance.max, reason: kind.name);
+      expect(d.priority, Priority.max, reason: kind.name);
+      expect(d.category, AndroidNotificationCategory.alarm, reason: kind.name);
+      expect(d.playSound, isTrue, reason: kind.name);
+      expect(d.audioAttributesUsage, AudioAttributesUsage.alarm);
+      expect(d.channelBypassDnd, isTrue, reason: kind.name);
+      expect(d.additionalFlags, [4], reason: 'insistent: ${kind.name}');
+      final stop = d.actions!.single;
+      expect(stop.id, stopActionId);
+      expect(stop.title, 'Stop');
+      expect(stop.showsUserInterface, isTrue, reason: 'opens the alarm');
+      expect(
+        stop.cancelNotification,
+        isFalse,
+        reason: 'a Stop that fails must leave the alarm up',
+      );
+    }
+  });
+
+  test('full_screen_denied_alarm_still_sounds_and_notifies', () async {
+    service.fullScreenWarning = fullScreenOffText;
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    expect(hub.fullScreenWarning, fullScreenOffText);
+    await hub.sound(AlarmKind.anchor, 'drag');
+    await pumpEventQueue();
+    expect(player.plays, 1);
+    expect(player.playing, isTrue);
+    expect(service.shown, [(AlarmKind.anchor, 'drag')]);
+  });
+
+  test('full_screen_check_that_throws_counts_as_off', () async {
+    service.failFullScreenCheck = StateError('no channel');
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(hub.fullScreenWarning, fullScreenOffText);
+  });
+
+  test('recheck_warnings_clears_full_screen_warning', () async {
+    service.fullScreenWarning = fullScreenOffText;
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    var told = 0;
+    hub.addListener(() => told++);
+    service.fullScreenWarning = null; // turned on in the system settings
+    await hub.recheckWarnings();
+    expect(hub.fullScreenWarning, isNull);
+    expect(told, 1);
+  });
+
+  test('recheck_warnings_with_nothing_on_does_nothing', () async {
+    service.fullScreenWarning = fullScreenOffText;
+    await hub.recheckWarnings();
+    expect(hub.fullScreenWarning, isNull);
+  });
+
+  test('open_full_screen_settings_goes_to_the_service', () async {
+    await hub.openFullScreenSettings();
+    expect(service.fullScreenSettingsOpened, 1);
+  });
+
+  test('stop_taps_on_a_notification_reach_the_hub', () async {
+    final taps = <AlarmKind>[];
+    final sub = hub.stopTaps.listen(taps.add);
+    addTearDown(sub.cancel);
+    service.tapStop(AlarmKind.mob);
+    service.tapStop(AlarmKind.anchor);
+    await pumpEventQueue();
+    expect(taps, [AlarmKind.mob, AlarmKind.anchor]);
+  });
+
+  // Issue #79: the platform keeps a copy of what is watched, so it can
+  // sound when the app is gone. At start-up it is told what is on now,
+  // even when nothing is, so an old copy does not raise a false alarm.
+  test('confirm_watching_tells_the_service_even_with_nothing_on', () async {
+    hub.confirmWatching();
+    await pumpEventQueue();
+    expect(service.watching, [<AlarmKind>{}]);
+    hub.setActive(AlarmKind.anchor, true);
+    hub.confirmWatching();
+    await pumpEventQueue();
+    expect(service.watching.last, {AlarmKind.anchor});
+  });
 }

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Android 12 and later. The safety file holds the anchor watch; a restored
+<!-- Android 12 and later. The safety file holds the anchor watch, and
+     dhruva_watch_guard.xml (WatchGuard.kt) what was watched; a restored
      old copy could bring back a stale watch, so it is left out. The main data
      file (dhruva.sqlite) is still backed up. The data folder is
      getApplicationSupportDirectory(), which is getFilesDir(): domain "file". -->
@@ -9,10 +10,12 @@
         <exclude domain="file" path="dhruva-safety.sqlite"/>
         <exclude domain="file" path="dhruva-safety.sqlite-wal"/>
         <exclude domain="file" path="dhruva-safety.sqlite-shm"/>
+        <exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="dhruva-safety.sqlite"/>
         <exclude domain="file" path="dhruva-safety.sqlite-wal"/>
         <exclude domain="file" path="dhruva-safety.sqlite-shm"/>
+        <exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>
     </device-transfer>
 </data-extraction-rules>

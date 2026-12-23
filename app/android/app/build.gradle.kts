@@ -125,6 +125,8 @@ tasks.named("preBuild") { dependsOn(buildRust) }
 dependencies {
     // flutter_local_notifications README, version 23.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // Plain JVM tests of the Kotlin side (src/test): WatchGuardTest.
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.2.0")
     androidTestImplementation("androidx.test:rules:1.2.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.2.0")

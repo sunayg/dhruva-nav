@@ -201,6 +201,11 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      # The Kotlin side's plain JVM tests (android/app/src/test), e.g. the
+      # watch guard that sounds when the app is gone. Reuses the build above.
+      - name: Kotlin unit tests
+        working-directory: app/android
+        run: ./gradlew :app:testDebugUnitTest -Ptarget-platform=android-arm64
 
   app:
     # The one status to wait for. Keep this name; it is what the merge

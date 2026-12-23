@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -46,5 +48,96 @@ void main() {
 
   test('heartbeat_monitor_uses_a_stopwatch_by_default', () {
     expect(HeartbeatMonitor().overdue, isFalse);
+  });
+
+  group('android channel', () {
+    const channel = MethodChannel('org.dhruvanav.dhruva/alarm_volume');
+    late List<MethodCall> calls;
+    Object? Function(MethodCall call)? answer;
+
+    setUp(() {
+      calls = [];
+      answer = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return answer?.call(call);
+          });
+    });
+    tearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    // Issue #80.
+    test('full_screen_allowed_is_no_problem', () async {
+      answer = (_) => true;
+      expect(await AndroidAlarmService().fullScreenProblem(), isNull);
+      expect(calls.single.method, 'canUseFullScreenIntent');
+    });
+
+    test('full_screen_refused_is_a_warning', () async {
+      answer = (_) => false;
+      expect(
+        await AndroidAlarmService().fullScreenProblem(),
+        fullScreenOffText,
+      );
+    });
+
+    test('full_screen_check_that_fails_is_a_warning', () async {
+      answer = (_) => throw PlatformException(code: 'x');
+      expect(
+        await AndroidAlarmService().fullScreenProblem(),
+        fullScreenOffText,
+      );
+    });
+
+    test('open_full_screen_settings_over_channel', () async {
+      await AndroidAlarmService().openFullScreenSettings();
+      expect(calls.single.method, 'openFullScreenIntentSettings');
+    });
+
+    // Issue #79: the copy of what is watched is written even before the
+    // service runs, and cleared by a stop.
+    test('set_watching_writes_the_watch_guard', () async {
+      final s = AndroidAlarmService();
+      await s.setWatching({AlarmKind.mob, AlarmKind.anchor});
+      await s.setWatching({});
+      expect(calls.map((c) => c.method), ['setWatchGuard', 'setWatchGuard']);
+      expect(calls[0].arguments, ['anchor', 'mob']);
+      expect(calls[1].arguments, isEmpty);
+    });
+
+    test('stop_clears_the_watch_guard', () async {
+      await AndroidAlarmService().stop();
+      expect(calls.first.method, 'setWatchGuard');
+      expect(calls.first.arguments, isEmpty);
+    });
+
+    test('watch_guard_that_fails_does_not_throw', () async {
+      answer = (_) => throw PlatformException(code: 'x');
+      await AndroidAlarmService().setWatching({AlarmKind.anchor});
+    });
+  });
+
+  test('stop_tap_kind_reads_the_alarm_notification_ids', () {
+    NotificationResponse tap(int? id, String? action) => NotificationResponse(
+      notificationResponseType: action == null
+          ? NotificationResponseType.selectedNotification
+          : NotificationResponseType.selectedNotificationAction,
+      id: id,
+      actionId: action,
+    );
+    expect(
+      stopTapKind(tap(alarmNotificationFor(AlarmKind.anchor, '').id, 'stop')),
+      AlarmKind.anchor,
+    );
+    expect(
+      stopTapKind(tap(alarmNotificationFor(AlarmKind.mob, '').id, 'stop')),
+      AlarmKind.mob,
+    );
+    expect(stopTapKind(tap(4101, null)), isNull, reason: 'a tap, not Stop');
+    expect(stopTapKind(tap(4100, 'stop')), isNull);
+    expect(stopTapKind(tap(null, 'stop')), isNull);
   });
 }

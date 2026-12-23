@@ -22,7 +22,11 @@ pluginManagement {
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
     id("com.android.application") version "9.3.1" apply false
+    id("com.android.test") version "9.3.1" apply false
     id("org.jetbrains.kotlin.android") version "2.4.20" apply false
 }
 
 include(":app")
+// The anchor watch's kill and restart check on a real device
+// (scripts/alarm_device_test.sh): a test APK in its own process.
+include(":devicetest")

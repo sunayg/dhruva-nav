@@ -114,6 +114,7 @@ class AnchorWatch extends ChangeNotifier {
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
   StreamSubscription<void>? _recoveredSub;
+  StreamSubscription<AlarmKind>? _stopTapSub;
 
   /// The engine's latest anchor state.
   AnchorStateDto state = _disarmed;
@@ -163,6 +164,12 @@ class AnchorWatch extends ChangeNotifier {
 
   /// Why the alarm sound cannot play (no sound player), or null.
   String? get soundPlayerWarning => hub.soundPlayerWarning;
+
+  /// Why the alarm cannot fill the lock screen, or null.
+  String? get fullScreenWarning => hub.fullScreenWarning;
+
+  /// Open the system page that allows the full-screen alarm.
+  Future<void> openFullScreenSettings() => hub.openFullScreenSettings();
 
   /// Shown after Stop alarm: the watch is off, offer to re-arm.
   bool offerRearm = false;
@@ -240,6 +247,9 @@ class AnchorWatch extends ChangeNotifier {
   ///
   /// Never throws: any engine failure (a BridgeError, or a Rust panic) is
   /// told on the chart instead.
+  /// [start] read the engine's anchor state: whether it is armed is known.
+  bool stateRead = false;
+
   void start() {
     try {
       _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
@@ -250,6 +260,13 @@ class AnchorWatch extends ChangeNotifier {
     }
     hub.addListener(_onHubChanged);
     _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    // Stop on the alarm notification: the same as the screen's Stop. A
+    // tap on a notification left from an alarm already stopped does
+    // nothing (it must not disarm a quiet watch).
+    _stopTapSub = hub.stopTaps.listen((kind) {
+      if (kind != AlarmKind.anchor || _disposed) return;
+      if (sounding || stopFailed) unawaited(stopAlarm());
+    });
     _recoveredSub = hub.recovered.listen((_) {
       if (soundError == null) return;
       soundError = null;
@@ -262,6 +279,7 @@ class AnchorWatch extends ChangeNotifier {
     }
     try {
       _apply(api.anchorState());
+      stateRead = true;
     } catch (e) {
       final why = 'Could not read the anchor watch: ${_errorText(e)}';
       hub.serviceError = why;
@@ -277,6 +295,7 @@ class AnchorWatch extends ChangeNotifier {
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
+    _stopTapSub?.cancel();
     _resound?.cancel();
     super.dispose();
   }

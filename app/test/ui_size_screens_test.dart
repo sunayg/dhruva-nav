@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/anchor/alarm_service.dart' show fullScreenOffText;
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -262,6 +263,73 @@ void main() {
         }
       }
     });
+  }
+
+  // Issue #80: the "full-screen alarm is off" notice and its button, in
+  // both sizes, in Day and Night (no white at night).
+  for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('full_screen_notice_${size.name}_${mode.name}', (
+        tester,
+      ) async {
+        const white = Color(0xFFFFFFFF);
+        tester.view.physicalSize = const Size(800, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final service = FakeAlarmService()
+          ..fullScreenWarning = fullScreenOffText;
+        api.boat = true;
+        api.fix = const PositionFixDto(
+          pos: LatLonDto(lat: 15, lon: 73.8),
+          sogKn: 0,
+          accuracyM: 5,
+          timeMs: 1766000000000,
+          source: FixSourceDto.device,
+        );
+        await tester.pumpWidget(
+          DhruvaApp(
+            api: api,
+            initialSize: size,
+            initialMode: mode,
+            alarmService: service,
+            alarmPlayer: FakeAlarmPlayer(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Anchor'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('dropAnchorButton')));
+        await tester.pumpAndSettle();
+        final notice = find.byKey(const Key('fullScreenNotice'));
+        expect(notice, findsOneWidget);
+        final button = find.byKey(const Key('fullScreenTurnOn'));
+        final h = tester.getSize(button).height;
+        expect(
+          h,
+          greaterThanOrEqualTo(size == UiSize.compact ? 40 : 48),
+          reason: 'tap target',
+        );
+        expect(tester.getSize(button).width, greaterThanOrEqualTo(40));
+        if (mode == ColourModeDto.night) {
+          for (final t in tester.widgetList<RichText>(
+            find.descendant(of: notice, matching: find.byType(RichText)),
+          )) {
+            expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+          }
+          for (final c in tester.widgetList<Container>(
+            find.descendant(of: notice, matching: find.byType(Container)),
+          )) {
+            final d = c.decoration;
+            if (d is BoxDecoration) {
+              expect(d.color, isNot(white));
+              expect(d.border?.bottom.color, isNot(white));
+            }
+          }
+        }
+      });
+    }
   }
 
   // The MOB screen and strip, in both sizes and as Linux.
