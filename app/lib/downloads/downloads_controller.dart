@@ -22,6 +22,11 @@ class DownloadsController extends ChangeNotifier {
   final EngineApi api;
   final DateTime Function() _now;
 
+  /// Told at once when a person starts or resumes a job, with the call's
+  /// answer (the job id). The Android service starts from this and from
+  /// nothing else.
+  void Function(Future<String> id)? onUserStart;
+
   /// Per downloading job: the last progress seen and the speed so far.
   final _rates = <String, _Rate>{};
 
@@ -151,12 +156,19 @@ class DownloadsController extends ChangeNotifier {
     String sourceId,
     String packId, {
     required bool metered,
-  }) => api.downloadPack(sourceId, packId, metered: metered);
+  }) {
+    final f = api.downloadPack(sourceId, packId, metered: metered);
+    onUserStart?.call(f);
+    return f;
+  }
 
   Future<void> pause(String id) => api.pauseDownload(id);
 
-  Future<void> resume(String id, {required bool metered}) =>
-      api.resumeDownload(id, metered: metered);
+  Future<void> resume(String id, {required bool metered}) {
+    final f = api.resumeDownload(id, metered: metered);
+    onUserStart?.call(f.then((_) => id));
+    return f;
+  }
 
   /// Cancel, discard or remove a job. Once the engine has done it the job
   /// is gone from [jobs] and its later events are ignored.

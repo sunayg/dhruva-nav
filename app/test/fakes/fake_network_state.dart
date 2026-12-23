@@ -25,6 +25,12 @@ class FakeNetworkState implements NetworkState {
     _held = null;
   }
 
+  /// True when the fake cannot tell (Linux without NetworkManager).
+  bool unknownNetwork = false;
+
+  @override
+  Future<bool> unknown() async => unknownNetwork;
+
   @override
   Stream<bool> get meteredChanges => _changes.stream;
 

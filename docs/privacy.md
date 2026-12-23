@@ -87,6 +87,8 @@ policies.
 - **Internet, and foreground service of type data sync.** For the chart
   downloader only, as above. The data sync service lets a download carry
   on with the screen off, and shows a notification while it runs.
+- **Network state.** To tell Wi-Fi from mobile data, so updates wait for
+  Wi-Fi.
 
 Dhruva does not ask for background location, "All files access",
 contacts, camera, microphone, photos or SMS.

@@ -982,4 +982,94 @@ void main() {
       }
     }
   });
+
+  group('linux', () {
+    testWidgets('unknown_network_holds_updates', (tester) async {
+      api.installed = [
+        installed(
+          'north-sea-kap',
+          folder: '/c/OpenSeaMap North Sea',
+          edition: '2026-01-02',
+        ),
+      ];
+      api.updates = [
+        PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
+      ];
+      network = FakeNetworkState()..unknownNetwork = true;
+      await pumpUpdates(
+        tester,
+        mode: ColourModeDto.day,
+        density: UiDensity.compact,
+        linux: true,
+      );
+      await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+      await settle(tester);
+      final key = find.byKey(const Key('update_north-sea-kap'));
+      expect(tester.widget<FilledButton>(key).onPressed, isNull);
+      expect(find.text('Update on Wi-Fi'), findsOneWidget);
+      expect(find.byKey(const Key('wifiUnknownNotice')), findsOneWidget);
+      expect(find.byKey(const Key('wifiOnlyNotice')), findsNothing);
+    });
+
+    testWidgets('settings_lists_downloaded_sets_on_linux', (tester) async {
+      linuxIf(true);
+      api.sets = [
+        LibrarySetDto(
+          path: '/data/Charts/OpenSeaMap Baltic',
+          name: 'OpenSeaMap Baltic',
+          bytes: mb(1600),
+          source: 'download:osm-kap/baltic-kap',
+        ),
+        LibrarySetDto(
+          path: '/data/Charts/My charts',
+          name: 'My charts',
+          bytes: mb(20),
+          source: null,
+        ),
+      ];
+      final watch = AnchorWatch(
+        api: api,
+        hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
+      )..start();
+      addTearDown(watch.dispose);
+      sizeView(tester, const Size(800, 2400));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day, density: UiDensity.compact),
+          home: SettingsScreen(
+            api: api,
+            watch: watch,
+            mode: ValueNotifier(ColourModeDto.day),
+            onModeChanged: (_) {},
+            size: ValueNotifier(UiSize.auto),
+            onSizeChanged: (_) {},
+            mapCentre: () => const LatLng(60, 20),
+            platform: FakeSettingsPlatform(),
+            downloads: controller,
+            network: network,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('OpenSeaMap Baltic'), findsOneWidget);
+      expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
+      expect(find.text('My charts'), findsOneWidget);
+      // A download updates; a plain folder has nothing to update here.
+      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
+      expect(find.byKey(const Key('updateSet1')), findsNothing);
+      expect(find.byKey(const Key('removeSet1')), findsOneWidget);
+      expect(find.text('No chart folders yet.'), findsNothing);
+      final update = find.byKey(const Key('updateSet0'));
+      expect(
+        tester.getSize(update).height,
+        greaterThanOrEqualTo(
+          DhruvaSizes.forDensity(UiDensity.compact).tapFloor,
+        ),
+      );
+      await tester.tap(update);
+      await tester.pumpAndSettle();
+      expect(find.byType(UpdatesScreen), findsOneWidget);
+    });
+  });
 }

@@ -1,5 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Device GPS for the boat position. No INTERNET: the app is offline. -->
+    <!-- Chart downloads (Get charts) are the only use of the network, and
+         only after a tap. Alarms, the chart and routes never need it.
+         ACCESS_NETWORK_STATE tells Wi-Fi from mobile data, so updates wait
+         for Wi-Fi. FOREGROUND_SERVICE_DATA_SYNC is for the download
+         service below. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Device GPS for the boat position. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Anchor alarm (Task 13). The watch runs as a location foreground
@@ -85,6 +93,12 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="location"
+            android:exported="false" />
+        <!-- Keeps a chart download running while the app is in the
+             background. Started only by a tap in the app. -->
+        <service
+            android:name=".ChartDownloadService"
+            android:foregroundServiceType="dataSync"
             android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

@@ -98,7 +98,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
     }
   }
 
-  Future<void> _start({required bool metered}) async {
+  Future<void> _start({required bool metered, bool wait = false}) async {
     final c = _checks[_form]?.dto;
     if (c == null || !c.fits || _starting) return;
     final replaces = c.replaces;
@@ -118,6 +118,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _error = null;
     });
     try {
+      // "Wait for Wi-Fi": queue it, and let the engine hold it until the
+      // network is not metered. It is told now, so a late first reading
+      // cannot let the job run on mobile data.
+      if (wait) await widget.controller.api.setMetered(true);
       final id = await widget.controller.start(
         _chosen.source.id,
         _chosen.pack.id,
@@ -335,7 +339,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       key: const Key('waitForWifiButton'),
                       label: 'Wait for Wi-Fi',
                       filled: false,
-                      onPressed: () => Navigator.of(context).maybePop(),
+                      onPressed: canStart
+                          ? () => _start(metered: false, wait: true)
+                          : null,
                     ),
                   ] else ...[
                     downloadButton(

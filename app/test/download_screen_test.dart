@@ -238,16 +238,22 @@ void main() {
             );
           });
 
-          testWidgets('metered_wait_for_wifi_starts_nothing_$where', (
+          testWidgets('metered_wait_for_wifi_queues_for_the_engine_$where', (
             tester,
           ) async {
             network = FakeNetworkState(true);
             await pump(tester, density: density, linux: linux);
             await tester.tap(find.byKey(const Key('waitForWifiButton')));
             await tester.pumpAndSettle();
+            // Queued as a normal job, after telling the engine the network
+            // is metered: the engine pauses it for Wi-Fi, not this screen.
+            final calls = api.downloadCalls;
+            expect(calls.where((c) => c.startsWith('downloadPack')), [
+              'downloadPack osm-kap baltic-kap metered=false',
+            ]);
             expect(
-              api.downloadCalls.where((c) => c.startsWith('downloadPack')),
-              isEmpty,
+              calls.indexOf('setMetered true'),
+              lessThan(calls.indexWhere((c) => c.startsWith('downloadPack'))),
             );
           });
 

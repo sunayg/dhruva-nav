@@ -162,6 +162,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Android: the Charts folder and imports instead of "Add folder".
   bool get _android => _platform.isAndroid && widget.chartImport != null;
 
+  /// The sets in the app's Charts folder are listed on Android, and on
+  /// Linux too once downloads can fill it.
+  bool get _listsSets => _android || widget.downloads != null;
+
   @override
   void initState() {
     super.initState();
@@ -173,7 +177,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _errors = _api.chartErrors();
         _chartCount = _countCharts();
       });
-      if (_android) unawaited(_loadSets());
+      if (_listsSets) unawaited(_loadSets());
     });
     _dirs = _api.chartDirs();
     _errors = _api.chartErrors();
@@ -199,6 +203,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       c.addListener(_importChanged);
       unawaited(_loadSets());
       unawaited(_loadLibraryDir());
+    } else if (_listsSets) {
+      unawaited(_loadSets());
     }
   }
 
@@ -695,7 +701,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Align(alignment: Alignment.centerLeft, child: _getChartsButton()),
         const SizedBox(height: 8),
       ],
-      if (_dirs.isEmpty)
+      if (_dirs.isEmpty && _sets.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Text(
@@ -703,6 +709,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: theme.textTheme.bodyLarge,
           ),
         ),
+      ..._setRows(theme),
       for (var i = 0; i < _dirs.length; i++)
         ConstrainedBox(
           constraints: BoxConstraints(
@@ -860,6 +867,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (set.source == null) return null;
     final downloaded = _downloadSource(set) != null;
     if (downloaded && widget.downloads == null) return null;
+    // Linux has no folder import to repeat: only a download updates.
+    if (!downloaded && !_android) return null;
     return _smallButton(
       key: Key('updateSet$i'),
       label: 'Update',
@@ -898,6 +907,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Text(label),
           );
   }
+
+  /// One row of the app's Charts folder: a set, with its source line,
+  /// size, Update and Remove. Android and Linux both show these.
+  List<Widget> _setRows(ThemeData theme) => [
+    for (var i = 0; i < _sets.length; i++)
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_sets[i].name, style: theme.textTheme.titleMedium),
+            if (_downloadSource(_sets[i]) case final src?)
+              Text(
+                'Downloaded · ${_sourceNames[src] ?? src}',
+                style: theme.textTheme.bodyLarge,
+              ),
+            Text(
+              formatBytes(_sets[i].bytes.toInt()),
+              style: theme.textTheme.bodyLarge,
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ?_updateButton(i),
+                  _smallButton(
+                    key: Key('removeSet$i'),
+                    label: 'Remove',
+                    onPressed: () => _removeSet(_sets[i]),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+  ];
 
   List<Widget> _androidFolders(ThemeData theme) {
     final c = widget.chartImport!;
@@ -974,27 +1022,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: theme.textTheme.bodyLarge,
           ),
         ),
-      for (var i = 0; i < _sets.length; i++)
-        row([
-          Text(_sets[i].name, style: theme.textTheme.titleMedium),
-          if (_downloadSource(_sets[i]) case final src?)
-            Text(
-              'Downloaded · ${_sourceNames[src] ?? src}',
-              style: theme.textTheme.bodyLarge,
-            ),
-          Text(
-            formatBytes(_sets[i].bytes.toInt()),
-            style: theme.textTheme.bodyLarge,
-          ),
-          buttons([
-            ?_updateButton(i),
-            _smallButton(
-              key: Key('removeSet$i'),
-              label: 'Remove',
-              onPressed: () => _removeSet(_sets[i]),
-            ),
-          ]),
-        ]),
+      ..._setRows(theme),
       for (var i = 0; i < old.length; i++)
         row([
           Text('No access to ${old[i]}', style: theme.textTheme.titleMedium),

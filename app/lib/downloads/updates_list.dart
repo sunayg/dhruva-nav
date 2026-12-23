@@ -21,6 +21,10 @@ const wifiOnlyLine =
     'You are on mobile data. Updates download on Wi-Fi only. Your current '
     'charts keep working.';
 
+const unknownLine =
+    'Dhruva cannot tell if this network uses mobile data, so updates wait '
+    'for one it knows is Wi-Fi. Your current charts keep working.';
+
 /// Open the updates of downloaded packs over the current page.
 Future<void> openUpdates(
   BuildContext context, {
@@ -63,6 +67,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
 
   /// Null until the network has answered: no Update until then.
   bool? _metered;
+
+  /// The network cannot say whether it is metered (Linux without
+  /// NetworkManager): updates wait, as on mobile data.
+  bool? _unknown;
   StreamSubscription<bool>? _netSub;
 
   /// Packs whose update was queued here.
@@ -75,6 +83,11 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     unawaited(
       widget.network.metered().then((m) {
         if (mounted) setState(() => _metered = m);
+      }),
+    );
+    unawaited(
+      widget.network.unknown().then((u) {
+        if (mounted) setState(() => _unknown = u);
       }),
     );
     _netSub = widget.network.meteredChanges.listen((m) {
@@ -136,7 +149,13 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   Future<void> _update(InstalledPackDto p) async {
     setState(() => _error = null);
     try {
-      await widget.controller.start(p.sourceId, p.packId, metered: false);
+      // Asked as metered when the network is (or may be): the engine then
+      // refuses an update, which is its rule, not this screen's.
+      await widget.controller.start(
+        p.sourceId,
+        p.packId,
+        metered: _metered != false || _unknown != false,
+      );
       if (mounted) setState(() => _started.add('${p.sourceId}/${p.packId}'));
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = errorText(e));
@@ -215,7 +234,9 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       else
         for (final u in found) _updateRow(context, u),
       if (_metered == true && (found?.any((u) => u.newer) ?? false))
-        const Notice(key: Key('wifiOnlyNotice'), child: Text(wifiOnlyLine)),
+        const Notice(key: Key('wifiOnlyNotice'), child: Text(wifiOnlyLine))
+      else if (_unknown == true && (found?.any((u) => u.newer) ?? false))
+        const Notice(key: Key('wifiUnknownNotice'), child: Text(unknownLine)),
       Padding(
         padding: EdgeInsets.only(top: sizes.gapSmall),
         child: Text(
@@ -268,8 +289,12 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       action = downloadButton(
         context,
         key: Key('update_${p.packId}'),
-        label: _metered == true ? 'Update on Wi-Fi' : 'Update · $size',
-        onPressed: _metered == false ? () => _update(p) : null,
+        label: _metered == true || _unknown == true
+            ? 'Update on Wi-Fi'
+            : 'Update · $size',
+        onPressed: _metered == false && _unknown == false
+            ? () => _update(p)
+            : null,
       );
     }
     return _row(context, p, line, action: action);

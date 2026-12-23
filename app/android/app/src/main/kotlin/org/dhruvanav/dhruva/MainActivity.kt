@@ -67,6 +67,7 @@ class MainActivity : FlutterActivity() {
     private var pending: Pending? = null
     private var openFileChannel: MethodChannel? = null
     private var chartImport: ChartImport? = null
+    private var networkInfo: NetworkInfo? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,6 +150,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        // The engine goes with this activity: a download cannot go on, so
+        // its service must not stay up with a notification that lies.
+        ChartDownloadService.listener = null
+        networkInfo?.stop()
+        networkInfo = null
+        if (isFinishing) ChartDownloadService.stop(this)
         chartImport?.dispose()
         // A file nobody took: let go of its descriptor.
         takePending()?.close()
@@ -269,6 +276,46 @@ class MainActivity : FlutterActivity() {
                     else result.error("open_file", failure?.message, failure?.fileName)
                 }
             }.start()
+        }
+        // Used by lib/downloads/download_service.dart: the chart download
+        // service (a notification that keeps the process alive) and the
+        // metered flag. Dart calls start only from a tap.
+        val downloads = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "org.dhruvanav.dhruva/downloads",
+        )
+        val net = NetworkInfo(this)
+        networkInfo = net
+        ChartDownloadService.listener = { method, arg ->
+            runOnUiThread { downloads.invokeMethod(method, arg) }
+        }
+        net.start { metered -> downloads.invokeMethod("meteredChanged", metered) }
+        downloads.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> {
+                        ChartDownloadService.start(this, call.argument<String>("title") ?: "Chart downloads")
+                        result.success(null)
+                    }
+                    "update" -> {
+                        ChartDownloadService.update(
+                            call.argument<String>("title") ?: "Chart downloads",
+                            call.argument<String>("text") ?: "",
+                            call.argument<Int>("percent") ?: -1,
+                        )
+                        result.success(null)
+                    }
+                    "stop" -> {
+                        ChartDownloadService.stop(this)
+                        result.success(null)
+                    }
+                    "isMetered" -> result.success(net.isMetered())
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                // For example Android refusing a service start.
+                result.error("downloads", e.message, null)
+            }
         }
         // Used by lib/anchor/alarm_service.dart: the anchor alarm plays on
         // the alarm stream at full volume, puts the volume back after Stop,

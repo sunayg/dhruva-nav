@@ -14,6 +14,9 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
+import 'downloads/download_service.dart';
+import 'downloads/downloads_controller.dart';
+import 'downloads/network_state.dart';
 import 'gpx/gpx_actions.dart';
 import 'settings/chart_import_controller.dart';
 import 'settings/chart_import_platform.dart';
@@ -91,6 +94,8 @@ typedef _Started = ({
   TidePrefsController tidePrefs,
   Stream<OpenedFile> openedGpx,
   ChartImportController chartImport,
+  DownloadsController downloads,
+  NetworkState network,
 });
 
 Future<_Started> _openEngine() async {
@@ -108,6 +113,9 @@ Future<_Started> _openEngine() async {
     } catch (e) {
       debugPrint('Dhruva: no Charts folders: $e');
     }
+  } else if (Platform.isLinux) {
+    // Downloads go to <dataDir>/Charts.
+    libraryDirs = linuxLibraryDirs(dataDir);
   }
   final api = await BridgeEngineApi.open(
     dataDir: dataDir,
@@ -147,6 +155,18 @@ Future<_Started> _openEngine() async {
     initial: await FileTidePrefsStore.load(Directory(dataDir)),
     store: FileTidePrefsStore(Directory(dataDir)),
   );
+  // Android: the download service and the system's metered flag. Linux:
+  // no service; NetworkManager's flag when it can say.
+  final channel = Platform.isAndroid ? DownloadChannel() : null;
+  final network = channel != null
+      ? AndroidNetworkState(channel)
+      : Platform.isLinux
+      ? LinuxNetworkState()
+      : const DefaultNetworkState();
+  final downloads = DownloadsController(api: api);
+  // Lives as long as the app; it listens to the controller.
+  DownloadService(controller: downloads, api: api, channel: channel);
+  NetworkEngineLink(network: network, api: api).start();
   return (
     api: api,
     gps: gps,
@@ -157,6 +177,8 @@ Future<_Started> _openEngine() async {
     tidePrefs: tidePrefs,
     openedGpx: opened.files,
     chartImport: ChartImportController(api: api, platform: importPlatform),
+    downloads: downloads,
+    network: network,
   );
 }
 
@@ -190,6 +212,8 @@ class _BootAppState extends State<BootApp> {
           tidePrefs: started.tidePrefs,
           openedGpx: started.openedGpx,
           chartImport: started.chartImport,
+          downloads: started.downloads,
+          networkState: started.network,
         );
       }
       return MaterialApp(
