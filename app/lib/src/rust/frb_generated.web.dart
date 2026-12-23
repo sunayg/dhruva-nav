@@ -135,6 +135,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobStateDto dco_decode_box_autoadd_mob_state_dto(dynamic raw);
 
   @protected
+  NoRoomDto dco_decode_box_autoadd_no_room_dto(dynamic raw);
+
+  @protected
   PackBoxDto dco_decode_box_autoadd_pack_box_dto(dynamic raw);
 
   @protected
@@ -423,6 +426,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ModelInfoDto dco_decode_model_info_dto(dynamic raw);
 
   @protected
+  NoRoomDto dco_decode_no_room_dto(dynamic raw);
+
+  @protected
   ObjectAttributeDto dco_decode_object_attribute_dto(dynamic raw);
 
   @protected
@@ -488,6 +494,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobStateDto? dco_decode_opt_box_autoadd_mob_state_dto(dynamic raw);
+
+  @protected
+  NoRoomDto? dco_decode_opt_box_autoadd_no_room_dto(dynamic raw);
 
   @protected
   PackBoxDto? dco_decode_opt_box_autoadd_pack_box_dto(dynamic raw);
@@ -771,6 +780,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobStateDto sse_decode_box_autoadd_mob_state_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  NoRoomDto sse_decode_box_autoadd_no_room_dto(SseDeserializer deserializer);
 
   @protected
   PackBoxDto sse_decode_box_autoadd_pack_box_dto(SseDeserializer deserializer);
@@ -1131,6 +1143,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ModelInfoDto sse_decode_model_info_dto(SseDeserializer deserializer);
 
   @protected
+  NoRoomDto sse_decode_no_room_dto(SseDeserializer deserializer);
+
+  @protected
   ObjectAttributeDto sse_decode_object_attribute_dto(
     SseDeserializer deserializer,
   );
@@ -1222,6 +1237,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobStateDto? sse_decode_opt_box_autoadd_mob_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  NoRoomDto? sse_decode_opt_box_autoadd_no_room_dto(
     SseDeserializer deserializer,
   );
 
@@ -1568,6 +1588,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_mob_state_dto(
     MobStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_no_room_dto(
+    NoRoomDto self,
     SseSerializer serializer,
   );
 
@@ -2052,6 +2078,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_model_info_dto(ModelInfoDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_no_room_dto(NoRoomDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_object_attribute_dto(
     ObjectAttributeDto self,
     SseSerializer serializer,
@@ -2162,6 +2191,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_mob_state_dto(
     MobStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_no_room_dto(
+    NoRoomDto? self,
     SseSerializer serializer,
   );
 

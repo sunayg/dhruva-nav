@@ -26,7 +26,9 @@ pub use data_slot::DataStoreError;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
-pub use downloads::{DoneCounts, DownloadJob, InstalledPack, JobPhase, PackCheck, PauseWhy};
+pub use downloads::{
+    DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
+};
 pub use engine::{
     CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
     EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,

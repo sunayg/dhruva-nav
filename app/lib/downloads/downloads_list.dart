@@ -27,6 +27,17 @@ String pauseLine(PauseWhyDto? why) => switch (why) {
   PauseWhyDto.noRoom => 'Not enough space',
 };
 
+/// A job paused for room: how much more space it needs (the need less
+/// the free space at the pause, at least 1 MB), as mock D2 says it.
+String noRoomLine(NoRoomDto? room) {
+  if (room == null || room.needBytes <= room.freeBytes) {
+    return 'The download is kept.';
+  }
+  final short = (room.needBytes - room.freeBytes).toInt();
+  return 'Needs ${formatBytes(short < 1000000 ? 1000000 : short)} more. '
+      'The download is kept.';
+}
+
 class DownloadsList extends StatefulWidget {
   const DownloadsList({
     super.key,
@@ -250,7 +261,7 @@ class _DownloadsListState extends State<DownloadsList> {
         if (t != null) right = formatTimeLeft(t);
       case JobPhaseDto.paused:
         left = noRoom
-            ? 'The download is kept.'
+            ? noRoomLine(j.noRoom)
             : '${bytesOf(done, total)} · ${pauseLine(j.pauseWhy)}';
       case JobPhaseDto.failed:
         left = j.failedWhy ?? 'The download failed.';

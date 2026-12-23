@@ -5513,6 +5513,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  NoRoomDto dco_decode_box_autoadd_no_room_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_no_room_dto(raw);
+  }
+
+  @protected
   PackBoxDto dco_decode_box_autoadd_pack_box_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_pack_box_dto(raw);
@@ -5763,8 +5769,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -5776,6 +5782,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       doneBytes: dco_decode_u_64(arr[7]),
       totalBytes: dco_decode_u_64(arr[8]),
       counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[9]),
+      noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[10]),
     );
   }
 
@@ -6424,6 +6431,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  NoRoomDto dco_decode_no_room_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return NoRoomDto(
+      needBytes: dco_decode_u_64(arr[0]),
+      freeBytes: dco_decode_u_64(arr[1]),
+    );
+  }
+
+  @protected
   ObjectAttributeDto dco_decode_object_attribute_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -6567,6 +6586,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobStateDto? dco_decode_opt_box_autoadd_mob_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_mob_state_dto(raw);
+  }
+
+  @protected
+  NoRoomDto? dco_decode_opt_box_autoadd_no_room_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_no_room_dto(raw);
   }
 
   @protected
@@ -7391,6 +7416,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  NoRoomDto sse_decode_box_autoadd_no_room_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_no_room_dto(deserializer));
+  }
+
+  @protected
   PackBoxDto sse_decode_box_autoadd_pack_box_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_pack_box_dto(deserializer));
@@ -7680,6 +7711,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_doneBytes = sse_decode_u_64(deserializer);
     var var_totalBytes = sse_decode_u_64(deserializer);
     var var_counts = sse_decode_opt_box_autoadd_done_counts_dto(deserializer);
+    var var_noRoom = sse_decode_opt_box_autoadd_no_room_dto(deserializer);
     return DownloadJobDto(
       id: var_id,
       sourceId: var_sourceId,
@@ -7691,6 +7723,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       doneBytes: var_doneBytes,
       totalBytes: var_totalBytes,
       counts: var_counts,
+      noRoom: var_noRoom,
     );
   }
 
@@ -8625,6 +8658,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  NoRoomDto sse_decode_no_room_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_needBytes = sse_decode_u_64(deserializer);
+    var var_freeBytes = sse_decode_u_64(deserializer);
+    return NoRoomDto(needBytes: var_needBytes, freeBytes: var_freeBytes);
+  }
+
+  @protected
   ObjectAttributeDto sse_decode_object_attribute_dto(
     SseDeserializer deserializer,
   ) {
@@ -8882,6 +8923,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_mob_state_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  NoRoomDto? sse_decode_opt_box_autoadd_no_room_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_no_room_dto(deserializer));
     } else {
       return null;
     }
@@ -9870,6 +9924,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_no_room_dto(
+    NoRoomDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_no_room_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_pack_box_dto(
     PackBoxDto self,
     SseSerializer serializer,
@@ -10134,6 +10197,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.doneBytes, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_opt_box_autoadd_done_counts_dto(self.counts, serializer);
+    sse_encode_opt_box_autoadd_no_room_dto(self.noRoom, serializer);
   }
 
   @protected
@@ -10907,6 +10971,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_no_room_dto(NoRoomDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.needBytes, serializer);
+    sse_encode_u_64(self.freeBytes, serializer);
+  }
+
+  @protected
   void sse_encode_object_attribute_dto(
     ObjectAttributeDto self,
     SseSerializer serializer,
@@ -11160,6 +11231,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_mob_state_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_no_room_dto(
+    NoRoomDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_no_room_dto(self, serializer);
     }
   }
 

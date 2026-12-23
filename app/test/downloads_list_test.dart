@@ -8,6 +8,7 @@ import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/downloads/download_result.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
+import 'package:dhruva/downloads/downloads_list.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/downloads/updates_list.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -38,6 +39,7 @@ DownloadJobDto job(
   PauseWhyDto? why,
   String? failed,
   DoneCountsDto? counts,
+  NoRoomDto? noRoom,
 }) => DownloadJobDto(
   id: id,
   sourceId: sourceId,
@@ -49,6 +51,7 @@ DownloadJobDto job(
   doneBytes: mb(done),
   totalBytes: mb(total),
   counts: counts,
+  noRoom: noRoom,
 );
 
 DoneCountsDto counts({
@@ -181,6 +184,24 @@ void main() {
     }
   }
 
+  test('no_room_line_is_the_shortfall', () {
+    NoRoomDto r(num need, num free) =>
+        NoRoomDto(needBytes: mb(need), freeBytes: mb(free));
+    expect(
+      noRoomLine(r(2010, 1800)),
+      'Needs 210 MB more. The download is kept.',
+    );
+    expect(
+      noRoomLine(r(5300, 1200)),
+      'Needs 4.1 GB more. The download is kept.',
+    );
+    // Under 1 MB short still says 1 MB.
+    expect(noRoomLine(r(100.2, 100)), 'Needs 1 MB more. The download is kept.');
+    // No figure (an older record), or room now: no number.
+    expect(noRoomLine(null), 'The download is kept.');
+    expect(noRoomLine(r(10, 20)), 'The download is kept.');
+  });
+
   for (final mode in ColourModeDto.values) {
     for (final (density, linux) in variants) {
       final where = '${mode.name}_${density.name}';
@@ -279,6 +300,33 @@ void main() {
           scrollable: find.byType(Scrollable).last,
         );
         expect(find.text('The download is kept.'), findsOneWidget);
+      });
+
+      testWidgets('no_room_says_how_much_$where', (tester) async {
+        api.jobs = [
+          job(
+            'z',
+            JobPhaseDto.paused,
+            name: 'OpenSeaMap Saimaa',
+            done: 316,
+            total: 316,
+            why: PauseWhyDto.noRoom,
+            noRoom: NoRoomDto(needBytes: mb(2010), freeBytes: mb(1800)),
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        expect(find.text('OpenSeaMap Saimaa · not enough space'), findsOne);
+        // What to free: the need less the free space (mock D2).
+        final line = find.text('Needs 210 MB more. The download is kept.');
+        expect(line, findsOneWidget);
+        // Sized as the other rows' lines.
+        final style = tester.widget<Text>(line).style;
+        expect(style, Theme.of(tester.element(line)).textTheme.bodyMedium);
+        expect(find.text('Unpack again'), findsOneWidget);
+        expectTapFloor(tester, density);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byKey(const Key('job_z')));
+        }
       });
 
       testWidgets('failed_names_file_$where', (tester) async {

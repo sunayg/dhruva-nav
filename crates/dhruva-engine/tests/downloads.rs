@@ -576,7 +576,7 @@ fn damaged_archive_fails_and_deletes() {
 #[test]
 fn no_room_during_unpack_keeps_archive() {
     let f = fx();
-    let (s, l, len, _) = kap_fixture(&f);
+    let (s, l, len, kept_bytes) = kap_fixture(&f);
     let e = f.open(&l);
     let rx = e.subscribe();
     let mut seen = Vec::new();
@@ -596,6 +596,29 @@ fn no_room_during_unpack_keeps_archive() {
     });
     assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoRoom));
     assert_eq!(j.done_bytes, len);
+    // The pause says how much room the job needs: nothing left to
+    // download, the kept files and the margin; and the free space then.
+    let room = j.no_room.clone().expect("a NoRoom pause carries the need");
+    assert_eq!(room.free_bytes, 1000);
+    assert_eq!(room.need_bytes, kept_bytes + margin_bytes(kept_bytes));
+    // It is saved: a restart still knows it.
+    drop(e);
+    let e = f.open(&l);
+    let again = job(&e, &id);
+    assert_eq!(again.phase, JobPhase::Paused(PauseWhy::NoRoom));
+    assert_eq!(again.no_room, Some(room));
+    // A record from before the figure was saved still reads.
+    drop(e);
+    let rec = f.lib.join(format!(".download-{id}/job.json"));
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    assert!(v.as_object_mut().unwrap().remove("no_room").is_some());
+    fs::write(&rec, serde_json::to_vec(&v).unwrap()).unwrap();
+    let e = f.open(&l);
+    let old = job(&e, &id);
+    assert_eq!(old.phase, JobPhase::Paused(PauseWhy::NoRoom));
+    assert_eq!(old.no_room, None);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
     let part = f.lib.join(format!(".download-{id}/pack.part"));
     assert_eq!(
         fs::metadata(&part).unwrap().len(),

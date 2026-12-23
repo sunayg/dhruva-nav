@@ -165,6 +165,17 @@ pub struct DownloadJob {
     /// What the pack added, once it is `Done` in this run. `None` before,
     /// and for a job finished by recovery at start.
     pub counts: Option<DoneCounts>,
+    /// Set when the job is paused for room (`Paused(NoRoom)`).
+    pub no_room: Option<NoRoom>,
+}
+
+/// How much room a job paused for space needs, as the size check counts
+/// it: bytes left to download, plus the kept unpacked bytes, plus the
+/// margin. The free space is as it was at the pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoRoom {
+    pub need_bytes: u64,
+    pub free_bytes: u64,
 }
 
 /// What a finished pack put in the Charts folder, from the unpack and the
@@ -229,6 +240,9 @@ struct JobFile {
     /// The user agreed to use mobile data for this (first) download.
     #[serde(default)]
     allow_metered: bool,
+    /// Room needed at the last pause for space (older records lack it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    no_room: Option<NoRoom>,
 }
 
 impl JobFile {
@@ -284,6 +298,11 @@ impl Job {
                 done_bytes: f.record.done_bytes,
                 total_bytes: f.record.length,
                 counts: self.counts.clone(),
+                no_room: if f.phase == JobPhase::Paused(PauseWhy::NoRoom) {
+                    f.no_room
+                } else {
+                    None
+                },
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -297,6 +316,7 @@ impl Job {
                 done_bytes: 0,
                 total_bytes: 0,
                 counts: None,
+                no_room: None,
             },
         }
     }
@@ -756,7 +776,11 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
                 // A failure stays a failure. Anything else waits for the
                 // user's tap. A job stopped in its commit before anything
                 // moved goes back to paused too: its archive is whole.
-                None if matches!(f.phase, JobPhase::Failed(_)) => {}
+                // A job paused for room still needs it.
+                None if matches!(
+                    f.phase,
+                    JobPhase::Failed(_) | JobPhase::Paused(PauseWhy::NoRoom)
+                ) => {}
                 None => f.phase = JobPhase::Paused(PauseWhy::Restarted),
             }
             // Consent to mobile data ends when a job stops.
@@ -1157,6 +1181,7 @@ impl Engine {
             source: src,
             pack,
             allow_metered: metered,
+            no_room: None,
         };
         let made = fs::create_dir_all(&lib)
             .and_then(|_| fs::create_dir(&dir))
@@ -1270,6 +1295,7 @@ impl Engine {
             }
             // Consent to mobile data holds until the job next stops.
             f.allow_metered = metered;
+            f.no_room = None;
             f.phase = JobPhase::Queued;
             let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
@@ -1667,6 +1693,25 @@ fn pause(d: &Downloads, inner: &Inner, id: &str, why: PauseWhy) -> std::result::
     end(d, inner, id, JobPhase::Paused(why))
 }
 
+/// Pause for room, saving how much the job needs and the free space now,
+/// so the user knows how much to free.
+fn pause_no_room(
+    d: &Downloads,
+    inner: &Inner,
+    id: &str,
+    lib: &Path,
+) -> std::result::Result<(), Stop> {
+    let free_bytes = (d.free)(lib).unwrap_or(0);
+    d.update(id, |f| {
+        let left = f.record.length.saturating_sub(f.record.done_bytes);
+        f.no_room = Some(NoRoom {
+            need_bytes: need_bytes(left, f.record.unpacked_bytes, f.source.archive),
+            free_bytes,
+        });
+    });
+    pause(d, inner, id, PauseWhy::NoRoom)
+}
+
 /// Delete the archive and forget its bytes: the next run downloads again.
 fn drop_archive(d: &Downloads, id: &str, run: &Run) {
     let _ = fs::remove_file(run.dir.join(PART_FILE));
@@ -1717,7 +1762,7 @@ fn step_download(
             f.needs_check = false;
         });
         if need_bytes(remote.length, unpacked, f.source.archive) > free {
-            return pause(d, inner, id, PauseWhy::NoRoom);
+            return pause_no_room(d, inner, id, &run.lib);
         }
     }
 
@@ -1766,7 +1811,7 @@ fn step_download(
             d.update(id, |f| f.needs_check = true);
             pause(d, inner, id, PauseWhy::Changed)
         }
-        Err(NetError::Io(e)) if is_full(&e) => pause(d, inner, id, PauseWhy::NoRoom),
+        Err(NetError::Io(e)) if is_full(&e) => pause_no_room(d, inner, id, &run.lib),
         Err(NetError::Io(e)) => fail(d, inner, id, format!("Could not save the download: {e}")),
         Err(e) => fail(d, inner, id, e.to_string()),
     }
@@ -1848,8 +1893,8 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             remove_dir(&run.staging);
             match e {
                 ArchiveError::Stopped => Err(Stop::Stopped),
-                ArchiveError::NoRoom { .. } => pause(d, inner, id, PauseWhy::NoRoom),
-                ArchiveError::Io(e) if is_full(&e) => pause(d, inner, id, PauseWhy::NoRoom),
+                ArchiveError::NoRoom { .. } => pause_no_room(d, inner, id, &run.lib),
+                ArchiveError::Io(e) if is_full(&e) => pause_no_room(d, inner, id, &run.lib),
                 // The archive may be fine: keep it for a retry.
                 ArchiveError::Io(e) => fail(d, inner, id, format!("Could not unpack: {e}")),
                 e @ (ArchiveError::Damaged(_) | ArchiveError::Truncated) => {

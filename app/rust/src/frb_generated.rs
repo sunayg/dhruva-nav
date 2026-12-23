@@ -6905,6 +6905,7 @@ impl SseDecode for crate::api::DownloadJobDto {
         let mut var_doneBytes = <u64>::sse_decode(deserializer);
         let mut var_totalBytes = <u64>::sse_decode(deserializer);
         let mut var_counts = <Option<crate::api::DoneCountsDto>>::sse_decode(deserializer);
+        let mut var_noRoom = <Option<crate::api::NoRoomDto>>::sse_decode(deserializer);
         return crate::api::DownloadJobDto {
             id: var_id,
             source_id: var_sourceId,
@@ -6916,6 +6917,7 @@ impl SseDecode for crate::api::DownloadJobDto {
             done_bytes: var_doneBytes,
             total_bytes: var_totalBytes,
             counts: var_counts,
+            no_room: var_noRoom,
         };
     }
 }
@@ -7899,6 +7901,18 @@ impl SseDecode for crate::api::ModelInfoDto {
     }
 }
 
+impl SseDecode for crate::api::NoRoomDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_needBytes = <u64>::sse_decode(deserializer);
+        let mut var_freeBytes = <u64>::sse_decode(deserializer);
+        return crate::api::NoRoomDto {
+            need_bytes: var_needBytes,
+            free_bytes: var_freeBytes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::ObjectAttributeDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8130,6 +8144,17 @@ impl SseDecode for Option<crate::api::MobStateDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::MobStateDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::NoRoomDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::NoRoomDto>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -9590,6 +9615,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DownloadJobDto {
             self.done_bytes.into_into_dart().into_dart(),
             self.total_bytes.into_into_dart().into_dart(),
             self.counts.into_into_dart().into_dart(),
+            self.no_room.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10197,6 +10223,22 @@ impl flutter_rust_bridge::IntoDart for crate::api::ModelInfoDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::ModelInfoDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::ModelInfoDto> for crate::api::ModelInfoDto {
     fn into_into_dart(self) -> crate::api::ModelInfoDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::NoRoomDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.need_bytes.into_into_dart().into_dart(),
+            self.free_bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::NoRoomDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::NoRoomDto> for crate::api::NoRoomDto {
+    fn into_into_dart(self) -> crate::api::NoRoomDto {
         self
     }
 }
@@ -11229,6 +11271,7 @@ impl SseEncode for crate::api::DownloadJobDto {
         <u64>::sse_encode(self.done_bytes, serializer);
         <u64>::sse_encode(self.total_bytes, serializer);
         <Option<crate::api::DoneCountsDto>>::sse_encode(self.counts, serializer);
+        <Option<crate::api::NoRoomDto>>::sse_encode(self.no_room, serializer);
     }
 }
 
@@ -11994,6 +12037,14 @@ impl SseEncode for crate::api::ModelInfoDto {
     }
 }
 
+impl SseEncode for crate::api::NoRoomDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.need_bytes, serializer);
+        <u64>::sse_encode(self.free_bytes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::ObjectAttributeDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12198,6 +12249,16 @@ impl SseEncode for Option<crate::api::MobStateDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::MobStateDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::NoRoomDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::NoRoomDto>::sse_encode(value, serializer);
         }
     }
 }

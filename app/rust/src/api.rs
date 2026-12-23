@@ -1988,6 +1988,17 @@ pub struct DownloadJobDto {
     pub total_bytes: u64,
     /// What the pack added; set when `phase` is Done in this run.
     pub counts: Option<DoneCountsDto>,
+    /// Set when the job is paused for room: what it needs and the free
+    /// space at the pause.
+    pub no_room: Option<NoRoomDto>,
+}
+
+/// How much room a job paused for space needs: bytes left to download,
+/// plus the kept unpacked bytes, plus the margin; and the free space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRoomDto {
+    pub need_bytes: u64,
+    pub free_bytes: u64,
 }
 
 /// What a finished pack put in the Charts folder.
@@ -2039,6 +2050,10 @@ impl From<DownloadJob> for DownloadJobDto {
             done_bytes: j.done_bytes,
             total_bytes: j.total_bytes,
             counts: j.counts.map(Into::into),
+            no_room: j.no_room.map(|r| NoRoomDto {
+                need_bytes: r.need_bytes,
+                free_bytes: r.free_bytes,
+            }),
         }
     }
 }
@@ -4559,6 +4574,7 @@ mod tests {
             done_bytes: 10,
             total_bytes: 100,
             counts: None,
+            no_room: None,
         }
     }
 
@@ -4586,6 +4602,14 @@ mod tests {
         assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
 
         assert_eq!(j.counts, None);
+        assert_eq!(j.no_room, None);
+        let mut full = job(JobPhase::Paused(PauseWhy::NoRoom));
+        full.no_room = Some(dhruva_engine::NoRoom {
+            need_bytes: 2_000,
+            free_bytes: 500,
+        });
+        let r = DownloadJobDto::from(full).no_room.expect("room carried");
+        assert_eq!((r.need_bytes, r.free_bytes), (2_000, 500));
         let mut done = job(JobPhase::Done);
         done.counts = Some(dhruva_engine::DoneCounts {
             added: 300,
