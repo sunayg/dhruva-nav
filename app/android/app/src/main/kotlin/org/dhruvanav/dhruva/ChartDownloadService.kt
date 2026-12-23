@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -81,6 +82,17 @@ class ChartDownloadService : Service() {
             instance?.refresh()
         }
 
+        /**
+         * Debug builds only, for the device test: the next [onCreate] acts as
+         * if Android refused `startForeground` (as
+         * `ForegroundServiceStartNotAllowedException` would). Ignored in a
+         * release build.
+         */
+        @Volatile var refuseNextStartForTest = false
+
+        /** Debug builds only, for the device test: told "started", "refused" and "destroyed". */
+        @Volatile var testEvents: ((String) -> Unit)? = null
+
         fun stop(context: Context) {
             context.applicationContext.stopService(
                 Intent(context, ChartDownloadService::class.java),
@@ -100,18 +112,47 @@ class ChartDownloadService : Service() {
         )
         // Within seconds of startForegroundService, or Android stops the app.
         val n = build()
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val fakeRefusal = debuggable && refuseNextStartForTest
+        refuseNextStartForTest = false
         val started = startForegroundGuarded(
             start = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    // The type form: API 29. API 34 needs it to match the manifest.
-                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                } else {
-                    startForeground(NOTIFICATION_ID, n)
+                if (fakeRefusal) {
+                    throw IllegalStateException("refused for the device test")
                 }
+                goForeground(n)
             },
-            onRefused = { why -> listener?.invoke("refused", why) },
+            onRefused = { why ->
+                listener?.invoke("refused", why)
+                testEvents?.invoke("refused")
+            },
         )
-        if (!started) stopSelf()
+        if (started) testEvents?.invoke("started") else stopAfterRefusal(n)
+    }
+
+    private fun goForeground(n: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // The type form: API 29. API 34 needs it to match the manifest.
+            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, n)
+        }
+    }
+
+    /**
+     * Stop after a refused start without crashing the app. A service started
+     * with startForegroundService that stops before any startForeground call
+     * makes Android crash the whole process ("did not then call
+     * Service.startForeground"), and with it an armed anchor watch. A refusal
+     * from Android itself clears that debt; a failure before the call does
+     * not. So try once more (a second refusal is ignored), take the
+     * notification down, and stop.
+     */
+    private fun stopAfterRefusal(n: Notification) {
+        startForegroundGuarded(start = { goForeground(n) }, onRefused = {})
+        // STOP_FOREGROUND_REMOVE: API 24.
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -142,6 +183,7 @@ class ChartDownloadService : Service() {
 
     override fun onDestroy() {
         instance = null
+        testEvents?.invoke("destroyed")
         super.onDestroy()
     }
 
