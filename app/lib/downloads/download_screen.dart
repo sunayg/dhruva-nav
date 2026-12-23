@@ -42,16 +42,12 @@ class DownloadScreen extends StatefulWidget {
     required this.controller,
     required this.network,
     required this.region,
-    this.installed = false,
   });
 
   final EngineApi api;
   final DownloadsController controller;
   final NetworkState network;
   final ChartRegion region;
-
-  /// A form of this region is on the device already.
-  final bool installed;
 
   @override
   State<DownloadScreen> createState() => _DownloadScreenState();
@@ -96,7 +92,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
     try {
       final dto = await widget.api.checkPack(f.source.id, f.pack.id);
       if (mounted) setState(() => _checks[i] = _Check.ok(dto));
-    } on BridgeError catch (e) {
+    } catch (e) {
+      // Whatever went wrong, say so: "Checking" must not hang.
       if (mounted) setState(() => _checks[i] = _Check.failed(e));
     }
   }

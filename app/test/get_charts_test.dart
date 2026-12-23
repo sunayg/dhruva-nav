@@ -315,7 +315,14 @@ void main() {
             await tester.tap(find.byKey(const Key('resumep')));
             await tester.pump();
             await tester.tap(find.byKey(const Key('cancelp')));
-            await tester.pump();
+            await tester.pumpAndSettle();
+            expect(find.text('Discard the download?'), findsOneWidget);
+            expect(
+              find.text('342 MB downloaded so far is deleted.'),
+              findsOneWidget,
+            );
+            await tester.tap(find.byKey(const Key('discardConfirmButton')));
+            await tester.pumpAndSettle();
             expect(
               api.downloadCalls,
               contains('resumeDownload p metered=false'),
@@ -720,6 +727,144 @@ void main() {
       }
     }
   }
+
+  group('cancel', () {
+    Future<void> pumpDownloads(WidgetTester tester) =>
+        pump(tester, tab: GetChartsTab.downloads, size: const Size(500, 1400));
+
+    for (final (name, phase, id) in [
+      ('downloading', JobPhaseDto.downloading, 'a'),
+      ('paused', JobPhaseDto.paused, 'p'),
+    ]) {
+      testWidgets('discard_asks_then_row_goes_$name', (tester) async {
+        api.jobs = [job(id, phase), job('z', JobPhaseDto.queued)];
+        await pumpDownloads(tester);
+        expect(find.text('Downloads (2)'), findsOneWidget);
+        await tester.tap(find.byKey(Key('cancel$id')));
+        await tester.pumpAndSettle();
+        expect(find.text('Discard the download?'), findsOneWidget);
+        expect(api.downloadCalls, isNot(contains('cancelDownload $id')));
+        await tester.tap(find.byKey(const Key('discardConfirmButton')));
+        await tester.pumpAndSettle();
+        expect(api.downloadCalls, contains('cancelDownload $id'));
+        expect(find.byKey(Key('job_$id')), findsNothing);
+        expect(find.text('Downloads (1)'), findsOneWidget);
+        // The engine drops the job and says Failed("Cancelled"): the row
+        // does not come back and the count stays.
+        api.emitDownload(job(id, JobPhaseDto.failed, failed: 'Cancelled'));
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(Key('job_$id')), findsNothing);
+        expect(find.text('Cancelled'), findsNothing);
+        expect(find.text('Downloads (1)'), findsOneWidget);
+      });
+
+      testWidgets('keep_leaves_the_download_$name', (tester) async {
+        api.jobs = [job(id, phase)];
+        await pumpDownloads(tester);
+        await tester.tap(find.byKey(Key('cancel$id')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('keepButton')));
+        await tester.pumpAndSettle();
+        expect(
+          api.downloadCalls.where((c) => c.startsWith('cancelDownload')),
+          isEmpty,
+        );
+        expect(find.byKey(Key('job_$id')), findsOneWidget);
+        expect(find.text('Downloads (1)'), findsOneWidget);
+      });
+    }
+
+    testWidgets('remove_a_queued_job_needs_no_question', (tester) async {
+      api.jobs = [job('q', JobPhaseDto.queued)];
+      await pumpDownloads(tester);
+      await tester.tap(find.byKey(const Key('cancelq')));
+      await tester.pumpAndSettle();
+      expect(find.text('Discard the download?'), findsNothing);
+      expect(find.byKey(const Key('job_q')), findsNothing);
+      expect(find.text('Downloads'), findsOneWidget);
+    });
+
+    test('a failed cancel keeps the job', () async {
+      api.jobs = [job('a', JobPhaseDto.downloading)];
+      await controller.load();
+      api.downloadErrors['cancelDownload'] = const BridgeError(
+        kind: BridgeErrorKind.busy,
+        message: 'busy',
+      );
+      await expectLater(controller.cancel('a'), throwsA(isA<BridgeError>()));
+      expect(controller.jobs, hasLength(1));
+    });
+  });
+
+  group('controller', () {
+    test('load tries again after a failed read', () async {
+      api.jobs = [job('a', JobPhaseDto.downloading)];
+      api.downloadErrors['downloads'] = const BridgeError(
+        kind: BridgeErrorKind.store,
+        message: 'x',
+      );
+      await controller.load();
+      expect(controller.jobs, isEmpty);
+      api.downloadErrors.clear();
+      await controller.load();
+      expect(controller.jobs.map((j) => j.id), ['a']);
+      await controller.load();
+      expect(api.downloadCalls.where((c) => c == 'downloads'), hasLength(2));
+    });
+
+    test('load tries again after the event stream ended', () async {
+      await controller.load();
+      await api.close();
+      await Future<void>.delayed(Duration.zero);
+      await controller.load();
+      expect(api.downloadCalls.where((c) => c == 'downloads'), hasLength(2));
+    });
+  });
+
+  testWidgets('list_rows_show_the_pack_kind', (tester) async {
+    await pump(tester, tab: GetChartsTab.list, size: const Size(500, 2000));
+    expect(find.text('S-57 · 2026-11-30'), findsOneWidget);
+    expect(find.text('2026-05-25'), findsOneWidget);
+  });
+
+  // A sailor who already has charts still reaches the downloader.
+  testWidgets('app_with_charts_reaches_get_charts_from_settings', (
+    tester,
+  ) async {
+    api.chartList = [
+      const ChartInfoDto(
+        path: '/c/west/a.kap',
+        name: 'a',
+        kind: ChartKindDto.bsb,
+        south: 17,
+        west: 71,
+        north: 20,
+        east: 74,
+        scale: 50000,
+      ),
+    ];
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(
+        initialChartView: testView,
+        api: api,
+        tidePrefs: TidePrefsController(store: _MemStore()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final get = find.byKey(const Key('getChartsButton'));
+    expect(get, findsOneWidget);
+    await tester.tap(get);
+    await tester.pumpAndSettle();
+    expect(find.byType(GetChartsScreen), findsOneWidget);
+  });
 
   testWidgets('covered_map_has_no_get_charts_button', (tester) async {
     api.chartList = [

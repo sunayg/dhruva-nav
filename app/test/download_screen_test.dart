@@ -17,6 +17,13 @@ import 'fakes/download_fixtures.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_network_state.dart';
 
+/// Its size check fails with something that is not a [BridgeError].
+class _ThrowingApi extends FakeEngineApi {
+  @override
+  Future<PackCheckDto> checkPack(String sourceId, String packId) =>
+      throw StateError('boom');
+}
+
 void main() {
   late FakeEngineApi api;
   late DownloadsController controller;
@@ -85,6 +92,17 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(tester.takeException(), isNull, reason: 'no overflow');
+  });
+
+  testWidgets('any_error_in_the_check_is_shown_with_try_again', (tester) async {
+    await api.close();
+    api = _ThrowingApi();
+    controller = DownloadsController(api: api);
+    await pump(tester);
+    expect(find.byKey(const Key('checking')), findsNothing);
+    expect(find.textContaining('boom'), findsOneWidget);
+    expect(enabled(tester, 'downloadButton'), isFalse);
+    expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
   });
 
   for (final groupMode in ColourModeDto.values) {

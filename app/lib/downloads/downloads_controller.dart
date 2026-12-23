@@ -22,6 +22,12 @@ class DownloadsController extends ChangeNotifier {
   final _jobs = <DownloadJobDto>[];
   StreamSubscription<EngineEventDto>? _sub;
   bool _loaded = false;
+  bool _loading = false;
+
+  /// Jobs the person cancelled. The engine drops a cancelled job and says
+  /// Failed("Cancelled"); that is not a failure to show, so later events
+  /// for these ids are ignored.
+  final _cancelled = <String>{};
   bool _disposed = false;
 
   /// Every job: queued, running, paused, failed and recently finished.
@@ -30,28 +36,43 @@ class DownloadsController extends ChangeNotifier {
   /// Jobs that are not finished: the number in "Downloads (n)".
   int get activeCount => _jobs.where((j) => j.phase != JobPhaseDto.done).length;
 
-  /// Read the jobs and listen for changes. Safe to call again; the engine
-  /// is asked once. Local only: no network.
+  /// Read the jobs and listen for changes. Safe to call again: once the
+  /// read worked it does nothing; after a failure or after the event
+  /// stream ended it tries again. Local only: no network.
   Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
-    _sub = api.events().listen(_onEvent);
+    if (_loaded || _loading) return;
+    _loading = true;
     try {
+      await _sub?.cancel();
+      _sub = api.events().listen(
+        _onEvent,
+        onError: (Object _) {},
+        onDone: () {
+          _sub = null;
+          _loaded = false;
+        },
+      );
       final list = await api.downloads();
       if (_disposed) return;
       // Events that came while reading are newer than the list.
       for (final j in list) {
-        if (!_jobs.any((o) => o.id == j.id)) _jobs.add(j);
+        if (!_cancelled.contains(j.id) && !_jobs.any((o) => o.id == j.id)) {
+          _jobs.add(j);
+        }
       }
+      _loaded = true;
       notifyListeners();
     } on BridgeError {
-      // Keep what events gave us.
+      // Keep what events gave us; the next load() tries again.
+    } finally {
+      _loading = false;
     }
   }
 
   void _onEvent(EngineEventDto e) {
     final job = e.download;
     if (e.kind != EngineEventKind.download || job == null) return;
+    if (_cancelled.contains(job.id)) return;
     final i = _jobs.indexWhere((j) => j.id == job.id);
     if (i < 0) {
       _jobs.add(job);
@@ -74,7 +95,14 @@ class DownloadsController extends ChangeNotifier {
   Future<void> resume(String id, {required bool metered}) =>
       api.resumeDownload(id, metered: metered);
 
-  Future<void> cancel(String id) => api.cancelDownload(id);
+  /// Cancel, discard or remove a job. Once the engine has done it the job
+  /// is gone from [jobs] and its later events are ignored.
+  Future<void> cancel(String id) async {
+    await api.cancelDownload(id);
+    _cancelled.add(id);
+    _jobs.removeWhere((j) => j.id == id);
+    if (!_disposed) notifyListeners();
+  }
 
   @override
   void dispose() {

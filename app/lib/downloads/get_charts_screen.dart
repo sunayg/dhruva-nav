@@ -86,8 +86,12 @@ class GetChartsScreen extends StatefulWidget {
 
 class _GetChartsScreenState extends State<GetChartsScreen> {
   late GetChartsTab _tab = widget.initialTab;
-  late final ValueListenable<ColourModeDto> _mode =
-      widget.mode ?? ValueNotifier(ColourModeDto.day);
+
+  /// Used only when no mode was given.
+  late final ValueNotifier<ColourModeDto>? _ownMode = widget.mode == null
+      ? ValueNotifier(ColourModeDto.day)
+      : null;
+  ValueListenable<ColourModeDto> get _mode => widget.mode ?? _ownMode!;
   List<ChartRegion> _regions = const [];
   List<SourceDto> _unavailable = const [];
   final _installed = <String>{};
@@ -115,6 +119,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   void dispose() {
     widget.controller.removeListener(_changed);
     unawaited(_netSub?.cancel());
+    _ownMode?.dispose();
     super.dispose();
   }
 
@@ -180,7 +185,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           controller: widget.controller,
           network: widget.network,
           region: region,
-          installed: region.forms.any((f) => _installed.contains(f.key)),
         ),
       ),
     );
@@ -507,6 +511,39 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     await _run(() => widget.controller.resume(j.id, metered: useMobile));
   }
 
+  /// Cancel or Discard of a job with data on disk: ask first.
+  Future<void> _discard(DownloadJobDto j) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Discard the download?'),
+        content: Text(
+          '${formatBytes(j.doneBytes.toInt())} downloaded so far is deleted.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('keepButton'),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
+            onPressed: () => Navigator.of(dialog).pop(false),
+            child: const Text('Keep'),
+          ),
+          TextButton(
+            key: const Key('discardConfirmButton'),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
+            onPressed: () => Navigator.of(dialog).pop(true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(() => widget.controller.cancel(j.id));
+  }
+
   Widget _downloadsTab(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
@@ -589,12 +626,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           () => _run(() => widget.controller.pause(j.id)),
           false,
         ),
-        button(
-          'cancel',
-          'Cancel',
-          () => _run(() => widget.controller.cancel(j.id)),
-          false,
-        ),
+        button('cancel', 'Cancel', () => _discard(j), false),
       ],
       JobPhaseDto.unpacking => [
         button(
@@ -606,12 +638,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       ],
       JobPhaseDto.paused => [
         button('resume', 'Resume', () => _resume(j), true),
-        button(
-          'cancel',
-          'Discard',
-          () => _run(() => widget.controller.cancel(j.id)),
-          false,
-        ),
+        button('cancel', 'Discard', () => _discard(j), false),
       ],
       _ => <Widget>[],
     };
@@ -673,7 +700,16 @@ class _RegionRow extends StatelessWidget {
     final theme = Theme.of(context);
     final s = region.source;
     final edition = region.edition;
-    final status = downloaded ? 'Downloaded' : edition;
+    final kind = switch (s.format) {
+      SourceFormatDto.s57 => 'S-57',
+      SourceFormatDto.shapefile => 'Shapefile',
+      SourceFormatDto.pmtiles => 'PMTiles',
+      _ => null,
+    };
+    final status = [
+      ?kind,
+      if (downloaded) 'Downloaded' else ?edition,
+    ].join(' · ');
     return InkWell(
       onTap: onTap,
       child: ConstrainedBox(
@@ -690,7 +726,7 @@ class _RegionRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(region.title, style: theme.textTheme.titleMedium),
-                    if (chips || status != null)
+                    if (chips || status.isNotEmpty)
                       Wrap(
                         spacing: sizes.gapSmall,
                         runSpacing: sizes.shortGap,
@@ -699,7 +735,7 @@ class _RegionRow extends StatelessWidget {
                           if (chips) ChartChip(s.publisher),
                           if (chips && s.planningOnly)
                             const ChartChip('Planning only', caution: true),
-                          if (status != null)
+                          if (status.isNotEmpty)
                             Text(status, style: theme.textTheme.bodyMedium),
                         ],
                       ),

@@ -5,6 +5,8 @@
 /// in the middle picks the packs listed below.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -50,11 +52,27 @@ class _PackMapState extends State<PackMap> {
   late final EngineTileProvider _tiles = EngineTileProvider(
     widget.api,
     () => widget.mode.value,
-    () => 0,
+    () => _generation,
   );
+
+  /// Changes whenever the chart set does (a finer base map may have been
+  /// downloaded); part of each tile's key, so old tiles are not reused.
+  int _generation = 0;
+  StreamSubscription<EngineEventDto>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.api.events().listen((e) {
+      if (e.kind == EngineEventKind.chartsChanged && mounted) {
+        setState(() => _generation++);
+      }
+    }, onError: (Object _) {});
+  }
 
   @override
   void dispose() {
+    unawaited(_sub?.cancel());
     if (widget.controller == null) _map.dispose();
     super.dispose();
   }
@@ -138,7 +156,7 @@ class _PackMapState extends State<PackMap> {
             ),
             children: [
               TileLayer(
-                key: ValueKey(mode),
+                key: ValueKey((mode, _generation)),
                 tileProvider: _tiles,
                 maxNativeZoom: 9,
                 tileDisplay: const TileDisplay.instantaneous(),
@@ -158,6 +176,7 @@ class _PackMapState extends State<PackMap> {
               child: Icon(
                 Icons.add,
                 key: const Key('packCross'),
+                size: DhruvaSizes.of(context).icon,
                 color: theme.colorScheme.primary,
               ),
             ),
