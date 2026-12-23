@@ -253,6 +253,9 @@ impl std::fmt::Debug for PluginTime {
 #[derive(Clone, Default)]
 pub struct PluginHooks {
     pub time: Option<PluginTime>,
+    /// Component bytes (and compiled bytes) from a test instead of the
+    /// installed files. Compiled only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
     pub code: Option<Arc<dyn PluginCode>>,
     /// The network broker's test settings (a resolver, one address let
     /// through, a certificate trusted). Compiled only with the `test-hooks`

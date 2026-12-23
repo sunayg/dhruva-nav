@@ -65,9 +65,11 @@ jobs:
             .
             crates/dhruva-plugin-testkit
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
-      # The engine as a release build has it: no `test-hooks` feature (the
-      # workspace run above has it on, through the engine's own tests).
+      # All targets: the engine's own tests turn `test-hooks` on, so the
+      # feature-on code is linted here.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p dhruva-engine --features test-hooks --all-targets -- -D warnings
+      # The engine as a release build has it: no `test-hooks` feature.
       - run: cargo clippy -p dhruva-engine --release -- -D warnings
       # Release builds hold none of the engine's test hooks (trust and
       # network): the app's graph never turns the feature on, and the

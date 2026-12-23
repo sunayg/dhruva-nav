@@ -25,5 +25,5 @@ fi
 
 # 2. The release build, and the hooks are not there.
 cargo build --release -p dhruva-engine
-cargo test --manifest-path crates/dhruva-engine/hooks-check/Cargo.toml --doc
+cargo test --locked --manifest-path crates/dhruva-engine/hooks-check/Cargo.toml --doc
 echo "ok: no test hooks in the release configuration"

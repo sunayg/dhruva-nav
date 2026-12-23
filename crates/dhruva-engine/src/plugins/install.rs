@@ -71,6 +71,7 @@ impl InstallOffer {
     /// Does this update ask for more than the installed version had: a
     /// permission, a host, memory or storage (spec §8.3)? Always false for
     /// a new plugin: all of it is new there, and the screen says so.
+    /// (Tests use it as the oracle; the screen reads the fields.)
     pub fn widens(&self) -> bool {
         self.trust != Trust::New
             && (!self.new_permissions.is_empty()

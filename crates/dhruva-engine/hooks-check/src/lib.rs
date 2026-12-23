@@ -1,40 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The engine as the app and a release build see it: no `test-hooks`
-//! feature. Each `compile_fail` example names the error code it must fail
-//! with, so a typo cannot make it pass. If a hook is back, the example
-//! compiles and the test fails.
+//! feature (`scripts/check-test-hooks-absent.sh`).
 //!
-//! What stays (they cannot change trust or the network):
+//! Stable rustdoc does **not** check the error code of a `compile_fail`
+//! example, so a `compile_fail` alone proves little: it also "passes" when a
+//! path was merely renamed. What guarantees the check is each `compile_fail`
+//! paired with a positive example that must compile and that names the same
+//! path, minus the hook. If the hook comes back, the positive exhaustive
+//! literal stops compiling, or the `compile_fail` twin starts compiling.
+//! If the path is renamed, the positive control stops compiling.
+//!
+//! What stays, with no field left over (no `..`: any returned hook field
+//! breaks it):
 //!
 //! ```
 //! use dhruva_engine::plugins::PluginHooks;
-//! let _ = PluginHooks::default();
+//! let _ = PluginHooks { time: None };
 //! ```
 //!
-//! The project-keys hook is gone:
+//! No project-keys hook field, no code hook field, no network hook field:
 //!
-//! ```compile_fail,E0560
+//! ```compile_fail
 //! use dhruva_engine::plugins::PluginHooks;
 //! let _ = PluginHooks { project_keys: None, ..Default::default() };
 //! ```
 //!
-//! So is the network hook field:
+//! ```compile_fail
+//! use dhruva_engine::plugins::PluginHooks;
+//! let _ = PluginHooks { code: None, ..Default::default() };
+//! ```
 //!
-//! ```compile_fail,E0560
+//! ```compile_fail
 //! use dhruva_engine::plugins::PluginHooks;
 //! let _ = PluginHooks { net: None, ..Default::default() };
 //! ```
 //!
-//! And its type:
+//! The network module is there (positive control), and its test type is not:
 //!
-//! ```compile_fail,E0432
+//! ```
+//! use dhruva_engine::plugins::net::address_allowed;
+//! let _ = address_allowed;
+//! ```
+//!
+//! ```compile_fail
 //! use dhruva_engine::plugins::net::NetTest;
 //! ```
 //!
-//! A project key cannot be added by hand:
+//! `ProjectKeys` is there and can be made empty (positive control); a key
+//! cannot be added by hand:
 //!
-//! ```compile_fail,E0599
+//! ```
+//! use dhruva_engine::plugins::package::ProjectKeys;
+//! let _ = ProjectKeys::none();
+//! ```
+//!
+//! ```compile_fail
 //! use dhruva_engine::plugins::package::ProjectKeys;
 //! let _ = ProjectKeys::none().with_key([0; 32], false);
 //! ```

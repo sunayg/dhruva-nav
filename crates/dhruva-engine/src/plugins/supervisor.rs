@@ -783,7 +783,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         // `events` is dropped: the engine stops sending to it.
         return manager;
     };
-    let code: Arc<dyn PluginCode> = match (hooks.code, &files) {
+    #[cfg(feature = "test-hooks")]
+    let hook_code = hooks.code;
+    #[cfg(not(feature = "test-hooks"))]
+    let hook_code: Option<Arc<dyn PluginCode>> = None;
+    let code: Arc<dyn PluginCode> = match (hook_code, &files) {
         (Some(c), _) => c,
         (None, Some(f)) => f.clone(),
         (None, None) => return manager,
