@@ -41,8 +41,18 @@ class DownloadsController extends ChangeNotifier {
 
   /// Jobs the person cancelled. The engine drops a cancelled job and says
   /// Failed("Cancelled"); that is not a failure to show, so later events
-  /// for these ids are ignored.
+  /// for these ids are ignored. A job the engine had to keep (it failed
+  /// with another reason, e.g. its old charts could not be put back) is
+  /// shown again: see [_keptAfterCancel].
   final _cancelled = <String>{};
+
+  /// The engine's words for a job it dropped on Cancel.
+  static const _cancelledText = 'Cancelled';
+
+  /// A cancelled job that the engine kept: it ended failed for another
+  /// reason, which the person must see.
+  static bool _keptAfterCancel(DownloadJobDto j) =>
+      j.phase == JobPhaseDto.failed && j.failedWhy != _cancelledText;
   bool _disposed = false;
 
   /// Every job: queued, running, paused, failed and recently finished.
@@ -88,6 +98,9 @@ class DownloadsController extends ChangeNotifier {
       if (_disposed) return;
       // Events that came while reading are newer than the list.
       for (final j in list) {
+        if (_cancelled.contains(j.id) && _keptAfterCancel(j)) {
+          _cancelled.remove(j.id);
+        }
         if (!_cancelled.contains(j.id) && !_jobs.any((o) => o.id == j.id)) {
           _jobs.add(j);
           _measure(j);
@@ -105,7 +118,10 @@ class DownloadsController extends ChangeNotifier {
   void _onEvent(EngineEventDto e) {
     final job = e.download;
     if (e.kind != EngineEventKind.download || job == null) return;
-    if (_cancelled.contains(job.id)) return;
+    if (_cancelled.contains(job.id)) {
+      if (!_keptAfterCancel(job)) return;
+      _cancelled.remove(job.id);
+    }
     _measure(job);
     final i = _jobs.indexWhere((j) => j.id == job.id);
     if (i < 0) {
@@ -179,7 +195,13 @@ class DownloadsController extends ChangeNotifier {
   /// Cancel, discard or remove a job. Once the engine has done it the job
   /// is gone from [jobs] and its later events are ignored.
   Future<void> cancel(String id) async {
+    final wasFailed = _jobs.any(
+      (j) => j.id == id && j.phase == JobPhaseDto.failed,
+    );
     await api.cancelDownload(id);
+    // The engine's answer to a running job may already have come: kept.
+    final now = _jobs.where((j) => j.id == id).firstOrNull;
+    if (!wasFailed && now != null && _keptAfterCancel(now)) return;
     _cancelled.add(id);
     _rates.remove(id);
     _jobs.removeWhere((j) => j.id == id);

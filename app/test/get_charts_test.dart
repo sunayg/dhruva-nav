@@ -805,6 +805,35 @@ void main() {
   });
 
   group('controller', () {
+    test('a_cancelled_job_the_engine_keeps_shows_again', () async {
+      api.jobs = [job('a', JobPhaseDto.downloading)];
+      await controller.load();
+      await controller.cancel('a');
+      expect(controller.jobs, isEmpty);
+      // The engine's usual answer stays hidden.
+      api.emitDownload(job('a', JobPhaseDto.failed, failed: 'Cancelled'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.jobs, isEmpty);
+      // It could not put the old charts back: the job is kept, and shown.
+      const kept =
+          'Cancelled, but the old charts could not be put back: a folder '
+          'with their name is in the way. Move it, then discard this '
+          'download.';
+      api.emitDownload(job('a', JobPhaseDto.failed, failed: kept));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.jobs.single.failedWhy, kept);
+    });
+
+    test('discarding_a_failed_job_hides_it', () async {
+      api.jobs = [job('f', JobPhaseDto.failed, failed: 'Check failed.')];
+      await controller.load();
+      await controller.cancel('f');
+      expect(controller.jobs, isEmpty);
+      api.emitDownload(job('f', JobPhaseDto.failed, failed: 'Cancelled'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.jobs, isEmpty);
+    });
+
     test('load tries again after a failed read', () async {
       api.jobs = [job('a', JobPhaseDto.downloading)];
       api.downloadErrors['downloads'] = const BridgeError(

@@ -69,7 +69,7 @@ const INTERNAL_ERROR: &str = "Internal error";
 /// A cancelled job whose old edition could not be put back: the job and
 /// the old edition at `.replaced-<id>` are kept.
 const CANCEL_KEPT_OLD: &str = "Cancelled, but the old charts could not be put back: \
-     a folder with their name is in the way. Move it, then tap Discard.";
+     a folder with their name is in the way. Move it, then discard this download.";
 /// A job stopped inside its swap: the old edition was put back at start.
 const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
 /// Ending of a discarded job's folder (`.download-<id>.gone`) waiting to
