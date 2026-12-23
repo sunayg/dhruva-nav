@@ -317,6 +317,21 @@ fn random_scene(seed: u64) -> Scene {
         let h = r.between(0.05, 0.4) / dx.hypot(dy);
         let mid = [(q0[0] + q1[0]) / 2.0, (q0[1] + q1[1]) / 2.0];
         let apex = [mid[0] - away * dy * h, mid[1] + away * dx * h];
+        // Half the time the layout is only nearly touching: the second chart
+        // moved off the first's edge, one end tilted off it, or crossing it
+        // at a small angle, by 1e-10 to 1e-6 degrees either way.
+        let len = dx.hypot(dy);
+        let nrm = [-dy / len, dx / len];
+        let off = r.pick(&[-1.0, 1.0]) * 10f64.powf(r.between(-10.0, -6.0));
+        let nudge = |p: [f64; 2], by: f64| [p[0] + nrm[0] * by, p[1] + nrm[1] * by];
+        let (q0, q1, apex) = match r.below(8) {
+            0 => (nudge(q0, off), nudge(q1, off), nudge(apex, off)),
+            1 => (nudge(q0, off), q1, apex),
+            2 => (q0, nudge(q1, off), apex),
+            3 => (nudge(q0, off), nudge(q1, -off), apex),
+            4 => (q0, q1, nudge(apex, off)),
+            _ => (q0, q1, apex),
+        };
         let ring = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| json!([[a, b, c, a]]);
         features.push(feature(
             json!({"kind": "coverage", "chart": "tri-a", "finest": 1 + r.below(3)}),
@@ -381,7 +396,7 @@ fn random_scene(seed: u64) -> Scene {
 #[test]
 fn mask_open_cells_never_check_land_or_shallow() {
     let (mut open, mut uncharted, mut checks) = (0u32, 0u32, 0u32);
-    for seed in 0..60u64 {
+    for seed in 0..120u64 {
         let sc = random_scene(seed);
         let charts = ChartSet::from_geojson(&sc.geojson)
             .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{}", sc.geojson));

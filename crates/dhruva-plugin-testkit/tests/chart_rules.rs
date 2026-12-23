@@ -416,3 +416,87 @@ fn a_chart_edge_lying_along_part_of_a_sloped_edge_keeps_the_rest_of_it() {
         assert_ne!(g.cells[0] & 3, 0, "{name}: the cell must not be open");
     }
 }
+
+/// `a` alone and `a` with `b`: the leg must check `unknown`, and no mask cell
+/// over it may be `open`, in both cases.
+fn assert_edge_kept(
+    a: [[f64; 2]; 3],
+    b: [[f64; 2]; 3],
+    leg: dhruva_plugin_host::testkit::chart_query::Segment,
+    mask_cell: Option<(f64, f64)>,
+    clearance_m: f64,
+) {
+    let both = charts(vec![tri_coverage("a", 1, a), tri_coverage("b", 3, b)]);
+    let alone = charts(vec![tri_coverage("a", 1, a)]);
+    let (lat0, lat1) = (
+        leg.from.lat_deg.min(leg.to.lat_deg),
+        leg.from.lat_deg.max(leg.to.lat_deg),
+    );
+    let (lon0, lon1) = (
+        leg.from.lon_deg.min(leg.to.lon_deg),
+        leg.from.lon_deg.max(leg.to.lon_deg),
+    );
+    // Either the given cell (south-west corner, 0.01° wide) or the cells the
+    // leg passes through.
+    let (step, area) = match mask_cell {
+        Some((south, west)) => (
+            0.01,
+            dhruva_plugin_testkit::chart_query::MaskArea {
+                south_deg: south,
+                west_deg: west,
+                north_deg: south + 0.01,
+                east_deg: west + 0.01,
+            },
+        ),
+        None => (
+            0.001,
+            dhruva_plugin_testkit::chart_query::MaskArea {
+                south_deg: (lat0 / 0.001).floor() * 0.001,
+                west_deg: (lon0 / 0.001).floor() * 0.001,
+                north_deg: (lat1 / 0.001).ceil() * 0.001,
+                east_deg: (lon1 / 0.001).ceil() * 0.001,
+            },
+        ),
+    };
+    for (name, c) in [("A alone", &alone), ("A and B", &both)] {
+        let r = c.check_segment(&leg, opts(0.0, clearance_m)).unwrap();
+        assert_eq!(r.class, Unknown, "{name}");
+        let g = c.safety_mask(area, step, opts(0.0, clearance_m)).unwrap();
+        for i in 0..(g.rows * g.columns) as usize {
+            let v = (g.cells[i / 4] >> (2 * (i % 4))) & 3;
+            assert_ne!(v, 0, "{name}: cell {i} of the mask is open");
+        }
+    }
+}
+
+#[test]
+fn a_chart_corner_a_hair_off_a_sloped_edge_still_cuts_it() {
+    // The layout above with every corner of B moved 1e-8° off A's edge, out
+    // of A along its normal: no corner touches exactly.
+    let a = [[0.0, 59.0], [7.0, 61.0], [5.0, 58.0]];
+    let n = 1e-8 / 53f64.sqrt();
+    let shift = |p: [f64; 2]| [p[0] - 2.0 * n, p[1] + 7.0 * n];
+    let b = [shift([5.95, 60.7]), shift([3.15, 59.9]), shift([1.0, 62.0])];
+    let line = |lon: f64| 59.0 + lon * 2.0 / 7.0;
+    let leg = seg((line(6.3) - 0.0018, 6.3), (line(6.8) - 0.0018, 6.8));
+    assert_edge_kept(a, b, leg, Some((60.83, 6.45)), 1000.0);
+}
+
+#[test]
+fn a_hair_off_a_sloped_edge_at_75_north() {
+    let a = [
+        [154.40275457547716, 75.43649928789165],
+        [154.65897760051126, 75.6611260373516],
+        [154.58267826436742, 75.20475170008405],
+    ];
+    let b = [
+        [154.55595701958066, 75.57080950411417],
+        [154.44993113274185, 75.47785825464688],
+        [154.44245341302138, 75.59333323379082],
+    ];
+    let leg = seg(
+        (75.58832470730076, 154.5790097815102),
+        (75.58858424901166, 154.5793058000406),
+    );
+    assert_edge_kept(a, b, leg, None, 1000.0);
+}

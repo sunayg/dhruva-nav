@@ -21,6 +21,13 @@ use crate::geo::EARTH_RADIUS_M;
 pub const DEG_M: f64 = EARTH_RADIUS_M * std::f64::consts::PI / 180.0;
 /// How near the boundary counts as on it, in degrees (about 0.1 mm).
 const ON_TOL_DEG: f64 = 1e-9;
+/// How far from an edge the side test looks, in degrees (about 1 cm).
+const PROBE_DEG: f64 = 1e-7;
+/// An edge is cut at the projection of every other corner within this many
+/// degrees of it (about 10 cm). It is larger than `PROBE_DEG` on purpose: a
+/// corner the side test could step over is always a cut, so no piece's
+/// middle can sit in a hairline gap that the probes jump across.
+const CUT_TOL_DEG: f64 = 1e-6;
 
 pub type Pt = [f64; 2];
 
@@ -219,7 +226,7 @@ fn seg_param(e: Seg, f: Seg) -> Option<f64> {
 }
 
 /// The parameter along `e` of the point of `e` nearest to `p`, if `p` is
-/// within `ON_TOL_DEG` of `e` (clamped to the edge).
+/// within `CUT_TOL_DEG` of `e` (clamped to the edge).
 fn vertex_param(e: Seg, p: Pt) -> Option<f64> {
     let r = [e.b[0] - e.a[0], e.b[1] - e.a[1]];
     let len2 = r[0] * r[0] + r[1] * r[1];
@@ -228,7 +235,7 @@ fn vertex_param(e: Seg, p: Pt) -> Option<f64> {
     }
     let t = (((p[0] - e.a[0]) * r[0] + (p[1] - e.a[1]) * r[1]) / len2).clamp(0.0, 1.0);
     let q = [e.a[0] + t * r[0], e.a[1] + t * r[1]];
-    ((p[0] - q[0]).hypot(p[1] - q[1]) <= ON_TOL_DEG).then_some(t)
+    ((p[0] - q[0]).hypot(p[1] - q[1]) <= CUT_TOL_DEG).then_some(t)
 }
 
 /// `e` cut where any of `others` crosses it, and where a corner of one of
@@ -376,25 +383,25 @@ impl Member {
                     if !self.closure_has(arena, lon, lat) {
                         continue;
                     }
-                    // Keep a piece only where the set is on one side of it and
-                    // not the other. A seam between two members of one union
-                    // has the set on both sides, so it goes; an edge where two
-                    // members lie on the same side (charts flush against each
-                    // other) is still the set's boundary.
+                    // Keep a piece unless the set is on both sides of it, or
+                    // on neither, all along it: a seam between two members of
+                    // one union has the set on both sides and goes; an edge
+                    // where two members lie on the same side (charts flush
+                    // against each other) is still boundary. When unsure, keep
+                    // it: a spare boundary only makes the results more careful.
+                    // So the set is looked at on both sides at several places
+                    // along the piece, and one difference keeps it. The corners
+                    // that could fool the test are cuts (`CUT_TOL_DEG`).
                     let (dx, dy) = (piece.b[0] - piece.a[0], piece.b[1] - piece.a[1]);
                     let len = dx.hypot(dy);
-                    if len <= 0.0 {
+                    if len <= 2.0 * CUT_TOL_DEG {
                         out.push(piece);
                         continue;
                     }
-                    // When unsure, keep the piece: a spare boundary only makes
-                    // the results more careful. So it goes only if the set is on
-                    // both sides, or neither, at both of two distances.
-                    let differs = [len * 0.01, len * 0.001].iter().any(|&d| {
-                        let off = d.clamp(1e-12, 1e-7);
-                        let (nx, ny) = (-dy / len * off, dx / len * off);
-                        self.contains(arena, lon + nx, lat + ny)
-                            != self.contains(arena, lon - nx, lat - ny)
+                    let (nx, ny) = (-dy / len * PROBE_DEG, dx / len * PROBE_DEG);
+                    let differs = [0.02, 0.25, 0.5, 0.75, 0.98].iter().any(|&t| {
+                        let (x, y) = (piece.a[0] + t * dx, piece.a[1] + t * dy);
+                        self.contains(arena, x + nx, y + ny) != self.contains(arena, x - nx, y - ny)
                     });
                     if differs {
                         out.push(piece);
