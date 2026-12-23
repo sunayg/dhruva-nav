@@ -4569,9 +4569,12 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     let early = show_saved_list(&weak, &dirs, &options, &builtin_dir);
     let mut scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
-    // Nothing changed since the list was saved: the charts shown are the
-    // charts, and stay (with their open files and drawn tiles).
-    let kept = early.filter(|_| scanned.same_as_list);
+    // Nothing changed since the list was saved, errors included: the
+    // charts shown are the charts, and stay (with their open files and
+    // drawn tiles).
+    let kept = early
+        .filter(|(_, errors)| scanned.same_as_list && *errors == scanned.errors)
+        .map(|(catalog, _)| catalog);
     match &kept {
         Some(catalog) => scanned.catalog = catalog.clone(),
         None => inner.apply_cm93_offsets(&scanned.catalog),
@@ -4626,13 +4629,13 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
 /// blank and the first chart shows as soon as its own file is read. Only
 /// while no scan has been installed. Sets no `scanned`, settles no group
 /// and prunes nothing: the scan that follows does all of that. Returns the
-/// catalog shown, if it came from the list.
+/// catalog shown and the errors listed with it, if it came from the list.
 fn show_saved_list(
     weak: &Weak<Inner>,
     dirs: &[PathBuf],
     options: &ScanOptions,
     builtin_dir: &Path,
-) -> Option<Arc<Catalog>> {
+) -> Option<(Arc<Catalog>, Vec<(PathBuf, String)>)> {
     let saved = Catalog::from_saved_list(dirs, options);
     let from_list = saved.is_some();
     let (mut catalog, mut errors) = match saved {
@@ -4650,7 +4653,7 @@ fn show_saved_list(
         let mut c = lock(&inner.charts);
         let shown = !c.scanned;
         if shown {
-            c.install_early(catalog.clone(), errors);
+            c.install_early(catalog.clone(), errors.clone());
         }
         shown
     };
@@ -4662,7 +4665,7 @@ fn show_saved_list(
     if let Some(p) = pause {
         p();
     }
-    (shown && from_list).then_some(catalog)
+    (shown && from_list).then_some((catalog, errors))
 }
 
 /// Tracks filled per lock of `aux`: small, so list calls never wait behind
