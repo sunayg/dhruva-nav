@@ -29,6 +29,7 @@ class RecordingCanvas implements Canvas {
   final atlasTransforms = <Float32List>[];
   final clipPaths = <Path>[];
   final clipRectAa = <bool>[];
+  final clipRects = <Rect>[];
   final paragraphs = <(ui.Paragraph, Offset)>[];
   int depth = 0;
 
@@ -54,6 +55,7 @@ class RecordingCanvas implements Canvas {
     bool doAntiAlias = true,
   }) {
     clipRectAa.add(doAntiAlias);
+    clipRects.add(rect);
     calls.add('clipRect');
   }
 
@@ -195,6 +197,7 @@ void main() {
     UiDensity density = UiDensity.comfortable,
     Size view = size,
     MapController? controller,
+    double zoom = 9,
   }) => MaterialApp(
     theme: DhruvaTheme.of(mode, density: density),
     home: Center(
@@ -202,7 +205,7 @@ void main() {
         size: view,
         child: FlutterMap(
           mapController: controller,
-          options: const MapOptions(initialCenter: center, initialZoom: 9),
+          options: MapOptions(initialCenter: center, initialZoom: zoom),
           children: [layer],
         ),
       ),
@@ -611,6 +614,173 @@ void main() {
     }
   }
 
+  /// Issue #87: tiles of another zoom stand in for the tiles of the new
+  /// zoom until those arrive, so the map never shows empty squares.
+  group('stand-ins', () {
+    /// The (z, x, y) the stand-ins cover, x wrapped.
+    Set<(int, int, int)> covered(VectorPainter p) => {
+      for (final s in p.standIns) (s.z, s.x % (1 << s.z), s.y),
+    };
+
+    /// The tiles the view shows at zoom [z].
+    Set<(int, int, int)> visible(MapController ctl, int z) => {
+      for (final (x, y) in VectorChartLayerState.visibleTiles(ctl.camera, z))
+        (z, x % (1 << z), y),
+    };
+
+    /// Tiles at [loadZ] come at once; others are held open.
+    void holdAllBut(int loadZ) {
+      api.onVectorTile = (z, x, y) => z == loadZ
+          ? Future.value(FakeEngineApi.drawListSample)
+          : Completer<Uint8List?>().future;
+    }
+
+    for (final mode in ColourModeDto.values) {
+      for (final density in UiDensity.values) {
+        testWidgets('zoom_in_keeps_parents_in_${mode.name}_${density.name}', (
+          tester,
+        ) async {
+          final ctl = MapController();
+          holdAllBut(9);
+          await tester.pumpWidget(
+            mapWith(
+              VectorChartLayer(api: api, mode: mode, generation: 0),
+              mode: mode,
+              density: density,
+              controller: ctl,
+            ),
+          );
+          for (var i = 0; i < 8; i++) {
+            await tester.pump();
+          }
+          expect(painterOf(tester).tiles.length, visibleAt9().length);
+          // Past the rounding point: the layer now wants zoom 10 tiles,
+          // which the engine has not drawn yet.
+          ctl.move(center, 9.6);
+          await tester.pump();
+          final p = painterOf(tester);
+          expect(p.tiles, isEmpty);
+          expect(covered(p), visible(ctl, 10));
+          for (final s in p.standIns) {
+            expect(s.view.z, 9);
+            expect(s.view.x, s.x >> 1);
+            expect(s.view.y, s.y >> 1);
+          }
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
+    testWidgets('zoom_out_keeps_children', (tester) async {
+      final ctl = MapController();
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          controller: ctl,
+          zoom: 10,
+        ),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+      }
+      expect(painterOf(tester).tiles.length, visible(ctl, 10).length);
+      holdAllBut(10);
+      ctl.move(center, 9.4);
+      await tester.pump();
+      final p = painterOf(tester);
+      expect(p.tiles, isEmpty);
+      // Each zoom 9 tile the old view filled is covered by its children.
+      final shown = visible(ctl, 9);
+      expect(covered(p), isNotEmpty);
+      expect(shown.containsAll(covered(p)), isTrue);
+      for (final s in p.standIns) {
+        expect(s.view.z, 10);
+        expect(s.view.x >> 1, s.x);
+        expect(s.view.y >> 1, s.y);
+      }
+    });
+
+    testWidgets('new_tile_replaces_its_stand_in', (tester) async {
+      final ctl = MapController();
+      final held = <(int, int, int), Completer<Uint8List?>>{};
+      api.onVectorTile = (z, x, y) {
+        if (z == 9) return Future.value(FakeEngineApi.drawListSample);
+        return (held[(z, x, y)] = Completer<Uint8List?>()).future;
+      };
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          controller: ctl,
+        ),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+      }
+      ctl.move(center, 9.6);
+      await tester.pump();
+      final n = covered(painterOf(tester)).length;
+      final first = held.keys.first;
+      held[first]!.complete(FakeEngineApi.drawListSample);
+      await tester.pump();
+      await tester.pump();
+      final p = painterOf(tester);
+      expect(p.tiles.length, 1);
+      expect(covered(p), isNot(contains(first)));
+      expect(covered(p).length, n - 1);
+    });
+
+    testWidgets('stand_ins_are_not_evicted_while_in_use', (tester) async {
+      final ctl = MapController();
+      holdAllBut(9);
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          controller: ctl,
+        ),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+      }
+      ctl.move(center, 9.6);
+      await tester.pump();
+      final state = tester.state<VectorChartLayerState>(
+        find.byType(VectorChartLayer),
+      );
+      final keys = state.debugCachedKeys.toList();
+      // Stand-ins are the most recently used.
+      final used = {
+        for (final s in painterOf(tester).standIns)
+          (s.view.z, s.view.x % (1 << s.view.z), s.view.y, 0),
+      };
+      expect(keys.skip(keys.length - used.length).toSet(), used);
+    });
+
+    testWidgets('generation_change_drops_stand_ins', (tester) async {
+      final ctl = MapController();
+      holdAllBut(9);
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          controller: ctl,
+        ),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+      }
+      api.onVectorTile = (z, x, y) => Completer<Uint8List?>().future;
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+          controller: ctl,
+        ),
+      );
+      ctl.move(center, 9.6);
+      await tester.pump();
+      // Tiles of the old charts never stand in for the new ones.
+      expect(painterOf(tester).standIns, isEmpty);
+    });
+  });
+
   group('painter', () {
     late ui.Image atlas;
     setUpAll(() {
@@ -693,6 +863,110 @@ void main() {
       // Tile clips are not anti-aliased, so neighbours meet without a seam.
       expect(canvas.clipRectAa, everyElement(isFalse));
       expect(canvas.depth, 0);
+    });
+
+    test('stand_in_draws_areas_cut_to_the_missing_tile_first', () {
+      // Issue #87: a parent tile stands in for tile (x + 1, y), not yet
+      // drawn. Only its areas and lines show, under the tiles of the
+      // current zoom and cut to the missing tile, without labels.
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([...trianglesItem(), ...symbolItem(7, 2048, 2048, 0)], 2),
+      );
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        standIns: [
+          VectorStandIn(
+            VectorTileView(z - 1, (x + 1) >> 1, y >> 1, PreparedTile(list)),
+            z,
+            x + 1,
+            y,
+          ),
+        ],
+        style: style(),
+      ).paint(canvas, size);
+      final drawn = canvas.calls
+          .where((c) => c == 'vertices' || c == 'atlas')
+          .toList();
+      expect(drawn, ['vertices', 'vertices', 'atlas']);
+      final c = const Epsg3857().latLngToOffset(center, 9);
+      final missing = Rect.fromLTRB(
+        ((x + 1) * 256 - c.dx + size.width / 2).roundToDouble(),
+        (y * 256 - c.dy + size.height / 2).roundToDouble(),
+        ((x + 2) * 256 - c.dx + size.width / 2).roundToDouble(),
+        ((y + 1) * 256 - c.dy + size.height / 2).roundToDouble(),
+      );
+      expect(canvas.clipRects.first, missing);
+      expect(canvas.clipRectAa, everyElement(isFalse));
+      expect(canvas.depth, 0);
+    });
+
+    test('stand_in_from_an_image_is_cut_to_the_missing_tile', () {
+      // A stand-in that has an image (from when its zoom was shown) is
+      // copied from it, scaled, never drawn into a new image.
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(listBytes([...trianglesItem()], 1));
+      final parent = VectorTileView(z - 1, x >> 1, y >> 1, PreparedTile(list));
+      final images = VectorTileImages();
+      final s = style();
+      // Shown once at zoom 8: its image is made.
+      VectorPainter(
+        camera: camera(zoom: 8),
+        tiles: [parent],
+        style: s,
+        images: images,
+      ).paint(Canvas(ui.PictureRecorder()), size);
+      expect(images.debugRenders, 1);
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: const [],
+        standIns: [VectorStandIn(parent, z, x, y)],
+        style: s,
+        images: images,
+      ).paint(canvas, size);
+      expect(images.debugRenders, 1);
+      expect(canvas.calls, contains('other:Symbol("drawImageRect")'));
+      expect(canvas.calls, isNot(contains('vertices')));
+      final c = const Epsg3857().latLngToOffset(center, 9);
+      expect(
+        canvas.clipRects.first,
+        Rect.fromLTRB(
+          (x * 256 - c.dx + size.width / 2).roundToDouble(),
+          (y * 256 - c.dy + size.height / 2).roundToDouble(),
+          ((x + 1) * 256 - c.dx + size.width / 2).roundToDouble(),
+          ((y + 1) * 256 - c.dy + size.height / 2).roundToDouble(),
+        ),
+      );
+      expect(canvas.depth, 0);
+    });
+
+    test('stand_in_with_an_image_of_another_mode_is_drawn_live', () {
+      // A mode change while tiles load: the old image is not used, so no
+      // day colours show at night.
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(listBytes([...trianglesItem()], 1));
+      final parent = VectorTileView(z - 1, x >> 1, y >> 1, PreparedTile(list));
+      final images = VectorTileImages();
+      VectorPainter(
+        camera: camera(zoom: 8),
+        tiles: [parent],
+        style: style(),
+        images: images,
+      ).paint(Canvas(ui.PictureRecorder()), size);
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: camera(),
+        tiles: const [],
+        standIns: [VectorStandIn(parent, z, x, y)],
+        style: style(),
+        images: images,
+      ).paint(canvas, size);
+      expect(canvas.calls, contains('vertices'));
+      expect(canvas.calls, isNot(contains('other:Symbol("drawImageRect")')));
+      expect(images.debugRenders, 1);
     });
 
     test('pattern_marks_paint_between_their_area_and_lines', () {
