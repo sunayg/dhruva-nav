@@ -207,6 +207,55 @@ jobs:
         working-directory: app/android
         run: ./gradlew :app:testDebugUnitTest -Ptarget-platform=android-arm64
 
+  android-testlab-apks:
+    # Manual runs only (Actions > Flutter > Run workflow): the two APKs a
+    # Firebase Test Lab instrumentation run needs, e.g. for
+    # ChartDownloadServiceTest. Never on pull requests or pushes, and not
+    # part of `app` below. Same toolchain as the `android` job.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android NDK and platform
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+      - run: flutter build apk --debug --target-platform android-arm64
+      # The instrumentation APK (android/app/src/androidTest); reuses the
+      # arm64 Rust build above.
+      - name: Build the androidTest APK
+        working-directory: app/android
+        run: ./gradlew app:assembleDebugAndroidTest -Ptarget-platform=android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads-testlab
+          if-no-files-found: error
+          path: |
+            app/build/app/outputs/flutter-apk/app-debug.apk
+            app/build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
   app:
     # The one status to wait for. Keep this name; it is what the merge
     # waits on.
