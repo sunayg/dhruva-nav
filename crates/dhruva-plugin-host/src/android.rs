@@ -75,7 +75,7 @@ pub fn serve_fd(fd: i32) -> i32 {
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
     }
-    match run(conn, HostConfig::default()) {
+    match run(conn, HostConfig::android()) {
         Ok(()) => EXIT_OK,
         Err(HostExit::Stuck) => EXIT_STUCK,
         Err(e) => {

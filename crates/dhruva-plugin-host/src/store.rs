@@ -159,6 +159,8 @@ pub struct HostShared {
     /// How long past its deadline a call may sit inside host code before the
     /// watchdog gives up on its worker.
     pub stuck_grace: Duration,
+    /// The most memory one plugin's store may use (`HostConfig`).
+    pub max_plugin_memory_bytes: u64,
     /// The test kit's fakes for the reserved interfaces (see
     /// `HostConfig::unstable`).
     #[cfg(feature = "testkit")]
@@ -182,6 +184,7 @@ impl HostShared {
             import_hook,
             compile_hook,
             stuck_grace,
+            max_plugin_memory_bytes: crate::MAX_PLUGIN_MEMORY_LINUX,
             #[cfg(feature = "testkit")]
             unstable: None,
             pending: Mutex::new(HashMap::new()),

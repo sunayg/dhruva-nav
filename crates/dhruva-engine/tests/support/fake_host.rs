@@ -29,6 +29,8 @@ struct Shared {
     live: Mutex<Option<Arc<Ctl>>>,
     launch_fails: AtomicBool,
     pid: AtomicU32,
+    /// The protocol version the next launched host answers `Hello` with.
+    hello_version: AtomicU16,
 }
 
 /// What a test can do to the host end after it was handed over.
@@ -77,6 +79,7 @@ impl FakeLauncher {
             live: Mutex::new(None),
             launch_fails: AtomicBool::new(false),
             pid: AtomicU32::new(0),
+            hello_version: AtomicU16::new(PROTOCOL_VERSION),
         });
         (FakeLauncher { st }, rx)
     }
@@ -108,6 +111,10 @@ impl FakeLauncher {
     pub fn set_jit_ok(&self, ok: bool) {
         self.st.jit_ok.store(ok, Ordering::SeqCst);
     }
+    /// The protocol version hosts launched from now on answer with.
+    pub fn set_hello_version(&self, v: u16) {
+        self.st.hello_version.store(v, Ordering::SeqCst);
+    }
     pub fn set_launch_fails(&self, f: bool) {
         self.st.launch_fails.store(f, Ordering::SeqCst);
     }
@@ -126,7 +133,7 @@ impl HostLauncher for FakeLauncher {
             raw: host_end.try_clone()?,
             auto_pong: AtomicBool::new(true),
             answer_hello: AtomicBool::new(true),
-            hello_version: AtomicU16::new(PROTOCOL_VERSION),
+            hello_version: AtomicU16::new(self.st.hello_version.load(Ordering::SeqCst)),
             gate: Mutex::new(false),
             gate_cv: Condvar::new(),
             fds: Mutex::new(Vec::new()),

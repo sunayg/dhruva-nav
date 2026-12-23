@@ -28,12 +28,30 @@ fn go() -> Call {
 #[test]
 fn hello_reports_protocol_version() {
     let mut h = Harness::start();
-    h.send(&ToHost::Hello { version: 1 });
+    h.send(&ToHost::Hello {
+        version: PROTOCOL_VERSION,
+    });
     let r = h.wait_for(S(2), |m| match m {
         FromHost::Hello { version } => Some(*version),
         _ => None,
     });
     assert_eq!(r.expect("Hello back").0, PROTOCOL_VERSION);
+}
+
+/// An engine of another protocol version is told ours, and the host ends
+/// with `Version`: it never half-serves.
+#[test]
+fn an_engine_of_another_protocol_version_ends_the_host() {
+    for version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+        let mut h = Harness::start();
+        h.send(&ToHost::Hello { version });
+        let r = h.wait_for(S(2), |m| match m {
+            FromHost::Hello { version } => Some(*version),
+            _ => None,
+        });
+        assert_eq!(r.expect("Hello back").0, PROTOCOL_VERSION);
+        assert_eq!(h.finish(S(5)), Some(Err(HostExit::Version)));
+    }
 }
 
 #[test]
@@ -566,6 +584,24 @@ fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
     );
 }
 
+/// A plugin built for another version of the `dhruva:plugin` interface
+/// (here a made-up `@0.0.9`) cannot link. It is refused at load with the
+/// plain words a person can act on, as a `LoadFailed` and not a fault (so
+/// no strike), and the host and the other plugins are not hurt. Unlike the
+/// reserved `fields` interface (a plugin from the future), this one says
+/// "rebuild".
+#[test]
+fn plugin_built_for_older_interface_says_rebuild() {
+    let mut h = Harness::start();
+    let text = h
+        .load("org.test.old", "old-interface")
+        .expect_err("a plugin built for @0.0.9 does not load");
+    assert_eq!(text, "Rebuild this plugin for this Dhruva");
+    h.load("org.test.rings", "range-rings").expect("loads");
+    h.ping_pong(1, S(2)).expect("host fine");
+    assert!(!h.seen_faults(), "a refused load is not a fault");
+}
+
 // ---------------------------------------------------------------- faults
 
 #[test]
@@ -690,6 +726,54 @@ fn memory_cap_traps_the_plugin_only() {
         })
         .collect();
     assert_eq!(faults, vec![FaultKind::OutOfMemory], "seen {:?}", h.seen);
+    h.ping_pong(1, S(2)).expect("host still answers");
+    h.load("org.test.rings", "range-rings")
+        .expect("another plugin still loads");
+}
+
+/// The 512 MiB per-plugin cap of Android (spec §6.6) is enforced by the same
+/// Wasmtime `StoreLimits` as the 1 GiB cap on Linux: a manifest that asks
+/// for more still gets 512 MiB. Run here with the config the Android host
+/// library uses (`HostConfig::android`).
+#[test]
+fn per_plugin_memory_cap_holds_on_android_config() {
+    assert_eq!(
+        dhruva_plugin_host::HostConfig::android().max_plugin_memory_bytes,
+        512 << 20
+    );
+    assert_eq!(
+        dhruva_plugin_host::HostConfig::default().max_plugin_memory_bytes,
+        1 << 30
+    );
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..dhruva_plugin_host::HostConfig::android()
+        },
+        default_responder(),
+    );
+    // The manifest asked for 1 GiB; memory-hog tries 2 GiB.
+    let mut spec = LoadSpec::new("org.test.hog", plugin_wasm("memory-hog"));
+    spec.limits.memory_bytes = 1 << 30;
+    let (r, _) = h.load_spec(spec, None);
+    let text = r.expect_err("memory-hog cannot load under 512 MiB");
+    assert!(text.contains("limit 512 MiB"), "{text}");
+    let faults: Vec<_> = h
+        .seen
+        .iter()
+        .filter_map(|(_, m)| match m {
+            FromHost::Fault { kind, text, .. } => Some((*kind, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(faults.len(), 1, "seen {:?}", h.seen);
+    assert_eq!(faults[0].0, FaultKind::OutOfMemory);
+    // A smaller ask is still honoured: the lesser of the two holds.
+    let mut spec = LoadSpec::new("org.test.hog2", plugin_wasm("memory-hog"));
+    spec.limits.memory_bytes = 64 << 20;
+    let (r, _) = h.load_spec(spec, None);
+    let text = r.expect_err("memory-hog cannot load under 64 MiB");
+    assert!(text.contains("limit 64 MiB"), "{text}");
     h.ping_pong(1, S(2)).expect("host still answers");
     h.load("org.test.rings", "range-rings")
         .expect("another plugin still loads");

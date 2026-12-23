@@ -57,6 +57,37 @@ pub struct LoadArgs {
     pub data_dir: Option<OwnedFd>,
 }
 
+/// The words a person sees when a plugin was built for another version of
+/// the `dhruva:plugin` interface than this host provides.
+pub const REBUILD_TEXT: &str = "Rebuild this plugin for this Dhruva";
+
+/// Interfaces of the plugin world that are reserved (`@unstable`) and that
+/// the host does not provide yet. A plugin that imports one comes from the
+/// future, not from the past: rebuilding it does not help, so its refusal
+/// keeps the plain text that names the import.
+const RESERVED_INTERFACES: &[&str] = &["fields", "chart-query"];
+
+/// Does a link error say the component imports (or exports) an interface of
+/// the `dhruva:plugin` package that this host does not offer in that form: an
+/// interface version it lacks (`dhruva:plugin/log@0.0.9`), or an interface
+/// or function of the world that is not there? Wasmtime names the culprit in
+/// the error, in backticks.
+fn built_for_another_interface(error_text: &str) -> bool {
+    const PREFIX: &str = "dhruva:plugin/";
+    let mut rest = error_text;
+    while let Some(i) = rest.find(PREFIX) {
+        rest = &rest[i + PREFIX.len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if !name.is_empty() && !RESERVED_INTERFACES.contains(&name.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Why a load failed. Only a run-time failure of `init` is a fault of the
 /// plugin; the rest (not a component, a missing import) is plain.
 enum LoadError {
@@ -84,6 +115,15 @@ impl Runtime {
             linker,
             host,
         })
+    }
+
+    /// The memory cap of one plugin's store: what the engine asked for,
+    /// never more than this platform allows.
+    fn memory_cap(&self, entry: &PluginEntry) -> u64 {
+        entry
+            .limits
+            .memory_bytes
+            .min(self.host.max_plugin_memory_bytes)
     }
 
     // ------------------------------------------------------------ load
@@ -144,6 +184,9 @@ impl Runtime {
                 MAX_TEXT_CHARS,
             ))
         };
+        // What the engine asks for, never more than this platform allows:
+        // the same `StoreLimits` on Linux (1 GiB) and Android (512 MiB).
+        let cap = self.memory_cap(entry);
         let (component, fresh) = self.component_for(&args.wasm, args.compiled.as_deref())?;
 
         let mut wasi = WasiCtx::builder();
@@ -169,7 +212,7 @@ impl Runtime {
         let state = PluginState {
             host: self.host.clone(),
             shared: entry.shared.clone(),
-            limiter: Limiter::new(entry.limits.memory_bytes),
+            limiter: Limiter::new(cap),
             call: CallInfo::default(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -202,7 +245,7 @@ impl Runtime {
         let _window = ExecWindow(entry.shared.clone());
 
         let finish = |store: &Store<PluginState>, e: wasmtime::Error| {
-            let (kind, text) = classify(&e, store.data().limiter.hit, entry.limits.memory_bytes);
+            let (kind, text) = classify(&e, store.data().limiter.hit, cap);
             LoadError::Fault(kind, text)
         };
 
@@ -212,7 +255,15 @@ impl Runtime {
             .linker
             .instantiate_pre(&component)
             .and_then(bindings::PluginPre::new)
-            .map_err(|e| plain("the plugin does not fit the host", e))?;
+            .map_err(|e| {
+                if built_for_another_interface(&format!("{e:#}")) {
+                    // Built for another interface version: the person can
+                    // act on this (get a newer build); never a fault.
+                    LoadError::Plain(REBUILD_TEXT.to_string())
+                } else {
+                    plain("the plugin does not fit the host", e)
+                }
+            })?;
         let guest = pre.instantiate(&mut store).map_err(|e| finish(&store, e))?;
         let ctx = w::InitContext {
             api_version: API_VERSION.to_string(),
@@ -340,8 +391,7 @@ impl Runtime {
         match result {
             Ok(r) => done(bound_result(r)),
             Err(e) => {
-                let (kind, text) =
-                    classify(&e, store.data().limiter.hit, entry.limits.memory_bytes);
+                let (kind, text) = classify(&e, store.data().limiter.hit, self.memory_cap(entry));
                 // The store is dropped: the plugin is stopped for good.
                 *guard = None;
                 drop(guard);
@@ -491,5 +541,28 @@ mod tests {
             None,
             "no code is running, so nothing can be stuck"
         );
+    }
+
+    #[test]
+    fn other_interface_versions_and_functions_say_rebuild() {
+        for t in [
+            "component imports instance `dhruva:plugin/log@0.0.9`, but a matching implementation was not found in the linker",
+            "component imports instance `dhruva:plugin/nav@0.1.0`, but a matching implementation was not found in the linker: instance export `read-fix-v2` has the wrong type",
+            "no exported instance named `dhruva:plugin/guest@0.2.0`",
+        ] {
+            assert!(built_for_another_interface(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn reserved_and_other_link_errors_keep_their_own_text() {
+        for t in [
+            "component imports instance `dhruva:plugin/fields@0.1.0`, but a matching implementation was not found",
+            "component imports instance `dhruva:plugin/chart-query@0.1.0`, but a matching implementation was not found",
+            "component imports instance `wasi:sockets/tcp@0.2.0`, but a matching implementation was not found",
+            "something else",
+        ] {
+            assert!(!built_for_another_interface(t), "{t}");
+        }
     }
 }

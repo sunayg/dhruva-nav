@@ -40,6 +40,7 @@ For the host's tests. Each does one thing, and nothing else.
 | `fs-open` | opens the file named by `path` and reads it; refused without a data folder | `run-command("go")` |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
 | `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
+| `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
 | `fields-stub` | publishes a field, samples it and reads its grid (`fields`, stage 5); only has to build, the host refuses it at load | load |
 | `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |
 

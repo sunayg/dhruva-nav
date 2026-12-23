@@ -718,6 +718,37 @@ fn bad_layer_id() -> Request {
     }
 }
 
+/// A host that speaks another protocol version (a stale host program next to
+/// a new app) is refused at `Hello`: the plugins that wanted it say why, it
+/// is killed and not started again, nothing is loaded, nobody is struck, and
+/// the engine goes on.
+#[test]
+fn a_host_of_another_protocol_version_is_refused_cleanly() {
+    for version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+        let r = Rig::build(vec![plug(A, &[]), plug(B, &[])], false, |l| {
+            l.set_hello_version(version);
+        });
+        let h = r.host();
+        wait_until("killed", || r.launcher.kills() == 1);
+        r.settle();
+        for id in [A, B] {
+            r.wait_state(id, |s| {
+                matches!(s, PluginState::TurnedOff { reason }
+                    if reason == "The plugin host is the wrong version")
+            });
+            assert_eq!(r.strikes(id), 0, "{id}");
+        }
+        assert!(
+            h.all().iter().all(|m| !is_load(m)),
+            "nothing is loaded into a host of the wrong version"
+        );
+        // Never restarted: the version will not change.
+        r.advance(60);
+        assert_eq!(r.launcher.launches(), 1);
+        r.engine.tick();
+    }
+}
+
 #[test]
 fn bad_message_kills_host_and_strikes_named_plugin() {
     let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);

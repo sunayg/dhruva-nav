@@ -160,10 +160,29 @@ pub struct HostConfig {
     /// the watchdog abandons its worker. Tests shorten it; leave the default.
     #[doc(hidden)]
     pub stuck_grace: Duration,
+    /// The most memory any one plugin's store may use, whatever the engine
+    /// asks for. 1 GiB on Linux, 512 MiB on Android (spec §6.6).
+    pub max_plugin_memory_bytes: u64,
     /// Fakes for the reserved `fields` and `chart-query` interfaces. Only
     /// with the `testkit` feature (the test kit for plugin authors).
     #[cfg(feature = "testkit")]
     pub unstable: Option<testkit::Unstable>,
+}
+
+/// The per-plugin memory cap on Linux (spec §6.6).
+pub const MAX_PLUGIN_MEMORY_LINUX: u64 = 1 << 30;
+/// The per-plugin memory cap on Android (spec §6.6).
+pub const MAX_PLUGIN_MEMORY_ANDROID: u64 = 512 << 20;
+
+impl HostConfig {
+    /// What the Android host library runs with. The same code as Linux, with
+    /// Android's lower per-plugin memory cap.
+    pub fn android() -> HostConfig {
+        HostConfig {
+            max_plugin_memory_bytes: MAX_PLUGIN_MEMORY_ANDROID,
+            ..HostConfig::default()
+        }
+    }
 }
 
 impl Default for HostConfig {
@@ -176,6 +195,7 @@ impl Default for HostConfig {
             import_hook: None,
             compile_hook: None,
             stuck_grace: STUCK_GRACE,
+            max_plugin_memory_bytes: MAX_PLUGIN_MEMORY_LINUX,
             #[cfg(feature = "testkit")]
             unstable: None,
         }
@@ -245,6 +265,7 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
         cfg.compile_hook.clone(),
         cfg.stuck_grace,
     );
+    host_shared.max_plugin_memory_bytes = cfg.max_plugin_memory_bytes;
     #[cfg(feature = "testkit")]
     {
         host_shared.unstable = cfg.unstable.clone();
