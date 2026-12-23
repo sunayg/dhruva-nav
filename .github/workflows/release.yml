@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Release: when a person pushes a version tag such as v0.1.0, build the
-# Linux tarball and the Android APK and attach them to a DRAFT GitHub
-# Release. Nothing reaches users until a person reviews the draft and
+# Linux tarball, the Android APK and the Android App Bundle for Google
+# Play, and attach them to a DRAFT GitHub Release. Nothing reaches users until a person reviews the draft and
 # publishes it by hand. Dhruva is a navigation app: no automatic releases.
 #
 # The builds are the Deliver jobs (deliver.yml), called through
@@ -20,6 +20,8 @@ jobs:
     # Fast checks first, so a wrong tag fails before two long builds start.
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version_code: ${{ steps.code.outputs.version_code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +41,16 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main. Release only from main."
             exit 1
           fi
+      - name: Android version code from the tag
+        id: code
+        run: |
+          scripts/test_version_code.sh
+          code=$(scripts/version_code.sh "$GITHUB_REF_NAME") || {
+            echo "::error::$(scripts/version_code.sh "$GITHUB_REF_NAME" 2>&1)"
+            exit 1
+          }
+          echo "Version code: $code"
+          echo "version_code=$code" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
@@ -50,6 +62,8 @@ jobs:
     secrets: inherit
     with:
       require_release_key: true
+      build_aab: true
+      build_number: ${{ needs.check.outputs.version_code }}
 
   release:
     needs: [check, build]
@@ -77,8 +91,14 @@ jobs:
           ls -l
           test "$(ls ./*.tar.gz | wc -l)" -eq 1
           test "$(ls ./*.apk | wc -l)" -eq 1
+          test "$(ls ./*.aab | wc -l)" -eq 1
+          test "$(ls ./*-native-debug-symbols.zip | wc -l)" -eq 1
           for f in *; do
             mv "$f" "${f/-$sha-/-}"
+          done
+          # dhruva-<version>.aab and dhruva-<version>-native-debug-symbols.zip
+          for f in *-android.aab *-android-native-debug-symbols.zip; do
+            mv "$f" "${f/-android/}"
           done
           ls -l
       - name: Write the release notes
@@ -101,6 +121,7 @@ jobs:
             echo "Files:"
             echo "- Linux (x86_64): unpack the .tar.gz and run dhruva/dhruva."
             echo "- Android (arm64, Android 8 or later): install the .apk."
+            echo "- Google Play: the .aab is the bundle uploaded to Play, and the native-debug-symbols .zip goes with it. Not for installing."
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Create the draft release

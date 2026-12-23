@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Android 11 and older. Same rule as data_extraction_rules.xml: the safety
-     file stays out of backup; dhruva.sqlite is still backed up. -->
+     file and the watch guard stay out of backup; dhruva.sqlite is still
+     backed up. -->
 <full-backup-content>
     <exclude domain="file" path="dhruva-safety.sqlite"/>
     <exclude domain="file" path="dhruva-safety.sqlite-wal"/>
     <exclude domain="file" path="dhruva-safety.sqlite-shm"/>
+    <exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>
 </full-backup-content>

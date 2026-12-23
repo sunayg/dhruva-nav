@@ -56,6 +56,20 @@ class AlarmHub extends ChangeNotifier {
   /// Why the alarm cannot show as a notification (e.g. notifications off).
   String? notificationWarning;
 
+  /// The crew tapped Stop on [AlarmKind]'s alarm notification.
+  Stream<AlarmKind> get stopTaps => service.stopTaps;
+
+  /// Tell the service what is watched now, even if that did not change
+  /// (nothing, at start-up). The platform keeps a copy to sound by when
+  /// the app is gone; this replaces a copy left from an earlier run.
+  void confirmWatching() {
+    unawaited(
+      service.setWatching({..._active}).catchError((Object e) {
+        debugPrint('Alarm hub: telling the service what it watches: $e');
+      }),
+    );
+  }
+
   /// Why the alarm sound cannot play (no sound player on Linux), checked
   /// when a watch is armed and at start-up while one is armed. Null when
   /// it can, or while nothing is armed.
@@ -180,6 +194,30 @@ class AlarmHub extends ChangeNotifier {
       debugPrint('Alarm hub: sound player check failed: $e');
       return soundCheckFailedText;
     }
+  }
+
+  /// Check again what the alarm can show, e.g. when the app comes back
+  /// from the system settings, and start the service again if it could
+  /// not start before (Android refuses a location service started while
+  /// the app is not in front). Does nothing while no watch is on.
+  Future<void> recheckWarnings() async {
+    if (_disposed || !_anyActive) return;
+    if (serviceError != null && _serviceOn) {
+      _serviceOn = false;
+      _syncService();
+      await _serviceChain;
+      return; // the start checks the warnings too
+    }
+    String? notes;
+    try {
+      notes = await service.notificationProblem().timeout(serviceCallTimeout);
+    } catch (e) {
+      debugPrint('Alarm hub: notification check failed: $e');
+      notes = notificationWarning;
+    }
+    if (_disposed || !_anyActive || notes == notificationWarning) return;
+    notificationWarning = notes;
+    _notify();
   }
 
   void _afterLateStart(String? err) {

@@ -54,6 +54,10 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// Tiles kept at least (a tile with no vector chart counts too).
   static const minCached = 256;
 
+  /// A missing tile borrows a cached parent at most this many zooms out
+  /// (issue #87).
+  static const standInLevels = 4;
+
   /// The map counts as stopped this long after its last move: then tile
   /// images not drawn for the current view are drawn again (ruling R36).
   static const settleAfter = Duration(milliseconds: 200);
@@ -202,7 +206,9 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     final camera = MapCamera.of(context);
     final gen = widget.generation;
     final views = <VectorTileView>[];
+    final standIns = <VectorStandIn>[];
     final wanted = <VectorTileKey>{};
+    final borrowed = <VectorTileKey>{};
     final z = camera.zoom.round().clamp(0, 22);
     for (final (x, y) in visibleTiles(camera, z)) {
       final n = 1 << z;
@@ -212,12 +218,18 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         final tile = _cache.remove(key);
         _cache[key] = tile; // most recently used
         if (tile != null) views.add(VectorTileView(z, x, y, tile));
-      } else if (!_pending.contains(key)) {
-        _fetch(key);
+      } else {
+        if (!_pending.contains(key)) _fetch(key);
+        _standInsFor(z, x, y, gen, standIns, borrowed);
       }
     }
+    // Stand-ins in use are not pushed out of the cache.
+    for (final key in borrowed) {
+      final tile = _cache.remove(key);
+      _cache[key] = tile;
+    }
     _wanted = wanted;
-    _capacity = math.max(minCached, 2 * wanted.length);
+    _capacity = math.max(minCached, 2 * wanted.length + borrowed.length);
     final view = (camera.center, camera.zoom, camera.rotation);
     if (_lastView != null && _lastView != view) {
       _settled = false;
@@ -237,6 +249,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
           painter: VectorPainter(
             camera: camera,
             tiles: views,
+            standIns: standIns,
             style: _style!,
             images: _images,
             devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
@@ -246,6 +259,52 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         ),
       ),
     );
+  }
+
+  /// What stands in for tile ([z], [x], [y]) until it is drawn (issue
+  /// #87): its four children when all are cached (the map zoomed out),
+  /// else the nearest cached parent (it zoomed in). A tile cached as
+  /// having no vector chart stands in as nothing. Only tiles of the same
+  /// [gen] are used. Keys used are added to [borrowed].
+  void _standInsFor(
+    int z,
+    int x,
+    int y,
+    int gen,
+    List<VectorStandIn> out,
+    Set<VectorTileKey> borrowed,
+  ) {
+    if (z < 22) {
+      final n = 1 << (z + 1);
+      final kids = [
+        for (var dy = 0; dy < 2; dy++)
+          for (var dx = 0; dx < 2; dx++) (2 * x + dx, 2 * y + dy),
+      ];
+      final keys = [for (final (cx, cy) in kids) (z + 1, cx % n, cy, gen)];
+      if (keys.every(_cache.containsKey)) {
+        for (var i = 0; i < 4; i++) {
+          borrowed.add(keys[i]);
+          final tile = _cache[keys[i]];
+          if (tile == null) continue;
+          final (cx, cy) = kids[i];
+          out.add(VectorStandIn(VectorTileView(z + 1, cx, cy, tile), z, x, y));
+        }
+        return;
+      }
+    }
+    for (var d = 1; d <= standInLevels && d <= z; d++) {
+      final pz = z - d;
+      // An arithmetic shift: a parent of a repeated world's x < 0 too.
+      final px = x >> d, py = y >> d;
+      final key = (pz, px % (1 << pz), py, gen);
+      if (!_cache.containsKey(key)) continue;
+      borrowed.add(key);
+      final tile = _cache[key];
+      if (tile != null) {
+        out.add(VectorStandIn(VectorTileView(pz, px, py, tile), z, x, y));
+      }
+      return;
+    }
   }
 
   Future<void> _fetch(VectorTileKey key) async {

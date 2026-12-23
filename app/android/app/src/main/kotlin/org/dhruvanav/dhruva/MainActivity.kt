@@ -70,6 +70,8 @@ class MainActivity : FlutterActivity() {
     private var networkInfo: NetworkInfo? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The app's engine runs from here: the watch guard stays quiet.
+        WatchGuard.appOpened = true
         super.onCreate(savedInstanceState)
         applyLockScreen()
         // A recreated activity (savedInstanceState) or one restored from
@@ -324,7 +326,8 @@ class MainActivity : FlutterActivity() {
         }
         // Used by lib/anchor/alarm_service.dart: the anchor alarm plays on
         // the alarm stream at full volume, puts the volume back after Stop,
-        // and shows over the lock screen only while it is up.
+        // and shows over the lock screen only while it is up. Also the
+        // MOB watch guard.
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "org.dhruvanav.dhruva/alarm_volume",
@@ -353,6 +356,13 @@ class MainActivity : FlutterActivity() {
                     "showOverLockScreen" -> {
                         overLockScreen = call.arguments as? Boolean ?: false
                         applyLockScreen()
+                        result.success(null)
+                    }
+                    // What is watched, for WatchGuard (issue #79).
+                    "setWatchGuard" -> {
+                        val kinds = (call.arguments as? List<*>)
+                            ?.filterIsInstance<String>()?.toSet() ?: emptySet()
+                        WatchGuard.write(applicationContext, kinds)
                         result.success(null)
                     }
                     else -> result.notImplemented()

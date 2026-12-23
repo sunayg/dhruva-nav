@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
+import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
 import '../downloads/get_charts_screen.dart';
@@ -594,14 +594,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 32),
           Text('Boat GPS', style: heading),
           const SizedBox(height: 8),
-          _switchRow(
-            theme,
-            switchKey: const Key('boatGpsSwitch'),
-            title: 'This device is the boat GPS',
-            subtitle: boatGpsQuestion,
-            value: _boat,
-            onChanged: _setBoat,
-          ),
+          if (widget.watch.allowedHere)
+            _switchRow(
+              theme,
+              switchKey: const Key('boatGpsSwitch'),
+              title: 'This device is the boat GPS',
+              subtitle: boatGpsQuestion,
+              value: _boat,
+              onChanged: _setBoat,
+            )
+          else
+            Text(
+              anchorNotHereText,
+              key: const Key('anchorNotHere'),
+              style: theme.textTheme.titleMedium,
+            ),
           if (_boatError != null) _notice(theme, _boatError!),
           const SizedBox(height: 32),
           Text('Simulator', style: heading),

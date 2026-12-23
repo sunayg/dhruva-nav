@@ -12,6 +12,11 @@ const boatGpsQuestion =
     'Is this device fixed on the boat? The anchor alarm only uses a device '
     'that stays aboard.';
 
+/// Where the anchor watch would be, on a phone or tablet (#86).
+const anchorNotHereText =
+    'The anchor watch runs only on an always-on device with a fixed GPS on '
+    "the boat, not on a phone's or tablet's own GPS.";
+
 const carriedDeviceText =
     "The anchor alarm can't be set from a carried device: it would sound "
     'when the device moves, not the boat. Use a device that stays aboard.';
@@ -162,75 +167,93 @@ class _AnchorSheetState extends State<AnchorSheet> {
             _watch.soundPlayerWarning!,
             key: const Key('soundPlayerNotice'),
           ),
-        if (widget.limitation != null) notice(widget.limitation!),
-        Container(
-          key: const Key('anchorStatus'),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: _watch.state.isAlarm ? scheme.primary : null,
-            border: Border.all(color: scheme.primary, width: 3),
-            borderRadius: BorderRadius.circular(8),
+        if (!_watch.allowedHere) ...[
+          if (armed) ...[_status(context), const SizedBox(height: 24)],
+          notice(anchorNotHereText, key: const Key('anchorNotHere')),
+          if (_error != null) notice(_error!, key: const Key('anchorError')),
+          if (armed) _liftButton(context),
+        ] else ...[
+          if (widget.limitation != null) notice(widget.limitation!),
+          _status(context),
+          const SizedBox(height: 24),
+          Text(
+            radius == null ? 'Radius' : 'Radius ${radius.round()} m',
+            style: theme.textTheme.headlineSmall,
           ),
-          child: Text(
-            _watch.statusText,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              color: _watch.state.isAlarm ? scheme.onPrimary : null,
-              fontWeight: FontWeight.w800,
+          if (!armed)
+            SizedBox(
+              height: DhruvaSizes.of(context).button,
+              child: Slider(
+                key: const Key('radiusSlider'),
+                min: minRadiusM,
+                max: maxRadiusM,
+                divisions: ((maxRadiusM - minRadiusM) / 5).round(),
+                value: _radius,
+                label: '${_radius.round()} m',
+                onChanged: (v) => setState(() => _radius = v),
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        Text(
-          radius == null ? 'Radius' : 'Radius ${radius.round()} m',
-          style: theme.textTheme.headlineSmall,
-        ),
-        if (!armed)
-          SizedBox(
-            height: DhruvaSizes.of(context).button,
-            child: Slider(
-              key: const Key('radiusSlider'),
-              min: minRadiusM,
-              max: maxRadiusM,
-              divisions: ((maxRadiusM - minRadiusM) / 5).round(),
-              value: _radius,
-              label: '${_radius.round()} m',
-              onChanged: (v) => setState(() => _radius = v),
-            ),
-          ),
-        const SizedBox(height: 16),
-        if (_error != null) notice(_error!, key: const Key('anchorError')),
-        if (!armed)
-          SizedBox(
-            height: 72,
-            child: FilledButton.icon(
-              key: const Key('dropAnchorButton'),
-              style: FilledButton.styleFrom(
-                textStyle: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
+          const SizedBox(height: 16),
+          if (_error != null) notice(_error!, key: const Key('anchorError')),
+          if (!armed)
+            SizedBox(
+              height: 72,
+              child: FilledButton.icon(
+                key: const Key('dropAnchorButton'),
+                style: FilledButton.styleFrom(
+                  textStyle: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
+                onPressed: _drop,
+                icon: const Icon(Icons.anchor),
+                label: const Text('Drop anchor here'),
               ),
-              onPressed: _drop,
-              icon: const Icon(Icons.anchor),
-              label: const Text('Drop anchor here'),
-            ),
-          )
-        else
-          SizedBox(
-            height: DhruvaSizes.of(context).button,
-            child: OutlinedButton(
-              key: const Key('liftAnchorButton'),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(color: scheme.primary, width: 2),
-                textStyle: const TextStyle(fontSize: 22),
-              ),
-              onPressed: _lift,
-              child: const Text('Turn the anchor watch off'),
-            ),
-          ),
+            )
+          else
+            _liftButton(context),
+        ],
       ],
     );
   }
+
+  Widget _status(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      key: const Key('anchorStatus'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _watch.state.isAlarm ? scheme.primary : null,
+        border: Border.all(color: scheme.primary, width: 3),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        _watch.statusText,
+        style: theme.textTheme.headlineMedium?.copyWith(
+          color: _watch.state.isAlarm ? scheme.onPrimary : null,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
+  Widget _liftButton(BuildContext context) => SizedBox(
+    height: DhruvaSizes.of(context).button,
+    child: OutlinedButton(
+      key: const Key('liftAnchorButton'),
+      style: OutlinedButton.styleFrom(
+        side: BorderSide(
+          color: Theme.of(context).colorScheme.primary,
+          width: 2,
+        ),
+        textStyle: const TextStyle(fontSize: 22),
+      ),
+      onPressed: _lift,
+      child: const Text('Turn the anchor watch off'),
+    ),
+  );
 }
 
 /// "Anchor alarm could not be restored — re-arm it": stays on the chart

@@ -309,7 +309,7 @@ void main() {
     expect(watchdogDetailsFor(const {}).channelId, 'anchor_watch_stopped');
     final d = watchdogDetailsFor({AlarmKind.mob});
     expect(d.channelName, 'MOB watch stopped');
-    expect(d.fullScreenIntent, isTrue);
+    expect(d.fullScreenIntent, isFalse, reason: '#80: no full-screen intent');
     expect(d.additionalFlags, [4]);
     expect(d.audioAttributesUsage, AudioAttributesUsage.alarm);
   });
@@ -371,7 +371,7 @@ void main() {
     expect(m.body, 'Man overboard — tap to open');
     expect(m.details.channelId, 'mob_alarm_v1');
     expect(m.details.channelName, 'Man overboard');
-    expect(m.details.fullScreenIntent, isTrue);
+    expect(m.details.fullScreenIntent, isFalse);
     expect(m.details.playSound, isTrue);
     expect(m.details.additionalFlags, [4]);
     expect(
@@ -400,5 +400,105 @@ void main() {
     service.failLockScreen = null;
     await hub.showOverLockScreen(AlarmKind.mob, true);
     expect(service.lockScreen, [true]);
+  });
+
+  // Issue #80: no full-screen intents (Play keeps them for alarm-clock and
+  // calling apps). The alarm notifications sound and carry a Stop.
+  test('alarm_notifications_work_without_full_screen', () {
+    for (final kind in AlarmKind.values) {
+      final d = alarmNotificationFor(kind, 'why').details;
+      expect(d.fullScreenIntent, isFalse, reason: kind.name);
+      expect(d.importance, Importance.max, reason: kind.name);
+      expect(d.priority, Priority.max, reason: kind.name);
+      expect(d.category, AndroidNotificationCategory.alarm, reason: kind.name);
+      expect(d.playSound, isTrue, reason: kind.name);
+      expect(d.audioAttributesUsage, AudioAttributesUsage.alarm);
+      expect(d.channelBypassDnd, isTrue, reason: kind.name);
+      expect(d.additionalFlags, [4], reason: 'insistent: ${kind.name}');
+      final stop = d.actions!.single;
+      expect(stop.id, stopActionId);
+      expect(stop.title, 'Stop');
+      expect(stop.showsUserInterface, isTrue, reason: 'opens the alarm');
+      expect(
+        stop.cancelNotification,
+        isFalse,
+        reason: 'a Stop that fails must leave the alarm up',
+      );
+    }
+  });
+
+  test('mob_alarm_sounds_and_notifies_without_full_screen', () async {
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    await hub.sound(AlarmKind.mob, 'Man overboard');
+    await pumpEventQueue();
+    expect(player.plays, 1);
+    expect(player.playing, isTrue);
+    expect(service.shown, [(AlarmKind.mob, 'Man overboard')]);
+  });
+
+  test('recheck_warnings_clears_notification_warning', () async {
+    service.notificationWarning = notificationsOffText;
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    var told = 0;
+    hub.addListener(() => told++);
+    service.notificationWarning = null; // turned on in the system settings
+    await hub.recheckWarnings();
+    expect(hub.notificationWarning, isNull);
+    expect(told, 1);
+  });
+
+  test('recheck_warnings_with_nothing_on_does_nothing', () async {
+    service.notificationWarning = notificationsOffText;
+    await hub.recheckWarnings();
+    expect(hub.notificationWarning, isNull);
+  });
+
+  test('stop_taps_on_a_notification_reach_the_hub', () async {
+    final taps = <AlarmKind>[];
+    final sub = hub.stopTaps.listen(taps.add);
+    addTearDown(sub.cancel);
+    service.tapStop(AlarmKind.mob);
+    service.tapStop(AlarmKind.anchor);
+    await pumpEventQueue();
+    expect(taps, [AlarmKind.mob, AlarmKind.anchor]);
+  });
+
+  // Issue #79: the platform keeps a copy of what is watched, so it can
+  // sound when the app is gone. At start-up it is told what is on now,
+  // even when nothing is, so an old copy does not raise a false alarm.
+  test('confirm_watching_tells_the_service_even_with_nothing_on', () async {
+    hub.confirmWatching();
+    await pumpEventQueue();
+    expect(service.watching, [<AlarmKind>{}]);
+    hub.setActive(AlarmKind.anchor, true);
+    hub.confirmWatching();
+    await pumpEventQueue();
+    expect(service.watching.last, {AlarmKind.anchor});
+  });
+
+  // Issue #79: a start refused (e.g. the app was opened behind the lock
+  // screen) is tried again when the app comes to the front.
+  test('recheck_warnings_retries_a_failed_service_start', () async {
+    service.startError = 'refused';
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'refused');
+    expect(service.starts, 1);
+    service.startError = null;
+    await hub.recheckWarnings();
+    await pumpEventQueue();
+    expect(service.starts, 2);
+    expect(service.running, isTrue);
+    expect(hub.serviceError, isNull);
+  });
+
+  test('recheck_warnings_does_not_restart_a_running_service', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    await hub.recheckWarnings();
+    await pumpEventQueue();
+    expect(service.starts, 1);
   });
 }

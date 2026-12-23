@@ -26,6 +26,12 @@ When the ring is full:
 The MOB uses this device's GPS. It does not need the Boat GPS setting, so
 a carried phone works too.
 
+**On Android**, with the screen off or Dhruva in the background, the
+alarm sounds at full volume and shows a notification with **Stop**; tap
+it to open the MOB screen. If Android closes Dhruva during a MOB, or the
+phone restarts or Dhruva is updated, a `MOB WATCH STOPPED — open Dhruva`
+alarm sounds: tap **Tap to resume the MOB watch** to open Dhruva again.
+
 ## The MOB screen
 
 The top line says `MAN OVERBOARD`, then "Marks where they went in — allow

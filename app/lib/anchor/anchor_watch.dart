@@ -36,6 +36,11 @@ const monitorLostText =
     "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
     'Restart Dhruva.';
 
+/// A watch saved by an older Dhruva came back on a phone or tablet, which
+/// never runs the anchor watch (#86).
+const notOnThisDeviceText =
+    "NOT WATCHING THE ANCHOR — a phone or tablet can't run the anchor watch";
+
 const _disarmed = AnchorStateDto(
   kind: AnchorStateKind.disarmed,
   isAlarm: false,
@@ -64,6 +69,7 @@ String alarmReason(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
   AnchorStateKind.poorAccuracy =>
     'POOR GPS ACCURACY — ${_accuracy(s.accuracyM)}, '
         'too poor to watch the anchor',
+  AnchorStateKind.notOnThisDevice => notOnThisDeviceText,
   // Not alarms; here so the switch is complete.
   AnchorStateKind.watching => 'Anchor watch on',
   AnchorStateKind.disarmed => 'Anchor watch off',
@@ -114,6 +120,7 @@ class AnchorWatch extends ChangeNotifier {
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
   StreamSubscription<void>? _recoveredSub;
+  StreamSubscription<AlarmKind>? _stopTapSub;
 
   /// The engine's latest anchor state.
   AnchorStateDto state = _disarmed;
@@ -208,6 +215,18 @@ class AnchorWatch extends ChangeNotifier {
 
   bool get armed => state.kind != AnchorStateKind.disarmed;
 
+  /// Whether this device may run the anchor watch: false on a phone or
+  /// tablet, whose own GPS is carried. The engine decides, and refuses to
+  /// arm there whatever the screen shows; an engine error counts as
+  /// allowed so a glitch never hides the watch where it works.
+  bool get allowedHere {
+    try {
+      return api.anchorAllowed();
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// The full-screen alarm is up.
   bool get showAlarmScreen =>
       sounding ||
@@ -240,6 +259,9 @@ class AnchorWatch extends ChangeNotifier {
   ///
   /// Never throws: any engine failure (a BridgeError, or a Rust panic) is
   /// told on the chart instead.
+  /// [start] read the engine's anchor state: whether it is armed is known.
+  bool stateRead = false;
+
   void start() {
     try {
       _sub = api.events().listen(_onEvent, onDone: _onEventsDone);
@@ -250,6 +272,13 @@ class AnchorWatch extends ChangeNotifier {
     }
     hub.addListener(_onHubChanged);
     _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    // Stop on the alarm notification: the same as the screen's Stop. A
+    // tap on a notification left from an alarm already stopped does
+    // nothing (it must not disarm a quiet watch).
+    _stopTapSub = hub.stopTaps.listen((kind) {
+      if (kind != AlarmKind.anchor || _disposed) return;
+      if (sounding || stopFailed) unawaited(stopAlarm());
+    });
     _recoveredSub = hub.recovered.listen((_) {
       if (soundError == null) return;
       soundError = null;
@@ -262,6 +291,7 @@ class AnchorWatch extends ChangeNotifier {
     }
     try {
       _apply(api.anchorState());
+      stateRead = true;
     } catch (e) {
       final why = 'Could not read the anchor watch: ${_errorText(e)}';
       hub.serviceError = why;
@@ -277,6 +307,7 @@ class AnchorWatch extends ChangeNotifier {
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
+    _stopTapSub?.cancel();
     _resound?.cancel();
     super.dispose();
   }

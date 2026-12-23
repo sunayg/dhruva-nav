@@ -323,7 +323,6 @@ fn rebuild_chart_list_opens_every_chart_again() {
 
 #[test]
 fn rebuild_chart_list_prepares_enc_cells_again() {
-    use std::os::unix::fs::MetadataExt;
     let f = fixture();
     s57_writer::write_cell(
         &f.charts.join("DH5TEST1.000"),
@@ -334,23 +333,28 @@ fn rebuild_chart_list_prepares_enc_cells_again() {
     let errs = e.set_chart_dirs(vec![f.charts.clone()]);
     assert!(errs.is_empty(), "{errs:?}");
     let prepared = f.data().join("prepared");
-    let dpc = |dir: &Path| -> Vec<(PathBuf, u64)> {
+    let dpc = |dir: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .unwrap()
             .flatten()
-            .filter(|d| d.path().extension().is_some_and(|x| x == "dpc"))
-            .map(|d| (d.path(), d.metadata().unwrap().ino()))
+            .map(|d| d.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "dpc"))
             .collect()
     };
     let before = dpc(&prepared);
     assert_eq!(before.len(), 1, "the cell was prepared");
+    let good = std::fs::read(&before[0]).unwrap();
+    // Mark the prepared file. Only preparing the cell again replaces the
+    // mark; an inode check is not enough, as the system can reuse one.
+    std::fs::write(&before[0], b"stale prepared file").unwrap();
 
     let errs = e.rebuild_chart_list();
     assert!(errs.is_empty(), "{errs:?}");
     let after = dpc(&prepared);
     assert_eq!(after.len(), 1, "the cell was prepared again");
-    assert_ne!(
-        before[0].1, after[0].1,
+    assert_eq!(
+        std::fs::read(&after[0]).unwrap(),
+        good,
         "a new prepared file, not the old one"
     );
 }

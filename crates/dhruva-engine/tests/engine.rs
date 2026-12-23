@@ -74,6 +74,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: true,
         storage_limited: false,
+        own_gps_portable: false,
         library_dirs: vec![],
         free_bytes_for_tests: None,
         download_http_for_tests: false,
@@ -4579,4 +4580,93 @@ fn cleanup_resumes_after_drop() {
         .query_row("SELECT COUNT(*) FROM track_points2", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+/// As `config`, on a device whose own GPS is carried (a phone or tablet).
+fn portable_config(dir: &Path, clock: &FakeClock) -> EngineConfig {
+    EngineConfig {
+        own_gps_portable: true,
+        ..config(dir, clock)
+    }
+}
+
+#[test]
+fn portable_device_is_never_the_boat_gps() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        // A v0.1.0 phone that was marked as the Boat GPS.
+        let e = open(config(dir.path(), &clock));
+        e.set_boat_gps(true).unwrap();
+    }
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.boat_gps(), Some(false));
+    assert!(matches!(e.set_boat_gps(true), Err(EngineError::NotBoatGps)));
+    assert_eq!(e.boat_gps(), Some(false));
+    e.set_boat_gps(false).unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    assert!(matches!(
+        e.arm_anchor(None, 30.0),
+        Err(EngineError::NotBoatGps)
+    ));
+    assert!(matches!(
+        e.arm_anchor(Some(start()), 30.0),
+        Err(EngineError::NotBoatGps)
+    ));
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    assert!(!e.anchor_allowed());
+}
+
+#[test]
+fn watch_restored_on_a_portable_device_alarms_and_says_why() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        // Armed on v0.1.0, which let a phone be the Boat GPS.
+        let e = open(config(dir.path(), &clock));
+        e.set_boat_gps(true).unwrap();
+        e.arm_anchor(Some(start()), 40.0).unwrap();
+    }
+    let e = open(portable_config(dir.path(), &clock));
+    // Never disarmed silently: an alarm that says why, with the anchor kept.
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    assert!(e.anchor_state().is_alarm());
+    assert_eq!(e.anchor_config().unwrap().anchor, start());
+    assert_eq!(e.anchor_restore_error(), None);
+    // Fixes and time do not turn it into anything quieter.
+    for _ in 0..40 {
+        clock.advance(1);
+        e.push_fix(fix_at(start(), &clock));
+        e.tick();
+    }
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    drop(e);
+    // A restart before anyone stopped it alarms again.
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    // Stop (disarm) is the only way out, and it sticks.
+    e.disarm_anchor().unwrap();
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    drop(e);
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    assert_eq!(e.anchor_config(), None);
+}
+
+#[test]
+fn fixed_device_keeps_the_anchor_watch() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        assert!(e.anchor_allowed());
+        e.set_boat_gps(true).unwrap();
+        e.arm_anchor(Some(start()), 40.0).unwrap();
+    }
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.boat_gps(), Some(true));
+    assert!(matches!(
+        e.anchor_state(),
+        AnchorState::GpsLost { .. } | AnchorState::Watching { .. }
+    ));
 }

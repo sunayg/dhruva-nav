@@ -4,12 +4,37 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-// Android reads charts only from Dhruva's own Charts folder, so no build
-// asks for storage access (issue #81).
+const _manifest = 'android/app/src/main/AndroidManifest.xml';
+
 void main() {
+  final text = File(_manifest).readAsStringSync();
+
+  // Issue #79: Google Play reviews background location (a video and a
+  // form). The watch keeps "while in use" access through its foreground
+  // service, so the app does not declare it.
+  test('manifest_has_no_background_location', () {
+    expect(text, isNot(contains('ACCESS_BACKGROUND_LOCATION')));
+  });
+
+  // Issue #80: Google Play keeps full-screen intents for alarm-clock and
+  // calling apps. The alarm sounds and notifies without it.
+  test('manifest_has_no_full_screen_intent', () {
+    expect(text, isNot(contains('USE_FULL_SCREEN_INTENT')));
+  });
+
+  // Issue #79: after a reboot or an update an active MOB must sound,
+  // never stay silent.
+  test('manifest_has_the_watch_guard', () {
+    expect(text, contains('android:name=".DhruvaApplication"'));
+    expect(text, contains('android:name=".WatchGuardReceiver"'));
+    expect(text, contains('android.intent.action.BOOT_COMPLETED'));
+    expect(text, contains('android.intent.action.MY_PACKAGE_REPLACED'));
+    expect(text, contains('android.permission.RECEIVE_BOOT_COMPLETED'));
+  });
+
+  // Android reads charts only from Dhruva's own Charts folder, so no build
+  // asks for storage access (issue #81).
   test('the manifest asks for no storage access', () {
-    final text = File('android/app/src/main/AndroidManifest.xml')
-        .readAsStringSync();
     for (final name in [
       'MANAGE_EXTERNAL_STORAGE',
       'READ_EXTERNAL_STORAGE',
@@ -19,32 +44,36 @@ void main() {
     }
   });
 
-  final text = File('android/app/src/main/AndroidManifest.xml')
-      .readAsStringSync();
   final permissions = RegExp(
     r'<uses-permission android:name="android\.permission\.([A-Z_]+)"',
   ).allMatches(text).map((m) => m[1]!).toSet();
 
-  // The anchor watch's permissions, as they were before the downloader.
-  const anchor = {
+  // The watch's permissions (MOB, and the anchor watch where it runs).
+  const watch = {
     'ACCESS_FINE_LOCATION',
     'ACCESS_COARSE_LOCATION',
-    'ACCESS_BACKGROUND_LOCATION',
     'FOREGROUND_SERVICE',
     'FOREGROUND_SERVICE_LOCATION',
     'POST_NOTIFICATIONS',
     'WAKE_LOCK',
-    'USE_FULL_SCREEN_INTENT',
+    'RECEIVE_BOOT_COMPLETED',
     'MODIFY_AUDIO_SETTINGS',
   };
 
-  test('has_internet_and_datasync', () {
-    // Exactly these three are new; any other new permission fails here.
-    expect(permissions.difference(anchor), {
-      'INTERNET',
-      'ACCESS_NETWORK_STATE',
-      'FOREGROUND_SERVICE_DATA_SYNC',
-    });
+  // Chart downloads (Get charts).
+  const downloads = {
+    'INTERNET',
+    'ACCESS_NETWORK_STATE',
+    'FOREGROUND_SERVICE_DATA_SYNC',
+  };
+
+  test('declares_exactly_the_known_permissions', () {
+    // Any new or dropped permission fails here; docs/privacy.md lists
+    // the same set.
+    expect(permissions, {...watch, ...downloads});
+  });
+
+  test('has_the_download_service', () {
     expect(
       text,
       matches(
@@ -58,7 +87,6 @@ void main() {
   });
 
   test('anchor_service_unchanged', () {
-    expect(permissions, containsAll(anchor));
     expect(
       text,
       contains(

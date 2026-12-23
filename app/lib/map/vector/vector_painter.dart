@@ -80,6 +80,29 @@ class VectorTileView {
   int get hashCode => Object.hash(z, x, y, identityHashCode(tile));
 }
 
+/// A tile of another zoom shown in place of tile ([z], [x], [y]) of the
+/// current zoom until that one is drawn (issue #87): a parent, or one of
+/// its children. Only its areas and lines show, cut to the missing tile.
+@immutable
+class VectorStandIn {
+  const VectorStandIn(this.view, this.z, this.x, this.y);
+  final VectorTileView view;
+  final int z;
+  final int x;
+  final int y;
+
+  @override
+  bool operator ==(Object other) =>
+      other is VectorStandIn &&
+      other.view == view &&
+      other.z == z &&
+      other.x == x &&
+      other.y == y;
+
+  @override
+  int get hashCode => Object.hash(view, z, x, y);
+}
+
 /// A decoded draw list made ready to paint: vertices and paths are built
 /// once here, text paragraphs and symbol batches once per colour table and
 /// atlas.
@@ -379,10 +402,14 @@ class _Text extends _Op {
 /// copied instead, scaled and placed to the nearest pixel, slightly
 /// blurred until the map stops. A tile with no image, beyond the images
 /// one frame may draw, is drawn live. A rotated map is always drawn live.
+///
+/// [standIns] (ruling R46) are drawn first, each cut to the tile it stands
+/// in for, and only their areas and lines.
 class VectorPainter extends CustomPainter {
   VectorPainter({
     required this.camera,
     required this.tiles,
+    this.standIns = const [],
     required this.style,
     this.images,
     this.devicePixelRatio = 1.0,
@@ -392,6 +419,9 @@ class VectorPainter extends CustomPainter {
 
   final MapCamera camera;
   final List<VectorTileView> tiles;
+
+  /// Tiles of other zooms standing in for [tiles] not drawn yet.
+  final List<VectorStandIn> standIns;
   final VectorStyle style;
 
   /// Tile images to draw from and keep; none: every frame is drawn live.
@@ -456,6 +486,11 @@ class VectorPainter extends CustomPainter {
     ]..sort((a, b) => _byTile(a.$1, b.$1));
     final cache = images;
     cache?.beginFrame();
+    // Stand-ins first: each is cut to a missing tile, which no tile of
+    // the current zoom covers.
+    for (final s in standIns) {
+      if (!s.view.tile.disposed) _standIn(canvas, cache, s);
+    }
     for (final (view, xf) in views) {
       if (cache != null && xf.axisAligned) {
         _cachedGeometry(canvas, cache, view, xf);
@@ -491,13 +526,7 @@ class VectorPainter extends CustomPainter {
     final dpr = devicePixelRatio;
     // The tile's origin in device pixels.
     final ox = xf.ox * dpr, oy = xf.oy * dpr;
-    var img = cache.lookup(view);
-    if (img != null &&
-        (!identical(img.colours, style.colours) ||
-            !identical(img.atlas, style.atlas) ||
-            img.devicePixelRatio != dpr)) {
-      img = null;
-    }
+    var img = _usable(cache.lookup(view));
     final exact =
         img != null &&
         img.scale == xf.scale &&
@@ -511,9 +540,57 @@ class VectorPainter extends CustomPainter {
       img = _render(tile, xf, r, dpr, ox, oy);
       cache.put(view, img);
     }
+    _copy(canvas, img, xf, r);
+  }
+
+  /// [img] if it was drawn in the current colours, atlas and device pixel
+  /// ratio; else null.
+  VectorTileImage? _usable(VectorTileImage? img) =>
+      img != null &&
+          identical(img.colours, style.colours) &&
+          identical(img.atlas, style.atlas) &&
+          img.devicePixelRatio == devicePixelRatio
+      ? img
+      : null;
+
+  /// A stand-in's areas and lines, cut to the tile it stands in for: from
+  /// its image if it has one, scaled; else drawn live. Never drawn into a
+  /// new image: it shows only until the missing tile comes.
+  void _standIn(Canvas canvas, VectorTileImages? cache, VectorStandIn s) {
+    final tile = s.view.tile;
+    if (tile._geom.isEmpty) return;
+    final xf = _Xform(camera, s.view.z, s.view.x, s.view.y);
+    final target = _Xform(camera, s.z, s.x, s.y);
+    if (!xf.axisAligned) {
+      canvas.save();
+      canvas.transform(target.m);
+      canvas.clipRect(
+        const Rect.fromLTWH(0, 0, kTileUnits, kTileUnits),
+        doAntiAlias: false,
+      );
+      canvas.transform(target.inv);
+      _geometry(canvas, tile, xf);
+      canvas.restore();
+      return;
+    }
+    final clip = xf.screenRect.intersect(target.screenRect);
+    if (clip.width <= 0 || clip.height <= 0) return;
+    final img = _usable(cache?.lookup(s.view));
+    if (img != null) {
+      _copy(canvas, img, xf, clip);
+    } else {
+      _geometry(canvas, tile, xf, clip: clip);
+    }
+  }
+
+  /// Copies a tile's image to the screen, cut to [clip]: placed to the
+  /// whole device pixel when drawn at this scale, scaled when not.
+  void _copy(Canvas canvas, VectorTileImage img, _Xform xf, Rect clip) {
+    final dpr = devicePixelRatio;
+    final ox = xf.ox * dpr, oy = xf.oy * dpr;
     final k = xf.scale / img.scale;
     canvas.save();
-    canvas.clipRect(r, doAntiAlias: false);
+    canvas.clipRect(clip, doAntiAlias: false);
     canvas.scale(1 / dpr);
     if (k == 1) {
       canvas.drawImage(
@@ -765,7 +842,8 @@ class VectorPainter extends CustomPainter {
       old.devicePixelRatio != devicePixelRatio ||
       old.settled != settled ||
       old.tick != tick ||
-      !listEquals(old.tiles, tiles);
+      !listEquals(old.tiles, tiles) ||
+      !listEquals(old.standIns, standIns);
 }
 
 /// Tile units of one tile to screen pixels: a scale, the map's rotation

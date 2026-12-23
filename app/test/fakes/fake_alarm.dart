@@ -123,6 +123,14 @@ class FakeAlarmService implements AlarmService {
   String? notificationWarning;
   @override
   Future<String?> notificationProblem() async => notificationWarning;
+
+  final _stopTaps = StreamController<AlarmKind>.broadcast();
+
+  /// The crew tapped Stop on [kind]'s alarm notification.
+  void tapStop(AlarmKind kind) => _stopTaps.add(kind);
+
+  @override
+  Stream<AlarmKind> get stopTaps => _stopTaps.stream;
 }
 
 /// Records play and stop instead of making a sound.

@@ -9,7 +9,10 @@
 # release key, kept as GitHub secrets (see docs/releasing.md). A run without
 # the secrets (a fork) signs with the debug key; a release refuses that.
 #
-# A tag-driven release workflow can reuse these jobs through workflow_call.
+# The release workflow (release.yml) reuses these jobs through
+# workflow_call. It also asks for the Android App Bundle for Google Play
+# (build_aab) and sets the version code from the tag (build_number). A
+# merge to main builds no bundle.
 # Checks and tests are not repeated here: flutter.yml and rust.yml run them
 # on the same push.
 
@@ -18,10 +21,31 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_aab:
+        description: Also build the App Bundle for Google Play.
+        type: boolean
+        default: false
+      build_number:
+        description: Android version code (empty for the one in pubspec.yaml).
+        type: string
+        default: ""
+      require_release_key:
+        description: Fail if the builds cannot be signed with the release key.
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      build_aab:
+        description: Also build the App Bundle for Google Play.
+        type: boolean
+        default: false
+      build_number:
+        description: Android version code (empty for the one in pubspec.yaml).
+        type: string
+        default: ""
       require_release_key:
-        description: Fail if the APK cannot be signed with the release key.
+        description: Fail if the builds cannot be signed with the release key.
         type: boolean
         default: false
 permissions:
@@ -78,15 +102,18 @@ jobs:
   android:
     # Standard runner only: free for public repositories.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The bundle adds an x86_64 engine build.
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: app
+    env:
+      BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
       - run: cargo install cargo-ndk --locked
       - uses: actions/setup-java@v4
         with:
@@ -108,6 +135,15 @@ jobs:
         run: |
           version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
           echo "name=dhruva-${version}-${GITHUB_SHA::7}-android-arm64" >> "$GITHUB_OUTPUT"
+          echo "aab=dhruva-${version}-${GITHUB_SHA::7}-android" >> "$GITHUB_OUTPUT"
+          # A release sets the version code from its tag
+          # (scripts/version_code.sh), for the APK and the bundle alike.
+          if [ -n "$BUILD_NUMBER" ]; then
+            case "$BUILD_NUMBER" in
+              *[!0-9]*) echo "::error::build_number '$BUILD_NUMBER' is not a number."; exit 1 ;;
+            esac
+            echo "build_args=--build-number $BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          fi
       - run: flutter pub get
       # The keystore comes from GitHub secrets, never the repository. It is
       # written to the runner's temp folder and removed when the job ends.
@@ -129,7 +165,7 @@ jobs:
           echo "DHRUVA_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
       # arm64 only: nearly every current phone and tablet. Gradle builds the
       # Rust engine for the same ABI.
-      - run: flutter build apk --release --target-platform android-arm64
+      - run: flutter build apk --release --target-platform android-arm64 ${{ steps.name.outputs.build_args }}
         env:
           DHRUVA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           DHRUVA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -145,7 +181,15 @@ jobs:
             echo "::error::The APK is signed with the debug key although a release key was given."
             exit 1
           fi
-          rm -f "${DHRUVA_KEYSTORE_PATH:-/nonexistent}"
+          if [ -n "$BUILD_NUMBER" ]; then
+            aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+            code=$("$aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+            if [ "$code" != "$BUILD_NUMBER" ]; then
+              echo "::error::The APK's version code is '$code', want $BUILD_NUMBER."
+              exit 1
+            fi
+            echo "Version code: $code"
+          fi
           mkdir -p ../dist
           cp "$apk" "../dist/${{ steps.name.outputs.name }}.apk"
       - uses: actions/upload-artifact@v4
@@ -154,3 +198,57 @@ jobs:
           path: dist/${{ steps.name.outputs.name }}.apk
           if-no-files-found: error
           retention-days: 30
+
+      # Google Play takes only App Bundles. 64-bit only: arm64-v8a for
+      # phones and tablets, x86_64 for Chromebooks and emulators. Signed
+      # with the same release key as the APK (Play App Signing keeps it),
+      # so an APK from GitHub and the app from Play update each other.
+      - name: Build the App Bundle
+        if: inputs.build_aab
+        run: flutter build appbundle --release --target-platform android-arm64,android-x64 ${{ steps.name.outputs.build_args }}
+        env:
+          DHRUVA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DHRUVA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DHRUVA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # bundletool reads the bundle's version code. Pinned, and checked
+      # against the digest GitHub lists for the release file.
+      - name: Get bundletool
+        if: inputs.build_aab
+        run: |
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL -o "$jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $jar" | sha256sum -c -
+          echo "BUNDLETOOL=$jar" >> "$GITHUB_ENV"
+      - name: Check and rename the App Bundle
+        if: inputs.build_aab
+        run: |
+          aab=build/app/outputs/bundle/release/app-release.aab
+          if [ -n "$BUILD_NUMBER" ]; then
+            code=$BUILD_NUMBER
+          else
+            code=$(sed -n 's/^version: *[^+]*+\([0-9]*\).*/\1/p' pubspec.yaml)
+          fi
+          ../scripts/check_aab.sh "$aab" "$code" "../dist/${{ steps.name.outputs.name }}.apk" "$BUNDLETOOL"
+          cp "$aab" "../dist/${{ steps.name.outputs.aab }}.aab"
+          # Play reads the symbols from the bundle. A copy, laid out as
+          # Play's "Native debug symbols" upload wants (<abi>/<lib>.dbg),
+          # stays with the release.
+          meta="$RUNNER_TEMP/symbols"
+          unzip -q "$aab" 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/*' -d "$meta"
+          (cd "$meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols" &&
+            zip -qr "$GITHUB_WORKSPACE/dist/${{ steps.name.outputs.aab }}-native-debug-symbols.zip" .)
+          ls -l ../dist
+      - uses: actions/upload-artifact@v4
+        if: inputs.build_aab
+        with:
+          name: ${{ steps.name.outputs.aab }}
+          path: |
+            dist/${{ steps.name.outputs.aab }}.aab
+            dist/${{ steps.name.outputs.aab }}-native-debug-symbols.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      # The keystore never outlives the job's builds.
+      - name: Remove the release key
+        if: always()
+        run: rm -f "${DHRUVA_KEYSTORE_PATH:-/nonexistent}"

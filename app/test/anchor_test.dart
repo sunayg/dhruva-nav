@@ -2,9 +2,11 @@
 
 import 'dart:async';
 
+import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
+import 'package:dhruva/anchor/anchor_sheet.dart' show anchorNotHereText;
 import 'package:dhruva/anchor/anchor_watch.dart'
-    show alarmReason, serviceStartTimeoutText;
+    show alarmReason, notOnThisDeviceText, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -56,6 +58,11 @@ const poorAccuracy = AnchorStateDto(
   kind: AnchorStateKind.poorAccuracy,
   isAlarm: true,
   accuracyM: 45,
+);
+
+const notOnThisDevice = AnchorStateDto(
+  kind: AnchorStateKind.notOnThisDevice,
+  isAlarm: true,
 );
 
 void main() {
@@ -136,6 +143,41 @@ void main() {
     expect(api.boatGpsSet, isNot(contains(true)));
     expect(service.starts, 0);
     expect(find.textContaining("can't be set from a carried"), findsWidgets);
+  });
+
+  // #86: a phone or tablet never runs the anchor watch.
+  testWidgets('phone_or_tablet_is_not_offered_the_anchor_watch', (
+    tester,
+  ) async {
+    api.anchorAllowedHere = false;
+    api.fix = fixAt(15, 73.8);
+    await pumpApp(tester);
+    await openAnchor(tester);
+    expect(find.text(anchorNotHereText), findsOneWidget);
+    expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
+    expect(find.byKey(const Key('radiusSlider')), findsNothing);
+    expect(api.arms, isEmpty);
+    expect(api.boatGpsSet, isEmpty);
+  });
+
+  // #86, upgrade from v0.1.0: never disarmed silently.
+  testWidgets('watch_restored_on_a_phone_alarms_and_says_why', (tester) async {
+    api.anchorAllowedHere = false;
+    api.boat = false;
+    api.anchor = notOnThisDevice;
+    await pumpApp(tester);
+    expect(player.plays, 1);
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(find.text(notOnThisDeviceText), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1);
+    // No re-arm here: this device can't run the watch.
+    expect(find.byKey(const Key('rearmHereButton')), findsNothing);
+    expect(find.byKey(const Key('rearmSameButton')), findsNothing);
+    expect(find.text(anchorNotHereText), findsOneWidget);
   });
 
   testWidgets('arming_starts_foreground_service', (tester) async {
@@ -646,6 +688,45 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('notification_warning_goes_after_resume_once_allowed', (
+    tester,
+  ) async {
+    service.notificationWarning = notificationsOffText;
+    await armed(tester);
+    expect(find.text(notificationsOffText), findsOneWidget);
+    service.notificationWarning = null; // turned on in the system settings
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(notificationsOffText), findsNothing);
+  });
+
+  testWidgets('notification_stop_tap_stops_the_anchor_alarm', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.playing, isTrue);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1, reason: 'the same path as the Stop button');
+  });
+
+  testWidgets('notification_stop_tap_when_quiet_does_nothing', (tester) async {
+    await armed(tester);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(api.disarms, 0);
   });
 
   testWidgets('engine_events_ending_shows_warning', (tester) async {

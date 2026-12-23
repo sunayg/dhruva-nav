@@ -138,8 +138,10 @@ AI: tying the assistant to Claude was considered and rejected in favour of MCP +
 - **Engine library (Rust)** holds all logic. Nothing safety-related lives in the UI.
 - **Flutter app** embeds the engine in-process (so a phone works alone) and can instead
   connect to a remote engine on the network, so several devices aboard share routes and alarms.
-- **One device is in charge: the "Boat GPS" device** (decided 2026-12-19). The user marks one
-  device as fixed to the boat (tablet or laptop at the nav station; later a Pi with its own GPS).
+- **One device is in charge: the "Boat GPS" device** (decided 2026-12-19; narrowed
+  2026-12-23, #86). The user marks one always-on device with a fixed GPS as the Boat GPS (a
+  laptop or computer at the nav station with gpsd or a USB receiver; later a Pi with its own
+  GPS). A phone's or tablet's own GPS is never the Boat GPS.
   That device's engine owns routes, tracks and alarms. Other devices are clients that show and
   edit through it; there is no two-way sync of separate copies.
 - **`dhruvad`**, a headless command-line program wrapping the same engine. Serves MCP
@@ -169,11 +171,20 @@ Engine-side, so they work headless. Anchor alarm first.
 - **The anchor alarm only uses the Boat GPS.** Phones people carry move around the deck and
   go ashore, so their GPS would cause false alarms; they never feed the anchor alarm. The
   Boat GPS device runs the alarm and pushes it to connected phones and the watch.
+- **A phone or tablet never runs the anchor watch** (decided 2026-12-23, #86). Its own GPS
+  moves with it, and Android may close the app, so it gives false alarms or false comfort.
+  The engine refuses Boat GPS and arming there (`EngineConfig::own_gps_portable`, true on
+  Android); the app says in one line why. A watch armed on a phone with 0.1.0 comes back
+  as an alarm ("NOT WATCHING THE ANCHOR") until the crew stops it, never silently off.
+  Even with NMEA or Signal K, the phone does not run it: an always-on device aboard runs it
+  and raises the alarms, and phones, tablets and the watch connect to it and receive them
+  ("connected to the boat's watch", a later design).
 - **Lost-contact warning.** If a carried phone (or the watch, via the phone) loses contact
   with the Boat GPS device for longer than a set time, it sounds "Lost contact with boat".
 - If the Boat GPS device is headless, it must warn when no device that can sound an alarm is
   connected.
-- On land during development, an Android tablet left on a table acts as the Boat GPS.
+- On land during development, a Linux laptop (device GPS or the simulator) acts as the Boat
+  GPS. (Until 2026-12-23 this was an Android tablet on a table; see #86.)
 
 ## 8. Stages
 
@@ -183,6 +194,7 @@ Each stage ends in something usable on land.
    CI builds for Linux and Android, plus the Zepp OS watch project.
 1. **Chart plotter (first usable version, tablet).** KAP/BSB, MBTiles, GSHHG/shapefile
    basemap; GPS position; waypoints, routes, tracks; anchor alarm; day/dusk/night; offline.
+   (Since #86 the anchor alarm runs only on a fixed device, not on the tablet.)
 2. **Vector charts and tides.** S-57 with S-52 symbology; CM93 via OpenCPN's GPL reader;
    tide and current stations from harmonic files (5.5).
 3. **Navigation basics** (added 2026-12-20, from a comparison with OpenCPN's core). The
@@ -210,7 +222,9 @@ Each stage ends in something usable on land.
 6. **AI.** MCP server (read → compute → change with approvals), `dhruvad` headless,
    built-in any-model assistant.
 7. **Phone, Linux desktop and watch.** Adaptive layouts; Zepp watch app showing SOG, COG,
-   next waypoint, anchor-drag buzz. Preceded by the offline watch-link spike.
+   next waypoint, anchor-drag buzz. Preceded by the offline watch-link spike. (Since #86
+   the anchor-drag buzz comes from the boat's fixed device, through the connection to it,
+   not from a watch run on the phone.)
 8. **Community.** Translations, user guide, store releases, a place to share plugins.
 
 On hold: boat data (NMEA, Signal K, instruments, AIS) — resumes when a boat with NMEA is

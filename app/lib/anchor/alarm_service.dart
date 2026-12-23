@@ -50,6 +50,9 @@ abstract class AlarmService {
   /// the user for ever (a dialog): never await it where something else
   /// waits behind it.
   Future<void> requestNotificationPermission();
+
+  /// The crew tapped Stop on an alarm notification: which alarm.
+  Stream<AlarmKind> get stopTaps;
 }
 
 /// The alarm sound: [alarmAsset], looped, at alarm volume.
@@ -82,6 +85,19 @@ const alarmAsset = 'assets/sounds/alarm.ogg';
 
 const notificationsOffText =
     "Notifications are off — the alarm can't show on the lock screen";
+
+/// The id of the Stop action on the alarm notifications.
+const stopActionId = 'stop';
+
+/// Stop on an alarm notification. It opens the app (the alarm screen) and
+/// goes down the same path as the screen's Stop button. The notification
+/// stays until that Stop worked.
+const _stopAction = AndroidNotificationAction(
+  stopActionId,
+  'Stop',
+  showsUserInterface: true,
+  cancelNotification: false,
+);
 
 /// What this platform cannot do in the background, told on the anchor
 /// sheet. Null when the watch keeps working with the screen off.
@@ -126,7 +142,6 @@ final _alarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -137,6 +152,7 @@ final _alarmDetails = AndroidNotificationDetails(
   vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
+  actions: const [_stopAction],
 );
 
 /// The man-overboard alarm: the same raw tone, alarm usage, insistent and
@@ -150,7 +166,6 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -161,7 +176,19 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
+  actions: const [_stopAction],
 );
+
+/// Which alarm a Stop tap on a notification is for, or null if [r] is not
+/// Stop on an alarm notification.
+AlarmKind? stopTapKind(NotificationResponse r) {
+  if (r.actionId != stopActionId) return null;
+  return switch (r.id) {
+    _alarmNotificationId => AlarmKind.anchor,
+    _mobAlarmNotificationId => AlarmKind.mob,
+    _ => null,
+  };
+}
 
 /// The notification for [kind]'s alarm: its id, texts and channel.
 ({int id, String title, String body, AndroidNotificationDetails details})
@@ -263,7 +290,6 @@ final _mobWatchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -285,7 +311,6 @@ final _watchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -297,10 +322,14 @@ final _watchdogDetails = AndroidNotificationDetails(
   visibility: NotificationVisibility.public,
 );
 
-Future<AndroidFlutterLocalNotificationsPlugin> _notifications() async {
+/// [onResponse] gets taps on the notifications (the main isolate only).
+Future<AndroidFlutterLocalNotificationsPlugin> _notifications({
+  void Function(NotificationResponse)? onResponse,
+}) async {
   final n = AndroidFlutterLocalNotificationsPlugin();
   await n.initialize(
     settings: const AndroidInitializationSettings('@mipmap/ic_launcher'),
+    onDidReceiveNotificationResponse: onResponse,
   );
   // The silent alarm channel of earlier builds (see _alarmDetails).
   try {
@@ -321,7 +350,32 @@ class AndroidAlarmService implements AlarmService {
   Set<AlarmKind> _kinds = const {};
 
   Future<AndroidFlutterLocalNotificationsPlugin> _n() async =>
-      _notes ??= await _notifications();
+      _notes ??= await _notifications(onResponse: _onResponse);
+
+  final _stopTaps = StreamController<AlarmKind>.broadcast();
+
+  @override
+  Stream<AlarmKind> get stopTaps => _stopTaps.stream;
+
+  void _onResponse(NotificationResponse r) {
+    final kind = stopTapKind(r);
+    if (kind != null) _stopTaps.add(kind);
+  }
+
+  /// Tell MainActivity.kt what is watched (or that nothing is), so it can
+  /// sound and offer "Tap to resume" when the app is gone: after a reboot,
+  /// or when Android ends the app and will not let the service start again
+  /// from the background. Never throws.
+  Future<void> _writeWatchGuard(Set<AlarmKind> kinds) async {
+    try {
+      await _alarmChannel.invokeMethod<void>('setWatchGuard', [
+        for (final k in AlarmKind.values)
+          if (kinds.contains(k)) k.name,
+      ]);
+    } catch (e) {
+      debugPrint('Alarm service: writing the watch guard failed: $e');
+    }
+  }
 
   @override
   Future<String?> start() async {
@@ -329,8 +383,6 @@ class AndroidAlarmService implements AlarmService {
       // Notification permission is asked for apart from this (see
       // requestNotificationPermission): its dialog must not hold up the
       // start.
-      // A watchdog warning left from a dead earlier run.
-      await (await _n()).cancel(id: _watchdogNotificationId);
       FlutterForegroundTask.init(
         androidNotificationOptions: AndroidNotificationOptions(
           channelId: 'anchor_watch',
@@ -366,8 +418,17 @@ class AndroidAlarmService implements AlarmService {
         );
       }
       if (result is ServiceRequestFailure) {
+        // The watchdog warning or "Tap to resume" (WatchGuard.kt) stays
+        // up and sounding: nothing watches in the background yet.
         return 'The alarm service could not start '
             '(${result.error}). Keep Dhruva open with the screen on.';
+      }
+      // Watching again: the watchdog warning or "Tap to resume" left from
+      // a dead earlier run goes.
+      try {
+        await (await _n()).cancel(id: _watchdogNotificationId);
+      } catch (e) {
+        debugPrint('Alarm service: clearing the old warning failed: $e');
       }
       _beat?.cancel();
       _beat = Timer.periodic(
@@ -389,6 +450,7 @@ class AndroidAlarmService implements AlarmService {
   Future<void> stop() async {
     _beat?.cancel();
     _beat = null;
+    await _writeWatchGuard(const {});
     try {
       await FlutterForegroundTask.stopService();
       await (await _n()).cancel(id: _watchdogNotificationId);
@@ -401,6 +463,7 @@ class AndroidAlarmService implements AlarmService {
   Future<void> setWatching(Set<AlarmKind> kinds) async {
     // Set before any await: a start that follows reads it.
     _kinds = {...kinds};
+    await _writeWatchGuard(kinds);
     if (_beat == null || kinds.isEmpty) return;
     // The next heartbeat tells the watchdog; the notification now.
     try {
@@ -1151,6 +1214,9 @@ class DesktopAlarmService implements AlarmService {
 
   @override
   Future<void> requestNotificationPermission() async {}
+
+  @override
+  Stream<AlarmKind> get stopTaps => const Stream.empty();
 }
 
 /// Loops the tone through a sound player found on the system (PipeWire,

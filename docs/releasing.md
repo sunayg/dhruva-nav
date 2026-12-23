@@ -10,8 +10,9 @@ is a navigation app.
 ## Steps
 
 1. Set `version:` in `app/pubspec.yaml` to the new version, for example
-   `version: 0.2.0+2`. Raise the number after `+` every release: Android
-   uses it to tell versions apart. Merge that change into `main`.
+   `version: 0.2.0+2`. Merge that change into `main`. (The number after
+   `+` is only for builds from `main`; a release takes its Android
+   version code from the tag, see below.)
 2. Tag the merged commit on `main` and push the tag:
 
    ```bash
@@ -22,13 +23,58 @@ is a navigation app.
    - checks that the tag matches `version:` in `app/pubspec.yaml`
      (`v0.2.0` needs `0.2.0`) and that the tag is on `main`, and stops
      with a plain message if not;
-   - builds the Linux tarball and the arm64 APK with the `Deliver` jobs;
-   - creates a **draft** GitHub Release with both files. The notes list
+   - builds the Linux tarball, the arm64 APK and the App Bundle for
+     Google Play with the `Deliver` jobs, and checks the bundle
+     (`scripts/check_aab.sh`);
+   - creates a **draft** GitHub Release with the files:
+     `dhruva-<version>-linux-x86_64.tar.gz`,
+     `dhruva-<version>-android-arm64.apk`, `dhruva-<version>.aab` and
+     `dhruva-<version>-native-debug-symbols.zip`. The notes list
      the commits since the last tag and say "Not for primary navigation."
 4. Open the draft under Releases. Check the notes and try the files.
 5. Publish the draft by hand. Only then can users see it.
 
-A tag with a dash, such as `v0.2.0-beta.1`, makes a pre-release.
+A tag with a dash, such as `v0.2.0-beta.1`, makes a pre-release. Only
+`-beta.N` and `-rc.N` (N from 1 to 48) are accepted.
+
+## Android version code
+
+Android and Google Play need a version code that goes up with every
+build they install. A release takes it from its tag
+(`scripts/version_code.sh`), for the APK and the bundle alike:
+
+    major * 1000000 + minor * 10000 + patch * 100 + stage
+
+`stage` is N for `-beta.N`, 50 + N for `-rc.N` and 99 for the final
+release. So `v0.2.0-beta.1` is 20001, `v0.2.0-rc.1` is 20051 and `v0.2.0`
+is 20099. Minor and patch stay below 100.
+
+Tagging the same version again gives the same code. Google Play refuses a
+code it has seen, so once a bundle is uploaded, fix forward with a new
+patch version instead of retagging.
+
+## Google Play
+
+Google Play takes only the App Bundle (`.aab`), not the APK. The bundle
+holds 64-bit Android only: arm64-v8a (phones and tablets) and x86_64
+(Chromebooks and emulators). It is signed with the same release key as
+the APK.
+
+Upload `dhruva-<version>.aab`. It carries the native debug symbols, which
+let Play show crashes in the Rust engine with file and line; Play reads
+them from the bundle. `dhruva-<version>-native-debug-symbols.zip` is a
+copy of them, kept with the release, for uploading by hand in App bundle
+explorer if Play ever asks for them.
+
+**Once, before the first upload: keep our own key.** Play App Signing
+must use our release key, not one Google makes. Then APKs from GitHub and
+the app from Play are signed alike and update each other, and the
+developer verification of the package stays valid. When creating the first
+release in Play Console, under App signing choose **Change app signing
+key**, then the **Export and upload** option for a Java keystore: download
+and run the PEPK tool on the release keystore and upload the encrypted
+file it makes. This can only be changed before a release reaches the open
+testing or production track.
 
 ## If something goes wrong
 
@@ -40,7 +86,7 @@ A tag with a dash, such as `v0.2.0-beta.1`, makes a pre-release.
 
 ## Signing
 
-The APK is signed with the project release key. The key lives in four
+The APK and the App Bundle are signed with the project release key. The key lives in four
 GitHub secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), never in the repository. The
 maintainer keeps the keystore and its passwords backed up offline.

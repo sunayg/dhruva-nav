@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'package:dhruva/anchor/anchor_sheet.dart' show boatGpsQuestion;
+import 'package:dhruva/anchor/anchor_sheet.dart'
+    show anchorNotHereText, boatGpsQuestion;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -39,6 +40,7 @@ void main() {
   late FakeEngineApi api;
   late FakeSettingsPlatform platform;
   late AnchorWatch watch;
+  late FakeAlarmService hubService;
   late ValueNotifier<ColourModeDto> mode;
   final modesSet = <ColourModeDto>[];
   late ValueNotifier<UiSize> size;
@@ -47,9 +49,10 @@ void main() {
   setUp(() {
     api = FakeEngineApi();
     platform = FakeSettingsPlatform();
+    hubService = FakeAlarmService();
     watch = AnchorWatch(
       api: api,
-      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
+      hub: AlarmHub(service: hubService, player: FakeAlarmPlayer()),
     )..start();
     mode = ValueNotifier(ColourModeDto.day);
     modesSet.clear();
@@ -327,6 +330,15 @@ void main() {
     await tester.tap(find.byKey(const Key('confirmOk')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.boatGpsSet, [false]);
+  });
+
+  // #86: a phone or tablet can't be the Boat GPS; one line says why.
+  testWidgets('phone_or_tablet_has_no_boat_gps_switch', (tester) async {
+    api.anchorAllowedHere = false;
+    await pumpSettings(tester);
+    expect(find.byKey(const Key('boatGpsSwitch')), findsNothing);
+    expect(find.text(anchorNotHereText), findsOneWidget);
+    expect(api.boatGpsSet, isEmpty);
   });
 
   testWidgets('boat_gps_on_while_armed_needs_no_question', (tester) async {

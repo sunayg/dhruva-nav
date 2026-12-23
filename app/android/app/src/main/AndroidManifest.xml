@@ -10,23 +10,29 @@
     <!-- Device GPS for the boat position. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Anchor alarm (Task 13). The watch runs as a location foreground
-         service while armed, so GPS keeps feeding the engine with the
-         screen off. Background location is declared as the plan asks; the
-         app does not request it at run time, because a location foreground
-         service started from the app keeps "while in use" access. -->
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- MOB (and the anchor watch, which Android does not run: #86). The
+         watch runs as a location foreground service, so GPS keeps feeding
+         the engine with the screen off. A location foreground service
+         started from the app keeps "while in use" access, so there is no
+         background location permission (issue #79; Google Play reviews
+         it). Android will not start the service again from the background
+         after a kill or a reboot: WatchGuard.kt then sounds "Tap to resume
+         the MOB watch". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- The alarm notification opens the alarm over the lock screen. -->
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- WatchGuardReceiver: an active MOB sounds after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- No full-screen intent permission (issue #80): Google Play keeps it
+         for alarm-clock and calling apps. The MOB alarm sounds at full
+         volume and shows a notification with Stop that opens the MOB
+         screen. -->
     <!-- Raise the alarm stream to full volume while the alarm sounds. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <application
         android:label="Dhruva"
-        android:name="${applicationName}"
+        android:name=".DhruvaApplication"
         android:icon="@mipmap/ic_launcher"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
@@ -88,6 +94,17 @@
                 <data android:pathPattern=".*\\..*\\..*\\.gpx"/>
             </intent-filter>
         </activity>
+        <!-- After a reboot or an update an armed watch sounds "Tap to
+             resume" (WatchGuard.kt). Both broadcasts are protected: only
+             the system can send them. -->
+        <receiver
+            android:name=".WatchGuardReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- flutter_foreground_task's service; the name must not change.
              Keeps the app process and GPS alive while the anchor is armed. -->
         <service

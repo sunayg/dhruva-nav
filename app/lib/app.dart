@@ -148,11 +148,23 @@ class _DhruvaAppState extends State<DhruvaApp> {
       hub: _hub,
       anchorAlarmUp: () => _watch.showAlarmScreen,
     )..start();
+    // The platform's copy of what is watched (to sound by when the app is
+    // gone) may be left from an earlier run: replace it, but only once
+    // both states were read. A watch that may be on keeps the old copy.
+    if (_watch.stateRead && _mob.stateRead) _hub.confirmWatching();
+    _lifecycle = AppLifecycleListener(
+      onResume: () => unawaited(_hub.recheckWarnings()),
+    );
     HardwareKeyboard.instance.addHandler(_mob.handleKey);
   }
 
+  /// Back from the system settings: the full-screen alarm or notifications
+  /// may have been turned on (or off).
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void dispose() {
+    _lifecycle.dispose();
     HardwareKeyboard.instance.removeHandler(_mob.handleKey);
     _mob.dispose();
     _watch.dispose();

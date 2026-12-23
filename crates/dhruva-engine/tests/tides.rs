@@ -26,6 +26,7 @@ fn config(dir: &Path) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: false,
         storage_limited: false,
+        own_gps_portable: false,
         library_dirs: vec![],
         free_bytes_for_tests: None,
         download_http_for_tests: false,
@@ -618,6 +619,7 @@ fn no_tides_starts_no_load_and_sends_no_event() {
     let e = Engine::open(EngineConfig {
         no_tides: true,
         storage_limited: false,
+        own_gps_portable: false,
         library_dirs: vec![],
         ..config(dir.path())
     })

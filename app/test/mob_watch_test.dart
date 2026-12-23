@@ -82,6 +82,28 @@ void main() {
   Future<void> settle(WidgetTester tester, [int ms = 1]) =>
       tester.pump(Duration(milliseconds: ms));
 
+  // Issue #80: Stop on the MOB alarm notification silences, as the
+  // screen's button does. The MOB stays active.
+  mobTest('notification_stop_tap_silences_mob', (tester) async {
+    api.mob = _mob();
+    watch.start();
+    await settle(tester);
+    expect(player.playing, isTrue);
+    service.tapStop(AlarmKind.mob);
+    await settle(tester);
+    expect(api.mobCalls, contains('silenceMob'));
+    expect(watch.active, isTrue);
+  });
+
+  mobTest('anchor_stop_tap_does_not_silence_mob', (tester) async {
+    api.mob = _mob();
+    watch.start();
+    await settle(tester);
+    service.tapStop(AlarmKind.anchor);
+    await settle(tester);
+    expect(api.mobCalls, isNot(contains('silenceMob')));
+  });
+
   group('state', () {
     mobTest('start_reads_state_and_restore_error', (tester) async {
       api.mob = _mob(restored: true);

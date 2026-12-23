@@ -264,6 +264,45 @@ void main() {
     });
   }
 
+  // Issue #86: on a phone or tablet the anchor page says in one line why
+  // there is no anchor watch, in both sizes and every colour mode.
+  for (final mode in ColourModeDto.values) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('anchor_not_here_${size.name}_${mode.name}', (tester) async {
+        const white = Color(0xFFFFFFFF);
+        tester.view.physicalSize = const Size(800, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        api.anchorAllowedHere = false;
+        await tester.pumpWidget(
+          DhruvaApp(
+            api: api,
+            initialSize: size,
+            initialMode: mode,
+            alarmService: FakeAlarmService(),
+            alarmPlayer: FakeAlarmPlayer(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Anchor'));
+        await tester.pumpAndSettle();
+        final notice = find.byKey(const Key('anchorNotHere'));
+        expect(notice, findsOneWidget);
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
+        if (mode == ColourModeDto.night) {
+          for (final t in tester.widgetList<RichText>(
+            find.descendant(of: notice, matching: find.byType(RichText)),
+          )) {
+            expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+          }
+        }
+      });
+    }
+  }
+
   // The MOB screen and strip, in both sizes and as Linux.
   for (final linux in [false, true]) {
     for (final size in [UiSize.compact, UiSize.comfortable]) {

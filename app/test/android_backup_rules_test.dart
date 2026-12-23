@@ -23,6 +23,12 @@ void _expectExcludes(String text) {
     );
   }
   expect(text, isNot(contains('path="dhruva.sqlite')));
+  // The platform's copy of what is watched (WatchGuard.kt): a restored old
+  // copy would sound a false "Tap to resume" alarm on a new phone.
+  expect(
+    text,
+    contains('<exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>'),
+  );
 }
 
 void main() {

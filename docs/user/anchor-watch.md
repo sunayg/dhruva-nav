@@ -9,6 +9,30 @@ a false alarm is better than a missed one.
 > The anchor watch is an aid, not a replacement for a proper anchor watch.
 > **Not for primary navigation.**
 
+## Where it runs
+
+The anchor watch runs only on an always-on device fixed aboard, with a
+fixed GPS marked "Boat GPS": for example a Linux computer at the chart
+table with gpsd or a USB GPS receiver. It never runs on a phone's or
+tablet's own GPS. A phone moves with you, and Android may close an app
+to save battery: the watch would sound false alarms, or go quiet while
+the boat drags.
+
+**On a phone or tablet** (Android) the Anchor page says:
+
+> The anchor watch runs only on an always-on device with a fixed GPS on
+> the boat, not on a phone's or tablet's own GPS.
+
+and there is no **Drop anchor here** and no Boat GPS switch. Later,
+phones, tablets and the watch will connect to the boat's device and get
+its alarms there ("connected to the boat's watch"). That is not built
+yet.
+
+If you armed the anchor watch on a phone with an older Dhruva (0.1.0),
+the update does not turn it off silently: when Dhruva opens, the alarm
+sounds with `NOT WATCHING THE ANCHOR — a phone or tablet can't run the
+anchor watch`. Tap **Stop alarm** to turn the old watch off.
+
 ## The Boat GPS rule
 
 The anchor alarm only uses a device that stays aboard. A phone in your
@@ -98,13 +122,8 @@ The alarm screen has the MOB button at the bottom, away from Stop:
 
 ## With the screen off
 
-**Android.** While the watch is on, Dhruva keeps running in the
-background with a notification ("Anchor watch on"). The alarm shows over
-the lock screen. The Back button on the chart sends Dhruva to the
-background instead of closing it. Allow notifications when Android asks:
-without them the alarm can't show on the lock screen, and the Anchor page
-says so. If Dhruva itself stops working for about 30 seconds, an
-`ANCHOR WATCH STOPPED` alarm notification tells you to open Dhruva.
+**Android** does not run the anchor watch (see
+[Where it runs](#where-it-runs)).
 
 **Linux.** There is no background service. The Anchor page says: "On this
 computer the alarm only sounds while Dhruva stays open. Do not close it or
@@ -113,8 +132,8 @@ enough.
 
 ## After a restart
 
-An armed anchor watch survives closing Dhruva, a crash or a reboot: it
-starts watching again with the same anchor and radius. If the saved
+An armed anchor watch survives closing Dhruva, a crash or a reboot: when
+Dhruva opens again it watches the same anchor and radius. If the saved
 watch can't be read, a strip says:
 
 > Anchor alarm could not be restored — re-arm it
