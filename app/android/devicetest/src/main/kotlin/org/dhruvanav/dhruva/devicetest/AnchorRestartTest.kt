@@ -14,7 +14,6 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,8 +65,20 @@ class AnchorRestartTest {
             s.contains("isForeground=true")
     }
 
-    private fun resumeAlarmShown(): Boolean =
-        shell("dumpsys notification --noredact").contains("Tap to resume anchor watch")
+    /**
+     * The app's warning notification (id 4102) is up: the guard's "Tap to
+     * resume anchor watch" or the watchdog's "ANCHOR WATCH STOPPED". Its
+     * text, or null.
+     */
+    private fun warningShown(): String? {
+        val d = shell("dumpsys notification --noredact")
+        if (!d.lines().any { it.contains("pkg=$PKG") && it.contains("id=4102") }) return null
+        return when {
+            d.contains("Tap to resume anchor watch") -> "guard: Tap to resume anchor watch"
+            d.contains("Open Dhruva now") -> "watchdog: Open Dhruva now"
+            else -> "id 4102"
+        }
+    }
 
     /** A Flutter widget by its label (content description) or text. */
     private fun find(label: String, timeoutMs: Long = 30_000): UiObject2? {
@@ -163,17 +174,20 @@ class AnchorRestartTest {
         SystemClock.sleep(1_000)
         note("just after kill: pid='${pid()}'")
 
-        // Watch for up to 60 s: a restart, the service, the alarm.
+        // Watch for up to 60 s: a restart, the service, the alarm. A
+        // service that comes back runs only the watchdog, not the engine
+        // or GPS: only the alarm counts as not silent.
         var alarmAt: Long? = null
         val start = SystemClock.uptimeMillis()
         var last = ""
         while (SystemClock.uptimeMillis() - start < 60_000) {
-            val s = "pid='${pid()}' service=${serviceForeground()} resumeAlarm=${resumeAlarmShown()}"
+            val warning = warningShown()
+            val s = "pid='${pid()}' service=${serviceForeground()} alarm=${warning ?: "none"}"
             if (s != last) {
                 note("t+${(SystemClock.uptimeMillis() - start) / 1000}s: $s")
                 last = s
             }
-            if (alarmAt == null && resumeAlarmShown()) alarmAt = (SystemClock.uptimeMillis() - start) / 1000
+            if (alarmAt == null && warning != null) alarmAt = (SystemClock.uptimeMillis() - start) / 1000
             SystemClock.sleep(2_000)
         }
         note("logcat after the kill:\n${logcat()}")
@@ -181,22 +195,38 @@ class AnchorRestartTest {
             .filter { it.contains("dhruva") && (it.contains("NotificationRecord") || it.contains("channel")) }
             .take(10).joinToString("\n")
         note("notifications:\n$notif")
-        val serviceBack = serviceForeground()
-        note("after 60 s: service foreground=$serviceBack, resume alarm at ${alarmAt}s")
-        assertTrue(
-            "silent after a kill: no running watch and no resume alarm",
-            serviceBack || alarmAt != null,
-        )
+        note("after 60 s: service foreground=${serviceForeground()}, alarm ${alarmAt}s after the kill")
+        assertTrue("silent after a kill: no alarm within 45 s", alarmAt != null && alarmAt <= 45)
 
         // "Tap to resume": open the app as the alarm's tap does.
         note("resume: ${shell("am start -W -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
         val backIn = within(30_000) { serviceForeground() }
         note("restored: service foreground after ${backIn}s")
         assertTrue("the armed watch did not restore", backIn != null)
-        val clearedIn = within(10_000) { !resumeAlarmShown() }
-        note("resume alarm cleared after ${clearedIn}s")
-        assertFalse("the resume alarm stayed after the watch restored", resumeAlarmShown())
+        val clearedIn = within(10_000) { warningShown() == null }
+        note("alarm cleared after ${clearedIn}s")
+        assertTrue("the alarm stayed after the watch restored", warningShown() == null)
         find("Anchor watch on", 5_000)?.let { note("app shows: ${it.contentDescription ?: it.text}") }
+
+        // An app update while armed: Android ends the app and sends
+        // MY_PACKAGE_REPLACED, which WatchGuardReceiver handles as it does
+        // BOOT_COMPLETED (Test Lab cannot reboot a phone, and the shell may
+        // not send BOOT_COMPLETED).
+        device.pressHome()
+        SystemClock.sleep(3_000)
+        val apk = shell("pm path $PKG").lines().first { it.startsWith("package:") }
+            .removePrefix("package:").trim()
+        shell("cp $apk /data/local/tmp/dhruva-reinstall.apk")
+        shell("logcat -c")
+        note("reinstall: ${shell("pm install -r /data/local/tmp/dhruva-reinstall.apk").trim()}")
+        val updateAlarm = within(45_000) { warningShown() != null }
+        note("after the update: alarm after ${updateAlarm}s (${warningShown()}), service foreground=${serviceForeground()}")
+        note("logcat after the update:\n${logcat()}")
+        assertTrue("silent after an update: no alarm within 45 s", updateAlarm != null)
+        note("resume: ${shell("am start -W -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
+        val backAgain = within(30_000) { serviceForeground() }
+        note("restored after the update: service foreground after ${backAgain}s")
+        assertTrue("the armed watch did not restore after the update", backAgain != null)
         note("logcat at the end:\n${logcat()}")
     }
 

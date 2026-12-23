@@ -401,8 +401,6 @@ class AndroidAlarmService implements AlarmService {
       // Notification permission is asked for apart from this (see
       // requestNotificationPermission): its dialog must not hold up the
       // start.
-      // A watchdog warning left from a dead earlier run.
-      await (await _n()).cancel(id: _watchdogNotificationId);
       FlutterForegroundTask.init(
         androidNotificationOptions: AndroidNotificationOptions(
           channelId: 'anchor_watch',
@@ -438,8 +436,17 @@ class AndroidAlarmService implements AlarmService {
         );
       }
       if (result is ServiceRequestFailure) {
+        // The watchdog warning or "Tap to resume" (WatchGuard.kt) stays
+        // up and sounding: nothing watches in the background yet.
         return 'The alarm service could not start '
             '(${result.error}). Keep Dhruva open with the screen on.';
+      }
+      // Watching again: the watchdog warning or "Tap to resume" left from
+      // a dead earlier run goes.
+      try {
+        await (await _n()).cancel(id: _watchdogNotificationId);
+      } catch (e) {
+        debugPrint('Alarm service: clearing the old warning failed: $e');
       }
       _beat?.cancel();
       _beat = Timer.periodic(

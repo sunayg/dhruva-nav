@@ -48,8 +48,11 @@ object WatchGuard {
      */
     const val NOTIFICATION_ID = 4102
 
-    /** How long a process start may take to open MainActivity. */
-    const val GRACE_MS = 10_000L
+    /**
+     * How long a process start may take to open MainActivity. Short: a
+     * process started after a memory kill may be ended again soon.
+     */
+    const val GRACE_MS = 3_000L
 
     /** MainActivity was created in this process: the app is watching. */
     @Volatile var appOpened = false
@@ -94,7 +97,7 @@ object WatchGuard {
     // Dart's exactly; whichever side makes it first wins.
     private const val ANCHOR_CHANNEL = "anchor_watch_stopped"
     private const val MOB_CHANNEL = "mob_watch_stopped_v1"
-    private val ALARM_SOUND: Uri = Uri.parse("content://settings/system/alarm_alert")
+    private const val ALARM_SOUND = "content://settings/system/alarm_alert"
 
     /** Dart says what is watched now (empty: nothing). */
     fun write(context: Context, kinds: Set<String>) {
@@ -139,6 +142,9 @@ object WatchGuard {
 
     private fun raise(context: Context, alarm: ResumeAlarm) {
         val nm = manager(context)
+        // Already sounding (a boot and the process check both fire): do
+        // not start its sound over.
+        if (nm.activeNotifications.any { it.id == NOTIFICATION_ID }) return
         ensureChannels(nm)
         val open = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -159,11 +165,10 @@ object WatchGuard {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
+            // Only a tap opens the app: Android lets a tap start the
+            // location service, but not an app opened behind the lock
+            // screen by a full-screen intent. The sound needs neither.
             .setContentIntent(tap)
-            // Over the lock screen where allowed; Android 14+ shows a
-            // heads-up notification instead when full-screen is refused.
-            // The sound does not depend on it.
-            .setFullScreenIntent(tap, true)
             .build()
         // Repeat the sound until the notification goes.
         n.flags = n.flags or Notification.FLAG_INSISTENT
@@ -179,7 +184,7 @@ object WatchGuard {
             if (nm.getNotificationChannel(id) != null) return
             val c = NotificationChannel(id, name, NotificationManager.IMPORTANCE_MAX)
             c.description = description
-            c.setSound(ALARM_SOUND, audio)
+            c.setSound(Uri.parse(ALARM_SOUND), audio)
             c.enableVibration(true)
             c.setBypassDnd(true)
             c.lockscreenVisibility = Notification.VISIBILITY_PUBLIC

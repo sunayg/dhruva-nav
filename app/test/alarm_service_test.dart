@@ -114,6 +114,70 @@ void main() {
       expect(calls.first.arguments, isEmpty);
     });
 
+    // Issue #79 failure path: notification 4102 is also the "Tap to
+    // resume" alarm. A start that fails must leave it sounding.
+    group('start', () {
+      const fgt = MethodChannel('flutter_foreground_task/methods');
+      const notes = MethodChannel('dexterous.com/flutter/local_notifications');
+      late List<MethodCall> noteCalls;
+      late bool startFails;
+      late bool running;
+
+      setUp(() {
+        noteCalls = [];
+        startFails = false;
+        running = false;
+        final m =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        m.setMockMethodCallHandler(fgt, (call) async {
+          switch (call.method) {
+            case 'isRunningService':
+              return running;
+            case 'startService':
+              if (startFails) {
+                throw PlatformException(code: 'refused');
+              }
+              running = true;
+              return null;
+            default:
+              return null;
+          }
+        });
+        m.setMockMethodCallHandler(notes, (call) async {
+          noteCalls.add(call);
+          return call.method == 'initialize' ? true : null;
+        });
+      });
+      tearDown(() {
+        final m =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        m.setMockMethodCallHandler(fgt, null);
+        m.setMockMethodCallHandler(notes, null);
+      });
+
+      bool cancelled4102() => noteCalls.any(
+        (c) =>
+            c.method == 'cancel' &&
+            (c.arguments == 4102 ||
+                (c.arguments is Map && (c.arguments as Map)['id'] == 4102)),
+      );
+
+      test('failed_start_leaves_the_resume_alarm_up', () async {
+        startFails = true;
+        final s = AndroidAlarmService();
+        expect(await s.start(), isNotNull);
+        expect(cancelled4102(), isFalse);
+        await s.stop(); // timers
+      });
+
+      test('started_service_clears_the_resume_alarm', () async {
+        final s = AndroidAlarmService();
+        expect(await s.start(), isNull);
+        expect(cancelled4102(), isTrue);
+        await s.stop();
+      });
+    });
+
     test('watch_guard_that_fails_does_not_throw', () async {
       answer = (_) => throw PlatformException(code: 'x');
       await AndroidAlarmService().setWatching({AlarmKind.anchor});

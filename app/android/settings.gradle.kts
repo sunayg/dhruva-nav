@@ -28,5 +28,9 @@ plugins {
 
 include(":app")
 // The anchor watch's kill and restart check on a real device
-// (scripts/alarm_device_test.sh): a test APK in its own process.
-include(":devicetest")
+// (scripts/alarm_device_test.sh): a test APK in its own process. Only
+// with -PdhruvaDeviceTest, so app builds (flutter build, CI, releases)
+// never build it.
+if (providers.gradleProperty("dhruvaDeviceTest").isPresent) {
+    include(":devicetest")
+}

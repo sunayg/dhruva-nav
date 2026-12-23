@@ -24,7 +24,7 @@ build() {
   cd "$app"
   flutter build apk --debug --target-platform android-arm64 \
     --dart-define=DHRUVA_SIM=50.0,-4.0
-  (cd android && ./gradlew :devicetest:assembleDebug -Ptarget-platform=android-arm64)
+  (cd android && ./gradlew :devicetest:assembleDebug -PdhruvaDeviceTest -Ptarget-platform=android-arm64)
   mkdir -p "$out"
   cp build/app/outputs/flutter-apk/app-debug.apk "$out/app-debug.apk"
   cp build/devicetest/outputs/apk/debug/devicetest-debug.apk "$out/devicetest.apk"

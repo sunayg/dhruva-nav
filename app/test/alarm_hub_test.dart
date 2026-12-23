@@ -490,4 +490,28 @@ void main() {
     await pumpEventQueue();
     expect(service.watching.last, {AlarmKind.anchor});
   });
+
+  // Issue #79: a start refused (e.g. the app was opened behind the lock
+  // screen) is tried again when the app comes to the front.
+  test('recheck_warnings_retries_a_failed_service_start', () async {
+    service.startError = 'refused';
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'refused');
+    expect(service.starts, 1);
+    service.startError = null;
+    await hub.recheckWarnings();
+    await pumpEventQueue();
+    expect(service.starts, 2);
+    expect(service.running, isTrue);
+    expect(hub.serviceError, isNull);
+  });
+
+  test('recheck_warnings_does_not_restart_a_running_service', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    await hub.recheckWarnings();
+    await pumpEventQueue();
+    expect(service.starts, 1);
+  });
 }

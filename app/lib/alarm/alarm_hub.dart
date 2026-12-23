@@ -220,9 +220,17 @@ class AlarmHub extends ChangeNotifier {
   }
 
   /// Check again what the alarm can show, e.g. when the app comes back
-  /// from the system settings. Does nothing while no watch is on.
+  /// from the system settings, and start the service again if it could
+  /// not start before (Android refuses a location service started while
+  /// the app is not in front). Does nothing while no watch is on.
   Future<void> recheckWarnings() async {
     if (_disposed || !_anyActive) return;
+    if (serviceError != null && _serviceOn) {
+      _serviceOn = false;
+      _syncService();
+      await _serviceChain;
+      return; // the start checks the warnings too
+    }
     String? notes;
     try {
       notes = await service.notificationProblem().timeout(serviceCallTimeout);
