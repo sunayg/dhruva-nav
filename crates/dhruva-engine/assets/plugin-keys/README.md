@@ -17,7 +17,8 @@ signature, is refused with "This name is kept for Dhruva's own plugins."
 
 - Secret keys, passwords or anything that can sign. Keep the secret key
   off the repo and off CI logs. `scripts/pack-plugin.sh -k` signs with it
-  on the maintainer's machine.
+  on the maintainer's machine, for example
+  `scripts/pack-plugin.sh DIR -k ~/.minisign/dhruva-plugins.key -p ~/dhruva-plugins.pub`.
 
 ## Revoking a key
 
