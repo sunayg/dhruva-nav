@@ -159,9 +159,11 @@ Use the comment style of the file (`#` for YAML and shell,
 `<!-- … -->` for Markdown). Code ported from OpenCPN (GPLv2+) is welcome;
 keep its notice, and keep any Apache-2.0 notices.
 
-The plugin system's four crates (`crates/dhruva-plugin-api`, `-sdk`,
-`-protocol` and `-host`), the sample plugins in `plugins/`, the author guide
-in `docs/plugins/` and `PluginHostService.kt` are different: they are
+The plugin system's five crates (`crates/dhruva-plugin-api`, `-sdk`,
+`-protocol`, `-host` and `-testkit`), the sample plugins in `plugins/`, the
+author guide in `docs/plugins/`, the two scripts plugin authors copy
+(`scripts/build-plugins.sh` and `scripts/pack-plugin.sh`) and
+`PluginHostService.kt` are different: they are
 licensed `Apache-2.0 OR MIT`, so that anyone can write plugins under a
 licence they choose. Their files use
 `SPDX-License-Identifier: Apache-2.0 OR MIT`. If you send a change to one of

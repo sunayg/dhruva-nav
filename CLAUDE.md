@@ -111,7 +111,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
   no GPL or OpenCPN code: `crates/dhruva-plugin-api`,
   `crates/dhruva-plugin-sdk`, `crates/dhruva-plugin-protocol`,
   `crates/dhruva-plugin-host` (and the Android host library built from
-  it), `crates/dhruva-plugin-testkit`, `plugins/`, `docs/plugins/`, and
+  it), `crates/dhruva-plugin-testkit`, `plugins/`, `docs/plugins/`,
+  `scripts/build-plugins.sh`, `scripts/pack-plugin.sh` (plugin authors copy
+  these two), and
   `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt`.
   The five crates depend on no GPL, LGPL or AGPL crate (the kit never on
   `dhruva-engine`)

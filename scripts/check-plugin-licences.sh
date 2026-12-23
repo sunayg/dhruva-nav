@@ -5,9 +5,10 @@
 # GPL, LGPL or AGPL crate, and on no other Dhruva crate.
 #  1. `cargo deny check licenses` (policy in deny.toml) on the graphs of
 #     dhruva-plugin-host and dhruva-plugin-protocol (members of the root
-#     workspace) and of dhruva-plugin-testkit (its own build, outside the
-#     root workspace, with the host's `testkit` feature): normal and build
-#     dependencies only, only listed licences pass.
+#     workspace) and of dhruva-plugin-testkit and dhruva-plugin-sdk (each its
+#     own build, outside the root workspace; the kit with the host's
+#     `testkit` feature): normal and build dependencies only, only listed
+#     licences pass.
 #  2. No other dhruva-* crate is reached (cargo metadata + jq).
 # Needs: cargo, cargo-deny (`cargo install --locked cargo-deny`), jq.
 set -euo pipefail
@@ -15,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 roots=(dhruva-plugin-host dhruva-plugin-protocol)
 # Not in the root workspace: checked on their own manifests.
-standalone=(dhruva-plugin-testkit)
+standalone=(dhruva-plugin-testkit dhruva-plugin-sdk)
 allowed_dhruva=(dhruva-plugin-api dhruva-plugin-sdk dhruva-plugin-protocol dhruva-plugin-host dhruva-plugin-testkit)
 
 meta=$(cargo metadata --format-version 1)
