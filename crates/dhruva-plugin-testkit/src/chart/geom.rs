@@ -199,20 +199,41 @@ pub fn box_seg_m(bx: (f64, f64, f64, f64), s: &Seg) -> f64 {
 }
 
 /// The parameter along `e` (0 to 1) where it crosses `f`, if it does.
+///
+/// Edges that are parallel to within rounding (the cross product is tiny
+/// next to the product of their lengths) do not cross at a point: where they
+/// overlap is found from the vertices instead (see [`split_edge`]).
 fn seg_param(e: Seg, f: Seg) -> Option<f64> {
     let r = [e.b[0] - e.a[0], e.b[1] - e.a[1]];
     let s = [f.b[0] - f.a[0], f.b[1] - f.a[1]];
     let denom = r[0] * s[1] - r[1] * s[0];
-    if denom.abs() < 1e-18 {
+    if denom.abs() <= 1e-12 * r[0].hypot(r[1]) * s[0].hypot(s[1]) {
         return None;
     }
     let qp = [f.a[0] - e.a[0], f.a[1] - e.a[1]];
     let t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
     let u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
-    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
+    // A little slack on `u`: a corner of `f` that touches `e` can land just
+    // outside its edge by rounding.
+    ((0.0..=1.0).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u)).then_some(t)
 }
 
-/// `e` cut where any of `others` crosses it.
+/// The parameter along `e` of the point of `e` nearest to `p`, if `p` is
+/// within `ON_TOL_DEG` of `e` (clamped to the edge).
+fn vertex_param(e: Seg, p: Pt) -> Option<f64> {
+    let r = [e.b[0] - e.a[0], e.b[1] - e.a[1]];
+    let len2 = r[0] * r[0] + r[1] * r[1];
+    if len2 <= 0.0 {
+        return None;
+    }
+    let t = (((p[0] - e.a[0]) * r[0] + (p[1] - e.a[1]) * r[1]) / len2).clamp(0.0, 1.0);
+    let q = [e.a[0] + t * r[0], e.a[1] + t * r[1]];
+    ((p[0] - q[0]).hypot(p[1] - q[1]) <= ON_TOL_DEG).then_some(t)
+}
+
+/// `e` cut where any of `others` crosses it, and where a corner of one of
+/// them touches it (a T-junction: the corner may sit a rounding error off
+/// the edge, and an edge lying along `e` crosses it nowhere).
 fn split_edge(e: Seg, others: &[Seg]) -> Vec<Seg> {
     let mut ts = vec![0.0, 1.0];
     for f in others {
@@ -226,6 +247,14 @@ fn split_edge(e: Seg, others: &[Seg]) -> Vec<Seg> {
                 && t < 1.0
             {
                 ts.push(t);
+            }
+            for corner in [sh.a, sh.b] {
+                if let Some(t) = vertex_param(e, corner)
+                    && t > 0.0
+                    && t < 1.0
+                {
+                    ts.push(t);
+                }
             }
         }
     }
@@ -253,10 +282,10 @@ fn split_edge(e: Seg, others: &[Seg]) -> Vec<Seg> {
 /// - `point`: a single point (a danger) that must lie in the `inter` groups
 ///   and outside `excl`.
 ///
-/// `pieces` is the boundary of the set, as straight pieces. It is a *superset*
-/// of the true boundary where the data is degenerate (two charts whose edges
-/// lie along each other count as a seam: a boundary shared by two members of
-/// one union is not boundary).
+/// `pieces` is the boundary of the set, as straight pieces: the parts of the
+/// polygons' edges with the set on one side only. A seam between two members
+/// of one union has the set on both sides and is not boundary. Where the data
+/// is degenerate the pieces are a *superset* of the true boundary, never less.
 #[derive(Debug, Clone)]
 pub struct Member {
     pub f: Option<Vec<usize>>,
@@ -358,11 +387,16 @@ impl Member {
                         out.push(piece);
                         continue;
                     }
-                    let off = (len * 0.01).clamp(1e-12, 1e-7);
-                    let (nx, ny) = (-dy / len * off, dx / len * off);
-                    let one = self.contains(arena, lon + nx, lat + ny);
-                    let other = self.contains(arena, lon - nx, lat - ny);
-                    if one != other {
+                    // When unsure, keep the piece: a spare boundary only makes
+                    // the results more careful. So it goes only if the set is on
+                    // both sides, or neither, at both of two distances.
+                    let differs = [len * 0.01, len * 0.001].iter().any(|&d| {
+                        let off = d.clamp(1e-12, 1e-7);
+                        let (nx, ny) = (-dy / len * off, dx / len * off);
+                        self.contains(arena, lon + nx, lat + ny)
+                            != self.contains(arena, lon - nx, lat - ny)
+                    });
+                    if differs {
                         out.push(piece);
                     }
                 }

@@ -381,3 +381,38 @@ fn a_chart_flush_against_another_keeps_the_edge_of_the_covered_area() {
     let g = flush.safety_mask(area, 0.1, opts(0.0, 1000.0)).unwrap();
     assert_eq!(g.cells[0] & 3, 2, "check, not open");
 }
+
+fn tri_coverage(name: &str, finest: i64, ring: [[f64; 2]; 3]) -> serde_json::Value {
+    let mut r = ring.to_vec();
+    r.push(ring[0]);
+    feature(
+        serde_json::json!({"kind": "coverage", "chart": name, "finest": finest}),
+        polygon(serde_json::json!([r])),
+    )
+}
+
+#[test]
+fn a_chart_edge_lying_along_part_of_a_sloped_edge_keeps_the_rest_of_it() {
+    // B's south-east edge lies along A's sloped edge from lon 3.15 to 5.95
+    // (B's corner at 5.95 touches A's edge; no vertex is shared). The covered
+    // area still ends along A's edge from 5.95 to 7.
+    let a = [[0.0, 59.0], [7.0, 61.0], [5.0, 58.0]];
+    let b = [[5.95, 60.7], [3.15, 59.9], [1.0, 62.0]];
+    let both = charts(vec![tri_coverage("a", 1, a), tri_coverage("b", 3, b)]);
+    let alone = charts(vec![tri_coverage("a", 1, a)]);
+    // 200 m inside A's edge (south of it), clearance 1000 m.
+    let line = |lon: f64| 59.0 + lon * 2.0 / 7.0;
+    let leg = seg((line(6.3) - 0.0018, 6.3), (line(6.8) - 0.0018, 6.8));
+    for (name, c) in [("A alone", &alone), ("A and B", &both)] {
+        let r = c.check_segment(&leg, opts(0.0, 1000.0)).unwrap();
+        assert_eq!(r.class, Unknown, "{name}");
+        let area = dhruva_plugin_testkit::chart_query::MaskArea {
+            south_deg: 60.83,
+            west_deg: 6.45,
+            north_deg: 60.84,
+            east_deg: 6.46,
+        };
+        let g = c.safety_mask(area, 0.01, opts(0.0, 1000.0)).unwrap();
+        assert_ne!(g.cells[0] & 3, 0, "{name}: the cell must not be open");
+    }
+}

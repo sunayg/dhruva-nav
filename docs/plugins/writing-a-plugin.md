@@ -297,10 +297,10 @@ on the install screen, but a rise in them alone does not ask again today.)
 It uses the real plugin host (the same Wasmtime, memory cap and deadlines as
 the app) and puts fakes where the engine would be. Like the SDK it is not
 part of the root Cargo workspace: add it to your own `[dev-dependencies]`
-by path or from the repository. Licence `Apache-2.0 OR MIT`. (Inside the Dhruva repository its `Cargo.lock`
-must name the same Wasmtime version as the root `Cargo.lock`; the licence
-script checks it.) Build your
-plugin first (`cargo build --release --target wasm32-wasip2`).
+by path or from the repository. Licence `Apache-2.0 OR MIT`. (Inside the
+Dhruva repository its `Cargo.lock` must name the same Wasmtime version as
+the root `Cargo.lock`; the licence script checks it.) Build your plugin
+first (`cargo build --release --target wasm32-wasip2`).
 
 ```rust
 use dhruva_plugin_testkit::{Kit, Permission};

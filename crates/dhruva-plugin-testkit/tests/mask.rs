@@ -301,6 +301,32 @@ fn random_scene(seed: u64) -> Scene {
         features.push(coverage(&name, 1 + r.below(3) as i64, cw, cs, ce, cn));
         rects.push((name, cw, cs, ce, cn));
     }
+    // A diagonal T-junction: a triangle chart whose edge lies along part of
+    // another triangle's sloped edge, with no vertex of one at a vertex of
+    // the other (the corner of the second touches the first's edge).
+    if r.below(2) == 0 {
+        let p = |r: &mut Rng| [lon0 + r.between(-0.1, 0.9), lat0 + r.between(-0.1, 0.9)];
+        let (p0, p1, p2) = (p(&mut r), p(&mut r), p(&mut r));
+        let (t0, t1) = (r.between(0.1, 0.45), r.between(0.55, 0.9));
+        let at = |t: f64| [p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])];
+        let (q0, q1) = (at(t0), at(t1));
+        // The third corner of the second chart is on the far side from `p2`.
+        let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
+        let side = dx * (p2[1] - p0[1]) - dy * (p2[0] - p0[0]);
+        let away = if side > 0.0 { -1.0 } else { 1.0 };
+        let h = r.between(0.05, 0.4) / dx.hypot(dy);
+        let mid = [(q0[0] + q1[0]) / 2.0, (q0[1] + q1[1]) / 2.0];
+        let apex = [mid[0] - away * dy * h, mid[1] + away * dx * h];
+        let ring = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| json!([[a, b, c, a]]);
+        features.push(feature(
+            json!({"kind": "coverage", "chart": "tri-a", "finest": 1 + r.below(3)}),
+            polygon(ring(p0, p1, p2)),
+        ));
+        features.push(feature(
+            json!({"kind": "coverage", "chart": "tri-b", "finest": 1 + r.below(3)}),
+            polygon(ring(q1, q0, apex)),
+        ));
+    }
     for (name, cw, cs, ce, cn) in &rects {
         for _ in 0..r.below(4) {
             // Land: islets smaller than a cell, and big ones.
@@ -355,7 +381,7 @@ fn random_scene(seed: u64) -> Scene {
 #[test]
 fn mask_open_cells_never_check_land_or_shallow() {
     let (mut open, mut uncharted, mut checks) = (0u32, 0u32, 0u32);
-    for seed in 0..30u64 {
+    for seed in 0..60u64 {
         let sc = random_scene(seed);
         let charts = ChartSet::from_geojson(&sc.geojson)
             .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{}", sc.geojson));
