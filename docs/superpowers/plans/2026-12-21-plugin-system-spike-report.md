@@ -195,6 +195,20 @@ plugins off is within 999 ms of the baseline.
   host opens the passed folder the same way (`/proc/self/fd/N` as a WASI
   preopen). Before merge, a plugin with `storage` must write and read back
   a file on an Android emulator and a physical API 29 phone.
+- **Cause found, 2026-12-23 (CI run 51281447530, emulators API 29 and 36):
+  SELinux stops the folder handle itself.** The real host died at every
+  load with "the engine sent a message the host cannot use", right after
+  `avc: denied { read } ... scontext=u:r:isolated_app ...
+  tcontext=u:object_r:app_data_file ... tclass=dir`. An `isolated_app`
+  process may not receive a handle to any of the app's own files: the
+  kernel drops it at `recvmsg` and sets `MSG_CTRUNC`, which the host reads
+  as a broken frame. So no handle to a file or folder in app storage can
+  reach the host on Android: the plugin data folder, and any file the
+  engine opens there for a plugin. The design needs another way for
+  Android (for example, the engine does the file work and the host asks
+  for it over the socket). Until then the fail-safe holds: the engine
+  turns plugins off ("the plugin host kept stopping") and the rest of the
+  app runs.
 - Check 9 (memory): the app cannot read the isolated host's
   `/proc/<pid>/status`, so on Android the host reports its own memory and
   the engine treats a silent report as a fault (spec §6.6). Check 10: exit
