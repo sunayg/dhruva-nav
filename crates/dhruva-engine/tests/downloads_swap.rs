@@ -161,24 +161,96 @@ fn other_form_replaces_folder() {
 #[test]
 fn folder_not_made_by_a_download_is_kept() {
     let f = fx();
-    let (_s, l, _, _) = kap_fixture(&f);
+    let (s, l, _, _) = kap_fixture(&f);
     let mine = f.lib.join(BALTIC);
     fs::create_dir_all(&mine).unwrap();
     fs::write(mine.join("my.kap"), b"mine").unwrap();
     let e = f.open(&l);
+    let want = format!("A folder named \"{BALTIC}\" is already in the Charts folder.");
+    // Refused before anything is downloaded.
+    match e.download_pack("osm-kap", "baltic-kap", false) {
+        Err(EngineError::InvalidInput(m)) => assert_eq!(m, want),
+        other => panic!("{other:?}"),
+    }
+    assert!(e.downloads().is_empty());
+    assert_eq!(files_in(&mine), ["my.kap"]);
+
+    // Made while the pack downloads: the commit refuses it.
+    fs::remove_dir_all(&mine).unwrap();
     let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.hold_plain_get_after(3000);
     let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
-    let j = wait_job(&rx, &mut Vec::new(), &id, "Failed", |j| {
+    wait_job(&rx, &mut seen, &id, "progress", |j| {
+        j.phase == JobPhase::Downloading && j.done_bytes > 0
+    });
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(mine.join("my.kap"), b"mine").unwrap();
+    s.release();
+    let j = wait_job(&rx, &mut seen, &id, "Failed", |j| {
         matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
     });
-    assert_eq!(
-        j.phase,
-        JobPhase::Failed(format!(
-            "A folder named \"{BALTIC}\" is already in the Charts folder."
-        ))
-    );
+    assert_eq!(j.phase, JobPhase::Failed(want));
     assert_eq!(files_in(&mine), ["my.kap"]);
     assert!(!f.lib.join(format!(".importing-{id}")).exists());
+}
+
+/// Install the KAP form, then download the MBTiles form and kill it at
+/// `at`. Returns the job id; the engine is closed.
+fn other_form_killed_at(f: &Fx, l: &SourceList, at: CommitStep) -> String {
+    {
+        let e = f.open(l);
+        install(&e, "osm-kap", "baltic-kap");
+    }
+    let (e, reached) = open_crashing(f, l, at);
+    let id = e
+        .download_pack("osm-mbtiles", "baltic-mbtiles", false)
+        .unwrap();
+    reached
+        .recv_timeout(WAIT)
+        .expect("the commit never got there");
+    id
+}
+
+#[test]
+fn other_form_swap_killed_midway_recovers() {
+    // Killed after the KAP folder moved aside: KAP comes back, the
+    // MBTiles file goes back to its job, and Resume needs no download.
+    let f = fx();
+    let (s, l, mbt) = both_forms(&f);
+    let id = other_form_killed_at(&f, &l, CommitStep::OldMoved);
+    let e = f.open(&l);
+    let folder = f.lib.join(BALTIC);
+    assert_eq!(files_in(&folder), OLD_FILES);
+    assert_eq!(
+        job(&e, &id).phase,
+        JobPhase::Failed("Stopped while replacing; your old charts are back".into())
+    );
+    let part = f.lib.join(format!(".download-{id}/pack.part"));
+    assert_eq!(fs::metadata(&part).unwrap().len(), mbt.len() as u64);
+    let served = s.bytes_served();
+    let rx = e.subscribe();
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    assert_eq!(s.bytes_served(), served);
+    assert_eq!(
+        files_in(&folder),
+        [".dhruva-import", "baltic-mbtiles.mbtiles"]
+    );
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    drop(e);
+
+    // Killed after the MBTiles folder moved in: MBTiles only.
+    let f = fx();
+    let (_s, l, _) = both_forms(&f);
+    let id = other_form_killed_at(&f, &l, CommitStep::NewMoved);
+    let e = f.open(&l);
+    assert_eq!(job(&e, &id).phase, JobPhase::Done);
+    assert_eq!(
+        files_in(&f.lib.join(BALTIC)),
+        [".dhruva-import", "baltic-mbtiles.mbtiles"]
+    );
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 }
 
 /// Run the update of `first_then_second` and kill it at `at`. Returns the

@@ -598,6 +598,11 @@ fn made_by_download(dir: &Path) -> bool {
     import::read_record(dir).is_some_and(|r| r.source.starts_with(DOWNLOAD_SOURCE))
 }
 
+/// Why a pack cannot go into a folder that no download made.
+fn foreign_text(dest_name: &str) -> String {
+    format!("A folder named \"{dest_name}\" is already in the Charts folder.")
+}
+
 /// The name of an MBTiles pack's file in its folder.
 fn single_name(f: &JobFile) -> String {
     format!("{}.mbtiles", f.pack.id)
@@ -894,6 +899,11 @@ impl Engine {
             });
         }
         let lib = self.download_lib()?;
+        // Only a folder a download made is ever replaced. The commit
+        // checks again: the folder may appear meanwhile.
+        if check.replaces.is_some() && !made_by_download(&lib.join(&check.dest_name)) {
+            return Err(EngineError::InvalidInput(foreign_text(&check.dest_name)));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let dir = lib.join(format!("{DOWNLOAD_PREFIX}{id}"));
         let file = JobFile {
@@ -1634,12 +1644,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         match res {
             Commit::Done(swapped) => break swapped,
             Commit::Crashed => return Err(Stop::Ended),
-            Commit::Foreign => {
-                return fail_here(format!(
-                    "A folder named \"{}\" is already in the Charts folder.",
-                    f.dest_name
-                ));
-            }
+            Commit::Foreign => return fail_here(foreign_text(&f.dest_name)),
             Commit::Error(e) => {
                 return fail_here(format!("Could not move the charts into place: {e}"));
             }
