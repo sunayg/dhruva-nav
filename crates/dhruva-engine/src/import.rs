@@ -21,7 +21,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const STAGING_PREFIX: &str = ".importing-";
 /// Name of the record an import leaves in its folder.
 pub const RECORD_NAME: &str = ".dhruva-import";
-/// The smallest free-space margin kept after an import.
 /// Folder that single files (not a picked folder) are imported into.
 pub const FILES_FOLDER: &str = "Imported files";
 /// The list of moves in a staging folder; complete once it exists.
@@ -183,8 +182,10 @@ fn now_ms() -> i64 {
 
 /// Where the import in `dir` came from (the picked folder's URI), if `dir`
 /// holds an import record.
+/// `None` when there is no record or the source is empty (single files
+/// have no folder to update from).
 pub fn read_source(dir: &Path) -> Option<String> {
-    read_record(dir).map(|r| r.source)
+    read_record(dir).map(|r| r.source).filter(|s| !s.is_empty())
 }
 
 fn read_record(dir: &Path) -> Option<Record> {
@@ -319,6 +320,29 @@ fn build_plan(
     })
 }
 
+/// An error from the source side: never "no room".
+fn read_err(file: &str, source: io::Error) -> ImportError {
+    ImportError::Io {
+        file: file.to_owned(),
+        source,
+    }
+}
+
+/// An error from the writing side: a full disk or quota is `NoRoom` (the
+/// sizes are filled in by [`copy_file`]), anything else names the file.
+fn write_err(file: &str, source: io::Error) -> ImportError {
+    if matches!(
+        source.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return ImportError::NoRoom {
+            need_bytes: 0,
+            free_bytes: 0,
+        };
+    }
+    read_err(file, source)
+}
+
 /// Copy `src` to `dst` in 1 MB chunks. `file` names the file in errors.
 ///
 /// `cancel` is checked before the first and after each chunk. `progress`
@@ -331,10 +355,7 @@ pub fn copy_stream(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, ImportError> {
-    let io_err = |source| ImportError::Io {
-        file: file.to_owned(),
-        source,
-    };
+    let io_err = |source| write_err(file, source);
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
     let mut last = Instant::now();
@@ -346,7 +367,7 @@ pub fn copy_stream(
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(io_err(e)),
+            Err(e) => return Err(read_err(file, e)),
         };
         dst.write_all(&buf[..n]).map_err(io_err)?;
         total += n as u64;
@@ -371,6 +392,23 @@ pub fn copy_file(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), ImportError> {
+    copy_file_inner(plan, index, src, cancel, progress).map_err(|e| match e {
+        // The disk filled up while writing: say what the plan needed.
+        ImportError::NoRoom { need_bytes: 0, .. } => ImportError::NoRoom {
+            need_bytes: plan.bytes.saturating_add(margin_bytes(plan.bytes)),
+            free_bytes: plan.free_bytes,
+        },
+        e => e,
+    })
+}
+
+fn copy_file_inner(
+    plan: &ImportPlan,
+    index: usize,
+    src: impl Read,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), ImportError> {
     let entry = plan.copy.get(index).ok_or(ImportError::BadIndex(index))?;
     if !plan.fits {
         return Err(ImportError::NoRoom {
@@ -379,10 +417,7 @@ pub fn copy_file(
         });
     }
     let file = entry.rel_path.as_str();
-    let io_err = |source| ImportError::Io {
-        file: file.to_owned(),
-        source,
-    };
+    let io_err = |source| write_err(file, source);
     if cancel.load(Ordering::Relaxed) {
         return Err(ImportError::Cancelled);
     }
@@ -676,4 +711,50 @@ pub fn clean_stale(root: &Path) -> Vec<PathBuf> {
         }
     }
     gone
+}
+
+/// Start-up half of [`clean_stale`], cheap enough to run before `open`
+/// returns: finish every staging folder with a complete `MOVES` list
+/// (renames only) and return the staging folders left over, untouched.
+/// One `read_dir`. The caller deletes exactly these with [`remove_stale`],
+/// later and off the main thread; a folder made after this call (a new
+/// import) is never in the list.
+pub fn list_stale(root: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut left = Vec::new();
+    for ent in rd.flatten() {
+        let is_staging = ent
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+        let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
+        if !(is_staging && is_dir) {
+            continue;
+        }
+        let path = ent.path();
+        match read_moves(&path) {
+            Some((dest, moves)) => {
+                // If it cannot finish, the folder stays for the next start.
+                let _ = apply_moves(&path, root, &dest, &moves, usize::MAX);
+            }
+            None => left.push(path),
+        }
+    }
+    left
+}
+
+/// Delete the staging folders `list_stale` returned. Anything not named
+/// like a staging folder is left alone. Never fails loudly.
+pub fn remove_stale(dirs: &[PathBuf]) {
+    for d in dirs {
+        let ok = d
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+        if ok {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
 }

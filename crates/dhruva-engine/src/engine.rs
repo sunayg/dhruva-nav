@@ -292,6 +292,8 @@ const DB_FILE: &str = "dhruva.sqlite";
 const PREPARED_DIR: &str = "prepared";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
+/// The least time between two `ImportProgress` events.
+const IMPORT_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 const KEY_CHART_DIRS: &str = "chart_dirs";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
@@ -724,6 +726,8 @@ struct Charts {
     auto: Vec<ChartGroup>,
     /// The platform limits what the app may read (`EngineConfig`).
     storage_limited: bool,
+    /// The app's own Charts folders: always readable, so never "limited".
+    library: Vec<PathBuf>,
     /// The saved automatic group that is not active because its folder
     /// could not be read. Made active again by the next scan that has it.
     /// Cleared by any pick.
@@ -1045,10 +1049,13 @@ impl Charts {
             .map(|u| normalise(u))
             .any(|u| folder.starts_with(&u) || u.starts_with(&folder))
             || (self.storage_limited
-                && self
-                    .dirs
-                    .iter()
-                    .any(|d| !d.as_os_str().is_empty() && folder.starts_with(normalise(d)))
+                && self.dirs.iter().any(|d| {
+                    let d = normalise(d);
+                    // The Charts folders are the app's own: always readable.
+                    !d.as_os_str().is_empty()
+                        && !self.library.iter().any(|l| d.starts_with(normalise(l)))
+                        && folder.starts_with(&d)
+                })
                 && !self
                     .catalog
                     .charts()
@@ -1289,6 +1296,11 @@ struct Inner {
     rescan: Mutex<()>,
     /// The app's own Charts folders (`EngineConfig::library_dirs`).
     library_dirs: Vec<PathBuf>,
+    /// Staging folders a killed import left, found at open and deleted by
+    /// the first scan thread (taken by `start_first_scan`).
+    stale_staging: Mutex<Vec<PathBuf>>,
+    /// When the last `ImportProgress` went out (one import at a time).
+    progress_at: Mutex<Option<std::time::Instant>>,
     /// The one open import, if any. Held only for a moment: never during
     /// a copy, so `import_cancel` works while `import_file` runs.
     import: Mutex<Option<OpenImport>>,
@@ -1894,16 +1906,20 @@ impl Engine {
 
         // The chart folders and settings are read from main when it opens
         // (see `data_open_loop`); until then these are the defaults.
-        // The library folders are made and cleaned of what a killed import
-        // left, before the first scan and before any import can start. A
-        // folder that cannot be made is named by the scan.
+        // The library folders are made, and what a killed import left is
+        // dealt with, before any import can start. Only the cheap part runs
+        // here (finishing committed updates, naming the rest); the first
+        // scan thread deletes the named folders, so a big half copy never
+        // delays the tick loop or a restored anchor alarm. A folder that
+        // cannot be made is named by the scan.
         let library_dirs = cfg.library_dirs.clone();
+        let mut stale_staging = Vec::new();
         for lib in &library_dirs {
             if let Err(e) = std::fs::create_dir_all(lib) {
                 eprintln!("dhruva: cannot make {}: {e}", lib.display());
                 continue;
             }
-            import::clean_stale(lib);
+            stale_staging.extend(import::list_stale(lib));
         }
         let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.
@@ -2019,6 +2035,7 @@ impl Engine {
                 auto_on,
                 auto: Vec::new(),
                 storage_limited: cfg.storage_limited,
+                library: library_dirs.clone(),
                 pending_auto: None,
                 notice: None,
                 hidden,
@@ -2037,6 +2054,8 @@ impl Engine {
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
             library_dirs: library_dirs.clone(),
+            stale_staging: Mutex::new(stale_staging),
+            progress_at: Mutex::new(None),
             import: Mutex::new(None),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
@@ -4827,6 +4846,7 @@ fn dir_bytes(dir: &Path) -> u64 {
 
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
+#[allow(clippy::too_many_arguments)] // Everything the thread owns; no engine reference.
 fn first_scan(
     weak: Weak<Inner>,
     dirs: Vec<PathBuf>,
@@ -4835,10 +4855,14 @@ fn first_scan(
     options: ScanOptions,
     builtin_dir: PathBuf,
     panic_hook: bool,
+    stale: Vec<PathBuf>,
 ) {
     // However this ends, a panic included, the scan counts as done: an
     // import waiting for it must not hang.
     let _done = FirstScanEnd(weak.clone());
+    // Only the folders named at open: a staging folder of an import started
+    // since is not in the list. Scans skip staging folders anyway.
+    import::remove_stale(&stale);
     if panic_hook {
         panic!("test hook: the first chart scan panics");
     }
@@ -5380,6 +5404,7 @@ impl Inner {
         let library = self.library_dirs.clone();
         let limited = lock(&self.charts).storage_limited;
         let panic_hook = self.first_scan_panics;
+        let stale = std::mem::take(&mut *lock(&self.stale_staging));
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
             .spawn(move || {
@@ -5391,6 +5416,7 @@ impl Inner {
                     options,
                     builtin_dir,
                     panic_hook,
+                    stale,
                 )
             });
         if let Err(e) = spawned {
@@ -6066,6 +6092,7 @@ impl Inner {
             return Err(EngineError::ImportBusy);
         }
         let plan = make(root)?;
+        *lock(&self.progress_at) = None;
         *slot = Some(OpenImport {
             plan: Arc::new(plan.clone()),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -6119,17 +6146,27 @@ impl Inner {
         let _step = Step(self, id);
         let total = plan.bytes;
         let base = done.load(Ordering::Relaxed);
-        let send = |bytes_done: u64| {
+        // At most one event per 250 ms across all files, and always one
+        // when the last byte of the plan is in.
+        let send = |bytes_done: u64, last: bool| {
+            {
+                let mut at = lock(&self.progress_at);
+                let now = std::time::Instant::now();
+                if !last && at.is_some_and(|t| now.duration_since(t) < IMPORT_PROGRESS_EVERY) {
+                    return;
+                }
+                *at = Some(now);
+            }
             self.emit(EngineEvent::ImportProgress {
                 id: id.to_owned(),
                 bytes_done: bytes_done.min(total),
                 bytes_total: total,
             });
         };
-        import::copy_file(&plan, index, fd, &cancel, &mut |n| send(base + n))?;
+        import::copy_file(&plan, index, fd, &cancel, &mut |n| send(base + n, false))?;
         let size = plan.copy.get(index).map_or(0, |e| e.size);
         done.store(base + size, Ordering::Relaxed);
-        send(base + size);
+        send(base + size, base + size >= total);
         Ok(())
     }
 

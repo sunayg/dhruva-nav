@@ -8,7 +8,8 @@ use dhruva_charts::Catalog;
 use dhruva_core::{Bounds, TileId, tile_bounds};
 use dhruva_engine::import::{
     FILES_FOLDER, ImportError, ImportPlan, SourceEntry, abort, clean_stale, commit,
-    commit_update_partial, copy_file, copy_stream, free_bytes, margin_bytes, plan, plan_update,
+    commit_update_partial, copy_file, copy_stream, free_bytes, list_stale, margin_bytes, plan,
+    plan_update, remove_stale,
 };
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
@@ -406,16 +407,55 @@ fn write_error_mid_file_names_file_and_abort_cleans() {
         &cancel,
         &mut |_| {},
     );
-    match &r {
-        Err(ImportError::Io { file, .. }) => assert_eq!(file, "x/y.kap"),
-        other => panic!("{other:?}"),
-    }
+    // A full disk is "no room", not a file error.
+    assert!(matches!(r, Err(ImportError::NoRoom { .. })), "{r:?}");
     // Same through the file path: a half file in staging, then abort.
     let _ = copy_file(&p, 0, FailingReader { left: 100 }, &cancel, &mut |_| {});
     assert!(p.staging.exists());
     abort(&p);
     assert!(!p.staging.exists());
     assert!(names(d.path()).is_empty());
+}
+
+/// Fails with the given kind on the first write.
+struct KindWriter(io::ErrorKind);
+impl Write for KindWriter {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(self.0))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn storage_full_and_quota_are_no_room() {
+    let cancel = AtomicBool::new(false);
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+        let r = copy_stream(
+            "a.kap",
+            Cursor::new(vec![1u8; 10]),
+            KindWriter(kind),
+            &cancel,
+            &mut |_| {},
+        );
+        assert!(
+            matches!(r, Err(ImportError::NoRoom { .. })),
+            "{kind:?}: {r:?}"
+        );
+    }
+    // Any other write error still names the file.
+    let r = copy_stream(
+        "a.kap",
+        Cursor::new(vec![1u8; 10]),
+        KindWriter(io::ErrorKind::PermissionDenied),
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&r, Err(ImportError::Io { file, .. }) if file == "a.kap"),
+        "{r:?}"
+    );
 }
 
 /// Raises the cancel flag once it has served a read.
@@ -801,6 +841,36 @@ fn update_killed_mid_move_is_all_old_or_all_new() {
     assert_eq!(names(d.path()), ["Set"]);
     // Running it again changes nothing.
     assert!(clean_stale(d.path()).is_empty());
+}
+
+#[test]
+fn list_stale_rolls_forward_but_only_lists_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![9u8; 12])];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    commit_update_partial(&p, 0).unwrap();
+    // A second staging folder with no move list, and a big half copy.
+    let dead = d.path().join(".importing-dead");
+    fs::create_dir_all(dead.join("sub")).unwrap();
+    fs::write(dead.join("sub/x.kap"), b"half").unwrap();
+    let listed = list_stale(d.path());
+    // The finished list is rolled forward and gone; the other is only named.
+    assert_eq!(listed, std::slice::from_ref(&dead));
+    assert!(dead.join("sub/x.kap").exists());
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
+    // A folder that appears after the listing is not in it, so it is safe.
+    let live = d.path().join(".importing-live");
+    fs::create_dir(&live).unwrap();
+    remove_stale(&listed);
+    assert!(!dead.exists());
+    assert!(live.exists());
+    // Only staging names are ever removed.
+    remove_stale(&[d.path().join("Set")]);
+    assert!(dest.exists());
+    assert!(list_stale(&d.path().join("nope")).is_empty());
 }
 
 #[test]

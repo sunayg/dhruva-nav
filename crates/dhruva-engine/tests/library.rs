@@ -17,7 +17,7 @@ use common::{FakeClock, config, open};
 use dhruva_charts::ChartKind;
 use dhruva_core::Bounds;
 use dhruva_engine::import::{ImportError, SourceEntry};
-use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent};
+use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, GroupNotice};
 use tempfile::TempDir;
 
 const SRC: &str = "content://tree/charts";
@@ -553,15 +553,34 @@ fn remove_refused_while_an_import_is_open() {
 }
 
 #[test]
-fn stale_staging_cleaned_at_open() {
+fn stale_staging_cleaned_by_the_first_scan() {
     let f = fx();
     fs::create_dir_all(f.lib.join(".importing-dead/sub")).unwrap();
     fs::write(f.lib.join(".importing-dead/sub/a.kap"), b"half").unwrap();
     fs::create_dir_all(f.lib.join("Keep")).unwrap();
     kap(&f.lib.join("Keep/a.kap"), 70.0);
-    let e = open(f.cfg());
+    let e = Engine::open(f.cfg()).unwrap();
+    // Not deleted by `open` itself (a big folder must not delay the alarm),
+    // but gone once the first scan has run.
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
     assert!(!f.lib.join(".importing-dead").exists());
     assert!(f.lib.join("Keep/a.kap").is_file());
+    assert_eq!(nc(&e), 1);
+}
+
+#[test]
+fn an_import_started_right_after_open_is_not_cleaned_away() {
+    let f = fx();
+    fs::create_dir_all(f.lib.join(".importing-dead")).unwrap();
+    fs::write(f.lib.join(".importing-dead/a.kap"), b"half").unwrap();
+    let e = Engine::open(f.cfg()).unwrap();
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert!(!f.lib.join(".importing-dead").exists());
+    assert!(p.staging.join("c0.kap").is_file());
+    e.import_commit(&p.id).unwrap();
     assert_eq!(nc(&e), 1);
 }
 
@@ -657,4 +676,78 @@ fn a_panicking_first_scan_does_not_block_an_import() {
     let p = e.import_update_plan(&f.lib, "A", SRC, entries).unwrap();
     e.import_abort_open();
     assert!(!p.staging.exists());
+}
+
+#[test]
+fn imported_files_has_no_source_to_update_from() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(1);
+    let p = e.import_files_plan(&f.lib, entries).unwrap();
+    copy_all_plan(&e, &p, &src);
+    e.import_commit(&p.id).unwrap();
+    let sets = e.library_sets();
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].0, f.lib.join("Imported files"));
+    assert_eq!(sets[0].2, None);
+}
+
+#[test]
+fn progress_across_many_files_is_throttled() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let src = f.dir.path().join("many");
+    fs::create_dir_all(&src).unwrap();
+    let entries: Vec<SourceEntry> = (0..300)
+        .map(|i| {
+            let name = format!("f{i}.kap");
+            fs::write(src.join(&name), b"tiny").unwrap();
+            SourceEntry {
+                rel_path: name,
+                size: 4,
+                modified_ms: 1_700_000_000_000,
+            }
+        })
+        .collect();
+    let p = e.import_plan(&f.lib, "Many", SRC, entries.clone()).unwrap();
+    let t = Instant::now();
+    copy_all(&e, &p.id, &src, &entries);
+    let ms = t.elapsed().as_millis() as usize;
+    let prog: Vec<u64> = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
+            _ => None,
+        })
+        .collect();
+    // At most one per 250 ms, plus the first and the last.
+    assert!(
+        prog.len() <= ms / 250 + 2,
+        "{} events in {ms} ms",
+        prog.len()
+    );
+    assert_eq!(*prog.last().unwrap(), 300 * 4);
+    e.import_abort(&p.id);
+}
+
+#[test]
+fn removed_library_set_drops_its_auto_group_on_a_limited_platform() {
+    let f = fx();
+    let mut cfg = f.cfg();
+    cfg.storage_limited = true;
+    let e = open(cfg);
+    let dest = import_set(&e, &f, "NOAA", 1);
+    let id = dhruva_charts::auto_groups::auto_group_id(&dest);
+    e.set_active_chart_group(Some(&id)).unwrap();
+    e.remove_library_set(&dest).unwrap();
+    // The folder is gone, not out of reach: the group is dropped, not kept
+    // aside for a scan that will never have it.
+    assert_eq!(
+        e.take_group_notice(),
+        Some(GroupNotice::Gone {
+            name: "NOAA".into()
+        })
+    );
+    assert_eq!(e.active_chart_group(), None);
 }
