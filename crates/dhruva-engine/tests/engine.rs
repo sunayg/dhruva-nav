@@ -1334,7 +1334,7 @@ mod groups {
     ) -> (Engine, std::sync::mpsc::Sender<()>, String) {
         let id = auto_id(&f.a);
         {
-            let e = open_fx(&f);
+            let e = open_fx(f);
             e.set_active_chart_group(Some(&id)).unwrap();
             assert_eq!(centre_pixel(&e), RED);
             e.set_active_chart_group(Some(&auto_id(&f.b))).unwrap();
