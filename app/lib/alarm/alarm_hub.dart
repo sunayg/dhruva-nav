@@ -223,6 +223,10 @@ class AlarmHub extends ChangeNotifier {
   /// from the system settings, and start the service again if it could
   /// not start before (Android refuses a location service started while
   /// the app is not in front). Does nothing while no watch is on.
+  /// Whether alarms may fill the lock screen, asked now whether or not a
+  /// watch is on (for Settings). A failed check counts as off.
+  Future<String?> fullScreenProblemNow() => _fullScreenCheck();
+
   Future<void> recheckWarnings() async {
     if (_disposed || !_anyActive) return;
     if (serviceError != null && _serviceOn) {

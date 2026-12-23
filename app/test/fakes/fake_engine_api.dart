@@ -600,6 +600,12 @@ class FakeEngineApi extends EngineApi {
     return fix;
   }
 
+  /// Whether this device may run the anchor watch (false: a phone or
+  /// tablet).
+  bool anchorAllowedHere = true;
+  @override
+  bool anchorAllowed() => anchorAllowedHere;
+
   /// The Boat GPS mark, and every value set.
   bool? boat;
   final boatGpsSet = <bool>[];

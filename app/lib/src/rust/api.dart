@@ -26,6 +26,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// copies files.
   Future<void> addTideFiles({required List<String> paths});
 
+  /// Whether this device may run the anchor watch. False on a phone or
+  /// tablet (Android): its own GPS is carried, so it can't be the Boat
+  /// GPS, and arming is refused.
+  bool anchorAllowed();
+
   AnchorConfigDto? anchorConfig();
 
   /// Why the anchor watch saved before the last shutdown could not be
@@ -462,7 +467,8 @@ class AnchorConfigDto {
 class AnchorStateDto {
   final AnchorStateKind kind;
 
-  /// True for Dragging, GpsLost and PoorAccuracy: sound the alarm.
+  /// True for Dragging, GpsLost, PoorAccuracy and NotOnThisDevice: sound
+  /// the alarm.
   final bool isAlarm;
   final double? distanceM;
   final double? bearingDeg;
@@ -500,7 +506,17 @@ class AnchorStateDto {
           accuracyM == other.accuracyM;
 }
 
-enum AnchorStateKind { disarmed, watching, dragging, gpsLost, poorAccuracy }
+enum AnchorStateKind {
+  disarmed,
+  watching,
+  dragging,
+  gpsLost,
+  poorAccuracy,
+
+  /// A saved watch came back on a device that never runs the anchor
+  /// watch (a phone or tablet). An alarm until the crew stops it.
+  notOnThisDevice,
+}
 
 /// A box on the globe; `west > east` crosses 180 degrees.
 class BoundsDto {

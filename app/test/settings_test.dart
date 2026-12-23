@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'package:dhruva/anchor/anchor_sheet.dart' show boatGpsQuestion;
+import 'package:dhruva/anchor/anchor_sheet.dart'
+    show anchorNotHereText, boatGpsQuestion;
 import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/anchor/alarm_service.dart' show fullScreenOffText;
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_platform.dart';
@@ -40,6 +42,7 @@ void main() {
   late FakeEngineApi api;
   late FakeSettingsPlatform platform;
   late AnchorWatch watch;
+  late FakeAlarmService hubService;
   late ValueNotifier<ColourModeDto> mode;
   final modesSet = <ColourModeDto>[];
   late ValueNotifier<UiSize> size;
@@ -48,9 +51,10 @@ void main() {
   setUp(() {
     api = FakeEngineApi();
     platform = FakeSettingsPlatform();
+    hubService = FakeAlarmService();
     watch = AnchorWatch(
       api: api,
-      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
+      hub: AlarmHub(service: hubService, player: FakeAlarmPlayer()),
     )..start();
     mode = ValueNotifier(ColourModeDto.day);
     modesSet.clear();
@@ -327,6 +331,27 @@ void main() {
     await tester.tap(find.byKey(const Key('confirmOk')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.boatGpsSet, [false]);
+  });
+
+  // #80: the offer to turn on full-screen alarms is in Settings too, for
+  // a phone that never opens the Anchor page.
+  testWidgets('full_screen_off_is_offered_in_settings', (tester) async {
+    hubService.fullScreenWarning = fullScreenOffText;
+    await pumpSettings(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('settingsFullScreenNotice')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('fullScreenTurnOn')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(hubService.fullScreenSettingsOpened, 1);
+  });
+
+  // #86: a phone or tablet can't be the Boat GPS; one line says why.
+  testWidgets('phone_or_tablet_has_no_boat_gps_switch', (tester) async {
+    api.anchorAllowedHere = false;
+    await pumpSettings(tester);
+    expect(find.byKey(const Key('boatGpsSwitch')), findsNothing);
+    expect(find.text(anchorNotHereText), findsOneWidget);
+    expect(api.boatGpsSet, isEmpty);
   });
 
   testWidgets('boat_gps_on_while_armed_needs_no_question', (tester) async {

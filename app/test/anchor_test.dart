@@ -5,8 +5,9 @@ import 'dart:async';
 import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart'
     show fullScreenOffText, notificationsOffText;
+import 'package:dhruva/anchor/anchor_sheet.dart' show anchorNotHereText;
 import 'package:dhruva/anchor/anchor_watch.dart'
-    show alarmReason, serviceStartTimeoutText;
+    show alarmReason, notOnThisDeviceText, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -58,6 +59,11 @@ const poorAccuracy = AnchorStateDto(
   kind: AnchorStateKind.poorAccuracy,
   isAlarm: true,
   accuracyM: 45,
+);
+
+const notOnThisDevice = AnchorStateDto(
+  kind: AnchorStateKind.notOnThisDevice,
+  isAlarm: true,
 );
 
 void main() {
@@ -138,6 +144,41 @@ void main() {
     expect(api.boatGpsSet, isNot(contains(true)));
     expect(service.starts, 0);
     expect(find.textContaining("can't be set from a carried"), findsWidgets);
+  });
+
+  // #86: a phone or tablet never runs the anchor watch.
+  testWidgets('phone_or_tablet_is_not_offered_the_anchor_watch', (
+    tester,
+  ) async {
+    api.anchorAllowedHere = false;
+    api.fix = fixAt(15, 73.8);
+    await pumpApp(tester);
+    await openAnchor(tester);
+    expect(find.text(anchorNotHereText), findsOneWidget);
+    expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
+    expect(find.byKey(const Key('radiusSlider')), findsNothing);
+    expect(api.arms, isEmpty);
+    expect(api.boatGpsSet, isEmpty);
+  });
+
+  // #86, upgrade from v0.1.0: never disarmed silently.
+  testWidgets('watch_restored_on_a_phone_alarms_and_says_why', (tester) async {
+    api.anchorAllowedHere = false;
+    api.boat = false;
+    api.anchor = notOnThisDevice;
+    await pumpApp(tester);
+    expect(player.plays, 1);
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(find.text(notOnThisDeviceText), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1);
+    // No re-arm here: this device can't run the watch.
+    expect(find.byKey(const Key('rearmHereButton')), findsNothing);
+    expect(find.byKey(const Key('rearmSameButton')), findsNothing);
+    expect(find.text(anchorNotHereText), findsOneWidget);
   });
 
   testWidgets('arming_starts_foreground_service', (tester) async {

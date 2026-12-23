@@ -357,6 +357,10 @@ pub struct EngineConfig {
     /// all-files access): a chart folder with no chart in it may be one it
     /// cannot see, so an active automatic group there is kept, not dropped.
     pub storage_limited: bool,
+    /// This device's own GPS is carried (a phone or tablet: Android's
+    /// location provider). Such a device never runs the anchor watch: it
+    /// can't be the Boat GPS and arming is refused. True on Android.
+    pub own_gps_portable: bool,
 }
 
 impl EngineConfig {
@@ -369,6 +373,7 @@ impl EngineConfig {
             prepared_cache_bytes: None,
             no_tides: false,
             storage_limited: false,
+            own_gps_portable: cfg!(target_os = "android"),
         }
     }
 }
@@ -501,6 +506,9 @@ struct Core {
     /// `arm_anchor` or `disarm_anchor` ran in this run: a watch copied in
     /// late from an old file is then older than what the user did.
     anchor_touched: bool,
+    /// False on a device that never runs the anchor watch
+    /// (`EngineConfig::own_gps_portable`).
+    anchor_allowed: bool,
     boat_gps: Option<bool>,
     anchor: AnchorWatch,
     /// Last anchor state sent as an event.
@@ -1741,7 +1749,7 @@ impl Engine {
             match serde_json::from_str::<AnchorConfig>(&json) {
                 Ok(c) => {
                     // With no fix yet, the watch goes GpsLost after 30 s.
-                    if let Err(e) = anchor.arm(c, now) {
+                    if let Err(e) = anchor.restore(c, now, !cfg.own_gps_portable) {
                         let msg = format!("stored anchor watch not restored: {e}");
                         eprintln!("dhruva: {msg}");
                         anchor_restore_error = Some(msg);
@@ -1855,6 +1863,7 @@ impl Engine {
                 mob_track_id,
                 recording_deferred: None,
                 anchor_touched: false,
+                anchor_allowed: !cfg.own_gps_portable,
                 boat_gps,
                 anchor,
                 anchor_sent,
@@ -3625,14 +3634,33 @@ impl Engine {
 
     /// Whether this device's GPS is the boat's GPS; `None` until the user
     /// has answered.
+    /// `Some(false)` on a device that never runs the anchor watch, whatever
+    /// was saved.
     pub fn boat_gps(&self) -> Option<bool> {
-        lock_core(&self.inner.core).boat_gps
+        let core = lock_core(&self.inner.core);
+        if core.anchor_allowed {
+            core.boat_gps
+        } else {
+            Some(false)
+        }
+    }
+
+    /// Whether this device may run the anchor watch: false when its own GPS
+    /// is carried (`EngineConfig::own_gps_portable`). The anchor watch then
+    /// runs on a fixed, always-on device aboard.
+    pub fn anchor_allowed(&self) -> bool {
+        lock_core(&self.inner.core).anchor_allowed
     }
 
     /// Setting this to `false` while the anchor watch is armed does not
     /// disarm it: fixes stop reaching it and it raises GpsLost after 30 s.
+    /// `true` is refused (`NotBoatGps`) on a device that never runs the
+    /// anchor watch.
     pub fn set_boat_gps(&self, v: bool) -> Result<()> {
         let mut core = lock_core(&self.inner.core);
+        if v && !core.anchor_allowed {
+            return Err(EngineError::NotBoatGps);
+        }
         core.safety
             .set(KEY_BOAT_GPS, if v { "true" } else { "false" })?;
         core.boat_gps = Some(v);
@@ -3648,7 +3676,7 @@ impl Engine {
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
         let now = (self.inner.clock)();
         let mut core = lock_core(&self.inner.core);
-        if core.boat_gps != Some(true) {
+        if !core.anchor_allowed || core.boat_gps != Some(true) {
             return Err(EngineError::NotBoatGps);
         }
         let anchor = match at {
@@ -5177,7 +5205,7 @@ impl Inner {
             match c.safety.get(KEY_ANCHOR) {
                 Ok(Some(json)) => match serde_json::from_str::<AnchorConfig>(&json) {
                     Ok(cfg) => {
-                        if let Err(e) = c.anchor.arm(cfg, now) {
+                        if let Err(e) = c.anchor.restore(cfg, now, c.anchor_allowed) {
                             let msg = format!("stored anchor watch not restored: {e}");
                             eprintln!("dhruva: {msg}");
                             c.anchor_restore_error = Some(msg);
@@ -5417,7 +5445,7 @@ impl Inner {
         if matches!(c.anchor.state(), AnchorState::Disarmed) && !c.anchor_touched {
             match stored_anchor {
                 Some(json) => match serde_json::from_str::<AnchorConfig>(&json) {
-                    Ok(cfg) => match c.anchor.arm(cfg, now) {
+                    Ok(cfg) => match c.anchor.restore(cfg, now, c.anchor_allowed) {
                         Ok(()) => c.anchor_restore_error = None,
                         Err(e) => {
                             let msg = format!("stored anchor watch not restored: {e}");
@@ -5871,7 +5899,7 @@ impl Inner {
 
         // Anchor path: see the module docs.
         let to_anchor = !simulated || !core.sim_latched_out;
-        if to_anchor && core.boat_gps == Some(true) {
+        if to_anchor && core.anchor_allowed && core.boat_gps == Some(true) {
             core.anchor.on_fix(&fix, now);
             self.send_anchor(core, false);
         }

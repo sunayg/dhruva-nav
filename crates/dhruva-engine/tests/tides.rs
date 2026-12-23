@@ -26,6 +26,7 @@ fn config(dir: &Path) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: false,
         storage_limited: false,
+        own_gps_portable: false,
     }
 }
 
@@ -615,6 +616,7 @@ fn no_tides_starts_no_load_and_sends_no_event() {
     let e = Engine::open(EngineConfig {
         no_tides: true,
         storage_limited: false,
+        own_gps_portable: false,
         ..config(dir.path())
     })
     .unwrap();

@@ -214,6 +214,9 @@ pub enum AnchorStateKind {
     Dragging,
     GpsLost,
     PoorAccuracy,
+    /// A saved watch came back on a device that never runs the anchor
+    /// watch (a phone or tablet). An alarm until the crew stops it.
+    NotOnThisDevice,
 }
 
 /// Anchor watch state. Which fields are set depends on `kind`:
@@ -223,7 +226,8 @@ pub enum AnchorStateKind {
 #[derive(Debug, Clone)]
 pub struct AnchorStateDto {
     pub kind: AnchorStateKind,
-    /// True for Dragging, GpsLost and PoorAccuracy: sound the alarm.
+    /// True for Dragging, GpsLost, PoorAccuracy and NotOnThisDevice: sound
+    /// the alarm.
     pub is_alarm: bool,
     pub distance_m: Option<f64>,
     pub bearing_deg: Option<f64>,
@@ -269,6 +273,7 @@ impl From<AnchorState> for AnchorStateDto {
                 d.kind = AnchorStateKind::PoorAccuracy;
                 d.accuracy_m = known_accuracy(accuracy_m);
             }
+            AnchorState::NotOnThisDevice => d.kind = AnchorStateKind::NotOnThisDevice,
         }
         d
     }
@@ -2034,6 +2039,14 @@ impl DhruvaEngine {
         Ok(self.engine.set_boat_gps(v)?)
     }
 
+    /// Whether this device may run the anchor watch. False on a phone or
+    /// tablet (Android): its own GPS is carried, so it can't be the Boat
+    /// GPS, and arming is refused.
+    #[frb(sync)]
+    pub fn anchor_allowed(&self) -> bool {
+        self.engine.anchor_allowed()
+    }
+
     // Magnetic variation.
 
     #[frb(sync)]
@@ -2737,6 +2750,9 @@ mod tests {
             assert!(d.is_alarm);
             assert_eq!(d.accuracy_m, None, "{a}");
         }
+        let d = AnchorStateDto::from(AnchorState::NotOnThisDevice);
+        assert_eq!(d.kind, AnchorStateKind::NotOnThisDevice);
+        assert!(d.is_alarm);
         let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: 45.0 });
         assert_eq!(d.accuracy_m, Some(45.0));
     }

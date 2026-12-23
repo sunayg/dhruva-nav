@@ -36,6 +36,11 @@ const monitorLostText =
     "ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. "
     'Restart Dhruva.';
 
+/// A watch saved by an older Dhruva came back on a phone or tablet, which
+/// never runs the anchor watch (#86).
+const notOnThisDeviceText =
+    "NOT WATCHING THE ANCHOR — a phone or tablet can't run the anchor watch";
+
 const _disarmed = AnchorStateDto(
   kind: AnchorStateKind.disarmed,
   isAlarm: false,
@@ -64,6 +69,7 @@ String alarmReason(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
   AnchorStateKind.poorAccuracy =>
     'POOR GPS ACCURACY — ${_accuracy(s.accuracyM)}, '
         'too poor to watch the anchor',
+  AnchorStateKind.notOnThisDevice => notOnThisDeviceText,
   // Not alarms; here so the switch is complete.
   AnchorStateKind.watching => 'Anchor watch on',
   AnchorStateKind.disarmed => 'Anchor watch off',
@@ -214,6 +220,18 @@ class AnchorWatch extends ChangeNotifier {
   double? outsideM;
 
   bool get armed => state.kind != AnchorStateKind.disarmed;
+
+  /// Whether this device may run the anchor watch: false on a phone or
+  /// tablet, whose own GPS is carried. The engine decides, and refuses to
+  /// arm there whatever the screen shows; an engine error counts as
+  /// allowed so a glitch never hides the watch where it works.
+  bool get allowedHere {
+    try {
+      return api.anchorAllowed();
+    } catch (_) {
+      return true;
+    }
+  }
 
   /// The full-screen alarm is up.
   bool get showAlarmScreen =>

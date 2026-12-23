@@ -7,6 +7,7 @@ import '../mob/mob_button.dart';
 import '../theme.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
+import 'anchor_sheet.dart' show anchorNotHereText;
 import 'anchor_watch.dart';
 
 /// The full-screen anchor alarm, over every page and dialog. It cannot be
@@ -125,8 +126,10 @@ class _AlarmScreen extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: 16),
           child: Text(
-            'The anchor watch is OFF. Nothing will wake you until you '
-            're-arm it.',
+            watch.allowedHere
+                ? 'The anchor watch is OFF. Nothing will wake you until you '
+                      're-arm it.'
+                : anchorNotHereText,
             style: body,
           ),
         ),
@@ -139,13 +142,15 @@ class _AlarmScreen extends StatelessWidget {
           ),
       const SizedBox(height: 16),
       if (!watch.sounding && !watch.stopping) ...[
-        if (watch.offerRearm && watch.stoppedConfig != null)
+        if (watch.offerRearm &&
+            watch.allowedHere &&
+            watch.stoppedConfig != null)
           button(
             const Key('rearmSameButton'),
             'Re-arm at the same anchor spot',
             watch.rearmSameSpot,
           ),
-        if (watch.offerRearm)
+        if (watch.offerRearm && watch.allowedHere)
           button(const Key('rearmHereButton'), 'Re-arm here', watch.rearmHere),
         // Not while the sound may still be on, unless Stop has failed
         // again and again: then the user must not be trapped here.
@@ -154,7 +159,7 @@ class _AlarmScreen extends StatelessWidget {
             const Key('closeAlarmButton'),
             watch.stopFailed
                 ? 'Close — the sound may still be on'
-                : watch.offerRearm
+                : watch.offerRearm && watch.allowedHere
                 ? 'Leave the watch off'
                 : 'Close',
             watch.closeAlarmScreen,

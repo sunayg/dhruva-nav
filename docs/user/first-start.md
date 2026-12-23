@@ -19,9 +19,11 @@ With no charts yet you see the built-in world base map: land outlines,
 enough to find your way round the globe but not for navigation.
 
 **On Android** Dhruva asks for your location. Allow it, or the boat
-position, the anchor watch and MOB get nothing from the device GPS.
-Dhruva also asks to show notifications the first time the anchor watch
-or a MOB starts; allow that too, so the alarm can show on the lock screen.
+position and MOB get nothing from the device GPS. (A phone or tablet
+does not run the anchor watch: see
+[Anchor watch](anchor-watch.md#where-it-runs).) Dhruva also asks to show
+notifications the first time a MOB starts; allow that too, so the alarm
+can show on the lock screen.
 
 **On Linux** the position comes from the system location service
 (GeoClue). Many laptops have no GPS; they may show no position or only a

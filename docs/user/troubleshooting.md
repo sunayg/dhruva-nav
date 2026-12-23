@@ -121,8 +121,12 @@ Other chart messages:
   Restart Dhruva.`
 - `MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart
   Dhruva.`
-- On Android, an `ANCHOR WATCH STOPPED` or `MOB WATCH STOPPED — open
-  Dhruva` notification means Dhruva itself stopped. Open Dhruva now.
+- On Android, a `MOB WATCH STOPPED — open Dhruva` notification means
+  Dhruva itself stopped. Open Dhruva now.
+- On a phone or tablet, `NOT WATCHING THE ANCHOR — a phone or tablet
+  can't run the anchor watch`: an anchor watch armed with Dhruva 0.1.0
+  came back after the update. Tap **Stop alarm**; see
+  [Anchor watch](anchor-watch.md#where-it-runs).
 
 ## Reporting a problem
 

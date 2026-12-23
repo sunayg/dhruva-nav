@@ -174,6 +174,9 @@ abstract class EngineApi {
   PositionFixDto? lastFix();
 
   // Boat GPS.
+  /// False on a phone or tablet: its own GPS is carried, so it never runs
+  /// the anchor watch.
+  bool anchorAllowed();
   bool? boatGps();
   void setBoatGps(bool v);
 
@@ -572,6 +575,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   PositionFixDto? lastFix() => _engine.lastFix();
 
+  @override
+  bool anchorAllowed() => _engine.anchorAllowed();
   @override
   bool? boatGps() => _engine.boatGps();
   @override

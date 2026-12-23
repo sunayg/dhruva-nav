@@ -6,7 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
+import '../anchor/anchor_sheet.dart'
+    show FullScreenNotice, anchorNotHereText, boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
@@ -142,6 +143,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } on BridgeError {
       _boat = false;
     }
+    unawaited(_checkFullScreen());
+  }
+
+  /// "Full-screen alarm is off", or null: shown with a button to turn it on.
+  String? _fullScreen;
+
+  Future<void> _checkFullScreen() async {
+    final w = await widget.watch.hub.fullScreenProblemNow();
+    if (mounted && w != _fullScreen) setState(() => _fullScreen = w);
+  }
+
+  Future<void> _turnOnFullScreen() async {
+    await widget.watch.openFullScreenSettings();
+    await _checkFullScreen();
   }
 
   int _countCharts() =>
@@ -433,16 +448,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onPressed: () => _open(() => ChartsListScreen(api: _api)),
           ),
           const SizedBox(height: 32),
+          // Issue #80: MOB and the other alarms sound without it, but
+          // the offer to turn it on must be where a phone user looks.
+          if (_fullScreen != null)
+            FullScreenNotice(
+              key: const Key('settingsFullScreenNotice'),
+              text: _fullScreen!,
+              onTurnOn: _turnOnFullScreen,
+            ),
           Text('Boat GPS', style: heading),
           const SizedBox(height: 8),
-          _switchRow(
-            theme,
-            switchKey: const Key('boatGpsSwitch'),
-            title: 'This device is the boat GPS',
-            subtitle: boatGpsQuestion,
-            value: _boat,
-            onChanged: _setBoat,
-          ),
+          if (widget.watch.allowedHere)
+            _switchRow(
+              theme,
+              switchKey: const Key('boatGpsSwitch'),
+              title: 'This device is the boat GPS',
+              subtitle: boatGpsQuestion,
+              value: _boat,
+              onChanged: _setBoat,
+            )
+          else
+            Text(
+              anchorNotHereText,
+              key: const Key('anchorNotHere'),
+              style: theme.textTheme.titleMedium,
+            ),
           if (_boatError != null) _notice(theme, _boatError!),
           const SizedBox(height: 32),
           Text('Simulator', style: heading),
