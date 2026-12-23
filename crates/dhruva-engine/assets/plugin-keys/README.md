@@ -10,8 +10,8 @@ signature, is refused with "This name is kept for Dhruva's own plugins."
 
 - One minisign **public** key file per key, named `<name>.pub` (the file
   `minisign -G` writes, comment line and key line).
-- The folder is empty today: the project has no signing key yet, so no
-  package can claim a reserved id. Adding a key is the maintainer's call.
+- Today it holds one key, `dhruva-plugins.pub` (key id 765ECF9A6B1CC3FA),
+  the project's plugin-signing key. Adding a key is the maintainer's call.
 
 ## Never here
 

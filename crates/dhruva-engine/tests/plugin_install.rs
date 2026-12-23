@@ -88,8 +88,8 @@ impl Rig {
         Self::start_with(dir, None)
     }
 
-    /// With a project key list instead of the shipped one (the project has
-    /// no key in the repo; tests make their own).
+    /// With a project key list instead of the shipped one (tests make their
+    /// own keys; `None` uses the shipped ones).
     fn start_with(dir: TempDir, project_keys: Option<ProjectKeys>) -> Rig {
         let clock = FakeClock::new();
         let time = PluginTime::test();
@@ -1409,4 +1409,28 @@ fn switches_read_off_when_there_is_no_plugin_store() {
     let e = common::open(cfg);
     assert!(!e.plugins_master_on());
     assert!(!e.plugins_internet_on());
+}
+
+/// A package signed with the project's real key installs under a reserved
+/// id, using only the keys the app ships. Signing needs the maintainer's
+/// secret key, so this runs only when `DHRUVA_SIGNED_PLUGIN` names a
+/// package made with `scripts/pack-plugin.sh -k` and an `org.dhruva.*` id.
+#[test]
+#[ignore = "needs DHRUVA_SIGNED_PLUGIN, a package signed with the project key"]
+fn package_signed_with_project_key_installs() {
+    let Some(path) = std::env::var_os("DHRUVA_SIGNED_PLUGIN") else {
+        panic!("set DHRUVA_SIGNED_PLUGIN to a signed .dhruvaplugin");
+    };
+    let r = Rig::start_with(scratch(), None);
+    let o = r.engine.plugin_inspect(Path::new(&path)).unwrap();
+    let id = o.manifest.id.clone();
+    assert!(id.starts_with("org.dhruva."), "{id} is not a reserved id");
+    let Signature::Signed { key } = o.signature else {
+        panic!("the package is not signed")
+    };
+    assert!(ProjectKeys::shipped().is_active(&key), "not the project key");
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    r.engine.plugins_barrier();
+    assert_eq!(r.state(&id), Some(PluginState::Off));
+    assert!(r.folder(&id).join("package.dhruvaplugin").is_file());
 }

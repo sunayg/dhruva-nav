@@ -616,6 +616,28 @@ fn shipped_project_keys_all_parse() {
 }
 
 #[test]
+fn shipped_project_key_is_active() {
+    // The project's signing key (id 765ECF9A6B1CC3FA) ships as an active key.
+    let text = include_str!("../assets/plugin-keys/dhruva-plugins.pub");
+    let line = text.lines().nth(1).unwrap().trim();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(line)
+        .unwrap();
+    assert_eq!(raw.len(), 42);
+    assert_eq!(&raw[..2], b"Ed");
+    let mut id = raw[2..10].to_vec();
+    id.reverse();
+    assert_eq!(
+        id.iter().map(|b| format!("{b:02X}")).collect::<String>(),
+        "765ECF9A6B1CC3FA"
+    );
+    let key: [u8; 32] = raw[10..].try_into().unwrap();
+    let k = ProjectKeys::shipped();
+    assert!(k.is_active(&key));
+    assert!(!k.is_revoked(&key));
+}
+
+#[test]
 fn api_too_new() {
     let m = manifest(
         "org.example.a",
