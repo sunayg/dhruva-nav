@@ -778,13 +778,14 @@ void main() {
           ),
           findsOneWidget,
         );
-        // With a downloaded pack the bar offers the updates (mock B).
-        expect(find.byKey(const Key('refreshListButton')), findsNothing);
+        // With a downloaded pack: Check for updates as well as Refresh
+        // list (design §1; where they sit: the "list header" tests).
+        expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
         final open = find.byKey(const Key('openUpdatesButton'));
-        // In the header, beside the title, above the tabs.
+        // Above the tabs.
         expect(
           tester.getCenter(open).dy,
-          closeTo(tester.getCenter(find.text('Get charts')).dy, 2),
+          lessThan(tester.getCenter(find.byKey(const Key('tabList'))).dy),
         );
         expect(tester.getSize(open).height, greaterThanOrEqualTo(40));
         await tester.tap(open);
@@ -809,6 +810,58 @@ void main() {
         );
         expect(adria, findsOneWidget);
       });
+    }
+  });
+
+  group('list header', () {
+    for (final (density, linux) in variants) {
+      for (final width in [360.0, 1024.0]) {
+        testWidgets('both_buttons_${width.toInt()}_${density.name}', (
+          tester,
+        ) async {
+          api.installed = [installed('baltic-kap')];
+          linuxIf(linux);
+          sizeView(tester, Size(width, 900));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: GetChartsScreen(
+                api: api,
+                controller: controller,
+                network: network,
+                initialTab: GetChartsTab.list,
+              ),
+            ),
+          );
+          await settle(tester);
+          final floor = DhruvaSizes.forDensity(density).tapFloor;
+          final title = tester.getRect(find.text('Get charts'));
+          for (final k in ['refreshListButton', 'openUpdatesButton']) {
+            final b = find.byKey(Key(k));
+            expect(b, findsOneWidget, reason: k);
+            final r = tester.getRect(b);
+            expect(r.width, greaterThanOrEqualTo(floor), reason: k);
+            expect(r.height, greaterThanOrEqualTo(floor), reason: k);
+            expect(r.right, lessThanOrEqualTo(width), reason: k);
+            expect(r.overlaps(title), isFalse, reason: k);
+            if (width == 1024) {
+              // Room enough: both sit in the header, beside the title.
+              expect(r.center.dy, closeTo(title.center.dy, 2), reason: k);
+            }
+          }
+          // Never one over the other.
+          expect(
+            tester
+                .getRect(find.byKey(const Key('refreshListButton')))
+                .overlaps(
+                  tester.getRect(find.byKey(const Key('openUpdatesButton'))),
+                ),
+            isFalse,
+          );
+          // The title keeps its room: one line, not squeezed.
+          expect(title.width, greaterThan(60));
+        });
+      }
     }
   });
 

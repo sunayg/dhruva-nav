@@ -223,39 +223,61 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final n = widget.controller.activeCount;
+    // Refresh list always; on the List tab with packs installed, Check for
+    // updates too (design §1). In the header when both fit beside the
+    // title, else on a line of their own under it, wrapping if need be.
+    final updates = _tab == GetChartsTab.list && _installed.isNotEmpty;
+    Widget textButton(Key key, String label, VoidCallback? onPressed) =>
+        TextButton(
+          key: key,
+          style: TextButton.styleFrom(
+            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+          ),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+    final buttons = [
+      if (updates)
+        textButton(
+          const Key('openUpdatesButton'),
+          'Check for updates',
+          () => openUpdates(
+            context,
+            api: widget.api,
+            downloads: widget.controller,
+            network: widget.network,
+          ),
+        ),
+      textButton(
+        const Key('refreshListButton'),
+        'Refresh list',
+        _refreshing ? null : _refresh,
+      ),
+    ];
+    final fits =
+        !updates ||
+        _headerFits(context, sizes, const [
+          'Check for updates',
+          'Refresh list',
+        ]);
     return DhruvaPage(
       api: widget.api,
       title: 'Get charts',
-      actions: [
-        // The list of downloaded packs checks for updates (mock B); the
-        // other tabs refresh the source list (mock A).
-        if (_tab == GetChartsTab.list && _installed.isNotEmpty)
-          TextButton(
-            key: const Key('openUpdatesButton'),
-            style: TextButton.styleFrom(
-              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-            ),
-            onPressed: () => openUpdates(
-              context,
-              api: widget.api,
-              downloads: widget.controller,
-              network: widget.network,
-            ),
-            child: const Text('Check for updates'),
-          )
-        else
-          TextButton(
-            key: const Key('refreshListButton'),
-            style: TextButton.styleFrom(
-              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-            ),
-            onPressed: _refreshing ? null : _refresh,
-            child: const Text('Refresh list'),
-          ),
-      ],
+      actions: fits ? buttons : const [],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (!fits)
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+              child: Wrap(
+                key: const Key('headerButtons'),
+                alignment: WrapAlignment.end,
+                spacing: sizes.gapSmall,
+                runSpacing: sizes.shortGap,
+                children: buttons,
+              ),
+            ),
           Padding(
             padding: EdgeInsets.symmetric(
               horizontal: sizes.pagePad,
@@ -379,6 +401,42 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         );
       },
     );
+  }
+
+  /// Whether text buttons with [labels] fit in the page header beside
+  /// the back button, the title and the MOB button, at this text size.
+  /// Measured from the real text; generous, so a near miss goes to the
+  /// line below rather than squeezing the title.
+  static bool _headerFits(
+    BuildContext context,
+    DhruvaSizes sizes,
+    List<String> labels,
+  ) {
+    final theme = Theme.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    double textWidth(String text, TextStyle? style) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final w = p.width;
+      p.dispose();
+      return w;
+    }
+
+    final media = MediaQuery.of(context);
+    final room = media.size.width - media.padding.left - media.padding.right;
+    // Page padding, back button and its gap, MOB button, and a margin.
+    final fixed = 16 + sizes.button + 8 + sizes.button + 16;
+    final title = textWidth('Get charts', sizes.pageTitle(theme.textTheme));
+    var buttons = 0.0;
+    for (final l in labels) {
+      final w = textWidth(l, theme.textTheme.labelLarge) + 2 * 16;
+      buttons += w < sizes.buttonMinWidth ? sizes.buttonMinWidth : w;
+    }
+    return fixed + title + buttons <= room;
   }
 
   // ---- List ----
