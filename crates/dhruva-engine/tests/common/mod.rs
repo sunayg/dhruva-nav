@@ -48,6 +48,7 @@ pub fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         no_tides: true,
         storage_limited: false,
         own_gps_portable: false,
+        library_dirs: vec![],
     }
 }
 

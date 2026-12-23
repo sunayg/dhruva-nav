@@ -45,6 +45,7 @@ fn open(root: &Path) -> (TempDir, Engine) {
         no_tides: true,
         storage_limited: false,
         own_gps_portable: false,
+        library_dirs: vec![],
     })
     .unwrap();
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(600)));

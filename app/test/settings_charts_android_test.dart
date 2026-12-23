@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Settings → Charts on Android (screen A) and the v0.1.0 folder row
+// (screen D), in Compact and Comfortable, Day, Dusk and Night, and with
+// Linux density. Linux keeps its folder buttons.
+
+import 'dart:async';
+
+import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/anchor/anchor_watch.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/chart_import_platform.dart';
+import 'package:dhruva/settings/chart_import_screen.dart';
+import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_alarm.dart';
+import 'fakes/fake_chart_import_platform.dart';
+import 'fakes/fake_engine_api.dart';
+import 'fakes/fake_settings_platform.dart';
+
+const uninstallLine =
+    'Uninstalling Dhruva deletes imported charts. Keep your originals.';
+
+LibrarySetDto aSet(String name, {String? source, int mb = 800}) =>
+    LibrarySetDto(
+      path: '/data/Charts/$name',
+      name: name,
+      bytes: BigInt.from(mb * 1000000),
+      source: source,
+    );
+
+void main() {
+  late FakeEngineApi api;
+  late FakeSettingsPlatform platform;
+  late FakeChartImportPlatform importPlatform;
+  late ChartImportController controller;
+  late AnchorWatch watch;
+
+  setUp(() {
+    api = FakeEngineApi();
+    platform = FakeSettingsPlatform()..isAndroid = true;
+    importPlatform = FakeChartImportPlatform();
+    controller = ChartImportController(api: api, platform: importPlatform);
+    watch = AnchorWatch(
+      api: api,
+      hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
+    )..start();
+  });
+  tearDown(() async {
+    watch.dispose();
+    controller.dispose();
+    await api.close();
+  });
+
+  final variants = [
+    for (final d in UiDensity.values)
+      for (final m in ColourModeDto.values) (d, m),
+  ];
+
+  Future<void> pump(
+    WidgetTester tester,
+    UiDensity density,
+    ColourModeDto mode, {
+    bool withImport = true,
+  }) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(mode, density: density),
+        home: SettingsScreen(
+          api: api,
+          watch: watch,
+          mode: ValueNotifier(mode),
+          onModeChanged: (_) {},
+          size: ValueNotifier(UiSize.auto),
+          onSizeChanged: (_) {},
+          mapCentre: () => const LatLng(10.5, 70.25),
+          platform: platform,
+          chartImport: withImport ? controller : null,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> see(WidgetTester tester, Finder f) async {
+    await tester.ensureVisible(f);
+    await tester.pump();
+  }
+
+  for (final (d, m) in variants) {
+    final tag = '${d.name} ${m.name}';
+
+    testWidgets(
+      'android_shows_two_import_buttons_one_list_usb_and_uninstall_line $tag',
+      (tester) async {
+        api.sets = [aSet('Maps', source: 'content://tree/maps')];
+        api.dirs = ['/storage/emulated/0/Charts'];
+        api.chartErrorList = const [
+          ChartErrorDto(
+            path: '/storage/emulated/0/Charts',
+            message: 'No access to /storage/emulated/0/Charts',
+          ),
+        ];
+        await pump(tester, d, m);
+        expect(find.text('Import a folder'), findsOneWidget);
+        expect(find.text('Import files'), findsOneWidget);
+        expect(find.text('Maps'), findsOneWidget);
+        expect(
+          find.text('No access to /storage/emulated/0/Charts'),
+          findsOneWidget,
+        );
+        // One list: the set's size is shown, and nothing says "failed" for
+        // the no-access folder.
+        expect(find.text('800 MB'), findsOneWidget);
+        expect(find.textContaining('failed'), findsNothing);
+        await see(tester, find.byKey(const Key('usbLine')));
+        expect(find.textContaining('/data/Charts'), findsWidgets);
+        await see(tester, find.byKey(const Key('rescanButton')));
+        expect(find.text('Rescan charts'), findsOneWidget);
+        await see(tester, find.text(uninstallLine));
+        expect(find.text(uninstallLine), findsOneWidget);
+        // The old way is gone.
+        expect(find.byKey(const Key('addFolderButton')), findsNothing);
+        expect(find.byKey(const Key('typePathButton')), findsNothing);
+      },
+    );
+
+    testWidgets('update_shown_only_with_source $tag', (tester) async {
+      api.sets = [aSet('Maps', source: 'content://tree/maps'), aSet('UsbCopy')];
+      await pump(tester, d, m);
+      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
+      expect(find.byKey(const Key('updateSet1')), findsNothing);
+      expect(find.byKey(const Key('removeSet0')), findsOneWidget);
+      expect(find.byKey(const Key('removeSet1')), findsOneWidget);
+      // Update opens the picker at the set's folder, then the check.
+      importPlatform.listing = const [];
+      await tester.tap(find.byKey(const Key('updateSet0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(importPlatform.calls.first, 'pickTree content://tree/maps');
+      expect(find.byType(ChartImportCheckScreen), findsOneWidget);
+    });
+
+    testWidgets('imported_files_row_has_no_update $tag', (tester) async {
+      // Single files have no folder to update from: the engine gives no
+      // source, so the row has Remove only.
+      api.sets = [aSet('Imported files')];
+      await pump(tester, d, m);
+      expect(find.text('Imported files'), findsOneWidget);
+      expect(find.byKey(const Key('updateSet0')), findsNothing);
+      expect(find.byKey(const Key('removeSet0')), findsOneWidget);
+    });
+
+    testWidgets('old_folder_named_with_import_and_remove $tag', (tester) async {
+      api.dirs = ['/storage/emulated/0/Charts', '/storage/AAAA-BBBB/Maps'];
+      api.chartErrorList = const [
+        ChartErrorDto(
+          path: '/storage/emulated/0/Charts',
+          message: 'No access to /storage/emulated/0/Charts',
+        ),
+      ];
+      await pump(tester, d, m);
+      expect(
+        find.text('No access to /storage/emulated/0/Charts'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('importOldFolder0')), findsOneWidget);
+      expect(find.byKey(const Key('removeOldFolder0')), findsOneWidget);
+
+      // Import: the picker opens at that folder, then the check.
+      await tester.tap(find.byKey(const Key('importOldFolder0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        importPlatform.calls.first,
+        'pickTree content://com.android.externalstorage.documents/document/'
+        'primary%3ACharts',
+      );
+      expect(find.byType(ChartImportCheckScreen), findsOneWidget);
+      await controller.discard();
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pumpAndSettle();
+
+      // Remove: only the saved list changes; no charts are deleted.
+      await tester.tap(find.byKey(const Key('removeOldFolder0')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.setChartDirsCalls, [
+        ['/storage/AAAA-BBBB/Maps'],
+      ]);
+      expect(api.sets, isEmpty);
+    });
+
+    testWidgets('remove_set_asks_first_with_space $tag', (tester) async {
+      api.sets = [aSet('Maps', source: 'content://tree/maps', mb: 1400)];
+      await pump(tester, d, m);
+      await tester.tap(find.byKey(const Key('removeSet0')));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining('1.4 GB')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('originals are not touched'),
+        ),
+        findsOneWidget,
+      );
+      expect(api.sets, hasLength(1));
+
+      // Cancel: nothing happens.
+      await tester.tap(find.byKey(const Key('cancelButton')));
+      await tester.pumpAndSettle();
+      expect(api.sets, hasLength(1));
+
+      await tester.tap(find.byKey(const Key('removeSet0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+      await tester.pumpAndSettle();
+      expect(api.sets, isEmpty);
+      expect(find.text('Maps'), findsNothing);
+    });
+
+    testWidgets('rescan_calls_engine $tag', (tester) async {
+      api.dirs = ['/storage/AAAA-BBBB/Maps'];
+      await pump(tester, d, m);
+      await see(tester, find.byKey(const Key('rescanButton')));
+      await tester.tap(find.byKey(const Key('rescanButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.setChartDirsCalls, [
+        ['/storage/AAAA-BBBB/Maps'],
+      ]);
+    });
+
+    testWidgets('no_all_files_dialog_on_android $tag', (tester) async {
+      await pump(tester, d, m);
+      await tester.tap(find.text('Import a folder'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('allFilesContinue')), findsNothing);
+      expect(find.textContaining('All files access'), findsNothing);
+      expect(platform.calls, isEmpty);
+      expect(importPlatform.calls.first, 'pickTree');
+      expect(find.byType(ChartImportCheckScreen), findsOneWidget);
+    });
+
+    testWidgets('running_import_shows_progress_line $tag', (tester) async {
+      importPlatform.listing = const [
+        PickedFile(relPath: 'a.kap', docUri: 'doc://a', size: 1, modifiedMs: 1),
+      ];
+      api.nextPlan = ImportPlanDto(
+        id: 'imp1',
+        dest: '/data/Charts/Maps',
+        files: const [SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1)],
+        skipped: 0,
+        bytes: BigInt.from(1400000000),
+        freeBytes: BigInt.from(5000000000),
+        needsBytes: BigInt.zero,
+        fits: true,
+        update: false,
+      );
+      await pump(tester, d, m);
+      expect(find.byKey(const Key('importProgressLine')), findsNothing);
+      await controller.prepare(const ImportFolder());
+      final gate = Completer<void>();
+      api.onImportFile = (id, i, fd) => gate.future;
+      unawaited(controller.begin());
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const Key('importProgressLine')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('importProgressLine')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+      gate.complete();
+      await tester.pumpAndSettle();
+    });
+  }
+
+  for (final (density, floor) in [
+    (UiDensity.comfortable, 48.0),
+    (UiDensity.compact, 40.0),
+  ]) {
+    testWidgets('linux_keeps_add_folder_and_typed_path ${density.name}', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      platform.isAndroid = false;
+      final semantics = tester.ensureSemantics();
+      await pump(tester, density, ColourModeDto.day, withImport: false);
+      expect(find.byKey(const Key('addFolderButton')), findsOneWidget);
+      expect(find.byKey(const Key('typePathButton')), findsOneWidget);
+      expect(find.text('Import a folder'), findsNothing);
+      expect(find.byKey(const Key('rescanButton')), findsNothing);
+      expect(find.text(uninstallLine), findsNothing);
+      expect(
+        tester.getSize(find.byKey(const Key('addFolderButton'))).height,
+        greaterThanOrEqualTo(floor),
+      );
+      semantics.dispose();
+    });
+
+    testWidgets('android tap targets are $floor px as Linux ${density.name}', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      api.sets = [aSet('Maps', source: 'content://tree/maps')];
+      api.dirs = ['/storage/emulated/0/Charts'];
+      api.chartErrorList = const [
+        ChartErrorDto(
+          path: '/storage/emulated/0/Charts',
+          message: 'No access to /storage/emulated/0/Charts',
+        ),
+      ];
+      await pump(tester, density, ColourModeDto.day);
+      for (final k in [
+        'importFolderButton',
+        'importFilesButton',
+        'updateSet0',
+        'removeSet0',
+        'importOldFolder0',
+        'removeOldFolder0',
+        'rescanButton',
+      ]) {
+        final f = find.byKey(Key(k));
+        await see(tester, f);
+        final s = tester.getSize(f);
+        expect(s.height, greaterThanOrEqualTo(floor), reason: k);
+        expect(s.width, greaterThanOrEqualTo(floor), reason: k);
+      }
+    });
+  }
+}

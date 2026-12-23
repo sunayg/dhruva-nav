@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Chart import, Android: screen B (the check before anything is copied)
+/// and screen C (progress, and how it ended). The engine does the work;
+/// [ChartImportController] runs it. Leaving screen C does not stop the
+/// import.
+library;
+
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../theme.dart';
+import '../widgets/dhruva_page.dart';
+import 'chart_import_controller.dart';
+
+const _nothingAdded = 'Nothing from this import was added.';
+
+/// Screen B. Opens the picker for [request], plans the import and shows
+/// what it will do. "Import" starts the copy and moves on to screen C.
+class ChartImportCheckScreen extends StatefulWidget {
+  const ChartImportCheckScreen({
+    super.key,
+    required this.api,
+    required this.controller,
+    required this.request,
+  });
+
+  final EngineApi api;
+  final ChartImportController controller;
+  final ChartImportRequest request;
+
+  @override
+  State<ChartImportCheckScreen> createState() => _ChartImportCheckScreenState();
+}
+
+class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
+  ChartImportController get _c => widget.controller;
+
+  /// This screen's own `prepare` made the plan that waits in the check.
+  bool _ownsPlan = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _prepare());
+  }
+
+  Future<void> _prepare() async {
+    // Owned from the start: leaving while it plans drops the plan too.
+    _ownsPlan = true;
+    final r = await _c.prepare(widget.request);
+    if (r == ChartImportPrepare.busy) _ownsPlan = false;
+    if (!mounted) return;
+    switch (r) {
+      case ChartImportPrepare.pickerCancelled:
+        Navigator.of(context).maybePop();
+      case ChartImportPrepare.busy:
+        // One at a time: show the one that is running.
+        unawaited(
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  ChartImportProgressScreen(api: widget.api, controller: _c),
+            ),
+          ),
+        );
+      case ChartImportPrepare.ready:
+      case ChartImportPrepare.failed:
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    // Left without importing: throw the plan, or the error, away. After
+    // this frame, so no listener rebuilds while the tree is locked.
+    final own = _ownsPlan;
+    scheduleMicrotask(() {
+      if (!own) return;
+      if (_c.state == ChartImportState.checking) {
+        unawaited(_c.discard());
+      } else if (_c.state == ChartImportState.failed && _c.plan == null) {
+        _c.dismiss();
+      }
+    });
+    super.dispose();
+  }
+
+  void _start() {
+    unawaited(_c.begin());
+    unawaited(
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              ChartImportProgressScreen(api: widget.api, controller: _c),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _c,
+    builder: (context, _) => DhruvaPage(
+      api: widget.api,
+      title: widget.request is UpdateSet ? 'Update charts' : 'Import charts',
+      child: _body(context),
+    ),
+  );
+
+  Widget _body(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final plan = _c.plan;
+    if (plan == null) {
+      if (_c.state == ChartImportState.failed) {
+        return _Padded(
+          child: Text(
+            _c.result?.message ?? 'The import could not start.',
+            key: const Key('importError'),
+            style: text.titleMedium,
+          ),
+        );
+      }
+      return const Center(child: CircularProgressIndicator());
+    }
+    return _CheckBody(controller: _c, plan: plan, onStart: _start);
+  }
+}
+
+/// What an import will do, with the Import button. Used by screen B and by
+/// screen C when the copy ran out of room and went back to the check.
+class _CheckBody extends StatelessWidget {
+  const _CheckBody({
+    required this.controller,
+    required this.plan,
+    required this.onStart,
+  });
+
+  final ChartImportController controller;
+  final ImportPlanDto plan;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    final size = plan.bytes.toInt();
+    final free = plan.freeBytes.toInt();
+    final n = plan.files.length;
+    return _Padded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Row(
+            label: c.sourceName == null ? 'From' : 'Folder',
+            value: c.sourceName ?? 'Picked files',
+            valueKey: const Key('importSource'),
+          ),
+          _Row(
+            label: 'Files to copy',
+            value: n == 1 ? '1 file' : '$n files',
+            valueKey: const Key('importFiles'),
+          ),
+          if (plan.skipped > 0)
+            _Row(
+              label: 'Unchanged, left alone',
+              value: plan.skipped == 1 ? '1 file' : '${plan.skipped} files',
+            ),
+          _Row(
+            label: 'Size',
+            value: formatBytes(size),
+            valueKey: const Key('importSize'),
+          ),
+          _Row(
+            label: plan.fits ? 'Free space after' : 'Free space now',
+            value: formatBytes(plan.fits ? (free - size).clamp(0, free) : free),
+            valueKey: const Key('importFreeAfter'),
+          ),
+          SizedBox(height: sizes.gapLarge),
+          Text(
+            'Your original files stay where they are.',
+            key: const Key('importOriginals'),
+            style: text.bodyLarge,
+          ),
+          SizedBox(height: sizes.sectionGap),
+          FilledButton(
+            key: const Key('importButton'),
+            style: FilledButton.styleFrom(
+              minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
+              textStyle: text.titleLarge,
+            ),
+            onPressed: plan.fits && n > 0 ? onStart : null,
+            child: Text(
+              plan.fits
+                  ? 'Import'
+                  : 'Needs ${formatBytes(plan.needsBytes.toInt())} more',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Screen C. Shows the running import, or how it ended. Back leaves it;
+/// the import goes on.
+class ChartImportProgressScreen extends StatefulWidget {
+  const ChartImportProgressScreen({
+    super.key,
+    required this.api,
+    required this.controller,
+  });
+
+  final EngineApi api;
+  final ChartImportController controller;
+
+  @override
+  State<ChartImportProgressScreen> createState() =>
+      _ChartImportProgressScreenState();
+}
+
+class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
+  ChartImportController get _c => widget.controller;
+
+  /// This screen saw the copy run, so a check that follows is its own.
+  bool _sawCopying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sawCopying = _c.state == ChartImportState.copying;
+    _c.addListener(_watch);
+  }
+
+  void _watch() {
+    if (_c.state == ChartImportState.copying) _sawCopying = true;
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_watch);
+    final back = _sawCopying;
+    // A result that has been looked at is cleared; a running import is
+    // left alone; a check the copy went back to is thrown away.
+    scheduleMicrotask(() {
+      if (_c.state == ChartImportState.checking) {
+        if (back) unawaited(_c.discard());
+      } else if (!_c.busy) {
+        _c.dismiss();
+      }
+    });
+    super.dispose();
+  }
+
+  void _close() {
+    _c.dismiss();
+    Navigator.of(context).maybePop();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _c,
+    builder: (context, _) => DhruvaPage(
+      api: widget.api,
+      title: 'Importing charts',
+      child: _body(context),
+    ),
+  );
+
+  Widget _body(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    final result = _c.result;
+    ButtonStyle big() => FilledButton.styleFrom(
+      minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
+      textStyle: text.titleLarge,
+    );
+    Widget closeButton(String label) => FilledButton(
+      key: const Key('importDoneButton'),
+      style: big(),
+      onPressed: _close,
+      child: Text(label),
+    );
+
+    switch (_c.state) {
+      case ChartImportState.idle:
+        return const SizedBox.shrink();
+      case ChartImportState.checking:
+        // The copy ran out of room and went back to the check: show it.
+        final plan = _c.plan;
+        if (plan == null) return const SizedBox.shrink();
+        return _CheckBody(
+          controller: _c,
+          plan: plan,
+          onStart: () => unawaited(_c.begin()),
+        );
+      case ChartImportState.copying:
+        final left = _c.timeLeft;
+        return _Padded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _c.finishing ? 'Moving charts into place…' : 'Copying charts…',
+                style: text.headlineSmall,
+              ),
+              SizedBox(height: sizes.gap),
+              LinearProgressIndicator(
+                key: const Key('importProgressBar'),
+                value: _c.finishing ? null : _c.fraction,
+                minHeight: sizes.gapLarge,
+              ),
+              SizedBox(height: sizes.gap),
+              Text(
+                '${formatBytes(_c.bytesDone)} of ${formatBytes(_c.bytesTotal)}',
+                style: text.bodyLarge,
+              ),
+              SizedBox(height: sizes.gapSmall),
+              if (_c.currentFile.isNotEmpty)
+                Text(
+                  _c.currentFile,
+                  key: const Key('importFile'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodyLarge,
+                ),
+              if (left != null)
+                Text(
+                  formatTimeLeft(left),
+                  key: const Key('importTimeLeft'),
+                  style: text.bodyLarge,
+                ),
+              SizedBox(height: sizes.sectionGap),
+              OutlinedButton(
+                key: const Key('importCancelButton'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
+                  textStyle: text.titleLarge,
+                ),
+                onPressed: _c.finishing ? null : () => unawaited(_c.cancel()),
+                child: const Text('Cancel'),
+              ),
+              SizedBox(height: sizes.gap),
+              Text(
+                'You can leave this screen. The import goes on.',
+                style: text.bodyMedium,
+              ),
+            ],
+          ),
+        );
+      case ChartImportState.done:
+        final files = result?.files ?? 0;
+        return _Padded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Import done', style: text.headlineSmall),
+              SizedBox(height: sizes.gap),
+              Text(
+                '${files == 1 ? '1 file' : '$files files'}, '
+                '${formatBytes(result?.bytes ?? 0)} added',
+                key: const Key('importResult'),
+                style: text.titleMedium,
+              ),
+              SizedBox(height: sizes.sectionGap),
+              closeButton('Done'),
+            ],
+          ),
+        );
+      case ChartImportState.failed:
+      case ChartImportState.cancelled:
+        final failed = _c.state == ChartImportState.failed;
+        return _Padded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                failed ? 'Import stopped' : 'Import cancelled',
+                style: text.headlineSmall,
+              ),
+              SizedBox(height: sizes.gap),
+              if (failed)
+                if (result?.message case final m?)
+                  Text(
+                    m,
+                    key: const Key('importError'),
+                    style: text.titleMedium,
+                  ),
+              for (final f in result?.failedFiles ?? const <String>[])
+                Text('Could not copy: $f', style: text.bodyLarge),
+              SizedBox(height: sizes.gap),
+              const Text(_nothingAdded, key: Key('importNothingAdded')),
+              SizedBox(height: sizes.sectionGap),
+              closeButton('Close'),
+            ],
+          ),
+        );
+    }
+  }
+}
+
+class _Padded extends StatelessWidget {
+  const _Padded({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: EdgeInsets.all(DhruvaSizes.of(context).pagePad),
+    child: child,
+  );
+}
+
+class _Row extends StatelessWidget {
+  const _Row({required this.label, required this.value, this.valueKey});
+  final String label;
+  final String value;
+  final Key? valueKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: DhruvaSizes.of(context).rowPadV),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: text.bodyLarge)),
+          Flexible(
+            child: Text(
+              value,
+              key: valueKey,
+              textAlign: TextAlign.end,
+              style: text.titleMedium,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

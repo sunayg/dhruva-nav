@@ -27,6 +27,7 @@ fn config(dir: &Path) -> EngineConfig {
         no_tides: false,
         storage_limited: false,
         own_gps_portable: false,
+        library_dirs: vec![],
     }
 }
 
@@ -617,6 +618,7 @@ fn no_tides_starts_no_load_and_sends_no_event() {
         no_tides: true,
         storage_limited: false,
         own_gps_portable: false,
+        library_dirs: vec![],
         ..config(dir.path())
     })
     .unwrap();

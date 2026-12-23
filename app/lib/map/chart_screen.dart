@@ -17,6 +17,7 @@ import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
@@ -77,6 +78,7 @@ class ChartScreen extends StatefulWidget {
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
+    this.chartImport,
   });
 
   /// Where the chart opens when there is no fix: the place it was last
@@ -92,6 +94,9 @@ class ChartScreen extends StatefulWidget {
 
   /// GPX files opened from outside, already copied to the cache.
   final Stream<OpenedFile>? openedGpx;
+
+  /// The app's one chart import (Android); handed to the settings screen.
+  final ChartImportController? chartImport;
 
   final EngineApi api;
 
@@ -699,6 +704,9 @@ class _ChartScreenState extends State<ChartScreen> {
         _sayDataNotices();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+      case EngineEventKind.importProgress:
+        // Shown by the import screen, not here.
+        break;
     }
   }
 
@@ -1334,6 +1342,7 @@ class _ChartScreenState extends State<ChartScreen> {
           bearings: widget.bearingsListenable,
           onBearingsChanged: widget.onSetBearings,
           tidePrefs: _tidePrefs,
+          chartImport: widget.chartImport,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
         ),
       ),

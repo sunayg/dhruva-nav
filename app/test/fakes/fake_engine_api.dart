@@ -65,6 +65,117 @@ class FakeEngineApi extends EngineApi {
     return _events.stream;
   }
 
+  // Chart import. Script [nextPlan], [importFileErrors], [commitError] and
+  // [onImportFile]; every call is recorded in [importCalls].
+  final importCalls = <String>[];
+  final planCalls = <(String, List<SourceEntryDto>)>[];
+
+  /// What the next plan call returns, or throws when [planError] is set.
+  ImportPlanDto nextPlan = ImportPlanDto(
+    id: 'imp1',
+    dest: '/charts/Maps',
+    files: const [],
+    skipped: 0,
+    bytes: BigInt.zero,
+    freeBytes: BigInt.from(8000000000),
+    needsBytes: BigInt.zero,
+    fits: true,
+    update: false,
+  );
+  BridgeError? planError;
+
+  /// Holds every plan call open until it completes.
+  Future<void>? planGate;
+
+  /// Fail `importFile` for this index with this error.
+  final importFileErrors = <int, BridgeError>{};
+  BridgeError? commitError;
+
+  /// Runs inside `importFile`, before it returns (to emit progress or
+  /// hold the copy open).
+  Future<void> Function(String id, int index, int fd)? onImportFile;
+  final fdsGiven = <int>[];
+  List<LibrarySetDto> sets = [];
+
+  Future<ImportPlanDto> _plan(String call, List<SourceEntryDto> entries) async {
+    importCalls.add(call);
+    planCalls.add((call, entries));
+    await planGate;
+    if (planError != null) throw planError!;
+    return nextPlan;
+  }
+
+  @override
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _plan('importPlan $root $name', entries);
+
+  @override
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _plan('importUpdatePlan $root $folder', entries);
+
+  @override
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  ) => _plan('importFilesPlan $root', entries);
+
+  @override
+  Future<void> importFile(String id, int index, int fd) async {
+    importCalls.add('importFile $index');
+    fdsGiven.add(fd);
+    await onImportFile?.call(id, index, fd);
+    final e = importFileErrors[index];
+    if (e != null) throw e;
+  }
+
+  /// Makes the next `importFile` of a held copy fail as cancelled, as the
+  /// engine does once `importCancel` has been called.
+  bool cancelled = false;
+  @override
+  Future<void> importCancel(String id) async {
+    importCalls.add('importCancel');
+    cancelled = true;
+  }
+
+  @override
+  Future<String> importCommit(String id) async {
+    importCalls.add('importCommit');
+    if (commitError != null) throw commitError!;
+    return nextPlan.dest;
+  }
+
+  @override
+  Future<void> importAbort(String id) async => importCalls.add('importAbort');
+  @override
+  Future<void> importAbortOpen() async => importCalls.add('importAbortOpen');
+  @override
+  Future<List<LibrarySetDto>> librarySets() async => sets;
+  @override
+  Future<int> removeLibrarySet(String path) async {
+    sets = sets.where((s) => s.path != path).toList();
+    return 0;
+  }
+
+  /// An engine progress event for import [id].
+  void emitImportProgress(String id, int done, int total) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.importProgress,
+      importProgress: ImportProgressDto(
+        id: id,
+        bytesDone: BigInt.from(done),
+        bytesTotal: BigInt.from(total),
+      ),
+    ),
+  );
+
   @override
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) {
     tileRequests.add((z, x, y, mode));

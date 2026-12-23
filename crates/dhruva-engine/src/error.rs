@@ -32,6 +32,12 @@ pub enum EngineError {
     /// now. The text is meant to be shown to the user as it is.
     #[error("{0}")]
     DataUnavailable(String),
+    /// A chart import step failed; the text names the file or folder.
+    #[error("{0}")]
+    Import(#[from] crate::import::ImportError),
+    /// An import is open already (one at a time).
+    #[error("An import is already running")]
+    ImportBusy,
 }
 
 impl From<rusqlite::Error> for EngineError {

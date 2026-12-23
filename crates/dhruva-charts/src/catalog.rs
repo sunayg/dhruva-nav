@@ -598,6 +598,11 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         if name.starts_with("._") {
             continue;
         }
+        // An import in progress (never shown until it is moved into place)
+        // and the record an import leaves in a chart folder.
+        if name.starts_with(".importing-") || name == ".dhruva-import" {
+            continue;
+        }
         // `metadata` follows symlinks; a dangling link is simply skipped.
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {

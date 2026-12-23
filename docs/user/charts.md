@@ -2,8 +2,9 @@
 
 # Charts: adding them and what shows
 
-Dhruva reads chart files where you keep them; it does not copy or
-download them. For free chart sources, see the
+On Linux, Dhruva reads chart files where you keep them. On Android it
+reads them from its own Charts folder; see [On Android](#on-android). It
+never downloads charts. For free chart sources, see the
 [README](../../README.md#getting-charts).
 
 ## Chart kinds Dhruva reads
@@ -21,7 +22,7 @@ other base map is found.
 
 CM93 sets are not official charts; Dhruva says so wherever it names them.
 
-## Adding a chart folder
+## Adding a chart folder (Linux)
 
 1. Open **Menu → Settings**. The first section is **Chart folders**.
 2. Tap **Add chart folder** and pick the folder. If the picker can't
@@ -33,16 +34,43 @@ CM93 sets are not official charts; Dhruva says so wherever it names them.
 Unzipped NOAA ENC downloads work as they are; there is no need to move the
 cells out of their folders.
 
-**On Android** Dhruva asks for "All files access" the first time you add a
-folder. Chart files are large and are read where they are, so Dhruva
-needs it. Without it the charts can't be read.
-
 **On Linux**, until you add a folder, Dhruva looks in `~/Documents/Charts`
 if it exists. You can also list folders, separated by `:`, in the
 `DHRUVA_CHART_DIRS` environment variable.
 
 To stop using a folder, tap its **Remove folder** button. The chart files
 themselves are not deleted.
+
+## On Android
+
+Dhruva reads charts only from its own **Charts** folder. It never asks for
+"All files access". Charts get into that folder in one of three ways:
+
+- **Import a folder**: pick a folder in the system picker. Dhruva copies
+  the charts in it, and in the folders inside it.
+- **Import files**: pick one or more chart files. They go into a folder
+  called **Imported files**; later picks add to it.
+- **USB**: copy the charts to the path shown in **Settings → Chart
+  folders**, then tap **Rescan charts**.
+
+Before an import copies anything, Dhruva shows the size of the charts and
+the free space on the phone. It needs free space for the charts plus a
+margin (5% of their size or 200 MB, whichever is more). **Cancel** adds
+nothing.
+
+Importing copies. It never changes or deletes your original files.
+
+To pick up new or changed files from the same folder later, tap **Update**
+on its row; the picker opens at that folder again. Imported files has no
+Update, because single files have no folder to read again. **Remove** deletes Dhruva's copy; your originals stay.
+
+**Uninstalling Dhruva deletes the imported charts.** Keep your originals.
+
+### Updating from version 0.1.0
+
+Version 0.1.0 read chart folders where they were. After the update, each
+of those folders is listed as **No access to** its path. Tap **Import**
+once for it, or **Remove** to forget it.
 
 ### Bad chart files
 
@@ -59,13 +87,20 @@ or `All charts`). One sheet holds every choice:
   folder under `From chart folders`. On a computer, keys 0–9 pick them:
   0 is all charts, 1–9 the groups in order. A group with nothing at the
   map's spot says `No charts here`.
-- **Overlays.** The **Tides** switch (see [Tides and currents](tides.md)).
-- **Charts here.** The charts of the current group at the map's centre
-  and in view, most detailed first, each with a switch.
-  Switch one off to look under it, for example at a satellite tile pack
-  under an official chart. These switches last until Dhruva closes; the
-  group button carries a small mark while any chart is off. **Switch all
-  back on** turns them all on again.
+- **Layers.** The **Tides** switch (see [Tides and currents](tides.md)).
+- **Charts here.** One row per chart folder with charts at the map's
+  centre and in view. The row shows the folder's name, how many charts it
+  has here, and the most detailed scale. A folder of packs marked as
+  overlays is tagged `on top`. Each row has a switch; it is saved, so a
+  folder you switch off stays off after a restart. Switch a folder off to
+  look under it, for example at a satellite tile pack under an official
+  chart. The group button carries a small mark while any chart is off.
+  Tap a row to see its charts, each with its own switch, and the pencil
+  to change the folder's name.
+
+When the map shows nothing, Dhruva says why: `Zoom in to see your
+charts` (with a button to zoom to the folder), or `Your charts here are
+switched off` (with a button to switch them on).
 
 Official charts are always drawn above tile packs. Where charts overlap,
 the most detailed one is drawn on top.

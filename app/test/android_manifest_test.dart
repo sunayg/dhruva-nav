@@ -31,4 +31,16 @@ void main() {
     expect(text, contains('android.intent.action.MY_PACKAGE_REPLACED'));
     expect(text, contains('android.permission.RECEIVE_BOOT_COMPLETED'));
   });
+
+  // Android reads charts only from Dhruva's own Charts folder, so no build
+  // asks for storage access (issue #81).
+  test('the manifest asks for no storage access', () {
+    for (final name in [
+      'MANAGE_EXTERNAL_STORAGE',
+      'READ_EXTERNAL_STORAGE',
+      'requestLegacyExternalStorage',
+    ]) {
+      expect(text, isNot(contains(name)), reason: name);
+    }
+  });
 }

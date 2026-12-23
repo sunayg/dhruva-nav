@@ -1,0 +1,753 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Library chart folders and the import methods of the engine.
+
+mod common;
+
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::{FakeClock, config, open};
+use dhruva_charts::ChartKind;
+use dhruva_core::Bounds;
+use dhruva_engine::import::{ImportError, SourceEntry};
+use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, GroupNotice};
+use tempfile::TempDir;
+
+const SRC: &str = "content://tree/charts";
+
+fn kap(path: &Path, west: f64) {
+    let b = Bounds {
+        north: 16.0,
+        south: 15.0,
+        west,
+        east: west + 1.0,
+    };
+    let (w, h) = (4.0, 4.0);
+    let refs = vec![
+        (0.0, 0.0, b.north, b.west),
+        (w, 0.0, b.north, b.east),
+        (w, h, b.south, b.east),
+        (0.0, h, b.south, b.west),
+    ];
+    bsb_writer::write_bsb(
+        path,
+        4,
+        4,
+        1,
+        &[[0, 0, 0], [9, 9, 9]],
+        &[1u8; 16],
+        &refs,
+        500_000,
+    );
+}
+
+struct Fx {
+    dir: TempDir,
+    clock: FakeClock,
+    lib: PathBuf,
+}
+
+fn fx() -> Fx {
+    let dir = TempDir::new().unwrap();
+    let lib = dir.path().join("lib");
+    Fx {
+        dir,
+        clock: FakeClock::new(),
+        lib,
+    }
+}
+
+impl Fx {
+    fn cfg(&self) -> EngineConfig {
+        let mut c = config(self.dir.path(), &self.clock);
+        c.library_dirs = vec![self.lib.clone()];
+        c
+    }
+    /// A folder of `n` charts outside the library, as a picker would show.
+    fn source(&self, n: usize) -> (PathBuf, Vec<SourceEntry>) {
+        let src = self.dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let mut v = Vec::new();
+        for i in 0..n {
+            let name = format!("c{i}.kap");
+            kap(&src.join(&name), 70.0 + i as f64 * 2.0);
+            let size = fs::metadata(src.join(&name)).unwrap().len();
+            v.push(SourceEntry {
+                rel_path: name,
+                size,
+                modified_ms: 1_700_000_000_000,
+            });
+        }
+        (src, v)
+    }
+}
+
+fn copy_all(e: &Engine, id: &str, src: &Path, entries: &[SourceEntry]) {
+    for (i, en) in entries.iter().enumerate() {
+        e.import_file(id, i, File::open(src.join(&en.rel_path)).unwrap())
+            .unwrap();
+    }
+}
+
+fn import_set(e: &Engine, f: &Fx, name: &str, n: usize) -> PathBuf {
+    let (src, entries) = f.source(n);
+    let p = e.import_plan(&f.lib, name, SRC, entries.clone()).unwrap();
+    copy_all(e, &p.id, &src, &entries);
+    e.import_commit(&p.id).unwrap()
+}
+
+/// Charts the user has: the built-in base map is not counted.
+fn nc(e: &Engine) -> usize {
+    e.charts()
+        .iter()
+        .filter(|c| c.kind != ChartKind::Basemap)
+        .count()
+}
+
+fn error_for<'a>(errs: &'a [(PathBuf, String)], p: &Path) -> Option<&'a str> {
+    errs.iter().find(|(q, _)| q == p).map(|(_, m)| m.as_str())
+}
+
+#[test]
+fn library_dirs_always_scanned() {
+    let f = fx();
+    fs::create_dir_all(f.lib.join("Set")).unwrap();
+    kap(&f.lib.join("Set/a.kap"), 70.0);
+    let e = open(f.cfg());
+    assert_eq!(nc(&e), 1);
+    // The saved folders do not list it, and it is not saved.
+    assert!(e.chart_dirs().is_empty());
+    let errs = e.set_chart_dirs(vec![]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(nc(&e), 1);
+    drop(e);
+    let e = open(f.cfg());
+    assert_eq!(nc(&e), 1);
+    assert!(e.chart_dirs().is_empty());
+}
+
+#[test]
+fn library_dir_not_removable() {
+    let f = fx();
+    fs::create_dir_all(&f.lib).unwrap();
+    kap(&f.lib.join("a.kap"), 70.0);
+    let other = f.dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    kap(&other.join("b.kap"), 80.0);
+    let e = open(f.cfg());
+    assert!(e.set_chart_dirs(vec![other.clone()]).is_empty());
+    assert_eq!(nc(&e), 2);
+    assert_eq!(e.chart_dirs(), vec![other.clone()]);
+    // Asking for the library as a saved folder saves nothing extra.
+    assert!(
+        e.set_chart_dirs(vec![other.clone(), f.lib.clone()])
+            .is_empty()
+    );
+    assert_eq!(e.chart_dirs(), vec![other.clone()]);
+    // Removing every saved folder leaves the library.
+    assert!(e.set_chart_dirs(vec![]).is_empty());
+    assert_eq!(nc(&e), 1);
+}
+
+#[test]
+fn missing_library_dir_is_named_others_load() {
+    let f = fx();
+    // The second library folder cannot be made: its parent is a file.
+    let blocker = f.dir.path().join("sdcard");
+    fs::write(&blocker, b"not a folder").unwrap();
+    let gone = blocker.join("Charts");
+    fs::create_dir_all(&f.lib).unwrap();
+    kap(&f.lib.join("a.kap"), 70.0);
+    let mut cfg = f.cfg();
+    cfg.library_dirs.push(gone.clone());
+    let e = open(cfg);
+    assert_eq!(nc(&e), 1);
+    let errs = e.set_chart_dirs(vec![]);
+    assert!(error_for(&errs, &gone).is_some(), "{errs:?}");
+    assert_eq!(nc(&e), 1);
+}
+
+#[test]
+fn library_dir_is_made_at_open() {
+    let f = fx();
+    let _e = open(f.cfg());
+    assert!(f.lib.is_dir());
+}
+
+#[test]
+fn saved_folder_outside_library_is_unreadable() {
+    let f = fx();
+    let old = f.dir.path().join("old-charts");
+    fs::create_dir_all(&old).unwrap();
+    let mut cfg = f.cfg();
+    cfg.storage_limited = true;
+    cfg.chart_dirs = vec![old.clone()];
+    let e = open(cfg);
+    let errs = e.set_chart_dirs(vec![old.clone()]);
+    assert_eq!(
+        error_for(&errs, &old),
+        Some(format!("No access to {}", old.display()).as_str()),
+        "{errs:?}"
+    );
+    // With charts in it the folder is fine.
+    kap(&old.join("a.kap"), 70.0);
+    let errs = e.set_chart_dirs(vec![old.clone()]);
+    assert!(error_for(&errs, &old).is_none(), "{errs:?}");
+    // The library itself is never reported, empty or not.
+    let errs = e.set_chart_dirs(vec![f.lib.clone()]);
+    assert!(error_for(&errs, &f.lib).is_none(), "{errs:?}");
+}
+
+#[test]
+fn saved_folder_not_limited_is_not_reported() {
+    let f = fx();
+    let old = f.dir.path().join("old-charts");
+    fs::create_dir_all(&old).unwrap();
+    let e = open(f.cfg());
+    let errs = e.set_chart_dirs(vec![old.clone()]);
+    assert!(error_for(&errs, &old).is_none(), "{errs:?}");
+}
+
+#[test]
+fn commit_rescans_and_sends_charts_changed() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    assert_eq!(nc(&e), 0);
+    let dest = import_set(&e, &f, "NOAA", 2);
+    assert_eq!(dest, f.lib.join("NOAA"));
+    assert_eq!(nc(&e), 2);
+    let evs: Vec<_> = rx.try_iter().collect();
+    assert!(evs.contains(&EngineEvent::ChartsChanged), "{evs:?}");
+    // Nothing is open any more: the next import may start.
+    let (_, entries) = f.source(1);
+    e.import_plan(&f.lib, "Next", SRC, entries).unwrap();
+}
+
+#[test]
+fn progress_counts_the_whole_plan() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let (src, entries) = f.source(2);
+    let total: u64 = entries.iter().map(|x| x.size).sum();
+    let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    let prog: Vec<(u64, u64)> = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress {
+                id,
+                bytes_done,
+                bytes_total,
+            } => {
+                assert_eq!(id, p.id);
+                Some((bytes_done, bytes_total))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!prog.is_empty());
+    assert!(prog.iter().all(|&(_, t)| t == total));
+    assert_eq!(prog.last().unwrap().0, total);
+    assert!(prog.windows(2).all(|w| w[0].0 <= w[1].0));
+    e.import_abort(&p.id);
+}
+
+#[test]
+fn second_plan_is_refused_until_commit_or_abort() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (_, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
+    let busy = e.import_plan(&f.lib, "B", SRC, entries.clone());
+    match busy {
+        Err(EngineError::ImportBusy) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        e.import_update_plan(&f.lib, "A", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert_eq!(
+        EngineError::ImportBusy.to_string(),
+        "An import is already running"
+    );
+    e.import_abort(&p.id);
+    // Abort leaves nothing behind.
+    let names: Vec<_> = fs::read_dir(&f.lib).unwrap().collect();
+    assert!(names.is_empty());
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn plan_outside_library_is_refused() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (_, entries) = f.source(1);
+    let elsewhere = f.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    assert!(matches!(
+        e.import_plan(&elsewhere, "A", SRC, entries.clone()),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        e.import_files_plan(&elsewhere, entries),
+        Err(EngineError::InvalidInput(_))
+    ));
+    // A refused plan does not hold the slot.
+    let (_, entries) = f.source(1);
+    e.import_plan(&f.lib, "A", SRC, entries).unwrap();
+}
+
+#[test]
+fn unknown_plan_id_is_not_found() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (_, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries).unwrap();
+    let f0 = File::open(f.dir.path().join("src/c0.kap")).unwrap();
+    assert!(matches!(
+        e.import_file("nope", 0, f0),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        e.import_commit("nope"),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        e.import_cancel("nope"),
+        Err(EngineError::NotFound)
+    ));
+    // A wrong id does not close the open import.
+    e.import_abort("nope");
+    assert!(matches!(
+        e.import_plan(&f.lib, "B", SRC, vec![]),
+        Err(EngineError::ImportBusy)
+    ));
+    e.import_abort(&p.id);
+}
+
+#[test]
+fn cancel_works_while_a_file_is_copying() {
+    let f = fx();
+    let e = open(f.cfg());
+    let entries = vec![SourceEntry {
+        rel_path: "big.kap".into(),
+        size: 10_000_000,
+        modified_ms: 1,
+    }];
+    let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
+    // A socket whose far end says nothing: the copy blocks in read.
+    let (mut tx, rx) = UnixStream::pair().unwrap();
+    let fd = File::from(OwnedFd::from(rx));
+    let staged = p.staging.join("big.kap");
+    let res = std::thread::scope(|s| {
+        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
+        // The copy has started once its staging file exists.
+        let t0 = Instant::now();
+        while !staged.exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "copy did not start");
+            std::thread::yield_now();
+        }
+        e.import_cancel(&p.id).unwrap();
+        // Let the blocked read return.
+        tx.write_all(&[0u8; 16]).unwrap();
+        drop(tx);
+        h.join().unwrap()
+    });
+    assert!(
+        matches!(res, Err(EngineError::Import(ImportError::Cancelled))),
+        "{res:?}"
+    );
+    e.import_abort(&p.id);
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+    assert_eq!(nc(&e), 0);
+}
+
+#[test]
+fn commit_and_abort_wait_for_a_running_copy() {
+    let f = fx();
+    let e = open(f.cfg());
+    let entries = vec![SourceEntry {
+        rel_path: "big.kap".into(),
+        size: 100,
+        modified_ms: 1,
+    }];
+    let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
+    let (mut tx, rx) = UnixStream::pair().unwrap();
+    let fd = File::from(OwnedFd::from(rx));
+    let staged = p.staging.join("big.kap");
+    std::thread::scope(|s| {
+        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
+        while !staged.exists() {
+            std::thread::yield_now();
+        }
+        assert!(matches!(
+            e.import_commit(&p.id),
+            Err(EngineError::InvalidInput(_))
+        ));
+        // Abort during a copy stops it and does not close the import.
+        e.import_abort(&p.id);
+        tx.write_all(&[0u8; 100]).unwrap();
+        drop(tx);
+        assert!(h.join().unwrap().is_err());
+    });
+    e.import_abort(&p.id);
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+}
+
+#[test]
+fn failed_copy_leaves_nothing_in_the_catalog() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, mut entries) = f.source(2);
+    entries[1].size += 5; // The file is shorter than the picker said.
+    let p = e.import_plan(&f.lib, "Bad", SRC, entries.clone()).unwrap();
+    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
+        .unwrap();
+    assert!(
+        e.import_file(&p.id, 1, File::open(src.join("c1.kap")).unwrap())
+            .is_err()
+    );
+    e.import_abort(&p.id);
+    assert_eq!(nc(&e), 0);
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+}
+
+#[test]
+fn update_rescans_and_replaces() {
+    let f = fx();
+    let e = open(f.cfg());
+    import_set(&e, &f, "Set", 1);
+    assert_eq!(nc(&e), 1);
+    let (src, entries) = f.source(2);
+    let p = e
+        .import_update_plan(&f.lib, "Set", SRC, entries.clone())
+        .unwrap();
+    assert!(p.update);
+    assert_eq!(p.copy.len(), 1); // c0 is unchanged
+    copy_all_plan(&e, &p, &src);
+    e.import_commit(&p.id).unwrap();
+    assert_eq!(nc(&e), 2);
+}
+
+fn copy_all_plan(e: &Engine, p: &dhruva_engine::import::ImportPlan, src: &Path) {
+    for (i, en) in p.copy.iter().enumerate() {
+        e.import_file(&p.id, i, File::open(src.join(&en.rel_path)).unwrap())
+            .unwrap();
+    }
+}
+
+#[test]
+fn files_go_to_imported_files() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(1);
+    let p = e.import_files_plan(&f.lib, entries).unwrap();
+    assert_eq!(p.dest, f.lib.join("Imported files"));
+    copy_all_plan(&e, &p, &src);
+    e.import_commit(&p.id).unwrap();
+    assert_eq!(nc(&e), 1);
+    assert!(f.lib.join("Imported files/c0.kap").is_file());
+}
+
+#[test]
+fn library_sets_lists_folders_with_size_and_source() {
+    let f = fx();
+    let e = open(f.cfg());
+    let dest = import_set(&e, &f, "NOAA", 2);
+    fs::create_dir_all(f.lib.join("Hand made")).unwrap();
+    fs::write(f.lib.join("Hand made/x.kap"), vec![0u8; 100]).unwrap();
+    fs::create_dir_all(f.lib.join(".importing-zz")).unwrap();
+    fs::write(f.lib.join("loose.kap"), b"x").unwrap();
+    let sets = e.library_sets();
+    let names: Vec<_> = sets.iter().map(|s| s.0.clone()).collect();
+    assert_eq!(names, vec![f.lib.join("Hand made"), dest.clone()]);
+    let noaa = sets.iter().find(|s| s.0 == dest).unwrap();
+    let expect: u64 = fs::read_dir(&dest)
+        .unwrap()
+        .map(|d| d.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(noaa.1, expect);
+    assert_eq!(noaa.2.as_deref(), Some(SRC));
+    let hand = sets
+        .iter()
+        .find(|s| s.0 == f.lib.join("Hand made"))
+        .unwrap();
+    assert_eq!(hand.1, 100);
+    assert_eq!(hand.2, None);
+}
+
+#[test]
+fn remove_deletes_the_set_and_rescans() {
+    let f = fx();
+    let e = open(f.cfg());
+    let dest = import_set(&e, &f, "NOAA", 2);
+    let before = e.library_sets()[0].1;
+    let rx = e.subscribe();
+    let freed = e.remove_library_set(&dest).unwrap();
+    assert_eq!(freed, before);
+    assert!(!dest.exists());
+    assert_eq!(nc(&e), 0);
+    let evs: Vec<_> = rx.try_iter().collect();
+    assert!(evs.contains(&EngineEvent::ChartsChanged), "{evs:?}");
+}
+
+#[test]
+fn remove_refuses_paths_outside_library() {
+    let f = fx();
+    let e = open(f.cfg());
+    import_set(&e, &f, "NOAA", 1);
+    let other = f.dir.path().join("mine");
+    fs::create_dir_all(other.join("keep")).unwrap();
+    fs::write(other.join("keep/x"), b"x").unwrap();
+    for bad in [
+        other.clone(),
+        other.join("keep"),
+        f.lib.clone(),
+        f.lib.join("NOAA/c0.kap"),
+        f.lib.join("NOAA/.."),
+        f.lib.join("../mine"),
+        f.lib.join(".importing-abc"),
+        f.lib.join("missing"),
+        f.dir.path().to_path_buf(),
+    ] {
+        assert!(
+            matches!(
+                e.remove_library_set(&bad),
+                Err(EngineError::InvalidInput(_))
+            ),
+            "{}",
+            bad.display()
+        );
+    }
+    assert!(other.join("keep/x").is_file());
+    assert!(f.lib.join("NOAA/c0.kap").is_file());
+    // A link that points out of the library is not followed.
+    std::os::unix::fs::symlink(&other, f.lib.join("link")).unwrap();
+    assert!(e.remove_library_set(&f.lib.join("link")).is_err());
+    assert!(other.join("keep/x").is_file());
+}
+
+#[test]
+fn remove_refused_while_an_import_is_open() {
+    let f = fx();
+    let e = open(f.cfg());
+    let dest = import_set(&e, &f, "NOAA", 1);
+    let (_, entries) = f.source(1);
+    let p = e.import_update_plan(&f.lib, "NOAA", SRC, entries).unwrap();
+    assert!(matches!(
+        e.remove_library_set(&dest),
+        Err(EngineError::ImportBusy)
+    ));
+    e.import_abort(&p.id);
+    assert!(e.remove_library_set(&dest).is_ok());
+}
+
+#[test]
+fn stale_staging_cleaned_by_the_first_scan() {
+    let f = fx();
+    fs::create_dir_all(f.lib.join(".importing-dead/sub")).unwrap();
+    fs::write(f.lib.join(".importing-dead/sub/a.kap"), b"half").unwrap();
+    fs::create_dir_all(f.lib.join("Keep")).unwrap();
+    kap(&f.lib.join("Keep/a.kap"), 70.0);
+    let e = Engine::open(f.cfg()).unwrap();
+    // Not deleted by `open` itself (a big folder must not delay the alarm),
+    // but gone once the first scan has run.
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert!(!f.lib.join(".importing-dead").exists());
+    assert!(f.lib.join("Keep/a.kap").is_file());
+    assert_eq!(nc(&e), 1);
+}
+
+#[test]
+fn an_import_started_right_after_open_is_not_cleaned_away() {
+    let f = fx();
+    fs::create_dir_all(f.lib.join(".importing-dead")).unwrap();
+    fs::write(f.lib.join(".importing-dead/a.kap"), b"half").unwrap();
+    let e = Engine::open(f.cfg()).unwrap();
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert!(!f.lib.join(".importing-dead").exists());
+    assert!(p.staging.join("c0.kap").is_file());
+    e.import_commit(&p.id).unwrap();
+    assert_eq!(nc(&e), 1);
+}
+
+#[test]
+fn commit_right_after_open_is_not_lost_to_the_first_scan() {
+    let f = fx();
+    // No wait for the first scan: commit waits for it itself.
+    let e = Engine::open(f.cfg()).unwrap();
+    import_set(&e, &f, "NOAA", 2);
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert_eq!(nc(&e), 2);
+}
+
+#[test]
+fn abort_open_clears_an_open_import() {
+    let f = fx();
+    let e = open(f.cfg());
+    e.import_abort_open(); // nothing open: nothing happens
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
+    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
+        .unwrap();
+    assert!(p.staging.exists());
+    e.import_abort_open();
+    assert!(!p.staging.exists());
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn abort_open_cancels_a_running_copy() {
+    let f = fx();
+    let e = open(f.cfg());
+    let entries = vec![SourceEntry {
+        rel_path: "big.kap".into(),
+        size: 100,
+        modified_ms: 1,
+    }];
+    let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
+    let (mut tx, rx) = UnixStream::pair().unwrap();
+    let fd = File::from(OwnedFd::from(rx));
+    let staged = p.staging.join("big.kap");
+    std::thread::scope(|s| {
+        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
+        while !staged.exists() {
+            std::thread::yield_now();
+        }
+        e.import_abort_open();
+        tx.write_all(&[0u8; 16]).unwrap();
+        drop(tx);
+        assert!(matches!(
+            h.join().unwrap(),
+            Err(EngineError::Import(ImportError::Cancelled))
+        ));
+    });
+    e.import_abort_open();
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn a_refused_file_step_does_not_leave_the_import_busy() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries).unwrap();
+    // A bad index fails inside the step; the import must stay usable.
+    assert!(
+        e.import_file(&p.id, 9, File::open(src.join("c0.kap")).unwrap())
+            .is_err()
+    );
+    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
+        .unwrap();
+    e.import_commit(&p.id).unwrap();
+}
+
+#[test]
+fn a_panicking_first_scan_does_not_block_an_import() {
+    let f = fx();
+    let hooks = dhruva_engine::OpenHooks {
+        first_scan_panics: true,
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    // The scan thread has panicked, yet it counts as done.
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    // Commit (which waits for the first scan) and abort_open both return.
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    e.import_commit(&p.id).unwrap();
+    assert_eq!(nc(&e), 1);
+    let p = e.import_update_plan(&f.lib, "A", SRC, entries).unwrap();
+    e.import_abort_open();
+    assert!(!p.staging.exists());
+}
+
+#[test]
+fn imported_files_has_no_source_to_update_from() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(1);
+    let p = e.import_files_plan(&f.lib, entries).unwrap();
+    copy_all_plan(&e, &p, &src);
+    e.import_commit(&p.id).unwrap();
+    let sets = e.library_sets();
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].0, f.lib.join("Imported files"));
+    assert_eq!(sets[0].2, None);
+}
+
+#[test]
+fn progress_across_many_files_is_throttled() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let src = f.dir.path().join("many");
+    fs::create_dir_all(&src).unwrap();
+    let entries: Vec<SourceEntry> = (0..300)
+        .map(|i| {
+            let name = format!("f{i}.kap");
+            fs::write(src.join(&name), b"tiny").unwrap();
+            SourceEntry {
+                rel_path: name,
+                size: 4,
+                modified_ms: 1_700_000_000_000,
+            }
+        })
+        .collect();
+    let p = e.import_plan(&f.lib, "Many", SRC, entries.clone()).unwrap();
+    let t = Instant::now();
+    copy_all(&e, &p.id, &src, &entries);
+    let ms = t.elapsed().as_millis() as usize;
+    let prog: Vec<u64> = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
+            _ => None,
+        })
+        .collect();
+    // At most one per 250 ms, plus the first and the last.
+    assert!(
+        prog.len() <= ms / 250 + 2,
+        "{} events in {ms} ms",
+        prog.len()
+    );
+    assert_eq!(*prog.last().unwrap(), 300 * 4);
+    e.import_abort(&p.id);
+}
+
+#[test]
+fn removed_library_set_drops_its_auto_group_on_a_limited_platform() {
+    let f = fx();
+    let mut cfg = f.cfg();
+    cfg.storage_limited = true;
+    let e = open(cfg);
+    let dest = import_set(&e, &f, "NOAA", 1);
+    let id = dhruva_charts::auto_groups::auto_group_id(&dest);
+    e.set_active_chart_group(Some(&id)).unwrap();
+    e.remove_library_set(&dest).unwrap();
+    // The folder is gone, not out of reach: the group is dropped, not kept
+    // aside for a scan that will never have it.
+    assert_eq!(
+        e.take_group_notice(),
+        Some(GroupNotice::Gone {
+            name: "NOAA".into()
+        })
+    );
+    assert_eq!(e.active_chart_group(), None);
+}

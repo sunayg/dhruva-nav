@@ -45,9 +45,7 @@ dependencies:
   flutter_foreground_task: ^11.0.3
   flutter_local_notifications: ^23.2.0
   file_picker: ^13.6.3
-  permission_handler: ^13.1.1
   package_info_plus: ^10.2.2
-  device_info_plus: ^13.3.0
 
 dev_dependencies:
   flutter_test:

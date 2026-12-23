@@ -15,9 +15,10 @@ import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
 import 'gpx/gpx_actions.dart';
+import 'settings/chart_import_controller.dart';
+import 'settings/chart_import_platform.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
-import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
@@ -89,19 +90,30 @@ typedef _Started = ({
   UiPrefsStore uiStore,
   TidePrefsController tidePrefs,
   Stream<OpenedFile> openedGpx,
+  ChartImportController chartImport,
 });
 
 Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
   final dataDir = (await getApplicationSupportDirectory()).path;
-  // Android before all-files access: a chart folder may look empty.
-  final files = DefaultSettingsPlatform();
-  final storageLimited =
-      files.needsAllFilesAccess && !await files.hasAllFilesAccess();
+  // Android reads charts only from its own Charts folders: a saved folder
+  // outside them may look empty, and the scan says so.
+  final storageLimited = Platform.isAndroid;
+  // Android: the app's own Charts folders, where imports go.
+  final importPlatform = DefaultChartImportPlatform();
+  var libraryDirs = const <String>[];
+  if (Platform.isAndroid) {
+    try {
+      libraryDirs = await importPlatform.libraryDirs();
+    } catch (e) {
+      debugPrint('Dhruva: no Charts folders: $e');
+    }
+  }
   final api = await BridgeEngineApi.open(
     dataDir: dataDir,
     chartDirs: _defaultChartDirs(),
     storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
   );
   // The chart folders are scanned in the background after open; the
   // charts arrive with a ChartsChanged event (the chart screen redraws
@@ -144,6 +156,7 @@ Future<_Started> _openEngine() async {
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
     openedGpx: opened.files,
+    chartImport: ChartImportController(api: api, platform: importPlatform),
   );
 }
 
@@ -176,6 +189,7 @@ class _BootAppState extends State<BootApp> {
           uiPrefsStore: started.uiStore,
           tidePrefs: started.tidePrefs,
           openedGpx: started.openedGpx,
+          chartImport: started.chartImport,
         );
       }
       return MaterialApp(

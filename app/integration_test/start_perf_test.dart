@@ -94,6 +94,7 @@ void main() {
         dataDir: data.path,
         chartDirs: [set.path],
         storageLimited: false,
+        libraryDirs: const [],
       );
       r['open_ms'] = watch.elapsedMilliseconds;
       bool real(ChartInfoDto c) => c.kind != ChartKindDto.basemap;

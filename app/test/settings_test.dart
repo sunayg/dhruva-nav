@@ -13,7 +13,6 @@ import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
@@ -266,39 +265,6 @@ void main() {
     ]);
   });
 
-  testWidgets('android_asks_all_files_access_before_picking', (tester) async {
-    platform.needsAllFilesAccess = true;
-    platform.picked = '/sdcard/Charts';
-    await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
-    await tester.pump(const Duration(milliseconds: 100));
-
-    // Explained first; nothing asked yet.
-    expect(find.textContaining('storage access'), findsWidgets);
-    expect(platform.calls, isEmpty);
-    await tester.tap(find.byKey(const Key('allFilesContinue')));
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(platform.calls, ['request', 'pick']);
-    expect(api.setChartDirsCalls, [
-      ['/sdcard/Charts'],
-    ]);
-  });
-
-  testWidgets('android_access_refused_does_not_pick', (tester) async {
-    platform.needsAllFilesAccess = true;
-    platform.grantOnRequest = false;
-    await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('allFilesContinue')));
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(platform.calls, ['request']);
-    expect(find.byKey(const Key('folderError')), findsOneWidget);
-    expect(api.setChartDirsCalls, isEmpty);
-  });
-
   testWidgets('engine_error_on_scan_is_shown', (tester) async {
     api.failSetChartDirs = const BridgeError(
       kind: BridgeErrorKind.chart,
@@ -481,17 +447,6 @@ void main() {
     ]);
   });
 
-  testWidgets('android_null_pick_shows_a_hint', (tester) async {
-    platform.needsAllFilesAccess = true;
-    platform.allFilesGranted = true;
-    platform.picked = null;
-    await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SD card'), findsOneWidget);
-    expect(api.setChartDirsCalls, isEmpty);
-  });
-
   testWidgets('duplicate_folder_is_not_added_or_rescanned', (tester) async {
     api.dirs = ['/a'];
     platform.picked = '/a';
@@ -522,36 +477,5 @@ void main() {
     await expectLater(p.pickDirectory(), throwsA(isA<PickerUnavailable>()));
     final q = DefaultSettingsPlatform(picker: () => throw 'plain string');
     await expectLater(q.pickDirectory(), throwsA(isA<PickerUnavailable>()));
-  });
-
-  group('storage permission by Android version', () {
-    Future<List<Permission>> askAt(int sdk) async {
-      final used = <Permission>[];
-      final p = DefaultSettingsPlatform(
-        isAndroid: true,
-        sdkInt: () async => sdk,
-        isGranted: (perm) async {
-          used.add(perm);
-          return false;
-        },
-        request: (perm) async {
-          used.add(perm);
-          return true;
-        },
-      );
-      await p.hasAllFilesAccess();
-      await p.requestAllFilesAccess();
-      return used;
-    }
-
-    test('api_29_uses_plain_storage', () async {
-      expect(await askAt(29), [Permission.storage, Permission.storage]);
-    });
-    test('api_30_uses_all_files_access', () async {
-      expect(await askAt(30), [
-        Permission.manageExternalStorage,
-        Permission.manageExternalStorage,
-      ]);
-    });
   });
 }

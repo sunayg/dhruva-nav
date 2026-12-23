@@ -1,0 +1,760 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Chart import into the app's own Charts folder.
+//!
+//! The picker (Kotlin) lists the files and opens them; this module plans the
+//! import, checks free space, copies each file into a staging folder
+//! (`.importing-<id>`) and moves the staging folder into place with one
+//! rename. The catalog skips staging folders, so a cancelled, failed or
+//! killed import shows nothing.
+//!
+//! Only paths under the Charts folder (`root`) are ever written or deleted.
+//! Names that come from the picker are untrusted and are checked first.
+
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Prefix of a staging folder.
+pub const STAGING_PREFIX: &str = ".importing-";
+/// Name of the record an import leaves in its folder.
+pub const RECORD_NAME: &str = ".dhruva-import";
+/// Folder that single files (not a picked folder) are imported into.
+pub const FILES_FOLDER: &str = "Imported files";
+/// The list of moves in a staging folder; complete once it exists.
+const MOVES_NAME: &str = "MOVES";
+const MOVES_TMP_NAME: &str = "MOVES.tmp";
+/// The smallest free-space margin kept after an import.
+pub const MIN_MARGIN_BYTES: u64 = 200_000_000;
+
+const CHUNK: usize = 1 << 20;
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// Why an import step failed. Every variant that concerns a file names it.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    /// A folder or file name from the picker is not allowed.
+    #[error("bad name: {0:?}")]
+    BadName(String),
+    /// A file could not be read or written.
+    #[error("{file}: {source}")]
+    Io {
+        /// Path of the file, relative to the import folder.
+        file: String,
+        source: io::Error,
+    },
+    /// A step outside any one file failed (the Charts folder, staging).
+    #[error("{what}: {source}")]
+    Folder { what: String, source: io::Error },
+    /// The user cancelled.
+    #[error("import cancelled")]
+    Cancelled,
+    /// The copy does not fit in the free space.
+    #[error("not enough free space: need {need_bytes} bytes, {free_bytes} free")]
+    NoRoom { need_bytes: u64, free_bytes: u64 },
+    /// `copy_file` was given an index outside the plan.
+    #[error("no file {0} in this import")]
+    BadIndex(usize),
+}
+
+/// One file the picker found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEntry {
+    /// `/`-separated path below the picked folder.
+    pub rel_path: String,
+    pub size: u64,
+    /// Modification time, ms since the Unix epoch.
+    pub modified_ms: i64,
+}
+
+/// What an import will do. Made by [`plan`]; nothing is written yet.
+#[derive(Debug, Clone)]
+pub struct ImportPlan {
+    /// A fresh uuid v4.
+    pub id: String,
+    /// Final folder: `<root>/<name>`.
+    pub dest: PathBuf,
+    /// `<root>/.importing-<id>`.
+    pub staging: PathBuf,
+    /// Files to copy.
+    pub copy: Vec<SourceEntry>,
+    /// Files left alone: same size and time as the copy already there.
+    pub skipped: usize,
+    /// Total size of `copy`.
+    pub bytes: u64,
+    pub free_bytes: u64,
+    /// `bytes` plus the margin fits in `free_bytes`.
+    pub fits: bool,
+    /// Where it came from (the picked folder's URI); kept in the record.
+    pub source: String,
+    /// `dest` already holds an import from `source` (an update).
+    pub update: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    source: String,
+    imported_ms: i64,
+}
+
+/// Free space to keep after an import: the larger of 5% of `bytes` and
+/// 200 MB.
+pub fn margin_bytes(bytes: u64) -> u64 {
+    (bytes / 20).max(MIN_MARGIN_BYTES)
+}
+
+/// Free bytes available to this app on the volume holding `path`.
+#[cfg(unix)]
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `c` is a valid NUL-terminated string and `st` points to
+    // writable memory of the right type.
+    let rc = unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs returned 0, so it filled `st`.
+    let st = unsafe { st.assume_init() };
+    #[allow(clippy::unnecessary_cast)]
+    Ok((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// Free bytes on the volume holding `path` (not available on this platform).
+#[cfg(not(unix))]
+pub fn free_bytes(_path: &Path) -> io::Result<u64> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "free space is not available here",
+    ))
+}
+
+/// One of our own names: the record or a staging folder.
+fn is_own(p: &str) -> bool {
+    p == RECORD_NAME || p.starts_with(STAGING_PREFIX)
+}
+
+/// A path part that is safe to use: not empty, not `.` or `..`, no `/` or
+/// NUL, at most 255 bytes.
+fn part_safe(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 255 && p != "." && p != ".." && !p.contains(['/', '\0'])
+}
+
+/// A part safe to use for a folder we make: also not one of our own names.
+fn part_ok(p: &str) -> bool {
+    part_safe(p) && !is_own(p)
+}
+
+/// Every part of a source path is safe to use (own names allowed: those
+/// files are skipped, not refused).
+fn rel_ok(rel: &str) -> bool {
+    rel.split('/').all(part_safe)
+        // Our own files at the top of a staging folder.
+        && rel != MOVES_NAME
+        && rel != MOVES_TMP_NAME
+}
+
+/// Make the data and the folder entries below `dir` durable.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        if ent.file_type()?.is_dir() {
+            sync_tree(&ent.path())?;
+        }
+    }
+    File::open(dir)?.sync_all()
+}
+
+fn ms_of(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    }
+}
+
+fn now_ms() -> i64 {
+    ms_of(SystemTime::now())
+}
+
+/// Where the import in `dir` came from (the picked folder's URI), if `dir`
+/// holds an import record.
+/// `None` when there is no record or the source is empty (single files
+/// have no folder to update from).
+pub fn read_source(dir: &Path) -> Option<String> {
+    read_record(dir).map(|r| r.source).filter(|s| !s.is_empty())
+}
+
+fn read_record(dir: &Path) -> Option<Record> {
+    serde_json::from_slice(&fs::read(dir.join(RECORD_NAME)).ok()?).ok()
+}
+
+/// Plan an import of `entries` into `<root>/<name>`.
+///
+/// `source` identifies where the files came from (the picked folder's URI).
+/// A folder from the same source is an update: unchanged files are skipped.
+/// Any other folder with that name stays untouched and the new one gets
+/// ` (2)`, ` (3)`, ... `free` gives the free bytes on the volume holding
+/// the given path. Nothing is written.
+pub fn plan(
+    root: &Path,
+    name: &str,
+    source: &str,
+    entries: Vec<SourceEntry>,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
+    if !part_ok(name) {
+        return Err(ImportError::BadName(name.to_owned()));
+    }
+    let (entries, own) = check_entries(entries)?;
+
+    let mut n = 1u32;
+    let (dest, update) = loop {
+        let cand = if n == 1 {
+            root.join(name)
+        } else {
+            root.join(format!("{name} ({n})"))
+        };
+        match fs::symlink_metadata(&cand) {
+            Err(_) => break (cand, false),
+            Ok(m) if m.is_dir() && read_record(&cand).is_some_and(|r| r.source == source) => {
+                break (cand, true);
+            }
+            Ok(_) => n += 1,
+        }
+    };
+    build_plan(root, dest, update, source, entries, own, free)
+}
+
+/// Plan an update of the existing folder `<root>/<folder>`: only new or
+/// changed files are copied. The folder is made by the commit if it is
+/// missing (the first file import makes [`FILES_FOLDER`]). Nothing is
+/// written.
+pub fn plan_update(
+    root: &Path,
+    folder: &str,
+    source: &str,
+    entries: Vec<SourceEntry>,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
+    if !part_ok(folder) {
+        return Err(ImportError::BadName(folder.to_owned()));
+    }
+    let (entries, own) = check_entries(entries)?;
+    let dest = root.join(folder);
+    if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(ImportError::Folder {
+            what: dest.display().to_string(),
+            source: io::Error::from(io::ErrorKind::AlreadyExists),
+        });
+    }
+    build_plan(root, dest, true, source, entries, own, free)
+}
+
+/// Refuse unsafe names. Entries with one of our own names in their path
+/// (for example a folder copied out of another Charts folder) are dropped
+/// and counted. Returns the rest and that count.
+fn check_entries(entries: Vec<SourceEntry>) -> Result<(Vec<SourceEntry>, usize), ImportError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut keep = Vec::new();
+    let mut own = 0;
+    for e in entries {
+        if !rel_ok(&e.rel_path) || !seen.insert(e.rel_path.clone()) {
+            return Err(ImportError::BadName(e.rel_path));
+        }
+        if e.rel_path.split('/').any(is_own) {
+            own += 1;
+        } else {
+            keep.push(e);
+        }
+    }
+    Ok((keep, own))
+}
+
+fn build_plan(
+    root: &Path,
+    dest: PathBuf,
+    update: bool,
+    source: &str,
+    entries: Vec<SourceEntry>,
+    own_skipped: usize,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
+    let mut copy = Vec::new();
+    let mut skipped = own_skipped;
+    let mut bytes = 0u64;
+    for e in entries {
+        let same = update
+            && fs::metadata(dest.join(&e.rel_path)).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() == e.size
+                    && m.modified().map(ms_of).ok() == Some(e.modified_ms)
+            });
+        if same {
+            skipped += 1;
+        } else {
+            bytes = bytes.saturating_add(e.size);
+            copy.push(e);
+        }
+    }
+
+    let free_bytes = free(root).map_err(|source| ImportError::Folder {
+        what: "free space".to_owned(),
+        source,
+    })?;
+    let id = uuid::Uuid::new_v4().to_string();
+    Ok(ImportPlan {
+        staging: root.join(format!("{STAGING_PREFIX}{id}")),
+        id,
+        dest,
+        copy,
+        skipped,
+        bytes,
+        free_bytes,
+        fits: bytes.saturating_add(margin_bytes(bytes)) <= free_bytes,
+        source: source.to_owned(),
+        update,
+    })
+}
+
+/// An error from the source side: never "no room".
+fn read_err(file: &str, source: io::Error) -> ImportError {
+    ImportError::Io {
+        file: file.to_owned(),
+        source,
+    }
+}
+
+/// An error from the writing side: a full disk or quota is `NoRoom` (the
+/// sizes are filled in by [`copy_file`]), anything else names the file.
+fn write_err(file: &str, source: io::Error) -> ImportError {
+    if matches!(
+        source.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return ImportError::NoRoom {
+            need_bytes: 0,
+            free_bytes: 0,
+        };
+    }
+    read_err(file, source)
+}
+
+/// Copy `src` to `dst` in 1 MB chunks. `file` names the file in errors.
+///
+/// `cancel` is checked before the first and after each chunk. `progress`
+/// gets the bytes copied so far, at most every 250 ms. This is the core of
+/// [`copy_file`], public so a failing writer can stand in for a full disk.
+pub fn copy_stream(
+    file: &str,
+    mut src: impl Read,
+    mut dst: impl Write,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<u64, ImportError> {
+    let io_err = |source| write_err(file, source);
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    let mut last = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ImportError::Cancelled);
+        }
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(read_err(file, e)),
+        };
+        dst.write_all(&buf[..n]).map_err(io_err)?;
+        total += n as u64;
+        if last.elapsed() >= PROGRESS_EVERY {
+            progress(total);
+            last = Instant::now();
+        }
+    }
+    dst.flush().map_err(io_err)?;
+    Ok(total)
+}
+
+/// Copy file `index` of the plan from `src` into the staging folder, keep
+/// its modification time and sync it to disk.
+///
+/// Refused up front when the plan does not fit. On any error the staging
+/// folder is left for [`abort`].
+pub fn copy_file(
+    plan: &ImportPlan,
+    index: usize,
+    src: impl Read,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), ImportError> {
+    copy_file_inner(plan, index, src, cancel, progress).map_err(|e| match e {
+        // The disk filled up while writing: say what the plan needed.
+        ImportError::NoRoom { need_bytes: 0, .. } => ImportError::NoRoom {
+            need_bytes: plan.bytes.saturating_add(margin_bytes(plan.bytes)),
+            free_bytes: plan.free_bytes,
+        },
+        e => e,
+    })
+}
+
+fn copy_file_inner(
+    plan: &ImportPlan,
+    index: usize,
+    src: impl Read,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), ImportError> {
+    let entry = plan.copy.get(index).ok_or(ImportError::BadIndex(index))?;
+    if !plan.fits {
+        return Err(ImportError::NoRoom {
+            need_bytes: plan.bytes.saturating_add(margin_bytes(plan.bytes)),
+            free_bytes: plan.free_bytes,
+        });
+    }
+    let file = entry.rel_path.as_str();
+    let io_err = |source| write_err(file, source);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImportError::Cancelled);
+    }
+    let path = plan.staging.join(file);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_err)?;
+    }
+    let mut out = File::create(&path).map_err(io_err)?;
+    let copied = copy_stream(file, src, &mut out, cancel, progress)?;
+    if copied != entry.size {
+        // The source ended early or grew while we read it.
+        return Err(io_err(io::ErrorKind::UnexpectedEof.into()));
+    }
+    if let Ok(t) = u64::try_from(entry.modified_ms) {
+        // A time we cannot set only costs a re-copy on the next update.
+        let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(t));
+    }
+    out.sync_all().map_err(io_err)?;
+    Ok(())
+}
+
+/// Move the finished staging folder into place: write the record, sync the
+/// staging folder, rename, sync the Charts folder. Returns the final folder.
+///
+/// An update plan goes to [`commit_update`]. On error the staging folder
+/// stays; the caller calls [`abort`].
+pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
+    let folder = |what: &str| {
+        let what = what.to_owned();
+        move |source| ImportError::Folder { what, source }
+    };
+    if plan.update {
+        return commit_update(plan);
+    }
+    fs::create_dir_all(&plan.staging).map_err(folder("staging folder"))?;
+    let rec = Record {
+        source: plan.source.clone(),
+        imported_ms: now_ms(),
+    };
+    let json = serde_json::to_vec(&rec).map_err(|e| ImportError::Folder {
+        what: RECORD_NAME.to_owned(),
+        source: io::Error::other(e),
+    })?;
+    let mut f = File::create(plan.staging.join(RECORD_NAME)).map_err(folder(RECORD_NAME))?;
+    f.write_all(&json).map_err(folder(RECORD_NAME))?;
+    f.sync_all().map_err(folder(RECORD_NAME))?;
+    if fs::symlink_metadata(&plan.dest).is_ok() {
+        return Err(ImportError::Folder {
+            what: plan.dest.display().to_string(),
+            source: io::Error::from(io::ErrorKind::AlreadyExists),
+        });
+    }
+    sync_tree(&plan.staging).map_err(folder("staging folder"))?;
+    fs::rename(&plan.staging, &plan.dest).map_err(folder("move into place"))?;
+    if let Some(root) = plan.dest.parent() {
+        // Best effort: the rename is done; this only makes it durable.
+        if let Ok(d) = File::open(root) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(plan.dest.clone())
+}
+
+#[derive(Serialize, Deserialize)]
+struct MovesHeader {
+    /// Name of the destination folder, directly below the Charts folder.
+    dest: String,
+}
+
+/// Move the files of an update into the existing folder.
+///
+/// First the list of moves (`MOVES`, one JSON string per line below a
+/// header) is written and synced; it appears whole or not at all. Then each
+/// file is renamed into place and the staging folder is removed. If the app
+/// dies in between, [`clean_stale`] finds the list and finishes the moves,
+/// so the folder ends all new. Without the list the staging folder is just
+/// deleted and the folder is as it was. The record is written only when the
+/// folder has none. Every file in `copy` must be in staging first, else it
+/// is an error naming the file and nothing changes. If a rename fails after
+/// the list is written, the staging folder stays and [`abort`] rolls the
+/// update forward like [`clean_stale`].
+pub fn commit_update(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
+    commit_update_limited(plan, usize::MAX)
+}
+
+/// Like [`commit_update`] but stops after `stop_after` renames, leaving the
+/// staging folder as a killed app would. For tests only.
+#[doc(hidden)]
+pub fn commit_update_partial(plan: &ImportPlan, stop_after: usize) -> Result<PathBuf, ImportError> {
+    commit_update_limited(plan, stop_after)
+}
+
+fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, ImportError> {
+    let folder = |what: &str| {
+        let what = what.to_owned();
+        move |source| ImportError::Folder { what, source }
+    };
+    let dest_name = plan
+        .dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| part_ok(n))
+        .ok_or_else(|| ImportError::BadName(plan.dest.display().to_string()))?;
+    fs::create_dir_all(&plan.staging).map_err(folder("staging folder"))?;
+    // Every file must have been copied. Once MOVES exists a missing file
+    // means "already moved", so this is the last chance to tell.
+    for e in &plan.copy {
+        let ok = fs::symlink_metadata(plan.staging.join(&e.rel_path)).is_ok_and(|m| m.is_file());
+        if !ok {
+            return Err(ImportError::Io {
+                file: e.rel_path.clone(),
+                source: io::ErrorKind::NotFound.into(),
+            });
+        }
+    }
+    if fs::symlink_metadata(&plan.dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(ImportError::Folder {
+            what: plan.dest.display().to_string(),
+            source: io::Error::other("not a folder"),
+        });
+    }
+    let mut moves: Vec<String> = plan.copy.iter().map(|e| e.rel_path.clone()).collect();
+    if !plan.dest.join(RECORD_NAME).exists() {
+        let rec = Record {
+            source: plan.source.clone(),
+            imported_ms: now_ms(),
+        };
+        let json = serde_json::to_vec(&rec).map_err(|e| ImportError::Folder {
+            what: RECORD_NAME.to_owned(),
+            source: io::Error::other(e),
+        })?;
+        let mut f = File::create(plan.staging.join(RECORD_NAME)).map_err(folder(RECORD_NAME))?;
+        f.write_all(&json).map_err(folder(RECORD_NAME))?;
+        f.sync_all().map_err(folder(RECORD_NAME))?;
+        moves.push(RECORD_NAME.to_owned());
+    }
+    sync_tree(&plan.staging).map_err(folder("staging folder"))?;
+    let mut list = serde_json::to_string(&MovesHeader {
+        dest: dest_name.to_owned(),
+    })
+    .map_err(|e| folder(MOVES_NAME)(io::Error::other(e)))?;
+    list.push('\n');
+    for m in &moves {
+        list.push_str(
+            &serde_json::to_string(m).map_err(|e| folder(MOVES_NAME)(io::Error::other(e)))?,
+        );
+        list.push('\n');
+    }
+    let tmp = plan.staging.join(MOVES_TMP_NAME);
+    let mut f = File::create(&tmp).map_err(folder(MOVES_NAME))?;
+    f.write_all(list.as_bytes()).map_err(folder(MOVES_NAME))?;
+    f.sync_all().map_err(folder(MOVES_NAME))?;
+    fs::rename(&tmp, plan.staging.join(MOVES_NAME)).map_err(folder(MOVES_NAME))?;
+    sync_tree(&plan.staging).map_err(folder("staging folder"))?;
+    // From here on the move is committed: a restart finishes it.
+    let root = plan
+        .staging
+        .parent()
+        .ok_or_else(|| ImportError::BadName(plan.staging.display().to_string()))?;
+    apply_moves(&plan.staging, root, dest_name, &moves, limit)
+        .map_err(folder("move into place"))?;
+    Ok(plan.dest.clone())
+}
+
+/// Rename each listed file from `staging` into `<root>/<dest_name>`, skipping
+/// files already moved, then remove the staging folder. Stops quietly after
+/// `limit` renames.
+fn apply_moves(
+    staging: &Path,
+    root: &Path,
+    dest_name: &str,
+    moves: &[String],
+    limit: usize,
+) -> io::Result<()> {
+    let dest = root.join(dest_name);
+    if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
+        return Err(io::Error::other("destination is not a real folder"));
+    }
+    if fs::symlink_metadata(&dest).is_err() {
+        fs::create_dir(&dest)?;
+    }
+    let mut done = 0usize;
+    for rel in moves {
+        let from = staging.join(rel);
+        if !from.exists() {
+            continue; // moved before the restart
+        }
+        if done >= limit {
+            return Ok(());
+        }
+        let to = dest.join(rel);
+        make_real_dirs(&dest, rel)?;
+        fs::rename(&from, &to)?;
+        done += 1;
+    }
+    let _ = sync_tree(&dest);
+    let _ = File::open(root).and_then(|d| d.sync_all());
+    fs::remove_dir_all(staging)
+}
+
+/// Make the folders for `rel` below `base`, one part at a time, refusing a
+/// link or a file where a folder belongs.
+fn make_real_dirs(base: &Path, rel: &str) -> io::Result<()> {
+    let mut cur = base.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(io::Error::other("not a real folder")),
+            Err(_) => fs::create_dir(&cur)?,
+        }
+    }
+    Ok(())
+}
+
+/// Read a complete `MOVES` list: the destination folder name and the files.
+/// `None` for anything that is not a well-formed list of safe names.
+fn read_moves(staging: &Path) -> Option<(String, Vec<String>)> {
+    let text = fs::read_to_string(staging.join(MOVES_NAME)).ok()?;
+    let mut lines = text.lines();
+    let header: MovesHeader = serde_json::from_str(lines.next()?).ok()?;
+    if !part_ok(&header.dest) {
+        return None;
+    }
+    let mut moves = Vec::new();
+    for l in lines {
+        let rel: String = serde_json::from_str(l).ok()?;
+        if !(rel_ok(&rel) || rel == RECORD_NAME) {
+            return None;
+        }
+        moves.push(rel);
+    }
+    Some((header.dest, moves))
+}
+
+/// Finish or delete one staging folder: a complete `MOVES` list is rolled
+/// forward (the folder ends all new); anything else is deleted. True when
+/// the staging folder is gone.
+fn recover_staging(root: &Path, staging: &Path) -> bool {
+    let done = match read_moves(staging) {
+        Some((dest, moves)) => apply_moves(staging, root, &dest, &moves, usize::MAX).is_ok(),
+        None => fs::remove_dir_all(staging).is_ok(),
+    };
+    done && !staging.exists()
+}
+
+/// Give up on the plan's staging folder. Never fails loudly, and only
+/// touches a folder named like a staging folder.
+///
+/// Before the move list exists the folder is deleted and the Charts folder
+/// is as it was. Once the list exists the update is committed: abort rolls
+/// it forward like [`clean_stale`] does, and if that fails again the staging
+/// folder stays for the next start.
+pub fn abort(plan: &ImportPlan) {
+    let name_ok = plan
+        .staging
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+    if !name_ok {
+        return;
+    }
+    match plan.staging.parent() {
+        Some(root) => {
+            recover_staging(root, &plan.staging);
+        }
+        None => {
+            let _ = fs::remove_dir_all(&plan.staging);
+        }
+    }
+}
+
+/// Deal with staging folders left by an import that was killed. Call at
+/// start, before the first scan. A folder with a complete `MOVES` list has
+/// its moves finished first; any other is deleted. Returns the staging
+/// folders that are gone.
+pub fn clean_stale(root: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut gone = Vec::new();
+    for ent in rd.flatten() {
+        let is_staging = ent
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+        let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
+        if is_staging && is_dir && recover_staging(root, &ent.path()) {
+            gone.push(ent.path());
+        }
+    }
+    gone
+}
+
+/// Start-up half of [`clean_stale`], cheap enough to run before `open`
+/// returns: finish every staging folder with a complete `MOVES` list
+/// (renames only) and return the staging folders left over, untouched.
+/// One `read_dir`. The caller deletes exactly these with [`remove_stale`],
+/// later and off the main thread; a folder made after this call (a new
+/// import) is never in the list.
+pub fn list_stale(root: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut left = Vec::new();
+    for ent in rd.flatten() {
+        let is_staging = ent
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+        let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
+        if !(is_staging && is_dir) {
+            continue;
+        }
+        let path = ent.path();
+        match read_moves(&path) {
+            Some((dest, moves)) => {
+                // If it cannot finish, the folder stays for the next start.
+                let _ = apply_moves(&path, root, &dest, &moves, usize::MAX);
+            }
+            None => left.push(path),
+        }
+    }
+    left
+}
+
+/// Delete the staging folders `list_stale` returned. Anything not named
+/// like a staging folder is left alone. Never fails loudly.
+pub fn remove_stale(dirs: &[PathBuf]) {
+    for d in dirs {
+        let ok = d
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX));
+        if ok {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+}

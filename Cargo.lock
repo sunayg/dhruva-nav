@@ -485,6 +485,7 @@ dependencies = [
  "dhruva-s57",
  "dhruva-tides",
  "image",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

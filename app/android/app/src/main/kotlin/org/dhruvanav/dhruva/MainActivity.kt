@@ -66,6 +66,7 @@ class MainActivity : FlutterActivity() {
     private val pendingLock = Any()
     private var pending: Pending? = null
     private var openFileChannel: MethodChannel? = null
+    private var chartImport: ChartImport? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The app's engine runs from here: the watch guard stays quiet.
@@ -143,7 +144,14 @@ class MainActivity : FlutterActivity() {
         return if (uri.scheme == "content") uri else null
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (chartImport?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        chartImport?.dispose()
         // A file nobody took: let go of its descriptor.
         takePending()?.close()
         super.onDestroy()
@@ -233,6 +241,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Chart import (issue #81): lists a picked folder, opens files.
+        chartImport = ChartImport(this, flutterEngine.dartExecutor.binaryMessenger)
         // Used by lib/gpx/gpx_actions.dart (OpenedGpx): "take" copies the
         // file opened with Dhruva to the cache and gives its path (null if
         // none). "opened" tells Dart a new file arrived while it runs.

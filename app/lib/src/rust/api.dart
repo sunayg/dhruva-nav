@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`, `source_entries`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -143,7 +143,63 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<String> hiddenCharts();
 
+  /// Throw away import `id`: its staging folder goes, the library is
+  /// unchanged.
+  Future<void> importAbort({required String id});
+
+  /// Abort whatever import is open (the app is leaving the screen).
+  Future<void> importAbortOpen();
+
+  /// Ask the running copy of import `id` to stop. It ends with
+  /// `ImportCancelled`.
+  Future<void> importCancel({required String id});
+
+  /// Move the copied files into place and rescan. Returns the set's
+  /// folder. Blocks while it moves and rescans.
+  Future<String> importCommit({required String id});
+
+  /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
+  /// until the file is copied; sends `ImportProgress`. After any error
+  /// the caller calls `import_abort`.
+  ///
+  /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
+  /// nothing else closes it. It is owned by Rust from this call on and is
+  /// closed when the copy ends, whether it worked or not. Only Unix has
+  /// such descriptors; elsewhere this is an error.
+  Future<void> importFile({
+    required String id,
+    required int index,
+    required int fd,
+  });
+
+  /// Plan importing single picked files into the "Imported files" set.
+  Future<ImportPlanDto> importFilesPlan({
+    required String root,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Plan importing a picked folder as `<root>/<name>`. `source` is the
+  /// folder's URI. Writes nothing.
+  Future<ImportPlanDto> importPlan({
+    required String root,
+    required String name,
+    required String source,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Plan updating the existing set `<root>/<folder>`: only new or
+  /// changed files are copied.
+  Future<ImportPlanDto> importUpdatePlan({
+    required String root,
+    required String folder,
+    required String source,
+    required List<SourceEntryDto> entries,
+  });
+
   PositionFixDto? lastFix();
+
+  /// Every chart set in the library folders.
+  Future<List<LibrarySetDto>> librarySets();
 
   /// One automatic group per chart folder (empty with the switch off).
   List<ChartGroupDto> listAutoChartGroups();
@@ -226,15 +282,18 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
   /// `storage_limited` is true when the platform limits what the app may
-  /// read (Android before all-files access).
+  /// read (Android before all-files access). `library_dirs` are the app's
+  /// own Charts folders, where imports go.
   static Future<DhruvaEngine> open({
     required String dataDir,
     required List<String> chartDirs,
     required bool storageLimited,
+    required List<String> libraryDirs,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
     dataDir: dataDir,
     chartDirs: chartDirs,
     storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
   );
 
   /// Whether any `type=overlay` pack is selected.
@@ -254,6 +313,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<List<ChartErrorDto>> rebuildChartList();
 
   String? recordingTrack();
+
+  /// Delete one set from a library folder. Returns the bytes freed.
+  Future<BigInt> removeLibrarySet({required String path});
 
   /// Back to the built-in model; deletes the user's file.
   Future<ModelInfoDto> removeMagneticModel();
@@ -579,6 +641,22 @@ enum BridgeErrorKind {
   /// A whole file is unusable (for example a bad `WMM.COF`); the message
   /// names it.
   badFile,
+
+  /// The user cancelled an import. Not a failure to show.
+  importCancelled,
+
+  /// Another import, or a library change, is running.
+  importBusy,
+
+  /// The copy does not fit in the free space.
+  importNoRoom,
+
+  /// One file of an import could not be read or written, or a name from
+  /// the picker is refused; the message names it.
+  importBadFile,
+
+  /// An import step outside any one file failed (the Charts folder).
+  importFailed,
 }
 
 /// The cell the objects come from. `scale` is null when the cell gives
@@ -962,6 +1040,9 @@ class EngineEventDto {
   /// The data file problem, if any (DataStore only).
   final DataStoreErrorDto? dataStore;
 
+  /// How far an import has copied (ImportProgress only).
+  final ImportProgressDto? importProgress;
+
   const EngineEventDto({
     required this.kind,
     this.fix,
@@ -971,6 +1052,7 @@ class EngineEventDto {
     this.cogMagDeg,
     this.mob,
     this.dataStore,
+    this.importProgress,
   });
 
   @override
@@ -982,7 +1064,8 @@ class EngineEventDto {
       var_.hashCode ^
       cogMagDeg.hashCode ^
       mob.hashCode ^
-      dataStore.hashCode;
+      dataStore.hashCode ^
+      importProgress.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -996,7 +1079,8 @@ class EngineEventDto {
           var_ == other.var_ &&
           cogMagDeg == other.cogMagDeg &&
           mob == other.mob &&
-          dataStore == other.dataStore;
+          dataStore == other.dataStore &&
+          importProgress == other.importProgress;
 }
 
 enum EngineEventKind {
@@ -1017,6 +1101,9 @@ enum EngineEventKind {
   /// Marks, routes or tracks changed (a GPX import). Charts are not
   /// redrawn for it.
   dataChanged,
+
+  /// Bytes of an import copied so far. `import_progress` is set.
+  importProgress,
 
   /// The main data file became unusable, or usable again. `data_store`
   /// is the reason, or `None` when it is fine.
@@ -1283,6 +1370,94 @@ enum GroupNoticeKind {
   unreadable,
 }
 
+/// What an import will do; nothing is written yet.
+class ImportPlanDto {
+  final String id;
+
+  /// The folder the set will be in.
+  final String dest;
+
+  /// Files to copy, in the order `import_file` takes them by index.
+  final List<SourceEntryDto> files;
+
+  /// Files left alone (unchanged since the last import).
+  final int skipped;
+  final BigInt bytes;
+  final BigInt freeBytes;
+
+  /// 0 if it fits; else how many bytes must be freed (size plus the
+  /// safety margin, less the free space).
+  final BigInt needsBytes;
+  final bool fits;
+
+  /// `dest` already holds an import from this source.
+  final bool update;
+
+  const ImportPlanDto({
+    required this.id,
+    required this.dest,
+    required this.files,
+    required this.skipped,
+    required this.bytes,
+    required this.freeBytes,
+    required this.needsBytes,
+    required this.fits,
+    required this.update,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      dest.hashCode ^
+      files.hashCode ^
+      skipped.hashCode ^
+      bytes.hashCode ^
+      freeBytes.hashCode ^
+      needsBytes.hashCode ^
+      fits.hashCode ^
+      update.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportPlanDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          dest == other.dest &&
+          files == other.files &&
+          skipped == other.skipped &&
+          bytes == other.bytes &&
+          freeBytes == other.freeBytes &&
+          needsBytes == other.needsBytes &&
+          fits == other.fits &&
+          update == other.update;
+}
+
+/// Bytes copied so far in the open import `id`.
+class ImportProgressDto {
+  final String id;
+  final BigInt bytesDone;
+  final BigInt bytesTotal;
+
+  const ImportProgressDto({
+    required this.id,
+    required this.bytesDone,
+    required this.bytesTotal,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ bytesDone.hashCode ^ bytesTotal.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportProgressDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          bytesDone == other.bytesDone &&
+          bytesTotal == other.bytesTotal;
+}
+
 class LatLonDto {
   final double lat;
   final double lon;
@@ -1299,6 +1474,37 @@ class LatLonDto {
           runtimeType == other.runtimeType &&
           lat == other.lat &&
           lon == other.lon;
+}
+
+/// One imported or copied chart set in a library folder.
+class LibrarySetDto {
+  final String path;
+  final String name;
+  final BigInt bytes;
+
+  /// The picked folder it was imported from; `None` for a USB copy.
+  final String? source;
+
+  const LibrarySetDto({
+    required this.path,
+    required this.name,
+    required this.bytes,
+    this.source,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^ name.hashCode ^ bytes.hashCode ^ source.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LibrarySetDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          name == other.name &&
+          bytes == other.bytes &&
+          source == other.source;
 }
 
 enum MagZoneDto { normal, caution, blackout }
@@ -2021,6 +2227,38 @@ class SimConfigDto {
           start == other.start &&
           sogKn == other.sogKn &&
           cogDeg == other.cogDeg;
+}
+
+/// One file the picker found, below the picked folder.
+///
+/// `size` is signed because a provider may not know it (Kotlin sends -1).
+/// A plan with any `size < 0` is refused whole, before anything starts,
+/// as `ImportBadFile` with the message `Size unknown: ` and the entry's `rel_path`.
+class SourceEntryDto {
+  /// `/`-separated path below the picked folder.
+  final String relPath;
+  final PlatformInt64 size;
+
+  /// Modification time, ms since the Unix epoch.
+  final PlatformInt64 modifiedMs;
+
+  const SourceEntryDto({
+    required this.relPath,
+    required this.size,
+    required this.modifiedMs,
+  });
+
+  @override
+  int get hashCode => relPath.hashCode ^ size.hashCode ^ modifiedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SourceEntryDto &&
+          runtimeType == other.runtimeType &&
+          relPath == other.relPath &&
+          size == other.size &&
+          modifiedMs == other.modifiedMs;
 }
 
 /// A calendar day of a station, as UTC times.
