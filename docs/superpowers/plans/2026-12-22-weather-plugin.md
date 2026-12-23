@@ -448,6 +448,7 @@ The SDK and test kit are pinned to the git commit of the Part B branch (spec §7
 - **`open-file` job:** `files.pick-file("Open GRIB file", ["grb","grb2","grib","grib2","gz","bz2"])`. The file is copied into `datasets/<id>/` with 1 MB reads, then `grib::read_file` runs on it, then every field is published under the dataset id, and the panel lists the parameters it skipped or doesn't show.
 - **On `init`, a job publishes every dataset already in the folder again**, because the store does not keep them across restarts.
 - **`keep_mb`:** when the folder goes over it, the plugin offers to delete the oldest dataset (never the one shown). It never deletes without a tap.
+- **Files go through `dhruva:plugin/storage`** (stage 4 protocol 4, df9422e): the plugin has no folder for `std::fs`. Kept datasets are read and written with the SDK's `storage::StorageFile` (Read, Write, Seek; parts of at most 1 MiB), by name under `datasets/<id>/`. `to-file` downloads land in the same storage. `grib::read_file` takes the bytes read from storage. When storage answers `unavailable("no room")`, or a download answers too-large, the panel says so and offers to delete the oldest dataset.
 
 - [ ] **Step 1: Write the failing tests:**
   - `open_file_publishes_wind_and_pressure`.
@@ -554,3 +555,4 @@ Small decisions taken while building, in `~/code/dhruva-weather` (Part A was bui
 - **Not done in Part A:** the 300 s `cargo fuzz` run (it needs nightly and runs in CI); the template 4.1 ensemble path, which has no test encoder; a real reduced-Gaussian GRIB1 file; JPEG2000 and CCSDS speed on a large area.
 - **Untested against the live servers:** the NOMADS gust and rain level filters, and a NOMADS area split at ±180°. Both are checked in C3.
 - **Stage 4 `fields` WIT (Task 22, draft 3a8c630), answered 2026-12-23:** total sea has mean and peak; C1 maps NOAA `DIRPW`/`PERPW` to the peak cases and ECMWF `mwd`/`mwp` to the mean cases. Wind sea and swell need one direction and one period. Rain is a rate (Part A already turns totals into rates). The limits fit Part A (24 M values = 96 MiB per file, under 128 MiB). Asked for: a way to tell GFS-Wave's swell partitions 1–3 apart, and to confirm large `publish` calls are split under the 2 MiB message cap.
+- **Stage 4 `storage` WIT (protocol 4, df9422e), 2026-12-23:** the plugin reaches files only through `dhruva:plugin/storage`, so C2 and C3 use `StorageFile` and never `std::fs`. Part A's crates take bytes and use no files, so nothing in Part A changes. The quota counts 4 KiB per file, which is small next to GRIB sizes.
