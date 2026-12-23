@@ -5,7 +5,11 @@
 /// does the downloading; this only starts and stops the notification.
 ///
 /// The service is started only by a person's tap (Download, Resume): a
-/// start from the background is refused by Android 12 and later. It then
+/// start from the background is refused by Android 12 and later. It is
+/// started once the engine has taken the job (the call's answer, right
+/// after the tap while the app is still in front), so a call the engine
+/// refuses at once never starts it, and never has to stop it before it
+/// is up. It then
 /// stays up while any job is queued, downloading, unpacking or committing,
 /// so a second job never needs a start of its own. On Linux there is no
 /// service: [DownloadService] with no channel does nothing.
@@ -310,21 +314,47 @@ class DownloadService {
     final channel = _channel;
     if (channel == null) return;
     _awaiting++;
-    if (!_running) {
-      _late = null;
-      _setRunning(true);
-      _lastNote = null;
-      unawaited(
-        channel
-            .start('Chart downloads')
-            .then(
-              (_) {},
-              onError: (Object e) {
-                _refuse('$e');
-              },
-            ),
-      );
-    }
+    // A new tap with no service: an end of an older service is history.
+    if (!_running) _late = null;
+    // The job list needs events: local only, no network.
+    unawaited(controller.load());
+    pending.then(
+      (id) {
+        _awaiting--;
+        final late = _late;
+        if (late != null) {
+          // The service ended while this call was in flight.
+          unawaited(_pause([id], late));
+          _evaluate();
+          return;
+        }
+        _expected.add(id);
+        if (!_running) _startService(channel);
+        _evaluate();
+      },
+      onError: (Object _) {
+        // Refused at once (no room, busy, an update on mobile data...):
+        // no job, so no service was started and none is stopped.
+        _awaiting--;
+        _evaluate();
+      },
+    );
+  }
+
+  /// Start the service for a job the engine has taken.
+  void _startService(DownloadChannel channel) {
+    _setRunning(true);
+    _lastNote = null;
+    unawaited(
+      channel
+          .start('Chart downloads')
+          .then(
+            (_) {},
+            onError: (Object e) {
+              _refuse('$e');
+            },
+          ),
+    );
     if (!_asked && askNotifications != null) {
       _asked = true;
       unawaited(
@@ -333,24 +363,6 @@ class DownloadService {
         }),
       );
     }
-    // The job list needs events: local only, no network.
-    unawaited(controller.load());
-    pending.then(
-      (id) {
-        _awaiting--;
-        final late = _late;
-        if (late != null) {
-          unawaited(_pause([id], late));
-        } else {
-          _expected.add(id);
-        }
-        _evaluate();
-      },
-      onError: (Object _) {
-        _awaiting--;
-        _evaluate();
-      },
-    );
   }
 
   List<DownloadJobDto> get _active => [

@@ -140,17 +140,50 @@ void main() {
     expect(names(), isNot(contains('start')));
   });
 
-  test('a_failed_start_stops_the_service', () async {
-    api.downloadErrors['downloadPack'] = const BridgeError(
-      kind: BridgeErrorKind.noInternet,
-      message: 'No connection',
-    );
-    await expectLater(
-      controller.start('osm-kap', 'job1', metered: false),
-      throwsA(isA<BridgeError>()),
-    );
+  test('an_instant_refusal_sends_no_start_and_no_stop', () async {
+    // A start then a stop at once could reach Android before the service
+    // went foreground, which crashes the app. The service starts only once
+    // the engine took the job.
+    for (final kind in [
+      BridgeErrorKind.meteredUpdate,
+      BridgeErrorKind.busy,
+      BridgeErrorKind.notFound,
+      BridgeErrorKind.invalidInput,
+      BridgeErrorKind.noInternet,
+    ]) {
+      api.downloadErrors['downloadPack'] = BridgeError(
+        kind: kind,
+        message: 'refused',
+      );
+      await expectLater(
+        controller.start('osm-kap', 'job1', metered: false),
+        throwsA(isA<BridgeError>()),
+      );
+      api.downloadErrors['resumeDownload'] = BridgeError(
+        kind: kind,
+        message: 'refused',
+      );
+      await expectLater(
+        controller.resume('job1', metered: false),
+        throwsA(isA<BridgeError>()),
+      );
+      await settle();
+      expect(names(), isEmpty, reason: '$kind');
+      expect(asked, 0, reason: '$kind');
+      expect(controller.moveToBack, isNull);
+    }
+  });
+
+  test('start_waits_for_the_engine_to_take_the_job', () async {
+    final answer = Completer<String>();
+    api.downloadHold = answer.future;
+    final started = controller.start('osm-kap', 'job1', metered: false);
     await settle();
-    expect(names(), ['start', 'stop']);
+    expect(names(), isEmpty);
+    answer.complete('job1');
+    await started;
+    await settle();
+    expect(names(), ['start']);
   });
 
   test('service_kept_between_queued_jobs', () async {
@@ -214,16 +247,24 @@ void main() {
   });
 
   test('timeout_also_pauses_a_job_whose_start_is_in_flight', () async {
+    // The service runs for job1; job2's Download is still being answered.
+    await controller.start('osm-kap', 'job1', metered: false);
+    api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+    await settle();
     final answer = Completer<String>();
     api.downloadHold = answer.future;
-    final started = controller.start('osm-kap', 'job1', metered: false);
+    final started = controller.start('osm-kap', 'job2', metered: false);
     await settle();
     await fromNative('timeout');
-    // Nothing is shown yet; the answer comes after the service ended.
-    answer.complete('job1');
+    // The answer comes after the service ended: job2 is paused, and the
+    // service is not started again for it.
+    calls.clear();
+    answer.complete('job2');
     await started;
     await settle();
     expect(api.downloadCalls, contains('pauseForTimeout job1'));
+    expect(api.downloadCalls, contains('pauseForTimeout job2'));
+    expect(names(), isNot(contains('start')));
   });
 
   test('timeout_pauses_a_job_made_but_not_shown_yet', () async {

@@ -65,14 +65,39 @@ class ChartDownloadService : Service() {
         @Volatile private var text = "Starting"
         @Volatile private var percent = -1
 
+        /** Guards [starting] and [stopWhenStarted]. */
+        private val lock = Any()
+
+        /**
+         * A start was asked and its [onStartCommand] has not run yet: the
+         * service may not have called startForeground. Stopping it now
+         * would make Android crash the whole process ("did not then call
+         * Service.startForeground"), and with it an armed anchor watch.
+         */
+        private var starting = false
+
+        /** [stop] came while [starting]: stop once the start has run. */
+        private var stopWhenStarted = false
+
         /** Start the service. Call only from a user action in the app. */
         fun start(context: Context, title: String) {
             this.title = title
             text = "Starting"
             percent = -1
             val intent = Intent(context, ChartDownloadService::class.java)
-            // startForegroundService: API 26 (our minSdk).
-            context.applicationContext.startForegroundService(intent)
+            synchronized(lock) {
+                starting = true
+                stopWhenStarted = false
+            }
+            try {
+                // startForegroundService: API 26 (our minSdk).
+                context.applicationContext.startForegroundService(intent)
+            } catch (e: RuntimeException) {
+                // Refused (e.g. ForegroundServiceStartNotAllowedException):
+                // no service is coming, so nothing to wait for.
+                synchronized(lock) { starting = false }
+                throw e
+            }
         }
 
         fun update(title: String, text: String, percent: Int) {
@@ -90,15 +115,40 @@ class ChartDownloadService : Service() {
          */
         @Volatile internal var refuseNextStartForTest = false
 
-        /** Debug builds only, for the device test: told "started", "refused" and "destroyed". */
+        /**
+         * Debug builds only, for the device test: told "started", "refused",
+         * "stopped-when-started" (a [stop] that waited for the start) and
+         * "destroyed".
+         */
         @Volatile internal var testEvents: ((String) -> Unit)? = null
 
+        /**
+         * Stop the service. If its start has not run yet, it stops as soon
+         * as it has gone foreground instead (see [starting]).
+         */
         fun stop(context: Context) {
+            synchronized(lock) {
+                if (starting) {
+                    stopWhenStarted = true
+                    return
+                }
+            }
             context.applicationContext.stopService(
                 Intent(context, ChartDownloadService::class.java),
             )
         }
+
+        /** The start has run: true when a [stop] waited for it. */
+        private fun startDone(): Boolean = synchronized(lock) {
+            val stop = stopWhenStarted
+            starting = false
+            stopWhenStarted = false
+            stop
+        }
     }
+
+    /** onCreate went foreground (false after a refusal). */
+    private var foreground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -127,6 +177,7 @@ class ChartDownloadService : Service() {
                 testEvents?.invoke("refused")
             },
         )
+        foreground = started
         if (started) testEvents?.invoke("started") else stopAfterRefusal(n)
     }
 
@@ -159,9 +210,29 @@ class ChartDownloadService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> listener?.invoke("action", "pause")
             ACTION_CANCEL -> listener?.invoke("action", "cancel")
+            else -> started()
         }
         // A killed service is not brought back: Dart (a person) starts it.
         return START_NOT_STICKY
+    }
+
+    /**
+     * A start from [start] has reached the service. A second start of a
+     * running service asks for startForeground again too, so it is
+     * repeated (with the notification as it is now). Then a [stop] that
+     * came meanwhile is done: the service is foreground by now, so
+     * stopping cannot crash the app.
+     */
+    private fun started() {
+        if (foreground) {
+            startForegroundGuarded(start = { goForeground(build()) }, onRefused = {})
+        }
+        if (startDone() && foreground) {
+            testEvents?.invoke("stopped-when-started")
+            // STOP_FOREGROUND_REMOVE: API 24.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     /** API 35: Android's time limit for dataSync ran out. */
@@ -183,6 +254,9 @@ class ChartDownloadService : Service() {
 
     override fun onDestroy() {
         instance = null
+        // A start that never reached onStartCommand must not hold back
+        // the next stop.
+        startDone()
         testEvents?.invoke("destroyed")
         super.onDestroy()
     }

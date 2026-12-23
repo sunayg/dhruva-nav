@@ -23,8 +23,8 @@ class DownloadsController extends ChangeNotifier {
   final DateTime Function() _now;
 
   /// Told at once when a person starts or resumes a job, with the call's
-  /// answer (the job id). The Android service starts from this and from
-  /// nothing else.
+  /// answer (the job id). The Android service starts from this, once the
+  /// answer is a job, and from nothing else.
   void Function(Future<String> id)? onUserStart;
 
   /// Set while the Android service runs: Back then moves the app to the

@@ -39,7 +39,9 @@ class ChartDownloadServiceTest {
     }
 
     @Before fun setUp() {
-        for (e in listOf("started", "refused", "destroyed")) latches[e] = CountDownLatch(1)
+        for (e in listOf("started", "refused", "stopped-when-started", "destroyed")) {
+            latches[e] = CountDownLatch(1)
+        }
         ChartDownloadService.testEvents = { e ->
             events.add(e)
             latches[e]?.countDown()
@@ -106,5 +108,40 @@ class ChartDownloadServiceTest {
         await("destroyed", 10)
         assertFalse("the service is still running", serviceRunning())
         assertEquals(listOf("started", "destroyed"), events.toList())
+    }
+
+    /**
+     * `stop` comes before the service has run startForeground: the app's
+     * start and stop, back to back on the main thread as the app's channel
+     * calls them, with nothing in between. Android would crash the process
+     * if the service were stopped before it went foreground; the service
+     * waits for its start instead, goes foreground, then stops.
+     *
+     * Through [ChartDownloadService.start] and [ChartDownloadService.stop]
+     * (what MainActivity calls), not a raw `Context.stopService`: a raw
+     * stop skips the fix and would test Android's own crash.
+     */
+    @Test fun stopBeforeStartForegroundStopsWithoutCrashing() {
+        var refused: IllegalStateException? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            try {
+                ChartDownloadService.start(context, "Chart downloads")
+            } catch (e: IllegalStateException) {
+                // The test's own set-up, not the service.
+                refused = e
+            }
+            ChartDownloadService.stop(context)
+        }
+        refused?.let { fail("Android would not let the test start the service: $it") }
+        await("destroyed", 10)
+        // Wait past Android's deadline for startForeground (10 s on recent
+        // versions; 5 s on older), bounded. A crash ends the test run
+        // here; any new event would mean the service came back.
+        CountDownLatch(1).await(15, TimeUnit.SECONDS)
+        // The process is alive: this code still runs, and the app's
+        // context still answers.
+        assertEquals(context.packageName, context.applicationContext.packageName)
+        assertFalse("the service is still running", serviceRunning())
+        assertEquals(listOf("started", "stopped-when-started", "destroyed"), events.toList())
     }
 }
