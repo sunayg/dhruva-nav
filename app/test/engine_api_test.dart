@@ -467,7 +467,14 @@ void main() {
     seed();
     expect(api.listAutoChartGroups().length, 3);
     api.chartsHereList = [
-      ChartHereDto(info: kap('/c/KAP/a.kap'), state: ChartHereStateDto.on_),
+      ChartHereDto(
+        info: kap('/c/KAP/a.kap'),
+        state: ChartHereStateDto.on_,
+        folder: '/c/KAP',
+        folderName: 'KAP',
+        onTop: false,
+        folderHoldsLast: false,
+      ),
     ];
     expect(api.chartsHere(10, 10, 5, 5, 15, 15, 8), isNotEmpty);
     expect(api.calls, contains('chartsHere 8'));
@@ -505,18 +512,23 @@ void main() {
     expect(api.takeGroupNotice(), isNull);
   });
 
-  test('session switches: on and off, all back on', () async {
+  test('switches: charts and folders on and off, folder names', () async {
     seed();
     expect(api.anyChartSwitched(), isFalse);
-    api.setChartOn('/c/KAP/a.kap', false, 1, 2);
-    expect(api.sessionOff, {'/c/KAP/a.kap'});
+    await api.setChartOn('/c/KAP/a.kap', false, 1, 2);
+    expect(api.switchedOff, {'/c/KAP/a.kap'});
     expect(api.anyChartSwitched(), isTrue);
-    api.setChartOn('/c/KAP/a.kap', true, 1, 2);
+    await api.setChartOn('/c/KAP/a.kap', true, 1, 2);
     expect(api.anyChartSwitched(), isFalse);
-    api.setChartOn('/c/own.kap', false, 1, 2);
-    api.switchAllBackOn();
-    expect(api.sessionOff, isEmpty);
+    await api.setFolderOn('/c', false, 1, 2);
+    expect(api.switchedOff, {'/c/own.kap'});
+    await api.setFolderOn('/c', true, 1, 2);
+    expect(api.switchedOff, isEmpty);
     expect(api.anyChartSwitched(), isFalse);
+    await api.renameChartFolder('/c/KAP', ' Harbour ');
+    expect(api.folderNames, {'/c/KAP': 'Harbour'});
+    await api.renameChartFolder('/c/KAP', '');
+    expect(api.folderNames, isEmpty);
     await Future<void>.delayed(Duration.zero);
     expect(kinds, isNotEmpty);
     expect(kinds, everyElement(EngineEventKind.chartsChanged));

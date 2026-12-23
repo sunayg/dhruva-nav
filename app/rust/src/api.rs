@@ -15,7 +15,7 @@ use dhruva_engine::{
     DataStoreError, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
     GroupNotice, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
     ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
-    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, Waypoint,
+    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -1471,7 +1471,8 @@ pub enum ChartHereStateDto {
     On,
     OnlyChartHere,
     NotDrawnAtThisZoom,
-    OffThisSession,
+    /// Switched off by the user (saved).
+    Off,
     HiddenInSettings,
 }
 
@@ -1479,6 +1480,14 @@ pub enum ChartHereStateDto {
 pub struct ChartHereDto {
     pub info: ChartInfoDto,
     pub state: ChartHereStateDto,
+    /// The folder the chart is in, and its name (the user's, or its own).
+    pub folder: String,
+    pub folder_name: String,
+    /// A `type=overlay` pack: drawn on top of the other charts.
+    pub on_top: bool,
+    /// The folder holds every chart on at the centre: it cannot be
+    /// switched off as a whole.
+    pub folder_holds_last: bool,
 }
 
 impl From<ChartHere> for ChartHereDto {
@@ -1489,10 +1498,91 @@ impl From<ChartHere> for ChartHereDto {
                 ChartHereState::On => ChartHereStateDto::On,
                 ChartHereState::OnlyChartHere => ChartHereStateDto::OnlyChartHere,
                 ChartHereState::NotDrawnAtThisZoom => ChartHereStateDto::NotDrawnAtThisZoom,
-                ChartHereState::OffThisSession => ChartHereStateDto::OffThisSession,
+                ChartHereState::Off => ChartHereStateDto::Off,
                 ChartHereState::HiddenInSettings => ChartHereStateDto::HiddenInSettings,
             },
+            folder: c.folder.to_string_lossy().into_owned(),
+            folder_name: c.folder_name,
+            on_top: c.on_top,
+            folder_holds_last: c.folder_holds_last,
         }
+    }
+}
+
+/// Why the map may show no chart at a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewCoverageKind {
+    /// A chart that is on draws there.
+    Shown,
+    /// Charts cover the point but draw only from `zoom` in.
+    ZoomIn,
+    /// Only charts the user switched off cover the point.
+    Off,
+    /// No chart of the active group covers the point.
+    Nothing,
+}
+
+/// A chart folder and its name.
+#[derive(Debug, Clone)]
+pub struct ChartFolderDto {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewCoverageDto {
+    pub kind: ViewCoverageKind,
+    /// For `ZoomIn`: the first zoom a chart draws at, the folder of that
+    /// chart, and the area its charts that are on span. Else 0, empty.
+    pub zoom: u8,
+    pub folder: Option<ChartFolderDto>,
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+    /// For `Off`: the folders of the charts switched off here.
+    pub off_folders: Vec<ChartFolderDto>,
+}
+
+impl From<ViewCoverage> for ViewCoverageDto {
+    fn from(v: ViewCoverage) -> Self {
+        let mut dto = ViewCoverageDto {
+            kind: ViewCoverageKind::Shown,
+            zoom: 0,
+            folder: None,
+            south: 0.0,
+            west: 0.0,
+            north: 0.0,
+            east: 0.0,
+            off_folders: Vec::new(),
+        };
+        let folder = |p: std::path::PathBuf, name: String| ChartFolderDto {
+            path: p.to_string_lossy().into_owned(),
+            name,
+        };
+        match v {
+            ViewCoverage::Shown => {}
+            ViewCoverage::ZoomIn {
+                zoom,
+                folder: f,
+                folder_name,
+                bounds,
+            } => {
+                dto.kind = ViewCoverageKind::ZoomIn;
+                dto.zoom = zoom;
+                dto.folder = Some(folder(f, folder_name));
+                dto.south = bounds.south;
+                dto.west = bounds.west;
+                dto.north = bounds.north;
+                dto.east = bounds.east;
+            }
+            ViewCoverage::Off { folders } => {
+                dto.kind = ViewCoverageKind::Off;
+                dto.off_folders = folders.into_iter().map(|(p, n)| folder(p, n)).collect();
+            }
+            ViewCoverage::Nothing => dto.kind = ViewCoverageKind::Nothing,
+        }
+        dto
     }
 }
 
@@ -1794,9 +1884,8 @@ impl DhruvaEngine {
         self.engine.take_group_notice().map(Into::into)
     }
 
-    /// Switch a chart on or off until the app closes. `lat`/`lon` is the
-    /// map centre.
-    #[frb(sync)]
+    /// Switch a chart on or off, saved. `lat`/`lon` is the map centre.
+    /// Not sync: it writes the data file.
     pub fn set_chart_on(
         &self,
         path: String,
@@ -1809,9 +1898,25 @@ impl DhruvaEngine {
             .set_chart_on(std::path::Path::new(&path), on, LatLon { lat, lon })?)
     }
 
-    #[frb(sync)]
-    pub fn switch_all_back_on(&self) {
-        self.engine.switch_all_back_on();
+    /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
+    /// map centre.
+    pub fn set_folder_on(
+        &self,
+        folder: String,
+        on: bool,
+        lat: f64,
+        lon: f64,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .set_folder_on(std::path::Path::new(&folder), on, LatLon { lat, lon })?)
+    }
+
+    /// Name a chart folder, saved; a blank name goes back to its own.
+    pub fn rename_chart_folder(&self, folder: String, name: String) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .rename_chart_folder(std::path::Path::new(&folder), &name)?)
     }
 
     #[frb(sync)]
@@ -1877,6 +1982,12 @@ impl DhruvaEngine {
     /// covering the point; an unknown id covers nothing.
     pub fn group_covers(&self, id: Option<String>, lat: f64, lon: f64) -> bool {
         self.engine.group_covers(id.as_deref(), LatLon { lat, lon })
+    }
+
+    /// Why the map may show no chart at the point, at tile zoom `z`, in the
+    /// active group.
+    pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
+        self.engine.view_coverage(LatLon { lat, lon }, z).into()
     }
 
     // Position.
@@ -3055,11 +3166,6 @@ mod tests {
         call!("list_auto_chart_groups", e.list_auto_chart_groups());
         call!("auto_chart_groups_on", e.auto_chart_groups_on());
         call!("take_group_notice", e.take_group_notice());
-        call!(
-            "set_chart_on",
-            e.set_chart_on("/no/such/chart".into(), true, 10.0, 20.0)
-        );
-        call!("switch_all_back_on", e.switch_all_back_on());
         call!("any_chart_switched", e.any_chart_switched());
         call!(
             "charts_here",

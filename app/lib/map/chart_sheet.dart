@@ -15,10 +15,11 @@ import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
 
 /// The one sheet for what the chart shows, opened from the group button:
-/// the groups, the overlays and the charts here. Pops with the chosen
-/// group's id, [allChartsChoice], or null. Chart switches in it last until
-/// the app closes. [centre], [bounds] and [zoom] are the map view when it
-/// opened; "Charts here" is read for that view only.
+/// the groups, the layers (tides) and the charts here, one row per chart
+/// folder. Pops with the chosen group's id, [allChartsChoice], or null.
+/// Chart and folder switches and folder names are saved. [centre],
+/// [bounds] and [zoom] are the map view when it opened; "Charts here" is
+/// read for that view only.
 Future<String?> showChartSheet(
   BuildContext context, {
   required EngineApi api,
@@ -71,7 +72,9 @@ class _ChartSheetState extends State<_ChartSheet> {
   List<ChartGroupDto> _groups = const [];
   List<ChartGroupDto> _auto = const [];
   List<ChartHereDto> _here = const [];
-  bool _anySwitched = false;
+
+  /// The folder whose charts are shown, or null for the folder list.
+  String? _folder;
   final _covers = <String?, bool>{};
   late final StreamSubscription<EngineEventDto> _sub;
 
@@ -98,7 +101,6 @@ class _ChartSheetState extends State<_ChartSheet> {
     final api = widget.api;
     try {
       _auto = api.listAutoChartGroups();
-      _anySwitched = api.anyChartSwitched();
       final b = widget.bounds;
       _here = api.chartsHere(
         widget.centre.latitude,
@@ -151,9 +153,10 @@ class _ChartSheetState extends State<_ChartSheet> {
 
   bool _covered(String? id) => _covers[id] ?? true;
 
-  void _toggle(String path, bool on) {
+  /// Not on the UI isolate: an overlay pack's switch is saved.
+  Future<void> _toggle(String path, bool on) async {
     try {
-      widget.api.setChartOn(
+      await widget.api.setChartOn(
         path,
         on,
         widget.centre.latitude,
@@ -162,16 +165,35 @@ class _ChartSheetState extends State<_ChartSheet> {
     } on BridgeError {
       // Show what the engine has.
     }
-    setState(_read);
+    if (mounted) setState(_read);
   }
 
-  void _allBack() {
+  Future<void> _toggleFolder(String folder, bool on) async {
     try {
-      widget.api.switchAllBackOn();
+      await widget.api.setFolderOn(
+        folder,
+        on,
+        widget.centre.latitude,
+        widget.centre.longitude,
+      );
     } on BridgeError {
       // Show what the engine has.
     }
-    setState(_read);
+    if (mounted) setState(_read);
+  }
+
+  Future<void> _rename(String folder, String name) async {
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (context) => _RenameDialog(name: name),
+    );
+    if (newName == null) return;
+    try {
+      await widget.api.renameChartFolder(folder, newName);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    if (mounted) setState(_read);
   }
 
   static String _kind(ChartKindDto k) => switch (k) {
@@ -185,9 +207,101 @@ class _ChartSheetState extends State<_ChartSheet> {
     ChartHereStateDto.on_ => null,
     ChartHereStateDto.onlyChartHere => 'Only chart here',
     ChartHereStateDto.notDrawnAtThisZoom => 'Not drawn at this zoom',
-    ChartHereStateDto.offThisSession => 'Switched off',
+    ChartHereStateDto.off => 'Switched off',
     ChartHereStateDto.hiddenInSettings => 'Hidden in Settings',
   };
+
+  static bool _isOn(ChartHereDto c) =>
+      c.state != ChartHereStateDto.off &&
+      c.state != ChartHereStateDto.hiddenInSettings;
+
+  /// One folder in "Charts here": its name, how many charts, the most
+  /// detailed scale, one switch for all of them, and › to its charts.
+  Widget _folderRow(String folder, List<ChartHereDto> charts) {
+    final scale = charts
+        .map((c) => c.info.scale)
+        .reduce((a, b) => a < b ? a : b);
+    final n = charts.length;
+    final onTop = charts.every((c) => c.onTop);
+    final switchable = charts
+        .where((c) => c.state != ChartHereStateDto.hiddenInSettings)
+        .toList();
+    final on = switchable.any(_isOn);
+    // Off would take away every chart on at the centre (the engine says
+    // which folder holds them all).
+    final locked = charts.any(
+      (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
+    );
+    return ListTile(
+      key: Key('folderRow_$folder'),
+      title: Text(charts.first.folderName),
+      subtitle: Text(
+        '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
+        '${onTop ? ' · on top' : ''}'
+        '${on && locked ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
+      ),
+      onTap: () => setState(() => _folder = folder),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Switch(
+            key: Key('folderSwitch_$folder'),
+            value: on,
+            onChanged: switchable.isEmpty || (on && locked)
+                ? null
+                : (v) => _toggleFolder(folder, v),
+          ),
+          const Icon(Icons.chevron_right),
+        ],
+      ),
+    );
+  }
+
+  /// One folder opened: back, its name with Rename, then its charts.
+  List<Widget Function(BuildContext)> _folderRows(List<ChartHereDto> charts) {
+    final folder = charts.first.folder;
+    final name = charts.first.folderName;
+    return [
+      (context) => ListTile(
+        key: const Key('folderBack'),
+        leading: const Icon(Icons.arrow_back),
+        title: Text(name),
+        onTap: () => setState(() => _folder = null),
+        trailing: IconButton(
+          key: const Key('folderRename'),
+          tooltip: 'Rename folder',
+          icon: const Icon(Icons.edit),
+          onPressed: () => _rename(folder, name),
+        ),
+      ),
+      for (final c in charts)
+        (context) {
+          final state = _stateText(c.state);
+          final hidden = c.state == ChartHereStateDto.hiddenInSettings;
+          final subtitle =
+              '${_kind(c.info.kind)} · 1:${c.info.scale}'
+              '${c.onTop ? ' · on top' : ''}'
+              '${state == null ? '' : ' · $state'}';
+          final title = Text(c.info.path.split('/').last);
+          if (hidden) {
+            return ListTile(
+              key: Key('chartRow_${c.info.path}'),
+              title: title,
+              subtitle: Text(subtitle),
+            );
+          }
+          return SwitchListTile(
+            key: Key('chartRow_${c.info.path}'),
+            title: title,
+            subtitle: Text(subtitle),
+            value: c.state != ChartHereStateDto.off,
+            onChanged: c.state == ChartHereStateDto.onlyChartHere
+                ? null
+                : (on) => _toggle(c.info.path, on),
+          );
+        },
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -239,7 +353,7 @@ class _ChartSheetState extends State<_ChartSheet> {
         rows.add((_) => groupItem(g.id, g.name, n));
       }
     }
-    rows.add((_) => heading('Overlays'));
+    rows.add((_) => heading('Layers'));
     rows.add(
       (_) => ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
@@ -247,44 +361,18 @@ class _ChartSheetState extends State<_ChartSheet> {
       ),
     );
     rows.add((_) => heading('Charts here'));
-    if (_anySwitched) {
-      rows.add(
-        (_) => ListTile(
-          key: const Key('switchAllBackOn'),
-          minTileHeight: sizes.sheetRow,
-          leading: const Icon(Icons.restart_alt),
-          title: const Text('Switch all back on'),
-          onTap: _allBack,
-        ),
-      );
-    }
+    final folders = <String, List<ChartHereDto>>{};
     for (final c in _here) {
-      rows.add((_) {
-        final state = _stateText(c.state);
-        final hidden = c.state == ChartHereStateDto.hiddenInSettings;
-        final subtitle =
-            '${_kind(c.info.kind)} · 1:${c.info.scale}'
-            '${state == null ? '' : ' · $state'}';
-        if (hidden) {
-          return ListTile(
-            key: Key('chartRow_${c.info.path}'),
-            minTileHeight: sizes.sheetRow,
-            title: Text(c.info.name),
-            subtitle: Text(subtitle),
-          );
-        }
-        return SwitchListTile(
-          key: Key('chartRow_${c.info.path}'),
-          title: Text(c.info.name),
-          subtitle: Text(subtitle),
-          value: c.state != ChartHereStateDto.offThisSession,
-          onChanged: c.state == ChartHereStateDto.onlyChartHere
-              ? null
-              : (on) => _toggle(c.info.path, on),
-        );
-      });
+      folders.putIfAbsent(c.folder, () => []).add(c);
     }
-
+    final open = _folder == null ? null : folders[_folder];
+    if (open != null) {
+      rows.addAll(_folderRows(open));
+    } else {
+      for (final e in folders.entries) {
+        rows.add((_) => _folderRow(e.key, e.value));
+      }
+    }
     return SafeArea(
       child: ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
@@ -295,6 +383,57 @@ class _ChartSheetState extends State<_ChartSheet> {
           itemBuilder: (context, i) => rows[i](context),
         ),
       ),
+    );
+  }
+}
+
+/// Asks for a folder's new name; pops with it, or null.
+class _RenameDialog extends StatefulWidget {
+  const _RenameDialog({required this.name});
+
+  final String name;
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final _controller = TextEditingController(text: widget.name);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final style = TextButton.styleFrom(
+      minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+    );
+    return AlertDialog(
+      title: const Text('Rename folder'),
+      content: TextField(
+        key: const Key('folderNameField'),
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Name'),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        TextButton(
+          style: style,
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: const Key('folderNameSave'),
+          style: style,
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

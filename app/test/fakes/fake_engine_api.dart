@@ -348,11 +348,18 @@ class FakeEngineApi extends EngineApi {
   /// What [takeGroupNotice] gives next (once).
   GroupNoticeDto? notice;
 
-  /// Paths switched off for this session.
-  final sessionOff = <String>{};
+  /// Paths switched off (saved in the real engine).
+  final switchedOff = <String>{};
+
+  /// Every [setFolderOn] call (folder, on), and the folder names given.
+  final folderCalls = <(String, bool)>[];
+  final folderNames = <String, String>{};
+
+  /// When set, the next [setFolderOn] or [renameChartFolder] throws it.
+  BridgeError? failFolder;
   List<ChartHereDto> chartsHereList = [];
 
-  /// Forces [anyChartSwitched] on, besides [sessionOff].
+  /// Forces [anyChartSwitched] on, besides [switchedOff].
   bool anySwitched = false;
   bool overlayPacksOnValue = false;
 
@@ -403,25 +410,59 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  void setChartOn(String path, bool on, double lat, double lon) {
+  Future<void> setChartOn(String path, bool on, double lat, double lon) async {
     final p = _norm(path);
     if (on) {
-      sessionOff.remove(p);
+      switchedOff.remove(p);
     } else {
-      sessionOff.add(p);
+      switchedOff.add(p);
     }
     _chartsChanged();
   }
 
   @override
-  void switchAllBackOn() {
-    sessionOff.clear();
-    anySwitched = false;
+  Future<void> setFolderOn(
+    String folder,
+    bool on,
+    double lat,
+    double lon,
+  ) async {
+    final fail = failFolder;
+    if (fail != null) {
+      failFolder = null;
+      throw fail;
+    }
+    folderCalls.add((folder, on));
+    final paths = {
+      for (final c in chartList) _norm(c.path),
+      for (final c in chartsHereList) _norm(c.info.path),
+    }.where((p) => p.substring(0, p.lastIndexOf('/')) == folder);
+    if (on) {
+      switchedOff.removeAll(paths);
+      coverage = null;
+    } else {
+      switchedOff.addAll(paths);
+    }
     _chartsChanged();
   }
 
   @override
-  bool anyChartSwitched() => anySwitched || sessionOff.isNotEmpty;
+  Future<void> renameChartFolder(String folder, String name) async {
+    final fail = failFolder;
+    if (fail != null) {
+      failFolder = null;
+      throw fail;
+    }
+    if (name.trim().isEmpty) {
+      folderNames.remove(folder);
+    } else {
+      folderNames[folder] = name.trim();
+    }
+    _chartsChanged();
+  }
+
+  @override
+  bool anyChartSwitched() => anySwitched || switchedOff.isNotEmpty;
 
   @override
   List<ChartHereDto> chartsHere(
@@ -499,6 +540,22 @@ class FakeEngineApi extends EngineApi {
           lon >= c.west &&
           lon <= c.east;
     });
+  }
+
+  /// What [viewCoverage] answers; when null, shown or nothing from
+  /// [groupCovers] of the active group. Every request is kept (lat, lon, z).
+  ViewCoverageDto? coverage;
+  final coverageRequests = <(double, double, int)>[];
+
+  @override
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) async {
+    coverageRequests.add((lat, lon, z));
+    final set = coverage;
+    if (set != null) return set;
+    final covered = await groupCovers(activeGroup, lat, lon);
+    return coverageOf(
+      covered ? ViewCoverageKind.shown : ViewCoverageKind.nothing,
+    );
   }
 
   @override
@@ -1466,3 +1523,24 @@ class FakeEngineApi extends EngineApi {
     return tideDay;
   }
 }
+
+/// A [ViewCoverageDto] of [kind], with the rest empty unless given.
+ViewCoverageDto coverageOf(
+  ViewCoverageKind kind, {
+  int zoom = 0,
+  ChartFolderDto? folder,
+  double south = 0,
+  double west = 0,
+  double north = 0,
+  double east = 0,
+  List<ChartFolderDto> offFolders = const [],
+}) => ViewCoverageDto(
+  kind: kind,
+  zoom: zoom,
+  folder: folder,
+  south: south,
+  west: west,
+  north: north,
+  east: east,
+  offFolders: offFolders,
+);

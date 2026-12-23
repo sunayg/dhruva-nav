@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -252,6 +252,12 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void removeTideSource({required String key});
 
+  /// Name a chart folder, saved; a blank name goes back to its own.
+  Future<void> renameChartFolder({
+    required String folder,
+    required String name,
+  });
+
   /// PNG of the `type=overlay` packs for one tile, or null when none
   /// covers it. Async, like `render_tile`.
   Future<Uint8List?> renderOverlayTile({
@@ -322,9 +328,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   Future<void> setChartHidden({required String path, required bool hidden});
 
-  /// Switch a chart on or off until the app closes. `lat`/`lon` is the
-  /// map centre.
-  void setChartOn({
+  /// Switch a chart on or off, saved. `lat`/`lon` is the map centre.
+  /// Not sync: it writes the data file.
+  Future<void> setChartOn({
     required String path,
     required bool on_,
     required double lat,
@@ -336,6 +342,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String key,
     required double eastM,
     required double northM,
+  });
+
+  /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
+  /// map centre.
+  Future<void> setFolderOn({
+    required String folder,
+    required bool on_,
+    required double lat,
+    required double lon,
   });
 
   /// `Some`: a manual value, east positive, within 180 degrees
@@ -363,8 +378,6 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<String> startTrack({required String name});
 
   void stopTrack();
-
-  void switchAllBackOn();
 
   /// A one-off notice about the data file (a missing file was replaced).
   String? takeDataNotice();
@@ -413,6 +426,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required int x,
     required int y,
     required double pxPerMm,
+  });
+
+  /// Why the map may show no chart at the point, at tile zoom `z`, in the
+  /// active group.
+  Future<ViewCoverageDto> viewCoverage({
+    required double lat,
+    required double lon,
+    required int z,
   });
 }
 
@@ -608,6 +629,25 @@ class ChartErrorDto {
           message == other.message;
 }
 
+/// A chart folder and its name.
+class ChartFolderDto {
+  final String path;
+  final String name;
+
+  const ChartFolderDto({required this.path, required this.name});
+
+  @override
+  int get hashCode => path.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartFolderDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          name == other.name;
+}
+
 class ChartGroupDto {
   final String id;
   final String name;
@@ -636,10 +676,34 @@ class ChartHereDto {
   final ChartInfoDto info;
   final ChartHereStateDto state;
 
-  const ChartHereDto({required this.info, required this.state});
+  /// The folder the chart is in, and its name (the user's, or its own).
+  final String folder;
+  final String folderName;
+
+  /// A `type=overlay` pack: drawn on top of the other charts.
+  final bool onTop;
+
+  /// The folder holds every chart on at the centre: it cannot be
+  /// switched off as a whole.
+  final bool folderHoldsLast;
+
+  const ChartHereDto({
+    required this.info,
+    required this.state,
+    required this.folder,
+    required this.folderName,
+    required this.onTop,
+    required this.folderHoldsLast,
+  });
 
   @override
-  int get hashCode => info.hashCode ^ state.hashCode;
+  int get hashCode =>
+      info.hashCode ^
+      state.hashCode ^
+      folder.hashCode ^
+      folderName.hashCode ^
+      onTop.hashCode ^
+      folderHoldsLast.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -647,7 +711,11 @@ class ChartHereDto {
       other is ChartHereDto &&
           runtimeType == other.runtimeType &&
           info == other.info &&
-          state == other.state;
+          state == other.state &&
+          folder == other.folder &&
+          folderName == other.folderName &&
+          onTop == other.onTop &&
+          folderHoldsLast == other.folderHoldsLast;
 }
 
 /// How a chart stands in the "Charts here" list.
@@ -655,7 +723,9 @@ enum ChartHereStateDto {
   on_,
   onlyChartHere,
   notDrawnAtThisZoom,
-  offThisSession,
+
+  /// Switched off by the user (saved).
+  off,
   hiddenInSettings,
 }
 
@@ -2322,6 +2392,73 @@ class VariationDto {
           expired == other.expired &&
           dateSuspect == other.dateSuspect &&
           modelName == other.modelName;
+}
+
+class ViewCoverageDto {
+  final ViewCoverageKind kind;
+
+  /// For `ZoomIn`: the first zoom a chart draws at, the folder of that
+  /// chart, and the area its charts that are on span. Else 0, empty.
+  final int zoom;
+  final ChartFolderDto? folder;
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+
+  /// For `Off`: the folders of the charts switched off here.
+  final List<ChartFolderDto> offFolders;
+
+  const ViewCoverageDto({
+    required this.kind,
+    required this.zoom,
+    this.folder,
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+    required this.offFolders,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      zoom.hashCode ^
+      folder.hashCode ^
+      south.hashCode ^
+      west.hashCode ^
+      north.hashCode ^
+      east.hashCode ^
+      offFolders.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ViewCoverageDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          zoom == other.zoom &&
+          folder == other.folder &&
+          south == other.south &&
+          west == other.west &&
+          north == other.north &&
+          east == other.east &&
+          offFolders == other.offFolders;
+}
+
+/// Why the map may show no chart at a point.
+enum ViewCoverageKind {
+  /// A chart that is on draws there.
+  shown,
+
+  /// Charts cover the point but draw only from `zoom` in.
+  zoomIn,
+
+  /// Only charts the user switched off cover the point.
+  off,
+
+  /// No chart of the active group covers the point.
+  nothing,
 }
 
 class WaypointDto {
