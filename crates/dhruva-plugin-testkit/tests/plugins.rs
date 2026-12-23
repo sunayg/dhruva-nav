@@ -314,9 +314,9 @@ fn a_guest_asking_for_a_mask_and_the_safety_depth() {
     // 4 columns (lon 4.0 to 6.0) and 2 rows (north row lat 60.0 to 60.5, south
     // row 59.5 to 60.0). The island is at lon 4.9 to 5.1, lat 59.95 to 60.05:
     // it touches the second and third columns in both rows, so those four
-    // cells are `check` (2) and the rest are `open` (0).
+    // cells are `check` (0) and the rest are `open` (2).
     let t = text(kit.command("mask", &args).unwrap());
-    assert_eq!(t, "4x2 0220/0220", "{t}");
+    assert_eq!(t, "4x2 2002/2002", "{t}");
 }
 
 struct ChartSetHolder(dhruva_plugin_testkit::ChartSet);

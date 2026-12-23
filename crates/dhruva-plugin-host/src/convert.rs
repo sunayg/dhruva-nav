@@ -91,7 +91,7 @@ unit_enum!(
         HeightM,
         RainMmH,
         Percent,
-        SpeedMs,
+        SpeedMps,
         TimeUtc,
         DurationMin,
         VolumeL,
@@ -225,7 +225,6 @@ impl From<p::UiAction> for w::UiAction {
             p::UiAction::SetText(t) => w::UiAction::SetText(t),
             p::UiAction::SetDateTime(ms) => w::UiAction::SetDateTime(ms),
             p::UiAction::SetPosition(l) => w::UiAction::SetPosition(l.into()),
-            p::UiAction::SetFile(n) => w::UiAction::SetFile(n),
             p::UiAction::SetArea(b) => w::UiAction::SetArea(b.into()),
         }
     }

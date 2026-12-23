@@ -269,7 +269,9 @@ The main limits:
   of the path, each place judged by the finest chart covering it; a place
   no vector chart with depths covers makes the answer at best `unknown`.
   Land only in the world map gets a berth of max(2 nm, your clearance). A
-  path wholly through `open` mask cells checks `clear`.
+  path wholly through `open` mask cells checks `clear`. The cell numbers
+  are `check` 0, `land` 1, `open` 2, `open-uncharted` 3: a zeroed byte is
+  the cautious `check`.
 - In both: a number that is NaN, infinite or out of range is
   `invalid-input`.
 
@@ -294,8 +296,8 @@ routes_read = "Reads the mark you name in the settings."
 
 Rules the installer checks:
 
-- `id`: reverse-DNS, lower case (`org.example.name`). `org.dhruva.*` and the
-  names of built-in plugins belong to the project. A package that uses
+- `id`: reverse-DNS, lower case (`org.example.name`). `org.dhruva`, `org.dhruvanav` and
+  everything under them, and the names of built-in plugins belong to the project. A package that uses
   one installs only when it is signed by one of the project's own keys
   (shipped inside Dhruva; a key can be revoked). Any other signer, or no
   signature, is refused: "This name is kept for Dhruva's own plugins."

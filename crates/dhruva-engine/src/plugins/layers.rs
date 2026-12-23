@@ -66,8 +66,8 @@ use dhruva_plugin_protocol::{
 };
 use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use dhruva_s52::{
-    CacheKey, DrawListCache, LOGICAL_PX_PER_MM, MAX_FILL_VERTICES, fill_ring, tile_clip_line,
-    tile_clip_ring,
+    CacheKey, DrawListCache, LOGICAL_PX_PER_MM, Library, MAX_FILL_VERTICES, fill_ring,
+    tile_clip_line, tile_clip_ring,
 };
 
 use super::lock;
@@ -211,7 +211,7 @@ fn clean_label(l: Option<String>) -> Option<String> {
 /// The feature as the engine keeps it, or `None` if it cannot be drawn: a
 /// number that is not finite, a position off the globe, a shape with too
 /// few points. Text is plain and cut short.
-fn clean_feature(mut f: Feature) -> Option<Feature> {
+fn clean_feature(mut f: Feature, fallbacks: &AtomicU64) -> Option<Feature> {
     f.id = f.id.map(|s| clip_text(&s, MAX_LABEL_CHARS));
     f.details = f.details.map(|s| clip_text(&s, MAX_DETAILS_CHARS));
     match &mut f.geometry {
@@ -219,12 +219,21 @@ fn clean_feature(mut f: Feature) -> Option<Feature> {
             at,
             rotation_deg,
             label,
-            ..
+            symbol,
         } => {
             if !good_pos(at) || !rotation_deg.is_finite() {
                 return None;
             }
             *label = clean_label(label.take());
+            // An S-52 symbol is looked up by name now, so a stored feature
+            // holds only a name the library knows. An unknown one is a dot
+            // (counted): a library update must never stop a layer.
+            if let Symbol::S52(name) = symbol
+                && !known_s52_name(name)
+            {
+                *symbol = Symbol::Plugin(PluginSymbol::Dot);
+                fallbacks.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Geometry::Polyline {
             points,
@@ -284,9 +293,16 @@ const TIMED_EXTRA_BYTES: usize = size_of::<TimeRange>() + 2 * size_of::<i64>();
 /// cannot be drawn, or whose range is backwards or outside 1970 to 9999, is
 /// left out (with its range) and counted. `times` is empty or has one
 /// range for each feature.
+/// Whether the S-52 library has a symbol of this name. A name is at most 8
+/// ASCII characters, so anything else is unknown without a lookup.
+fn known_s52_name(name: &str) -> bool {
+    name.len() <= 8 && name.is_ascii() && Library::builtin().symbol(name).is_some()
+}
+
 fn clean_all(
     features: Vec<Feature>,
     times: Vec<TimeRange>,
+    fallbacks: &AtomicU64,
 ) -> (Vec<Feature>, Vec<TimeRange>, u32, usize) {
     let total = features.len();
     let timed = !times.is_empty();
@@ -295,11 +311,14 @@ fn clean_all(
             .into_iter()
             .zip(times)
             .filter(|(_, t)| check_time_range(t).is_ok())
-            .filter_map(|(f, t)| clean_feature(f).map(|f| (f, t)))
+            .filter_map(|(f, t)| clean_feature(f, fallbacks).map(|f| (f, t)))
             .unzip()
     } else {
         (
-            features.into_iter().filter_map(clean_feature).collect(),
+            features
+                .into_iter()
+                .filter_map(|f| clean_feature(f, fallbacks))
+                .collect(),
             Vec::new(),
         )
     };
@@ -520,6 +539,11 @@ impl Layers {
         )
     }
 
+    /// S-52 symbols whose name the library does not know, drawn as a dot.
+    pub fn symbol_fallbacks(&self) -> u64 {
+        self.hooks.symbol_fallbacks.load(Ordering::Relaxed)
+    }
+
     pub fn fills_skipped(&self) -> u64 {
         self.hooks.fills_skipped.load(Ordering::Relaxed)
     }
@@ -736,7 +760,8 @@ impl Layers {
             .saturating_add(postcard::experimental::serialized_size(&times).unwrap_or(usize::MAX));
         let received = features.len();
         let timed = !times.is_empty();
-        let (kept, kept_times, dropped, mem) = clean_all(features, times);
+        let (kept, kept_times, dropped, mem) =
+            clean_all(features, times, &self.hooks.symbol_fallbacks);
         let mixed = {
             let st = g
                 .slots
@@ -869,7 +894,8 @@ impl Layers {
         // data, committed on their own (a held `set` replayed at `Loaded`
         // must not take what came after it).
         let received = features.len();
-        let (kept, kept_times, dropped, _) = clean_all(features, times);
+        let (kept, kept_times, dropped, _) =
+            clean_all(features, times, &self.hooks.symbol_fallbacks);
         self.finish(&mut g, &key, kept, kept_times, dropped, received, now)
     }
 
@@ -1545,6 +1571,8 @@ struct Hooks {
     delay_us: Arc<AtomicU64>,
     /// Polygons drawn as an outline for want of time to fill them.
     fills_skipped: Arc<AtomicU64>,
+    /// S-52 symbols with a name the library does not know (drawn as dots).
+    symbol_fallbacks: Arc<AtomicU64>,
     /// Layer versions alive (made and not yet dropped), and `Prepared`s made.
     alive: Arc<AtomicUsize>,
     prepared: Arc<AtomicUsize>,
@@ -1858,7 +1886,7 @@ fn draw_feature(
                 if !in_tile(u) {
                     continue;
                 }
-                symbol_items(*symbol, u, *rotation_deg, colour, c, items);
+                symbol_items(symbol, u, *rotation_deg, colour, c, items);
                 if let Some(l) = label {
                     labels.push(label_item(l, u, colour, SYMBOL_MM / 2.0 * c.ppm + 2.0, 3));
                 }
@@ -1895,7 +1923,7 @@ fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) 
 /// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
 /// clockwise. The plugin set is drawn at 6 mm from lines and triangles.
 fn symbol_items(
-    sym: Symbol,
+    sym: &Symbol,
     at: [f64; 2],
     rot_deg: f32,
     colour: u16,
@@ -1903,15 +1931,19 @@ fn symbol_items(
     out: &mut Vec<DrawItem>,
 ) {
     let plugin = match sym {
-        Symbol::S52(id) => {
-            out.push(DrawItem::Symbol {
-                id,
-                at: [at[0] as f32, at[1] as f32],
-                rotation_deg: rot_deg,
-            });
+        Symbol::S52(name) => {
+            // Known by name (checked when the layer was taken in); a miss
+            // here cannot happen, and draws nothing.
+            if let Some(def) = Library::builtin().symbol(name) {
+                out.push(DrawItem::Symbol {
+                    id: def.id,
+                    at: [at[0] as f32, at[1] as f32],
+                    rotation_deg: rot_deg,
+                });
+            }
             return;
         }
-        Symbol::Plugin(p) => p,
+        Symbol::Plugin(p) => *p,
     };
     let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
     let (s, co) = f64::from(rot_deg).to_radians().sin_cos();

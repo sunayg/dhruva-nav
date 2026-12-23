@@ -2,7 +2,8 @@
 
 /// Types shared by the host interfaces and the guest. Each one mirrors a
 /// type of `dhruva-plugin-protocol` with the same meaning. Units are in the
-/// names: `-nm`, `-kn`, `-deg` (true), `-m`, `-ms` (UTC).
+/// names: `-nm`, `-kn`, `-deg` (true), `-m`, `-mps` (metres a second), `-ms`
+/// (milliseconds, UTC when a time).
 @since(version = 0.1.0)
 interface types {
     record lat-lon {
@@ -337,8 +338,11 @@ interface types {
 
     variant symbol {
         plugin(plugin-symbol),
-        /// An S-52 symbol number.
-        s52(u16),
+        /// An S-52 symbol by its name (at most 8 ASCII characters, for
+        /// example `BOYCAN01`), as in the S-52 presentation library. The
+        /// engine looks the name up. A name it does not know is drawn as a
+        /// `dot` instead and counted; it is no fault of the plugin.
+        s52(string),
     }
 
     enum line-style {
@@ -421,7 +425,7 @@ interface types {
         rain-mm-h,
         percent,
         /// Metres a second. The app shows it in the user's speed unit.
-        speed-ms,
+        speed-mps,
         /// An instant (UTC ms since 1970), shown as a time of day in the
         /// user's zone.
         time-utc,
@@ -622,9 +626,6 @@ interface types {
         set-text(string),
         set-date-time(s64),
         set-position(lat-lon),
-        /// The person picked a file for a `file` node. The plugin then asks
-        /// for it with `files.pick-file`.
-        set-file(string),
         /// The person drew or typed a box for an `area` node.
         set-area(geo-box),
     }

@@ -840,7 +840,8 @@ pub enum Signature {
 /// Handles the `Ed` and prehashed `ED` (BLAKE2b-512) algorithms and checks
 /// the signature over the trusted comment too.
 ///
-/// A package with a reserved id (`org.dhruva.*`) or the name of a built-in
+/// A package with a reserved id (`org.dhruva`, `org.dhruva.*`, `org.dhruvanav`
+/// or `org.dhruvanav.*`) or the name of a built-in
 /// plugin is accepted only when the valid signature is by one of the
 /// project keys the app ships ([`ProjectKeys::shipped`]); any other signer,
 /// a revoked project key, or no signature is [`PackageError::ReservedId`].
@@ -852,7 +853,7 @@ pub fn verify(pkg: &Package) -> Result<Signature, PackageError> {
 pub fn verify_with(pkg: &Package, keys: &ProjectKeys) -> Result<Signature, PackageError> {
     let sig = check_signature(pkg)?;
     let m = &pkg.manifest;
-    let reserved_id = m.id.starts_with("org.dhruva.");
+    let reserved_id = is_reserved_id(&m.id);
     if is_reserved(m) {
         let by_project = matches!(sig, Signature::Signed { key } if keys.is_active(&key));
         if !by_project {
@@ -866,9 +867,20 @@ pub fn verify_with(pkg: &Package, keys: &ProjectKeys) -> Result<Signature, Packa
     Ok(sig)
 }
 
+/// Is this id in a namespace kept for the project: `org.dhruva` or
+/// `org.dhruvanav`, or anything under either?
+fn is_reserved_id(id: &str) -> bool {
+    ["org.dhruva", "org.dhruvanav"].iter().any(|root| {
+        id == *root
+            || id
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
 /// Does this manifest use an id or a name kept for the project?
 pub fn is_reserved(m: &Manifest) -> bool {
-    m.id.starts_with("org.dhruva.") || is_reserved_name(&m.name)
+    is_reserved_id(&m.id) || is_reserved_name(&m.name)
 }
 
 /// [`trust`], with one rule more: for a reserved id, any active project

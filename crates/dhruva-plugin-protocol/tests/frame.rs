@@ -847,7 +847,7 @@ fn every_new_case_round_trips() {
         Quantity::HeightM,
         Quantity::RainMmH,
         Quantity::Percent,
-        Quantity::SpeedMs,
+        Quantity::SpeedMps,
         Quantity::TimeUtc,
         Quantity::DurationMin,
         Quantity::VolumeL,
@@ -875,7 +875,7 @@ fn every_new_case_round_trips() {
     round_trip(UiKind::DataTable {
         columns: vec!["a".into(), "b".into(), "c".into(), "d".into()],
         rows: vec![vec![
-            Cell::Number(12.5, Quantity::SpeedMs),
+            Cell::Number(12.5, Quantity::SpeedMps),
             Cell::Time(1_700_000_000_000),
             Cell::Position(pt(50.0, -4.0)),
             Cell::Text("x".into()),
@@ -935,13 +935,11 @@ fn existing_encodings_do_not_change() {
     assert_eq!(postcard::to_allocvec(&Quantity::Count).unwrap(), [7]);
     assert_eq!(postcard::to_allocvec(&Quantity::AngleRelDeg).unwrap(), [8]);
     assert_eq!(postcard::to_allocvec(&Quantity::FlowLH).unwrap(), [16]);
-    assert_eq!(
-        postcard::to_allocvec(&UiAction::SetFile("a".into())).unwrap()[0],
-        7
-    );
+    // Protocol 3 dropped `SetFile` (it sat before `SetArea`), so `SetArea`
+    // moved from 8 to 7.
     assert_eq!(
         postcard::to_allocvec(&UiAction::SetArea(box_(0.0, 0.0, 0.0, 0.0))).unwrap()[0],
-        8
+        7
     );
     assert_eq!(
         postcard::to_allocvec(&UiKind::Button {

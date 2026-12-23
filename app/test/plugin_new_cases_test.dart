@@ -140,7 +140,7 @@ void main() {
     expect(f(QuantityDto.heightM, 1.5), '1.50 m');
     expect(f(QuantityDto.heightM, 1.5, feet), '4.9 ft');
     // m/s in knots (the app's one speed unit).
-    expect(f(QuantityDto.speedMs, 5.144), '10.0 kn');
+    expect(f(QuantityDto.speedMps, 5.144), '10.0 kn');
     expect(f(QuantityDto.rainMmH, 2.5), '2.5 mm/h');
     expect(f(QuantityDto.percent, 45.4), '45 %');
     expect(f(QuantityDto.durationMin, 90), '1 h 30 min');
@@ -160,7 +160,7 @@ void main() {
   ) async {
     api.panels[(ringsId, _panel)] = column([
       value('h', QuantityDto.heightM, 2),
-      value('s', QuantityDto.speedMs, 10),
+      value('s', QuantityDto.speedMps, 10),
       value('r', QuantityDto.rainMmH, 1.5),
       value('p', QuantityDto.percent, 80),
       value('d', QuantityDto.durationMin, 75),
@@ -364,7 +364,7 @@ void main() {
         columns: const ['Wind', 'Wave', 'Time', 'Place', 'Note'],
         cells: [
           [
-            num(5.144, QuantityDto.speedMs),
+            num(5.144, QuantityDto.speedMps),
             num(2, QuantityDto.heightM),
             time(_noon),
             where(18.5, 72.5),
@@ -721,7 +721,7 @@ void main() {
         UiKindDto.dataTable,
         columns: const ['A', 'B'],
         cells: [
-          [num(1, QuantityDto.speedMs), time(_noon)],
+          [num(1, QuantityDto.speedMps), time(_noon)],
         ],
       ),
       dataChart(QuantityDto.heightM),

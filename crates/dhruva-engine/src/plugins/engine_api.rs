@@ -589,6 +589,14 @@ impl Engine {
         }
     }
 
+    /// Test hook: S-52 symbols drawn as a dot for want of a known name,
+    /// since the engine started.
+    #[doc(hidden)]
+    pub fn plugin_layer_symbol_fallbacks(&self) -> u64 {
+        self.plugin_manager()
+            .map_or(0, |m| m.shared.layers.symbol_fallbacks())
+    }
+
     /// Test hook: polygons drawn as an outline only because their fill was
     /// too complex, since the engine started.
     #[doc(hidden)]

@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
@@ -100,7 +100,12 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void dismissDraft({required String id});
 
-  /// The drafts waiting for a yes, newest first.
+  /// The points of one waiting draft, for its sheet and the chart. Async:
+  /// a draft can have 10,000 points. Empty if the draft is gone.
+  Future<List<DraftPointDto>> draftPoints({required String id});
+
+  /// The drafts waiting for a yes, newest first, without their points
+  /// (`point_count` says how many). A quick read, so it stays sync.
   List<DraftDto> drafts();
 
   /// Forward every engine event to `sink` until the engine or the Dart
@@ -1009,7 +1014,9 @@ enum DisplayCategoryDto { base, standard, other }
 
 /// A proposal waiting for a yes. The app shows `summary` (the engine wrote
 /// it from the data) and the plugin's `note` in quotes, and approves with
-/// `hash`: it covers everything shown.
+/// `hash`: it covers everything shown. The list (`drafts()`) carries no
+/// `points`, only `point_count`: a draft may have 10,000 points. The points of
+/// one draft come from `draft_points`.
 class DraftDto {
   final String id;
 
@@ -1022,7 +1029,12 @@ class DraftDto {
 
   /// The route's or track's name; none for marks.
   final String? name;
+
+  /// Empty in the list; the app fills it from `draft_points`.
   final List<DraftPointDto> points;
+
+  /// How many points the draft has.
+  final int pointCount;
   final String summary;
   final String? note;
   final PlatformInt64 createdMs;
@@ -1037,6 +1049,7 @@ class DraftDto {
     required this.kind,
     this.name,
     required this.points,
+    required this.pointCount,
     required this.summary,
     this.note,
     required this.createdMs,
@@ -1051,6 +1064,7 @@ class DraftDto {
       kind.hashCode ^
       name.hashCode ^
       points.hashCode ^
+      pointCount.hashCode ^
       summary.hashCode ^
       note.hashCode ^
       createdMs.hashCode ^
@@ -1067,6 +1081,7 @@ class DraftDto {
           kind == other.kind &&
           name == other.name &&
           points == other.points &&
+          pointCount == other.pointCount &&
           summary == other.summary &&
           note == other.note &&
           createdMs == other.createdMs &&
@@ -2540,7 +2555,7 @@ enum QuantityDto {
   heightM,
   rainMmH,
   percent,
-  speedMs,
+  speedMps,
 
   /// A time of day (UTC ms), shown in the user's time zone.
   timeUtc,
@@ -3195,9 +3210,6 @@ enum UiActionKind {
 
   /// `at`
   setPosition,
-
-  /// `text`: the file's name as the picker gave it.
-  setFile,
 
   /// `area`
   setArea,

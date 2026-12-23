@@ -670,10 +670,13 @@ pub enum PluginSymbol {
     Boat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A point symbol: one of the plugin set, or an S-52 symbol by its name
+/// (`BOYCAN01`). The engine looks the name up in its library; a name it does
+/// not know is drawn as a plugin `Dot` and counted (never a strike).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Symbol {
     Plugin(PluginSymbol),
-    S52(u16),
+    S52(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -795,7 +798,7 @@ pub enum Quantity {
     RainMmH,
     Percent,
     /// Metres a second; the app shows it in the user's speed unit.
-    SpeedMs,
+    SpeedMps,
     /// An instant (UTC ms since 1970), shown as a time of day in the
     /// user's zone.
     TimeUtc,
@@ -972,9 +975,6 @@ pub enum UiAction {
     SetText(#[serde(deserialize_with = "chars_str::<_, MAX_TEXT_FIELD_CHARS>")] String),
     SetDateTime(i64),
     SetPosition(LatLon),
-    /// The user picked a file for a `File` node (the plugin then asks for it
-    /// with `Request::PickFile`).
-    SetFile(String),
     /// The person drew or typed a box for an `Area` node.
     SetArea(GeoBox),
 }

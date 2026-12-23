@@ -109,7 +109,7 @@ String formatQuantity(
       return '${v.toStringAsFixed(1)} mm/h';
     case QuantityDto.percent:
       return '${v.round()} %';
-    case QuantityDto.speedMs:
+    case QuantityDto.speedMps:
       return '${(v * _knPerMs).toStringAsFixed(1)} kn';
     case QuantityDto.timeUtc:
       return units.timeOfDayOf(v);
@@ -922,7 +922,7 @@ class _NumberNodeState extends State<_NumberNode> {
                   QuantityDto.bearingDegTrue => '°',
                   QuantityDto.angleRelDeg => '°',
                   QuantityDto.heightM => 'm',
-                  QuantityDto.speedMs => 'm/s',
+                  QuantityDto.speedMps => 'm/s',
                   QuantityDto.rainMmH => 'mm/h',
                   QuantityDto.percent => '%',
                   QuantityDto.durationMin => 'min',

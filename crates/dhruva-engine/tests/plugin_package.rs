@@ -500,6 +500,32 @@ fn reserved_id() {
 }
 
 #[test]
+fn the_project_namespaces_are_all_reserved() {
+    // `org.dhruva` itself, and the app's own `org.dhruvanav` namespace, are
+    // kept like `org.dhruva.*`. Nearby ids that are not those are free.
+    for id in [
+        "org.dhruva",
+        "org.dhruva.x.y",
+        "org.dhruvanav",
+        "org.dhruvanav.plugins",
+        "org.dhruvanav.dhruva.x",
+    ] {
+        let z = reserved_pkg(id, "X", None);
+        let p = open_package(&z).unwrap();
+        assert_eq!(
+            verify(&p).unwrap_err(),
+            PackageError::ReservedId(id.into()),
+            "{id}"
+        );
+    }
+    for id in ["org.dhruvax.y", "org.dhruvanavx.y", "com.dhruva.x"] {
+        let z = reserved_pkg(id, "X", None);
+        let p = open_package(&z).unwrap();
+        assert!(verify(&p).is_ok(), "{id}");
+    }
+}
+
+#[test]
 fn reserved_name() {
     for name in ["Weather routing", "weather  ROUTING", " Weather "] {
         let z = reserved_pkg("org.example.x", name, None);

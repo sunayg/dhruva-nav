@@ -12,9 +12,9 @@ use dhruva_plugin_testkit::chart_query::{MaskArea, SafetyGrid};
 use dhruva_plugin_testkit::geo::wrap_lon;
 use serde_json::{Value, json};
 
-const OPEN: u8 = 0;
+const CHECK: u8 = 0;
 const LAND: u8 = 1;
-const CHECK: u8 = 2;
+const OPEN: u8 = 2;
 const OPEN_UNCHARTED: u8 = 3;
 
 fn cell(g: &SafetyGrid, row: u32, col: u32) -> u8 {
@@ -59,6 +59,20 @@ fn layout_row_zero_is_north_and_padding_cells_are_check() {
         assert_eq!(cell(&g, 2, i), CHECK, "south padding row, column {i}");
         assert_eq!(cell(&g, i, 2), CHECK, "east padding column, row {i}");
     }
+}
+
+#[test]
+fn zero_is_the_cautious_value() {
+    // 9 cells in 3 bytes: the 3 spare cells of the last byte are 0, and 0 is
+    // `check`, the cautious value. A zeroed byte can never read as `open`.
+    assert_eq!(CHECK, 0);
+    let c = ChartSet::from_geojson(&collection(vec![coverage("enc", 3, 3.0, 58.0, 6.0, 61.0)]))
+        .unwrap();
+    let g = c
+        .safety_mask(area(59.0, 4.0, 60.0, 5.0), 0.4, opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(g.cells.len(), 3);
+    assert_eq!(g.cells[2] >> 2, 0, "the spare cells of the last byte are 0");
 }
 
 #[test]

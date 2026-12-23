@@ -82,20 +82,20 @@ interface fields {
     /// What a field holds, with its fixed unit. Wave directions are the
     /// direction the waves come *from*, in degrees true, 0 to 360 (as GRIB
     /// gives it); the engine interpolates them as angles. Wind and current
-    /// are vectors (`wind-ms`, `current-ms`): u towards
+    /// are vectors (`wind-mps`, `current-mps`): u towards
     /// east, v towards north. Magnetic values are never stored.
     ///
-    /// Vector quantities: `wind-ms` and `current-ms`. All others are
+    /// Vector quantities: `wind-mps` and `current-mps`. All others are
     /// scalars.
     enum field-quantity {
         /// Wind u/v, m/s. Usually at `height-m(10)`.
-        wind-ms,
+        wind-mps,
         /// Wind gust, m/s.
-        gust-ms,
+        gust-mps,
         /// Mean sea level pressure, Pa.
         pressure-msl-pa,
         /// Surface current u/v, m/s.
-        current-ms,
+        current-mps,
         /// Significant wave height of the total sea, m.
         wave-height-m,
         /// Mean direction of the total sea, degrees true, coming from.
@@ -365,9 +365,20 @@ interface chart-query {
     }
 
     @unstable(feature = chart-query)
-    /// The value of one safety-mask cell (2 bits).
+    /// The value of one safety-mask cell (2 bits). The number of each case is
+    /// fixed: `check` 0, `land` 1, `open` 2, `open-uncharted` 3. The `cells`
+    /// bytes hold these numbers, not the enum. `check` is 0 so that a byte
+    /// left zeroed (a short buffer, a missed row) reads as the cautious value,
+    /// never as `open`.
     enum mask-cell {
-        /// Defined by `check-segments`: every segment lying wholly in
+        /// 0. Anything else: shallow, a danger or islet (even one smaller than
+        /// the cell), a cell the charts cover only in part, a base-map
+        /// coast, and the padding cells past the area's south and east
+        /// edges. Needs the exact check.
+        check,
+        /// 1. Land, or within the clearance of land.
+        land,
+        /// 2. Defined by `check-segments`: every segment lying wholly in
         /// the cell would check `clear` with the same options. In
         /// particular the whole cell, grown by `clearance-m`, is proven
         /// clear at `min-depth-m` by vector charts with depths, each
@@ -377,14 +388,7 @@ interface chart-query {
         /// that only the base map covers. If in doubt, the cell is
         /// `check`.
         open,
-        /// Land, or within the clearance of land.
-        land,
-        /// Anything else: shallow, a danger or islet (even one smaller than
-        /// the cell), a cell the charts cover only in part, a base-map
-        /// coast, and the padding cells past the area's south and east
-        /// edges. Needs the exact check.
-        check,
-        /// Defined by `check-segments`: every segment lying wholly in the
+        /// 3. Defined by `check-segments`: every segment lying wholly in the
         /// cell would check `unknown` (never `land` or `shallow`) with the
         /// same options. In particular: water with no chart depths,
         /// farther than `max(2 nm, clearance-m)` from base-map land, and
@@ -416,12 +420,14 @@ interface chart-query {
         columns: u32,
         /// `ceil(height / cell-deg)`.
         rows: u32,
-        /// 2 bits a cell (see `mask-cell`), row-major, row 0 the
+        /// 2 bits a cell holding the number of a `mask-cell` (`check` 0,
+        /// `land` 1, `open` 2, `open-uncharted` 3), row-major, row 0 the
         /// northernmost, column 0 the westernmost (`west-deg`), cell
         /// (row, column) covering `cell-deg` south and east of its north-
         /// west corner. 4 cells a byte with the first cell in the lowest 2
         /// bits. `ceil(columns * rows / 4)` bytes. Cells that stick out past
-        /// the south or east edge because of the rounding up are `check`.
+        /// the south or east edge because of the rounding up are `check`, and
+        /// so are the unused bits of the last byte (they are 0).
         cells: list<u8>,
     }
 

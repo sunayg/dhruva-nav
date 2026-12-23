@@ -605,8 +605,10 @@ no strike) until that interface is released:
   "route safety check against chart depths" (main design §8 stage 5) uses
   it.
 - **`chart-query.safety-mask(area, cell-deg, check-options)`**: a coarse
-  grid, 2 bits a cell (`open`, `land`, `check`, `open-uncharted`; at most 4
-  million cells a call; an area with west above east wraps across 180°),
+  grid, 2 bits a cell (`check` 0, `land` 1, `open` 2, `open-uncharted` 3;
+  `check` is 0 on purpose, so a byte left zeroed, a short buffer or the
+  spare bits of the last byte read as the cautious value, never as `open`;
+  at most 4 million cells a call; an area with west above east wraps across 180°),
   the plugin keeps in its own memory so open water needs no call. It only
   filters; it is never more optimistic than `check-segments`. The cell
   values are defined by it: `open` means every segment wholly in the
@@ -639,7 +641,8 @@ no strike) until that interface is released:
   edge of `area`.
 - **Field metadata** (fixed now so GRIB and routing agree): model run time
   and valid time of each step, all UTC; vector fields as u (towards east)
-  and v (towards north) in m/s; NaN means "no data"; the publishing plugin
+  and v (towards north) in m/s (the quantities are named `wind-mps`,
+  `gust-mps`, `current-mps`; `-ms` always means milliseconds); NaN means "no data"; the publishing plugin
   and the source (model name). When two plugins publish the same quantity
   for the same area and time, the user picks which one shows and which one
   routing reads; there is no silent winner.
@@ -683,8 +686,8 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
     with the compiled cache beside it; shown at inspect as "Plugin code is
     too big: N MiB, limit 12 MiB"), no paths that escape it, no links, no duplicate names, and no
     file that the manifest does not list;
-  - the manifest parses, and its id is not reserved: `org.dhruva.*` ids
-    and the names of built-in plugins belong to the project. Such a
+  - the manifest parses, and its id is not reserved: `org.dhruva` and `org.dhruvanav` and every id under
+    them, and the names of built-in plugins belong to the project. Such a
     package installs from a file only when its (valid) signature is by one
     of the project keys the app ships (public keys in
     `crates/dhruva-engine/assets/plugin-keys/`, compiled in; a key can be
@@ -783,7 +786,10 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
   `ramp-9`) for data. Night maps every role to red-on-black shades; no
   white.
 - Lines: width in mm and solid, dash or dot, as the draw list has. Symbols:
-  the chart's symbol set plus a small plugin set (arrow, barb, dot, cross,
+  the chart's symbol set, named as S-52 names it (`BOYCAN01`, at most 8
+  ASCII characters, looked up by the engine; a name it does not know draws
+  as a plugin dot and is counted, never a strike, so a library update never
+  breaks a layer), plus a small plugin set (arrow, barb, dot, cross,
   flag, boat outline), expanded by the engine into draw-list lines and
   triangles, as HPGL styles already are (R4.1).
 - The engine stores the features (bounded, §6.6) in a spatial index,
@@ -1167,6 +1173,9 @@ What it needs to hold:
 
 Cost: the host and protocol crates join the API and SDK as a second
 exception to "every file GPL", and the host may not reuse engine code.
+The test kit, the sample plugins, the author guide and the two scripts that
+plugin authors copy (`scripts/build-plugins.sh`, `scripts/pack-plugin.sh`)
+are in the exception too; CLAUDE.md lists every path.
 CLAUDE.md's SPDX rule needs a line naming these crates. The design works
 either way; this only changes licences and where code lives.
 

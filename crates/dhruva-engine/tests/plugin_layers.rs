@@ -367,7 +367,7 @@ fn bad_feature_dropped_and_counted() {
     let g = Feature {
         geometry: Geometry::Point {
             at: pt(1.0, 1.0),
-            symbol: Symbol::S52(5),
+            symbol: Symbol::S52("BOYCAN01".into()),
             rotation_deg: f32::INFINITY,
             label: None,
         },
@@ -378,6 +378,60 @@ fn bad_feature_dropped_and_counted() {
         .unwrap();
     let s = r.engine.plugin_layer_stats(A, RING).unwrap();
     assert_eq!((s.features, s.dropped), (2, 2));
+}
+
+fn s52_point(lat: f64, lon: f64, name: &str) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::S52(name.into()),
+            rotation_deg: 0.0,
+            label: None,
+        },
+        ..dot(lat, lon)
+    }
+}
+
+#[test]
+fn an_s52_symbol_is_found_by_name_and_an_unknown_name_is_a_dot() {
+    use dhruva_s52::drawlist::DrawItem;
+    let lib = dhruva_s52::Library::builtin();
+    let want = lib.symbol("BOYCAN01").expect("a real S-52 symbol").id;
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            s52_point(10.0, 10.0, "BOYCAN01"),
+            // Not in the library, too long, and not text a symbol could be.
+            s52_point(20.0, 20.0, "NOSUCH01"),
+            s52_point(30.0, 30.0, &"X".repeat(5000)),
+            s52_point(40.0, 40.0, ""),
+        ],
+    )
+    .unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (4, 0), "drawn, not dropped");
+    assert_eq!(r.engine.plugin_layer_symbol_fallbacks(), 3, "counted");
+    assert_eq!(r.strikes(A), 0, "not a strike");
+    assert_eq!(r.launcher.kills(), 0);
+    let z = 6;
+    let (x, y, _, _) = tile_at(10.0, 10.0, z);
+    let l = r.tile(A, RING, z, x, y).unwrap();
+    assert!(
+        l.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Symbol { id, .. } if *id == want)),
+        "{l:?}"
+    );
+    for (lat, lon) in [(20.0, 20.0), (30.0, 30.0), (40.0, 40.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, z);
+        let l = r.tile(A, RING, z, x, y).unwrap();
+        assert_eq!(triangles(&l).len(), 1, "the plugin's dot instead: {l:?}");
+        assert!(!l.items.iter().any(|i| matches!(i, DrawItem::Symbol { .. })));
+    }
 }
 
 #[test]

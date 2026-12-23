@@ -25,8 +25,10 @@ pub use msg::*;
 
 /// Version both sides send in `Hello`. Bumped when the wire shape changes:
 /// 2 after the plugin tasks 25 (time-based layers) and 26 (route drafts with
-/// named points) changed messages.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// named points) changed messages. 3 after the final review: `UiAction::SetFile`
+/// dropped, `Symbol::S52` takes a name, and the speed quantities are
+/// `-mps` (names only).
+pub const PROTOCOL_VERSION: u16 = 3;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

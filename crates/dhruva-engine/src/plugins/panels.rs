@@ -365,9 +365,7 @@ fn latlon_ok(p: &LatLon) -> bool {
 }
 
 /// What a person may do to each widget. A button is pressed; a file node is
-/// pressed to pick (the plugin then asks with `PickFile`) or told the name of
-/// the file the person chose (`SetFile`: a display name only, never a path or
-/// a handle).
+/// pressed to pick (the plugin then asks with `PickFile`).
 fn action_fits(kind: &UiKind, action: &UiAction) -> Result<(), &'static str> {
     match (kind, action) {
         (
@@ -410,13 +408,6 @@ fn action_fits(kind: &UiKind, action: &UiAction) -> Result<(), &'static str> {
                 Ok(())
             } else {
                 Err("that box is off the globe")
-            }
-        }
-        (UiKind::File { .. }, UiAction::SetFile(n)) => {
-            if !n.is_empty() && n.chars().count() <= 255 && !n.contains('/') {
-                Ok(())
-            } else {
-                Err("that is not a file name")
             }
         }
         _ => Err("that does not fit this widget"),

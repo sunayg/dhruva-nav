@@ -28,7 +28,7 @@ impl Guest for FieldsStub {
         };
         let meta = FieldMeta {
             dataset: "stub.run1".to_string(),
-            quantity: FieldQuantity::WindMs,
+            quantity: FieldQuantity::WindMps,
             level: FieldLevel::HeightM(10.0),
             part: 0,
             run_time_ms: 0,

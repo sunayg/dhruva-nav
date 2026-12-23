@@ -266,7 +266,8 @@ impl ChartSet {
         let berth = BASE_MAP_BERTH_MIN_M.max(options.clearance_m);
         let cl = options.clearance_m;
         let n = u64::from(columns) * u64::from(rows);
-        let mut cells = vec![0u8; usize::try_from(n.div_ceil(4)).unwrap_or(0)];
+        // All zero is all `check`; the spare bits of the last byte stay 0.
+        let mut cells = vec![CHECK; usize::try_from(n.div_ceil(4)).unwrap_or(0)];
         for r in 0..rows {
             for c in 0..columns {
                 let north = area.north_deg - f64::from(r) * cell_deg;
@@ -293,9 +294,11 @@ impl ChartSet {
     }
 }
 
-const OPEN: u8 = 0;
+// The cell values of the WIT (`mask-cell`). `check` is 0, so a zeroed byte is
+// the cautious value.
+const CHECK: u8 = 0;
 const LAND: u8 = 1;
-const CHECK: u8 = 2;
+const OPEN: u8 = 2;
 const OPEN_UNCHARTED: u8 = 3;
 
 fn classify(hz: &Classes<'_>, bx: (f64, f64, f64, f64), cl: f64, berth: f64) -> u8 {

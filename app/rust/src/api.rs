@@ -2987,7 +2987,7 @@ pub enum QuantityDto {
     HeightM,
     RainMmH,
     Percent,
-    SpeedMs,
+    SpeedMps,
     /// A time of day (UTC ms), shown in the user's time zone.
     TimeUtc,
     DurationMin,
@@ -3156,7 +3156,7 @@ fn quantity_dto(q: proto::Quantity) -> QuantityDto {
         proto::Quantity::HeightM => QuantityDto::HeightM,
         proto::Quantity::RainMmH => QuantityDto::RainMmH,
         proto::Quantity::Percent => QuantityDto::Percent,
-        proto::Quantity::SpeedMs => QuantityDto::SpeedMs,
+        proto::Quantity::SpeedMps => QuantityDto::SpeedMps,
         proto::Quantity::TimeUtc => QuantityDto::TimeUtc,
         proto::Quantity::DurationMin => QuantityDto::DurationMin,
         proto::Quantity::VolumeL => QuantityDto::VolumeL,
@@ -3417,8 +3417,6 @@ pub enum UiActionKind {
     SetDateTime,
     /// `at`
     SetPosition,
-    /// `text`: the file's name as the picker gave it.
-    SetFile,
     /// `area`
     SetArea,
 }
@@ -3472,7 +3470,6 @@ impl TryFrom<UiActionDto> for proto::UiAction {
                     lon_deg: p.lon,
                 })
             }
-            UiActionKind::SetFile => proto::UiAction::SetFile(a.text.ok_or_else(|| need("text"))?),
             UiActionKind::SetArea => {
                 let b = a.area.ok_or_else(|| need("area"))?;
                 let lat_ok = |v: f64| v.is_finite() && v.abs() <= 90.0;
@@ -3680,7 +3677,9 @@ pub struct DraftPointDto {
 
 /// A proposal waiting for a yes. The app shows `summary` (the engine wrote
 /// it from the data) and the plugin's `note` in quotes, and approves with
-/// `hash`: it covers everything shown.
+/// `hash`: it covers everything shown. The list (`drafts()`) carries no
+/// `points`, only `point_count`: a draft may have 10,000 points. The points of
+/// one draft come from `draft_points`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftDto {
     pub id: String,
@@ -3691,7 +3690,10 @@ pub struct DraftDto {
     pub kind: DraftKindDto,
     /// The route's or track's name; none for marks.
     pub name: Option<String>,
+    /// Empty in the list; the app fills it from `draft_points`.
     pub points: Vec<DraftPointDto>,
+    /// How many points the draft has.
+    pub point_count: u32,
     pub summary: String,
     pub note: Option<String>,
     pub created_ms: i64,
@@ -3699,65 +3701,65 @@ pub struct DraftDto {
     pub hash: Vec<u8>,
 }
 
-impl From<dhruva_engine::Draft> for DraftDto {
-    fn from(d: dhruva_engine::Draft) -> Self {
-        use dhruva_engine::DraftData;
-        let (kind, name, points) = match d.data {
-            DraftData::NewRoute(r) => (
-                DraftKindDto::Route,
-                Some(r.name),
-                r.points
-                    .into_iter()
-                    .map(|w| DraftPointDto {
-                        name: w.name,
-                        at: w.pos.into(),
-                        time_ms: None,
-                        note: w.note,
-                        eta_ms: w.eta.map(|t| t.timestamp_millis()),
-                    })
-                    .collect(),
-            ),
-            DraftData::NewMarks(marks) => (
-                DraftKindDto::Marks,
-                None,
-                marks
-                    .into_iter()
-                    .map(|w| DraftPointDto {
-                        name: w.name,
-                        at: w.pos.into(),
-                        time_ms: None,
-                        note: None,
-                        eta_ms: None,
-                    })
-                    .collect(),
-            ),
-            DraftData::NewTrack(t) => (
-                DraftKindDto::Track,
-                Some(t.name),
-                t.points
-                    .into_iter()
-                    .map(|p| DraftPointDto {
-                        name: String::new(),
-                        at: p.pos.into(),
-                        time_ms: p.time.map(|t| t.timestamp_millis()),
-                        note: None,
-                        eta_ms: None,
-                    })
-                    .collect(),
-            ),
-        };
+impl From<dhruva_engine::DraftSummary> for DraftDto {
+    fn from(d: dhruva_engine::DraftSummary) -> Self {
+        use dhruva_engine::DraftKind;
         DraftDto {
             id: d.id.to_string(),
             plugin: d.source.plugin().unwrap_or_default().to_string(),
             source_name: d.source_name,
-            kind,
-            name,
-            points,
+            kind: match d.kind {
+                DraftKind::Route => DraftKindDto::Route,
+                DraftKind::Marks => DraftKindDto::Marks,
+                DraftKind::Track => DraftKindDto::Track,
+            },
+            name: d.name,
+            points: Vec::new(),
+            point_count: u32::try_from(d.point_count).unwrap_or(u32::MAX),
             summary: d.summary,
             note: d.note,
             created_ms: d.created_ms,
             hash: d.hash.to_vec(),
         }
+    }
+}
+
+/// The points of a draft, as the sheet and the chart show them.
+fn draft_points_of(d: dhruva_engine::Draft) -> Vec<DraftPointDto> {
+    use dhruva_engine::DraftData;
+    match d.data {
+        DraftData::NewRoute(r) => r
+            .points
+            .into_iter()
+            .map(|w| DraftPointDto {
+                name: w.name,
+                at: w.pos.into(),
+                time_ms: None,
+                note: w.note,
+                eta_ms: w.eta.map(|t| t.timestamp_millis()),
+            })
+            .collect(),
+        DraftData::NewMarks(marks) => marks
+            .into_iter()
+            .map(|w| DraftPointDto {
+                name: w.name,
+                at: w.pos.into(),
+                time_ms: None,
+                note: None,
+                eta_ms: None,
+            })
+            .collect(),
+        DraftData::NewTrack(t) => t
+            .points
+            .into_iter()
+            .map(|p| DraftPointDto {
+                name: String::new(),
+                at: p.pos.into(),
+                time_ms: p.time.map(|t| t.timestamp_millis()),
+                note: None,
+                eta_ms: None,
+            })
+            .collect(),
     }
 }
 
@@ -4130,10 +4132,25 @@ impl DhruvaEngine {
         Ok(self.engine.set_plugin_layer(&plugin, &layer, on, opacity)?)
     }
 
-    /// The drafts waiting for a yes, newest first.
+    /// The drafts waiting for a yes, newest first, without their points
+    /// (`point_count` says how many). A quick read, so it stays sync.
     #[frb(sync)]
     pub fn drafts(&self) -> Vec<DraftDto> {
-        self.engine.drafts().into_iter().map(Into::into).collect()
+        self.engine
+            .draft_summaries()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// The points of one waiting draft, for its sheet and the chart. Async:
+    /// a draft can have 10,000 points. Empty if the draft is gone.
+    pub fn draft_points(&self, id: String) -> Result<Vec<DraftPointDto>, BridgeError> {
+        Ok(self
+            .engine
+            .draft(parse_id(&id)?)
+            .map(draft_points_of)
+            .unwrap_or_default())
     }
 
     /// Apply a draft, as the person's own tap would. `hash` is the one of
@@ -4173,6 +4190,53 @@ impl DhruvaEngine {
 mod tests {
     use super::*;
     use dhruva_engine::{CauseState, MobActive};
+
+    fn waypoint(name: &str, lat: f64) -> dhruva_engine::model::Waypoint {
+        dhruva_engine::model::Waypoint {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            pos: dhruva_core::LatLon { lat, lon: 1.0 },
+            sym: None,
+            note: Some("a note".into()),
+            created: None,
+            eta: DateTime::from_timestamp_millis(1_800_000_000_000),
+        }
+    }
+
+    #[test]
+    fn the_draft_list_carries_a_count_and_no_points() {
+        let d = dhruva_engine::Draft {
+            id: Uuid::new_v4(),
+            source: dhruva_engine::DraftSource::Plugin("org.example.rings".into()),
+            source_name: "Rings".into(),
+            data: dhruva_engine::DraftData::NewRoute(dhruva_engine::model::Route {
+                id: Uuid::new_v4(),
+                name: "Passage".into(),
+                points: (0..5).map(|i| waypoint("p", f64::from(i))).collect(),
+            }),
+            note: Some("fair wind".into()),
+            summary: "New route".into(),
+            created_ms: 7,
+            hash: [9; 32],
+        };
+        let summary = dhruva_engine::DraftSummary::from(&d);
+        let dto = DraftDto::from(summary);
+        assert!(dto.points.is_empty(), "the list has no points");
+        assert_eq!(dto.point_count, 5);
+        assert_eq!(dto.kind, DraftKindDto::Route);
+        assert_eq!(dto.name.as_deref(), Some("Passage"));
+        assert_eq!(dto.plugin, "org.example.rings");
+        assert_eq!(
+            (dto.hash.len(), dto.note.as_deref()),
+            (32, Some("fair wind"))
+        );
+        // The points of the one draft come separately, with their notes and times.
+        let points = draft_points_of(d);
+        assert_eq!(points.len(), 5);
+        assert_eq!(points[2].at.lat, 2.0);
+        assert_eq!(points[2].note.as_deref(), Some("a note"));
+        assert_eq!(points[2].eta_ms, Some(1_800_000_000_000));
+    }
 
     #[test]
     fn chart_info_dto_maps_cm93_kind() {
@@ -5351,7 +5415,7 @@ mod tests {
                     proto::UiKind::DataTable {
                         columns: vec!["x".into()],
                         rows: vec![vec![
-                            proto::Cell::Number(2.0, proto::Quantity::SpeedMs),
+                            proto::Cell::Number(2.0, proto::Quantity::SpeedMps),
                             proto::Cell::Time(5),
                             proto::Cell::Position(proto::LatLon {
                                 lat_deg: 1.0,
@@ -5390,7 +5454,7 @@ mod tests {
                 UiCellKind::Text
             ]
         );
-        assert_eq!(table.cells[0][0].quantity, Some(QuantityDto::SpeedMs));
+        assert_eq!(table.cells[0][0].quantity, Some(QuantityDto::SpeedMps));
         let chart = &d.children[2];
         assert_eq!(chart.kind, UiKindDto::DataChart);
         assert_eq!(chart.chart.as_ref().unwrap().y, Some(QuantityDto::HeightM));

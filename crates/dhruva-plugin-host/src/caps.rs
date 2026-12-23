@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn good_data_passes() {
         for kind in [
-            data_table(w::Cell::Number((1.5, w::Quantity::SpeedMs))),
+            data_table(w::Cell::Number((1.5, w::Quantity::SpeedMps))),
             data_table(w::Cell::Time(1_700_000_000_000)),
             data_table(w::Cell::Position(lat_lon(-90.0, 180.0))),
             data_table(w::Cell::Text("x".into())),

@@ -16,7 +16,7 @@ use dhruva_plugin_testkit::chart_query::{MaskArea, SegmentClass};
 use dhruva_plugin_testkit::geo::{EARTH_RADIUS_M, M_PER_NM, wrap_lon};
 use serde_json::{Value, json};
 
-const OPEN: u8 = 0;
+const OPEN: u8 = 2;
 const OPEN_UNCHARTED: u8 = 3;
 /// Metres in one degree of latitude.
 const DEG_M: f64 = EARTH_RADIUS_M * std::f64::consts::PI / 180.0;

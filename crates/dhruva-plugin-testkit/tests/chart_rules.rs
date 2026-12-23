@@ -379,7 +379,7 @@ fn a_chart_flush_against_another_keeps_the_edge_of_the_covered_area() {
         east_deg: 0.1,
     };
     let g = flush.safety_mask(area, 0.1, opts(0.0, 1000.0)).unwrap();
-    assert_eq!(g.cells[0] & 3, 2, "check, not open");
+    assert_eq!(g.cells[0] & 3, MASK_CHECK, "check, not open");
 }
 
 fn tri_coverage(name: &str, finest: i64, ring: [[f64; 2]; 3]) -> serde_json::Value {
@@ -413,7 +413,11 @@ fn a_chart_edge_lying_along_part_of_a_sloped_edge_keeps_the_rest_of_it() {
             east_deg: 6.46,
         };
         let g = c.safety_mask(area, 0.01, opts(0.0, 1000.0)).unwrap();
-        assert_ne!(g.cells[0] & 3, 0, "{name}: the cell must not be open");
+        assert_ne!(
+            g.cells[0] & 3,
+            MASK_OPEN,
+            "{name}: the cell must not be open"
+        );
     }
 }
 
@@ -464,7 +468,7 @@ fn assert_edge_kept(
         let g = c.safety_mask(area, step, opts(0.0, clearance_m)).unwrap();
         for i in 0..(g.rows * g.columns) as usize {
             let v = (g.cells[i / 4] >> (2 * (i % 4))) & 3;
-            assert_ne!(v, 0, "{name}: cell {i} of the mask is open");
+            assert_ne!(v, MASK_OPEN, "{name}: cell {i} of the mask is open");
         }
     }
 }
@@ -511,6 +515,11 @@ fn multi(kind: serde_json::Value, parts: &[(f64, f64, f64, f64)]) -> serde_json:
         serde_json::json!({"type": "MultiPolygon", "coordinates": coords}),
     )
 }
+
+// The cell values of the WIT (`mask-cell`): `check` is 0.
+const MASK_CHECK: u8 = 0;
+const MASK_OPEN: u8 = 2;
+const MASK_OPEN_UNCHARTED: u8 = 3;
 
 /// The value of every cell of a mask, row by row.
 fn mask_cells(
@@ -568,7 +577,7 @@ fn a_comb_a_hair_below_its_own_strip_keeps_the_strip_edge_over_the_gaps() {
         let r = cov.check_segment(&p, opts(0.0, 1000.0)).unwrap();
         assert_eq!(r.class, Unknown, "coverage, g {g}");
         let cells = mask_cells(&cov, (60.0045, 5.3745, 60.0055, 5.3755), 0.001, 1000.0);
-        assert!(!cells.contains(&0), "coverage, g {g}: {cells:?}");
+        assert!(!cells.contains(&MASK_OPEN), "coverage, g {g}: {cells:?}");
         // As land: the strip is land 556 m north of the point.
         let land = charts(vec![
             coverage("enc", 3, 4.0, 59.0, 7.0, 61.0),
@@ -582,7 +591,7 @@ fn a_comb_a_hair_below_its_own_strip_keeps_the_strip_edge_over_the_gaps() {
         assert_eq!(r.class, Land, "land, g {g}");
         let cells = mask_cells(&land, (59.9945, 5.3745, 59.9955, 5.3755), 0.001, 1000.0);
         assert!(
-            !cells.contains(&0) && !cells.contains(&3),
+            !cells.contains(&MASK_OPEN) && !cells.contains(&MASK_OPEN_UNCHARTED),
             "land, g {g}: {cells:?}"
         );
     }
@@ -609,7 +618,7 @@ fn a_hairline_between_two_parts_of_one_land_feature_is_not_open_water() {
             // The row of cells centred on lat 60.0 lies on the hairline.
             let cells = mask_cells(c, (59.9905, 5.495, 60.0095, 5.505), 0.001, 0.0);
             assert!(
-                !cells.contains(&0) && !cells.contains(&3),
+                !cells.contains(&MASK_OPEN) && !cells.contains(&MASK_OPEN_UNCHARTED),
                 "{name}, g {g}: {cells:?}"
             );
         }

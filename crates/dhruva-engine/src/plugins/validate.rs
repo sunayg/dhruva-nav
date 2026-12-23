@@ -5,8 +5,11 @@
 //! Decoding (`dhruva-plugin-protocol`) already bounds sizes: wire size,
 //! collection counts, panel node count and depth. These checks are about
 //! meaning: who a message is from, finite numbers, ranges, strings that have
-//! no wire limit. A failed check means the host sent a bad message: it is
-//! killed and the plugin the message names gets a strike.
+//! no wire limit. A failed check on a message the host sends unasked, or on
+//! `check()` of a plugin's reply, means the host sent a bad message: it is
+//! killed and the plugin the message names gets a strike. A bad *value* in a
+//! plugin's own request (`request_data()`) is not a strike: the plugin is told
+//! `invalid-input` and nobody is stopped.
 //!
 //! Nothing here recurses on a panel tree, and the depth is checked before
 //! the tree is walked, sized or formatted (`UiNode`'s derived `Clone`,
@@ -591,7 +594,7 @@ mod tests {
         // A table of good cells passes; a cell with NaN or off the globe
         // does not.
         for good in [
-            Cell::Number(1.5, Quantity::SpeedMs),
+            Cell::Number(1.5, Quantity::SpeedMps),
             Cell::Time(5),
             Cell::Position(ll(10.0, -179.0)),
             Cell::Text("x".into()),

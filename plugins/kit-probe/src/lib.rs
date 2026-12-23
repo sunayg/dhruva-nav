@@ -168,7 +168,7 @@ impl Guest for KitProbe {
                 };
                 let meta = FieldMeta {
                     dataset: "probe.run1".to_string(),
-                    quantity: FieldQuantity::WindMs,
+                    quantity: FieldQuantity::WindMps,
                     level: FieldLevel::HeightM(10.0),
                     part: 0,
                     run_time_ms: 0,

@@ -41,7 +41,7 @@ fn invalid(t: impl Into<String>) -> HostError {
 }
 
 fn is_vector(q: FieldQuantity) -> bool {
-    matches!(q, FieldQuantity::WindMs | FieldQuantity::CurrentMs)
+    matches!(q, FieldQuantity::WindMps | FieldQuantity::CurrentMps)
 }
 
 fn identity(m: &FieldMeta) -> String {
