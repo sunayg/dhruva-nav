@@ -699,7 +699,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return [
       if (widget.downloads != null) ...[
         Align(alignment: Alignment.centerLeft, child: _getChartsButton()),
-        const SizedBox(height: 8),
+        SizedBox(height: DhruvaSizes.of(context).gapSmall),
       ],
       if (_dirs.isEmpty && _sets.isEmpty)
         Padding(
@@ -910,42 +910,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// One row of the app's Charts folder: a set, with its source line,
   /// size, Update and Remove. Android and Linux both show these.
-  List<Widget> _setRows(ThemeData theme) => [
-    for (var i = 0; i < _sets.length; i++)
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_sets[i].name, style: theme.textTheme.titleMedium),
-            if (_downloadSource(_sets[i]) case final src?)
+  List<Widget> _setRows(ThemeData theme) {
+    final gap = DhruvaSizes.of(context).gapSmall;
+    return [
+      for (var i = 0; i < _sets.length; i++)
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: gap),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_sets[i].name, style: theme.textTheme.titleMedium),
+              if (_downloadSource(_sets[i]) case final src?)
+                Text(
+                  'Downloaded · ${_sourceNames[src] ?? src}',
+                  style: theme.textTheme.bodyLarge,
+                ),
               Text(
-                'Downloaded · ${_sourceNames[src] ?? src}',
+                formatBytes(_sets[i].bytes.toInt()),
                 style: theme.textTheme.bodyLarge,
               ),
-            Text(
-              formatBytes(_sets[i].bytes.toInt()),
-              style: theme.textTheme.bodyLarge,
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ?_updateButton(i),
-                  _smallButton(
-                    key: Key('removeSet$i'),
-                    label: 'Remove',
-                    onPressed: () => _removeSet(_sets[i]),
-                  ),
-                ],
+              Padding(
+                padding: EdgeInsets.only(top: gap),
+                child: Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    ?_updateButton(i),
+                    _smallButton(
+                      key: Key('removeSet$i'),
+                      label: 'Remove',
+                      onPressed: () => _removeSet(_sets[i]),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-  ];
+    ];
+  }
 
   List<Widget> _androidFolders(ThemeData theme) {
     final c = widget.chartImport!;
