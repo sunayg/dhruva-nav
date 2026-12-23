@@ -146,8 +146,12 @@ object WatchGuard {
         // not start its sound over.
         if (nm.activeNotifications.any { it.id == NOTIFICATION_ID }) return
         ensureChannels(nm)
-        val open = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // CLEAR_TOP: a screen another app left over the app's task (seen:
+        // Google's location settings offer) must not stand in for it.
+        val open = Intent(context, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
         val tap = PendingIntent.getActivity(
             context,
             NOTIFICATION_ID,

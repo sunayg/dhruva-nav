@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -107,8 +108,30 @@ class AnchorRestartTest {
         return walk(instr.uiAutomation.rootInActiveWindow)
     }
 
+    /**
+     * Close Google's "Location Accuracy" offer, which comes over the app
+     * on some phones when it starts the GPS. The simulator needs neither.
+     */
+    private fun dismissSystemDialogs() {
+        for (t in listOf("No thanks", "NO THANKS")) {
+            device.findObject(By.text(t))?.let {
+                note("closed a system dialog: '$t'")
+                try {
+                    it.click()
+                } catch (e: StaleObjectException) {
+                    // Gone already.
+                }
+                device.waitForIdle()
+            }
+        }
+    }
+
     private fun tap(label: String) {
-        val o = find(label, 15_000)
+        dismissSystemDialogs()
+        val o = find(label, 15_000) ?: run {
+            dismissSystemDialogs()
+            find(label, 10_000)
+        }
         if (o == null) {
             byTooltip(label)?.let { (x, y) ->
                 device.click(x, y)
@@ -120,8 +143,23 @@ class AnchorRestartTest {
             note("NOT FOUND: '$label'. Screen:\n$dump")
             throw AssertionError("'$label' not found on screen")
         }
-        o.click()
-        device.waitForIdle()
+        click(o, label)
+    }
+
+    /** Flutter rebuilds its nodes often: find again when one went stale. */
+    private fun click(first: UiObject2, label: String) {
+        var o: UiObject2? = first
+        repeat(5) {
+            try {
+                o?.click()
+                device.waitForIdle()
+                return
+            } catch (e: StaleObjectException) {
+                SystemClock.sleep(500)
+                o = find(label, 5_000)
+            }
+        }
+        throw AssertionError("'$label' kept going stale")
     }
 
     /** Polls [check] every second for up to [ms]; the seconds it took, or null. */
@@ -135,7 +173,7 @@ class AnchorRestartTest {
     }
 
     private fun logcat(): String = shell("logcat -d -v time").lines().filter { l ->
-        KEYS.any { l.contains(it) }
+        KEYS.any { l.contains(it) } && (l.contains("dhruva") || l.contains("Dhruva"))
     }.takeLast(80).joinToString("\n")
 
     @Test
@@ -150,6 +188,9 @@ class AnchorRestartTest {
             shell("pm grant $PKG android.permission.$p")
         }
         shell("appops set $PKG MANAGE_EXTERNAL_STORAGE allow")
+        // Location on, so Google's "turn on location" offer does not keep
+        // coming over the app (the watch runs on the simulator anyway).
+        note("location on: ${shell("cmd location set-location-enabled true").trim()}")
         shell("logcat -c")
 
         // Arm on the simulator.
@@ -157,11 +198,24 @@ class AnchorRestartTest {
         tap("Menu")
         tap("Anchor")
         tap("Drop anchor here")
-        find("Yes, fixed aboard", 5_000)?.let {
-            it.click()
-            device.waitForIdle()
+        // The Boat GPS question, which Google's location offer may cover.
+        val armedIn = within(45_000) {
+            dismissSystemDialogs()
+            find("Yes, fixed aboard", 1_000)?.let {
+                try {
+                    it.click()
+                    note("answered Boat GPS: yes")
+                } catch (e: StaleObjectException) {
+                    // Try again next round.
+                }
+            }
+            serviceForeground()
         }
-        val armedIn = within(30_000) { serviceForeground() }
+        if (armedIn == null) {
+            val dump = ByteArrayOutputStream()
+            device.dumpWindowHierarchy(dump)
+            note("not armed. Screen:\n$dump")
+        }
         note("armed: location service in the foreground after ${armedIn}s")
         assertTrue("the watch's service did not start", armedIn != null)
 
@@ -198,14 +252,21 @@ class AnchorRestartTest {
         note("after 60 s: service foreground=${serviceForeground()}, alarm ${alarmAt}s after the kill")
         assertTrue("silent after a kill: no alarm within 45 s", alarmAt != null && alarmAt <= 45)
 
-        // "Tap to resume": open the app as the alarm's tap does.
-        note("resume: ${shell("am start -W -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
-        val backIn = within(30_000) { serviceForeground() }
-        note("restored: service foreground after ${backIn}s")
+        // "Tap to resume": open the app as the alarm's tap does. Restored
+        // means the app's own start of the service went through: only that
+        // clears the alarm (a service Android restarted runs no engine).
+        note("resume: ${shell("am start -W -f $TAP_FLAGS -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
+        val backIn = within(45_000) {
+            dismissSystemDialogs()
+            serviceForeground() && warningShown() == null
+        }
+        note("restored: service foreground and alarm cleared after ${backIn}s")
+        if (backIn == null) {
+            val dump = ByteArrayOutputStream()
+            device.dumpWindowHierarchy(dump)
+            note("not restored. Screen:\n$dump")
+        }
         assertTrue("the armed watch did not restore", backIn != null)
-        val clearedIn = within(10_000) { warningShown() == null }
-        note("alarm cleared after ${clearedIn}s")
-        assertTrue("the alarm stayed after the watch restored", warningShown() == null)
         find("Anchor watch on", 5_000)?.let { note("app shows: ${it.contentDescription ?: it.text}") }
 
         // An app update while armed: Android ends the app and sends
@@ -223,9 +284,12 @@ class AnchorRestartTest {
         note("after the update: alarm after ${updateAlarm}s (${warningShown()}), service foreground=${serviceForeground()}")
         note("logcat after the update:\n${logcat()}")
         assertTrue("silent after an update: no alarm within 45 s", updateAlarm != null)
-        note("resume: ${shell("am start -W -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
-        val backAgain = within(30_000) { serviceForeground() }
-        note("restored after the update: service foreground after ${backAgain}s")
+        note("resume: ${shell("am start -W -f $TAP_FLAGS -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
+        val backAgain = within(45_000) {
+            dismissSystemDialogs()
+            serviceForeground() && warningShown() == null
+        }
+        note("restored after the update: service foreground and alarm cleared after ${backAgain}s")
         assertTrue("the armed watch did not restore after the update", backAgain != null)
         note("logcat at the end:\n${logcat()}")
     }
@@ -233,6 +297,9 @@ class AnchorRestartTest {
     companion object {
         private const val TAG = "DHRUVA_DEVICE"
         private const val PKG = "org.dhruvanav.dhruva"
+
+        /** The flags of the alarm's tap (WatchGuard.kt): NEW_TASK, CLEAR_TOP, SINGLE_TOP. */
+        private const val TAP_FLAGS = "0x34000000"
         private val KEYS = listOf(
             "DhruvaWatchGuard",
             "ForegroundService",
@@ -241,7 +308,9 @@ class AnchorRestartTest {
             "ForegroundServiceStartNotAllowed",
             "crashed service",
             "Scheduling restart",
-            "org.dhruvanav.dhruva",
+            "ActivityManager: Background started FGS",
+            "Scheduling restart of crashed service org.dhruvanav",
+            "Start proc",
         )
     }
 }
