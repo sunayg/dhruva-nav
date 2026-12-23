@@ -530,9 +530,13 @@ fn failed_swap_puts_old_edition_back_in_session() {
     let f = fx();
     let (_s, l) = first_then_second(&f);
     let (e, id) = update_failed_both_renames(&f, &l);
+    // A scan while the old edition is aside drops its charts.
+    e.set_chart_dirs(Vec::new());
+    assert_eq!(charts_under(&e, &f.lib.join(BALTIC), ChartKind::Bsb), 0);
     e.cancel_download(&id).unwrap();
     e.wait_for_download_discards_for_tests();
     assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert_old_charts_listed(&e, &f);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
     drop(e);
 
@@ -547,10 +551,22 @@ fn failed_swap_puts_old_edition_back_in_session() {
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 }
 
-#[test]
-fn discard_moves_folders_off_the_calling_thread() {
-    let f = fx();
-    let (_s, l) = first_then_second(&f);
+/// The old edition's charts are in the catalog again.
+fn assert_old_charts_listed(e: &Engine, f: &Fx) {
+    let folder = f.lib.join(BALTIC);
+    assert_eq!(charts_under(e, &folder, ChartKind::Bsb), 2);
+    assert!(
+        e.charts()
+            .iter()
+            .any(|c| c.path == folder.join("sub/b.kap")),
+        "{:?}",
+        e.charts()
+    );
+}
+
+/// Hooks that hold each discard until `go` is sent or dropped; `held`
+/// says a discard reached the hold.
+fn discard_hold() -> (OpenHooks, Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (go, wait) = channel::<()>();
     let wait = Mutex::new(wait);
     let (held_tx, held) = channel::<()>();
@@ -563,7 +579,40 @@ fn discard_moves_folders_off_the_calling_thread() {
         })),
         ..Default::default()
     };
+    (hooks, held, go)
+}
+
+#[test]
+fn discard_after_a_newer_install_deletes_the_old_edition() {
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let (hooks, held, go) = discard_hold();
     let (e, id) = update_failed_both_renames_with(&f, &l, hooks);
+    // A second download of the same pack installs (the folder was free).
+    install(&e, "osm-kap", "baltic-kap");
+    let replaced = f.lib.join(format!(".replaced-{id}"));
+    let trash = f.lib.join(format!(".download-{id}.gone"));
+    e.cancel_download(&id).unwrap();
+    held.recv_timeout(WAIT).expect("the discard started");
+    assert!(replaced.is_dir());
+    assert!(trash.is_dir());
+    drop(go);
+    e.wait_for_download_discards_for_tests();
+    // The old edition is superseded: gone, and the newer install stays.
+    assert!(!replaced.exists());
+    assert!(!trash.exists());
+    assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}
+
+#[test]
+fn discard_moves_folders_off_the_calling_thread() {
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let (hooks, held, go) = discard_hold();
+    let (e, id) = update_failed_both_renames_with(&f, &l, hooks);
+    e.set_chart_dirs(Vec::new());
+    assert_eq!(charts_under(&e, &f.lib.join(BALTIC), ChartKind::Bsb), 0);
     let replaced = f.lib.join(format!(".replaced-{id}"));
     let job_dir = f.lib.join(format!(".download-{id}"));
     let trash = f.lib.join(format!(".download-{id}.gone"));
@@ -586,6 +635,7 @@ fn discard_moves_folders_off_the_calling_thread() {
     assert!(!staging.exists());
     assert!(!trash.exists());
     assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert_old_charts_listed(&e, &f);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 }
 

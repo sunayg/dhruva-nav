@@ -818,8 +818,9 @@ fn recover_commit(
 
 /// A discarded job's folder (`.download-<id>.gone`) whose delete a kill
 /// stopped. An old edition it left aside is renamed back first (as for a
-/// job); then the folder is deleted on the first scan thread, unless the
-/// old edition still needs it.
+/// job); then the folder is deleted on the first scan thread. If the old
+/// edition is still aside, it is deleted first when a newer install of
+/// the same pack is in place; otherwise both stay.
 fn recover_gone(
     lib: &Path,
     id: &str,
@@ -827,10 +828,12 @@ fn recover_gone(
     keep: &mut Vec<PathBuf>,
     later: &mut Vec<Vec<PathBuf>>,
 ) {
-    let file = fs::read(gone.join(JOB_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok());
-    let Some(f) = file else {
+    let read = |name: &str| {
+        fs::read(gone.join(name))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok())
+    };
+    let Some(f) = read(JOB_FILE).or_else(|| read(JOB_TMP)) else {
         later.push(vec![gone.to_path_buf()]);
         return;
     };
@@ -839,10 +842,15 @@ fn recover_gone(
         return;
     }
     let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
-    let dest_missing =
-        !part_ok(&f.dest_name) || fs::symlink_metadata(lib.join(&f.dest_name)).is_err();
-    if fs::symlink_metadata(&replaced).is_ok() && dest_missing {
-        // Could not be put back: keep the record for the next start.
+    if fs::symlink_metadata(&replaced).is_ok() {
+        let dest = lib.join(&f.dest_name);
+        if part_ok(&f.dest_name) && !f.dest_name.starts_with('.') && same_pack(&dest, &f) {
+            // A newer install of the same pack is in place: the old
+            // edition is superseded.
+            later.push(vec![replaced, gone.to_path_buf()]);
+        }
+        // Else it could not be put back, or the pack folder is something
+        // else: both stay, so nothing is lost.
         return;
     }
     later.push(vec![gone.to_path_buf()]);
@@ -853,22 +861,47 @@ fn is_ours(dest: &Path, id: &str) -> bool {
     import::read_record(dest).and_then(|r| r.job).as_deref() == Some(id)
 }
 
-/// An old edition left at `.replaced-<id>` by a failed move: renamed back
-/// when its pack folder is missing, deleted when this job's edition is in
-/// place. Never called from `open` (the delete may be long).
-///
-/// Returns false when the old edition still needs the job's record: it
-/// could not be put back or deleted (the next start tries again).
-fn put_back_old(inner: &Inner, lib: &Path, dest_name: &str, id: &str) -> bool {
-    if !part_ok(dest_name) || dest_name.starts_with('.') {
-        return true;
+/// The folder holds a download of the same pack as job file `f` (this
+/// job's install, or a newer one that won the race).
+fn same_pack(dest: &Path, f: &JobFile) -> bool {
+    let want = format!(
+        "{DOWNLOAD_SOURCE}{}/{}",
+        f.record.source_id, f.record.pack_id
+    );
+    import::read_record(dest).is_some_and(|r| r.source == want)
+}
+
+/// What `put_back_old` did.
+struct PutBack {
+    /// The job's record is no longer needed for the old edition: it is
+    /// back, deleted, or there was none.
+    done: bool,
+    /// The old edition was renamed back into its pack folder: the caller
+    /// rescans.
+    renamed: bool,
+}
+
+/// An old edition left at `.replaced-<id>` by a failed move. Renamed back
+/// when its pack folder is missing; deleted when the pack folder holds a
+/// download of the same pack (this job's or a newer one: the old edition
+/// is superseded); kept, with the job's record, when the pack folder is
+/// anything else, so nothing is lost. Never called from `open` (the
+/// delete may be long) nor on an app-facing call's thread.
+fn put_back_old(inner: &Inner, lib: &Path, f: &JobFile, id: &str) -> PutBack {
+    let none = PutBack {
+        done: true,
+        renamed: false,
+    };
+    if !part_ok(&f.dest_name) || f.dest_name.starts_with('.') {
+        return none;
     }
-    let dest = lib.join(dest_name);
+    let dest = lib.join(&f.dest_name);
     let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
     if fs::symlink_metadata(&replaced).is_err() {
-        return true;
+        return none;
     }
-    let (back, ours) = inner.with_library_locked(|_| {
+    // (renamed, superseded)
+    let (renamed, superseded) = inner.with_library_locked(|_| {
         if fs::symlink_metadata(&dest).is_err() {
             let back = fs::rename(&replaced, &dest).is_ok();
             if back {
@@ -876,13 +909,15 @@ fn put_back_old(inner: &Inner, lib: &Path, dest_name: &str, id: &str) -> bool {
             }
             (back, false)
         } else {
-            (true, is_ours(&dest, id))
+            (false, same_pack(&dest, f))
         }
     });
-    if ours {
-        return remove_dir(&replaced);
-    }
-    back
+    let done = if renamed {
+        true
+    } else {
+        superseded && remove_dir(&replaced)
+    };
+    PutBack { done, renamed }
 }
 
 /// A sink that refuses to write more than `budget` bytes in all: the free
@@ -1269,7 +1304,7 @@ impl Engine {
         let hook = d.before_discard.clone();
         let lib = gone.lib.clone();
         let id = gone.id.clone();
-        let dest_name = gone.file.as_ref().map(|f| f.dest_name.clone());
+        let file = gone.file.clone();
         let staging = gone.staging();
         let dir = gone.dir.clone();
         let spawned = std::thread::Builder::new()
@@ -1279,8 +1314,17 @@ impl Engine {
                     h();
                 }
                 let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
-                let old_done = match (&dest_name, weak.upgrade()) {
-                    (Some(n), Some(inner)) => put_back_old(&inner, &lib, n, &id),
+                let old_done = match (&file, weak.upgrade()) {
+                    (Some(f), Some(inner)) => {
+                        // The first scan deletes folders named at open
+                        // and must not race the library lock's users.
+                        inner.wait_first_scan();
+                        let p = put_back_old(&inner, &lib, f, &id);
+                        if p.renamed {
+                            inner.rescan_library();
+                        }
+                        p.done
+                    }
                     _ => fs::symlink_metadata(&replaced).is_err(),
                 };
                 remove_dir(&staging);
@@ -1840,7 +1884,9 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     // An old edition a failed try left aside goes back first.
     // The worker is a background thread: a delete here holds up only the
     // download queue, never a caller.
-    put_back_old(inner, &run.lib, &f.dest_name, id);
+    if put_back_old(inner, &run.lib, &f, id).renamed {
+        inner.rescan_library();
+    }
     let dest = run.lib.join(&f.dest_name);
     let replaced = run.lib.join(format!("{REPLACED_PREFIX}{id}"));
     let started = Instant::now();
