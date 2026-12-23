@@ -16,7 +16,9 @@
 //! Coordinates are `[lon, lat]`. A polygon that crosses 180° may be cut there
 //! in two, or may use longitudes past 180 (170 to 190); neighbouring
 //! vertices must be less than 180° apart. Charts that touch must share their
-//! corner coordinates exactly, or the seam between them counts as an edge.
+//! corner coordinates exactly (lines less than 1e-11° apart count as one), or
+//! the seam between them counts as an edge. The same goes for the parts of one
+//! feature: a gap between them, however thin, keeps its edges.
 //!
 //! # What it answers
 //!

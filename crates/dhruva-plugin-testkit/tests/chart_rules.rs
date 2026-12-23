@@ -500,3 +500,134 @@ fn a_hair_off_a_sloped_edge_at_75_north() {
     );
     assert_edge_kept(a, b, leg, None, 1000.0);
 }
+
+// ------------------------------------------------ slivers and seams in one feature
+
+fn multi(kind: serde_json::Value, parts: &[(f64, f64, f64, f64)]) -> serde_json::Value {
+    let coords: Vec<serde_json::Value> =
+        parts.iter().map(|&(w, s, e, n)| rect(w, s, e, n)).collect();
+    feature(
+        kind,
+        serde_json::json!({"type": "MultiPolygon", "coordinates": coords}),
+    )
+}
+
+/// The value of every cell of a mask, row by row.
+fn mask_cells(
+    c: &ChartSet,
+    (south, west, north, east): (f64, f64, f64, f64),
+    cell_deg: f64,
+    clearance_m: f64,
+) -> Vec<u8> {
+    let area = dhruva_plugin_testkit::chart_query::MaskArea {
+        south_deg: south,
+        west_deg: west,
+        north_deg: north,
+        east_deg: east,
+    };
+    let g = c
+        .safety_mask(area, cell_deg, opts(0.0, clearance_m))
+        .unwrap();
+    (0..(g.rows * g.columns) as usize)
+        .map(|i| (g.cells[i / 4] >> (2 * (i % 4))) & 3)
+        .collect()
+}
+
+/// One ring: a strip (lon 5.0 to 6.1, lat 60.0 to 60.1) joined by a bridge
+/// (lon 6.0 to 6.1) to a comb whose top is `g` below the strip. The comb has
+/// four gaps open to the strip, down to lat 59.91. So the strip's south edge
+/// nearly touches the comb's top, an edge of the same ring.
+fn strip_and_comb(g: f64) -> serde_json::Value {
+    let top = 60.0 - g;
+    let gaps = [(5.8, 5.95), (5.55, 5.7), (5.3, 5.45), (5.1, 5.2)];
+    let mut ring = vec![
+        [6.1, 59.9],
+        [6.1, 60.1],
+        [5.0, 60.1],
+        [5.0, 60.0],
+        [6.0, 60.0],
+        [6.0, top],
+    ];
+    for (x0, x1) in gaps {
+        ring.extend([[x1, top], [x1, 59.91], [x0, 59.91], [x0, top]]);
+    }
+    ring.extend([[5.0, top], [5.0, 59.9], [6.1, 59.9]]);
+    serde_json::json!([ring])
+}
+
+#[test]
+fn a_comb_a_hair_below_its_own_strip_keeps_the_strip_edge_over_the_gaps() {
+    for g in [1e-8, 5e-8] {
+        // As coverage: the gap (lon 5.3 to 5.45) is uncharted, 556 m south of
+        // the point.
+        let cov = charts(vec![feature(
+            serde_json::json!({"kind": "coverage", "chart": "comb", "finest": 3}),
+            polygon(strip_and_comb(g)),
+        )]);
+        let p = seg((60.005, 5.375), (60.005, 5.375));
+        let r = cov.check_segment(&p, opts(0.0, 1000.0)).unwrap();
+        assert_eq!(r.class, Unknown, "coverage, g {g}");
+        let cells = mask_cells(&cov, (60.0045, 5.3745, 60.0055, 5.3755), 0.001, 1000.0);
+        assert!(!cells.contains(&0), "coverage, g {g}: {cells:?}");
+        // As land: the strip is land 556 m north of the point.
+        let land = charts(vec![
+            coverage("enc", 3, 4.0, 59.0, 7.0, 61.0),
+            feature(
+                serde_json::json!({"kind": "land", "chart": "enc"}),
+                polygon(strip_and_comb(g)),
+            ),
+        ]);
+        let p = seg((59.995, 5.375), (59.995, 5.375));
+        let r = land.check_segment(&p, opts(0.0, 1000.0)).unwrap();
+        assert_eq!(r.class, Land, "land, g {g}");
+        let cells = mask_cells(&land, (59.9945, 5.3745, 59.9955, 5.3755), 0.001, 1000.0);
+        assert!(
+            !cells.contains(&0) && !cells.contains(&3),
+            "land, g {g}: {cells:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hairline_between_two_parts_of_one_land_feature_is_not_open_water() {
+    for g in [1e-9, 1e-8, 5e-8] {
+        let parts = [(5.0, 59.0, 6.0, 60.0 - g), (5.0, 60.0 + g, 6.0, 61.0)];
+        let vector = charts(vec![
+            coverage("enc", 3, 4.0, 58.0, 7.0, 62.0),
+            multi(serde_json::json!({"kind": "land", "chart": "enc"}), &parts),
+        ]);
+        let base = charts(vec![multi(
+            serde_json::json!({"kind": "base-land"}),
+            &parts,
+        )]);
+        let p = seg((60.0, 5.5), (60.0, 5.5));
+        for (name, c) in [("land", &vector), ("base-land", &base)] {
+            for cl in [0.0, 1000.0] {
+                let r = c.check_segment(&p, opts(0.0, cl)).unwrap();
+                assert_eq!(r.class, Land, "{name}, g {g}, clearance {cl}");
+            }
+            // The row of cells centred on lat 60.0 lies on the hairline.
+            let cells = mask_cells(c, (59.9905, 5.495, 60.0095, 5.505), 0.001, 0.0);
+            assert!(
+                !cells.contains(&0) && !cells.contains(&3),
+                "{name}, g {g}: {cells:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_leg_along_a_hairline_through_land_is_land() {
+    for g in [1e-8, 5e-8] {
+        let parts = [(5.0, 59.0, 5.5 - g, 61.0), (5.5 + g, 59.0, 6.0, 61.0)];
+        let c = charts(vec![
+            coverage("enc", 3, 4.0, 58.0, 7.0, 62.0),
+            multi(serde_json::json!({"kind": "land", "chart": "enc"}), &parts),
+        ]);
+        let leg = seg((59.2, 5.5), (60.8, 5.5));
+        for cl in [0.0, 1000.0] {
+            let r = c.check_segment(&leg, opts(0.0, cl)).unwrap();
+            assert_eq!(r.class, Land, "g {g}, clearance {cl}");
+        }
+    }
+}

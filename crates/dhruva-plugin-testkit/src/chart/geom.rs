@@ -19,15 +19,27 @@ use crate::geo::EARTH_RADIUS_M;
 
 /// Metres in one degree of latitude.
 pub const DEG_M: f64 = EARTH_RADIUS_M * std::f64::consts::PI / 180.0;
-/// How near the boundary counts as on it, in degrees (about 0.1 mm).
+/// How near the boundary counts as on it, in degrees (about 0.1 mm). Used
+/// only for dangers (points).
 const ON_TOL_DEG: f64 = 1e-9;
-/// How far from an edge the side test looks, in degrees (about 1 cm).
-const PROBE_DEG: f64 = 1e-7;
-/// An edge is cut at the projection of every other corner within this many
-/// degrees of it (about 10 cm). It is larger than `PROBE_DEG` on purpose: a
-/// corner the side test could step over is always a cut, so no piece's
-/// middle can sit in a hairline gap that the probes jump across.
+/// How far either side of a piece of boundary the side test looks, in
+/// degrees (about 1 µm). Two lines closer than this count as one line: that
+/// is the "touching charts share exact corners" rule, with room for the
+/// rounding of cut points (about 1e-13° at 500°). Anything wider is read as a
+/// gap or an overlap, and its edges are kept.
+const SIDE_DEG: f64 = 1e-11;
+/// A seam with the set on both sides is dropped, and every place this close
+/// to it (degrees) counts as in the set. It covers any crack narrower than
+/// `SIDE_DEG` that the side test stepped over.
+const SEAM_FAT_DEG: f64 = 4e-11;
+/// An edge is cut at the projection of every corner (of any polygon of the
+/// set, its own included) within this many degrees of it (about 10 cm), and
+/// where any other edge crosses it. Along one piece nothing else touches it,
+/// so what lies just either side of it is the same all along.
 const CUT_TOL_DEG: f64 = 1e-6;
+/// Pieces shorter than this (degrees, about 1 mm) are always kept: too short
+/// to read their sides.
+const SHORT_DEG: f64 = 1e-8;
 
 pub type Pt = [f64; 2];
 
@@ -43,6 +55,8 @@ pub struct Seg {
 #[derive(Debug, Clone)]
 pub struct Poly {
     pub rings: Vec<Vec<Pt>>,
+    /// `[west, south, east, north]` of all rings.
+    bbox: [f64; 4],
 }
 
 fn unwrap_ring(r: &[Pt]) -> Vec<Pt> {
@@ -66,9 +80,17 @@ fn unwrap_ring(r: &[Pt]) -> Vec<Pt> {
 
 impl Poly {
     pub fn new(rings: &[Vec<Pt>]) -> Poly {
-        Poly {
-            rings: rings.iter().map(|r| unwrap_ring(r)).collect(),
+        let rings: Vec<Vec<Pt>> = rings.iter().map(|r| unwrap_ring(r)).collect();
+        let mut bbox = [f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+        for p in rings.iter().flatten() {
+            bbox = [
+                bbox[0].min(p[0]),
+                bbox[1].min(p[1]),
+                bbox[2].max(p[0]),
+                bbox[3].max(p[1]),
+            ];
         }
+        Poly { rings, bbox }
     }
 
     pub fn edges(&self) -> Vec<Seg> {
@@ -86,8 +108,15 @@ impl Poly {
 
     /// Inside (even-odd over all rings), whatever the side of the 360° seam.
     pub fn contains(&self, lon: f64, lat: f64) -> bool {
+        let b = self.bbox;
+        if lat < b[1] || lat > b[3] {
+            return false;
+        }
         [-360.0, 0.0, 360.0].iter().any(|k| {
             let x = lon + k;
+            if x < b[0] || x > b[2] {
+                return false;
+            }
             let mut inside = false;
             for r in &self.rings {
                 let n = r.len();
@@ -150,13 +179,15 @@ fn scale_for(lat_a: f64, lat_b: f64, seg: &Seg) -> f64 {
 pub fn point_seg_m(lon: f64, lat: f64, s: &Seg) -> f64 {
     let c = scale_for(lat, lat, s);
     let mut best = f64::INFINITY;
+    // The nearest point is found on the scaled map, not in plain degrees:
+    // the foot of the perpendicular moves when east-west is shrunk.
     for k in [-360.0, 0.0, 360.0] {
         let sh = Seg {
-            a: [s.a[0] + k, s.a[1]],
-            b: [s.b[0] + k, s.b[1]],
+            a: [(s.a[0] + k) * c, s.a[1]],
+            b: [(s.b[0] + k) * c, s.b[1]],
         };
-        let (dx, dy) = pt_seg_vec(lon, lat, &sh);
-        best = best.min((dx * c).hypot(dy));
+        let (dx, dy) = pt_seg_vec(lon * c, lat, &sh);
+        best = best.min(dx.hypot(dy));
     }
     best * DEG_M
 }
@@ -238,12 +269,18 @@ fn vertex_param(e: Seg, p: Pt) -> Option<f64> {
     ((p[0] - q[0]).hypot(p[1] - q[1]) <= CUT_TOL_DEG).then_some(t)
 }
 
-/// `e` cut where any of `others` crosses it, and where a corner of one of
-/// them touches it (a T-junction: the corner may sit a rounding error off
-/// the edge, and an edge lying along `e` crosses it nowhere).
-fn split_edge(e: Seg, others: &[Seg]) -> Vec<Seg> {
+/// `edges[me]` cut where any other of `edges` crosses it, and where a corner
+/// of one of them touches it (a T-junction: the corner may sit a rounding
+/// error off the edge, and an edge lying along it crosses it nowhere).
+/// `edges` holds every edge of the set, the edge's own polygon included: a
+/// ring can fold back along itself (a comb under a strip).
+fn split_edge(edges: &[Seg], me: usize) -> Vec<Seg> {
+    let e = edges[me];
     let mut ts = vec![0.0, 1.0];
-    for f in others {
+    for (j, f) in edges.iter().enumerate() {
+        if j == me {
+            continue;
+        }
         for k in [-360.0, 0.0, 360.0] {
             let sh = Seg {
                 a: [f.a[0] + k, f.a[1]],
@@ -289,10 +326,49 @@ fn split_edge(e: Seg, others: &[Seg]) -> Vec<Seg> {
 /// - `point`: a single point (a danger) that must lie in the `inter` groups
 ///   and outside `excl`.
 ///
-/// `pieces` is the boundary of the set, as straight pieces: the parts of the
-/// polygons' edges with the set on one side only. A seam between two members
-/// of one union has the set on both sides and is not boundary. Where the data
-/// is degenerate the pieces are a *superset* of the true boundary, never less.
+/// # Boundary and seams
+///
+/// Every set here is used as a *hazard*: the fake measures distances to its
+/// boundary (`pieces`) and treats [`Member::contains`] as distance 0. So the
+/// one thing that must hold is that the boundary of what `contains` says is
+/// in the set is covered by kept pieces. A spare piece only makes answers
+/// more careful; a missing one makes them optimistic.
+///
+/// Each edge of every polygon of the set is cut at every crossing and nearby
+/// corner (`CUT_TOL_DEG`), so along one piece nothing else touches it and the
+/// set just either side of it is the same all along. The set is then read
+/// `SIDE_DEG` either side of the piece at five places along it:
+///
+/// - the two sides differ anywhere, or a side changes along the piece: it is
+///   boundary, kept;
+/// - in the set on both sides everywhere: a seam inside the set (two parts of
+///   one feature, two charts side by side for `covered`), dropped. A crack
+///   narrower than `SIDE_DEG` may lie under it, outside the set by the
+///   polygons. So every place within `SEAM_FAT_DEG` of a dropped seam is in
+///   the set too ([`Member::contains`]), and the crack is part of the hazard;
+/// - out of the set on both sides everywhere: not boundary (the edge of a
+///   chart inside another chart, or a seam between two charts for `unknown`),
+///   dropped. A crack narrower than `SIDE_DEG` under it counts as not there:
+///   lines that close are the same line (the shared-corner rule).
+///
+/// A crack or sliver `SIDE_DEG` wide or more is always read as a different
+/// side, and its edges are kept. So nothing is dropped on the strength of a
+/// probe that stepped over something real.
+///
+/// Why fattening is the safe way round for each set (all are hazards: more
+/// of the set is more careful):
+///
+/// - land, shallow (depth areas), base-map land: a crack in the middle of
+///   land counts as land;
+/// - `unknown` (no chart covers): its seams with the set on both sides are a
+///   chart narrower than `SIDE_DEG` in uncharted water, which then counts as
+///   uncharted;
+/// - `covered` (some chart covers), used by the mask only to tell
+///   `open-uncharted` from `check`: more covered means more `check`.
+///
+/// `unknown` is never fattened over a crack between two charts (that would
+/// put uncharted water along every exact seam); such a crack is either read
+/// (`SIDE_DEG` or wider, its edges kept) or the same line.
 #[derive(Debug, Clone)]
 pub struct Member {
     pub f: Option<Vec<usize>>,
@@ -300,6 +376,10 @@ pub struct Member {
     pub inter: Vec<Vec<usize>>,
     pub excl: Vec<usize>,
     pub pieces: Vec<Seg>,
+    /// Dropped seams with the set on both sides, and their box
+    /// `[west, south, east, north]` grown by `SEAM_FAT_DEG`.
+    seams: Vec<Seg>,
+    seam_box: Option<[f64; 4]>,
     /// The depth the feature carries (metres; unused for land).
     pub depth_m: f64,
 }
@@ -310,6 +390,13 @@ fn in_group_closure(arena: &[Poly], g: &[usize], lon: f64, lat: f64) -> bool {
 
 fn in_group(arena: &[Poly], g: &[usize], lon: f64, lat: f64) -> bool {
     g.iter().any(|&i| arena[i].contains(lon, lat))
+}
+
+/// What the side test found for one piece.
+enum Sides {
+    Boundary,
+    BothIn,
+    BothOut,
 }
 
 impl Member {
@@ -327,13 +414,16 @@ impl Member {
             inter,
             excl,
             pieces: Vec::new(),
+            seams: Vec::new(),
+            seam_box: None,
             depth_m,
         };
-        m.pieces = m.make_pieces(arena);
+        m.make_pieces(arena);
         m
     }
 
     /// The place `m` lies in the closure of the set (inside or on its edge).
+    /// For dangers (points) only.
     fn closure_has(&self, arena: &[Poly], lon: f64, lat: f64) -> bool {
         self.f
             .as_ref()
@@ -345,80 +435,107 @@ impl Member {
             && !self.excl.iter().any(|&i| arena[i].in_interior(lon, lat))
     }
 
-    fn make_pieces(&self, arena: &[Poly]) -> Vec<Seg> {
+    fn make_pieces(&mut self, arena: &[Poly]) {
         if let Some(p) = self.point {
-            return if self.closure_has(arena, p[0], p[1]) {
-                vec![Seg { a: p, b: p }]
-            } else {
-                Vec::new()
-            };
+            if self.closure_has(arena, p[0], p[1]) {
+                self.pieces.push(Seg { a: p, b: p });
+            }
+            return;
         }
-        // Every polygon that shapes the set, with the group it belongs to.
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        if let Some(f) = &self.f {
-            groups.push(f.clone());
-        }
-        groups.extend(self.inter.iter().cloned());
-        if !self.excl.is_empty() {
-            groups.push(self.excl.clone());
-        }
-        let mut ids: Vec<usize> = groups.iter().flatten().copied().collect();
+        // Every polygon that shapes the set.
+        let mut ids: Vec<usize> = self.f.iter().flatten().copied().collect();
+        ids.extend(self.inter.iter().flatten());
+        ids.extend(&self.excl);
         ids.sort_unstable();
         ids.dedup();
-        let edges_of: Vec<Vec<Seg>> = ids.iter().map(|&i| arena[i].edges()).collect();
-        let mut out = Vec::new();
-        for pos in 0..ids.len() {
-            let others: Vec<Seg> = edges_of
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != pos)
-                .flat_map(|(_, e)| e.iter().copied())
-                .collect();
-            for e in &edges_of[pos] {
-                for piece in split_edge(*e, &others) {
-                    let (lon, lat) = (
-                        (piece.a[0] + piece.b[0]) / 2.0,
-                        (piece.a[1] + piece.b[1]) / 2.0,
-                    );
-                    if !self.closure_has(arena, lon, lat) {
-                        continue;
-                    }
-                    // Keep a piece unless the set is on both sides of it, or
-                    // on neither, all along it: a seam between two members of
-                    // one union has the set on both sides and goes; an edge
-                    // where two members lie on the same side (charts flush
-                    // against each other) is still boundary. When unsure, keep
-                    // it: a spare boundary only makes the results more careful.
-                    // So the set is looked at on both sides at several places
-                    // along the piece, and one difference keeps it. The corners
-                    // that could fool the test are cuts (`CUT_TOL_DEG`).
-                    let (dx, dy) = (piece.b[0] - piece.a[0], piece.b[1] - piece.a[1]);
-                    let len = dx.hypot(dy);
-                    if len <= 2.0 * CUT_TOL_DEG {
-                        out.push(piece);
-                        continue;
-                    }
-                    let (nx, ny) = (-dy / len * PROBE_DEG, dx / len * PROBE_DEG);
-                    let differs = [0.02, 0.25, 0.5, 0.75, 0.98].iter().any(|&t| {
-                        let (x, y) = (piece.a[0] + t * dx, piece.a[1] + t * dy);
-                        self.contains(arena, x + nx, y + ny) != self.contains(arena, x - nx, y - ny)
-                    });
-                    if differs {
-                        out.push(piece);
-                    }
+        let edges: Vec<Seg> = ids.iter().flat_map(|&i| arena[i].edges()).collect();
+        for me in 0..edges.len() {
+            for piece in split_edge(&edges, me) {
+                match self.sides(arena, &piece) {
+                    Sides::Boundary => self.pieces.push(piece),
+                    Sides::BothIn => self.seams.push(piece),
+                    Sides::BothOut => {}
                 }
             }
         }
-        out
+        self.seam_box = self.seams.iter().fold(None, |b, s| {
+            let [w, so, e, n] =
+                b.unwrap_or([f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY]);
+            Some([
+                w.min(s.a[0]).min(s.b[0]),
+                so.min(s.a[1]).min(s.b[1]),
+                e.max(s.a[0]).max(s.b[0]),
+                n.max(s.a[1]).max(s.b[1]),
+            ])
+        });
+        if let Some(b) = &mut self.seam_box {
+            *b = [
+                b[0] - SEAM_FAT_DEG,
+                b[1] - SEAM_FAT_DEG,
+                b[2] + SEAM_FAT_DEG,
+                b[3] + SEAM_FAT_DEG,
+            ];
+        }
     }
 
+    /// The side test of one piece (see [`Member`]). When unsure, boundary.
+    fn sides(&self, arena: &[Poly], piece: &Seg) -> Sides {
+        let (dx, dy) = (piece.b[0] - piece.a[0], piece.b[1] - piece.a[1]);
+        let len = dx.hypot(dy);
+        if len <= SHORT_DEG {
+            return Sides::Boundary;
+        }
+        let (nx, ny) = (-dy / len * SIDE_DEG, dx / len * SIDE_DEG);
+        let mut seen = None;
+        for t in [0.02, 0.25, 0.5, 0.75, 0.98] {
+            let (x, y) = (piece.a[0] + t * dx, piece.a[1] + t * dy);
+            let left = self.polys_contain(arena, x + nx, y + ny);
+            let right = self.polys_contain(arena, x - nx, y - ny);
+            if left != right || seen.is_some_and(|s| s != left) {
+                return Sides::Boundary;
+            }
+            seen = Some(left);
+        }
+        if seen == Some(true) {
+            Sides::BothIn
+        } else {
+            Sides::BothOut
+        }
+    }
+
+    /// In the set by its polygons alone, with no seams.
+    fn polys_contain(&self, arena: &[Poly], lon: f64, lat: f64) -> bool {
+        self.f.as_ref().is_none_or(|f| in_group(arena, f, lon, lat))
+            && self.inter.iter().all(|g| in_group(arena, g, lon, lat))
+            && !self.excl.iter().any(|&i| arena[i].contains(lon, lat))
+    }
+
+    /// Within `SEAM_FAT_DEG` of a dropped seam that has the set on both sides.
+    fn near_seam(&self, lon: f64, lat: f64) -> bool {
+        let Some(b) = self.seam_box else {
+            return false;
+        };
+        if lat < b[1] || lat > b[3] {
+            return false;
+        }
+        [-360.0, 0.0, 360.0].iter().any(|k| {
+            let x = lon + k;
+            x >= b[0]
+                && x <= b[2]
+                && self.seams.iter().any(|s| {
+                    let (dx, dy) = pt_seg_vec(x, lat, s);
+                    dx.hypot(dy) <= SEAM_FAT_DEG
+                })
+        })
+    }
+
+    /// In the set, as every query sees it: by the polygons, or on a seam
+    /// inside it (see [`Member`]). A danger contains nothing (it is a piece).
     pub fn contains(&self, arena: &[Poly], lon: f64, lat: f64) -> bool {
         if self.point.is_some() {
             return false;
         }
-        self.f.as_ref().is_none_or(|f| in_group(arena, f, lon, lat))
-            && self.inter.iter().all(|g| in_group(arena, g, lon, lat))
-            && !self.excl.iter().any(|&i| arena[i].contains(lon, lat))
+        self.polys_contain(arena, lon, lat) || self.near_seam(lon, lat)
     }
 }
 
