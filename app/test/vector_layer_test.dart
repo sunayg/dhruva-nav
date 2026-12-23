@@ -969,6 +969,110 @@ void main() {
       expect(images.debugRenders, 1);
     });
 
+    // Issue #87: four tiles whose fills reach past their edges, as the
+    // engine draws them, leave no hairline of background between them at
+    // a fractional zoom, at 1, 2.34 and 2.625 device pixels per pixel,
+    // drawn live and from tile images. [margin] 0 (a fill that stops at
+    // the tile edge) is the bug.
+    Future<int> seamPixels(
+      double dpr,
+      bool cached, {
+      double margin = 64,
+    }) async {
+      const lo = -64.0, hi = 4096.0 + 64;
+      final m = margin;
+      final list = DrawList.decode(
+        listBytes([
+          0,
+          ...u16(1),
+          255,
+          ...u32(6),
+          for (final v in [
+            -m, -m, 4096 + m, -m, -m, 4096 + m, //
+            4096 + m, -m, 4096 + m, 4096 + m, -m, 4096 + m,
+          ])
+            ...f32(v.clamp(lo, hi)),
+        ], 1),
+      );
+      final (z, x0, y0) = centreTile();
+      var holes = 0;
+      final images = cached ? VectorTileImages() : null;
+      for (var i = 0; i < 12; i++) {
+        final cam = MapCamera(
+          crs: const Epsg3857(),
+          center: LatLng(18.92 + i * 0.00041, 72.83 + i * 0.00057),
+          zoom: 9.07 + i * 0.071,
+          rotation: 0,
+          nonRotatedSize: size,
+        );
+        final c = const Epsg3857().latLngToOffset(cam.center, 9);
+        final tx = (c.dx / 256).floor(), ty = (c.dy / 256).floor();
+        final tiles = [
+          for (var dy = 0; dy < 2; dy++)
+            for (var dx = 0; dx < 2; dx++)
+              VectorTileView(z, tx + dx, ty + dy, PreparedTile(list)),
+        ];
+        final w = (size.width * dpr).round(), h = (size.height * dpr).round();
+        final rec = ui.PictureRecorder();
+        final canvas = Canvas(rec)..scale(dpr);
+        VectorPainter(
+          camera: cam,
+          tiles: tiles,
+          style: style(),
+          images: images,
+          devicePixelRatio: dpr,
+        ).paint(canvas, size);
+        final img = await rec.endRecording().toImage(w, h);
+        final px = (await img.toByteData())!;
+        img.dispose();
+        // The four tiles' screen square, less a pixel all round.
+        final f = cam.getZoomScale(cam.zoom, z.toDouble());
+        final cc = cam.projectAtZoom(cam.center);
+        final l = (tx * 256 * f - cc.dx + size.width / 2) * dpr;
+        final t = (ty * 256 * f - cc.dy + size.height / 2) * dpr;
+        final r = l + 512 * f * dpr, b = t + 512 * f * dpr;
+        for (
+          var py = math.max(0, t.ceil() + 2);
+          py < math.min(h, b.floor() - 2);
+          py++
+        ) {
+          for (
+            var qx = math.max(0, l.ceil() + 2);
+            qx < math.min(w, r.floor() - 2);
+            qx++
+          ) {
+            if (px.getUint8((py * w + qx) * 4 + 3) != 255) holes++;
+          }
+        }
+        for (final v in tiles) {
+          v.tile.dispose();
+        }
+      }
+      return holes;
+    }
+
+    for (final dpr in [1.0, 2.34, 2.625]) {
+      for (final cached in [false, true]) {
+        test(
+          'no_seam_between_tiles_at_${dpr}x_${cached ? 'images' : 'live'}',
+          () async {
+            expect(await seamPixels(dpr, cached), 0);
+          },
+        );
+      }
+    }
+
+    test('fill_stopping_at_the_tile_edge_leaves_a_seam', () async {
+      // The test above would catch the bug: a fill that stops exactly at
+      // the tile edge shows background between tiles.
+      var holes = 0;
+      for (final dpr in [1.0, 2.625]) {
+        holes += await seamPixels(dpr, true, margin: 0);
+        holes += await seamPixels(dpr, false, margin: 0);
+      }
+      expect(holes, greaterThan(0));
+    });
+
     test('pattern_marks_paint_between_their_area_and_lines', () {
       // Issue #22: a bitmap pattern's marks are part of the area, drawn
       // after its fill and under the lines that follow, cut at the tile

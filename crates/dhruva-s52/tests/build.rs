@@ -298,6 +298,105 @@ fn depare_becomes_triangles_covering_area() {
     );
 }
 
+/// How far past the tile an area fill reaches, in tile units (#87).
+const FILL_MARGIN: f64 = 64.0;
+
+/// A triangle cut to the tile square (Sutherland-Hodgman).
+fn cut_to_tile(t: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
+    let mut poly = t.to_vec();
+    // Each edge: (axis, bound, keep below).
+    for (axis, bound, below) in [
+        (0, 0.0, false),
+        (0, TILE_UNITS, true),
+        (1, 0.0, false),
+        (1, TILE_UNITS, true),
+    ] {
+        let keep = |p: &[f64; 2]| {
+            if below {
+                p[axis] <= bound
+            } else {
+                p[axis] >= bound
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            if keep(&a) {
+                out.push(a);
+            }
+            if keep(&a) != keep(&b) {
+                let k = (bound - a[axis]) / (b[axis] - a[axis]);
+                out.push([a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1])]);
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
+/// Area of a colour's triangles inside the tile square.
+fn triangle_area_in_tile(list: &DrawList, colour: u16) -> f64 {
+    let mut total = 0.0;
+    for item in &list.items {
+        let DrawItem::Triangles {
+            colour: c,
+            vertices,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        if *c != colour {
+            continue;
+        }
+        for t in vertices.chunks(3) {
+            let p = cut_to_tile([t[0], t[1], t[2]].map(|q| q.map(f64::from)));
+            let n = p.len();
+            total += (0..n)
+                .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+                .sum::<f64>()
+                .abs()
+                / 2.0;
+        }
+    }
+    total
+}
+
+/// Issue #87: an area fill reaches past the tile edge, so the painter's
+/// cut at the tile's whole-pixel edge, not the fill's own edge, decides
+/// where it stops. A fill that stopped exactly at the edge left a hairline
+/// of background between tiles at a fractional zoom or pixel ratio.
+#[test]
+fn area_fill_reaches_past_the_tile_edge() {
+    let w = written(CellSpec::default());
+    let t = tile_at(ll(40.02, -73.98), 14);
+    let tb = tile_bounds(t);
+    // The tile lies inside the DEPARE square and clear of its hole.
+    assert!(tb.west > -74.0 && tb.east < -73.96 && tb.south > 40.0 && tb.north < 40.04);
+    let list = build_draw_list(&[&w.cell], &request(t), lib());
+    let depvs = colour("DEPVS");
+    let half = FILL_MARGIN / 2.0;
+    for p in [
+        [-half, 2048.0],
+        [TILE_UNITS + half, 2048.0],
+        [2048.0, -half],
+        [2048.0, TILE_UNITS + half],
+        [-half, -half],
+        [TILE_UNITS + half, TILE_UNITS + half],
+    ] {
+        assert!(
+            visible_triangles_at(&list, p)
+                .iter()
+                .any(|(_, c)| *c == depvs),
+            "no fill at {p:?}"
+        );
+    }
+}
+
 #[test]
 fn area_split_across_tiles_has_no_gap() {
     let w = written(CellSpec::default());
@@ -311,16 +410,18 @@ fn area_split_across_tiles_has_no_gap() {
     }
     assert!(tiles.len() >= 2, "the square must span tiles");
     let depvs = colour("DEPVS");
-    // Each tile's triangles, in one frame: the first tile's units.
+    // Each tile's triangles within the tile (fills reach a little past it,
+    // where the painter cuts them), in one frame: the first tile's units.
     let mut total = 0.0;
     for t in &tiles {
         let list = build_draw_list(&[&w.cell], &request(*t), lib());
-        total += triangle_area(&list, depvs);
-        // Nothing outside the tile.
+        total += triangle_area_in_tile(&list, depvs);
+        // Nothing past the fill margin.
         for item in &list.items {
             if let DrawItem::Triangles { vertices, .. } = item {
                 for v in vertices {
-                    assert!((0.0..=4096.0).contains(&v[0]) && (0.0..=4096.0).contains(&v[1]));
+                    let ok = -FILL_MARGIN..=TILE_UNITS + FILL_MARGIN;
+                    assert!(ok.contains(&f64::from(v[0])) && ok.contains(&f64::from(v[1])));
                 }
             }
         }

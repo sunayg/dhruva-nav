@@ -561,6 +561,15 @@ const TILE_SQUARE: Square = Square {
     min: 0.0,
     max: TILE,
 };
+/// Area fills run this far past the tile (#87). The painter cuts each
+/// tile at its edge rounded to a whole pixel, which may lie up to half a
+/// pixel beyond the true edge, and a GPU may shade a fill's own edge
+/// partly: a fill that stopped exactly at the tile edge left a hairline of
+/// background between tiles at a fractional zoom or pixel ratio.
+const FILL_SQUARE: Square = Square {
+    min: -BUFFER,
+    max: TILE + BUFFER,
+};
 /// Lines run this far past the tile, so their ends meet the neighbour's.
 const STROKE_SQUARE: Square = Square {
     min: -BUFFER,
@@ -1182,7 +1191,7 @@ impl Builder<'_> {
             shape.strokes()
         };
         let mut lines: Vec<(Instruction, u8)> = Vec::new();
-        // Area rings clipped to the tile, made once.
+        // Area rings clipped to the tile and a margin, made once.
         let mut clipped: Option<Vec<Vec<P>>> = None;
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
             clipped
@@ -1191,7 +1200,7 @@ impl Builder<'_> {
                         .iter()
                         .map(|r| {
                             let local: Vec<P> = r.iter().map(|p| fr.local(*p)).collect();
-                            tessellate::clip_ring(&local, TILE_SQUARE)
+                            tessellate::clip_ring(&local, FILL_SQUARE)
                         })
                         .filter(|r| !r.is_empty())
                         .collect(),
