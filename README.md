@@ -75,10 +75,10 @@ it or let the computer sleep while the anchor watch is on.
 The APK is for 64-bit ARM devices (arm64), which is nearly every current
 phone and tablet. Older 32-bit devices are not supported.
 
-The APK is signed with a development (debug) key for now. A later version
-may move to a release key; Android would then make you uninstall the old
-version first, which deletes Dhruva's data on the device. Export your
-marks, routes and tracks as GPX before you update.
+Official APKs are signed with the Dhruva release key. If you installed a
+test build signed with a development (debug) key, Android makes you
+uninstall it before installing an official APK, which deletes Dhruva's data
+on the device. Export your marks, routes and tracks as GPX first.
 
 ## Getting charts
 

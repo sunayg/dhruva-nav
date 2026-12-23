@@ -40,15 +40,18 @@ A tag with a dash, such as `v0.2.0-beta.1`, makes a pre-release.
 
 ## Signing
 
-The APK is signed with the Android debug key for now. Anyone can build an
-APK with the same kind of key, so users cannot tell an official APK from
-another one.
+The APK is signed with the project release key. The key lives in four
+GitHub secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), never in the repository. The
+maintainer keeps the keystore and its passwords backed up offline.
 
-The two workflow files mark where a real release key would go
-(search for `RELEASE SIGNING`). The key would be kept as a GitHub secret,
-never in the repository.
+- Every merge to main (deliver.yml) signs with it when the secrets are
+  there. Without them, for example in a fork, it signs with the debug key
+  and says so in a warning.
+- A release (release.yml) refuses to build without the release key.
+- A local build has no key and signs with the debug key, so
+  `flutter run --release` works.
 
-Decide on the key before many people install Dhruva. Android will not
-install an update signed with a different key over the old one. Moving
-from the debug key to a release key means users must uninstall first,
-which deletes their app data, settings and an armed anchor watch with it.
+Never replace the key. Android will not install an update signed with a
+different key over the old one: users would have to uninstall first, which
+deletes their app data, settings and an armed anchor watch with it.

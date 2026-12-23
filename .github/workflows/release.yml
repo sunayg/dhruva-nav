@@ -45,12 +45,11 @@ jobs:
     uses: ./.github/workflows/deliver.yml
     permissions:
       contents: read
-    # RELEASE SIGNING (later): a called workflow gets no secrets unless the
-    # caller passes them. When a real release key exists as a GitHub
-    # secret, uncomment the next line and see the matching note in the
-    # android job of deliver.yml. Until then the APK is signed with the
-    # Android debug key.
-    # secrets: inherit
+    # A called workflow gets no secrets unless the caller passes them. The
+    # APK must be signed with the release key; deliver.yml fails if not.
+    secrets: inherit
+    with:
+      require_release_key: true
 
   release:
     needs: [check, build]
@@ -102,8 +101,6 @@ jobs:
             echo "Files:"
             echo "- Linux (x86_64): unpack the .tar.gz and run dhruva/dhruva."
             echo "- Android (arm64, Android 8 or later): install the .apk."
-            echo
-            echo "The APK is signed with the Android debug key, not a release key."
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Create the draft release

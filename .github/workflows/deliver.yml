@@ -5,8 +5,9 @@
 # be tried before it is released. Nothing is published to users here.
 #
 # Builds are named <version>-<short commit>, e.g.
-# dhruva-0.1.0-e8c5356-android-arm64.apk. The APK is a release build signed
-# with the Android debug key (see app/android/app/build.gradle.kts).
+# dhruva-0.1.0-e8c5356-android-arm64.apk. The APK is signed with the project
+# release key, kept as GitHub secrets (see docs/releasing.md). A run without
+# the secrets (a fork) signs with the debug key; a release refuses that.
 #
 # A tag-driven release workflow can reuse these jobs through workflow_call.
 # Checks and tests are not repeated here: flutter.yml and rust.yml run them
@@ -18,6 +19,11 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      require_release_key:
+        description: Fail if the APK cannot be signed with the release key.
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -103,18 +109,43 @@ jobs:
           version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
           echo "name=dhruva-${version}-${GITHUB_SHA::7}-android-arm64" >> "$GITHUB_OUTPUT"
       - run: flutter pub get
-      # RELEASE SIGNING (later): the APK is signed with the Android debug
-      # key. To use a real release key, keep it as a GitHub secret (never
-      # in the repository), decode it to a keystore file in a step here,
-      # point the release signingConfig in app/android/app/build.gradle.kts
-      # at it, and pass secrets from release.yml (`secrets: inherit`).
+      # The keystore comes from GitHub secrets, never the repository. It is
+      # written to the runner's temp folder and removed when the job ends.
+      - name: Release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          REQUIRE: ${{ inputs.require_release_key || false }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            if [ "$REQUIRE" = "true" ]; then
+              echo "::error::No release key (ANDROID_KEYSTORE_BASE64 secret). A release must be signed with it."
+              exit 1
+            fi
+            echo "::warning::No release key: the APK is signed with the debug key."
+            exit 0
+          fi
+          ks="$RUNNER_TEMP/dhruva-release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$ks"
+          echo "DHRUVA_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
       # arm64 only: nearly every current phone and tablet. Gradle builds the
       # Rust engine for the same ABI.
       - run: flutter build apk --release --target-platform android-arm64
+        env:
+          DHRUVA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DHRUVA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DHRUVA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       - name: Check and rename the APK
         run: |
           apk=build/app/outputs/flutter-apk/app-release.apk
           unzip -l "$apk" | grep -q 'lib/arm64-v8a/libdhruva_bridge.so'
+          # Show who signed it; a release must not carry the debug key.
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signer.txt"
+          if [ -n "${DHRUVA_KEYSTORE_PATH:-}" ] && grep -q 'CN=Android Debug' "$RUNNER_TEMP/signer.txt"; then
+            echo "::error::The APK is signed with the debug key although a release key was given."
+            exit 1
+          fi
+          rm -f "${DHRUVA_KEYSTORE_PATH:-/nonexistent}"
           mkdir -p ../dist
           cp "$apk" "../dist/${{ steps.name.outputs.name }}.apk"
       - uses: actions/upload-artifact@v4

@@ -48,11 +48,26 @@ android {
         }
     }
 
+    // Release signing. CI sets these from GitHub secrets (deliver.yml).
+    // Without them (a local build) the release build is signed with the
+    // debug key, so `flutter run --release` still works.
+    val releaseKeystore = System.getenv("DHRUVA_KEYSTORE_PATH")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("DHRUVA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DHRUVA_KEY_ALIAS")
+                keyPassword = System.getenv("DHRUVA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(
+                if (releaseKeystore != null) "release" else "debug",
+            )
         }
     }
 }
