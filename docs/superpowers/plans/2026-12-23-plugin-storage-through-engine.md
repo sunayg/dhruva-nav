@@ -69,7 +69,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
 3. A slow or stuck disk never delays the anchor alarm and never holds a
    host worker past the call deadline.
 4. A write that would pass the quota writes nothing and says "no room".
-5. A 200 MB file can be read in parts without the plugin's 128 MiB memory
+5. A 100 MB file can be read in parts without the plugin's 128 MiB memory
    cap being hit.
 
 ---
@@ -192,9 +192,11 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   parts, seek, short reads; the test kit refuses the same bad names and
   quota.
 - [ ] Perf test (`#[ignore]`, `--release`): the engine with the real host and
-  a guest that reads a 200 MB file (written on disk in a scratch folder in
-  the plugin's data folder, manifest `storage_mib` ≥ 256) in 1 MiB parts
-  and returns a checksum; prints MB/s and the total ms; checks the checksum.
+  a guest that reads a 20 MB and a 100 MB file (a forecast file is about
+  5–20 MB; 100 MB is 20 MB × 5 as a safety factor), written on disk in a
+  scratch folder in the plugin's data folder (manifest `storage_mib` ≥ 128),
+  in 1 MiB parts, and returns a checksum; prints the total ms and MB/s for
+  each size; checks the checksums.
 - [ ] `plugins_test.dart`: also install a second test plugin
   (`storage-probe`, packed like range-rings) whose `init` writes a file in
   three parts, reads it back and sets a panel text "storage ok" (or the
