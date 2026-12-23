@@ -699,6 +699,9 @@ class _ChartScreenState extends State<ChartScreen> {
         _sayDataNotices();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+      case EngineEventKind.importProgress:
+        // Shown by the import screen, not here.
+        break;
     }
   }
 

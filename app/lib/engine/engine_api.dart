@@ -356,6 +356,7 @@ class BridgeEngineApi extends EngineApi {
       dataDir: dataDir,
       chartDirs: chartDirs,
       storageLimited: storageLimited,
+      libraryDirs: const [],
     ),
   );
 

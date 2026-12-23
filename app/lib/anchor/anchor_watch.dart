@@ -375,6 +375,8 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.dataChanged:
       case EngineEventKind.dataStore:
       case EngineEventKind.tidesChanged:
+      // Import progress belongs to the import screen (Task 7).
+      case EngineEventKind.importProgress:
       // The MOB alarm is not the anchor watch's; the MOB screens use it.
       case EngineEventKind.mob:
         break;

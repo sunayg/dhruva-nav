@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
+use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
     DataStoreError, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
@@ -41,6 +42,17 @@ pub enum BridgeErrorKind {
     /// A whole file is unusable (for example a bad `WMM.COF`); the message
     /// names it.
     BadFile,
+    /// The user cancelled an import. Not a failure to show.
+    ImportCancelled,
+    /// Another import, or a library change, is running.
+    ImportBusy,
+    /// The copy does not fit in the free space.
+    ImportNoRoom,
+    /// One file of an import could not be read or written, or a name from
+    /// the picker is refused; the message names it.
+    ImportBadFile,
+    /// An import step outside any one file failed (the Charts folder).
+    ImportFailed,
 }
 
 #[derive(Debug, Clone)]
@@ -63,9 +75,15 @@ impl From<EngineError> for BridgeError {
             EngineError::Tide(_) => BridgeErrorKind::InvalidInput,
             // Shown as the engine wrote it.
             EngineError::DataUnavailable(_) => BridgeErrorKind::Store,
-            // Task 6 gives imports their own kinds.
-            EngineError::Import(_) => BridgeErrorKind::BadFile,
-            EngineError::ImportBusy => BridgeErrorKind::InvalidInput,
+            EngineError::Import(i) => match i {
+                ImportError::Cancelled => BridgeErrorKind::ImportCancelled,
+                ImportError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
+                ImportError::Io { .. } | ImportError::BadName(_) => BridgeErrorKind::ImportBadFile,
+                ImportError::Folder { .. } | ImportError::BadIndex(_) => {
+                    BridgeErrorKind::ImportFailed
+                }
+            },
+            EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
         };
         BridgeError {
             kind,
@@ -1274,6 +1292,8 @@ pub enum EngineEventKind {
     /// Marks, routes or tracks changed (a GPX import). Charts are not
     /// redrawn for it.
     DataChanged,
+    /// Bytes of an import copied so far. `import_progress` is set.
+    ImportProgress,
     /// The main data file became unusable, or usable again. `data_store`
     /// is the reason, or `None` when it is fine.
     DataStore,
@@ -1314,6 +1334,16 @@ pub struct EngineEventDto {
     pub mob: Option<MobStateDto>,
     /// The data file problem, if any (DataStore only).
     pub data_store: Option<DataStoreErrorDto>,
+    /// How far an import has copied (ImportProgress only).
+    pub import_progress: Option<ImportProgressDto>,
+}
+
+/// Bytes copied so far in the open import `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProgressDto {
+    pub id: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -1327,6 +1357,7 @@ impl From<EngineEvent> for EngineEventDto {
             cog_mag_deg: None,
             mob: None,
             data_store: None,
+            import_progress: None,
         };
         match e {
             EngineEvent::Fix { fix: f, var } => {
@@ -1351,8 +1382,18 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
-            // Task 6 sends import progress to Dart.
-            EngineEvent::ImportProgress { .. } => {}
+            EngineEvent::ImportProgress {
+                id,
+                bytes_done,
+                bytes_total,
+            } => {
+                d.kind = EngineEventKind::ImportProgress;
+                d.import_progress = Some(ImportProgressDto {
+                    id,
+                    bytes_done,
+                    bytes_total,
+                });
+            }
             EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
             EngineEvent::DataStore(e) => {
                 d.kind = EngineEventKind::DataStore;
@@ -1598,6 +1639,91 @@ pub fn new_chart_group_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+// Chart import (issue #81).
+
+/// One file the picker found, below the picked folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEntryDto {
+    /// `/`-separated path below the picked folder.
+    pub rel_path: String,
+    pub size: u64,
+    /// Modification time, ms since the Unix epoch.
+    pub modified_ms: i64,
+}
+
+impl From<SourceEntryDto> for SourceEntry {
+    fn from(e: SourceEntryDto) -> Self {
+        SourceEntry {
+            rel_path: e.rel_path,
+            size: e.size,
+            modified_ms: e.modified_ms,
+        }
+    }
+}
+
+impl From<SourceEntry> for SourceEntryDto {
+    fn from(e: SourceEntry) -> Self {
+        SourceEntryDto {
+            rel_path: e.rel_path,
+            size: e.size,
+            modified_ms: e.modified_ms,
+        }
+    }
+}
+
+/// What an import will do; nothing is written yet.
+#[derive(Debug, Clone)]
+pub struct ImportPlanDto {
+    pub id: String,
+    /// The folder the set will be in.
+    pub dest: String,
+    /// Files to copy, in the order `import_file` takes them by index.
+    pub files: Vec<SourceEntryDto>,
+    /// Files left alone (unchanged since the last import).
+    pub skipped: u32,
+    pub bytes: u64,
+    pub free_bytes: u64,
+    /// 0 if it fits; else how many bytes must be freed (size plus the
+    /// safety margin, less the free space).
+    pub needs_bytes: u64,
+    pub fits: bool,
+    /// `dest` already holds an import from this source.
+    pub update: bool,
+}
+
+impl From<ImportPlan> for ImportPlanDto {
+    fn from(p: ImportPlan) -> Self {
+        let needs_bytes = if p.fits {
+            0
+        } else {
+            p.bytes
+                .saturating_add(margin_bytes(p.bytes))
+                .saturating_sub(p.free_bytes)
+        };
+        ImportPlanDto {
+            id: p.id,
+            dest: p.dest.to_string_lossy().into_owned(),
+            files: p.copy.into_iter().map(Into::into).collect(),
+            skipped: u32::try_from(p.skipped).unwrap_or(u32::MAX),
+            bytes: p.bytes,
+            free_bytes: p.free_bytes,
+            needs_bytes,
+            fits: p.fits,
+            update: p.update,
+        }
+    }
+}
+
+/// One imported or copied chart set in a library folder.
+#[derive(Debug, Clone)]
+pub struct LibrarySetDto {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    /// The picked folder it was imported from; `None` for a USB copy.
+    pub source: Option<String>,
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -1609,17 +1735,20 @@ impl DhruvaEngine {
     /// Open the engine with its database in `data_dir`. `chart_dirs` is used
     /// until the user saves chart folders with `set_chart_dirs`.
     /// `storage_limited` is true when the platform limits what the app may
-    /// read (Android before all-files access).
+    /// read (Android before all-files access). `library_dirs` are the app's
+    /// own Charts folders, where imports go.
     pub fn open(
         data_dir: String,
         chart_dirs: Vec<String>,
         storage_limited: bool,
+        library_dirs: Vec<String>,
     ) -> Result<DhruvaEngine, BridgeError> {
         let mut cfg = EngineConfig::new(
             PathBuf::from(data_dir),
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
         cfg.storage_limited = storage_limited;
+        cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
         Ok(DhruvaEngine {
             engine: Engine::open(cfg)?,
         })
@@ -2238,6 +2367,128 @@ impl DhruvaEngine {
 
     pub fn activate_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
+    }
+
+    // Chart import. None of these is `sync`: they touch the disk, and
+    // `import_file` and `import_commit` can run for minutes, so FRB runs
+    // them on its worker threads, never the UI isolate.
+
+    /// Plan importing a picked folder as `<root>/<name>`. `source` is the
+    /// folder's URI. Writes nothing.
+    pub fn import_plan(
+        &self,
+        root: String,
+        name: String,
+        source: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = entries.into_iter().map(Into::into).collect();
+        Ok(self
+            .engine
+            .import_plan(&PathBuf::from(root), &name, &source, entries)?
+            .into())
+    }
+
+    /// Plan updating the existing set `<root>/<folder>`: only new or
+    /// changed files are copied.
+    pub fn import_update_plan(
+        &self,
+        root: String,
+        folder: String,
+        source: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = entries.into_iter().map(Into::into).collect();
+        Ok(self
+            .engine
+            .import_update_plan(&PathBuf::from(root), &folder, &source, entries)?
+            .into())
+    }
+
+    /// Plan importing single picked files into the "Imported files" set.
+    pub fn import_files_plan(
+        &self,
+        root: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = entries.into_iter().map(Into::into).collect();
+        Ok(self
+            .engine
+            .import_files_plan(&PathBuf::from(root), entries)?
+            .into())
+    }
+
+    /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
+    /// until the file is copied; sends `ImportProgress`. After any error
+    /// the caller calls `import_abort`.
+    ///
+    /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
+    /// nothing else closes it. It is owned by Rust from this call on and is
+    /// closed when the copy ends, whether it worked or not. Only Unix has
+    /// such descriptors; elsewhere this is an error.
+    pub fn import_file(&self, id: String, index: u32, fd: i32) -> Result<(), BridgeError> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            // SAFETY: the caller hands over a valid, open descriptor that
+            // nothing else owns (see above), so `File` may close it.
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            Ok(self.engine.import_file(&id, index as usize, file)?)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (id, index, fd);
+            Err(invalid("importing from a descriptor needs Unix".into()))
+        }
+    }
+
+    /// Ask the running copy of import `id` to stop. It ends with
+    /// `ImportCancelled`.
+    pub fn import_cancel(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_cancel(&id)?)
+    }
+
+    /// Move the copied files into place and rescan. Returns the set's
+    /// folder. Blocks while it moves and rescans.
+    pub fn import_commit(&self, id: String) -> Result<String, BridgeError> {
+        Ok(self
+            .engine
+            .import_commit(&id)?
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    /// Throw away import `id`: its staging folder goes, the library is
+    /// unchanged.
+    pub fn import_abort(&self, id: String) {
+        self.engine.import_abort(&id);
+    }
+
+    /// Abort whatever import is open (the app is leaving the screen).
+    pub fn import_abort_open(&self) {
+        self.engine.import_abort_open();
+    }
+
+    /// Every chart set in the library folders.
+    pub fn library_sets(&self) -> Vec<LibrarySetDto> {
+        self.engine
+            .library_sets()
+            .into_iter()
+            .map(|(path, bytes, source)| LibrarySetDto {
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: path.to_string_lossy().into_owned(),
+                bytes,
+                source,
+            })
+            .collect()
+    }
+
+    /// Delete one set from a library folder. Returns the bytes freed.
+    pub fn remove_library_set(&self, path: String) -> Result<u64, BridgeError> {
+        Ok(self.engine.remove_library_set(&PathBuf::from(path))?)
     }
 
     // GPX. All four calls are async: they read or write whole files and
@@ -3140,7 +3391,8 @@ mod tests {
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
         // Under TMPDIR; callers remove the folder.
         let dir = tempfile::TempDir::new().unwrap().keep();
-        let e = DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false).unwrap();
+        let e =
+            DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false, vec![]).unwrap();
         (e, dir)
     }
 
@@ -3240,7 +3492,8 @@ mod tests {
     #[test]
     fn sync_calls_never_touch_the_main_file_on_the_calling_thread() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false).unwrap();
+        let e =
+            DhruvaEngine::open(dir.path().display().to_string(), vec![], false, vec![]).unwrap();
         run_sync_calls(&e, |name, f| {
             let before = dhruva_engine::Engine::main_ways_on_this_thread();
             f();
@@ -3254,7 +3507,8 @@ mod tests {
     #[test]
     fn sync_calls_skip_the_main_file_while_another_connection_holds_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false).unwrap();
+        let e =
+            DhruvaEngine::open(dir.path().display().to_string(), vec![], false, vec![]).unwrap();
         let other = rusqlite::Connection::open(dir.path().join("dhruva.sqlite")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         run_sync_calls(&e, |name, f| {
@@ -3485,8 +3739,13 @@ mod tests {
     #[test]
     fn data_store_error_none_on_fresh_open() {
         let dir = tempfile::TempDir::new().unwrap();
-        let eng = DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![], false)
-            .unwrap();
+        let eng = DhruvaEngine::open(
+            dir.path().join("data").display().to_string(),
+            vec![],
+            false,
+            vec![],
+        )
+        .unwrap();
         assert!(eng.data_store_error().is_none());
         assert!(eng.take_data_notice().is_none());
         assert!(eng.follow_note().is_none());
@@ -3604,8 +3863,13 @@ mod tests {
     #[test]
     fn prediction_error_for_a_year_outside_the_data_is_exact() {
         let dir = tempfile::TempDir::new().unwrap();
-        let eng = DhruvaEngine::open(dir.path().join("data").display().to_string(), vec![], false)
-            .unwrap();
+        let eng = DhruvaEngine::open(
+            dir.path().join("data").display().to_string(),
+            vec![],
+            false,
+            vec![],
+        )
+        .unwrap();
         assert!(
             eng.engine
                 .wait_for_tides(std::time::Duration::from_secs(120))
@@ -3642,5 +3906,154 @@ mod tests {
         assert_eq!(day.end_ms - day.start_ms, 86_400_000);
         assert!(eng.tide_station_day(id, 2026, 13, 1).is_err());
         assert!(eng.tide_stations_in(0.0, 0.0, 1.0, 1.0, 0, -1).is_err());
+    }
+
+    #[test]
+    fn import_errors_have_their_own_kinds() {
+        use std::io;
+        let k = |e: EngineError| BridgeError::from(e).kind;
+        assert_eq!(
+            k(ImportError::Cancelled.into()),
+            BridgeErrorKind::ImportCancelled
+        );
+        assert_eq!(k(EngineError::ImportBusy), BridgeErrorKind::ImportBusy);
+        assert_eq!(
+            k(ImportError::NoRoom {
+                need_bytes: 2,
+                free_bytes: 1
+            }
+            .into()),
+            BridgeErrorKind::ImportNoRoom
+        );
+        let io_err = BridgeError::from(EngineError::from(ImportError::Io {
+            file: "a/b.kap".into(),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }));
+        assert_eq!(io_err.kind, BridgeErrorKind::ImportBadFile);
+        assert!(io_err.message.contains("a/b.kap"), "{}", io_err.message);
+        assert_eq!(
+            k(ImportError::BadName("..".into()).into()),
+            BridgeErrorKind::ImportBadFile
+        );
+        assert_eq!(
+            k(ImportError::BadIndex(3).into()),
+            BridgeErrorKind::ImportFailed
+        );
+    }
+
+    #[test]
+    fn import_progress_reaches_the_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::ImportProgress {
+            id: "x".into(),
+            bytes_done: 5,
+            bytes_total: 10,
+        });
+        assert_eq!(d.kind, EngineEventKind::ImportProgress);
+        assert_eq!(
+            d.import_progress,
+            Some(ImportProgressDto {
+                id: "x".into(),
+                bytes_done: 5,
+                bytes_total: 10
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    fn import_engine() -> (DhruvaEngine, tempfile::TempDir) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("Charts");
+        std::fs::create_dir_all(&lib).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().join("data").display().to_string(),
+            vec![],
+            false,
+            vec![lib.display().to_string()],
+        )
+        .unwrap();
+        (e, dir)
+    }
+
+    #[cfg(unix)]
+    fn one_file_plan(e: &DhruvaEngine, dir: &tempfile::TempDir, size: u64) -> ImportPlanDto {
+        e.import_plan(
+            dir.path().join("Charts").display().to_string(),
+            "Set".into(),
+            "content://tree/1".into(),
+            vec![SourceEntryDto {
+                rel_path: "a.kap".into(),
+                size,
+                modified_ms: 1,
+            }],
+        )
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_file_from_raw_fd() {
+        use std::os::fd::IntoRawFd;
+        let (e, dir) = import_engine();
+        let src = dir.path().join("src.kap");
+        std::fs::write(&src, b"hello").unwrap();
+        let plan = one_file_plan(&e, &dir, 5);
+        assert!(plan.fits);
+        assert_eq!(plan.needs_bytes, 0);
+        assert_eq!(plan.files.len(), 1);
+        // The way Kotlin hands it over: a detached descriptor.
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        e.import_file(plan.id.clone(), 0, fd).unwrap();
+        let out = e.import_commit(plan.id.clone()).unwrap();
+        assert_eq!(
+            std::fs::read(PathBuf::from(&out).join("a.kap")).unwrap(),
+            b"hello"
+        );
+        let sets = e.library_sets();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].name, "Set");
+        assert_eq!(sets[0].source.as_deref(), Some("content://tree/1"));
+        // The user's own file is untouched.
+        assert_eq!(std::fs::read(&src).unwrap(), b"hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_cancel_surfaces_as_cancelled_and_leaves_nothing() {
+        use std::os::fd::IntoRawFd;
+        let (e, dir) = import_engine();
+        let src = dir.path().join("src.kap");
+        std::fs::write(&src, vec![7u8; 1 << 20]).unwrap();
+        let plan = one_file_plan(&e, &dir, 1 << 20);
+        e.import_cancel(plan.id.clone()).unwrap();
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        let err = e.import_file(plan.id.clone(), 0, fd).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::ImportCancelled);
+        e.import_abort(plan.id);
+        assert!(e.library_sets().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn needs_bytes_is_the_shortfall_with_margin() {
+        let mut p = ImportPlan {
+            id: "i".into(),
+            dest: PathBuf::from("/x"),
+            staging: PathBuf::from("/y"),
+            copy: vec![],
+            skipped: 2,
+            bytes: 1_000_000_000,
+            free_bytes: 900_000_000,
+            fits: false,
+            source: String::new(),
+            update: false,
+        };
+        let d = ImportPlanDto::from(p.clone());
+        assert_eq!(
+            d.needs_bytes,
+            1_000_000_000 + margin_bytes(1_000_000_000) - 900_000_000
+        );
+        assert_eq!(d.skipped, 2);
+        p.fits = true;
+        assert_eq!(ImportPlanDto::from(p).needs_bytes, 0);
     }
 }
