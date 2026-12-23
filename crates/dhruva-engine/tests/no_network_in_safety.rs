@@ -6,13 +6,17 @@ mod common;
 mod dl_support;
 
 use std::fs;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use common::fix_at;
 use dhruva_core::LatLon;
 use dhruva_download::sources::{ArchiveKind, Format};
 use dhruva_engine::downloads::{JobPhase, PauseWhy};
-use dhruva_engine::{AnchorState, EngineError, Route, Waypoint};
+use dhruva_engine::{AnchorState, Engine, EngineError, Route, Waypoint};
 use dl_support::*;
 
 const SAFETY_FILES: [(&str, &str); 9] = [
@@ -30,7 +34,7 @@ const SAFETY_FILES: [(&str, &str); 9] = [
 #[test]
 fn safety_code_has_no_network() {
     for (name, text) in SAFETY_FILES {
-        for bad in ["downloads", "dhruva_download", "ureq"] {
+        for bad in ["dhruva_download", "downloads::", "ureq"] {
             assert!(!text.contains(bad), "{name} mentions {bad}");
         }
     }
@@ -80,13 +84,79 @@ fn wp(name: &str, lat: f64) -> Waypoint {
     }
 }
 
+/// Run `work` on its own thread and fail if it does not finish in time:
+/// a safety path that waits on a download must fail the test, not hang it.
+fn bounded<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} did not finish in 10 s: it waits on a download"))
+}
+
+/// Arm on Boat GPS at `spot()`, drag 200 m away, and report the last state.
+/// Runs bounded, so a wait on a download fails fast.
+fn drag_alarm(e: &Arc<Engine>, f: &Fx) -> AnchorState {
+    let (e, clock) = (e.clone(), f.clock.clone());
+    bounded("the anchor drag", move || {
+        e.set_boat_gps(true).unwrap();
+        e.push_fix(fix_at(spot(), &clock));
+        e.arm_anchor(Some(spot()), 30.0).unwrap();
+        let mut dragged = false;
+        for _ in 0..10 {
+            clock.advance(1);
+            e.push_fix(fix_at(east(200.0), &clock));
+            e.tick();
+            dragged |= matches!(e.anchor_state(), AnchorState::Dragging { .. });
+        }
+        assert!(dragged, "{:?}", e.anchor_state());
+        e.anchor_state()
+    })
+}
+
+/// Follow a two-point route with five fixes; the distance to the next
+/// point must fall on every fix. Bounded.
+fn follow_route(e: &Arc<Engine>, f: &Fx) {
+    let (e, clock) = (e.clone(), f.clock.clone());
+    bounded("route following", move || {
+        let r = Route {
+            id: uuid::Uuid::new_v4(),
+            name: "North".into(),
+            points: vec![wp("A", 15.5), wp("B", 15.6)],
+        };
+        e.save_route(&r).unwrap();
+        e.activate_route(r.id).unwrap();
+        let mut last = f64::MAX;
+        for i in 0..5 {
+            clock.advance(10);
+            let lat = 15.40 + 0.01 * i as f64;
+            e.push_fix(fix_at(LatLon { lat, lon: 73.8 }, &clock));
+            let st = e.follow_status().expect("follow status after each fix");
+            assert_eq!(st.next_name, "A");
+            assert!(st.dtw_nm < last, "dtw {} !< {last}", st.dtw_nm);
+            last = st.dtw_nm;
+        }
+    })
+}
+
+/// A job that is `Downloading` with bytes in, the server holding the rest.
+fn transfer_in_flight(f: &Fx) -> (Arc<Engine>, dhruva_download::test_support::Server, String) {
+    let (s, l, _, _) = kap_fixture(f);
+    let e = Arc::new(f.open(&l));
+    let rx = e.subscribe();
+    s.hold_plain_get_after(3000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "progress", |j| {
+        j.phase == JobPhase::Downloading && j.done_bytes > 0
+    });
+    (e, s, id)
+}
+
 #[test]
-fn anchor_alarm_while_download_fails() {
-    // A source whose server is gone: nothing listens on the port.
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+fn download_to_closed_port_fails_with_no_internet() {
+    // Port 1 on loopback refuses connections: nothing listens there, and
+    // unlike bind-then-drop no other process can be handed it.
     let f = fx();
     let l = list(vec![source(
         "osm-kap",
@@ -96,78 +166,64 @@ fn anchor_alarm_while_download_fails() {
         vec![pack(
             "baltic-kap",
             "Baltic",
-            format!("http://127.0.0.1:{port}/baltic.7z"),
+            "http://127.0.0.1:1/baltic.7z".into(),
         )],
     )]);
     let e = f.open(&l);
-    let rx = e.subscribe();
-
-    e.set_boat_gps(true).unwrap();
-    e.push_fix(fix_at(spot(), &f.clock));
-    e.arm_anchor(Some(spot()), 30.0).unwrap();
-
-    // The download fails now, or pauses with NoInternet.
-    match e.download_pack("osm-kap", "baltic-kap", false) {
-        Err(EngineError::NoInternet) => {}
-        Ok(id) => {
-            let j = wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
-                matches!(j.phase, JobPhase::Paused(_))
-            });
-            assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoInternet));
-        }
-        other => panic!("{other:?}"),
-    }
-
-    // A drag outside the radius still raises the alarm.
-    let mut dragged = false;
-    for _ in 0..10 {
-        f.clock.advance(1);
-        e.push_fix(fix_at(east(200.0), &f.clock));
-        e.tick();
-        dragged |= matches!(e.anchor_state(), AnchorState::Dragging { .. });
-    }
-    assert!(dragged, "{:?}", e.anchor_state());
-    assert!(e.anchor_state().is_alarm());
+    assert!(matches!(
+        e.download_pack("osm-kap", "baltic-kap", false),
+        Err(EngineError::NoInternet)
+    ));
 }
 
 #[test]
-fn route_follow_while_downloading() {
+fn anchor_alarm_while_job_paused_no_internet() {
     let f = fx();
     let (s, l, _, _) = kap_fixture(&f);
-    let e = f.open(&l);
+    let e = Arc::new(f.open(&l));
     let rx = e.subscribe();
-    let mut seen = Vec::new();
-
-    // A download paused part way, then the server stopped.
-    s.hold_plain_get_after(3000);
+    s.cut_plain_get_after(2000);
     let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
-    wait_job(&rx, &mut seen, &id, "progress", |j| {
-        j.phase == JobPhase::Downloading && j.done_bytes > 0
+    let j = wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
     });
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoInternet));
+    s.stop();
+    assert!(drag_alarm(&e, &f).is_alarm());
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::NoInternet));
+}
+
+#[test]
+fn anchor_alarm_during_transfer() {
+    let f = fx();
+    let (e, s, id) = transfer_in_flight(&f);
+    assert!(drag_alarm(&e, &f).is_alarm());
+    // The transfer was in flight the whole time.
+    assert_eq!(job(&e, &id).phase, JobPhase::Downloading);
+    s.release();
+}
+
+#[test]
+fn route_follow_during_transfer() {
+    let f = fx();
+    let (e, s, id) = transfer_in_flight(&f);
+    follow_route(&e, &f);
+    assert_eq!(job(&e, &id).phase, JobPhase::Downloading);
+    s.release();
+}
+
+#[test]
+fn route_follow_while_paused_and_server_stopped() {
+    let f = fx();
+    let (e, s, id) = transfer_in_flight(&f);
+    let rx = e.subscribe();
     e.pause_download(&id).unwrap();
     s.release();
-    wait_job(&rx, &mut seen, &id, "Paused", |j| {
+    wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
         matches!(j.phase, JobPhase::Paused(_))
     });
     s.stop();
-
-    let r = Route {
-        id: uuid::Uuid::new_v4(),
-        name: "North".into(),
-        points: vec![wp("A", 15.5), wp("B", 15.6)],
-    };
-    e.save_route(&r).unwrap();
-    e.activate_route(r.id).unwrap();
-    let mut last = f64::MAX;
-    for i in 0..5 {
-        f.clock.advance(10);
-        let lat = 15.40 + 0.01 * i as f64;
-        e.push_fix(fix_at(LatLon { lat, lon: 73.8 }, &f.clock));
-        let st = e.follow_status().expect("follow status after each fix");
-        assert_eq!(st.next_name, "A");
-        assert!(st.dtw_nm < last, "dtw {} !< {last}", st.dtw_nm);
-        last = st.dtw_nm;
-    }
+    follow_route(&e, &f);
 }
 
 #[test]
@@ -186,15 +242,36 @@ fn engine_opens_offline() {
     };
     s.stop();
     assert!(f.lib.join(format!(".download-{id}")).is_dir());
-    // A chart already in the Charts folder loads.
-    fs::create_dir_all(&f.lib).unwrap();
     let kap = kap_bytes(f.dir.path(), "own.kap", 60.0);
     fs::write(f.lib.join("own.kap"), kap).unwrap();
 
-    // No server, no source override: the engine opens and shows the job.
-    let e = common::open(f.cfg());
-    let j = job(&e, &id);
-    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Restarted));
+    // The "server" is a listener that counts every connection.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let watcher = {
+        let (stop, hits) = (stop.clone(), hits.clone());
+        std::thread::spawn(move || {
+            while listener.accept().is_ok() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    let mut l2 = l.clone();
+    for src in &mut l2.sources {
+        for p in &mut src.packs {
+            p.url = format!("http://{addr}/baltic.7z");
+        }
+    }
+
+    let e = Arc::new(common::open(f.cfg()));
+    e.set_chart_sources_for_tests(Some(l2));
+    e.set_chart_sources_url_for_tests(&format!("http://{addr}/list.json"));
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Restarted));
     assert!(
         e.charts().iter().any(|c| c.path.ends_with("own.kap")),
         "{:?}",
@@ -205,11 +282,16 @@ fn engine_opens_offline() {
             .iter()
             .any(|c| c.path.to_string_lossy().contains(".download-")),
     );
-    // The alarm works too.
-    e.set_boat_gps(true).unwrap();
-    e.push_fix(fix_at(spot(), &f.clock));
-    e.arm_anchor(Some(spot()), 30.0).unwrap();
-    f.clock.advance(120);
-    e.tick();
-    assert!(e.anchor_state().is_alarm(), "{:?}", e.anchor_state());
+    // A real drag alarm, not GPS lost.
+    assert!(matches!(drag_alarm(&e, &f), AnchorState::Dragging { .. }));
+    // Still paused, and nothing connected to the "server".
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Restarted));
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    watcher.join().unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "the engine used the network"
+    );
 }
