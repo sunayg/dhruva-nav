@@ -264,6 +264,55 @@ impl Guest for StorageOps {
                 say("size", format!("{:?}", storage::size("big.bin")));
                 say("small", res(storage::write("small.bin", 0, b"x")));
             }
+            "read-big" => {
+                // The perf test: two files read through with the SDK's
+                // `StorageFile`, 1 MiB at a time (one part in memory).
+                // A read that took 200 ms or more waited for the engine's
+                // limit of 100 calls a second (the SDK waits 250 ms, then
+                // asks again): `waits` counts those and `waited_us` is their
+                // time. `read_us` is the time in the other reads, `total_us`
+                // the whole pass (with the sum and the waits).
+                use std::io::Read;
+                for file in ["big20.bin", "big100.bin"] {
+                    let line = match StorageFile::open(file) {
+                        Err(e) => format!("err open {e}"),
+                        Ok(mut f) => {
+                            let mut buf = vec![0u8; 1 << 20];
+                            let (mut off, mut sum) = (0u64, FNV_START);
+                            let all = std::time::Instant::now();
+                            let (mut read, mut waited, mut waits) =
+                                (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
+                            loop {
+                                let t = std::time::Instant::now();
+                                let got = f.read(&mut buf);
+                                let took = t.elapsed();
+                                if took >= std::time::Duration::from_millis(200) {
+                                    waited += took;
+                                    waits += 1;
+                                } else {
+                                    read += took;
+                                }
+                                match got {
+                                    Ok(0) => {
+                                        break format!(
+                                            "total={off} sum={sum:016x} read_us={} waits={waits} waited_us={} total_us={}",
+                                            read.as_micros(),
+                                            waited.as_micros(),
+                                            all.elapsed().as_micros()
+                                        );
+                                    }
+                                    Ok(n) => {
+                                        sum = fnv(sum, &buf[..n]);
+                                        off += n as u64;
+                                    }
+                                    Err(e) => break format!("err read at {off}: {e}"),
+                                }
+                            }
+                        }
+                    };
+                    say(file, line);
+                }
+            }
             "disk-full" => {
                 say("first", res(storage::write("a.bin", 0, b"hello")));
                 say("second", res(storage::write("a.bin", 0, b"again")));

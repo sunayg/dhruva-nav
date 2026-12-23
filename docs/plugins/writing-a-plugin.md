@@ -403,6 +403,15 @@ How it works:
   passes. `StorageFile` tries again a few times (after 10, 20, 40, 80 and
   160 ms) and then gives up with `ErrorKind::WouldBlock`. With the raw
   calls, wait a little and try again; do not loop without waiting.
+- **Rate.** The engine answers a plugin at most 100 calls a second (all
+  calls, not only files). Over that it returns `rate-limited`.
+  `StorageFile` waits 250 ms and tries again, up to 5 times. One part is
+  1 MiB, so a file is read at about 100 MB a second at most, and a 100 MB
+  file takes a second or more.
+  The waits count against the deadline of the call you are in (2 s for a
+  quick call, 5 s for `init`), so **read big files in a job**, not in `init` or
+  a command. The test kit has no such rate limit: a loop that passes in the
+  kit can still meet `rate-limited` in the app.
 - **Time.** Each call goes through the engine, so it is slower than a local
   file. A 100 MB file is read in about 100 parts. Read a file once, keep
   what you need, and do not read a byte at a time.
@@ -411,9 +420,8 @@ How it works:
 asks the person. You get a `PickedFile` with `name()`, `size_bytes()` and
 `read(offset, len)`, which gives at most 1 MiB a call, like `storage`. The
 engine holds the file; you may have at most 4 open, and drop one to free a
-slot. Pick files stay closed to everything else: you cannot write to them,
-and you cannot copy one into your data folder except by reading and writing
-it in parts.
+slot. A picked file is read-only. To keep a copy, read it in parts and write
+the parts to your data folder.
 
 ### Memory and storage
 

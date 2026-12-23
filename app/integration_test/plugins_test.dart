@@ -4,7 +4,9 @@
 // real engine with the real plugin host (a child process on Linux, an
 // isolated service on Android) and the packed range-rings sample plugin:
 //
-// 1. the plugin installs, runs, and its layer is listed;
+// 1. the plugin installs, runs, and its layer is listed; a second plugin
+//    (storage-probe) writes a file in its data folder in three parts and reads
+//    it back through the engine, and says "storage ok" in its panel;
 // 2. an anchor watch is armed on the simulator, the host is killed the way
 //    the system would kill it, and the anchor alarm still sounds on time
 //    while the host comes back and the plugin is not struck for it;
@@ -15,6 +17,7 @@
 // Run on Android: flutter test integration_test/plugins_test.dart -d <device>
 // CI: the `android-emulator` job in .github/workflows/flutter.yml.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dhruva/engine/engine_api.dart';
@@ -69,6 +72,42 @@ Future<void> _killHost() async {
   }
 }
 
+/// Install `assets/test-plugins/<name>.dhruvaplugin` and turn it on; its id.
+Future<String> _install(BridgeEngineApi api, String name) async {
+  final ByteData data;
+  try {
+    data = await rootBundle.load('assets/test-plugins/$name.dhruvaplugin');
+  } catch (_) {
+    fail('no test plugin $name: run scripts/pack-test-plugin.sh first');
+  }
+  final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  try {
+    final offer = await api.pluginInspect(bytes);
+    await api.pluginInstall(offer.token, turnOn: true);
+    return offer.manifest.id;
+  } on BridgeError catch (e) {
+    fail('the test plugin $name was refused: ${e.kind.name}: ${e.message}');
+  }
+}
+
+Future<PluginInfoDto?> _info(BridgeEngineApi api, String id) async {
+  for (final p in await api.plugins()) {
+    if (p.id == id) return p;
+  }
+  return null;
+}
+
+/// The text of the `status` node of the probe's panel, or null before the
+/// panel is there.
+String? _statusText(BridgeEngineApi api, String id) {
+  final root = api.pluginPanel(id, 'main');
+  if (root == null) return null;
+  for (final c in root.children) {
+    if (c.id == 'status') return c.text;
+  }
+  return null;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -85,48 +124,28 @@ void main() {
 
       final events = <EngineEventDto>[];
       final sub = api.events().listen(events.add);
-      addTearDown(sub.cancel);
+      // Not awaited, on purpose. The bridge's event stream is an `async*`
+      // generator parked at `await for` on a port. Cancelling it completes
+      // only when the generator next reaches a `yield`, i.e. when the engine
+      // sends another event. After a failed step nothing more comes, so an
+      // awaited `sub.cancel()` never returned and the test ended only at its
+      // 10-minute timeout.
+      addTearDown(() => unawaited(sub.cancel()));
 
       // 1. Install and run the sample plugin.
-      final ByteData data;
-      try {
-        data = await rootBundle.load(
-          'assets/test-plugins/range-rings.dhruvaplugin',
-        );
-      } catch (_) {
-        fail('no test plugin: run scripts/pack-test-plugin.sh first');
-      }
-      final bytes = data.buffer.asUint8List(
-        data.offsetInBytes,
-        data.lengthInBytes,
-      );
-      final InstallOfferDto offer;
-      try {
-        offer = await api.pluginInspect(bytes);
-        await api.pluginInstall(offer.token, turnOn: true);
-      } on BridgeError catch (e) {
-        fail('the test plugin was refused: ${e.kind.name}: ${e.message}');
-      }
-      final id = offer.manifest.id;
-
-      Future<PluginInfoDto?> info() async {
-        final all = await api.plugins();
-        for (final p in all) {
-          if (p.id == id) return p;
-        }
-        return null;
-      }
+      final id = await _install(api, 'range-rings');
 
       PluginInfoDto? last;
-      Future<void> untilState(PluginStateDto want) async {
+      Future<void> untilState(PluginStateDto want, {String? plugin}) async {
+        final which = plugin ?? id;
         final end = DateTime.now().add(const Duration(seconds: 180));
         while (true) {
-          last = await info();
+          last = await _info(api, which);
           if (last?.state == want) return;
           if (DateTime.now().isAfter(end)) {
             fail(
-              'plugin never became $want: ${last?.state} ${last?.stateReason} '
-              '(plugins off: ${api.pluginsOffReason()})',
+              'plugin $which never became $want: ${last?.state} '
+              '${last?.stateReason} (plugins off: ${api.pluginsOffReason()})',
             );
           }
           await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -139,6 +158,17 @@ void main() {
         layers.where((l) => l.plugin == id).map((l) => l.layer),
         contains('rings'),
       );
+
+      // The second plugin writes a 2.5 MiB file in three parts into its data
+      // folder and reads it back, all through the engine (the host has no
+      // file handle). It says so in its panel.
+      final probe = await _install(api, 'storage-probe');
+      await untilState(PluginStateDto.running, plugin: probe);
+      await _until(
+        'the storage probe to say it is done',
+        () => _statusText(api, probe) != null,
+      );
+      expect(_statusText(api, probe), 'storage ok');
 
       // 2. An armed anchor watch on the simulator, then the host is killed.
       api.setBoatGps(true);

@@ -278,7 +278,7 @@ jobs:
           cache: true
       - name: flutter pub get (retried on network errors)
         run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
-      - name: Build and pack the range-rings sample plugin
+      - name: Build and pack the test plugins (range-rings, storage-probe)
         working-directory: .
         run: scripts/pack-test-plugin.sh
       - name: Run plugins_test.dart on the emulator

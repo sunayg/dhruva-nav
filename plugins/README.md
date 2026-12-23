@@ -46,7 +46,7 @@ For the host's tests. Each does one thing, and nothing else.
 | `sleep-quick` | sleeps 60 s (a WASI poll, in host code) | `on-event` |
 | `tcp-connect` | tries a TCP connection; the host must refuse | `run-command("go")` |
 | `fs-open` | opens the file named by `path` with `std::fs`: the host has no folder, so it always fails | `run-command("go")` |
-| `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")` |
+| `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
 | `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
 | `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
