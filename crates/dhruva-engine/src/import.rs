@@ -132,13 +132,31 @@ pub fn free_bytes(_path: &Path) -> io::Result<u64> {
     ))
 }
 
-/// One path part: not empty, not `.` or `..`, no `/` or NUL.
+/// One path part: not empty, not `.` or `..`, no `/` or NUL, at most 255
+/// bytes, and not one of our own names (a staging folder or the record).
 fn part_ok(p: &str) -> bool {
-    !p.is_empty() && p != "." && p != ".." && !p.contains(['/', '\0'])
+    !p.is_empty()
+        && p.len() <= 255
+        && p != "."
+        && p != ".."
+        && !p.contains(['/', '\0'])
+        && p != RECORD_NAME
+        && !p.starts_with(STAGING_PREFIX)
 }
 
 fn rel_ok(rel: &str) -> bool {
-    rel.split('/').all(part_ok) && rel != RECORD_NAME
+    rel.split('/').all(part_ok)
+}
+
+/// Make the data and the folder entries below `dir` durable.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        if ent.file_type()?.is_dir() {
+            sync_tree(&ent.path())?;
+        }
+    }
+    File::open(dir)?.sync_all()
 }
 
 fn ms_of(t: SystemTime) -> i64 {
@@ -170,7 +188,7 @@ pub fn plan(
     entries: Vec<SourceEntry>,
     free: impl Fn(&Path) -> io::Result<u64>,
 ) -> Result<ImportPlan, ImportError> {
-    if !part_ok(name) || name == RECORD_NAME || name.starts_with(STAGING_PREFIX) {
+    if !part_ok(name) {
         return Err(ImportError::BadName(name.to_owned()));
     }
     let mut seen = std::collections::HashSet::new();
@@ -305,7 +323,11 @@ pub fn copy_file(
         fs::create_dir_all(parent).map_err(io_err)?;
     }
     let mut out = File::create(&path).map_err(io_err)?;
-    copy_stream(file, src, &mut out, cancel, progress)?;
+    let copied = copy_stream(file, src, &mut out, cancel, progress)?;
+    if copied != entry.size {
+        // The source ended early or grew while we read it.
+        return Err(io_err(io::ErrorKind::UnexpectedEof.into()));
+    }
     if let Ok(t) = u64::try_from(entry.modified_ms) {
         // A time we cannot set only costs a re-copy on the next update.
         let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(t));
@@ -314,8 +336,10 @@ pub fn copy_file(
     Ok(())
 }
 
-/// Move the finished staging folder into place: write the record, rename,
-/// sync the Charts folder. Returns the final folder.
+/// Move the finished staging folder into place: write the record, sync the
+/// staging folder, rename, sync the Charts folder. Returns the final folder.
+///
+/// On error the staging folder stays; the caller calls [`abort`].
 pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
     let folder = |what: &str| {
         let what = what.to_owned();
@@ -344,6 +368,7 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
             source: io::Error::from(io::ErrorKind::AlreadyExists),
         });
     }
+    sync_tree(&plan.staging).map_err(folder("staging folder"))?;
     fs::rename(&plan.staging, &plan.dest).map_err(folder("move into place"))?;
     if let Some(root) = plan.dest.parent() {
         // Best effort: the rename is done; this only makes it durable.
