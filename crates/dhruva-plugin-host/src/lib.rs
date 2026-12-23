@@ -54,6 +54,74 @@ use std::sync::mpsc::{channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// What the test kit for plugin authors plugs into the host (feature
+/// `testkit`, off by default; see `crates/dhruva-plugin-testkit`).
+///
+/// The engine and the app never turn the feature on and `HostConfig` has no
+/// way to ask for it without it, so a real host never offers the reserved
+/// (stage 5) `fields` and `chart-query` interfaces; a plugin cannot reach
+/// this. The kit is a separate cargo workspace, so the feature cannot be
+/// switched on by unification with the engine's build either.
+#[cfg(feature = "testkit")]
+pub mod testkit {
+    pub use crate::linker::bindings::dhruva::plugin::types::{HostError, LatLon};
+    pub use crate::linker::unstable_bindings::dhruva::plugin::{chart_query, fields};
+
+    /// Answers the reserved interfaces. Calls come from the plugin's worker
+    /// thread, one plugin at a time per plugin, several plugins at once.
+    pub trait UnstableServices: Send + Sync {
+        fn list_fields(&self) -> Result<Vec<fields::FieldInfo>, HostError>;
+        fn publish(
+            &self,
+            meta: fields::FieldMeta,
+            data: Vec<fields::Grid>,
+        ) -> Result<String, HostError>;
+        fn replace(
+            &self,
+            field_id: String,
+            meta: fields::FieldMeta,
+            data: Vec<fields::Grid>,
+        ) -> Result<(), HostError>;
+        fn remove(&self, field_id: String) -> Result<(), HostError>;
+        fn remove_dataset(&self, dataset: String) -> Result<(), HostError>;
+        fn sample(
+            &self,
+            field_ids: Vec<String>,
+            points: Vec<LatLon>,
+            time_ms: i64,
+        ) -> Result<Vec<Vec<f32>>, HostError>;
+        fn read_grid(
+            &self,
+            field_id: String,
+            area: fields::Bbox,
+            from_ms: i64,
+            to_ms: i64,
+        ) -> Result<fields::GridSet, HostError>;
+        fn check_segments(
+            &self,
+            segments: Vec<chart_query::Segment>,
+            options: chart_query::CheckOptions,
+        ) -> Result<Vec<chart_query::SegmentResult>, HostError>;
+        fn safety_mask(
+            &self,
+            area: chart_query::MaskArea,
+            cell_deg: f64,
+            options: chart_query::CheckOptions,
+        ) -> Result<chart_query::SafetyGrid, HostError>;
+        fn safety_depth_m(&self) -> Result<f64, HostError>;
+    }
+
+    /// The services in a `HostConfig`.
+    #[derive(Clone)]
+    pub struct Unstable(pub std::sync::Arc<dyn UnstableServices>);
+
+    impl std::fmt::Debug for Unstable {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Unstable")
+        }
+    }
+}
+
 pub use android::serve_fd;
 pub use netfilter::deny_ip_sockets;
 pub use probe::probe_jit;
@@ -92,6 +160,10 @@ pub struct HostConfig {
     /// the watchdog abandons its worker. Tests shorten it; leave the default.
     #[doc(hidden)]
     pub stuck_grace: Duration,
+    /// Fakes for the reserved `fields` and `chart-query` interfaces. Only
+    /// with the `testkit` feature (the test kit for plugin authors).
+    #[cfg(feature = "testkit")]
+    pub unstable: Option<testkit::Unstable>,
 }
 
 impl Default for HostConfig {
@@ -104,6 +176,8 @@ impl Default for HostConfig {
             import_hook: None,
             compile_hook: None,
             stuck_grace: STUCK_GRACE,
+            #[cfg(feature = "testkit")]
+            unstable: None,
         }
     }
 }
@@ -163,13 +237,19 @@ pub fn run(conn: UnixStream, cfg: HostConfig) -> Result<(), HostExit> {
     let write_half = conn.try_clone().map_err(|_| HostExit::Io)?;
     let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (out, out_rx) = store::Outbox::new(closing.clone());
-    let shared = Arc::new(store::HostShared::new(
+    #[allow(unused_mut)]
+    let mut host_shared = store::HostShared::new(
         out.clone(),
         closing,
         cfg.import_hook.clone(),
         cfg.compile_hook.clone(),
         cfg.stuck_grace,
-    ));
+    );
+    #[cfg(feature = "testkit")]
+    {
+        host_shared.unstable = cfg.unstable.clone();
+    }
+    let shared = Arc::new(host_shared);
     let rt = Arc::new(runtime::Runtime::new(shared.clone()).map_err(|_| HostExit::Setup)?);
 
     let (writer_done_tx, writer_done) = channel::<()>();

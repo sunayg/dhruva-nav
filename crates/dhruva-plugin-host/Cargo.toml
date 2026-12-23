@@ -16,6 +16,12 @@ crate-type = ["rlib", "cdylib"]
 name = "dhruva-plugin-host"
 path = "src/main.rs"
 
+[features]
+# Test kit for plugin authors only (crates/dhruva-plugin-testkit): lets the
+# host link fakes for the reserved, unstable `fields` and `chart-query`
+# interfaces. Off by default; the engine and the app never turn it on.
+testkit = []
+
 [dependencies]
 dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
 wasmtime = { version = "48", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation"] }

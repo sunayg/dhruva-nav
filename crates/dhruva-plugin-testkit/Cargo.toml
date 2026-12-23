@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "dhruva-plugin-testkit"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Test kit for Dhruva plugin authors: runs a plugin component in-process with fake position, routes, settings, fields, chart queries and network replies"
+publish = false
+
+# Not a member of the root workspace (it is in the root `exclude`, like the
+# guest SDK and `plugins/`): its own build, with the plugin host's `testkit`
+# feature, which the engine and the app never turn on.
+
+[dependencies]
+dhruva-plugin-host = { path = "../dhruva-plugin-host", features = ["testkit"] }
+dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
+serde_json = "1"
+
+[dev-dependencies]
+
+# Dependencies (Wasmtime above all) are built optimised, as in the root
+# workspace; the kit's own code too, because the chart-query property test
+# does a lot of arithmetic.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -27,6 +27,20 @@ pub mod bindings {
     });
 }
 
+/// Bindings for the reserved, unstable interfaces, for the test kit's fakes
+/// (feature `testkit`). The types of `types` are the ones above.
+#[cfg(feature = "testkit")]
+pub mod unstable_bindings {
+    wasmtime::component::bindgen!({
+        path: "wit-testkit",
+        world: "unstable-services",
+        imports: { default: trappable },
+        with: {
+            "dhruva:plugin/types": crate::linker::bindings::dhruva::plugin::types,
+        },
+    });
+}
+
 use bindings::dhruva::plugin::{
     drafts, files, jobs, layers, log, nav, net, notices, routes, settings, types as w, ui,
 };
@@ -39,7 +53,13 @@ const WAIT_POLL: Duration = Duration::from_millis(50);
 
 /// The linker for every plugin: WASI 0.2 without network, env, args or
 /// stdin, and the Dhruva interfaces.
-pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginState>> {
+///
+/// `unstable` (only with the `testkit` feature) also links the reserved
+/// `fields` and `chart-query` interfaces, answered by the test kit's fakes.
+pub fn build_linker(
+    engine: &wasmtime::Engine,
+    unstable: bool,
+) -> wasmtime::Result<Linker<PluginState>> {
     let mut linker = Linker::new(engine);
     // WASI 0.2, with what a plugin may not do switched off in its context
     // (`WasiCtx`: no sockets or name lookup, no env, args or stdin; see
@@ -100,6 +120,18 @@ pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Plugin
     crate::quota::install(&mut fs)?;
     linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
+    #[cfg(feature = "testkit")]
+    if unstable {
+        let mut opts = unstable_bindings::LinkOptions::default();
+        opts.fields(true).chart_query(true);
+        unstable_bindings::UnstableServices::add_to_linker::<PluginState, HasSelf<PluginState>>(
+            &mut linker,
+            &opts,
+            |s| s,
+        )?;
+    }
+    #[cfg(not(feature = "testkit"))]
+    let _ = unstable;
     Ok(linker)
 }
 
@@ -585,5 +617,106 @@ impl files::HostPickedFile for PluginState {
     fn drop(&mut self, this: Resource<PickedFile>) -> wasmtime::Result<()> {
         self.table.delete(this)?;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- reserved interfaces
+
+/// The reserved interfaces exist in the linker only when the test kit gave
+/// the host its fakes; they are never offered otherwise.
+#[cfg(feature = "testkit")]
+impl PluginState {
+    fn unstable(&self) -> Result<&dyn crate::testkit::UnstableServices, w::HostError> {
+        match &self.host.unstable {
+            Some(u) => Ok(&*u.0),
+            None => Err(w::HostError::Unavailable(
+                "this service is not available yet".into(),
+            )),
+        }
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl unstable_bindings::dhruva::plugin::fields::Host for PluginState {
+    fn list_fields(&mut self) -> Hosted<Vec<unstable_bindings::dhruva::plugin::fields::FieldInfo>> {
+        Ok(self.unstable().and_then(|u| u.list_fields()))
+    }
+
+    fn publish(
+        &mut self,
+        meta: unstable_bindings::dhruva::plugin::fields::FieldMeta,
+        data: Vec<unstable_bindings::dhruva::plugin::fields::Grid>,
+    ) -> Hosted<String> {
+        Ok(self.unstable().and_then(|u| u.publish(meta, data)))
+    }
+
+    fn replace(
+        &mut self,
+        field_id: String,
+        meta: unstable_bindings::dhruva::plugin::fields::FieldMeta,
+        data: Vec<unstable_bindings::dhruva::plugin::fields::Grid>,
+    ) -> Hosted<()> {
+        Ok(self
+            .unstable()
+            .and_then(|u| u.replace(field_id, meta, data)))
+    }
+
+    fn remove(&mut self, field_id: String) -> Hosted<()> {
+        Ok(self.unstable().and_then(|u| u.remove(field_id)))
+    }
+
+    fn remove_dataset(&mut self, dataset: String) -> Hosted<()> {
+        Ok(self.unstable().and_then(|u| u.remove_dataset(dataset)))
+    }
+
+    fn sample(
+        &mut self,
+        field_ids: Vec<String>,
+        points: Vec<w::LatLon>,
+        time_ms: i64,
+    ) -> Hosted<Vec<Vec<f32>>> {
+        Ok(self
+            .unstable()
+            .and_then(|u| u.sample(field_ids, points, time_ms)))
+    }
+
+    fn read_grid(
+        &mut self,
+        field_id: String,
+        area: unstable_bindings::dhruva::plugin::fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Hosted<unstable_bindings::dhruva::plugin::fields::GridSet> {
+        Ok(self
+            .unstable()
+            .and_then(|u| u.read_grid(field_id, area, from_ms, to_ms)))
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl unstable_bindings::dhruva::plugin::chart_query::Host for PluginState {
+    fn check_segments(
+        &mut self,
+        segments: Vec<unstable_bindings::dhruva::plugin::chart_query::Segment>,
+        options: unstable_bindings::dhruva::plugin::chart_query::CheckOptions,
+    ) -> Hosted<Vec<unstable_bindings::dhruva::plugin::chart_query::SegmentResult>> {
+        Ok(self
+            .unstable()
+            .and_then(|u| u.check_segments(segments, options)))
+    }
+
+    fn safety_mask(
+        &mut self,
+        area: unstable_bindings::dhruva::plugin::chart_query::MaskArea,
+        cell_deg: f64,
+        options: unstable_bindings::dhruva::plugin::chart_query::CheckOptions,
+    ) -> Hosted<unstable_bindings::dhruva::plugin::chart_query::SafetyGrid> {
+        Ok(self
+            .unstable()
+            .and_then(|u| u.safety_mask(area, cell_deg, options)))
+    }
+
+    fn safety_depth_m(&mut self) -> Hosted<f64> {
+        Ok(self.unstable().and_then(|u| u.safety_depth_m()))
     }
 }

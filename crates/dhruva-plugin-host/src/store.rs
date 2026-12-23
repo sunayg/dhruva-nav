@@ -159,6 +159,10 @@ pub struct HostShared {
     /// How long past its deadline a call may sit inside host code before the
     /// watchdog gives up on its worker.
     pub stuck_grace: Duration,
+    /// The test kit's fakes for the reserved interfaces (see
+    /// `HostConfig::unstable`).
+    #[cfg(feature = "testkit")]
+    pub unstable: Option<crate::testkit::Unstable>,
     pending: Mutex<HashMap<u64, SyncSender<Answer>>>,
     next_req: AtomicU64,
 }
@@ -178,6 +182,8 @@ impl HostShared {
             import_hook,
             compile_hook,
             stuck_grace,
+            #[cfg(feature = "testkit")]
+            unstable: None,
             pending: Mutex::new(HashMap::new()),
             next_req: AtomicU64::new(1),
         }

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! Checks on what a plugin published: layers, panels, notices and drafts.
+//!
+//! The host and the engine already refuse what breaks a hard limit (too many
+//! features, a NaN point, a tree that is too deep). These checks find what
+//! they let through but a person would call a bug: two features with one id,
+//! a polygon of two points, two panel nodes with one id, an empty notice, a
+//! draft route with one point. Each returns a list of plain sentences; an
+//! empty list is a pass.
+
+use dhruva_plugin_protocol::{
+    DraftProposal, Geometry, LayerData, MAX_PANEL_DEPTH, MAX_PANEL_NODES, Notice, ProposedData,
+    UiNode,
+};
+use std::collections::HashSet;
+
+fn in_range(lat: f64, lon: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+}
+
+/// A layer: positions on Earth, ids that are unique, lines and polygons with
+/// enough points and a width.
+pub fn check_layer(l: &LayerData) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ids = HashSet::new();
+    for (i, f) in l.features.iter().enumerate() {
+        let name = || match &f.id {
+            Some(id) => format!("layer {:?} feature {i} ({id})", l.layer),
+            None => format!("layer {:?} feature {i}", l.layer),
+        };
+        if let Some(id) = &f.id
+            && !ids.insert(id.clone())
+        {
+            out.push(format!(
+                "{}: the id is used by another feature of the layer",
+                name()
+            ));
+        }
+        let (points, min, width): (Vec<(f64, f64)>, usize, Option<f32>) = match &f.geometry {
+            Geometry::Point {
+                at, rotation_deg, ..
+            } => {
+                if !rotation_deg.is_finite() {
+                    out.push(format!("{}: the rotation is not a number", name()));
+                }
+                (vec![(at.lat_deg, at.lon_deg)], 1, None)
+            }
+            Geometry::Text { at, text } => {
+                if text.is_empty() {
+                    out.push(format!("{}: the text is empty", name()));
+                }
+                (vec![(at.lat_deg, at.lon_deg)], 1, None)
+            }
+            Geometry::Polyline {
+                points, width_mm, ..
+            } => (
+                points.iter().map(|p| (p.lat_deg, p.lon_deg)).collect(),
+                2,
+                Some(*width_mm),
+            ),
+            Geometry::Polygon {
+                points, width_mm, ..
+            } => (
+                points.iter().map(|p| (p.lat_deg, p.lon_deg)).collect(),
+                3,
+                Some(*width_mm),
+            ),
+        };
+        if points.len() < min {
+            out.push(format!(
+                "{}: needs at least {min} points, has {}",
+                name(),
+                points.len()
+            ));
+        }
+        if points.iter().any(|&(la, lo)| !in_range(la, lo)) {
+            out.push(format!("{}: a position is not on Earth", name()));
+        }
+        if let Some(w) = width
+            && (!w.is_finite() || w <= 0.0)
+        {
+            out.push(format!("{}: the line width must be above 0", name()));
+        }
+    }
+    out
+}
+
+/// A panel: node ids that are unique, and within the bounds of the engine.
+pub fn check_panel(panel: &str, root: &UiNode) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ids = HashSet::new();
+    let mut count = 0usize;
+    let mut todo = vec![(root, 1usize)];
+    while let Some((n, depth)) = todo.pop() {
+        count += 1;
+        if !ids.insert(n.id.clone()) {
+            out.push(format!("panel {panel:?}: node id {:?} is used twice", n.id));
+        }
+        if depth > MAX_PANEL_DEPTH {
+            out.push(format!(
+                "panel {panel:?}: deeper than {MAX_PANEL_DEPTH} levels"
+            ));
+            break;
+        }
+        for c in &n.children {
+            todo.push((c, depth + 1));
+        }
+    }
+    if count > MAX_PANEL_NODES {
+        out.push(format!(
+            "panel {panel:?}: {count} nodes, at most {MAX_PANEL_NODES}"
+        ));
+    }
+    out
+}
+
+/// A notice: a title and some text.
+pub fn check_notice(n: &Notice) -> Vec<String> {
+    let mut out = Vec::new();
+    if n.title.trim().is_empty() {
+        out.push("notice: the title is empty".to_string());
+    }
+    if n.text.trim().is_empty() {
+        out.push(format!("notice {:?}: the text is empty", n.title));
+    }
+    out
+}
+
+/// A draft: positions on Earth, a route of at least two points, marks with
+/// names, a note of at most 300 characters.
+pub fn check_draft(d: &DraftProposal) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(note) = &d.note
+        && note.chars().count() > 300
+    {
+        out.push("draft: the note is longer than 300 characters".to_string());
+    }
+    match &d.data {
+        ProposedData::NewRoute(r) => {
+            if r.name.trim().is_empty() {
+                out.push("draft route: the name is empty".to_string());
+            }
+            if r.points.len() < 2 {
+                out.push("draft route: a route needs at least 2 points".to_string());
+            }
+            if r.points.iter().any(|p| !in_range(p.lat_deg, p.lon_deg)) {
+                out.push("draft route: a position is not on Earth".to_string());
+            }
+        }
+        ProposedData::NewMarks(ms) => {
+            if ms.is_empty() {
+                out.push("draft marks: the list is empty".to_string());
+            }
+            for m in ms {
+                if m.name.trim().is_empty() {
+                    out.push("draft marks: a mark has no name".to_string());
+                }
+                if !in_range(m.at.lat_deg, m.at.lon_deg) {
+                    out.push(format!("draft marks: {:?} is not on Earth", m.name));
+                }
+            }
+        }
+        ProposedData::NewTrack(t) => {
+            if t.points.len() < 2 {
+                out.push("draft track: a track needs at least 2 points".to_string());
+            }
+            if t.points.windows(2).any(|w| w[1].0 < w[0].0) {
+                out.push("draft track: the times go backwards".to_string());
+            }
+            if t.points
+                .iter()
+                .any(|(_, p)| !in_range(p.lat_deg, p.lon_deg))
+            {
+                out.push("draft track: a position is not on Earth".to_string());
+            }
+        }
+    }
+    out
+}

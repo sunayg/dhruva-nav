@@ -3,7 +3,7 @@
 # Build with `scripts/build-plugins.sh` (target `wasm32-wasip2`).
 [workspace]
 resolver = "3"
-members = ["range-rings", "bad/*"]
+members = ["range-rings", "kit-probe", "bad/*"]
 
 [workspace.package]
 version = "0.1.0"

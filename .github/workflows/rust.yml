@@ -58,6 +58,11 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The test kit is outside the root workspace and has its own target.
+          workspaces: |
+            .
+            crates/dhruva-plugin-testkit
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
       - uses: taiki-e/install-action@v2.91.6
@@ -72,6 +77,12 @@ jobs:
       - run: cargo fmt --check --manifest-path crates/dhruva-plugin-sdk/Cargo.toml
       - run: cargo clippy --manifest-path plugins/Cargo.toml --target wasm32-wasip2 -- -D warnings
       - run: cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+      # The test kit for plugin authors: its own workspace, and the host's
+      # `testkit` feature (which the engine and the app never turn on) is
+      # linted here too. Its tests run in the `test` job.
+      - run: cargo fmt --check --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
+      - run: cargo clippy --manifest-path crates/dhruva-plugin-testkit/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy -p dhruva-plugin-host --features testkit --all-targets -- -D warnings
       - run: scripts/test-check-plugin-licences.sh && scripts/check-plugin-licences.sh
 
   # `cargo test` runs one test binary after another. The engine's tests
@@ -99,9 +110,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.part }}
+          workspaces: |
+            .
+            crates/dhruva-plugin-testkit
       # The plugin host and engine tests load the test plugins.
       - run: scripts/build-plugins.sh
       - run: cargo test ${{ matrix.args }}
+      # The test kit for plugin authors (outside the root workspace) loads
+      # the same test plugins.
+      - run: cargo test --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
+        if: matrix.part == 'other crates'
 
   check:
     # The one status to wait for. Keep this name; it is what the merge

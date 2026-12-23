@@ -42,3 +42,11 @@ For the host's tests. Each does one thing, and nothing else.
 | `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
 | `fields-stub` | publishes a field, samples it and reads its grid (`fields`, stage 5); only has to build, the host refuses it at load | load |
 | `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |
+
+## `kit-probe`: for the test kit
+
+Not a sample and not bad: a plugin whose commands call the host API and
+answer with a short text (`check`, `mask`, `depth`, `fields`, `fetch`,
+`show`, `messy`). `crates/dhruva-plugin-testkit` tests use it. It imports the
+reserved, unstable `fields` and `chart-query`, so the real host refuses it at
+load; only the kit links fakes for them.

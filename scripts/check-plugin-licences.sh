@@ -4,7 +4,9 @@
 # Checks that the permissive plugin crates (Apache-2.0 OR MIT) depend on no
 # GPL, LGPL or AGPL crate, and on no other Dhruva crate.
 #  1. `cargo deny check licenses` (policy in deny.toml) on the graphs of
-#     dhruva-plugin-host and dhruva-plugin-protocol: normal and build
+#     dhruva-plugin-host and dhruva-plugin-protocol (members of the root
+#     workspace) and of dhruva-plugin-testkit (its own build, outside the
+#     root workspace, with the host's `testkit` feature): normal and build
 #     dependencies only, only listed licences pass.
 #  2. No other dhruva-* crate is reached (cargo metadata + jq).
 # Needs: cargo, cargo-deny (`cargo install --locked cargo-deny`), jq.
@@ -12,7 +14,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 roots=(dhruva-plugin-host dhruva-plugin-protocol)
-allowed_dhruva=(dhruva-plugin-api dhruva-plugin-sdk dhruva-plugin-protocol dhruva-plugin-host)
+# Not in the root workspace: checked on their own manifests.
+standalone=(dhruva-plugin-testkit)
+allowed_dhruva=(dhruva-plugin-api dhruva-plugin-sdk dhruva-plugin-protocol dhruva-plugin-host dhruva-plugin-testkit)
 
 meta=$(cargo metadata --format-version 1)
 for r in "${roots[@]}"; do
@@ -23,16 +27,28 @@ for r in "${roots[@]}"; do
   fi
 done
 
+declare -A smeta
+for r in "${standalone[@]}"; do
+  smeta[$r]=$(cargo metadata --format-version 1 --manifest-path "crates/$r/Cargo.toml")
+  if ! jq -e --arg r "$r" 'any(.packages[]; .name == $r and .source == null)' \
+    <<<"${smeta[$r]}" >/dev/null; then
+    echo "crate $r not found" >&2
+    exit 1
+  fi
+done
+
 status=0
-for r in "${roots[@]}"; do
+for r in "${roots[@]}" "${standalone[@]}"; do
   echo "== cargo deny check licenses: $r"
   cargo deny --manifest-path "crates/$r/Cargo.toml" --config deny.toml check licenses || status=1
 done
 
 echo "== other dhruva-* crates"
 allowed_json=$(printf '%s\n' "${allowed_dhruva[@]}" | jq -R . | jq -s .)
-roots_json=$(printf '%s\n' "${roots[@]}" | jq -R . | jq -s .)
-others=$(jq -r --argjson roots "$roots_json" --argjson allowed "$allowed_json" '
+# Dhruva crates reached from the given roots, other than the allowed ones.
+# Usage: others_of <metadata> <roots json>
+others_of() {
+  jq -r --argjson roots "$2" --argjson allowed "$allowed_json" '
   (.resolve.nodes | map({key: .id, value: .deps}) | from_entries) as $deps
   | (.packages | map({key: .id, value: .}) | from_entries) as $pk
   | [.packages[] | select(.source == null and (.name | IN($roots[]))) | .id] as $start
@@ -48,9 +64,17 @@ others=$(jq -r --argjson roots "$roots_json" --argjson allowed "$allowed_json" '
            end)
      | .seen | keys) as $ids
   | $ids[] | $pk[.].name | select(startswith("dhruva-") and (IN($allowed[]) | not))
-' <<<"$meta")
+' <<<"$1"
+}
+roots_json=$(printf '%s\n' "${roots[@]}" | jq -R . | jq -s .)
+others=$(others_of "$meta" "$roots_json")
+for r in "${standalone[@]}"; do
+  more=$(others_of "${smeta[$r]}" "$(printf '%s\n' "$r" | jq -R . | jq -s .)")
+  others=$(printf '%s\n%s' "$others" "$more")
+done
+others=$(sed '/^$/d' <<<"$others")
 if [ -n "$others" ]; then
-  echo "FAIL: reaches Dhruva crates that are not one of the four permissive ones:" >&2
+  echo "FAIL: reaches Dhruva crates that are not one of the permissive ones:" >&2
   echo "$others" >&2
   status=1
 else

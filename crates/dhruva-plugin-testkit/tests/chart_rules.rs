@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! The rules of `chart-query` (reserved.wit), on the fake chart service
+//! directly (no plugin).
+
+mod common;
+
+use common::*;
+use dhruva_plugin_host::testkit::HostError;
+use dhruva_plugin_testkit::ChartSet;
+use dhruva_plugin_testkit::chart_query::SegmentClass::{Clear, Land, Shallow, Unknown};
+use dhruva_plugin_testkit::geo::M_PER_NM;
+
+fn charts(features: Vec<serde_json::Value>) -> ChartSet {
+    ChartSet::from_geojson(&collection(features)).expect("chart file")
+}
+
+#[test]
+fn a_segment_across_an_island_is_land_and_first_fail_is_on_its_shore() {
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 10.0, 61.0),
+        land("enc", 4.9, 59.95, 5.1, 60.05),
+    ]);
+    let r = c
+        .check_segment(&seg((60.0, 4.0), (60.0, 6.0)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Land);
+    assert!(!r.base_map_only);
+    let at = r.first_fail.expect("land has a first point");
+    // The west shore of the island, to within a few metres.
+    assert!((at.lon_deg - 4.9).abs() < 0.0001, "{at:?}");
+    // The great circle runs 0.0037° north of the parallel at lon 4.9.
+    assert!((at.lat_deg - 60.0037).abs() < 0.0005, "{at:?}");
+}
+
+/// A ~200 nm leg along 60°N: the great circle bulges about 2 nm north of the
+/// straight lat/lon line at the middle.
+#[test]
+fn long_high_latitude_leg_follows_great_circle_not_straight_line() {
+    let leg = seg((60.0, 0.0), (60.0, 6.0));
+    // An island on the great circle, near the middle (at lon 3 it is at
+    // about 60.034°N), 2 nm north of the parallel.
+    let on_gc = charts(vec![
+        coverage("enc", 3, -1.0, 58.0, 7.0, 62.0),
+        land("enc", 2.99, 60.025, 3.01, 60.045),
+    ]);
+    let r = on_gc.check_segment(&leg, opts(0.0, 0.0)).unwrap();
+    assert_eq!(r.class, Land, "the great circle runs over the island");
+    let at = r.first_fail.unwrap();
+    assert!((at.lon_deg - 2.99).abs() < 0.001, "{at:?}");
+    assert!(
+        at.lat_deg > 60.02,
+        "the path is north of the parallel: {at:?}"
+    );
+
+    // An island on the straight lat/lon line, 2 nm south of the great circle.
+    let on_line = charts(vec![
+        coverage("enc", 3, -1.0, 58.0, 7.0, 62.0),
+        land("enc", 2.99, 59.99, 3.01, 60.01),
+    ]);
+    let r = on_line.check_segment(&leg, opts(0.0, 0.0)).unwrap();
+    assert_eq!(r.class, Clear, "the great circle passes north of it");
+    assert!(r.first_fail.is_none());
+}
+
+#[test]
+fn the_worst_class_wins_and_first_fail_is_where_it_starts() {
+    // Along 60°N from lon 0 to 4: uncharted until lon 1, then shallow water
+    // from 1.5, then land from 3.
+    let c = charts(vec![
+        coverage("enc", 3, 1.0, 59.0, 10.0, 61.0),
+        depth_area("enc", 2.0, 1.5, 59.0, 10.0, 61.0),
+        land("enc", 3.0, 59.9, 3.1, 60.1),
+    ]);
+    let leg = seg((60.0, 0.0), (60.0, 4.0));
+    let r = c.check_segment(&leg, opts(5.0, 0.0)).unwrap();
+    assert_eq!(r.class, Land);
+    assert!((r.first_fail.unwrap().lon_deg - 3.0).abs() < 0.0001);
+
+    let short = seg((60.0, 0.0), (60.0, 2.5));
+    let r = c.check_segment(&short, opts(5.0, 0.0)).unwrap();
+    assert_eq!(r.class, Shallow);
+    assert!((r.first_fail.unwrap().lon_deg - 1.5).abs() < 0.0001);
+    assert!(!r.base_map_only);
+    // Deep enough for a 1 m draught: only the uncharted stretch is left.
+    let r = c.check_segment(&short, opts(1.0, 0.0)).unwrap();
+    assert_eq!(r.class, Unknown);
+    assert!((r.first_fail.unwrap().lon_deg - 0.0).abs() < 0.0001);
+    assert!(r.base_map_only);
+}
+
+#[test]
+fn a_segment_outside_every_chart_is_unknown_never_clear() {
+    let r = ChartSet::empty()
+        .check_segment(&seg((10.0, 10.0), (10.0, 11.0)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Unknown);
+    assert!(r.base_map_only);
+}
+
+#[test]
+fn clearance_is_looked_for_past_the_edge_of_a_chart() {
+    // The chart ends at lon 5. A leg 100 m inside the edge, with 500 m
+    // clearance, reaches ground the chart does not cover.
+    let c = charts(vec![coverage("enc", 3, 0.0, 59.0, 5.0, 61.0)]);
+    let inside = seg((60.0, 4.0), (60.5, 4.0));
+    assert_eq!(
+        c.check_segment(&inside, opts(0.0, 500.0)).unwrap().class,
+        Clear
+    );
+    let near_edge = seg((60.0, 4.9985), (60.5, 4.9985));
+    let r = c.check_segment(&near_edge, opts(0.0, 500.0)).unwrap();
+    assert_eq!(r.class, Unknown);
+    assert!(r.base_map_only);
+    assert_eq!(
+        c.check_segment(&near_edge, opts(0.0, 50.0)).unwrap().class,
+        Clear
+    );
+}
+
+#[test]
+fn each_place_is_judged_by_the_finest_chart_that_covers_it() {
+    let island = (60.0, 5.0);
+    let leg = seg((60.0, 4.5), (60.0, 5.5));
+    // A coarse chart with an island under a fine chart with open water.
+    let c = charts(vec![
+        coverage("cm93", 1, 0.0, 59.0, 10.0, 61.0),
+        land("cm93", 4.95, 59.95, 5.05, 60.05),
+        coverage("enc", 3, 4.0, 59.5, 6.0, 60.5),
+    ]);
+    assert_eq!(c.check_segment(&leg, opts(0.0, 0.0)).unwrap().class, Clear);
+    // And the other way round.
+    let c = charts(vec![
+        coverage("cm93", 1, 0.0, 59.0, 10.0, 61.0),
+        coverage("enc", 3, 4.0, 59.5, 6.0, 60.5),
+        land(
+            "enc",
+            island.1 - 0.05,
+            island.0 - 0.05,
+            island.1 + 0.05,
+            island.0 + 0.05,
+        ),
+    ]);
+    assert_eq!(c.check_segment(&leg, opts(0.0, 0.0)).unwrap().class, Land);
+    // The coarse chart's land still counts where the fine chart is not.
+    let c = charts(vec![
+        coverage("cm93", 1, 0.0, 59.0, 10.0, 61.0),
+        land("cm93", 7.0, 59.9, 7.1, 60.1),
+        coverage("enc", 3, 4.0, 59.5, 6.0, 60.5),
+    ]);
+    let r = c
+        .check_segment(&seg((60.0, 6.5), (60.0, 7.5)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Land);
+}
+
+#[test]
+fn base_map_land_gets_a_berth_of_at_least_two_nautical_miles() {
+    // Base-map coast at lon 5 and east of it; no chart anywhere near.
+    let c = charts(vec![base_land(5.0, 55.0, 6.0, 65.0)]);
+    let nm_to_deg = |nm: f64| nm / 60.0 / 60.0_f64.to_radians().cos();
+    let at_1nm = seg((60.0, 5.0 - nm_to_deg(1.0)), (60.1, 5.0 - nm_to_deg(1.0)));
+    let r = c.check_segment(&at_1nm, opts(0.0, 0.0)).unwrap();
+    assert_eq!((r.class, r.base_map_only), (Land, true));
+    let at_3nm = seg((60.0, 5.0 - nm_to_deg(3.0)), (60.1, 5.0 - nm_to_deg(3.0)));
+    let r = c.check_segment(&at_3nm, opts(0.0, 0.0)).unwrap();
+    assert_eq!(
+        (r.class, r.base_map_only),
+        (Unknown, true),
+        "the base map has no depths"
+    );
+    // A clearance above 2 nm becomes the berth.
+    let r = c.check_segment(&at_3nm, opts(0.0, 4.0 * M_PER_NM)).unwrap();
+    assert_eq!(r.class, Land);
+}
+
+#[test]
+fn base_map_land_under_a_chart_is_ignored_and_the_chart_decides() {
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 10.0, 61.0),
+        base_land(4.0, 59.4, 6.0, 60.6),
+    ]);
+    let r = c
+        .check_segment(&seg((60.0, 4.5), (60.0, 5.5)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Clear);
+}
+
+#[test]
+fn land_from_the_base_map_just_past_a_chart_edge_is_base_map_only() {
+    // ENC water to lon 5; base-map coast from lon 5.01.
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 5.0, 61.0),
+        base_land(5.01, 55.0, 6.0, 65.0),
+    ]);
+    let r = c
+        .check_segment(&seg((59.9, 4.99), (60.1, 4.99)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Land, "the berth reaches the base-map coast");
+    assert!(r.base_map_only);
+}
+
+#[test]
+fn dangers_count_by_depth_and_those_that_dry_are_land() {
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 10.0, 61.0),
+        danger("enc", 3.0, 5.0, 60.0),
+        danger("enc", -0.5, 7.0, 60.0),
+    ]);
+    // A rock 3 m under water. A meridian is a great circle, so the first path
+    // runs over it and the second 83 m east of it.
+    let path = seg((59.5, 5.0), (60.5, 5.0));
+    let off = seg((59.5, 5.0015), (60.5, 5.0015));
+    assert_eq!(
+        c.check_segment(&path, opts(5.0, 0.0)).unwrap().class,
+        Shallow
+    );
+    assert_eq!(c.check_segment(&path, opts(2.0, 0.0)).unwrap().class, Clear);
+    assert_eq!(c.check_segment(&off, opts(5.0, 0.0)).unwrap().class, Clear);
+    assert_eq!(
+        c.check_segment(&off, opts(5.0, 100.0)).unwrap().class,
+        Shallow
+    );
+    let dries = seg((59.5, 7.0), (60.5, 7.0));
+    assert_eq!(c.check_segment(&dries, opts(0.0, 0.0)).unwrap().class, Land);
+}
+
+#[test]
+fn a_segment_across_the_antimeridian_hits_land_on_both_sides() {
+    // The island is cut at 180° in two polygons, as GeoJSON wants.
+    let c = charts(vec![
+        coverage("enc", 3, 170.0, -5.0, 180.0, 5.0),
+        coverage("enc", 3, -180.0, -5.0, -170.0, 5.0),
+        land("enc", 179.9, -0.1, 180.0, 0.1),
+        land("enc", -180.0, -0.1, -179.9, 0.1),
+    ]);
+    let r = c
+        .check_segment(&seg((0.0, 179.5), (0.0, -179.5)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Land);
+    assert!((r.first_fail.unwrap().lon_deg - 179.9).abs() < 0.0001);
+    // The other way round, the first point is the east shore.
+    let r = c
+        .check_segment(&seg((0.0, -179.5), (0.0, 179.5)), opts(0.0, 0.0))
+        .unwrap();
+    assert!((r.first_fail.unwrap().lon_deg + 179.9).abs() < 0.0001);
+}
+
+#[test]
+fn a_polygon_with_longitudes_past_180_works_too() {
+    let c = charts(vec![
+        coverage("enc", 3, 170.0, -5.0, 190.0, 5.0),
+        land("enc", 179.9, -0.1, 180.1, 0.1),
+    ]);
+    let r = c
+        .check_segment(&seg((0.0, -179.5), (0.0, -179.0)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Clear);
+    let r = c
+        .check_segment(&seg((0.0, 179.0), (0.0, -179.0)), opts(0.0, 0.0))
+        .unwrap();
+    assert_eq!(r.class, Land);
+}
+
+#[test]
+fn a_zero_length_segment_is_checked_as_a_point() {
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 10.0, 61.0),
+        land("enc", 4.9, 59.95, 5.1, 60.05),
+    ]);
+    assert_eq!(
+        c.check_segment(&seg((60.0, 5.0), (60.0, 5.0)), opts(0.0, 0.0))
+            .unwrap()
+            .class,
+        Land
+    );
+    assert_eq!(
+        c.check_segment(&seg((60.0, 3.0), (60.0, 3.0)), opts(0.0, 0.0))
+            .unwrap()
+            .class,
+        Clear
+    );
+}
+
+#[test]
+fn bad_numbers_and_limits_are_refused() {
+    let c = ChartSet::empty();
+    let bad = |segs: Vec<_>, o| c.check_segments(&segs, o);
+    let invalid = |r: Result<_, HostError>| matches!(r, Err(HostError::InvalidInput(_)));
+    assert!(invalid(bad(
+        vec![seg((f64::NAN, 0.0), (0.0, 0.0))],
+        opts(0.0, 0.0)
+    )));
+    assert!(invalid(bad(
+        vec![seg((91.0, 0.0), (0.0, 0.0))],
+        opts(0.0, 0.0)
+    )));
+    assert!(invalid(bad(
+        vec![seg((0.0, 0.0), (0.0, 181.0))],
+        opts(0.0, 0.0)
+    )));
+    assert!(invalid(bad(
+        vec![seg((0.0, 0.0), (1.0, 1.0))],
+        opts(-1.0, 0.0)
+    )));
+    assert!(invalid(bad(
+        vec![seg((0.0, 0.0), (1.0, 1.0))],
+        opts(0.0, f64::INFINITY)
+    )));
+    // Exactly opposite ends: no one shorter arc.
+    assert!(invalid(bad(
+        vec![seg((10.0, 20.0), (-10.0, -160.0))],
+        opts(0.0, 0.0)
+    )));
+    let many = vec![seg((0.0, 0.0), (0.0, 0.001)); 10_001];
+    assert!(matches!(
+        bad(many, opts(0.0, 0.0)),
+        Err(HostError::TooLarge)
+    ));
+    let ok = vec![seg((0.0, 0.0), (0.0, 0.001)); 10_000];
+    assert_eq!(bad(ok, opts(0.0, 0.0)).unwrap().len(), 10_000);
+}
+
+#[test]
+fn one_result_per_segment_in_order() {
+    let c = charts(vec![
+        coverage("enc", 3, 0.0, 59.0, 10.0, 61.0),
+        land("enc", 4.9, 59.95, 5.1, 60.05),
+    ]);
+    let r = c
+        .check_segments(
+            &[
+                seg((60.5, 4.0), (60.5, 6.0)),
+                seg((60.0, 4.0), (60.0, 6.0)),
+                seg((60.5, 1.0), (60.5, 2.0)),
+            ],
+            opts(0.0, 0.0),
+        )
+        .unwrap();
+    let classes: Vec<_> = r.iter().map(|x| x.class).collect();
+    assert_eq!(classes, vec![Clear, Land, Clear]);
+}
+
+#[test]
+fn chart_file_errors_name_the_feature() {
+    let e =
+        ChartSet::from_geojson(&collection(vec![land("nowhere", 0.0, 0.0, 1.0, 1.0)])).unwrap_err();
+    assert!(e.contains("feature 0") && e.contains("nowhere"), "{e}");
+    let e = ChartSet::from_geojson("{").unwrap_err();
+    assert!(e.contains("not JSON"), "{e}");
+    let e = ChartSet::from_geojson(&collection(vec![feature(
+        serde_json::json!({"kind": "reef"}),
+        serde_json::json!(null),
+    )]))
+    .unwrap_err();
+    assert!(e.contains("reef"), "{e}");
+}

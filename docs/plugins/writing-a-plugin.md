@@ -291,6 +291,98 @@ permissions or more network hosts makes the user confirm again, and the
 install screen shows only what is new. (Memory and storage are always shown
 on the install screen, but a rise in them alone does not ask again today.)
 
+## Test without the app: the test kit
+
+`crates/dhruva-plugin-testkit` runs your component **in your test process**.
+It uses the real plugin host (the same Wasmtime, memory cap and deadlines as
+the app) and puts fakes where the engine would be. Like the SDK it is not
+part of the root Cargo workspace: add it to your own `[dev-dependencies]`
+by path or from the repository. Licence `Apache-2.0 OR MIT`. Build your
+plugin first (`cargo build --release --target wasm32-wasip2`).
+
+```rust
+use dhruva_plugin_testkit::{Kit, Permission};
+
+#[test]
+fn draws_three_rings() {
+    let wasm = Kit::read_wasm("target/wasm32-wasip2/release/my_plugin.wasm".as_ref()).unwrap();
+    let mut kit = Kit::builder(wasm)
+        .permissions(&[Permission::Position, Permission::RoutesRead])
+        .settings_json(r#"{"rings": 3}"#)
+        .fix(60.0, 5.0)          // the fake `nav`
+        .start()                 // loads the plugin and runs `init`
+        .expect("starts");
+    kit.clock().advance_secs(10);
+    kit.push_fix(60.1, 5.1).unwrap();                 // an event, if the plugin wants it
+    assert_eq!(kit.layer("rings").unwrap().features.len(), 3);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+```
+
+**What the fakes are**
+
+- **Permissions.** You list what the user granted; the default is none, so
+  a plugin that forgets to ask for `position` is refused here as it would be
+  on a boat (`not-allowed`).
+- **`nav`, `routes`, `settings`.** `.fix(..)`, `.variation_deg(..)`,
+  `.route(..)`, `.mark(..)`, `.track(..)`, `.active_route(..)`,
+  `.settings_json(..)`. Change them later with `kit.with_world(..)`,
+  `kit.push_fix(..)` and `kit.set_settings_json(..)`. Reads are bounded and
+  ordered as the engine's are.
+- **The clock.** A plugin has no clock import; it learns the time from the
+  `utc-ms` of a fix. `kit.clock()` is a fake: it stands still until you
+  `advance_secs(..)`, and stamps fixes, notices and drafts.
+- **Network.** Recorded replies, from a JSON file (`.recorded_replies_file(..)`)
+  or a string (`.recorded_replies(..)`): a list of request → reply pairs.
+
+  ```json
+  [ { "request": { "method": "GET", "url": "https://api.example.org/wind?lat=60" },
+      "reply":   { "status": 200, "body": "{\"wind_kn\": 12}" } },
+    { "request": { "url": "https://api.example.org/down" },
+      "reply":   { "error": "no route to host" } } ]
+  ```
+
+  `method` is `GET` (default) or `POST`; `url` must match exactly; a request
+  `body` is optional and matches when given; a reply has `status`
+  (default 200), `headers`, and `body` or `body_hex`. Pairs for one request
+  are used in order and the last repeats. **A request that is not recorded
+  fails** with `no recorded reply for GET https://…` (the plugin sees this
+  text in `host-error::failed`), and `kit.unrecorded_fetches()` lists it.
+- **`fields` and `chart-query` (stage 5).** The real host refuses a plugin
+  that imports these reserved interfaces. The kit does not, so you can write
+  and test such a plugin before they ship. `fields` is a small in-memory
+  store. `chart-query` is answered from a GeoJSON file
+  (`.charts_geojson(..)`): features of `kind` `coverage` (with `chart` and a
+  whole number `finest`, larger is finer), `land`, `depth-area` (`depth_m`),
+  `danger` (a point with `depth_m`; 0 or less dries and counts as land) and
+  `base-land` (the base map's coast), each but the last with a `chart` name.
+  It follows the rules of `reserved.wit`: worst class first, great circles,
+  clearance looked for past chart edges, each place judged by the finest
+  chart that covers it, a base-map berth of at least 2 nm, `unknown` never
+  `clear`, and a safety mask that is never more optimistic than the checks.
+  Only safe-side errors: it may call `land` a few metres early, never late.
+  The module notes of `chart::` list the file format in full.
+- **Files.** `.picked_file(path)` is what the picker hands the plugin (else
+  it is cancelled); `.data_dir(path)` is its data folder.
+
+**What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
+`kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
+and draft is also checked when it arrives for what a person would call a
+bug (two features with one id, a polygon of two points, two panel nodes with
+one id, an empty notice, a route of one point); `kit.problems()` is the list.
+`kit.approve_draft(id)` and `kit.reject_draft(id)` play the person.
+
+**Faults are results, not panics.** `Kit::start()` returns
+`KitError::LoadFailed { fault, .. }` when `init` crashes. A command, event or
+UI call returns `CallError::Fault { kind, text }` (a trap, a deadline, memory,
+stack), and the host stops the plugin for good, as in the app (where the
+engine would count a strike and restart it). `.deadlines_ms(init, quick)` and
+`.memory_bytes(..)` shorten the limits for a test that expects a fault.
+
+**What the kit does not do.** It does not apply the engine's rates (a layer
+once a second, a notice a minute, 20 drafts), the network host list of your
+manifest, or the opacity cap on fills. Test those on the real app.
+
 ## Pack
 
 Put `plugin.toml` and `plugin.wasm` (the component, renamed) in a folder.

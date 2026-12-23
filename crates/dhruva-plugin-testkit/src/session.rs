@@ -1,0 +1,1023 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+//! The kit plays the engine: it runs the plugin host (the real one, on a
+//! thread of this process) over a socket pair, answers what the plugin asks
+//! from the fakes and keeps what the plugin publishes.
+
+use crate::chart::ChartSet;
+use crate::checks;
+use crate::clock::FakeClock;
+use crate::replies::RecordedReplies;
+use crate::services::Services;
+use crate::world::World;
+use dhruva_plugin_host::testkit::Unstable;
+use dhruva_plugin_host::{HostConfig, run};
+use dhruva_plugin_protocol::{
+    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FdIndex, FixData,
+    FromHost, HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request,
+    ToHost, UiAction, UiNode, Value, read_frame, write_frame, write_frame_with_fds,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Something the plugin published, with the fake clock's time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamped<T> {
+    pub at_utc_ms: i64,
+    pub value: T,
+}
+
+/// A draft the plugin proposed. A real engine asks a person; here nothing
+/// happens until the test calls [`Kit::approve_draft`] or
+/// [`Kit::reject_draft`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublishedDraft {
+    pub id: String,
+    pub proposal: DraftProposal,
+    pub at_utc_ms: i64,
+}
+
+/// Why a call into the plugin did not give a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallError {
+    /// The plugin crashed, ran out of time, memory or stack. The host
+    /// stopped it; later calls fail too. (The real engine would count a
+    /// strike and restart it.)
+    Fault { kind: FaultKind, text: String },
+    /// The plugin answered with an error text (`Err(..)` of its function).
+    Failed(String),
+    /// The plugin does not offer a command with this name.
+    NoSuchCommand(String),
+    /// No answer within the kit's guard time ([`KitBuilder::call_timeout`]).
+    /// A job with no cancel can end like this.
+    TimedOut,
+    /// The host thread ended.
+    HostGone,
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CallError::Fault { kind, text } => write!(f, "the plugin faulted ({kind:?}): {text}"),
+            CallError::Failed(t) => write!(f, "the plugin answered with an error: {t}"),
+            CallError::NoSuchCommand(n) => write!(f, "the plugin offers no command named {n:?}"),
+            CallError::TimedOut => f.write_str("no answer from the plugin in time"),
+            CallError::HostGone => f.write_str("the plugin host ended"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+/// Why a plugin did not start.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KitError {
+    /// The test set something up wrongly (a bad chart file, a bad replies file).
+    Setup(String),
+    /// The host could not load or start the plugin. `fault` is set when the
+    /// plugin itself crashed in `init`.
+    LoadFailed {
+        text: String,
+        fault: Option<(FaultKind, String)>,
+    },
+    HostGone,
+    TimedOut,
+}
+
+impl fmt::Display for KitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KitError::Setup(t) => write!(f, "kit setup: {t}"),
+            KitError::LoadFailed { text, fault: None } => {
+                write!(f, "the plugin did not load: {text}")
+            }
+            KitError::LoadFailed {
+                text,
+                fault: Some((k, t)),
+            } => write!(f, "the plugin did not load ({k:?} fault: {t}): {text}"),
+            KitError::HostGone => f.write_str("the plugin host ended"),
+            KitError::TimedOut => f.write_str("the plugin did not load in time"),
+        }
+    }
+}
+
+impl std::error::Error for KitError {}
+
+#[derive(Default)]
+struct Published {
+    layers: BTreeMap<String, dhruva_plugin_protocol::LayerData>,
+    layer_sets: HashMap<String, u32>,
+    parts: HashMap<String, (u32, Vec<dhruva_plugin_protocol::Feature>)>,
+    panels: BTreeMap<String, UiNode>,
+    notices: Vec<Stamped<Notice>>,
+    drafts: Vec<PublishedDraft>,
+    logs: Vec<dhruva_plugin_protocol::LogLine>,
+    progress: Vec<(u64, Option<f32>, String)>,
+    faults: Vec<(FaultKind, String)>,
+    unrecorded: Vec<String>,
+    problems: Vec<String>,
+}
+
+struct Shared {
+    plugin: PluginId,
+    permissions: Vec<Permission>,
+    clock: FakeClock,
+    world: Mutex<World>,
+    published: Mutex<Published>,
+    replies: RecordedReplies,
+    data_dir: Option<PathBuf>,
+    picked_file: Option<PathBuf>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts `node` in the place of the node with the same id. (The tree is at
+/// most 16 levels deep, so recursion is safe.)
+fn replace_node(root: &mut UiNode, node: UiNode) -> bool {
+    if root.id == node.id {
+        *root = node;
+        return true;
+    }
+    match root.children.iter().position(|c| contains_id(c, &node.id)) {
+        Some(i) => replace_node(&mut root.children[i], node),
+        None => false,
+    }
+}
+
+fn contains_id(n: &UiNode, id: &str) -> bool {
+    n.id == id || n.children.iter().any(|c| contains_id(c, id))
+}
+
+impl Shared {
+    fn allowed(&self, p: Permission) -> Result<(), HostError> {
+        if self.permissions.contains(&p) {
+            Ok(())
+        } else {
+            Err(HostError::NotAllowed)
+        }
+    }
+
+    /// The engine's answer to one request, and a file handle if it has one.
+    fn answer(&self, req: Request) -> (Result<Reply, HostError>, Option<OwnedFd>) {
+        let done = |r: Result<(), HostError>| (r.map(|()| Reply::Done), None);
+        let reply = |r: Result<Reply, HostError>| (r, None);
+        match req {
+            Request::Log(l) => {
+                lock(&self.published).logs.push(l);
+                done(Ok(()))
+            }
+            Request::SetLayer(l) => {
+                let mut p = lock(&self.published);
+                p.problems.extend(checks::check_layer(&l));
+                *p.layer_sets.entry(l.layer.clone()).or_default() += 1;
+                p.layers.insert(l.layer.clone(), l);
+                done(Ok(()))
+            }
+            Request::LayerPart(part) => {
+                let mut p = lock(&self.published);
+                if part.seq == 0 {
+                    p.parts.insert(part.layer.clone(), (1, part.features));
+                    return done(Ok(()));
+                }
+                match p.parts.get_mut(&part.layer) {
+                    Some((next, feats)) if *next == part.seq => {
+                        *next += 1;
+                        feats.extend(part.features);
+                        done(Ok(()))
+                    }
+                    _ => done(Err(HostError::InvalidInput(
+                        "a layer part arrived out of order".into(),
+                    ))),
+                }
+            }
+            Request::LayerCommit { layer, parts } => {
+                let mut p = lock(&self.published);
+                match p.parts.remove(&layer) {
+                    Some((n, features)) if n == parts => {
+                        let data = dhruva_plugin_protocol::LayerData {
+                            layer: layer.clone(),
+                            features,
+                        };
+                        p.problems.extend(checks::check_layer(&data));
+                        *p.layer_sets.entry(layer.clone()).or_default() += 1;
+                        p.layers.insert(layer, data);
+                        done(Ok(()))
+                    }
+                    _ => done(Err(HostError::InvalidInput(
+                        "the layer parts do not add up".into(),
+                    ))),
+                }
+            }
+            Request::RemoveLayer(l) => {
+                lock(&self.published).layers.remove(&l);
+                done(Ok(()))
+            }
+            Request::SetPanel { panel, tree } => {
+                let mut p = lock(&self.published);
+                p.problems.extend(checks::check_panel(&panel, &tree));
+                p.panels.insert(panel, tree);
+                done(Ok(()))
+            }
+            Request::UpdateNode { panel, node } => {
+                let mut p = lock(&self.published);
+                let replaced = p
+                    .panels
+                    .get_mut(&panel)
+                    .map(|root| replace_node(root, node));
+                if replaced == Some(true) {
+                    let probs = p.panels.get(&panel).map(|r| checks::check_panel(&panel, r));
+                    p.problems.extend(probs.unwrap_or_default());
+                    done(Ok(()))
+                } else {
+                    done(Err(HostError::InvalidInput(
+                        "no such panel or node to update".into(),
+                    )))
+                }
+            }
+            Request::Notice(n) => {
+                if let Err(e) = self.allowed(Permission::Notices) {
+                    return done(Err(e));
+                }
+                let mut p = lock(&self.published);
+                p.problems.extend(checks::check_notice(&n));
+                p.notices.push(Stamped {
+                    at_utc_ms: self.clock.utc_ms(),
+                    value: n,
+                });
+                done(Ok(()))
+            }
+            Request::Propose(d) => {
+                if let Err(e) = self.allowed(Permission::Propose) {
+                    return reply(Err(e));
+                }
+                let mut p = lock(&self.published);
+                p.problems.extend(checks::check_draft(&d));
+                let id = format!("draft-{}", p.drafts.len() + 1);
+                p.drafts.push(PublishedDraft {
+                    id: id.clone(),
+                    proposal: d,
+                    at_utc_ms: self.clock.utc_ms(),
+                });
+                reply(Ok(Reply::Proposed { draft: id }))
+            }
+            Request::ReadFix => reply(
+                self.allowed(Permission::Position)
+                    .map(|()| Reply::Fix(lock(&self.world).fix)),
+            ),
+            Request::ReadVariation(_) => {
+                reply(
+                    self.allowed(Permission::Position)
+                        .map(|()| Reply::Variation {
+                            deg_east: lock(&self.world).variation_deg,
+                        }),
+                )
+            }
+            Request::ReadRoutes => reply(
+                self.allowed(Permission::RoutesRead)
+                    .map(|()| lock(&self.world).read_routes()),
+            ),
+            Request::ReadRoute(id) => reply(
+                self.allowed(Permission::RoutesRead)
+                    .map(|()| lock(&self.world).read_route(&id)),
+            ),
+            Request::ReadMarksInBox {
+                south_deg,
+                west_deg,
+                north_deg,
+                east_deg,
+                max,
+            } => reply(self.allowed(Permission::RoutesRead).map(|()| {
+                lock(&self.world).read_marks_in_box(south_deg, west_deg, north_deg, east_deg, max)
+            })),
+            Request::ReadMark(id) => reply(
+                self.allowed(Permission::RoutesRead)
+                    .map(|()| lock(&self.world).read_mark(&id)),
+            ),
+            Request::ReadTracks { page, page_size } => reply(
+                self.allowed(Permission::RoutesRead)
+                    .map(|()| lock(&self.world).read_tracks(page, page_size)),
+            ),
+            Request::ReadTrack {
+                id,
+                from_utc_ms,
+                to_utc_ms,
+                max_points,
+            } => reply(self.allowed(Permission::RoutesRead).and_then(|()| {
+                lock(&self.world).read_track(&id, from_utc_ms, to_utc_ms, max_points)
+            })),
+            Request::ReadActive { max_points } => {
+                reply(self.allowed(Permission::RoutesRead).map(|()| {
+                    let see = self.permissions.contains(&Permission::Position);
+                    lock(&self.world).read_active(max_points, see)
+                }))
+            }
+            Request::Fetch(f) => {
+                if let Err(e) = self.allowed(Permission::Network) {
+                    return reply(Err(e));
+                }
+                let answer = self.replies.answer(&f);
+                match answer {
+                    Err(msg) => {
+                        lock(&self.published).unrecorded.push(msg.clone());
+                        reply(Err(HostError::Failed(msg)))
+                    }
+                    Ok(Err(e)) => reply(Err(e)),
+                    Ok(Ok(Reply::Fetched {
+                        status,
+                        headers,
+                        body,
+                        ..
+                    })) => match &f.to_file {
+                        None => reply(Ok(Reply::Fetched {
+                            status,
+                            headers,
+                            body,
+                            file_bytes: None,
+                        })),
+                        Some(name) => reply(self.write_download(name, status, headers, &body)),
+                    },
+                    Ok(Ok(other)) => reply(Ok(other)),
+                }
+            }
+            Request::PickFile { .. } => {
+                if let Err(e) = self.allowed(Permission::Files) {
+                    return reply(Err(e));
+                }
+                match &self.picked_file {
+                    None => reply(Ok(Reply::Cancelled)),
+                    Some(path) => match std::fs::File::open(path) {
+                        Ok(f) => (Ok(Reply::File(FdIndex(0))), Some(OwnedFd::from(f))),
+                        Err(e) => reply(Err(HostError::Failed(format!(
+                            "cannot open the picked file: {e}"
+                        )))),
+                    },
+                }
+            }
+            Request::Progress {
+                job,
+                fraction,
+                text,
+            } => {
+                lock(&self.published).progress.push((job, fraction, text));
+                done(Ok(()))
+            }
+            Request::Reserved(_) => reply(Err(HostError::Unavailable(
+                "this service is not available yet".into(),
+            ))),
+        }
+    }
+
+    fn write_download(
+        &self,
+        name: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: &[u8],
+    ) -> Result<Reply, HostError> {
+        let Some(dir) = &self.data_dir else {
+            return Err(HostError::Failed("the plugin has no data folder".into()));
+        };
+        if name.is_empty() || name.contains('/') || name.contains("..") {
+            return Err(HostError::InvalidInput(
+                "a file name in the data folder has no '/' or '..'".into(),
+            ));
+        }
+        std::fs::write(dir.join(name), body)
+            .map_err(|e| HostError::Failed(format!("cannot write {name}: {e}")))?;
+        Ok(Reply::Fetched {
+            status,
+            headers,
+            body: Vec::new(),
+            file_bytes: Some(body.len() as u64),
+        })
+    }
+}
+
+enum Ev {
+    Loaded(Offers),
+    LoadFailed(String),
+    Done(CallId, Result<CallOutput, String>),
+}
+
+/// Builds a [`Kit`]: the plugin, what it may do, and what the fakes hold.
+pub struct KitBuilder {
+    wasm: Vec<u8>,
+    plugin_id: String,
+    settings_json: String,
+    permissions: Vec<Permission>,
+    limits: Limits,
+    clock: FakeClock,
+    world: World,
+    charts: Result<ChartSet, String>,
+    replies: Result<RecordedReplies, String>,
+    data_dir: Option<PathBuf>,
+    picked_file: Option<PathBuf>,
+    workers: usize,
+    call_timeout: Duration,
+}
+
+impl KitBuilder {
+    pub fn new(wasm: Vec<u8>) -> KitBuilder {
+        KitBuilder {
+            wasm,
+            plugin_id: "org.example.under-test".to_string(),
+            settings_json: "{}".to_string(),
+            permissions: Vec::new(),
+            limits: Limits {
+                memory_bytes: 128 << 20,
+                init_ms: 5000,
+                quick_ms: 2000,
+                storage_bytes: 0,
+                storage_used_bytes: 0,
+            },
+            clock: FakeClock::new(),
+            world: World::default(),
+            charts: Ok(ChartSet::empty()),
+            replies: Ok(RecordedReplies::none()),
+            data_dir: None,
+            picked_file: None,
+            workers: 3,
+            call_timeout: Duration::from_secs(120),
+        }
+    }
+
+    pub fn plugin_id(mut self, id: &str) -> KitBuilder {
+        self.plugin_id = id.to_string();
+        self
+    }
+
+    /// The permissions the user granted. None by default, so a plugin that
+    /// forgets to ask for one fails here as it would for a user.
+    pub fn permissions(mut self, p: &[Permission]) -> KitBuilder {
+        self.permissions = p.to_vec();
+        self
+    }
+
+    pub fn settings_json(mut self, json: &str) -> KitBuilder {
+        self.settings_json = json.to_string();
+        self
+    }
+
+    /// Memory cap, bytes (default 128 MiB).
+    pub fn memory_bytes(mut self, n: u64) -> KitBuilder {
+        self.limits.memory_bytes = n;
+        self
+    }
+
+    /// Deadlines in milliseconds: `init` and quick calls (defaults 5000 and 2000).
+    pub fn deadlines_ms(mut self, init: u32, quick: u32) -> KitBuilder {
+        self.limits.init_ms = init;
+        self.limits.quick_ms = quick;
+        self
+    }
+
+    /// The fake clock (a clone shares the time).
+    pub fn clock(mut self, c: FakeClock) -> KitBuilder {
+        self.clock = c;
+        self
+    }
+
+    /// The boat's latest fix.
+    pub fn fix(mut self, lat_deg: f64, lon_deg: f64) -> KitBuilder {
+        let at = self.clock.utc_ms();
+        self.world.fix = Some(FixData {
+            at: LatLon { lat_deg, lon_deg },
+            cog_deg: None,
+            sog_kn: None,
+            accuracy_m: Some(5.0),
+            utc_ms: at,
+            simulated: false,
+        });
+        self
+    }
+
+    pub fn fix_data(mut self, f: FixData) -> KitBuilder {
+        self.world.fix = Some(f);
+        self
+    }
+
+    /// Magnetic variation, degrees, east positive.
+    pub fn variation_deg(mut self, v: f64) -> KitBuilder {
+        self.world.variation_deg = v;
+        self
+    }
+
+    pub fn route(mut self, id: &str, name: &str, points: &[(f64, f64)]) -> KitBuilder {
+        self.world.routes.push((
+            id.to_string(),
+            dhruva_plugin_protocol::RouteData {
+                name: name.to_string(),
+                points: points
+                    .iter()
+                    .map(|&(lat_deg, lon_deg)| LatLon { lat_deg, lon_deg })
+                    .collect(),
+            },
+        ));
+        self
+    }
+
+    pub fn mark(mut self, id: &str, name: &str, lat_deg: f64, lon_deg: f64) -> KitBuilder {
+        self.world.marks.push(dhruva_plugin_protocol::MarkData {
+            id: id.to_string(),
+            name: name.to_string(),
+            at: LatLon { lat_deg, lon_deg },
+        });
+        self
+    }
+
+    pub fn track(mut self, id: &str, name: &str, points: &[(i64, f64, f64)]) -> KitBuilder {
+        self.world.tracks.push((
+            id.to_string(),
+            dhruva_plugin_protocol::TrackData {
+                name: name.to_string(),
+                points: points
+                    .iter()
+                    .map(|&(ms, lat_deg, lon_deg)| (ms, LatLon { lat_deg, lon_deg }))
+                    .collect(),
+            },
+        ));
+        self
+    }
+
+    /// Makes route `route_id` the active route.
+    pub fn active_route(
+        mut self,
+        route_id: &str,
+        follow: Option<dhruva_plugin_protocol::FollowStatus>,
+    ) -> KitBuilder {
+        self.world.active = Some((route_id.to_string(), follow));
+        self
+    }
+
+    /// The fake `chart-query`, from GeoJSON text (see [`crate::chart`]).
+    pub fn charts_geojson(mut self, text: &str) -> KitBuilder {
+        self.charts = ChartSet::from_geojson(text);
+        self
+    }
+
+    pub fn charts(mut self, c: ChartSet) -> KitBuilder {
+        self.charts = Ok(c);
+        self
+    }
+
+    /// Recorded network replies, from the JSON text of [`crate::replies`].
+    pub fn recorded_replies(mut self, text: &str) -> KitBuilder {
+        self.replies = RecordedReplies::parse(text);
+        self
+    }
+
+    pub fn recorded_replies_file(mut self, path: &Path) -> KitBuilder {
+        self.replies = RecordedReplies::from_file(path);
+        self
+    }
+
+    /// A data folder for the plugin (a quota of 64 MiB), and where fetches
+    /// with `to-file` write.
+    pub fn data_dir(mut self, dir: &Path) -> KitBuilder {
+        self.data_dir = Some(dir.to_path_buf());
+        self.limits.storage_bytes = 64 << 20;
+        self
+    }
+
+    /// The file `files.pick-file` hands the plugin (the user's pick). Without
+    /// it the picker is cancelled.
+    pub fn picked_file(mut self, path: &Path) -> KitBuilder {
+        self.picked_file = Some(path.to_path_buf());
+        self
+    }
+
+    /// How long the kit waits for an answer before it gives up (a guard
+    /// against a hang, default 120 s; the host's own deadlines come first).
+    pub fn call_timeout(mut self, t: Duration) -> KitBuilder {
+        self.call_timeout = t;
+        self
+    }
+
+    /// Loads the plugin and runs its `init`.
+    pub fn start(self) -> Result<Kit, KitError> {
+        let charts = self
+            .charts
+            .map_err(|e| KitError::Setup(format!("chart file: {e}")))?;
+        let replies = self
+            .replies
+            .map_err(|e| KitError::Setup(format!("recorded replies: {e}")))?;
+        let services = Services::new(&self.plugin_id, charts, &self.permissions);
+        let shared = Arc::new(Shared {
+            plugin: PluginId(self.plugin_id.clone()),
+            permissions: self.permissions.clone(),
+            clock: self.clock.clone(),
+            world: Mutex::new(self.world),
+            published: Mutex::new(Published::default()),
+            replies,
+            data_dir: self.data_dir.clone(),
+            picked_file: self.picked_file,
+        });
+        let (engine_end, host_end) =
+            UnixStream::pair().map_err(|e| KitError::Setup(format!("socket pair: {e}")))?;
+        let cfg = HostConfig {
+            workers: self.workers,
+            unstable: Some(Unstable(services)),
+            ..HostConfig::default()
+        };
+        let (done_tx, done_rx) = channel();
+        let host = std::thread::spawn(move || {
+            let r = run(host_end, cfg);
+            let _ = done_tx.send(r);
+        });
+        let write = Arc::new(Mutex::new(
+            engine_end
+                .try_clone()
+                .map_err(|e| KitError::Setup(format!("socket: {e}")))?,
+        ));
+        let (tx, rx) = channel::<Ev>();
+        let reader = {
+            let sock = engine_end
+                .try_clone()
+                .map_err(|e| KitError::Setup(format!("socket: {e}")))?;
+            let (shared, write) = (shared.clone(), write.clone());
+            std::thread::spawn(move || reader_loop(sock, shared, write, tx))
+        };
+        let mut kit = Kit {
+            shared,
+            write,
+            sock: engine_end,
+            rx,
+            host: Some(host),
+            reader: Some(reader),
+            done_rx,
+            next_call: 1,
+            offers: Offers {
+                layers: vec![],
+                panels: vec![],
+                commands: vec![],
+                settings_schema: None,
+                wants: vec![],
+            },
+            call_timeout: self.call_timeout,
+        };
+        kit.load(
+            &self.wasm,
+            self.limits,
+            &self.settings_json,
+            self.data_dir.as_deref(),
+        )?;
+        Ok(kit)
+    }
+}
+
+fn reader_loop(
+    mut sock: UnixStream,
+    shared: Arc<Shared>,
+    write: Arc<Mutex<UnixStream>>,
+    tx: Sender<Ev>,
+) {
+    while let Ok(m) = read_frame::<_, FromHost>(&mut sock) {
+        match m {
+            FromHost::Request { req, request, .. } => {
+                let (result, fd) = shared.answer(request);
+                let msg = ToHost::Reply { req, result };
+                let g = lock(&write);
+                let _ = match fd {
+                    Some(fd) => write_frame_with_fds(&g, &msg, &[fd.as_fd()]),
+                    None => write_frame(&mut &*g, &msg),
+                };
+            }
+            FromHost::Loaded { offers, .. } => {
+                let _ = tx.send(Ev::Loaded(offers));
+            }
+            FromHost::LoadFailed { text, .. } => {
+                let _ = tx.send(Ev::LoadFailed(text));
+            }
+            FromHost::CallDone { id, result } => {
+                let _ = tx.send(Ev::Done(id, result));
+            }
+            FromHost::Fault { kind, text, .. } => {
+                lock(&shared.published).faults.push((kind, text));
+            }
+            FromHost::Hello { .. } | FromHost::Pong { .. } => {}
+        }
+    }
+}
+
+/// A plugin running in-process with the fakes around it.
+pub struct Kit {
+    shared: Arc<Shared>,
+    write: Arc<Mutex<UnixStream>>,
+    sock: UnixStream,
+    rx: Receiver<Ev>,
+    host: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<()>>,
+    done_rx: Receiver<Result<(), dhruva_plugin_host::HostExit>>,
+    next_call: u64,
+    offers: Offers,
+    call_timeout: Duration,
+}
+
+impl Kit {
+    pub fn builder(wasm: Vec<u8>) -> KitBuilder {
+        KitBuilder::new(wasm)
+    }
+
+    /// Reads a built component, for [`Kit::builder`].
+    pub fn read_wasm(path: &Path) -> Result<Vec<u8>, KitError> {
+        std::fs::read(path)
+            .map_err(|e| KitError::Setup(format!("cannot read {}: {e}", path.display())))
+    }
+
+    fn load(
+        &mut self,
+        wasm: &[u8],
+        limits: Limits,
+        settings_json: &str,
+        data_dir: Option<&Path>,
+    ) -> Result<(), KitError> {
+        let fd = match data_dir {
+            Some(d) => Some(OwnedFd::from(std::fs::File::open(d).map_err(|e| {
+                KitError::Setup(format!("data folder {}: {e}", d.display()))
+            })?)),
+            None => None,
+        };
+        let msg = ToHost::Load {
+            plugin: self.shared.plugin.clone(),
+            wasm: wasm.to_vec(),
+            compiled: None,
+            limits,
+            first_run: true,
+            settings_json: settings_json.to_string(),
+            permissions: self.shared.permissions.clone(),
+            data_dir: fd.as_ref().map(|_| FdIndex(0)),
+        };
+        {
+            let g = lock(&self.write);
+            let r = match &fd {
+                Some(fd) => write_frame_with_fds(&g, &msg, &[fd.as_fd()]),
+                None => write_frame(&mut &*g, &msg),
+            };
+            r.map_err(|_| KitError::HostGone)?;
+        }
+        match self.rx.recv_timeout(self.call_timeout) {
+            Ok(Ev::Loaded(o)) => {
+                self.offers = o;
+                Ok(())
+            }
+            Ok(Ev::LoadFailed(text)) => Err(KitError::LoadFailed {
+                text,
+                fault: lock(&self.shared.published).faults.last().cloned(),
+            }),
+            Ok(Ev::Done(..)) => Err(KitError::HostGone),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(KitError::TimedOut),
+            Err(_) => Err(KitError::HostGone),
+        }
+    }
+
+    fn call(&mut self, call: Call) -> Result<CallOutput, CallError> {
+        let id = CallId(self.next_call);
+        self.next_call += 1;
+        let faults_before = lock(&self.shared.published).faults.len();
+        {
+            let mut g = lock(&self.write);
+            write_frame(
+                &mut *g,
+                &ToHost::Call {
+                    id,
+                    plugin: self.shared.plugin.clone(),
+                    call,
+                },
+            )
+            .map_err(|_| CallError::HostGone)?;
+        }
+        loop {
+            match self.rx.recv_timeout(self.call_timeout) {
+                Ok(Ev::Done(got, result)) if got == id => {
+                    let fault = lock(&self.shared.published)
+                        .faults
+                        .get(faults_before..)
+                        .and_then(|f| f.first().cloned());
+                    return match (fault, result) {
+                        (Some((kind, text)), _) => Err(CallError::Fault { kind, text }),
+                        (None, Ok(o)) => Ok(o),
+                        (None, Err(t)) => Err(CallError::Failed(t)),
+                    };
+                }
+                // An answer to an earlier call that timed out.
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
+                Err(_) => return Err(CallError::HostGone),
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- calls
+
+    /// What the plugin returned from `init`.
+    pub fn offers(&self) -> &Offers {
+        &self.offers
+    }
+
+    /// Runs a command. The plugin must offer it (as the engine requires).
+    pub fn command(&mut self, name: &str, args: &[(&str, Value)]) -> Result<Value, CallError> {
+        if !self.offers.commands.iter().any(|c| c.name == name) {
+            return Err(CallError::NoSuchCommand(name.to_string()));
+        }
+        let args = args
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.clone()))
+            .collect();
+        match self.call(Call::Command {
+            name: name.to_string(),
+            args,
+        })? {
+            CallOutput::Value(v) => Ok(v),
+            CallOutput::Done => Err(CallError::Failed("the command gave no value".into())),
+        }
+    }
+
+    /// Runs a job (no deadline; the guard time of the kit applies). Cancel
+    /// from another thread with [`Kit::cancel_job`] is not possible here: a
+    /// job that never ends ends with [`CallError::TimedOut`].
+    pub fn job(
+        &mut self,
+        job: u64,
+        name: &str,
+        args: &[(&str, Value)],
+    ) -> Result<Value, CallError> {
+        let args = args
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.clone()))
+            .collect();
+        match self.call(Call::Job {
+            job,
+            name: name.to_string(),
+            args,
+        })? {
+            CallOutput::Value(v) => Ok(v),
+            CallOutput::Done => Err(CallError::Failed("the job gave no value".into())),
+        }
+    }
+
+    /// Tells the host to cancel a job (the plugin sees `is-cancelled`).
+    pub fn cancel_job(&self, job: u64) {
+        let mut g = lock(&self.write);
+        let _ = write_frame(
+            &mut *g,
+            &ToHost::Cancel {
+                plugin: self.shared.plugin.clone(),
+                job,
+            },
+        );
+    }
+
+    /// Delivers an event as is.
+    pub fn event(&mut self, e: Event) -> Result<(), CallError> {
+        self.call(Call::Event(e)).map(|_| ())
+    }
+
+    /// A press, a toggle, a typed value in one of the plugin's panels.
+    pub fn ui(&mut self, panel: &str, node: &str, action: UiAction) -> Result<(), CallError> {
+        self.call(Call::Ui {
+            panel: panel.to_string(),
+            node: node.to_string(),
+            action,
+        })
+        .map(|_| ())
+    }
+
+    /// A new fix: the fake `nav` now answers with it, stamped with the fake
+    /// clock, and the plugin gets a `fix` event if its offers `want` it (the
+    /// engine sends only the events a plugin wants).
+    pub fn push_fix(&mut self, lat_deg: f64, lon_deg: f64) -> Result<(), CallError> {
+        let fix = FixData {
+            at: LatLon { lat_deg, lon_deg },
+            cog_deg: None,
+            sog_kn: None,
+            accuracy_m: Some(5.0),
+            utc_ms: self.shared.clock.utc_ms(),
+            simulated: false,
+        };
+        lock(&self.shared.world).fix = Some(fix);
+        if self.offers.wants.contains(&EventKind::Fix) {
+            self.event(Event::Fix(fix))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// New settings: the host's `settings.get` follows, and the plugin gets
+    /// `settings-changed` (the engine sends it to every plugin).
+    pub fn set_settings_json(&mut self, json: &str) -> Result<(), CallError> {
+        self.event(Event::SettingsChanged {
+            settings_json: json.to_string(),
+        })
+    }
+
+    /// The person said yes (or no) to a draft the plugin proposed.
+    pub fn approve_draft(&mut self, id: &str) -> Result<(), CallError> {
+        self.draft_result(id, true)
+    }
+
+    pub fn reject_draft(&mut self, id: &str) -> Result<(), CallError> {
+        self.draft_result(id, false)
+    }
+
+    fn draft_result(&mut self, id: &str, approved: bool) -> Result<(), CallError> {
+        if self.offers.wants.contains(&EventKind::DraftResult) {
+            self.event(Event::DraftResult {
+                draft: id.to_string(),
+                approved,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    // ---------------------------------------------------------- what the plugin published
+
+    pub fn clock(&self) -> FakeClock {
+        self.shared.clock.clone()
+    }
+
+    /// Changes what the fake `nav`, `routes` and marks hold.
+    pub fn with_world<R>(&self, f: impl FnOnce(&mut World) -> R) -> R {
+        f(&mut lock(&self.shared.world))
+    }
+
+    /// The layer a plugin published under this id, as the app would draw it.
+    pub fn layer(&self, id: &str) -> Option<dhruva_plugin_protocol::LayerData> {
+        lock(&self.shared.published).layers.get(id).cloned()
+    }
+
+    /// How many times the plugin replaced that layer.
+    pub fn layer_replacements(&self, id: &str) -> u32 {
+        lock(&self.shared.published)
+            .layer_sets
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn panel(&self, id: &str) -> Option<UiNode> {
+        lock(&self.shared.published).panels.get(id).cloned()
+    }
+
+    pub fn notices(&self) -> Vec<Stamped<Notice>> {
+        lock(&self.shared.published).notices.clone()
+    }
+
+    pub fn drafts(&self) -> Vec<PublishedDraft> {
+        lock(&self.shared.published).drafts.clone()
+    }
+
+    pub fn logs(&self) -> Vec<dhruva_plugin_protocol::LogLine> {
+        lock(&self.shared.published).logs.clone()
+    }
+
+    /// `(job, fraction, text)` of every `jobs.progress`.
+    pub fn progress(&self) -> Vec<(u64, Option<f32>, String)> {
+        lock(&self.shared.published).progress.clone()
+    }
+
+    /// Every fault the host reported.
+    pub fn faults(&self) -> Vec<(FaultKind, String)> {
+        lock(&self.shared.published).faults.clone()
+    }
+
+    /// The fetches no recorded reply matched, each as the message the plugin
+    /// got: `no recorded reply for GET https://…`.
+    pub fn unrecorded_fetches(&self) -> Vec<String> {
+        lock(&self.shared.published).unrecorded.clone()
+    }
+
+    /// What the checks of [`crate::checks`] found in everything published so
+    /// far (empty is a pass).
+    pub fn problems(&self) -> Vec<String> {
+        lock(&self.shared.published).problems.clone()
+    }
+}
+
+impl Drop for Kit {
+    fn drop(&mut self) {
+        {
+            let mut g = lock(&self.write);
+            let _ = write_frame(&mut *g, &ToHost::Shutdown);
+        }
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
+        // Wait a little for the host; a plugin stuck in host code must not
+        // hang a test, so after that the thread is left to end by itself.
+        if self.done_rx.recv_timeout(Duration::from_secs(10)).is_ok() {
+            if let Some(h) = self.host.take() {
+                let _ = h.join();
+            }
+            if let Some(r) = self.reader.take() {
+                let _ = r.join();
+            }
+        }
+    }
+}

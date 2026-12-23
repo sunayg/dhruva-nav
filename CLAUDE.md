@@ -29,6 +29,9 @@ any large change. Later designs and plans sit next to it in
   (`Apache-2.0 OR MIT`): `-api` (WIT), `-sdk` (guest SDK, not a workspace
   member), `-protocol` (engine to host messages) and `-host`, the
   plugin-host process that runs Wasmtime. The engine never links Wasmtime.
+  `-testkit` (not a workspace member) is the test kit for plugin authors; it
+  runs a plugin in-process with fakes and turns on the host's `testkit`
+  feature, which the engine and the app never do.
 - `plugins/`: sample and test plugins (from stage 4 Task 4), own Cargo
   workspace, `Apache-2.0 OR MIT`.
 - `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;
@@ -108,9 +111,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
   no GPL or OpenCPN code: `crates/dhruva-plugin-api`,
   `crates/dhruva-plugin-sdk`, `crates/dhruva-plugin-protocol`,
   `crates/dhruva-plugin-host` (and the Android host library built from
-  it), `plugins/`, `docs/plugins/`, and
+  it), `crates/dhruva-plugin-testkit`, `plugins/`, `docs/plugins/`, and
   `app/android/app/src/main/kotlin/org/dhruvanav/dhruva/plugins/PluginHostService.kt`.
-  The four crates depend on no GPL, LGPL or AGPL crate
+  The five crates depend on no GPL, LGPL or AGPL crate (the kit never on
+  `dhruva-engine`)
   (`scripts/check-plugin-licences.sh`, which runs `cargo deny` with
   `deny.toml`). OpenCPN code (GPLv2+) may be ported elsewhere; keep its
   notice and any Apache-2.0 notices.
@@ -121,6 +125,9 @@ Every screen, tool and control must work in both Compact and Comfortable.
   `flutter test -j 1` (one file at a time: in parallel the widget tests
   hang). CI also builds `flutter build linux` and `flutter build apk --debug`:
   on PRs only when build files change; always on main.
+- Plugin test kit: `cargo test --manifest-path
+  crates/dhruva-plugin-testkit/Cargo.toml` (outside the workspace, needs
+  `scripts/build-plugins.sh` first; CI runs it in the `test` job).
 - Real-chart tests are `#[ignore]`d unless `DHRUVA_TEST_CHARTS` points at a
   chart folder.
 - Real ENC tests are `#[ignore]`d unless `DHRUVA_TEST_ENC` points at a

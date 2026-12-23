@@ -74,7 +74,11 @@ impl Runtime {
         // Short trap messages: the text goes to the engine's log and the UI.
         cfg.wasm_backtrace_max_frames(None);
         let engine = Engine::new(&cfg)?;
-        let linker = crate::linker::build_linker(&engine)?;
+        #[cfg(feature = "testkit")]
+        let unstable = host.unstable.is_some();
+        #[cfg(not(feature = "testkit"))]
+        let unstable = false;
+        let linker = crate::linker::build_linker(&engine, unstable)?;
         Ok(Runtime {
             engine,
             linker,
