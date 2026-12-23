@@ -2,23 +2,24 @@
     <!-- Device GPS for the boat position. No INTERNET: the app is offline. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Anchor alarm (Task 13). The watch runs as a location foreground
-         service while armed, so GPS keeps feeding the engine with the
-         screen off. A location foreground service started from the app
-         keeps "while in use" access, so there is no background location
-         permission (issue #79; Google Play reviews it). Android will not
-         start the service again from the background after a kill or a
-         reboot: WatchGuard.kt then sounds "Tap to resume anchor watch". -->
+    <!-- MOB (and the anchor watch, which Android does not run: #86). The
+         watch runs as a location foreground service, so GPS keeps feeding
+         the engine with the screen off. A location foreground service
+         started from the app keeps "while in use" access, so there is no
+         background location permission (issue #79; Google Play reviews
+         it). Android will not start the service again from the background
+         after a kill or a reboot: WatchGuard.kt then sounds "Tap to resume
+         the MOB watch". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- WatchGuardReceiver: an armed watch sounds after a reboot. -->
+    <!-- WatchGuardReceiver: an active MOB sounds after a reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- The alarm notification opens the alarm over the lock screen. From
-         Android 14 the user may have to allow it (issue #80); the alarm
-         never relies on it: it sounds and shows a notification with Stop. -->
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- No full-screen intent permission (issue #80): Google Play keeps it
+         for alarm-clock and calling apps. The MOB alarm sounds at full
+         volume and shows a notification with Stop that opens the MOB
+         screen. -->
     <!-- Raise the alarm stream to full volume while the alarm sounds. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Settings (Task 14): chart sets are large and the engine reads them

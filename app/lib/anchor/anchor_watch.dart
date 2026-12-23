@@ -171,12 +171,6 @@ class AnchorWatch extends ChangeNotifier {
   /// Why the alarm sound cannot play (no sound player), or null.
   String? get soundPlayerWarning => hub.soundPlayerWarning;
 
-  /// Why the alarm cannot fill the lock screen, or null.
-  String? get fullScreenWarning => hub.fullScreenWarning;
-
-  /// Open the system page that allows the full-screen alarm.
-  Future<void> openFullScreenSettings() => hub.openFullScreenSettings();
-
   /// Shown after Stop alarm: the watch is off, offer to re-arm.
   bool offerRearm = false;
 

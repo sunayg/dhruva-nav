@@ -3,7 +3,6 @@
 import 'package:dhruva/anchor/anchor_sheet.dart'
     show anchorNotHereText, boatGpsQuestion;
 import 'package:dhruva/alarm/alarm_hub.dart';
-import 'package:dhruva/anchor/alarm_service.dart' show fullScreenOffText;
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_platform.dart';
@@ -331,18 +330,6 @@ void main() {
     await tester.tap(find.byKey(const Key('confirmOk')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.boatGpsSet, [false]);
-  });
-
-  // #80: the offer to turn on full-screen alarms is in Settings too, for
-  // a phone that never opens the Anchor page.
-  testWidgets('full_screen_off_is_offered_in_settings', (tester) async {
-    hubService.fullScreenWarning = fullScreenOffText;
-    await pumpSettings(tester);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('settingsFullScreenNotice')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('fullScreenTurnOn')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(hubService.fullScreenSettingsOpened, 1);
   });
 
   // #86: a phone or tablet can't be the Boat GPS; one line says why.

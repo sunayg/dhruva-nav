@@ -3,8 +3,7 @@
 import 'dart:async';
 
 import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
-import 'package:dhruva/anchor/alarm_service.dart'
-    show fullScreenOffText, notificationsOffText;
+import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
 import 'package:dhruva/anchor/anchor_sheet.dart' show anchorNotHereText;
 import 'package:dhruva/anchor/anchor_watch.dart'
     show alarmReason, notOnThisDeviceText, serviceStartTimeoutText;
@@ -691,35 +690,13 @@ void main() {
     );
   });
 
-  // Issue #80: full-screen intents refused (Android 14+).
-  testWidgets('full_screen_off_notice_offers_to_turn_it_on', (tester) async {
-    service.fullScreenWarning = fullScreenOffText;
-    await armed(tester);
-    expect(find.text(fullScreenOffText), findsOneWidget);
-    await tester.tap(find.byKey(const Key('fullScreenTurnOn')));
-    await tester.pumpAndSettle();
-    expect(service.fullScreenSettingsOpened, 1);
-  });
-
-  testWidgets('full_screen_off_alarm_still_sounds_and_notifies', (
+  testWidgets('notification_warning_goes_after_resume_once_allowed', (
     tester,
   ) async {
-    service.fullScreenWarning = fullScreenOffText;
+    service.notificationWarning = notificationsOffText;
     await armed(tester);
-    api.emitAnchor(dragging);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(player.plays, 1);
-    expect(player.playing, isTrue);
-    expect(service.shown.map((s) => s.$1), [AlarmKind.anchor]);
-    expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
-  });
-
-  testWidgets('full_screen_notice_goes_after_resume_once_allowed', (
-    tester,
-  ) async {
-    service.fullScreenWarning = fullScreenOffText;
-    await armed(tester);
-    service.fullScreenWarning = null; // turned on in the system settings
+    expect(find.text(notificationsOffText), findsOneWidget);
+    service.notificationWarning = null; // turned on in the system settings
     for (final state in [
       AppLifecycleState.inactive,
       AppLifecycleState.hidden,
@@ -731,7 +708,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(state);
     }
     await tester.pumpAndSettle();
-    expect(find.text(fullScreenOffText), findsNothing);
+    expect(find.text(notificationsOffText), findsNothing);
   });
 
   testWidgets('notification_stop_tap_stops_the_anchor_alarm', (tester) async {

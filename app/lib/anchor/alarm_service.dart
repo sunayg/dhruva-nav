@@ -51,14 +51,6 @@ abstract class AlarmService {
   /// waits behind it.
   Future<void> requestNotificationPermission();
 
-  /// Why the alarm cannot fill the lock screen (Android 14+ may refuse
-  /// full-screen intents), or null. The alarm never relies on it: it
-  /// sounds and shows its notification either way.
-  Future<String?> fullScreenProblem();
-
-  /// Open the system page where the user can allow the full-screen alarm.
-  Future<void> openFullScreenSettings();
-
   /// The crew tapped Stop on an alarm notification: which alarm.
   Stream<AlarmKind> get stopTaps;
 }
@@ -93,12 +85,6 @@ const alarmAsset = 'assets/sounds/alarm.ogg';
 
 const notificationsOffText =
     "Notifications are off — the alarm can't show on the lock screen";
-
-/// Told when Android does not let the alarm fill the lock screen. The
-/// alarm still sounds and shows a notification with a Stop button.
-const fullScreenOffText =
-    "Full-screen alarm is off — the alarm still sounds and shows a "
-    "notification, but won't fill the lock screen";
 
 /// The id of the Stop action on the alarm notifications.
 const stopActionId = 'stop';
@@ -156,7 +142,6 @@ final _alarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -181,7 +166,6 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -306,7 +290,6 @@ final _mobWatchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -328,7 +311,6 @@ final _watchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -549,28 +531,6 @@ class AndroidAlarmService implements AlarmService {
       }
     } catch (e) {
       debugPrint('Anchor watch: notification permission request failed: $e');
-    }
-  }
-
-  @override
-  Future<String?> fullScreenProblem() async {
-    try {
-      final ok = await _alarmChannel.invokeMethod<bool>(
-        'canUseFullScreenIntent',
-      );
-      return ok == true ? null : fullScreenOffText;
-    } catch (e) {
-      debugPrint('Alarm service: full-screen check failed: $e');
-      return fullScreenOffText;
-    }
-  }
-
-  @override
-  Future<void> openFullScreenSettings() async {
-    try {
-      await _alarmChannel.invokeMethod<void>('openFullScreenIntentSettings');
-    } catch (e) {
-      debugPrint('Alarm service: opening the full-screen setting failed: $e');
     }
   }
 
@@ -1254,12 +1214,6 @@ class DesktopAlarmService implements AlarmService {
 
   @override
   Future<void> requestNotificationPermission() async {}
-
-  @override
-  Future<String?> fullScreenProblem() async => null;
-
-  @override
-  Future<void> openFullScreenSettings() async {}
 
   @override
   Stream<AlarmKind> get stopTaps => const Stream.empty();

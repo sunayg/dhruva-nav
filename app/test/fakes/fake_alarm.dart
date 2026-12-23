@@ -124,23 +124,6 @@ class FakeAlarmService implements AlarmService {
   @override
   Future<String?> notificationProblem() async => notificationWarning;
 
-  /// What [fullScreenProblem] reports.
-  String? fullScreenWarning;
-
-  /// When set, [fullScreenProblem] throws it.
-  Object? failFullScreenCheck;
-
-  @override
-  Future<String?> fullScreenProblem() async {
-    final fail = failFullScreenCheck;
-    if (fail != null) throw fail;
-    return fullScreenWarning;
-  }
-
-  int fullScreenSettingsOpened = 0;
-  @override
-  Future<void> openFullScreenSettings() async => fullScreenSettingsOpened++;
-
   final _stopTaps = StreamController<AlarmKind>.broadcast();
 
   /// The crew tapped Stop on [kind]'s alarm notification.

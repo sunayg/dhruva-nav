@@ -16,7 +16,13 @@ void main() {
     expect(text, isNot(contains('ACCESS_BACKGROUND_LOCATION')));
   });
 
-  // Issue #79: after a reboot or an update an armed watch must sound,
+  // Issue #80: Google Play keeps full-screen intents for alarm-clock and
+  // calling apps. The alarm sounds and notifies without it.
+  test('manifest_has_no_full_screen_intent', () {
+    expect(text, isNot(contains('USE_FULL_SCREEN_INTENT')));
+  });
+
+  // Issue #79: after a reboot or an update an active MOB must sound,
   // never stay silent.
   test('manifest_has_the_watch_guard', () {
     expect(text, contains('android:name=".DhruvaApplication"'));

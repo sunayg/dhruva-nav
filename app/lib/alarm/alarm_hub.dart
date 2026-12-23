@@ -56,16 +56,8 @@ class AlarmHub extends ChangeNotifier {
   /// Why the alarm cannot show as a notification (e.g. notifications off).
   String? notificationWarning;
 
-  /// Why the alarm cannot fill the lock screen (Android 14+ full-screen
-  /// intents refused), while a watch is on. The alarm still sounds and
-  /// shows its notification.
-  String? fullScreenWarning;
-
   /// The crew tapped Stop on [AlarmKind]'s alarm notification.
   Stream<AlarmKind> get stopTaps => service.stopTaps;
-
-  /// Open the system page that allows the full-screen alarm.
-  Future<void> openFullScreenSettings() => service.openFullScreenSettings();
 
   /// Tell the service what is watched now, even if that did not change
   /// (nothing, at start-up). The platform keeps a copy to sound by when
@@ -157,7 +149,6 @@ class AlarmHub extends ChangeNotifier {
           warning = notificationWarning;
         }
         final sound = await _soundCheck();
-        final fullScreen = await _fullScreenCheck();
         if (!_anyActive) continue; // stopped meanwhile: the stop clears these
         if (err == null) {
           // A restarted service keeps its old notification: say again what
@@ -170,19 +161,16 @@ class AlarmHub extends ChangeNotifier {
         }
         if (err != serviceError ||
             warning != notificationWarning ||
-            sound != soundPlayerWarning ||
-            fullScreen != fullScreenWarning) {
+            sound != soundPlayerWarning) {
           serviceError = err;
           notificationWarning = warning;
           soundPlayerWarning = sound;
-          fullScreenWarning = fullScreen;
           _notify();
         }
       } else {
         _serviceOn = false;
         serviceError = null;
         soundPlayerWarning = null;
-        fullScreenWarning = null;
         _notify();
         final stop = service.stop();
         try {
@@ -208,25 +196,10 @@ class AlarmHub extends ChangeNotifier {
     }
   }
 
-  /// Whether the alarm can fill the lock screen. A check that fails or
-  /// hangs is a warning.
-  Future<String?> _fullScreenCheck() async {
-    try {
-      return await service.fullScreenProblem().timeout(serviceCallTimeout);
-    } catch (e) {
-      debugPrint('Alarm hub: full-screen check failed: $e');
-      return fullScreenOffText;
-    }
-  }
-
   /// Check again what the alarm can show, e.g. when the app comes back
   /// from the system settings, and start the service again if it could
   /// not start before (Android refuses a location service started while
   /// the app is not in front). Does nothing while no watch is on.
-  /// Whether alarms may fill the lock screen, asked now whether or not a
-  /// watch is on (for Settings). A failed check counts as off.
-  Future<String?> fullScreenProblemNow() => _fullScreenCheck();
-
   Future<void> recheckWarnings() async {
     if (_disposed || !_anyActive) return;
     if (serviceError != null && _serviceOn) {
@@ -242,13 +215,8 @@ class AlarmHub extends ChangeNotifier {
       debugPrint('Alarm hub: notification check failed: $e');
       notes = notificationWarning;
     }
-    final fullScreen = await _fullScreenCheck();
-    if (_disposed || !_anyActive) return;
-    if (notes == notificationWarning && fullScreen == fullScreenWarning) {
-      return;
-    }
+    if (_disposed || !_anyActive || notes == notificationWarning) return;
     notificationWarning = notes;
-    fullScreenWarning = fullScreen;
     _notify();
   }
 

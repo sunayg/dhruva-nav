@@ -13,23 +13,23 @@ import android.net.Uri
 import android.util.Log
 
 /**
- * Sounds when the app is gone while a watch is on (issue #79).
+ * Sounds when the app is gone while a MOB is on (issue #79). The anchor
+ * watch does not run on Android (#86), so the guard only knows the MOB.
  *
- * The anchor and MOB watches run in the app's main Flutter engine, which
- * only MainActivity starts. After a reboot, an app update, or Android
+ * The MOB watch runs in the app's main Flutter engine, which only
+ * MainActivity starts. After a reboot, an app update, or Android
  * ending the app, nothing watches any more: the location foreground
  * service may not be started again from the background (Android 12+,
  * and Android 14+ refuses a `location` service started from the
  * background without background location, which Dhruva does not ask for).
  *
  * So Dart keeps a copy of what is watched here ([write]), and whenever the
- * app's process starts without MainActivity, an armed watch raises an
- * alarm notification: "Tap to resume anchor watch". Tapping it opens the
- * app, the engine restores the armed watch from its store, and the service
- * starts again from the foreground, which Android allows.
+ * app's process starts without MainActivity, an active MOB raises an
+ * alarm notification: "Tap to resume the MOB watch". Tapping it opens the
+ * app, the engine restores the MOB from its store, and the service starts
+ * again from the foreground, which Android allows.
  *
- * This decides nothing about the anchor: the engine (Rust) still decides
- * what is armed. Like the watchdog in alarm_service.dart, this only sounds
+ * This decides nothing: the engine (Rust) still decides what is active. Like the watchdog in alarm_service.dart, this only sounds
  * when the engine cannot run.
  */
 object WatchGuard {
@@ -39,8 +39,8 @@ object WatchGuard {
     private const val PREFS = "dhruva_watch_guard"
     private const val KEY_KINDS = "kinds"
 
-    /** The watches Dart names (AlarmKind in alarm_hub.dart). */
-    private val KINDS = setOf("anchor", "mob")
+    /** The watches guarded here (AlarmKind names in alarm_hub.dart). */
+    private val KINDS = setOf("mob")
 
     /**
      * Same id as the watchdog's warning in alarm_service.dart, so the app
@@ -60,42 +60,27 @@ object WatchGuard {
     data class ResumeAlarm(val title: String, val body: String, val channelId: String)
 
     /**
-     * The names in [stored] that are watches. A guard that could not be
-     * read ([readFailed]) counts as an armed anchor: fail safe.
+     * The names in [stored] that are guarded. A guard that could not be
+     * read ([readFailed]) counts as an active MOB: fail safe.
      */
     fun known(stored: Set<String>?, readFailed: Boolean = false): Set<String> {
-        if (readFailed) return setOf("anchor")
+        if (readFailed) return setOf("mob")
         return stored.orEmpty().filter { it in KINDS }.toSet()
     }
 
     /** The alarm to raise, or null when nothing is watched or the app is open. */
     fun resumeAlarm(kinds: Set<String>, appOpened: Boolean): ResumeAlarm? {
-        if (appOpened || kinds.isEmpty()) return null
-        val mob = "mob" in kinds
-        val anchor = "anchor" in kinds
-        return when {
-            mob && anchor -> ResumeAlarm(
-                "MOB WATCH STOPPED — open Dhruva",
-                "Tap to resume the MOB and anchor watch",
-                MOB_CHANNEL,
-            )
-            mob -> ResumeAlarm(
-                "MOB WATCH STOPPED — open Dhruva",
-                "Tap to resume the MOB watch",
-                MOB_CHANNEL,
-            )
-            else -> ResumeAlarm(
-                "ANCHOR WATCH STOPPED",
-                "Tap to resume anchor watch",
-                ANCHOR_CHANNEL,
-            )
-        }
+        if (appOpened || "mob" !in kinds) return null
+        return ResumeAlarm(
+            "MOB WATCH STOPPED — open Dhruva",
+            "Tap to resume the MOB watch",
+            MOB_CHANNEL,
+        )
     }
 
-    // Dart's watchdog channels (alarm_service.dart). Android fixes a
+    // Dart's MOB watchdog channel (alarm_service.dart). Android fixes a
     // channel's sound when it is first made, so these settings must match
     // Dart's exactly; whichever side makes it first wins.
-    private const val ANCHOR_CHANNEL = "anchor_watch_stopped"
     private const val MOB_CHANNEL = "mob_watch_stopped_v1"
     private const val ALARM_SOUND = "content://settings/system/alarm_alert"
 
@@ -107,7 +92,7 @@ object WatchGuard {
             Log.e(TAG, "could not save the watch guard")
         }
         // Nothing watched: a "Tap to resume" left from before is stale.
-        if (kinds.isEmpty()) {
+        if (known(kinds).isEmpty()) {
             try {
                 manager(context).cancel(NOTIFICATION_ID)
             } catch (e: Exception) {
@@ -170,8 +155,7 @@ object WatchGuard {
             .setOngoing(true)
             .setAutoCancel(false)
             // Only a tap opens the app: Android lets a tap start the
-            // location service, but not an app opened behind the lock
-            // screen by a full-screen intent. The sound needs neither.
+            // location service. The sound needs nothing else.
             .setContentIntent(tap)
             .build()
         // Repeat the sound until the notification goes.
@@ -194,7 +178,6 @@ object WatchGuard {
             c.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             nm.createNotificationChannel(c)
         }
-        channel(ANCHOR_CHANNEL, "Anchor watch stopped", "Sounds if the anchor watch stops working.")
         channel(MOB_CHANNEL, "MOB watch stopped", "Sounds if the man-overboard watch stops working.")
     }
 }

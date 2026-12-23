@@ -2,7 +2,6 @@
 
 package org.dhruvanav.dhruva
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -11,7 +10,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
-import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -267,7 +265,7 @@ class MainActivity : FlutterActivity() {
         // Used by lib/anchor/alarm_service.dart: the anchor alarm plays on
         // the alarm stream at full volume, puts the volume back after Stop,
         // and shows over the lock screen only while it is up. Also the
-        // watch guard and the full-screen alarm setting.
+        // MOB watch guard.
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "org.dhruvanav.dhruva/alarm_volume",
@@ -303,41 +301,6 @@ class MainActivity : FlutterActivity() {
                         val kinds = (call.arguments as? List<*>)
                             ?.filterIsInstance<String>()?.toSet() ?: emptySet()
                         WatchGuard.write(applicationContext, kinds)
-                        result.success(null)
-                    }
-                    // Android 14+ may refuse full-screen intents (issue
-                    // #80). Earlier versions grant it with the manifest.
-                    "canUseFullScreenIntent" -> {
-                        result.success(
-                            if (Build.VERSION.SDK_INT >= 34) {
-                                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                                    .canUseFullScreenIntent()
-                            } else {
-                                true
-                            },
-                        )
-                    }
-                    "openFullScreenIntentSettings" -> {
-                        val intent = if (Build.VERSION.SDK_INT >= 34) {
-                            Intent(
-                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                                Uri.parse("package:$packageName"),
-                            )
-                        } else {
-                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                        }
-                        try {
-                            startActivity(intent)
-                        } catch (e: Exception) {
-                            // No such page on this phone: the app's settings.
-                            startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:$packageName"),
-                                ),
-                            )
-                        }
                         result.success(null)
                     }
                     else -> result.notImplemented()

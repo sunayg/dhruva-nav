@@ -69,34 +69,6 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    // Issue #80.
-    test('full_screen_allowed_is_no_problem', () async {
-      answer = (_) => true;
-      expect(await AndroidAlarmService().fullScreenProblem(), isNull);
-      expect(calls.single.method, 'canUseFullScreenIntent');
-    });
-
-    test('full_screen_refused_is_a_warning', () async {
-      answer = (_) => false;
-      expect(
-        await AndroidAlarmService().fullScreenProblem(),
-        fullScreenOffText,
-      );
-    });
-
-    test('full_screen_check_that_fails_is_a_warning', () async {
-      answer = (_) => throw PlatformException(code: 'x');
-      expect(
-        await AndroidAlarmService().fullScreenProblem(),
-        fullScreenOffText,
-      );
-    });
-
-    test('open_full_screen_settings_over_channel', () async {
-      await AndroidAlarmService().openFullScreenSettings();
-      expect(calls.single.method, 'openFullScreenIntentSettings');
-    });
-
     // Issue #79: the copy of what is watched is written even before the
     // service runs, and cleared by a stop.
     test('set_watching_writes_the_watch_guard', () async {

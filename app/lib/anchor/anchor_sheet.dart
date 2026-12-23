@@ -162,11 +162,6 @@ class _AnchorSheetState extends State<AnchorSheet> {
         if (_watch.serviceError != null) notice(_watch.serviceError!),
         if (_watch.notificationWarning != null)
           notice(_watch.notificationWarning!),
-        if (_watch.fullScreenWarning != null)
-          FullScreenNotice(
-            text: _watch.fullScreenWarning!,
-            onTurnOn: _watch.openFullScreenSettings,
-          ),
         if (_watch.soundPlayerWarning != null)
           notice(
             _watch.soundPlayerWarning!,
@@ -397,51 +392,6 @@ class SoundMayBeOnStrip extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// "Full-screen alarm is off", with a button to the system page that turns
-/// it on. The alarm does not need it: it sounds and shows a notification
-/// either way.
-class FullScreenNotice extends StatelessWidget {
-  const FullScreenNotice({
-    super.key,
-    required this.text,
-    required this.onTurnOn,
-  });
-
-  final String text;
-  final Future<void> Function() onTurnOn;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Container(
-      key: const Key('fullScreenNotice'),
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.primary, width: 3),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(text, style: theme.textTheme.titleLarge),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            key: const Key('fullScreenTurnOn'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: DhruvaSizes.of(context).dialogButton,
-              side: BorderSide(color: scheme.primary, width: 2),
-            ),
-            onPressed: onTurnOn,
-            child: const Text('Turn on full-screen alarm'),
-          ),
-        ],
       ),
     );
   }
