@@ -506,6 +506,11 @@ pub struct OpenHooks {
     /// the rename.
     #[doc(hidden)]
     pub before_download_commit: Option<InstallPause>,
+    /// Called on the download thread at each step of a job's commit; when
+    /// it returns true the commit stops there and touches nothing more,
+    /// as a kill at that point would.
+    #[doc(hidden)]
+    pub download_commit_step: Option<crate::downloads::CommitHook>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -2008,6 +2013,7 @@ impl Engine {
             cfg.free_bytes_for_tests.unwrap_or(import::free_bytes),
             cfg.download_http_for_tests,
             hooks.before_download_commit.clone(),
+            hooks.download_commit_step.clone(),
         ));
         let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.

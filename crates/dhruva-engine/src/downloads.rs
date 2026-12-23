@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dhruva_core::names::{DOWNLOAD_PREFIX, STAGING_PREFIX, is_work_dir, part_ok};
+use dhruva_core::names::{DOWNLOAD_PREFIX, REPLACED_PREFIX, STAGING_PREFIX, is_work_dir, part_ok};
 use dhruva_download::archive::{self, ArchiveError, DirSink, FileSink, Limits};
 use dhruva_download::http::{Client, JobRecord, NetError, Remote};
 use dhruva_download::mbtiles_check::check_mbtiles;
@@ -59,6 +59,28 @@ const ALREADY_LISTED: &str = "This pack is already in Downloads.";
 const INSTALLING: &str = "Already installing";
 /// The end of a job whose step panicked.
 const INTERNAL_ERROR: &str = "Internal error";
+/// A job stopped inside its swap: the old edition was put back at start.
+const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
+/// The record source of a folder a download made starts with this.
+const DOWNLOAD_SOURCE: &str = "download:";
+
+/// A step of a job's commit, for the test hook that stops it there.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStep {
+    /// `Committing` is saved; nothing is moved yet.
+    Saved,
+    /// An MBTiles file was moved from the job folder into staging.
+    PartMoved,
+    /// The old edition was renamed to `.replaced-<id>`.
+    OldMoved,
+    /// The new edition was renamed into place.
+    NewMoved,
+}
+
+/// Test hook: called at each `CommitStep`; `true` stops the commit there.
+#[doc(hidden)]
+pub type CommitHook = Arc<dyn Fn(CommitStep) -> bool + Send + Sync>;
 
 /// What a pack needs, from one HEAD (and, for an archive, its header).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +153,17 @@ pub struct InstalledPack {
     pub licence: String,
 }
 
+/// What "Check for updates" found for one installed pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackUpdate {
+    pub pack: InstalledPack,
+    /// The server's file differs (ETag, Last-Modified or length) from the
+    /// one installed.
+    pub newer: bool,
+    /// The server's file size.
+    pub length: u64,
+}
+
 /// `job.json`: the HTTP record plus what the job needs to finish without
 /// the source list (the source and pack as they were at Download).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +179,17 @@ struct JobFile {
     /// The source with no packs.
     source: Source,
     pack: Pack,
+    /// The user agreed to use mobile data for this (first) download.
+    #[serde(default)]
+    allow_metered: bool,
+}
+
+impl JobFile {
+    /// May download on a metered network: a first download the user
+    /// agreed to. An update never is.
+    fn metered_ok(&self) -> bool {
+        self.allow_metered && self.record.update_of.is_none()
+    }
 }
 
 /// Why the running job was asked to stop.
@@ -153,6 +197,8 @@ struct JobFile {
 enum StopFor {
     Pause,
     Cancel,
+    /// The network became metered.
+    Metered,
 }
 
 struct Job {
@@ -261,6 +307,10 @@ pub(crate) struct Downloads {
     panic_next: AtomicBool,
     /// Test hook: `OpenHooks::before_download_commit`.
     before_commit: Option<InstallPause>,
+    /// Test hook: `OpenHooks::download_commit_step`.
+    commit_step: Option<CommitHook>,
+    /// The app says the network is metered (mobile data).
+    metered: AtomicBool,
 }
 
 impl Downloads {
@@ -272,6 +322,7 @@ impl Downloads {
         free: fn(&Path) -> io::Result<u64>,
         local_http: bool,
         before_commit: Option<InstallPause>,
+        commit_step: Option<CommitHook>,
     ) -> Downloads {
         let mut jobs = Vec::new();
         for lib in libs {
@@ -295,7 +346,14 @@ impl Downloads {
             list_url: Mutex::new(sources::REMOTE_URL.to_string()),
             panic_next: AtomicBool::new(false),
             before_commit,
+            commit_step,
+            metered: AtomicBool::new(false),
         }
+    }
+
+    /// The commit test hook says "stop here".
+    fn crash_at(&self, step: CommitStep) -> bool {
+        self.commit_step.as_ref().is_some_and(|h| h(step))
     }
 
     /// Stop the running job (it stays as it is on disk: paused at the next
@@ -518,15 +576,31 @@ fn save(dir: &Path, f: &JobFile) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-/// Remove a folder we made (staging or a job folder). Never fails loudly.
-fn remove_dir(p: &Path) {
-    let ok = p
-        .file_name()
+/// Remove a work folder we made (staging, a job folder or an old
+/// edition). Never fails loudly; true when the folder is gone.
+fn remove_dir(p: &Path) -> bool {
+    if p.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with(STAGING_PREFIX) || n.starts_with(DOWNLOAD_PREFIX));
-    if ok {
+        .is_some_and(is_work_dir)
+    {
         let _ = fs::remove_dir_all(p);
     }
+    fs::symlink_metadata(p).is_err()
+}
+
+/// Sync a folder's entries (after a rename in it). Best effort.
+fn sync_dir(p: &Path) {
+    let _ = File::open(p).and_then(|d| d.sync_all());
+}
+
+/// The folder holds a pack a download made (its record says so).
+fn made_by_download(dir: &Path) -> bool {
+    import::read_record(dir).is_some_and(|r| r.source.starts_with(DOWNLOAD_SOURCE))
+}
+
+/// The name of an MBTiles pack's file in its folder.
+fn single_name(f: &JobFile) -> String {
+    format!("{}.mbtiles", f.pack.id)
 }
 
 /// The jobs in one library folder, as paused jobs.
@@ -555,11 +629,16 @@ fn recover(lib: &Path) -> Vec<Job> {
         let file = read(JOB_FILE).or_else(|| read(JOB_TMP));
         let _ = fs::remove_file(dir.join(JOB_TMP));
         let file = file.map(|mut f| {
-            // A failure stays a failure. Anything else waits for the
-            // user's tap. A job stopped while committing goes back to
-            // paused too: its staging folder is removed at start.
-            if !matches!(f.phase, JobPhase::Failed(_)) {
-                f.phase = JobPhase::Paused(PauseWhy::Restarted);
+            match recover_commit(lib, id, &dir, &f) {
+                Some(phase) => f.phase = phase,
+                // A failure stays a failure. Anything else waits for the
+                // user's tap. A job stopped in its commit before anything
+                // moved goes back to paused too: its archive is whole.
+                None if matches!(f.phase, JobPhase::Failed(_)) => {}
+                None => f.phase = JobPhase::Paused(PauseWhy::Restarted),
+            }
+            if matches!(f.phase, JobPhase::Failed(_)) && dir.exists() {
+                let _ = save(&dir, &f);
             }
             f
         });
@@ -578,6 +657,60 @@ fn recover(lib: &Path) -> Vec<Job> {
         });
     }
     jobs
+}
+
+/// Finish or roll back a job's commit that a kill stopped. Runs at open,
+/// before the first scan deletes staging folders, for every job (the
+/// saved phase may lag behind the folders):
+///
+/// - the pack folder's record names this job: the commit was done. The
+///   old edition, the staging and the job folder go; the job is `Done`.
+/// - the old edition is at `.replaced-<id>` and the pack folder is
+///   missing: the old edition is renamed back and the new one's staging
+///   goes; the job fails with `SWAP_ROLLED_BACK`, its archive kept.
+/// - else nothing moved into place: an MBTiles file already moved into
+///   staging goes back to the job folder (the archive stays whole).
+///
+/// Returns the job's new phase, or `None` to leave it as it was.
+fn recover_commit(lib: &Path, id: &str, dir: &Path, f: &JobFile) -> Option<JobPhase> {
+    if !part_ok(&f.dest_name) || f.dest_name.starts_with('.') {
+        return None;
+    }
+    let dest = lib.join(&f.dest_name);
+    let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
+    let staging = lib.join(format!("{STAGING_PREFIX}{id}"));
+    let ours = import::read_record(&dest).and_then(|r| r.job).as_deref() == Some(id);
+    if ours {
+        // The job folder goes last: while it is there, the next start
+        // tries again.
+        if remove_dir(&replaced) && remove_dir(&staging) {
+            remove_dir(dir);
+        }
+        return Some(JobPhase::Done);
+    }
+    let mut phase = None;
+    if fs::symlink_metadata(&replaced).is_ok() && fs::symlink_metadata(&dest).is_err() {
+        if fs::rename(&replaced, &dest).is_err() {
+            // Left as it is: the next start tries again.
+            return None;
+        }
+        sync_dir(lib);
+        phase = Some(JobPhase::Failed(SWAP_ROLLED_BACK.into()));
+    }
+    // An `.replaced-<id>` beside a pack folder this job did not make is
+    // left alone: it may be the only copy of that edition.
+    if f.source.archive == ArchiveKind::None {
+        let part = dir.join(PART_FILE);
+        let moved = staging.join(single_name(f));
+        if fs::symlink_metadata(&part).is_err() && moved.is_file() {
+            let _ = fs::rename(&moved, &part);
+            sync_dir(dir);
+        }
+    }
+    if phase.is_some() {
+        remove_dir(&staging);
+    }
+    phase
 }
 
 /// A sink that refuses to write more than `budget` bytes in all: the free
@@ -732,14 +865,26 @@ impl Engine {
     /// Check the pack and queue its download; returns the job id at once
     /// (the transfer runs on the download thread). Refused with `NoRoom`
     /// when it does not fit. A pack already in the list, not finished,
-    /// is refused with `Busy`. `metered` is for updates (a later stage).
+    /// is refused with `Busy`.
+    ///
+    /// `metered`: the user agreed to download on mobile data. A first
+    /// download may; an update of an installed pack is refused with
+    /// `MeteredUpdate` (also when `set_metered(true)` was the last word).
+    /// A pack whose folder exists (a new edition, or the other form of the
+    /// region) replaces that folder whole when it is in place.
     pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
-        let _ = metered;
         {
             let st = lock(&self.inner.downloads.state);
             if st.listed(source_id, pack_id) {
                 return Err(EngineError::Busy(ALREADY_LISTED.into()));
             }
+        }
+        let update = self
+            .installed_packs()
+            .iter()
+            .any(|p| p.source_id == source_id && p.pack_id == pack_id);
+        if update && (metered || self.inner.downloads.metered.load(Ordering::SeqCst)) {
+            return Err(EngineError::MeteredUpdate);
         }
         let (check, remote, src, pack) = self.check_pack_full(source_id, pack_id)?;
         if !check.fits {
@@ -761,7 +906,7 @@ impl Engine {
                 last_modified: remote.last_modified,
                 done_bytes: 0,
                 unpacked_bytes: check.unpacked_bytes,
-                update_of: None,
+                update_of: update.then(|| check.dest_name.clone()),
             },
             phase: JobPhase::Queued,
             dest_name: check.dest_name,
@@ -769,6 +914,7 @@ impl Engine {
             needs_check: false,
             source: src,
             pack,
+            allow_metered: metered,
         };
         let made = fs::create_dir_all(&lib)
             .and_then(|_| fs::create_dir(&dir))
@@ -847,11 +993,12 @@ impl Engine {
     }
 
     /// Queue a paused or failed job again. A job paused for room unpacks
-    /// its kept archive without downloading again. `metered` is for
-    /// updates (a later stage).
+    /// its kept archive without downloading again. `metered`: the user
+    /// agreed to go on with mobile data; an update is refused with
+    /// `MeteredUpdate`, a first download carries on.
     pub fn resume_download(&self, job_id: &str, metered: bool) -> Result<()> {
-        let _ = metered;
         let d = &self.inner.downloads;
+        let metered_now = d.metered.load(Ordering::SeqCst);
         {
             let mut st = lock(&d.state);
             if st.running.as_deref() == Some(job_id) {
@@ -870,6 +1017,10 @@ impl Engine {
                     ));
                 }
             }
+            if f.record.update_of.is_some() && (metered || metered_now) {
+                return Err(EngineError::MeteredUpdate);
+            }
+            f.allow_metered |= metered;
             f.phase = JobPhase::Queued;
             let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
@@ -914,6 +1065,56 @@ impl Engine {
         view.phase = JobPhase::Failed(CANCELLED.into());
         self.inner.emit(EngineEvent::Download(view));
         Ok(())
+    }
+
+    /// The app reports whether the network is metered (mobile data). Going
+    /// metered pauses a running download with `Paused(Metered)`, unless it
+    /// is a first download the user agreed to run on mobile data. Nothing
+    /// resumes by itself when it ends.
+    pub fn set_metered(&self, metered: bool) {
+        let d = &self.inner.downloads;
+        d.metered.store(metered, Ordering::SeqCst);
+        if !metered {
+            return;
+        }
+        let mut st = lock(&d.state);
+        let Some(id) = st.running.clone() else { return };
+        let Some(j) = st.job(&id) else { return };
+        let fetching = matches!(j.phase(), JobPhase::Queued | JobPhase::Downloading);
+        let ok = j.file.as_ref().is_some_and(JobFile::metered_ok);
+        if fetching && !ok && !j.installing && j.stop_for.is_none() {
+            j.stop_for = Some(StopFor::Metered);
+            j.stop.store(true, Ordering::SeqCst);
+            drop(st);
+            d.cv.notify_all();
+        }
+    }
+
+    /// "Check for updates" (network: one HEAD per installed pack still in
+    /// the source list). A pack is newer when the server's ETag,
+    /// Last-Modified or length differs from its folder's record. Nothing
+    /// is downloaded.
+    pub fn check_updates(&self) -> Result<Vec<PackUpdate>> {
+        let d = &self.inner.downloads;
+        let mut out = Vec::new();
+        for p in self.installed_packs() {
+            let Ok((_, pack)) = self.find_pack(&p.source_id, &p.pack_id) else {
+                continue;
+            };
+            let Some(rec) = import::read_record(&p.folder) else {
+                continue;
+            };
+            let remote = d.client.head(&pack.url).map_err(net_error)?;
+            let newer = rec.etag != remote.etag
+                || rec.last_modified != remote.last_modified
+                || rec.length != Some(remote.length);
+            out.push(PackUpdate {
+                pack: p,
+                newer,
+                length: remote.length,
+            });
+        }
+        Ok(out)
     }
 
     /// Every job: queued, running, paused, failed, and recently finished.
@@ -1098,6 +1299,7 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
     let why = lock(&d.state).job(id).and_then(|j| j.stop_for);
     match why {
         Some(StopFor::Pause) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::User)),
+        Some(StopFor::Metered) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::Metered)),
         Some(StopFor::Cancel) => {
             remove_dir(&run.dir);
             let gone = {
@@ -1152,12 +1354,18 @@ fn step_download(
     id: &str,
     run: &Run,
 ) -> std::result::Result<(), Stop> {
-    let now = lock(&d.state)
-        .job(id)
-        .and_then(|j| j.file.as_ref().map(|f| (f.record.clone(), f.needs_check)));
-    let Some((mut record, needs_check)) = now else {
+    let now = lock(&d.state).job(id).and_then(|j| {
+        j.file
+            .as_ref()
+            .map(|f| (f.record.clone(), f.needs_check, f.metered_ok()))
+    });
+    let Some((mut record, needs_check, metered_ok)) = now else {
         return Err(Stop::Ended);
     };
+    let to_fetch = needs_check || record.length == 0 || record.done_bytes < record.length;
+    if to_fetch && !metered_ok && d.metered.load(Ordering::SeqCst) {
+        return pause(d, inner, id, PauseWhy::Metered);
+    }
     if needs_check {
         // The file changed on the server: a new size check first.
         let f = &run.file;
@@ -1328,10 +1536,14 @@ fn damaged_text(e: &ArchiveError) -> String {
 
 /// How one try at the commit ended.
 enum Commit {
-    Done,
+    /// In place; `true` when an old edition was moved aside.
+    Done(bool),
     ImportOpen,
-    Exists,
+    /// The pack folder exists and no download made it.
+    Foreign,
     Error(io::Error),
+    /// The test hook stopped the commit here.
+    Crashed,
 }
 
 fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result::Result<(), Stop> {
@@ -1339,12 +1551,8 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     let Some(f) = d.snapshot(id) else {
         return Err(Stop::Ended);
     };
-    let single = (f.source.archive == ArchiveKind::None).then(|| {
-        (
-            run.dir.join(PART_FILE),
-            run.staging.join(format!("{}.mbtiles", f.pack.id)),
-        )
-    });
+    let single = (f.source.archive == ArchiveKind::None)
+        .then(|| (run.dir.join(PART_FILE), run.staging.join(single_name(&f))));
     let fail_here = |why: String| {
         remove_dir(&run.staging);
         fail(d, inner, id, why)
@@ -1356,7 +1564,10 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         }
     }
     let rec = Record {
-        source: format!("download:{}/{}", f.record.source_id, f.record.pack_id),
+        source: format!(
+            "{DOWNLOAD_SOURCE}{}/{}",
+            f.record.source_id, f.record.pack_id
+        ),
         imported_ms: import::now_ms(),
         etag: f.record.etag.clone(),
         last_modified: f.record.last_modified.clone(),
@@ -1364,6 +1575,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         edition: f.pack.edition.clone(),
         attribution: f.source.attribution.clone(),
         licence: Some(f.source.licence.clone()),
+        job: Some(id.to_string()),
     };
     // Unpack does not sync: make every file durable before the rename.
     if let Err(e) =
@@ -1374,6 +1586,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     // The first scan does not hold `rescan`; a commit must not race it.
     inner.wait_first_scan();
     let dest = run.lib.join(&f.dest_name);
+    let replaced = run.lib.join(format!("{REPLACED_PREFIX}{id}"));
     let started = Instant::now();
     // The test hook runs once, at the first try.
     let mut hook = d.before_commit.clone();
@@ -1382,7 +1595,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             j.installing = on;
         }
     };
-    loop {
+    let swapped = loop {
         {
             // Checked and marked in one step: a cancel either comes first
             // and stops the job, or comes after and is refused.
@@ -1402,35 +1615,31 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         if let Some(hook) = hook.take() {
             hook();
         }
+        if d.crash_at(CommitStep::Saved) {
+            return Err(Stop::Ended);
+        }
         let res = inner.with_library_locked(|import_open| {
             if import_open {
                 return Commit::ImportOpen;
             }
-            if fs::symlink_metadata(&dest).is_ok() {
-                return Commit::Exists;
+            let swap = fs::symlink_metadata(&dest).is_ok();
+            if swap && !made_by_download(&dest) {
+                return Commit::Foreign;
             }
-            if let Some((from, to)) = &single {
-                if let Err(e) = fs::rename(from, to) {
-                    return Commit::Error(e);
-                }
-                let _ = File::open(&run.staging).and_then(|d| d.sync_all());
-            }
-            if let Err(e) = fs::rename(&run.staging, &dest) {
-                if let Some((from, to)) = &single {
-                    let _ = fs::rename(to, from);
-                }
-                return Commit::Error(e);
-            }
-            // Best effort: the rename is done; this makes it durable.
-            let _ = File::open(&run.lib).and_then(|d| d.sync_all());
-            Commit::Done
+            move_in(d, &run.lib, &run.staging, &dest, &replaced, swap, &single)
         });
-        if !matches!(res, Commit::Done) {
+        if !matches!(res, Commit::Done(_) | Commit::Crashed) {
             installing(false);
         }
         match res {
-            Commit::Done => break,
-            Commit::Exists => return fail_here("Already downloaded".into()),
+            Commit::Done(swapped) => break swapped,
+            Commit::Crashed => return Err(Stop::Ended),
+            Commit::Foreign => {
+                return fail_here(format!(
+                    "A folder named \"{}\" is already in the Charts folder.",
+                    f.dest_name
+                ));
+            }
             Commit::Error(e) => {
                 return fail_here(format!("Could not move the charts into place: {e}"));
             }
@@ -1448,19 +1657,75 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
                 drop(st);
             }
         }
-    }
-    // The pack is in place: the job folder and the archive go.
-    remove_dir(&run.dir);
+    };
+    // The catalog moves to the new files before the old ones are deleted.
     inner.rescan_library();
+    // The pack is in place: the old edition, then the job folder and the
+    // archive go. If the old edition cannot be deleted, the job folder
+    // stays, and the next start tries again.
+    if !swapped || remove_dir(&replaced) {
+        remove_dir(&run.dir);
+    }
     {
         let mut st = lock(&d.state);
-        if let Some(j) = st.job(id)
-            && let Some(f) = j.file.as_mut()
-        {
-            f.phase = JobPhase::Done;
+        if let Some(j) = st.job(id) {
+            j.installing = false;
+            if let Some(f) = j.file.as_mut() {
+                f.phase = JobPhase::Done;
+            }
         }
         st.running = None;
         d.emit_now(inner, &mut st, id);
     }
     Err(Stop::Ended)
+}
+
+/// The renames of a commit, run with the library locked. With `swap`, the
+/// old edition at `dest` moves to `replaced` first. Any error puts every
+/// folder back as it was.
+fn move_in(
+    d: &Downloads,
+    lib: &Path,
+    staging: &Path,
+    dest: &Path,
+    replaced: &Path,
+    swap: bool,
+    single: &Option<(PathBuf, PathBuf)>,
+) -> Commit {
+    let undo_part = || {
+        if let Some((from, to)) = single {
+            let _ = fs::rename(to, from);
+        }
+    };
+    if let Some((from, to)) = single {
+        if let Err(e) = fs::rename(from, to) {
+            return Commit::Error(e);
+        }
+        sync_dir(staging);
+        if d.crash_at(CommitStep::PartMoved) {
+            return Commit::Crashed;
+        }
+    }
+    if swap {
+        if let Err(e) = fs::rename(dest, replaced) {
+            undo_part();
+            return Commit::Error(e);
+        }
+        if d.crash_at(CommitStep::OldMoved) {
+            return Commit::Crashed;
+        }
+    }
+    if let Err(e) = fs::rename(staging, dest) {
+        if swap {
+            let _ = fs::rename(replaced, dest);
+        }
+        undo_part();
+        return Commit::Error(e);
+    }
+    // Best effort: the renames are done; this makes them durable.
+    sync_dir(lib);
+    if d.crash_at(CommitStep::NewMoved) {
+        return Commit::Crashed;
+    }
+    Commit::Done(swap)
 }

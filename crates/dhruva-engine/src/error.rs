@@ -57,6 +57,10 @@ pub enum EngineError {
     /// or it is being moved into place). The text says why.
     #[error("{0}")]
     Busy(String),
+    /// An update of an installed pack was asked for on a metered network
+    /// (mobile data). Updates wait for Wi-Fi.
+    #[error("Updates download on Wi-Fi only.")]
+    MeteredUpdate,
 }
 
 impl From<rusqlite::Error> for EngineError {

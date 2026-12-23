@@ -110,6 +110,10 @@ pub(crate) struct Record {
     pub(crate) attribution: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) licence: Option<String>,
+    /// The download job that made this folder: at start, a job found in
+    /// its commit with this record in place had its commit done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) job: Option<String>,
 }
 
 /// Write `rec` as the record of `dir` and sync it to disk.

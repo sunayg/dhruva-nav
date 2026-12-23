@@ -90,6 +90,7 @@ impl From<EngineError> for BridgeError {
             EngineError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadFile,
             EngineError::Busy(_) => BridgeErrorKind::ImportBusy,
+            EngineError::MeteredUpdate => BridgeErrorKind::InvalidInput,
         };
         BridgeError {
             kind,
