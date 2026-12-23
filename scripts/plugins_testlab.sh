@@ -8,7 +8,7 @@
 #   scripts/plugins_testlab.sh <artifact folder> MODEL:API ...
 #
 # <artifact folder> is the downloaded CI artifact "plugins-testlab" (from the
-# workflow "Android Test Lab": it holds app-profile.apk and
+# workflow "Flutter", job android-testlab-apks: it holds app-debug.apk and
 # app-androidTest.apk). A target is MODEL:API, for example
 #   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab MediumPhone.arm:29 MediumPhone.arm:36
 #   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab SH-01L:28 a10:29
@@ -21,7 +21,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 art="${1:-}"
-[ -n "$art" ] && [ -f "$art/app-profile.apk" ] && [ -f "$art/app-androidTest.apk" ] || {
+[ -n "$art" ] && [ -f "$art/app-debug.apk" ] && [ -f "$art/app-androidTest.apk" ] || {
   sed -n 4,18p "$0"
   exit 2
 }
@@ -46,7 +46,7 @@ run_one() {
   local log="$dir/gcloud.log" status=0
   gcloud firebase test android run \
     --type instrumentation \
-    --app "$art/app-profile.apk" \
+    --app "$art/app-debug.apk" \
     --test "$art/app-androidTest.apk" \
     --device "model=$model,version=$api,locale=en,orientation=portrait" \
     --timeout 30m \

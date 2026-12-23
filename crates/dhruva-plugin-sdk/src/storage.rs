@@ -20,13 +20,11 @@
 //!
 //! A busy engine (its file queue is full) answers `busy`. That passes, so a
 //! call is tried again a few times, after 10, 20, 40, 80 and 160 ms, and then
-//! gives up with `ErrorKind::WouldBlock`. The engine also answers each plugin
-//! at most 100 calls a second (`rate-limited`): a call that meets that waits
-//! 250 ms and tries again, up to 5 times, which is longer than the second the
-//! limit is counted over. So a 100 MB file, read in 1 MiB parts, takes about a
-//! second for each 100 parts at least. An engine that is out of room (the
-//! quota or the disk) gives `ErrorKind::StorageFull`; a file that is not
-//! there gives `ErrorKind::NotFound`.
+//! gives up with `ErrorKind::WouldBlock`. Storage calls are not held to the
+//! engine's 100 calls a second, so a big file can be read as fast as the disk
+//! and the socket go. An engine that is out of room (the quota or the disk)
+//! gives `ErrorKind::StorageFull`; a file that is not there gives
+//! `ErrorKind::NotFound`.
 
 use crate::dhruva::plugin::storage as raw;
 use crate::dhruva::plugin::types::HostError;
@@ -39,9 +37,6 @@ pub const MAX_PART_BYTES: usize = 1 << 20;
 /// How many times a `busy` call is tried again, and the first wait.
 const BUSY_RETRIES: u32 = 5;
 const FIRST_BACKOFF: Duration = Duration::from_millis(10);
-/// The same for `rate-limited`: the engine counts calls over one second.
-const RATE_RETRIES: u32 = 5;
-const RATE_WAIT: Duration = Duration::from_millis(250);
 
 /// The four calls a [`StorageFile`] is made of. [`Folder`] is the real one
 /// (the host's `storage` interface); a test can give its own.
@@ -72,22 +67,16 @@ impl Parts for Folder {
 }
 
 /// Tries `f` again while the engine says `busy` (a few times, with a short
-/// wait that doubles) or `rate-limited` (a few times, 250 ms apart). Anything
-/// else comes back at once.
+/// wait that doubles). Anything else comes back at once.
 fn retry<T>(mut f: impl FnMut() -> Result<T, HostError>) -> Result<T, HostError> {
     let mut wait = FIRST_BACKOFF;
     let mut left = BUSY_RETRIES;
-    let mut rate_left = RATE_RETRIES;
     loop {
         match f() {
             Err(HostError::Busy) if left > 0 => {
                 left -= 1;
                 std::thread::sleep(wait);
                 wait *= 2;
-            }
-            Err(HostError::RateLimited) if rate_left > 0 => {
-                rate_left -= 1;
-                std::thread::sleep(RATE_WAIT);
             }
             other => return other,
         }
@@ -278,7 +267,6 @@ mod tests {
     struct Fake {
         files: RefCell<BTreeMap<String, Vec<u8>>>,
         busy: Cell<u32>,
-        limited: Cell<u32>,
         calls: Cell<u32>,
         longest: Cell<usize>,
         short_reads: Cell<bool>,
@@ -287,10 +275,6 @@ mod tests {
     impl Fake {
         fn gate(&self) -> Result<(), HostError> {
             self.calls.set(self.calls.get() + 1);
-            if self.limited.get() > 0 {
-                self.limited.set(self.limited.get() - 1);
-                return Err(HostError::RateLimited);
-            }
             if self.busy.get() > 0 {
                 self.busy.set(self.busy.get() - 1);
                 return Err(HostError::Busy);
@@ -482,25 +466,6 @@ mod tests {
         let e = StorageFile::open_in(&fake, "b").err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(fake.calls.get(), BUSY_RETRIES + 1);
-    }
-
-    #[test]
-    fn rate_limited_waits_out_the_second_and_then_gives_up() {
-        let fake = Fake::default();
-        write_into(&fake, "r", &[2u8; 8]);
-        fake.limited.set(1);
-        let t = std::time::Instant::now();
-        let mut f = StorageFile::open_in(&fake, "r").unwrap();
-        assert!(t.elapsed() >= RATE_WAIT, "it waited before it asked again");
-        let mut back = Vec::new();
-        f.read_to_end(&mut back).unwrap();
-        assert_eq!(back, [2u8; 8]);
-
-        fake.limited.set(1000);
-        fake.calls.set(0);
-        let e = StorageFile::open_in(&fake, "r").err().unwrap();
-        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(fake.calls.get(), RATE_RETRIES + 1);
     }
 
     #[test]

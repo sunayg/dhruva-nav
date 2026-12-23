@@ -3258,9 +3258,11 @@ impl Sup {
         if let Some(req) = req
             && matches!(request, Request::Storage(_) | Request::PickedRead { .. })
         {
-            let queued = self
-                .rate_ok(id, now)
-                .and_then(|()| self.queue_files(kind, id, req, request));
+            // Not held to the 100 calls a second: a file is moved in parts of
+            // 1 MiB, so a 100 MB file is 100 calls, and the file pool bounds
+            // them already (1 running and 8 waiting for each plugin, then
+            // `Busy`). They do not use up the budget of the other calls.
+            let queued = self.queue_files(kind, id, req, request);
             return match queued {
                 Ok(()) => Served::Queued,
                 Err(e) => Served::Now(Err(e)),
@@ -3313,7 +3315,8 @@ impl Sup {
         }
     }
 
-    /// The per-plugin limit of 100 requests a second.
+    /// The per-plugin limit of 100 requests a second (not for storage and
+    /// picked-file reads: see `serve`).
     fn rate_ok(&mut self, id: &str, now: Duration) -> Result<(), HostError> {
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
         match p.rate_start {

@@ -23,6 +23,8 @@ const MAX_NAME_PARTS: usize = 8;
 /// What each file costs besides its bytes.
 const ENTRY_BYTES: u64 = 4096;
 const MAX_LIST: usize = 10_000;
+/// Longest name in a download's `to-file` (the engine's `safe_file_name`).
+const MAX_DOWNLOAD_NAME_BYTES: usize = 128;
 
 /// The engine's rule for a name (§10.3): 1–255 bytes, parts joined by `/`, at
 /// most 8 parts; each part is `[A-Za-z0-9._-]+`, does not start with a dot and
@@ -69,6 +71,18 @@ fn no_room() -> HostError {
 
 fn io(e: std::io::Error) -> HostError {
     HostError::Failed(format!("cannot use the file: {e}"))
+}
+
+/// The engine's rule for the name of a download (`to-file`): one plain file
+/// name, at most 128 bytes, no `/` or `\`, and the storage rule above.
+pub fn safe_file_name(n: &str) -> Result<(), &'static str> {
+    if n.len() > MAX_DOWNLOAD_NAME_BYTES {
+        return Err("the file name is too long");
+    }
+    if n.contains('/') || n.contains('\\') {
+        return Err("the file name has a folder in it");
+    }
+    check_name(n)
 }
 
 /// Which folder, and whether the kit made it.
@@ -271,11 +285,17 @@ impl KitFolder {
         }
     }
 
-    /// A finished download: the whole body, under the same rules.
+    /// A finished download: the whole body, under the same rules, with the
+    /// name rule of `to-file` ([`safe_file_name`]). One difference from the
+    /// engine: the engine writes a download beside the old file and swaps, so
+    /// it needs room for the whole new body while the old file is still there;
+    /// the kit counts only what the file grows by, so a replacing download
+    /// that the engine would refuse for room can pass here.
     pub fn write_whole(&self, name: &str, body: &[u8]) -> Result<(), HostError> {
         if self.limit_bytes == 0 {
             return Err(HostError::NotAllowed);
         }
+        safe_file_name(name).map_err(bad)?;
         let p = self.path_of(name)?;
         let old = plain_len(&p);
         let grow = (body.len() as u64).saturating_sub(old.unwrap_or(0))
@@ -403,6 +423,24 @@ mod tests {
         assert!(check_name(&long).is_err());
         assert!(check_name(&["a"; 8].join("/")).is_ok());
         assert!(check_name(&["a"; 9].join("/")).is_err());
+    }
+
+    #[test]
+    fn a_download_name_is_one_plain_name_of_128_bytes_at_most() {
+        let f = KitFolder::temp(1 << 20).unwrap();
+        assert!(f.write_whole("gfs.grb2", b"x").is_ok());
+        assert!(f.write_whole(&"a".repeat(128), b"x").is_ok());
+        for bad in [
+            "forecasts/gfs.grb2",
+            "a\\b",
+            &"a".repeat(200),
+            "../x",
+            "",
+            "d.part",
+        ] {
+            assert!(f.write_whole(bad, b"x").is_err(), "{bad:?}");
+        }
+        assert!(!f.path().join("forecasts").exists());
     }
 
     #[test]

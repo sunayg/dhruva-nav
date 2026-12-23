@@ -8,10 +8,7 @@ use common::*;
 use dhruva_plugin_testkit::{Kit, Permission, Value};
 
 fn go(kit: &mut Kit, args: &[(&str, Value)]) -> String {
-    let mut all = vec![("op", Value::Text("x".into()))];
-    all.clear();
-    all.extend(args.iter().cloned());
-    match kit.command("go", &all).expect("the command runs") {
+    match kit.command("go", args).expect("the command runs") {
         Value::Text(t) => t,
         other => panic!("not a text: {other:?}"),
     }

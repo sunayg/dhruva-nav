@@ -297,6 +297,68 @@ jobs:
           # still up: after this step adb would wait for it forever.
           script: timeout 20m flutter test integration_test/plugins_test.dart -d emulator-5554 --reporter expanded || { timeout 60 adb -s emulator-5554 logcat -d | grep -i -E "dhruva|pluginhost|jitprobe|seccomp|AndroidRuntime" | tail -n 300; exit 1; }
 
+  android-testlab-apks:
+    # By hand only (Actions > Flutter > Run workflow, on this branch): builds
+    # what Firebase Test Lab needs to run integration_test/plugins_test.dart on
+    # real phones and uploads it as the artifact `plugins-testlab`:
+    #   app-debug.apk          the app, arm64, with the test as its target
+    #   app-androidTest.apk    the instrumentation APK (FlutterTestRunner)
+    # A debug build, because the test hooks of PluginTestChannel.kt (killForTest)
+    # exist only in a debuggable build. Run it with scripts/plugins_testlab.sh
+    # <downloaded artifact folder> MODEL:API ... The `app` job does not wait
+    # for this one.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android NDK and platform
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-37.0"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+        working-directory: app
+      - name: Build and pack the test plugins (range-rings, storage-probe)
+        run: scripts/pack-test-plugin.sh
+      - name: Analyze the test
+        run: flutter analyze integration_test/plugins_test.dart
+        working-directory: app
+      - name: Build the app APK (debug, arm64)
+        # Test Lab's virtual phones for arm are arm64 only.
+        run: flutter build apk --debug --target-platform android-arm64 --target=integration_test/plugins_test.dart
+        working-directory: app
+      - name: Build the instrumentation APK
+        run: ./gradlew app:assembleAndroidTest -Ptarget=integration_test/plugins_test.dart -Ptarget-platform=android-arm64
+        working-directory: app/android
+      - name: Collect
+        run: |
+          out=plugins-testlab
+          mkdir -p "$out"
+          cp app/build/app/outputs/flutter-apk/app-debug.apk "$out/app-debug.apk"
+          cp app/build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$out/app-androidTest.apk"
+          ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins-testlab
+          path: plugins-testlab/
+
   app:
     # The one status to wait for. Keep this name; it is what the merge
     # waits on.

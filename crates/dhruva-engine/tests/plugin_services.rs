@@ -1251,6 +1251,52 @@ fn a_plugin_with_a_quota_of_zero_gets_no_folder_and_no_storage() {
 }
 
 #[test]
+fn storage_calls_are_not_held_to_the_100_calls_a_second_limit() {
+    let r = Rig::new(vec![plug(A, &[Permission::Notices])]);
+    let h = r.up(&[A]);
+    assert_eq!(r.ask(&h, A, write_op("a.bin", b"hello")), Ok(Reply::Done));
+    // 300 reads in a row, far over 100 in a second: none is rate limited
+    // (the file pool bounds them: past its queue the answer is `Busy`).
+    let mut outcomes = std::collections::BTreeMap::<String, u32>::new();
+    for _ in 0..300 {
+        let res = r.ask(&h, A, read_op("a.bin", 100));
+        *outcomes.entry(format!("{res:?}")).or_default() += 1;
+    }
+    assert_eq!(
+        outcomes.get(&format!(
+            "{:?}",
+            Ok::<_, HostError>(Reply::Bytes(b"hello".to_vec()))
+        )),
+        Some(&300),
+        "{outcomes:?}"
+    );
+    assert!(
+        !outcomes.keys().any(|k| k.contains("RateLimited")),
+        "{outcomes:?}"
+    );
+    // Other calls are still limited, and the reads did not use up their 100.
+    let (mut ok, mut limited) = (0, 0);
+    for i in 0..150 {
+        let res = r.ask(
+            &h,
+            A,
+            Request::Notice(Notice {
+                title: format!("Notice {i}"),
+                text: "x".into(),
+                level: Level::Info,
+                sound: false,
+            }),
+        );
+        match res {
+            Ok(Reply::Done) => ok += 1,
+            Err(HostError::RateLimited) => limited += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((ok, limited), (100, 50));
+}
+
+#[test]
 fn storage_goes_through_the_engine_by_name() {
     let r = Rig::new(vec![plug(A, &[])]);
     let h = r.up(&[A]);

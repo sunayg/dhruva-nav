@@ -403,17 +403,12 @@ How it works:
   passes. `StorageFile` tries again a few times (after 10, 20, 40, 80 and
   160 ms) and then gives up with `ErrorKind::WouldBlock`. With the raw
   calls, wait a little and try again; do not loop without waiting.
-- **Rate.** The engine answers a plugin at most 100 calls a second (all
-  calls, not only files). Over that it returns `rate-limited`.
-  `StorageFile` waits 250 ms and tries again, up to 5 times. One part is
-  1 MiB, so a file is read at about 100 MB a second at most, and a 100 MB
-  file takes a second or more.
-  The waits count against the deadline of the call you are in (2 s for a
-  quick call, 5 s for `init`), so **read big files in a job**, not in `init` or
-  a command. The test kit has no such rate limit: a loop that passes in the
-  kit can still meet `rate-limited` in the app.
+- **Rate.** Storage and picked-file calls are not held to the 100 calls a
+  second that other calls get. The engine bounds them in its own way: it
+  works on one of your file calls at a time and keeps 8 waiting; past that
+  it returns `busy`.
 - **Time.** Each call goes through the engine, so it is slower than a local
-  file. A 100 MB file is read in about 100 parts. Read a file once, keep
+  file. A 100 MB file is read in about 100 parts (a few hundred milliseconds on a laptop). Read a file once, keep
   what you need, and do not read a byte at a time.
 
 **Picked files** (permission `files`). `files::pick_file(title, extensions)`
@@ -521,7 +516,10 @@ fn draws_three_rings() {
   wrote or put files there first. `.data_dir(path)` uses your folder instead
   (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
   folder has the engine's rules: the same names, parts of at most 1 MiB,
-  the same quota (bytes plus 4 KiB a file), "no room". `.picked_file(name,
+  the same quota (bytes plus 4 KiB a file), "no room". A download's `to-file`
+  name is one plain name of at most 128 bytes, as in the engine. One
+  difference: a download that replaces a file needs room only for what the
+  file grows by in the kit; the engine needs room for the whole new body. `.picked_file(name,
   bytes)` queues a file the person picks, held in memory; each `pick_file` of
   the plugin takes the next one, and when none is left the picker is
   cancelled. It needs the `files` permission and holds at most 4 open.
