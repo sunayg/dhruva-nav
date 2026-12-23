@@ -63,6 +63,9 @@ impl From<EngineError> for BridgeError {
             EngineError::Tide(_) => BridgeErrorKind::InvalidInput,
             // Shown as the engine wrote it.
             EngineError::DataUnavailable(_) => BridgeErrorKind::Store,
+            // Task 6 gives imports their own kinds.
+            EngineError::Import(_) => BridgeErrorKind::BadFile,
+            EngineError::ImportBusy => BridgeErrorKind::InvalidInput,
         };
         BridgeError {
             kind,
@@ -1348,6 +1351,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
+            // Task 6 sends import progress to Dart.
+            EngineEvent::ImportProgress { .. } => {}
             EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
             EngineEvent::DataStore(e) => {
                 d.kind = EngineEventKind::DataStore;

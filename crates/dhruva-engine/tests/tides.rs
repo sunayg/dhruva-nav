@@ -26,6 +26,7 @@ fn config(dir: &Path) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: false,
         storage_limited: false,
+        library_dirs: vec![],
     }
 }
 
@@ -615,6 +616,7 @@ fn no_tides_starts_no_load_and_sends_no_event() {
     let e = Engine::open(EngineConfig {
         no_tides: true,
         storage_limited: false,
+        library_dirs: vec![],
         ..config(dir.path())
     })
     .unwrap();

@@ -47,6 +47,7 @@ pub fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         // the events a test counts.
         no_tides: true,
         storage_limited: false,
+        library_dirs: vec![],
     }
 }
 

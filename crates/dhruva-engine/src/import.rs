@@ -181,6 +181,12 @@ fn now_ms() -> i64 {
     ms_of(SystemTime::now())
 }
 
+/// Where the import in `dir` came from (the picked folder's URI), if `dir`
+/// holds an import record.
+pub fn read_source(dir: &Path) -> Option<String> {
+    read_record(dir).map(|r| r.source)
+}
+
 fn read_record(dir: &Path) -> Option<Record> {
     serde_json::from_slice(&fs::read(dir.join(RECORD_NAME)).ok()?).ok()
 }

@@ -148,6 +148,7 @@ fn config(f: &Fx) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: true,
         storage_limited: false,
+        library_dirs: vec![],
     }
 }
 

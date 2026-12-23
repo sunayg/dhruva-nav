@@ -170,6 +170,7 @@ use crate::data_slot::{
 };
 use crate::error::EngineError;
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
+use crate::import::{self, ImportPlan, SourceEntry};
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
 };
@@ -350,6 +351,12 @@ pub struct EngineConfig {
     /// all-files access): a chart folder with no chart in it may be one it
     /// cannot see, so an active automatic group there is kept, not dropped.
     pub storage_limited: bool,
+    /// The app's own Charts folders (one per storage volume on Android;
+    /// empty on Linux). They are always chart folders: scanned in addition
+    /// to the saved `chart_dirs`, never saved into that setting, never
+    /// removed by `set_chart_dirs`, and made at open if missing. Imports
+    /// write only here.
+    pub library_dirs: Vec<PathBuf>,
 }
 
 impl EngineConfig {
@@ -362,6 +369,7 @@ impl EngineConfig {
             prepared_cache_bytes: None,
             no_tides: false,
             storage_limited: false,
+            library_dirs: Vec::new(),
         }
     }
 }
@@ -389,6 +397,13 @@ pub enum EngineEvent {
     /// a MOB is active (for the elapsed time).
     Mob(MobState),
     ChartsChanged,
+    /// A chart import is copying: bytes copied so far across the whole
+    /// plan, and its total.
+    ImportProgress {
+        id: String,
+        bytes_done: u64,
+        bytes_total: u64,
+    },
     /// The tide library finished a (re)load.
     TidesChanged,
     /// A GPX import added marks, routes or tracks.
@@ -1189,6 +1204,11 @@ struct Inner {
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
+    /// The app's own Charts folders (`EngineConfig::library_dirs`).
+    library_dirs: Vec<PathBuf>,
+    /// The one open import, if any. Held only for a moment: never during
+    /// a copy, so `import_cancel` works while `import_file` runs.
+    import: Mutex<Option<OpenImport>>,
     /// Held for a whole load or remove of the magnetic model file, so the
     /// file and the model in use stay together. Never taken while `core`
     /// is held.
@@ -1358,6 +1378,63 @@ fn scan(dirs: &[PathBuf], options: &ScanOptions, builtin_dir: &Path) -> Scanned 
         complete: report.complete,
         unreadable: report.unreadable,
     }
+}
+
+/// `dirs` plus every library folder not in it.
+fn with_library(mut dirs: Vec<PathBuf>, library: &[PathBuf]) -> Vec<PathBuf> {
+    for l in library {
+        let n = normalise(l);
+        if !dirs.iter().any(|d| normalise(d) == n) {
+            dirs.push(l.clone());
+        }
+    }
+    dirs
+}
+
+/// `dirs` without the library folders (what is saved as `chart_dirs`).
+fn without_library(dirs: &[PathBuf], library: &[PathBuf]) -> Vec<PathBuf> {
+    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    dirs.iter()
+        .filter(|d| !lib.contains(&normalise(d)))
+        .cloned()
+        .collect()
+}
+
+/// [`scan`] of `dirs` (library folders included). While the platform
+/// limits reading, a saved folder outside every library folder that could
+/// not be read or shows no chart is listed as `No access to <folder>`:
+/// the app cannot see it, so it is not an empty folder.
+fn scan_library(
+    dirs: &[PathBuf],
+    library: &[PathBuf],
+    storage_limited: bool,
+    options: &ScanOptions,
+    builtin_dir: &Path,
+) -> Scanned {
+    let mut scanned = scan(dirs, options, builtin_dir);
+    if !storage_limited {
+        return scanned;
+    }
+    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    for d in without_library(dirs, library) {
+        let n = normalise(&d);
+        if n.as_os_str().is_empty() || lib.iter().any(|l| n.starts_with(l)) {
+            continue;
+        }
+        let seen = scanned
+            .catalog
+            .charts()
+            .iter()
+            .any(|c| c.kind != ChartKind::Basemap && c.path.starts_with(&n));
+        let unreadable = scanned.unreadable.iter().any(|u| normalise(u) == n);
+        if unreadable || !seen {
+            scanned.errors.retain(|(p, _)| normalise(p) != n);
+            scanned
+                .errors
+                .push((d.clone(), format!("No access to {}", d.display())));
+        }
+    }
+    scanned
 }
 
 /// Delete the prepared cells (`.dpc`) in `options.prepared_dir` that no
@@ -1732,7 +1809,18 @@ impl Engine {
 
         // The chart folders and settings are read from main when it opens
         // (see `data_open_loop`); until then these are the defaults.
-        let dirs = cfg.chart_dirs.clone();
+        // The library folders are made and cleaned of what a killed import
+        // left, before the first scan and before any import can start. A
+        // folder that cannot be made is named by the scan.
+        let library_dirs = cfg.library_dirs.clone();
+        for lib in &library_dirs {
+            if let Err(e) = std::fs::create_dir_all(lib) {
+                eprintln!("dhruva: cannot make {}: {e}", lib.display());
+                continue;
+            }
+            import::clean_stale(lib);
+        }
+        let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.
         let catalog = Arc::new(Catalog::default());
         let detail = 0;
@@ -1861,6 +1949,8 @@ impl Engine {
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
+            library_dirs: library_dirs.clone(),
+            import: Mutex::new(None),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
@@ -2614,8 +2704,10 @@ impl Engine {
         }
     }
 
+    /// The saved chart folders. The library folders are always scanned too
+    /// but are not listed here.
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
-        lock(&self.inner.charts).dirs.clone()
+        without_library(&lock(&self.inner.charts).dirs, &self.inner.library_dirs)
     }
 
     /// Save the chart folders, rescan them and return every file or folder
@@ -2623,6 +2715,191 @@ impl Engine {
     /// (against the database path).
     pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
         self.inner.set_chart_dirs(dirs, true)
+    }
+
+    // Chart import (see `crate::import`). One import is open at a time.
+
+    /// Plan an import of a picked folder into `<root>/<name>`. `root` must
+    /// be a library folder. `source` identifies the picked folder; a folder
+    /// from the same source is updated, not copied again. Nothing is
+    /// written until `import_file`. Fails with `ImportBusy` while another
+    /// import is open. The import stays open until `import_commit` or
+    /// `import_abort`.
+    pub fn import_plan(
+        &self,
+        root: &Path,
+        name: &str,
+        source: &str,
+        entries: Vec<SourceEntry>,
+    ) -> Result<ImportPlan> {
+        self.inner.open_import(root, |root| {
+            import::plan(root, name, source, entries, import::free_bytes)
+        })
+    }
+
+    /// Plan an update of the existing folder `<root>/<folder>`: only new
+    /// or changed files are copied. Otherwise as `import_plan`.
+    pub fn import_update_plan(
+        &self,
+        root: &Path,
+        folder: &str,
+        source: &str,
+        entries: Vec<SourceEntry>,
+    ) -> Result<ImportPlan> {
+        self.inner.open_import(root, |root| {
+            import::plan_update(root, folder, source, entries, import::free_bytes)
+        })
+    }
+
+    /// Plan an import of single picked files into the folder
+    /// `Imported files` of `root`, next to files imported before. Otherwise
+    /// as `import_plan`.
+    pub fn import_files_plan(&self, root: &Path, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
+        self.import_update_plan(root, import::FILES_FOLDER, "", entries)
+    }
+
+    /// Copy file `index` of the open import `id` from `fd` (opened read
+    /// only by the caller). Runs on the caller's thread and holds no engine
+    /// lock while it copies, so `import_cancel` works meanwhile. Sends
+    /// `ImportProgress`. After any error the caller calls `import_abort`.
+    pub fn import_file(&self, id: &str, index: usize, fd: std::fs::File) -> Result<()> {
+        self.inner.import_file(id, index, fd)
+    }
+
+    /// Ask the copy of import `id` to stop. It ends with
+    /// `ImportError::Cancelled`; the caller then calls `import_abort`.
+    pub fn import_cancel(&self, id: &str) -> Result<()> {
+        let g = lock(&self.inner.import);
+        match g.as_ref().filter(|o| o.plan.id == id) {
+            Some(o) => {
+                o.cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            None => Err(EngineError::NotFound),
+        }
+    }
+
+    /// Move the finished import into place, rescan and send
+    /// `ChartsChanged`. Returns the final folder. Refused while a file is
+    /// copying. On error the import stays open for `import_abort`.
+    pub fn import_commit(&self, id: &str) -> Result<PathBuf> {
+        let plan = self.inner.begin_step(id)?;
+        let res = {
+            let _rescan = lock(&self.inner.rescan);
+            import::commit(&plan)
+        };
+        match res {
+            Ok(dest) => {
+                *lock(&self.inner.import) = None;
+                self.inner.rescan_library();
+                Ok(dest)
+            }
+            Err(e) => {
+                self.inner.end_step(id);
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Give up on import `id` and delete its staging folder (an update that
+    /// is already moving files is finished first, then rescanned). Never
+    /// fails; an unknown `id` does nothing. If a file is copying, it is
+    /// cancelled instead and the import stays open: call again when
+    /// `import_file` has returned.
+    pub fn import_abort(&self, id: &str) {
+        let plan = {
+            let g = lock(&self.inner.import);
+            match g.as_ref().filter(|o| o.plan.id == id) {
+                Some(o) if o.busy => {
+                    o.cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
+                Some(_) => {}
+                None => return,
+            }
+            drop(g);
+            match self.inner.begin_step(id) {
+                Ok(p) => p,
+                Err(_) => return,
+            }
+        };
+        {
+            let _rescan = lock(&self.inner.rescan);
+            import::abort(&plan);
+        }
+        *lock(&self.inner.import) = None;
+        if plan.update {
+            self.inner.rescan_library();
+        }
+    }
+
+    /// Every set in a library folder: each direct sub-folder (staging
+    /// folders left out) with its size in bytes and where it was imported
+    /// from, if it was imported.
+    pub fn library_sets(&self) -> Vec<(PathBuf, u64, Option<String>)> {
+        let mut sets = Vec::new();
+        for lib in &self.inner.library_dirs {
+            let Ok(rd) = std::fs::read_dir(lib) else {
+                continue;
+            };
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                let staging = name
+                    .to_str()
+                    .is_none_or(|n| n.starts_with(import::STAGING_PREFIX));
+                if staging || !ent.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let path = ent.path();
+                let bytes = dir_bytes(&path);
+                let source = import::read_source(&path);
+                sets.push((path, bytes, source));
+            }
+        }
+        sets.sort_by(|a, b| a.0.cmp(&b.0));
+        sets
+    }
+
+    /// Delete one set: a folder directly inside a library folder (not a
+    /// staging folder, not a link). Returns the bytes freed, then rescans.
+    /// Refused with `ImportBusy` while an import is open.
+    pub fn remove_library_set(&self, path: &Path) -> Result<u64> {
+        let bad = |why: &str| EngineError::InvalidInput(format!("{}: {why}", path.display()));
+        let parent = path.parent().ok_or_else(|| bad("not a chart set"))?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| bad("not a chart set"))?;
+        let in_library = self
+            .inner
+            .library_dirs
+            .iter()
+            .any(|l| normalise(l) == normalise(parent));
+        if !in_library || name.starts_with(import::STAGING_PREFIX) {
+            return Err(bad("not a chart set in the Charts folder"));
+        }
+        // Held for the whole removal: no import can start meanwhile.
+        let slot = lock(&self.inner.import);
+        if slot.is_some() {
+            return Err(EngineError::ImportBusy);
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => {}
+            _ => return Err(bad("not a folder")),
+        }
+        let bytes = dir_bytes(path);
+        {
+            let _rescan = lock(&self.inner.rescan);
+            std::fs::remove_dir_all(path).map_err(|source| {
+                EngineError::Import(import::ImportError::Folder {
+                    what: path.display().to_string(),
+                    source,
+                })
+            })?;
+        }
+        drop(slot);
+        self.inner.rescan_library();
+        Ok(bytes)
     }
 
     pub fn charts(&self) -> Vec<ChartInfo> {
@@ -4230,10 +4507,42 @@ impl Drop for Engine {
     }
 }
 
+/// The one open import (see `Engine::import_plan`).
+struct OpenImport {
+    plan: Arc<ImportPlan>,
+    /// Outside any lock while a file copies, so a cancel gets through.
+    cancel: Arc<AtomicBool>,
+    /// Bytes of the files copied so far, whole plan.
+    done: Arc<AtomicU64>,
+    /// A copy, commit or abort is running.
+    busy: bool,
+}
+
+/// Bytes of the files below `dir` (links are not followed).
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
-fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
-    let scanned = scan(&dirs, &options, &builtin_dir);
+fn first_scan(
+    weak: Weak<Inner>,
+    dirs: Vec<PathBuf>,
+    library: Vec<PathBuf>,
+    storage_limited: bool,
+    options: ScanOptions,
+    builtin_dir: PathBuf,
+) {
+    let scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
     inner.apply_cm93_offsets(&scanned.catalog);
     let pause = lock(&inner.install_pause).clone();
@@ -4736,9 +5045,11 @@ impl Inner {
         let weak = Arc::downgrade(self);
         let options = self.scan_options.clone();
         let builtin_dir = self.builtin_dir.clone();
+        let library = self.library_dirs.clone();
+        let limited = lock(&self.charts).storage_limited;
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs, options, builtin_dir));
+            .spawn(move || first_scan(weak, dirs, library, limited, options, builtin_dir));
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");
@@ -4768,7 +5079,7 @@ impl Inner {
             c.s52 = settings.s52;
             c.s52_restore_error = settings.s52_restore_error;
             if let Some(d) = &settings.dirs {
-                c.dirs = d.clone();
+                c.dirs = with_library(d.clone(), &self.library_dirs);
             }
             c.rebuild();
             c.drawing_changed();
@@ -5387,13 +5698,106 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 }
 
 impl Inner {
+    /// Open an import: `root` must be a library folder and no import may
+    /// be open. `make` plans it (nothing is written).
+    fn open_import(
+        &self,
+        root: &Path,
+        make: impl FnOnce(&Path) -> std::result::Result<ImportPlan, import::ImportError>,
+    ) -> Result<ImportPlan> {
+        if !self
+            .library_dirs
+            .iter()
+            .any(|l| normalise(l) == normalise(root))
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "{} is not a Charts folder",
+                root.display()
+            )));
+        }
+        let mut slot = lock(&self.import);
+        if slot.is_some() {
+            return Err(EngineError::ImportBusy);
+        }
+        let plan = make(root)?;
+        *slot = Some(OpenImport {
+            plan: Arc::new(plan.clone()),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicU64::new(0)),
+            busy: false,
+        });
+        Ok(plan)
+    }
+
+    /// Mark import `id` busy (a copy, commit or abort is running) and give
+    /// its plan. Refused while it is busy already.
+    fn begin_step(&self, id: &str) -> Result<Arc<ImportPlan>> {
+        let mut g = lock(&self.import);
+        let o = g
+            .as_mut()
+            .filter(|o| o.plan.id == id)
+            .ok_or(EngineError::NotFound)?;
+        if o.busy {
+            return Err(EngineError::InvalidInput(
+                "a file is still being copied".into(),
+            ));
+        }
+        o.busy = true;
+        Ok(o.plan.clone())
+    }
+
+    fn end_step(&self, id: &str) {
+        if let Some(o) = lock(&self.import).as_mut().filter(|o| o.plan.id == id) {
+            o.busy = false;
+        }
+    }
+
+    fn import_file(&self, id: &str, index: usize, fd: std::fs::File) -> Result<()> {
+        struct Step<'a>(&'a Inner, &'a str);
+        impl Drop for Step<'_> {
+            fn drop(&mut self) {
+                self.0.end_step(self.1);
+            }
+        }
+        let (plan, cancel, done) = {
+            let plan = self.begin_step(id)?;
+            let g = lock(&self.import);
+            let o = g.as_ref().ok_or(EngineError::NotFound)?;
+            (plan, o.cancel.clone(), o.done.clone())
+        };
+        let _step = Step(self, id);
+        let total = plan.bytes;
+        let base = done.load(Ordering::Relaxed);
+        let send = |bytes_done: u64| {
+            self.emit(EngineEvent::ImportProgress {
+                id: id.to_owned(),
+                bytes_done: bytes_done.min(total),
+                bytes_total: total,
+            });
+        };
+        import::copy_file(&plan, index, fd, &cancel, &mut |n| send(base + n))?;
+        let size = plan.copy.get(index).map_or(0, |e| e.size);
+        done.store(base + size, Ordering::Relaxed);
+        send(base + size);
+        Ok(())
+    }
+
+    /// Scan the folders again (with the library) and send `ChartsChanged`.
+    fn rescan_library(&self) {
+        let dirs = lock(&self.charts).dirs.clone();
+        self.set_chart_dirs(dirs, false);
+    }
+
     /// `Engine::set_chart_dirs`. With `save` off the folders are not saved
     /// (they came from the saved setting).
     fn set_chart_dirs(&self, dirs: Vec<PathBuf>, save: bool) -> Vec<(PathBuf, String)> {
         let _rescan = lock(&self.rescan);
         let mut errors = Vec::new();
+        // The library folders are always scanned and never saved.
+        let saved_dirs = without_library(&dirs, &self.library_dirs);
+        let dirs = with_library(dirs, &self.library_dirs);
         let saved = if save {
-            serde_json::to_string(&dirs)
+            serde_json::to_string(&saved_dirs)
                 .map_err(|e| EngineError::Store(e.to_string()))
                 .and_then(|json| {
                     lock_data(&self.data)
@@ -5409,7 +5813,14 @@ impl Inner {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let scanned = scan(&dirs, &self.scan_options, &self.builtin_dir);
+        let limited = lock(&self.charts).storage_limited;
+        let scanned = scan_library(
+            &dirs,
+            &self.library_dirs,
+            limited,
+            &self.scan_options,
+            &self.builtin_dir,
+        );
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();

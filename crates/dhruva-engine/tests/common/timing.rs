@@ -41,6 +41,7 @@ pub fn real_clock_engine(dir: &TempDir) -> Arc<Engine> {
         no_tick_thread: true,
         no_tides: true,
         storage_limited: false,
+        library_dirs: vec![],
         ..EngineConfig::new(dir.path().join("data"), vec![])
     };
     let e = Engine::open(cfg).unwrap();
