@@ -671,7 +671,7 @@ fn no_room_during_unpack_keeps_archive() {
     assert!(j.only_unpack_left);
     // The pause says how much room the job needs: nothing left to
     // download, the kept files and the margin; and the free space then.
-    let room = j.no_room.clone().expect("a NoRoom pause carries the need");
+    let room = j.no_room.expect("a NoRoom pause carries the need");
     assert_eq!(room.free_bytes, 1000);
     assert_eq!(room.need_bytes, kept_bytes + margin_bytes(kept_bytes));
     // It is saved: a restart still knows it.
