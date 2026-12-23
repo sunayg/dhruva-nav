@@ -467,6 +467,8 @@ pub struct OpenHooks {
     /// The data-open thread cannot use the safety file (as if it were
     /// locked just for that thread): it cannot tell the safety state is new.
     pub data_thread_blind_to_safety: bool,
+    /// The first chart scan panics as soon as it starts.
+    pub first_scan_panics: bool,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -1231,6 +1233,8 @@ struct Inner {
     /// Test hook: `delete_route` returns `Err` after it stopped following,
     /// before main is touched, as a crash would.
     stop_route_delete: AtomicBool,
+    /// Test hook: the first chart scan panics (`OpenHooks`).
+    first_scan_panics: bool,
     /// Held for a whole GPX import, so two imports never run together.
     /// Never held while `aux` is taken; `core` is taken under it only to
     /// send `DataChanged` (no path takes this lock while holding `core`).
@@ -1919,6 +1923,7 @@ impl Engine {
             safety_up: Mutex::new(!safety_waiting),
             safety_up_cv: Condvar::new(),
             data_thread_blind: hooks.data_thread_blind_to_safety,
+            first_scan_panics: hooks.first_scan_panics,
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -2826,7 +2831,11 @@ impl Engine {
                 Err(_) => return,
             }
         };
-        self.inner.wait_first_scan();
+        // Scans skip staging folders: only an update, which may be moving
+        // files into the library, must not meet the first scan.
+        if plan.update {
+            self.inner.wait_first_scan();
+        }
         {
             let _rescan = lock(&self.inner.rescan);
             import::abort(&plan);
@@ -4557,7 +4566,14 @@ fn first_scan(
     storage_limited: bool,
     options: ScanOptions,
     builtin_dir: PathBuf,
+    panic_hook: bool,
 ) {
+    // However this ends, a panic included, the scan counts as done: an
+    // import waiting for it must not hang.
+    let _done = FirstScanEnd(weak.clone());
+    if panic_hook {
+        panic!("test hook: the first chart scan panics");
+    }
     let scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
     inner.apply_cm93_offsets(&scanned.catalog);
@@ -4599,8 +4615,18 @@ fn first_scan(
             prune(&scanned.catalog, scanned.complete, &options);
         }
     }
-    lock(&inner.charts).first_scan_done = true;
-    inner.first_scan.notify_all();
+}
+
+/// Marks the first chart scan done when dropped, on every exit.
+struct FirstScanEnd(Weak<Inner>);
+
+impl Drop for FirstScanEnd {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            lock(&inner.charts).first_scan_done = true;
+            inner.first_scan.notify_all();
+        }
+    }
 }
 
 /// Tracks filled per lock of `aux`: small, so list calls never wait behind
@@ -5063,9 +5089,20 @@ impl Inner {
         let builtin_dir = self.builtin_dir.clone();
         let library = self.library_dirs.clone();
         let limited = lock(&self.charts).storage_limited;
+        let panic_hook = self.first_scan_panics;
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs, library, limited, options, builtin_dir));
+            .spawn(move || {
+                first_scan(
+                    weak,
+                    dirs,
+                    library,
+                    limited,
+                    options,
+                    builtin_dir,
+                    panic_hook,
+                )
+            });
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");

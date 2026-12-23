@@ -637,3 +637,24 @@ fn a_refused_file_step_does_not_leave_the_import_busy() {
         .unwrap();
     e.import_commit(&p.id).unwrap();
 }
+
+#[test]
+fn a_panicking_first_scan_does_not_block_an_import() {
+    let f = fx();
+    let hooks = dhruva_engine::OpenHooks {
+        first_scan_panics: true,
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    // The scan thread has panicked, yet it counts as done.
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    // Commit (which waits for the first scan) and abort_open both return.
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    e.import_commit(&p.id).unwrap();
+    assert_eq!(nc(&e), 1);
+    let p = e.import_update_plan(&f.lib, "A", SRC, entries).unwrap();
+    e.import_abort_open();
+    assert!(!p.staging.exists());
+}
