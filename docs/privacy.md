@@ -1,0 +1,107 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Dhruva privacy policy
+
+Effective date: 2026-12-24
+
+Dhruva is a free, open-source chart plotter. This page says what the
+Dhruva app does with your information. The short answer: nothing leaves
+your device, except the chart downloads you start yourself.
+
+## What Dhruva collects
+
+Nothing. Dhruva has:
+
+- no personal data collection
+- no accounts or sign-in
+- no analytics or crash reporting
+- no ads
+- no tracking of any kind
+
+The developers receive no data from the app.
+
+## Location
+
+Dhruva uses your device's location only on the device. It uses it to
+draw the boat on the chart, to record tracks, to follow a route, and to
+run the man overboard (MOB) alarm and other alarms. Your location is
+never sent anywhere.
+
+## What stays on your device
+
+Your charts, marks, routes, tracks, settings and alarm state are stored
+on your device only. You can export marks, routes and tracks as GPX files
+yourself; Dhruva never does it for you. Uninstalling Dhruva deletes this
+data.
+
+One thing is outside Dhruva's control: Android may back up an app's data
+to your Google account if you have device backup turned on. This is a
+setting of your phone, not of Dhruva. That backup can include Dhruva's
+marks, routes, tracks and settings. It does not include the anchor-watch
+safety file. You can turn the backup off in your phone's settings.
+
+## The one network use: the chart downloader
+
+Dhruva can download free charts. This is the only time the app uses the
+internet. It happens only when you tap a button for it: Refresh list,
+Download, Resume, or Check for updates. Dhruva does not use the internet
+at start-up, on a timer or in the background on its own. Alarms, the
+anchor watch, MOB, route following and the chart work with no internet at
+all.
+
+When you use it, Dhruva contacts these servers:
+
+- `raw.githubusercontent.com`: the project's list of chart sources
+  (a file in the Dhruva GitHub repository, `data/chart-sources.json`).
+  A copy of the list is built into the app, so the list is only fetched
+  when you ask for a newer one.
+- `ftp.gwdg.de`: OpenSeaMap chart files.
+- `charts.noaa.gov`: NOAA chart files.
+- `www.soest.hawaii.edu`: the GSHHG world base map.
+
+A newer source list can name other servers. Dhruva only contacts servers
+named in its source list, and only over HTTPS.
+
+Like any download, these servers can see your device's IP address, the
+file you asked for, and the app name and version (the `User-Agent`
+line). Dhruva sends no account, no position and no other data about you.
+What these servers do with their logs is up to them; see their own
+policies.
+
+## Android permissions
+
+- **Location (precise and approximate).** The boat's position from the
+  device GPS. Used only on the device.
+- **Foreground service, and foreground service of type location.**
+  Keeps GPS running with the screen off while a man overboard (MOB)
+  alarm is active, so the alarm and the way back stay right.
+- **Notifications.** Shows the MOB alarm and its Stop button, and the
+  notice that a foreground service is running.
+- **Keep the device awake (wake lock).** Keeps the alarm running with
+  the screen off.
+- **Run at start-up (receive boot completed).** If the phone restarts
+  during an active MOB, Dhruva tells you and asks you to tap to resume
+  the watch.
+- **Change audio settings.** Raises the alarm volume to full while the
+  alarm sounds.
+- **Internet, and foreground service of type data sync.** For the chart
+  downloader only, as above. The data sync service lets a download carry
+  on with the screen off, and shows a notification while it runs.
+
+Dhruva does not ask for background location, "All files access",
+contacts, camera, microphone, photos or SMS.
+
+## Children
+
+Dhruva collects no data, so it collects none from children.
+
+## Changes to this policy
+
+If this changes, the new version replaces this page and the effective
+date changes. The page's history is public in the project's GitHub
+repository.
+
+## Contact
+
+Questions or concerns: open an issue at
+[github.com/sunayg/dhruva-nav/issues](https://github.com/sunayg/dhruva-nav/issues).
