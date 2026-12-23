@@ -48,6 +48,14 @@ design, the code as it stands, or the user's answers below.
    fills capped at 50% opacity, 35% at Night (§9.2); drafts never change
    once shown and the engine writes their summary (§9.5); the stage 4, 5
    and 6 split (§12).
+9. **The engine does all plugin file work, on every platform (2026-12-23).**
+   The host gets no file handles at all: not the plugin's data folder, not
+   a file the user picked. It asks the engine over the socket, and the
+   engine reads and writes in parts. One code path, so Linux tests what
+   Android runs. Why: on Android, SELinux stops an isolated process from
+   receiving a handle to any of the app's own files (spike report, check
+   8), so passing the folder could never work there. §6.2, §6.5, §7.3 and
+   §10.3 say how.
 
 ---
 
@@ -226,8 +234,9 @@ binary for Rust-heavy work like routing nor a typed API.
   loads Wasmtime.
 - **Plugin-host process:** runs the enabled plugins. It holds no Dhruva
   state that matters: it can be killed and restarted at any time. It has no
-  network and no file access of its own: the engine does all network and
-  file work and hands the host open file handles (§6.2).
+  network and no file access: the engine does all network and file work,
+  and the host asks for it over the socket. The host never holds a file
+  handle (§6.2, §10.3).
 - **One host process for plugins under GPL-compatible licences, and a
   second one for any others** (my call; §11.6 needs it). One process per
   plugin would blame crashes perfectly, but costs memory per plugin, and on
@@ -297,9 +306,11 @@ binary for Rust-heavy work like routing nor a typed API.
   app could reach; the engine checks the peer. Length-prefixed messages,
   encoded with `postcard` (already a dependency), each with a protocol
   version. A host that speaks the wrong version is stopped and reported,
-  never half-used. File handles (a plugin's folder, a file the user
-  picked) are passed over it. (My calls; the exact transport is left to the
-  builder if the spike finds a better one, such as Binder.)
+  never half-used. **No file handles are passed over it** (user's
+  decision 9): the host's end of the socket is the only handle it gets,
+  at start. A frame that arrives with handles attached is a broken frame.
+  (My calls; the exact transport is left to the builder if the spike finds
+  a better one, such as Binder.)
 - **Big data** (feature sets; grids in stage 5) goes over the same socket.
   A 4 MB grid is a few milliseconds of copying (R3.4); this is measured in
   the spike.
@@ -424,8 +435,10 @@ anchor watch uses (my call). Schema left to the builder:
 
 Each plugin also gets a **private data folder** in app storage, with a quota
 (default 64 MiB, the manifest may ask up to 1 GiB, shown at install; my
-calls). The engine opens it and hands the host a handle; the plugin sees
-only that folder (WASI preopen).
+calls). The engine keeps it; the plugin reads and writes it by name
+through the `storage` interface, and the engine does the file work
+(§10.3). The plugin has no WASI file system at all: no folder is opened
+in the host.
 
 ### 6.6 Bounds (all my calls; the builder may tune the numbers)
 
@@ -434,7 +447,8 @@ only that folder (WASI preopen).
 | Plugin memory (Wasmtime store) | 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android; a multi-instance job (stage 5) counts instances × cap |
 | Whole host process | sum of caps + 256 MiB, never more than half the RAM on Linux or a quarter on Android (on Android the host reports its own figure, §6.2: a check on an honest host, with the low-memory killer as the backstop) |
 | Engine-side plugin data (all plugins together) | 128 MiB on Linux, 64 MiB on Android in stage 4 (layers and panels); the field store's own budget is set in stage 5, and on Android it should be on disk |
-| Plugin data folder | 64 MiB default, ≤ 1 GiB |
+| Plugin data folder | 64 MiB default, ≤ 1 GiB; files count their bytes plus 4 KiB each |
+| Storage and picked-file parts | ≤ 1 MiB a read or a write; up to 4 picked files open per plugin |
 | Layer data per plugin | 32 MiB encoded, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Plugin draw lists | **a cache of their own**, byte-bounded (16 MiB, 8 MiB on Android), never the chart's |
 | Panel tree | 2,000 nodes, 256 KiB and 16 levels deep per panel; sent to the app at most 10 times a second |
@@ -536,7 +550,7 @@ permission where marked. The engine enforces every permission (§6.7). The
 |---|---|---|---|
 | `log` | log lines, tagged with the plugin id | none | 4 |
 | `settings` | read its own settings | none | 4 |
-| `storage` | its private folder (WASI filesystem preopen) | none (quota) | 4 |
+| `storage` | its private folder, by name, read and written in parts through the engine (§10.3) | none (quota) | 4 |
 | `nav` | latest fix, COG, SOG; magnetic variation at a point | `position` | 4 |
 | `routes` | read saved routes, marks and finished tracks; the active route (id and points) | `routes-read` | 4 |
 | `routes` (live) | the follow status (leg, cross-track error, distance and bearing to the waypoint) and the track being recorded | `routes-read` and `position` | 4 |
@@ -544,7 +558,7 @@ permission where marked. The engine enforces every permission (§6.7). The
 | `ui` | set panel trees, update one node | none | 4 |
 | `notices` | raise a notice (§9.6) | `notices` | 4 |
 | `drafts` | propose a change for a person to approve (§9.5) | `propose` | 4 (new route, marks, track); 6 (activate route, arm anchor) |
-| `files` | ask the user to pick a file (for example a GRIB file); the plugin gets a read handle to that file only | `files` | 4 |
+| `files` | ask the user to pick a file (for example a GRIB file); the plugin reads that file only, in parts, through the engine | `files` | 4 |
 | `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 4 |
 | `fields` | publish gridded fields; read fields (§9.3) | `fields-read` to read other plugins' fields | 5 |
 | `jobs` | long jobs: progress, the cancel flag | none | 4 |
@@ -1024,10 +1038,42 @@ allows it for plugins, under these rules:
 
 ### 10.3 Files
 
-- A plugin's own folder: always.
-- Other files: only those the user picks through the host's file
-  picker for that plugin. The engine opens the file and passes a read-only
-  handle to the host. On Android this is the Storage Access Framework.
+The engine does all file work; the host asks for it over the socket and
+never holds a file handle (user's decision 9). Every file call waits for
+the engine's answer within the plugin's call deadline, and cancel and
+unload stop the wait.
+
+- **A plugin's own folder** (`storage`): read, write, set size, size,
+  list, remove and rename, by name. A name is 1 to 255 bytes: parts
+  joined by `/`, at most 8 deep, each part ASCII letters, digits, `.`, `_`
+  or `-`, not starting with `.`. Folders are made and removed by
+  themselves. A read or a write is at most 1 MiB; bigger files go in parts
+  (the SDK has a `Read` + `Seek` + `Write` file over this). The engine
+  works below the folder only: it refuses any other name, never follows a
+  link (each part opened with `O_NOFOLLOW` from the folder down), and
+  refuses anything that is not a plain file or folder. The engine counts
+  the quota (bytes plus 4 KiB a file) and refuses a write before it goes
+  over; quota 0 means no storage. When the disk is low (under 512 MiB
+  free) every write fails, and plugins with storage stop until there is
+  768 MiB free again (§14). Downloads to a file (`net`) land in the same
+  folder and count the same.
+- **Other files:** only those the user picks through the host's file
+  picker for that plugin, read-only. The engine opens the file and keeps
+  it; the plugin reads it in parts by its pick. At most 4 picked files are
+  open per plugin; one is closed when the plugin drops it, is unloaded or
+  stopped, or its host dies. On Android the picker is the Storage Access
+  Framework.
+- File work runs on the engine's bounded file pool, never on the
+  supervisor thread or the engine tick, so a slow disk never delays an
+  alarm.
+- **Why a `storage` interface and not WASI files served by the engine**
+  (my call, 2026-12-23): serving `wasi:filesystem` means answering its
+  whole surface (descriptors, streams, directory reads, metadata) over the
+  socket, and its quota and link rules would live in that adapter. A small
+  interface of our own has exact part sizes and quota rules, and the WIT
+  is not frozen yet (0.1.0 is pinned at the 1.0 freeze). The cost: a
+  plugin's `std::fs` finds no folder (it fails, it does not trap), and a
+  library that opens files by path needs the SDK's file type instead.
 
 ### 10.4 Out of Dhruva
 
@@ -1218,6 +1264,9 @@ kinds, MCP access to plugin commands, panels and fields.
      writing through a passed folder may be refused by SELinux. If it is,
      plugin storage goes over the socket as a filesystem the engine
      serves.
+     **Answer (2026-12-23):** refused, and worse: an isolated process may
+     not even receive a handle to the app's files. Storage goes over the
+     socket, on every platform (user's decision 9, §10.3).
    - **Can the engine read the isolated host's memory use, fresh?** Since
      Android 10 the system's figures may be minutes old, and another
      user id's `/proc` may be unreadable. If so, the host caps its own
@@ -1270,6 +1319,9 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
 | Plugin floods notices, drafts, events or layers | Bounded (§6.6); extra are folded, dropped or refused with an error to the plugin |
 | Network off, host not listed, or permission off | The call fails with a clear error the plugin can show |
 | Plugin's folder full | Writes fail inside the plugin; Settings shows the folder full |
+| Plugin names a file outside its folder (`..`, a link, a bad name) | Refused with an error to the plugin; nothing outside is touched |
+| Disk full or nearly full | Writes fail with "no room"; plugins with storage stop until there is room (§10.3) |
+| Host dies during a file read or write | The engine closes that host's picked files; the quota is counted again from the disk; a half-written part stays as written |
 | A field dropped from the store | The owner is told and can publish again |
 | Draft approved but the engine check fails | Not done; the user sees why; the plugin is told |
 | Plugin layer would hide the chart (opaque area) | Area opacity capped by the engine (§9.2) |
@@ -1288,7 +1340,7 @@ code on 2026-12-21. What it found and what changed:
 |---|---|
 | Plugin layers shared the chart's draw-list cache and generation, so a busy plugin could flush the chart; engine work on plugin data had no thread or budget | Own cache and generation, own engine worker pool with time budgets, spatial index, caps on points and update rate (§6.6, §6.7, §9.2) |
 | The engine trusted the host and could block on it; plugin reads could take the `core` lock the anchor watch uses | §6.7 "The engine does not trust the host"; plugin tables in their own SQLite file (§6.5); a test (§16) |
-| On Android a `:plugins` process would inherit all the app's permissions (storage, location, network); §10.2 contradicted itself on where network runs | Isolated process with no permissions; the engine does all network and file work and passes handles (§6.2, §10.2) |
+| On Android a `:plugins` process would inherit all the app's permissions (storage, location, network); §10.2 contradicted itself on where network runs | Isolated process with no permissions; the engine does all network and file work and the host asks for it over the socket, with no handles (§6.2, §10.2, §10.3) |
 | Android lifecycle and memory claims were unsupported | Bind flags, engine-side memory budget, OS kills never a strike, Kotlin shim, background policy (§6.2, §6.4, §6.6) |
 | No CPU isolation | Low priority host, at most cores − 1 workers, one kept for quick calls, deadlines from start (§6.3) |
 | Strikes punished plugins that were only running beside the culprit | A strike only when exactly one plugin was running (§6.4) |
