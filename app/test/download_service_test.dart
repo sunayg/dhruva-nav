@@ -3,6 +3,7 @@
 // The Android download service (Dart side), the network state and the
 // Linux Charts folder. The channel is faked; Kotlin is not run here.
 
+import 'dart:async' show Completer;
 import 'dart:io';
 
 import 'package:dhruva/app.dart';
@@ -212,6 +213,27 @@ void main() {
     expect(names().first, 'start');
   });
 
+  test('timeout_also_pauses_a_job_whose_start_is_in_flight', () async {
+    final answer = Completer<String>();
+    api.downloadHold = answer.future;
+    final started = controller.start('osm-kap', 'job1', metered: false);
+    await settle();
+    await fromNative('timeout');
+    // Nothing is shown yet; the answer comes after the service ended.
+    answer.complete('job1');
+    await started;
+    await settle();
+    expect(api.downloadCalls, contains('pauseForTimeout job1'));
+  });
+
+  test('timeout_pauses_a_job_made_but_not_shown_yet', () async {
+    await controller.start('osm-kap', 'job1', metered: false);
+    await settle();
+    // job1 is known to the service by id only: no event has come.
+    await fromNative('timeout');
+    expect(api.downloadCalls, contains('pauseForTimeout job1'));
+  });
+
   test('notification_pause_and_cancel', () async {
     await controller.start('osm-kap', 'job1', metered: false);
     api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
@@ -323,7 +345,15 @@ void main() {
     testWidgets('anchor_and_mob_state_untouched', (tester) async {
       final alarm = FakeAlarmService();
       final player = FakeAlarmPlayer();
-      final app = FakeEngineApi();
+      final app = FakeEngineApi()
+        ..boat = true
+        ..fix = PositionFixDto(
+          pos: LatLonDto(lat: 15, lon: 73.8),
+          sogKn: 0,
+          accuracyM: 5,
+          timeMs: 1766000000000,
+          source: FixSourceDto.device,
+        );
       addTearDown(app.close);
       final ctl = DownloadsController(api: app);
       final svc = DownloadService(controller: ctl, api: app, channel: channel);
@@ -343,9 +373,19 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 100));
+      // The anchor is armed (the watch starts its own service) and a man
+      // overboard is active, before the refusal.
+      app.armAnchor(null, 50);
+      app.markMob();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(alarm.running, isTrue, reason: 'the watch started its service');
+      expect(app.mob.active, isTrue);
       String snap() =>
-          '${alarm.events}|${alarm.stops}|${alarm.permissionRequests}|'
-          '${alarm.backgrounds}|${player.plays}|${player.playing}';
+          '${app.anchor.kind}|${app.disarms}|${app.mob.active}|'
+          '${app.mob.marks.length}|${app.mobCalls}|${alarm.running}|'
+          '${alarm.starts}|${alarm.watching}|${alarm.events}|${alarm.stops}|'
+          '${alarm.permissionRequests}|${alarm.backgrounds}|${player.plays}|'
+          '${player.playing}';
       final before = snap();
       final callsBefore = List.of(app.downloadCalls);
       await ctl.start('osm-kap', 'job1', metered: false);
@@ -362,6 +402,7 @@ void main() {
         contains('pauseForServiceRefused job1'),
       );
       expect(snap(), before);
+      expect(app.anchor.kind, AnchorStateKind.watching);
       // The app is still up, the chart is on screen, no alarm is showing.
       expect(find.byKey(const Key('alarmScreen')), findsNothing);
       expect(tester.takeException(), isNull);
@@ -409,6 +450,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(names(), contains('moveToBack'));
       expect(platformCalls, isNot(contains('SystemNavigator.pop')));
+    });
+
+    testWidgets('a_failing_move_leaves_the_app', (tester) async {
+      await pumpApp(tester);
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(_channelName),
+        (call) async {
+          calls.add(call);
+          if (call.method == 'moveToBack') {
+            throw PlatformException(code: 'x', message: 'no');
+          }
+          return call.method == 'isMetered' ? metered : null;
+        },
+      );
+      await controller.start('osm-kap', 'job1', metered: false);
+      api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(names(), contains('moveToBack'));
+      expect(platformCalls, contains('SystemNavigator.pop'));
     });
 
     testWidgets('leaves_when_nothing_runs', (tester) async {

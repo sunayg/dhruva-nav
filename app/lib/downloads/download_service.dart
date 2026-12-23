@@ -12,6 +12,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -128,16 +129,23 @@ bool? parseNmMetered(String out) {
 }
 
 Future<bool?> _readNetworkManager() async {
-  // A stuck nmcli counts as "cannot tell".
-  final r = await Process.run('nmcli', [
+  // A stuck nmcli is killed and counts as "cannot tell".
+  final p = await Process.start('nmcli', [
     '-t',
     '-g',
     'GENERAL.METERED',
     'device',
     'show',
-  ]).timeout(const Duration(seconds: 3));
-  if (r.exitCode != 0) return null;
-  return parseNmMetered('${r.stdout}');
+  ]);
+  final out = p.stdout.transform(utf8.decoder).join();
+  unawaited(p.stderr.drain<void>());
+  try {
+    final code = await p.exitCode.timeout(const Duration(seconds: 3));
+    return code == 0 ? parseNmMetered(await out) : null;
+  } on TimeoutException {
+    p.kill(ProcessSignal.sigkill);
+    return null;
+  }
 }
 
 /// Linux: NetworkManager's metered flag when it can say, else unknown.
@@ -279,9 +287,10 @@ class DownloadService {
   bool _running = false;
   bool _asked = false;
 
-  /// Android refused the service for the action now in flight: jobs it
-  /// makes are paused, not left running with no service.
-  bool _refused = false;
+  /// Set when the service ended (refused, or timed out) while an action
+  /// was in flight: the job it makes is paused with this reason, not left
+  /// running with no service.
+  Future<void> Function(String)? _late;
 
   /// User actions whose answer has not come, and the jobs they made that
   /// the list has not shown yet: the service stays up for them.
@@ -302,7 +311,7 @@ class DownloadService {
     if (channel == null) return;
     _awaiting++;
     if (!_running) {
-      _refused = false;
+      _late = null;
       _setRunning(true);
       _lastNote = null;
       unawaited(
@@ -329,8 +338,9 @@ class DownloadService {
     pending.then(
       (id) {
         _awaiting--;
-        if (_refused) {
-          unawaited(_pause([id], api.pauseForServiceRefused));
+        final late = _late;
+        if (late != null) {
+          unawaited(_pause([id], late));
         } else {
           _expected.add(id);
         }
@@ -413,7 +423,9 @@ class DownloadService {
   /// Android's time limit ran out: the service has ended (Kotlin stops
   /// it), and every job that can pause is paused with that reason.
   Future<void> _onTimeout() async {
-    final ids = [for (final j in _active) j.id];
+    _late = api.pauseForTimeout;
+    final ids = {for (final j in _active) j.id, ..._expected}.toList();
+    _expected.clear();
     _setRunning(false);
     _lastNote = null;
     await _pause(ids, api.pauseForTimeout);
@@ -424,7 +436,7 @@ class DownloadService {
   /// that reason. Nothing else in the app is touched.
   Future<void> _refuse(String why) async {
     debugPrint('Dhruva: download service refused: $why');
-    _refused = true;
+    _late = api.pauseForServiceRefused;
     // The jobs shown, and those made but not shown yet.
     final ids = {for (final j in _active) j.id, ..._expected}.toList();
     _expected.clear();

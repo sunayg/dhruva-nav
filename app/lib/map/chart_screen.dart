@@ -1312,7 +1312,8 @@ class _ChartScreenState extends State<ChartScreen> {
     } else if (widget.watch.armed) {
       widget.watch.moveToBackground();
     } else if (widget.downloads?.moveToBack case final toBack?) {
-      unawaited(toBack());
+      // If the move fails, leave as before rather than do nothing.
+      unawaited(toBack().catchError((Object _) => SystemNavigator.pop()));
     } else {
       SystemNavigator.pop();
     }

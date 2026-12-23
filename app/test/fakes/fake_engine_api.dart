@@ -222,8 +222,14 @@ class FakeEngineApi extends EngineApi {
       'downloadPack $sourceId $packId metered=$metered',
       'downloadPack',
     );
+    final hold = downloadHold;
+    if (hold != null) return hold;
     return nextJobId;
   }
+
+  /// When set, [downloadPack] answers with this (a slow engine) instead of
+  /// [nextJobId].
+  Future<String>? downloadHold;
 
   @override
   Future<void> pauseDownload(String id) =>

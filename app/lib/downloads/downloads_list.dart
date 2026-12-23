@@ -16,6 +16,10 @@ import 'download_result.dart';
 import 'download_widgets.dart';
 import 'downloads_controller.dart';
 
+/// Under a job that waits for Wi-Fi.
+const waitingForWifiLine =
+    'Downloads waiting for Wi-Fi start when you open Dhruva on Wi-Fi.';
+
 /// Why a job is paused, in the words the list shows.
 String pauseLine(PauseWhyDto? why) => switch (why) {
   PauseWhyDto.user || null => 'Paused',
@@ -380,6 +384,17 @@ class _DownloadsListState extends State<DownloadsList> {
                   Text(right, style: small),
                 ],
               ],
+            ),
+          // Waiting jobs end when the app closes: say when they go on.
+          if (j.phase == JobPhaseDto.paused &&
+              (waitsForWifi || j.pauseWhy == PauseWhyDto.metered))
+            Padding(
+              padding: EdgeInsets.only(top: sizes.gapSmall),
+              child: Text(
+                waitingForWifiLine,
+                key: Key('wifiWaitLine${j.id}'),
+                style: small,
+              ),
             ),
           if (buttons.isNotEmpty)
             Padding(
