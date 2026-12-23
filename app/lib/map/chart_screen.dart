@@ -502,6 +502,9 @@ class _ChartScreenState extends State<ChartScreen> {
           content: Text(message),
           duration: duration ?? const Duration(seconds: 4),
           action: action,
+          // A bar with an action would stay until tapped, over the map's
+          // bottom strips; it goes after its time like any other.
+          persist: false,
         ),
       );
   }

@@ -532,6 +532,7 @@ class FakeEngineApi extends EngineApi {
     }
     shownOverlays.add(List.of(paths));
     coverage = null;
+    overlayPacksOnValue = true;
     _chartsChanged();
   }
 

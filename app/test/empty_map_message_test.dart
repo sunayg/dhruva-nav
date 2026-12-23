@@ -10,6 +10,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -88,11 +89,66 @@ void main() {
     final bar = tester.widget<SnackBar>(find.byType(SnackBar));
     expect(bar.duration, greaterThanOrEqualTo(const Duration(seconds: 8)));
 
+    int tileLayers() => tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .children
+        .whereType<TileLayer>()
+        .length;
+    expect(tileLayers(), 1, reason: 'no overlay layer while they are off');
     await tester.tap(showThem);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(api.shownOverlays, [_packs]);
+    // The overlay pack layer is back on the map.
+    expect(tileLayers(), 2);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('show_them_bar_goes_by_itself', (tester) async {
+    api.coverage = _overlaysOff;
+    await pumpApp(tester);
+    await switchTo(tester, 'sat');
+    expect(showThem, findsOneWidget);
+    // Never left over the map's bottom strips until tapped.
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(api.shownOverlays, isEmpty);
+  });
+
+  testWidgets('narrow_phone_long_group_name_fits', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      api.groups.add(
+        const ChartGroupDto(
+          id: 'long',
+          name: 'Satellite images of the outer islands, summer survey',
+          elements: [],
+        ),
+      );
+      api.coverage = _overlaysOff;
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          initialChartView: testView,
+          api: api,
+          initialSize: UiSize.comfortable,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await switchTo(tester, 'long');
+      expect(showThem, findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'no overflow');
+      final target = tester.getRect(
+        find.descendant(of: showThem, matching: find.byType(TextButton)),
+      );
+      expect(target.height, greaterThanOrEqualTo(48));
+      expect(target.right, lessThanOrEqualTo(360));
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('show_them_that_fails_says_why', (tester) async {
