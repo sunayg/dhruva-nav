@@ -308,9 +308,10 @@ void main() {
       await pumpWatched('setting paint $i');
     }
     results['setting_painted_ms'] = setWatch.elapsedMilliseconds;
-    // Not awaited: the bridge's event stream finishes a cancel only when
-    // the engine sends its next event, and on a device with no position
-    // source none may come. Awaiting it hung this test (issue #12).
+    // Not awaited. The raw bridge stream finished a cancel only with the
+    // engine's next event, which hung this test on a tablet with no
+    // position source (issue #12); `events()` now cancels at once (#76),
+    // and nothing here needs to wait for it.
     unawaited(sub2.cancel());
     unawaited(sub.cancel());
 

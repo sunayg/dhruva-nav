@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+import 'cancel_at_once.dart';
 import '../src/rust/api.dart';
 import '../src/rust/api.dart' as rust;
 
@@ -349,10 +350,15 @@ class BridgeEngineApi extends EngineApi {
   /// If the engine cannot start forwarding events (a BridgeError, or a
   /// Rust panic), the stream ends at once: the anchor watch treats that as
   /// unmonitored and sounds.
+  ///
+  /// A cancel finishes at once ([cancelAtOnce]): the bridge's own stream
+  /// would wait for the engine's next event, which may never come.
   @override
   Stream<EngineEventDto> events() {
     try {
-      return _engine.events();
+      // Called now, not on listen: the engine subscription is made here
+      // and buffers until listened to.
+      return cancelAtOnce(_engine.events());
     } catch (e) {
       debugPrint('Dhruva: no engine events: $e');
       return const Stream.empty();
