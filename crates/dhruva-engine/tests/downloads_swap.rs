@@ -13,16 +13,24 @@ use std::sync::{Arc, Mutex};
 use dhruva_charts::ChartKind;
 use dhruva_download::sources::{ArchiveKind, Format, SourceList};
 use dhruva_download::test_support::{Server, archives};
-use dhruva_engine::downloads::{CommitStep, JobPhase, PauseWhy};
-use dhruva_engine::{Engine, EngineError, OpenHooks};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dhruva_core::LatLon;
+use dhruva_engine::downloads::{CommitStep, JobPhase, PauseWhy, StepAction};
+use dhruva_engine::{AnchorState, Engine, EngineError, FixSource, OpenHooks, PositionFix};
 use dl_support::*;
 
 /// The second edition of the KAP bundle: a.kap kept, b.kap dropped, c.kap
-/// new.
+/// new, and a file not kept that makes it big enough to stop part way.
 fn kap_bundle_v2(dir: &Path) -> Vec<u8> {
     let a = kap_bytes(dir, "a.kap", 70.0);
     let c = kap_bytes(dir, "c.kap", 74.0);
-    archives::seven_z(&[("OSM-Baltic/a.kap", &a), ("OSM-Baltic/c.kap", &c)])
+    let filler = archives::random_bytes(5, 20_000);
+    archives::seven_z(&[
+        ("OSM-Baltic/a.kap", &a),
+        ("OSM-Baltic/c.kap", &c),
+        ("OSM-Baltic/readme.html", &filler),
+    ])
 }
 
 /// Both forms of the Baltic region, one source each.
@@ -85,9 +93,9 @@ fn open_crashing(f: &Fx, l: &SourceList, at: CommitStep) -> (Engine, Receiver<()
         download_commit_step: Some(Arc::new(move |step| {
             if step == at {
                 let _ = tx.lock().unwrap().send(());
-                return true;
+                return StepAction::Crash;
             }
-            false
+            StepAction::Go
         })),
         ..Default::default()
     };
@@ -314,10 +322,12 @@ fn swap_killed_before_any_rename_keeps_old_and_resumes() {
     let folder = f.lib.join(BALTIC);
     assert_eq!(files_in(&folder), OLD_FILES);
     assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Restarted));
-    // The finished archive is kept: Resume does not download again.
+    // The finished archive is kept: Resume does not download again, so
+    // it is allowed on mobile data even for an update.
     let served = s.bytes_served();
     let rx = e.subscribe();
-    e.resume_download(&id, false).unwrap();
+    e.set_metered(true);
+    e.resume_download(&id, true).unwrap();
     wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
     assert_eq!(s.bytes_served(), served);
     assert_eq!(files_in(&folder), NEW_FILES);
@@ -387,6 +397,38 @@ fn check_updates_detects_change() {
     assert!(u[0].newer);
     assert_eq!(u[0].length, v2_len);
     assert_eq!(u[0].pack.folder, f.lib.join(BALTIC));
+    assert_eq!(u[0].error, None);
+}
+
+#[test]
+fn check_updates_reports_each_pack() {
+    let f = fx();
+    let (s, l, _) = both_forms(&f);
+    // Two packs in two folders: rename the KAP one after it is in.
+    let e = f.open(&l);
+    install(&e, "osm-kap", "baltic-kap");
+    fs::rename(f.lib.join(BALTIC), f.lib.join("Baltic KAP")).unwrap();
+    install(&e, "osm-mbtiles", "baltic-mbtiles");
+    // One server error does not hide the other pack.
+    s.status("/baltic.7z", 404);
+    let u = e.check_updates().unwrap();
+    assert_eq!(u.len(), 2, "{u:?}");
+    let kap = u.iter().find(|u| u.pack.pack_id == "baltic-kap").unwrap();
+    let mbt = u
+        .iter()
+        .find(|u| u.pack.pack_id == "baltic-mbtiles")
+        .unwrap();
+    assert!(kap.error.is_some(), "{kap:?}");
+    assert!(!kap.newer);
+    assert_eq!(mbt.error, None);
+    assert!(!mbt.newer);
+    // A pack no longer in the list is named, not dropped.
+    let mut l2 = l.clone();
+    l2.sources.retain(|s| s.id != "osm-kap");
+    e.set_chart_sources_for_tests(Some(l2));
+    let u = e.check_updates().unwrap();
+    let kap = u.iter().find(|u| u.pack.pack_id == "baltic-kap").unwrap();
+    assert_eq!(kap.error.as_deref(), Some("Not listed"));
 }
 
 #[test]
@@ -419,6 +461,141 @@ fn metered_first_download_allowed() {
     let rx = e.subscribe();
     let id = e.download_pack("osm-kap", "baltic-kap", true).unwrap();
     wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+}
+
+#[test]
+fn metered_consent_ends_at_pause() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    e.set_metered(true);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.cut_plain_get_after(2000);
+    let id = e.download_pack("osm-kap", "baltic-kap", true).unwrap();
+    let j = wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoInternet));
+    // Resumed without consent on mobile data: it waits for Wi-Fi.
+    e.resume_download(&id, false).unwrap();
+    let j = wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Metered));
+    e.resume_download(&id, true).unwrap();
+    wait_job(&rx, &mut seen, &id, "Done", is_done);
+}
+
+/// An update whose move in fails, and whose old edition then cannot be
+/// put back either: the old edition waits at `.replaced-<id>`.
+fn update_failed_both_renames(f: &Fx, l: &SourceList) -> (Engine, String) {
+    let fails = Arc::new(AtomicUsize::new(0));
+    let n = fails.clone();
+    let hooks = OpenHooks {
+        download_commit_step: Some(Arc::new(move |step| match step {
+            CommitStep::MoveNew | CommitStep::RestoreOld if n.load(Ordering::SeqCst) < 2 => {
+                n.fetch_add(1, Ordering::SeqCst);
+                StepAction::Fail
+            }
+            _ => StepAction::Go,
+        })),
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    e.set_chart_sources_for_tests(Some(l.clone()));
+    let rx = e.subscribe();
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    let j = wait_job(&rx, &mut Vec::new(), &id, "Failed", |j| {
+        matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
+    });
+    assert!(
+        matches!(&j.phase, JobPhase::Failed(m) if m.starts_with("Could not move the charts into place")),
+        "{j:?}"
+    );
+    assert_eq!(fails.load(Ordering::SeqCst), 2);
+    assert!(!f.lib.join(BALTIC).exists());
+    assert_eq!(files_in(&f.lib.join(format!(".replaced-{id}"))), OLD_FILES);
+    (e, id)
+}
+
+#[test]
+fn failed_swap_puts_old_edition_back_in_session() {
+    // Discard puts the old edition back.
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let (e, id) = update_failed_both_renames(&f, &l);
+    e.cancel_download(&id).unwrap();
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    drop(e);
+
+    // Trying again puts it back first, then swaps.
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let (e, id) = update_failed_both_renames(&f, &l);
+    let rx = e.subscribe();
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}
+
+#[test]
+fn recovery_deletes_old_edition_on_the_scan_thread() {
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let id = update_killed_at(&f, &l, CommitStep::NewMoved);
+    let replaced = f.lib.join(format!(".replaced-{id}"));
+    let job_dir = f.lib.join(format!(".download-{id}"));
+    // A big old edition.
+    fs::write(replaced.join("big.bin"), vec![7u8; 8 << 20]).unwrap();
+
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let (held_tx, held) = channel::<()>();
+    let held_tx = Mutex::new(held_tx);
+    let hooks = OpenHooks {
+        before_chart_scan: Some(Arc::new(move || {
+            let _ = held_tx.lock().unwrap().send(());
+            let _ = wait.lock().unwrap().recv();
+        })),
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    held.recv_timeout(WAIT).expect("the first scan started");
+    // `open` only renamed and listed: nothing deleted yet.
+    assert_eq!(job(&e, &id).phase, JobPhase::Done);
+    assert!(replaced.join("big.bin").is_file());
+    assert!(job_dir.is_dir());
+    assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+    // The anchor alarm works while the scan is held.
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(PositionFix {
+        pos: LatLon {
+            lat: 15.5,
+            lon: 73.5,
+        },
+        sog_kn: Some(0.0),
+        cog_deg: None,
+        accuracy_m: Some(5.0),
+        time: f.clock.now(),
+        source: FixSource::Device,
+    });
+    e.arm_anchor(None, 30.0).unwrap();
+    f.clock.advance(120);
+    e.tick();
+    assert!(
+        matches!(e.anchor_state(), AnchorState::GpsLost { .. }),
+        "{:?}",
+        e.anchor_state()
+    );
+    drop(go);
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    assert!(!replaced.exists());
+    assert!(!job_dir.exists());
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 }
 
 #[test]
@@ -462,11 +639,29 @@ fn metered_change_pauses_job() {
         matches!(j.phase, JobPhase::Paused(_))
     });
     assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Metered));
-    assert!(matches!(
-        e.resume_download(&id, true),
-        Err(EngineError::MeteredUpdate)
-    ));
-    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Metered));
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    drop(e);
+
+    // An update with bytes still to fetch stays refused on mobile data.
+    let f = fx();
+    let (s, l) = first_then_second(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.cut_plain_get_after(2000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    let j = wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    assert_eq!(j.done_bytes, 2000);
+    e.set_metered(true);
+    for agreed in [true, false] {
+        assert!(matches!(
+            e.resume_download(&id, agreed),
+            Err(EngineError::MeteredUpdate)
+        ));
+    }
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::NoInternet));
     assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
     // Back on Wi-Fi it finishes.
     e.set_metered(false);

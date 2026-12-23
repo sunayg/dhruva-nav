@@ -2009,6 +2009,7 @@ impl Engine {
         // are in `stale_staging` like any other.
         let downloads = Arc::new(crate::downloads::Downloads::open(
             &library_dirs,
+            &mut stale_staging,
             &cfg.data_dir,
             cfg.free_bytes_for_tests.unwrap_or(import::free_bytes),
             cfg.download_http_for_tests,
@@ -4981,6 +4982,12 @@ fn first_scan(
     // After the cleanup: the saved list never names a staging folder, but
     // the charts shown early should not sit beside a folder being deleted.
     let early = show_saved_list(&weak, &dirs, &options, &builtin_dir);
+    // Old editions and finished job folders recovery named at open: a
+    // whole edition may take a while, so it is deleted here, not in open.
+    let later = weak.upgrade().map(|i| i.downloads.take_later());
+    if let Some(later) = later {
+        crate::downloads::remove_later(later);
+    }
     let mut scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
     // Nothing changed since the list was saved, errors included: the

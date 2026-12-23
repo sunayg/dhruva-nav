@@ -61,10 +61,12 @@ const INSTALLING: &str = "Already installing";
 const INTERNAL_ERROR: &str = "Internal error";
 /// A job stopped inside its swap: the old edition was put back at start.
 const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
+/// "Check for updates" on a pack the source list no longer has.
+const NOT_LISTED: &str = "Not listed";
 /// The record source of a folder a download made starts with this.
 const DOWNLOAD_SOURCE: &str = "download:";
 
-/// A step of a job's commit, for the test hook that stops it there.
+/// A step of a job's commit, for the test hook.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStep {
@@ -74,13 +76,29 @@ pub enum CommitStep {
     PartMoved,
     /// The old edition was renamed to `.replaced-<id>`.
     OldMoved,
+    /// Just before the new edition is renamed into place.
+    MoveNew,
     /// The new edition was renamed into place.
     NewMoved,
+    /// Just before the old edition is renamed back after a failed move.
+    RestoreOld,
 }
 
-/// Test hook: called at each `CommitStep`; `true` stops the commit there.
+/// What the commit test hook asks for at a step.
 #[doc(hidden)]
-pub type CommitHook = Arc<dyn Fn(CommitStep) -> bool + Send + Sync>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAction {
+    Go,
+    /// Stop here and touch nothing more, as a kill would (`Saved`,
+    /// `PartMoved`, `OldMoved`, `NewMoved`).
+    Crash,
+    /// The rename about to run fails (`MoveNew`, `RestoreOld`).
+    Fail,
+}
+
+/// Test hook: called at each `CommitStep`.
+#[doc(hidden)]
+pub type CommitHook = Arc<dyn Fn(CommitStep) -> StepAction + Send + Sync>;
 
 /// What a pack needs, from one HEAD (and, for an archive, its header).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,8 +178,11 @@ pub struct PackUpdate {
     /// The server's file differs (ETag, Last-Modified or length) from the
     /// one installed.
     pub newer: bool,
-    /// The server's file size.
+    /// The server's file size (0 when `error` is set).
     pub length: u64,
+    /// Why this pack could not be checked: "Not listed" when the source
+    /// list no longer has it, else the server or network error.
+    pub error: Option<String>,
 }
 
 /// `job.json`: the HTTP record plus what the job needs to finish without
@@ -311,13 +332,20 @@ pub(crate) struct Downloads {
     commit_step: Option<CommitHook>,
     /// The app says the network is metered (mobile data).
     metered: AtomicBool,
+    /// Work folders recovery at open left for the first scan thread to
+    /// delete: each group in order, stopping at a folder that stays.
+    later: Mutex<Vec<Vec<PathBuf>>>,
 }
 
 impl Downloads {
     /// Read the paused jobs in the library folders. Runs in `open`, before
-    /// the first scan: one `read_dir` per folder and one small file per job.
+    /// the first scan: one `read_dir` per folder, one small file per job,
+    /// and renames only. A staging folder that must stay is taken out of
+    /// `stale` (the staging folders the first scan deletes); old editions
+    /// and job folders to delete wait for the first scan (`take_later`).
     pub(crate) fn open(
         libs: &[PathBuf],
+        stale: &mut Vec<PathBuf>,
         data_dir: &Path,
         free: fn(&Path) -> io::Result<u64>,
         local_http: bool,
@@ -325,9 +353,12 @@ impl Downloads {
         commit_step: Option<CommitHook>,
     ) -> Downloads {
         let mut jobs = Vec::new();
+        let mut keep = Vec::new();
+        let mut later = Vec::new();
         for lib in libs {
-            jobs.extend(recover(lib));
+            jobs.extend(recover(lib, &mut keep, &mut later));
         }
+        stale.retain(|p| !keep.contains(p));
         jobs.sort_by_key(Job::created_ms);
         Downloads {
             state: Mutex::new(State {
@@ -348,12 +379,33 @@ impl Downloads {
             before_commit,
             commit_step,
             metered: AtomicBool::new(false),
+            later: Mutex::new(later),
         }
+    }
+
+    /// The commit test hook's answer at `step`.
+    fn hook_at(&self, step: CommitStep) -> StepAction {
+        self.commit_step
+            .as_ref()
+            .map_or(StepAction::Go, |h| h(step))
     }
 
     /// The commit test hook says "stop here".
     fn crash_at(&self, step: CommitStep) -> bool {
-        self.commit_step.as_ref().is_some_and(|h| h(step))
+        self.hook_at(step) == StepAction::Crash
+    }
+
+    /// A rename, unless the commit test hook makes it fail at `step`.
+    fn rename(&self, step: CommitStep, from: &Path, to: &Path) -> io::Result<()> {
+        if self.hook_at(step) == StepAction::Fail {
+            return Err(io::Error::other("test hook: the rename fails"));
+        }
+        fs::rename(from, to)
+    }
+
+    /// Take the work folders recovery left to delete (see `remove_later`).
+    pub(crate) fn take_later(&self) -> Vec<Vec<PathBuf>> {
+        std::mem::take(&mut *lock(&self.later))
     }
 
     /// Stop the running job (it stays as it is on disk: paused at the next
@@ -450,6 +502,10 @@ impl Downloads {
             phase,
             JobPhase::Paused(_) | JobPhase::Failed(_) | JobPhase::Done
         );
+        if matches!(phase, JobPhase::Paused(_)) {
+            // Consent to mobile data ends when a job stops.
+            f.allow_metered = false;
+        }
         f.phase = phase;
         let _ = save(&j.dir, f);
         // The worker is done with a job that ended: from now on a cancel
@@ -608,8 +664,22 @@ fn single_name(f: &JobFile) -> String {
     format!("{}.mbtiles", f.pack.id)
 }
 
-/// The jobs in one library folder, as paused jobs.
-fn recover(lib: &Path) -> Vec<Job> {
+/// Delete the groups of work folders `Downloads::take_later` gave, each
+/// in order; a folder that cannot be deleted keeps the rest of its group
+/// (the next start tries again). For the first scan thread.
+pub(crate) fn remove_later(groups: Vec<Vec<PathBuf>>) {
+    for g in groups {
+        for p in g {
+            if !remove_dir(&p) {
+                break;
+            }
+        }
+    }
+}
+
+/// The jobs in one library folder, as paused jobs. `keep` gets staging
+/// folders that must not be deleted; `later` the folders to delete.
+fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -> Vec<Job> {
     let Ok(rd) = fs::read_dir(lib) else {
         return Vec::new();
     };
@@ -634,7 +704,7 @@ fn recover(lib: &Path) -> Vec<Job> {
         let file = read(JOB_FILE).or_else(|| read(JOB_TMP));
         let _ = fs::remove_file(dir.join(JOB_TMP));
         let file = file.map(|mut f| {
-            match recover_commit(lib, id, &dir, &f) {
+            match recover_commit(lib, id, &dir, &f, keep, later) {
                 Some(phase) => f.phase = phase,
                 // A failure stays a failure. Anything else waits for the
                 // user's tap. A job stopped in its commit before anything
@@ -642,7 +712,9 @@ fn recover(lib: &Path) -> Vec<Job> {
                 None if matches!(f.phase, JobPhase::Failed(_)) => {}
                 None => f.phase = JobPhase::Paused(PauseWhy::Restarted),
             }
-            if matches!(f.phase, JobPhase::Failed(_)) && dir.exists() {
+            // Consent to mobile data ends when a job stops.
+            f.allow_metered = false;
+            if matches!(f.phase, JobPhase::Failed(_)) {
                 let _ = save(&dir, &f);
             }
             f
@@ -664,58 +736,97 @@ fn recover(lib: &Path) -> Vec<Job> {
     jobs
 }
 
-/// Finish or roll back a job's commit that a kill stopped. Runs at open,
-/// before the first scan deletes staging folders, for every job (the
-/// saved phase may lag behind the folders):
+/// Finish or roll back a job's commit that a kill stopped. Runs at open
+/// for every job (the saved phase may lag behind the folders), and only
+/// renames: deleting waits for the first scan thread.
 ///
-/// - the pack folder's record names this job: the commit was done. The
-///   old edition, the staging and the job folder go; the job is `Done`.
-/// - the old edition is at `.replaced-<id>` and the pack folder is
-///   missing: the old edition is renamed back and the new one's staging
-///   goes; the job fails with `SWAP_ROLLED_BACK`, its archive kept.
-/// - else nothing moved into place: an MBTiles file already moved into
-///   staging goes back to the job folder (the archive stays whole).
+/// - First, an MBTiles file already moved into staging goes back to the
+///   job folder, so the archive stays whole. If it cannot, the staging
+///   folder is kept (`keep`).
+/// - The pack folder's record names this job: the commit was done. The
+///   old edition, then the job folder, are deleted later; the job is
+///   `Done`.
+/// - The old edition is at `.replaced-<id>` and the pack folder is
+///   missing: the old edition is renamed back; the job fails with
+///   `SWAP_ROLLED_BACK`, its archive kept.
+/// - Else nothing moved into place: the job is left as it was.
 ///
-/// Returns the job's new phase, or `None` to leave it as it was.
-fn recover_commit(lib: &Path, id: &str, dir: &Path, f: &JobFile) -> Option<JobPhase> {
+/// The staging folder is in the first scan's list already. Returns the
+/// job's new phase, or `None` to leave it as it was.
+fn recover_commit(
+    lib: &Path,
+    id: &str,
+    dir: &Path,
+    f: &JobFile,
+    keep: &mut Vec<PathBuf>,
+    later: &mut Vec<Vec<PathBuf>>,
+) -> Option<JobPhase> {
+    let staging = lib.join(format!("{STAGING_PREFIX}{id}"));
+    if f.source.archive == ArchiveKind::None {
+        let part = dir.join(PART_FILE);
+        let moved = staging.join(single_name(f));
+        if fs::symlink_metadata(&part).is_err() && moved.is_file() {
+            if fs::rename(&moved, &part).is_ok() {
+                sync_dir(dir);
+            } else {
+                keep.push(staging.clone());
+            }
+        }
+    }
     if !part_ok(&f.dest_name) || f.dest_name.starts_with('.') {
         return None;
     }
     let dest = lib.join(&f.dest_name);
     let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
-    let staging = lib.join(format!("{STAGING_PREFIX}{id}"));
-    let ours = import::read_record(&dest).and_then(|r| r.job).as_deref() == Some(id);
-    if ours {
+    if is_ours(&dest, id) {
         // The job folder goes last: while it is there, the next start
         // tries again.
-        if remove_dir(&replaced) && remove_dir(&staging) {
-            remove_dir(dir);
-        }
+        later.push(vec![replaced, dir.to_path_buf()]);
         return Some(JobPhase::Done);
     }
-    let mut phase = None;
+    // An `.replaced-<id>` beside a pack folder this job did not make is
+    // left alone: it may be the only copy of that edition.
     if fs::symlink_metadata(&replaced).is_ok() && fs::symlink_metadata(&dest).is_err() {
         if fs::rename(&replaced, &dest).is_err() {
             // Left as it is: the next start tries again.
             return None;
         }
         sync_dir(lib);
-        phase = Some(JobPhase::Failed(SWAP_ROLLED_BACK.into()));
+        return Some(JobPhase::Failed(SWAP_ROLLED_BACK.into()));
     }
-    // An `.replaced-<id>` beside a pack folder this job did not make is
-    // left alone: it may be the only copy of that edition.
-    if f.source.archive == ArchiveKind::None {
-        let part = dir.join(PART_FILE);
-        let moved = staging.join(single_name(f));
-        if fs::symlink_metadata(&part).is_err() && moved.is_file() {
-            let _ = fs::rename(&moved, &part);
-            sync_dir(dir);
+    None
+}
+
+/// The pack folder's record names job `id`: that job put it there.
+fn is_ours(dest: &Path, id: &str) -> bool {
+    import::read_record(dest).and_then(|r| r.job).as_deref() == Some(id)
+}
+
+/// An old edition left at `.replaced-<id>` by a failed move: renamed back
+/// when its pack folder is missing, deleted when this job's edition is in
+/// place. Never called from `open` (the delete may be long).
+fn put_back_old(inner: &Inner, lib: &Path, dest_name: &str, id: &str) {
+    if !part_ok(dest_name) || dest_name.starts_with('.') {
+        return;
+    }
+    let dest = lib.join(dest_name);
+    let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
+    if fs::symlink_metadata(&replaced).is_err() {
+        return;
+    }
+    let ours = inner.with_library_locked(|_| {
+        if fs::symlink_metadata(&dest).is_err() {
+            if fs::rename(&replaced, &dest).is_ok() {
+                sync_dir(lib);
+            }
+            false
+        } else {
+            is_ours(&dest, id)
         }
+    });
+    if ours {
+        remove_dir(&replaced);
     }
-    if phase.is_some() {
-        remove_dir(&staging);
-    }
-    phase
 }
 
 /// A sink that refuses to write more than `budget` bytes in all: the free
@@ -995,6 +1106,7 @@ impl Engine {
                 return Err(EngineError::InvalidInput("this download cannot run".into()));
             };
             f.phase = JobPhase::Paused(PauseWhy::User);
+            f.allow_metered = false;
             let _ = save(&j.dir, f);
             st.queue.retain(|q| q != job_id);
             d.emit_now(&self.inner, &mut st, job_id);
@@ -1027,10 +1139,14 @@ impl Engine {
                     ));
                 }
             }
-            if f.record.update_of.is_some() && (metered || metered_now) {
+            // An archive already whole needs no network.
+            let whole =
+                !f.needs_check && f.record.length > 0 && f.record.done_bytes >= f.record.length;
+            if f.record.update_of.is_some() && (metered || metered_now) && !whole {
                 return Err(EngineError::MeteredUpdate);
             }
-            f.allow_metered |= metered;
+            // Consent to mobile data holds until the job next stops.
+            f.allow_metered = metered;
             f.phase = JobPhase::Queued;
             let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
@@ -1069,6 +1185,9 @@ impl Engine {
             st.jobs.remove(i)
         };
         // Not the worker's job: no one else touches these folders.
+        if let Some(f) = &gone.file {
+            put_back_old(&self.inner, &gone.lib, &f.dest_name, &gone.id);
+        }
         remove_dir(&gone.staging());
         remove_dir(&gone.dir);
         let mut view = gone.view();
@@ -1108,21 +1227,33 @@ impl Engine {
         let d = &self.inner.downloads;
         let mut out = Vec::new();
         for p in self.installed_packs() {
+            let failed = |pack, why: String| PackUpdate {
+                pack,
+                newer: false,
+                length: 0,
+                error: Some(why),
+            };
             let Ok((_, pack)) = self.find_pack(&p.source_id, &p.pack_id) else {
+                out.push(failed(p, NOT_LISTED.into()));
                 continue;
             };
             let Some(rec) = import::read_record(&p.folder) else {
                 continue;
             };
-            let remote = d.client.head(&pack.url).map_err(net_error)?;
-            let newer = rec.etag != remote.etag
-                || rec.last_modified != remote.last_modified
-                || rec.length != Some(remote.length);
-            out.push(PackUpdate {
-                pack: p,
-                newer,
-                length: remote.length,
-            });
+            match d.client.head(&pack.url).map_err(net_error) {
+                Ok(remote) => {
+                    let newer = rec.etag != remote.etag
+                        || rec.last_modified != remote.last_modified
+                        || rec.length != Some(remote.length);
+                    out.push(PackUpdate {
+                        pack: p,
+                        newer,
+                        length: remote.length,
+                        error: None,
+                    });
+                }
+                Err(e) => out.push(failed(p, e.to_string())),
+            }
         }
         Ok(out)
     }
@@ -1595,6 +1726,8 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     }
     // The first scan does not hold `rescan`; a commit must not race it.
     inner.wait_first_scan();
+    // An old edition a failed try left aside goes back first.
+    put_back_old(inner, &run.lib, &f.dest_name, id);
     let dest = run.lib.join(&f.dest_name);
     let replaced = run.lib.join(format!("{REPLACED_PREFIX}{id}"));
     let started = Instant::now();
@@ -1720,9 +1853,11 @@ fn move_in(
             return Commit::Crashed;
         }
     }
-    if let Err(e) = fs::rename(staging, dest) {
-        if swap {
-            let _ = fs::rename(replaced, dest);
+    if let Err(e) = d.rename(CommitStep::MoveNew, staging, dest) {
+        // If this fails too, the old edition waits at `.replaced-<id>`:
+        // a retry, Discard or the next start puts it back.
+        if swap && d.rename(CommitStep::RestoreOld, replaced, dest).is_ok() {
+            sync_dir(lib);
         }
         undo_part();
         return Commit::Error(e);
