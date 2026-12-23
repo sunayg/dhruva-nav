@@ -135,6 +135,13 @@ def licence_files(pkg):
     return d, files
 
 
+def copyright_holders(pkg):
+    """The crate's authors from its Cargo.toml, e-mail addresses left out."""
+    names = [a.split("<")[0].strip() for a in pkg.get("authors") or []]
+    names = [n for n in names if n]
+    return ", ".join(names) if names else f"the {pkg['name']} authors"
+
+
 def licence_text(pkg):
     d, files = licence_files(pkg)
     parts = []
@@ -150,7 +157,12 @@ def licence_text(pkg):
     texts = []
     for i in ids:
         if i in FALLBACK:
-            texts.append(f"[{i}]\n{FALLBACK[i]}")
+            body = FALLBACK[i]
+            if i == "MIT":
+                # MIT's text starts with the copyright line; with no file
+                # to read it from, name the authors Cargo lists.
+                body = f"Copyright (c) {copyright_holders(pkg)}\n\n{body}"
+            texts.append(f"[{i}]\n{body}")
     if not texts:
         sys.exit(f"error: {pkg['name']} {pkg['version']} has no licence file "
                  f"and no fallback text for '{expr}'. Add one to {__file__}.")

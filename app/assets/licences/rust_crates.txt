@@ -6420,6 +6420,8 @@ crate: dart-sys 4.1.5
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Patrik Buhring, Mark Gutenberger
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -9508,6 +9510,8 @@ crate: flutter_rust_bridge 2.13.0
 licence: MIT
 ---
 [MIT]
+Copyright (c) the flutter_rust_bridge authors
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -9518,6 +9522,8 @@ crate: flutter_rust_bridge_macros 2.13.0
 licence: MIT
 ---
 [MIT]
+Copyright (c) the flutter_rust_bridge_macros authors
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -15716,6 +15722,8 @@ crate: i_key_sort 0.12.0
 licence: MIT
 ---
 [MIT]
+Copyright (c) Nail Sharipov
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -15726,6 +15734,8 @@ crate: i_overlay 9.4.0
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Nail Sharipov
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -18552,6 +18562,8 @@ crate: lyon_geom 1.0.20
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Nicolas Silva
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -18569,6 +18581,8 @@ crate: lyon_path 1.0.19
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Nicolas Silva
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -18586,6 +18600,8 @@ crate: lyon_tessellation 1.0.23
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Nicolas Silva
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -24967,6 +24983,8 @@ crate: rstar 0.14.0
 licence: MIT OR Apache-2.0
 ---
 [MIT]
+Copyright (c) Stefan Altmayer, The Georust Developers
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
