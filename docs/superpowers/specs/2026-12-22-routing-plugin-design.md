@@ -896,7 +896,7 @@ release; **After 1.0** means additive and not needed yet.
 | G2 | `fields-read` and `chart-query` permissions | Task 21 |
 | G3 | `fields-changed`: "The forecast has been updated" (§4.1); `chart-time`: the boat on the route | Task 21 |
 | G5 | The `fields` shape: quantities with units, datasets, publisher stamped by the engine | Task 22 |
-| G6 | `angle-rel-deg` (TWA), `height-m` (waves), `percent` (efficiency), `speed-ms` | Task 21 |
+| G6 | `angle-rel-deg` (TWA), `height-m` (waves), `percent` (efficiency), `speed-mps` (renamed from `speed-ms` in the stage 4 final review) | Task 21 |
 | G9 | `org.dhruva.routing` installed from a file, signed by a project key | Task 23 |
 | G13 | Testkit with fake fields and fake `chart-query` | Task 24 |
 
