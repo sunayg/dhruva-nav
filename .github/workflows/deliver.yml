@@ -223,16 +223,21 @@ jobs:
         if: inputs.build_aab
         run: |
           aab=build/app/outputs/bundle/release/app-release.aab
-          symbols=build/app/outputs/native-debug-symbols/release/native-debug-symbols.zip
           if [ -n "$BUILD_NUMBER" ]; then
             code=$BUILD_NUMBER
           else
             code=$(sed -n 's/^version: *[^+]*+\([0-9]*\).*/\1/p' pubspec.yaml)
           fi
-          ../scripts/check_aab.sh "$aab" "$code" "../dist/${{ steps.name.outputs.name }}.apk" "$symbols" "$BUNDLETOOL"
-          ls -l "$aab" "$symbols"
+          ../scripts/check_aab.sh "$aab" "$code" "../dist/${{ steps.name.outputs.name }}.apk" "$BUNDLETOOL"
           cp "$aab" "../dist/${{ steps.name.outputs.aab }}.aab"
-          cp "$symbols" "../dist/${{ steps.name.outputs.aab }}-native-debug-symbols.zip"
+          # Play reads the symbols from the bundle. A copy, laid out as
+          # Play's "Native debug symbols" upload wants (<abi>/<lib>.dbg),
+          # stays with the release.
+          meta="$RUNNER_TEMP/symbols"
+          unzip -q "$aab" 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/*' -d "$meta"
+          (cd "$meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols" &&
+            zip -qr "$GITHUB_WORKSPACE/dist/${{ steps.name.outputs.aab }}-native-debug-symbols.zip" .)
+          ls -l ../dist
       - uses: actions/upload-artifact@v4
         if: inputs.build_aab
         with:

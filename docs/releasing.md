@@ -60,9 +60,11 @@ holds 64-bit Android only: arm64-v8a (phones and tablets) and x86_64
 (Chromebooks and emulators). It is signed with the same release key as
 the APK.
 
-Upload `dhruva-<version>.aab` and `dhruva-<version>-native-debug-symbols.zip`
-(App bundle explorer, Downloads, Native debug symbols) with the release.
-The symbols let Play show crashes in the Rust engine with file and line.
+Upload `dhruva-<version>.aab`. It carries the native debug symbols, which
+let Play show crashes in the Rust engine with file and line; Play reads
+them from the bundle. `dhruva-<version>-native-debug-symbols.zip` is a
+copy of them, kept with the release, for uploading by hand in App bundle
+explorer if Play ever asks for them.
 
 **Once, before the first upload: keep our own key.** Play App Signing
 must use our release key, not one Google makes. Then APKs from GitHub and

@@ -26,7 +26,7 @@ fake_aab() { # name abi...
 
 refused_with() { # name message
   local out
-  if out=$("$here/check_aab.sh" "$work/$1.aab" 1 none none none 2>&1); then
+  if out=$("$here/check_aab.sh" "$work/$1.aab" 1 none none 2>&1); then
     echo "FAIL: $1 passed"
     fails=$((fails + 1))
   elif ! grep -q "$2" <<<"$out"; then

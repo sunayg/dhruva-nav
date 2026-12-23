@@ -4,7 +4,7 @@
 # Check an Android App Bundle before it goes to Google Play.
 #
 #   scripts/check_aab.sh <bundle.aab> <version code> <signed.apk> \
-#       <native-debug-symbols.zip> <bundletool.jar>
+#       <bundletool.jar>
 #
 # Fails, with a plain message, unless
 # - the bundle holds the 64-bit CPU types arm64-v8a and x86_64, each with
@@ -12,21 +12,22 @@
 # - its version code is the one given;
 # - it is signed, by the same key as the APK (which the APK check already
 #   holds to the release key, never the debug key);
-# - its native libraries are stripped, and the debug symbols zip has the
-#   Rust engine's symbols for both CPU types.
+# - its native libraries are stripped, and it carries the Rust engine's
+#   debug symbols (with line tables) for both CPU types in its metadata,
+#   where Google Play reads them.
 # Needs unzip, readelf, keytool, jarsigner, java and apksigner (from
 # $ANDROID_HOME/build-tools, or on the PATH).
 set -euo pipefail
 
-if [ $# -ne 5 ]; then
+if [ $# -ne 4 ]; then
   sed -n '4,7p' "$0" >&2
   exit 2
 fi
 aab=$1
 want_code=$2
 apk=$3
-symbols=$4
-bundletool=$5
+bundletool=$4
+meta=BUNDLE-METADATA/com.android.tools.build.debugsymbols
 abis=(arm64-v8a x86_64)
 libs=(libdhruva_bridge.so libflutter.so libapp.so)
 
@@ -69,15 +70,17 @@ done
 echo "Libraries are stripped."
 
 # 3. Debug symbols for the Rust engine, for both CPU types.
-symbol_files=$(unzip -Z1 "$symbols") || fail "Cannot read $symbols."
 for abi in "${abis[@]}"; do
-  grep -qx "$abi/libdhruva_bridge.so.dbg" <<<"$symbol_files" ||
-    fail "Symbols zip has no $abi/libdhruva_bridge.so.dbg."
-  unzip -q -o "$symbols" "$abi/libdhruva_bridge.so.dbg" -d "$work/sym"
-  sections=$(readelf -S "$work/sym/$abi/libdhruva_bridge.so.dbg" 2>&1) ||
-    fail "$abi/libdhruva_bridge.so.dbg is not a library: $sections"
+  dbg="$meta/$abi/libdhruva_bridge.so.dbg"
+  if ! grep -qx "$dbg" <<<"$aab_files"; then
+    grep '^BUNDLE-METADATA/' <<<"$aab_files" >&2 || true
+    fail "Bundle has no $dbg."
+  fi
+  unzip -q -o "$aab" "$dbg" -d "$work/sym"
+  sections=$(readelf -S "$work/sym/$dbg" 2>&1) ||
+    fail "$dbg is not a library: $sections"
   grep -q '\.debug_line' <<<"$sections" ||
-    fail "$abi/libdhruva_bridge.so.dbg has no line tables."
+    fail "$dbg has no line tables."
 done
 echo "Debug symbols: Rust engine for ${abis[*]}."
 
