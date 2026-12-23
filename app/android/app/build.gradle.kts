@@ -68,6 +68,12 @@ android {
             signingConfig = signingConfigs.getByName(
                 if (releaseKeystore != null) "release" else "debug",
             )
+            // Keep the native debug symbols, for Google Play's crash
+            // reports: the libraries in the app are stripped, and the
+            // symbols go to build/app/outputs/native-debug-symbols/ and
+            // into the App Bundle's metadata. The Rust engine is built
+            // with line tables for this (buildRust below).
+            ndk { debugSymbolLevel = "FULL" }
         }
     }
 }
@@ -109,6 +115,11 @@ val buildRust by tasks.registering(Exec::class) {
         environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
     }
     environment("PATH", "$cargoHome/bin:${System.getenv("PATH")}")
+    // File and line numbers in the native debug symbols. Gradle strips
+    // them from the library that ships, so the app does not grow. Set
+    // here, not in Cargo.toml, so the Linux build is unchanged.
+    environment("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only")
+    environment("CARGO_PROFILE_RELEASE_STRIP", "none")
     commandLine(
         listOf("cargo", "ndk") +
             rustAbis.flatMap { listOf("-t", it) } +
