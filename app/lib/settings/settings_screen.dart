@@ -15,6 +15,7 @@ import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
 import 'chart_import_controller.dart';
+import 'chart_import_screen.dart';
 import 'charts_list_screen.dart';
 import 'magnetic_section.dart';
 import 'settings_platform.dart';
@@ -32,10 +33,25 @@ const simulatorWhileArmed =
     'The anchor alarm is on. It will keep using the real GPS once it has '
     'a fix.';
 
-const _allFilesExplanation =
-    'Chart files are large and are read straight from where you keep them. '
-    'Android needs storage access for that ("All files access" on Android '
-    '11 and later). The next screen asks for it.';
+const uninstallLine =
+    'Uninstalling Dhruva deletes imported charts. Keep your originals.';
+
+/// The system picker URI for a v0.1.0 chart folder, so the picker opens
+/// there (best effort: null for a path it cannot place).
+String? oldFolderPickerUri(String path) {
+  const prefixes = ['/storage/emulated/0/', '/sdcard/'];
+  String? doc;
+  for (final p in prefixes) {
+    if (path.startsWith(p)) doc = 'primary:${path.substring(p.length)}';
+  }
+  final m = RegExp(r'^/storage/([^/]+)/(.+)$').firstMatch(path);
+  if (doc == null && m != null && m[1] != 'emulated' && m[1] != 'self') {
+    doc = '${m[1]}:${m[2]}';
+  }
+  if (doc == null) return null;
+  return 'content://com.android.externalstorage.documents/document/'
+      '${Uri.encodeComponent(doc)}';
+}
 
 /// Chart folders, chart groups, chart detail, the chart list, Boat GPS,
 /// simulator, colour mode and About.
@@ -117,6 +133,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _chartCount = 0;
   StreamSubscription<EngineEventDto>? _sub;
 
+  /// Android: the imported sets, and where a USB copy goes.
+  List<LibrarySetDto> _sets = const [];
+  String? _libraryDir;
+  ChartImportState? _lastImportState;
+
+  /// Android: the Charts folder and imports instead of "Add folder".
+  bool get _android => _platform.isAndroid && widget.chartImport != null;
+
   @override
   void initState() {
     super.initState();
@@ -128,6 +152,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _errors = _api.chartErrors();
         _chartCount = _countCharts();
       });
+      if (_android) unawaited(_loadSets());
     });
     _dirs = _api.chartDirs();
     _errors = _api.chartErrors();
@@ -147,6 +172,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } on BridgeError {
       _boat = false;
     }
+    if (_android) {
+      final c = widget.chartImport!;
+      _lastImportState = c.state;
+      c.addListener(_importChanged);
+      unawaited(_loadSets());
+      unawaited(_loadLibraryDir());
+    }
+  }
+
+  void _importChanged() {
+    if (!mounted) return;
+    final now = widget.chartImport!.state;
+    final done =
+        now == ChartImportState.done &&
+        _lastImportState != ChartImportState.done;
+    _lastImportState = now;
+    setState(() {});
+    if (done) unawaited(_loadSets());
+  }
+
+  Future<void> _loadSets() async {
+    try {
+      final sets = await _api.librarySets();
+      if (mounted) {
+        setState(() {
+          _sets = sets;
+          _errors = _api.chartErrors();
+          _chartCount = _countCharts();
+        });
+      }
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _folderError = _say(e));
+    }
+  }
+
+  Future<void> _loadLibraryDir() async {
+    try {
+      final dirs = await widget.chartImport!.platform.libraryDirs();
+      if (mounted && dirs.isNotEmpty) setState(() => _libraryDir = dirs.first);
+    } catch (e) {
+      debugPrint('Dhruva: no Charts folder: $e');
+    }
   }
 
   int _countCharts() =>
@@ -157,6 +224,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    if (_android) widget.chartImport!.removeListener(_importChanged);
     _ownBearings.dispose();
     _pathController.dispose();
     _speed.dispose();
@@ -172,25 +240,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _addFolder() async {
     setState(() => _folderError = null);
     final platform = _platform;
-    if (platform.needsAllFilesAccess && !await platform.hasAllFilesAccess()) {
-      if (!mounted) return;
-      final go = await _confirm(
-        title: 'All files access',
-        body: _allFilesExplanation,
-        okKey: const Key('allFilesContinue'),
-        okLabel: 'Continue',
-      );
-      if (!go || !mounted) return;
-      if (!await platform.requestAllFilesAccess()) {
-        if (!mounted) return;
-        setState(
-          () => _folderError =
-              'Without "All files access" the charts cannot be read. Turn '
-              'it on for Dhruva in the Android settings, then try again.',
-        );
-        return;
-      }
-    }
     String? picked;
     try {
       picked = await platform.pickDirectory();
@@ -205,16 +254,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     if (!mounted) return;
-    if (picked == null) {
-      if (platform.needsAllFilesAccess) {
-        setState(
-          () => _folderError =
-              'No folder was chosen. A folder on an SD card or USB drive '
-              'may not be readable this way: use "Type a path instead".',
-        );
-      }
-      return;
-    }
+    if (picked == null) return;
     await _addPath(picked);
   }
 
@@ -279,6 +319,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) setState(() => _scanning = false);
     }
   }
+
+  Future<void> _startImport(ChartImportRequest request) =>
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute<void>(
+              builder: (_) => ChartImportCheckScreen(
+                api: _api,
+                controller: widget.chartImport!,
+                request: request,
+              ),
+            ),
+          )
+          .then((_) {
+            if (mounted) unawaited(_loadSets());
+          });
+
+  Future<void> _showImport() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) =>
+          ChartImportProgressScreen(api: _api, controller: widget.chartImport!),
+    ),
+  );
+
+  /// Asks first: the copy in the Charts folder goes; the originals stay.
+  Future<void> _removeSet(LibrarySetDto set) async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Remove ${set.name}?',
+      body:
+          'This frees ${formatBytes(set.bytes.toInt())} on this device. '
+          'Your originals are not touched. You can import them again.',
+      confirmLabel: 'Remove',
+    );
+    if (!ok || !mounted) return;
+    try {
+      await _api.removeLibrarySet(set.path);
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _folderError = _say(e));
+      return;
+    }
+    await _loadSets();
+  }
+
+  /// A saved v0.1.0 folder the app can no longer read: drop it from the
+  /// saved list. Nothing is deleted on disk.
+  Future<void> _forgetFolder(String dir) => _applyDirs([
+    for (final d in _dirs)
+      if (d != dir) d,
+  ]);
 
   // ---- Chart groups, detail and list ----
 
@@ -414,7 +503,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           Text('Chart folders', style: heading),
           const SizedBox(height: 8),
-          ..._folders(theme),
+          ..._android ? _androidFolders(theme) : _folders(theme),
           const SizedBox(height: 32),
           Text('Chart groups', style: heading),
           const SizedBox(height: 8),
@@ -542,7 +631,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
 
   List<Widget> _folders(ThemeData theme) {
-    final count = _chartCount;
     return [
       if (_dirs.isEmpty)
         Padding(
@@ -619,6 +707,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ],
       const SizedBox(height: 16),
+      ..._scanSummary(theme),
+    ];
+  }
+
+  List<Widget> _scanSummary(
+    ThemeData theme, {
+    bool Function(ChartErrorDto)? hide,
+  }) {
+    final count = _chartCount;
+    final errors = [
+      for (final e in _errors)
+        if (hide == null || !hide(e)) e,
+    ];
+    return [
       if (_scanning)
         Text('Reading charts…', style: theme.textTheme.titleLarge)
       else ...[
@@ -627,17 +729,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           key: const Key('chartCount'),
           style: theme.textTheme.titleLarge,
         ),
-        if (_errors.isNotEmpty) ...[
+        if (errors.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(
-            _errors.length == 1
+            errors.length == 1
                 ? '1 file failed'
-                : '${_errors.length} files failed',
+                : '${errors.length} files failed',
             style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w800,
             ),
           ),
-          for (final e in _errors)
+          for (final e in errors)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Column(
@@ -650,6 +752,186 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
         ],
       ],
+    ];
+  }
+
+  static bool _noAccess(ChartErrorDto e) =>
+      e.message.startsWith('No access to');
+
+  Widget _smallButton({
+    required Key key,
+    required String label,
+    required VoidCallback? onPressed,
+    bool filled = false,
+  }) {
+    final size = DhruvaSizes.of(context);
+    final style = ButtonStyle(
+      minimumSize: WidgetStatePropertyAll(Size(size.button, size.button)),
+    );
+    return filled
+        ? FilledButton(
+            key: key,
+            style: style,
+            onPressed: onPressed,
+            child: Text(label),
+          )
+        : OutlinedButton(
+            key: key,
+            style: style,
+            onPressed: onPressed,
+            child: Text(label),
+          );
+  }
+
+  List<Widget> _androidFolders(ThemeData theme) {
+    final c = widget.chartImport!;
+    final noAccess = {
+      for (final e in _errors)
+        if (_noAccess(e)) e.path,
+    };
+    final others = [
+      for (final d in _dirs)
+        if (!noAccess.contains(d)) d,
+    ];
+    final old = [
+      for (final d in _dirs)
+        if (noAccess.contains(d)) d,
+    ];
+    final progress = switch (c.state) {
+      ChartImportState.copying =>
+        'Importing ${c.sourceName ?? 'files'}: '
+            '${(c.fraction * 100).floor()}%. Tap to see it.',
+      ChartImportState.done => 'Import finished. Tap to see it.',
+      ChartImportState.failed => 'Import stopped. Tap to see why.',
+      ChartImportState.cancelled => 'Import cancelled. Tap to see it.',
+      _ => null,
+    };
+    final size = DhruvaSizes.of(context);
+    Widget row(List<Widget> children) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+    Widget buttons(List<Widget> bs) => Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(spacing: 8, runSpacing: 8, children: bs),
+    );
+    return [
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          _smallButton(
+            key: const Key('importFolderButton'),
+            label: 'Import a folder',
+            filled: true,
+            onPressed: () => _startImport(const ImportFolder()),
+          ),
+          _smallButton(
+            key: const Key('importFilesButton'),
+            label: 'Import files',
+            onPressed: () => _startImport(const ImportFiles()),
+          ),
+        ],
+      ),
+      if (progress != null)
+        InkWell(
+          key: const Key('importProgressLine'),
+          onTap: _showImport,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: size.tile),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(progress, style: theme.textTheme.titleMedium),
+            ),
+          ),
+        ),
+      const SizedBox(height: 8),
+      if (_sets.isEmpty && old.isEmpty && others.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            'No chart folders yet.',
+            style: theme.textTheme.bodyLarge,
+          ),
+        ),
+      for (var i = 0; i < _sets.length; i++)
+        row([
+          Text(_sets[i].name, style: theme.textTheme.titleMedium),
+          Text(
+            formatBytes(_sets[i].bytes.toInt()),
+            style: theme.textTheme.bodyLarge,
+          ),
+          buttons([
+            if (_sets[i].source != null)
+              _smallButton(
+                key: Key('updateSet$i'),
+                label: 'Update',
+                onPressed: () => _startImport(UpdateSet(_sets[i])),
+              ),
+            _smallButton(
+              key: Key('removeSet$i'),
+              label: 'Remove',
+              onPressed: () => _removeSet(_sets[i]),
+            ),
+          ]),
+        ]),
+      for (var i = 0; i < old.length; i++)
+        row([
+          Text('No access to ${old[i]}', style: theme.textTheme.titleMedium),
+          buttons([
+            _smallButton(
+              key: Key('importOldFolder$i'),
+              label: 'Import',
+              onPressed: () => _startImport(
+                ImportFolder(initialUri: oldFolderPickerUri(old[i])),
+              ),
+            ),
+            _smallButton(
+              key: Key('removeOldFolder$i'),
+              label: 'Remove',
+              onPressed: _scanning ? null : () => _forgetFolder(old[i]),
+            ),
+          ]),
+        ]),
+      for (var i = 0; i < others.length; i++)
+        row([
+          Text(others[i], style: theme.textTheme.titleMedium),
+          buttons([
+            _smallButton(
+              key: Key('removeFolder$i'),
+              label: 'Remove',
+              onPressed: _scanning ? null : () => _forgetFolder(others[i]),
+            ),
+          ]),
+        ]),
+      if (_folderError != null)
+        _notice(theme, _folderError!, key: const Key('folderError')),
+      const SizedBox(height: 16),
+      Text(
+        _libraryDir == null
+            ? 'To add charts by USB, copy them into the Charts folder of '
+                  'Dhruva, then rescan.'
+            : 'To add charts by USB, copy them into $_libraryDir, then '
+                  'rescan.',
+        key: const Key('usbLine'),
+        style: theme.textTheme.bodyLarge,
+      ),
+      const SizedBox(height: 8),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: _smallButton(
+          key: const Key('rescanButton'),
+          label: 'Rescan charts',
+          onPressed: _scanning ? null : () => _applyDirs(_dirs),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Text(uninstallLine, style: theme.textTheme.bodyLarge),
+      const SizedBox(height: 16),
+      ..._scanSummary(theme, hide: _noAccess),
     ];
   }
 

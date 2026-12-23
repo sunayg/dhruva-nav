@@ -14,9 +14,7 @@ class FakeSettingsPlatform implements SettingsPlatform {
   List<String>? pickedFiles;
 
   @override
-  bool needsAllFilesAccess = false;
-  bool allFilesGranted = false;
-  bool grantOnRequest = true;
+  bool isAndroid = false;
   final calls = <String>[];
 
   @override
@@ -41,16 +39,6 @@ class FakeSettingsPlatform implements SettingsPlatform {
     calls.add('pickFiles');
     if (pickerMissing) throw const PickerUnavailable('no portal');
     return pickedFiles;
-  }
-
-  @override
-  Future<bool> hasAllFilesAccess() async => allFilesGranted;
-
-  @override
-  Future<bool> requestAllFilesAccess() async {
-    calls.add('request');
-    allFilesGranted = grantOnRequest;
-    return allFilesGranted;
   }
 
   @override

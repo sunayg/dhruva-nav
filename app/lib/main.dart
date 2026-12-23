@@ -19,7 +19,6 @@ import 'settings/chart_import_controller.dart';
 import 'settings/chart_import_platform.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
-import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
@@ -97,10 +96,9 @@ typedef _Started = ({
 Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
   final dataDir = (await getApplicationSupportDirectory()).path;
-  // Android before all-files access: a chart folder may look empty.
-  final files = DefaultSettingsPlatform();
-  final storageLimited =
-      files.needsAllFilesAccess && !await files.hasAllFilesAccess();
+  // Android reads charts only from its own Charts folders: a saved folder
+  // outside them may look empty, and the scan says so.
+  final storageLimited = Platform.isAndroid;
   // Android: the app's own Charts folders, where imports go.
   final importPlatform = DefaultChartImportPlatform();
   var libraryDirs = const <String>[];

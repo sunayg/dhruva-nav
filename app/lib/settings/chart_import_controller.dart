@@ -35,7 +35,10 @@ sealed class ChartImportRequest {
 
 /// A new folder, picked now.
 class ImportFolder extends ChartImportRequest {
-  const ImportFolder();
+  const ImportFolder({this.initialUri});
+
+  /// Where the picker opens, e.g. a v0.1.0 chart folder (best effort).
+  final String? initialUri;
 }
 
 /// Single files, picked now.
@@ -214,8 +217,8 @@ class ChartImportController extends ChangeNotifier {
           _sourceName = null;
           _treeUri = null;
           _picked = files;
-        case ImportFolder():
-          final tree = await platform.pickTree();
+        case ImportFolder(:final initialUri):
+          final tree = await platform.pickTree(initialUri: initialUri);
           if (tree == null) return _backedOut(mine);
           _root = dirs.first;
           _sourceName = tree.name;
