@@ -1966,18 +1966,6 @@ mod groups {
         }
     }
 
-    /// Every row of the settings table, in key order.
-    fn stored_settings(f: &Fixture) -> Vec<(String, String)> {
-        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
-        let mut st = db
-            .prepare("SELECT key, value FROM settings ORDER BY key")
-            .unwrap();
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect()
-    }
-
     /// Make the pack in `dir` an overlay pack.
     fn make_overlay(dir: &Path) {
         Connection::open(dir.join("pack.mbtiles"))
@@ -1986,43 +1974,210 @@ mod groups {
             .unwrap();
     }
 
+    /// The state of the chart at `path` in "Charts here" at the world view.
+    fn state_of(e: &Engine, path: &Path) -> ChartHereState {
+        e.charts_here(view_at(here(), 0))
+            .into_iter()
+            .find(|c| c.info.path == path)
+            .unwrap()
+            .state
+    }
+
     #[test]
-    fn switched_off_chart_not_drawn_not_saved_back_after_restart() {
+    fn everything_starts_on_and_a_switch_is_saved() {
         let f = fixture();
         let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let top;
+        let other;
         {
             let e = open_fx(&f);
-            let before = stored_settings(&f);
-            let top = centre_pixel(&e);
-            // Switch off the pack that is drawn on top: the other shows.
-            let (off, other) = if top == RED { (&pa, GREEN) } else { (&pb, RED) };
+            assert!(!e.any_chart_switched());
+            assert_eq!(state_of(&e, &pa), ChartHereState::On);
+            assert_eq!(state_of(&e, &pb), ChartHereState::On);
+            top = centre_pixel(&e);
+            // Switch off the pack drawn on top: the other shows.
+            let off;
+            (off, other) = if top == RED { (&pa, GREEN) } else { (&pb, RED) };
             let rx = e.subscribe();
             e.set_chart_on(off, false, here()).unwrap();
             assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
             assert_eq!(centre_pixel(&e), other);
-            // Not a Settings hide, and nothing written for it.
+            assert_eq!(state_of(&e, off), ChartHereState::Off);
+            assert!(e.any_chart_switched());
+            // Not a Settings hide.
             assert!(e.hidden_charts().is_empty());
-            assert_eq!(stored_settings(&f), before);
         }
-        // After a restart both are on again.
+        // After a restart it is still off.
+        let e = open_fx(&f);
+        assert_eq!(centre_pixel(&e), other);
+        assert!(e.any_chart_switched());
+        let off = if top == RED { &pa } else { &pb };
+        e.set_chart_on(off, true, here()).unwrap();
+        drop(e);
+        let e = open_fx(&f);
+        assert_eq!(centre_pixel(&e), top);
+        assert!(!e.any_chart_switched());
+    }
+
+    #[test]
+    fn folder_switch_turns_its_charts_off_and_on_saved() {
+        let f = fixture();
+        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        {
+            let e = open_fx(&f);
+            e.set_folder_on(&f.a, false, here()).unwrap();
+            assert_eq!(state_of(&e, &pa), ChartHereState::Off);
+            assert_eq!(state_of(&e, &pb), ChartHereState::OnlyChartHere);
+            assert_eq!(centre_pixel(&e), GREEN);
+        }
+        let e = open_fx(&f);
+        assert_eq!(state_of(&e, &pa), ChartHereState::Off);
+        assert_eq!(centre_pixel(&e), GREEN);
+        // The only charts on here are B's: its folder cannot go off.
+        let err = e.set_folder_on(&f.b, false, here()).unwrap_err();
+        assert!(
+            matches!(&err, EngineError::InvalidInput(m) if m == "only chart here"),
+            "{err:?}"
+        );
+        // Away from every chart the rule does not apply.
+        e.set_folder_on(&f.b, false, nowhere()).unwrap();
+        e.set_folder_on(&f.b, true, nowhere()).unwrap();
+        // On again: every chart in it.
+        e.set_folder_on(&f.a, true, here()).unwrap();
+        assert_eq!(state_of(&e, &pa), ChartHereState::On);
+        // A folder with no chart is refused.
+        assert!(matches!(
+            e.set_folder_on(&f.dir.path().join("nope"), false, here()),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn charts_here_gives_folder_and_on_top() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let e = open_fx(&f);
+        let list = e.charts_here(view_at(here(), 0));
+        let a = list
+            .iter()
+            .find(|c| c.info.path == f.a.join("pack.mbtiles"))
+            .unwrap();
+        let b = list
+            .iter()
+            .find(|c| c.info.path == f.b.join("pack.mbtiles"))
+            .unwrap();
+        assert_eq!(a.folder, f.a);
+        assert_eq!(a.folder_name, "a");
+        assert!(!a.on_top);
+        assert_eq!(b.folder, f.b);
+        assert!(b.on_top);
+    }
+
+    #[test]
+    fn folder_rename_is_saved_and_names_its_auto_group() {
+        let f = fixture();
+        let a_group = |e: &Engine| {
+            e.list_auto_chart_groups()
+                .into_iter()
+                .find(|g| g.id == auto_id(&f.a))
+                .unwrap()
+                .name
+        };
+        {
+            let e = open_fx(&f);
+            e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
+            let rx = e.subscribe();
+            e.rename_chart_folder(&f.a, "  Harbour charts ").unwrap();
+            assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+            let a = e
+                .charts_here(view_at(here(), 0))
+                .into_iter()
+                .find(|c| c.folder == f.a)
+                .unwrap();
+            assert_eq!(a.folder_name, "Harbour charts");
+            assert_eq!(a_group(&e), "Harbour charts");
+        }
+        let e = open_fx(&f);
+        assert_eq!(a_group(&e), "Harbour charts");
+        // An empty name goes back to the folder's own.
+        e.rename_chart_folder(&f.a, " ").unwrap();
+        assert_eq!(a_group(&e), "a");
+        drop(e);
+        let e = open_fx(&f);
+        assert_eq!(a_group(&e), "a");
+    }
+
+    #[test]
+    fn active_auto_group_keeps_its_new_name_after_restart() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            e.rename_chart_folder(&f.a, "Harbour").unwrap();
+            e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
+        }
+        // Before the first scan the active group is built from its folder.
+        let e = open(config(f.dir.path(), &f.clock));
+        let _ = e.set_chart_dirs(vec![f.charts.clone()]);
+        let g = e
+            .list_auto_chart_groups()
+            .into_iter()
+            .find(|g| g.id == auto_id(&f.a))
+            .unwrap();
+        assert_eq!(g.name, "Harbour");
+    }
+
+    #[test]
+    fn switch_that_cannot_be_saved_changes_nothing() {
+        let f = fixture();
+        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let e = open_fx(&f);
+        let before = centre_pixel(&e);
+        let rx = e.subscribe();
+        e.fail_store_writes(true);
+        assert!(e.set_chart_on(&pa, false, here()).is_err());
+        assert!(e.set_chart_on(&pb, false, here()).is_err());
+        assert!(e.set_folder_on(&f.a, false, here()).is_err());
+        assert!(e.rename_chart_folder(&f.a, "X").is_err());
+        assert_eq!(centre_pixel(&e), before);
+        assert_eq!(state_of(&e, &pa), ChartHereState::On);
+        assert!(!e.any_chart_switched());
+        assert!(drain(&rx).is_empty());
+        e.fail_store_writes(false);
+        e.set_folder_on(&f.a, false, here()).unwrap();
+        e.fail_store_writes(true);
+        assert!(e.set_folder_on(&f.a, true, here()).is_err());
+        assert_eq!(state_of(&e, &pa), ChartHereState::Off);
+    }
+
+    #[test]
+    fn unreadable_saved_switches_fall_back_to_on() {
+        let f = fixture();
+        {
+            let e = open_fx(&f);
+            e.set_chart_on(&f.a.join("pack.mbtiles"), false, here())
+                .unwrap();
+            e.rename_chart_folder(&f.a, "Harbour").unwrap();
+        }
+        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        for key in ["charts_off", "chart_folder_names"] {
+            let n = db
+                .execute(
+                    "UPDATE settings SET value = 'not json' WHERE key = ?1",
+                    [key],
+                )
+                .unwrap();
+            assert_eq!(n, 1, "{key} is saved");
+        }
+        drop(db);
         let e = open_fx(&f);
         assert!(!e.any_chart_switched());
-        let states: Vec<_> = e
-            .charts_here(view_at(here(), 0))
+        assert_eq!(state_of(&e, &f.a.join("pack.mbtiles")), ChartHereState::On);
+        let a = e
+            .list_auto_chart_groups()
             .into_iter()
-            .map(|c| c.state)
-            .collect();
-        assert_eq!(states.len(), 2, "{states:?}");
-        assert!(
-            states.iter().all(|s| *s == ChartHereState::On),
-            "{states:?}"
-        );
-        // Hiding B in Settings leaves A: it draws again, so it was never saved off.
-        e.set_chart_hidden(&pb, true).unwrap();
-        assert_eq!(centre_pixel(&e), RED);
-        e.set_chart_hidden(&pb, false).unwrap();
-        e.set_chart_hidden(&pa, true).unwrap();
-        assert_eq!(centre_pixel(&e), GREEN);
+            .find(|g| g.id == auto_id(&f.a))
+            .unwrap();
+        assert_eq!(a.name, "a");
     }
 
     #[test]
@@ -2041,9 +2196,7 @@ mod groups {
         );
         assert_eq!(centre_pixel(&e), drawn);
         assert!(drain(&rx).is_empty());
-        let here_now = e.charts_here(view_at(here(), 0));
-        let b = here_now.iter().find(|c| c.info.path == pb).unwrap();
-        assert_eq!(b.state, ChartHereState::OnlyChartHere);
+        assert_eq!(state_of(&e, &pb), ChartHereState::OnlyChartHere);
         // Away from every chart the rule does not apply.
         e.set_chart_on(&pb, false, nowhere()).unwrap();
         // An unknown path is refused too.
@@ -2058,33 +2211,11 @@ mod groups {
     }
 
     #[test]
-    fn switch_all_back_on_clears_and_any_chart_switched_reports() {
-        let f = fixture();
-        let e = open_fx(&f);
-        let pa = f.a.join("pack.mbtiles");
-        assert!(!e.any_chart_switched());
-        e.set_chart_on(&pa, false, here()).unwrap();
-        assert!(e.any_chart_switched());
-        let rx = e.subscribe();
-        e.switch_all_back_on();
-        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-        assert!(!e.any_chart_switched());
-        // Switching back on one by one also clears it.
-        e.set_chart_on(&pa, false, here()).unwrap();
-        e.set_chart_on(&pa, true, here()).unwrap();
-        assert!(!e.any_chart_switched());
-        // Charts hidden in Settings are not a session switch.
-        e.set_chart_hidden(&pa, true).unwrap();
-        assert!(!e.any_chart_switched());
-    }
-
-    #[test]
-    fn overlay_pack_on_at_start_and_switch_off_is_saved() {
+    fn on_top_pack_starts_on_and_counts_as_a_chart() {
         let f = fixture();
         make_overlay(&f.b);
-        let po = f.b.join("pack.mbtiles");
+        let (pa, po) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
         let e = open_fx(&f);
-        // A pack the user added shows: drawn over the charts.
         assert!(e.overlay_packs_on());
         let overlay_px = |e: &Engine| {
             e.render_overlay_tile(0, 0, 0, ColourMode::Day)
@@ -2098,101 +2229,22 @@ mod groups {
                 })
         };
         assert_eq!(overlay_px(&e), Some(GREEN));
-        // The chart tile has only A.
+        // Drawn on top, not in the chart tile.
         assert_eq!(centre_pixel(&e), RED);
-        let state = |e: &Engine| {
-            e.charts_here(view_at(here(), 0))
-                .into_iter()
-                .find(|c| c.info.path == po)
-                .unwrap()
-                .state
-        };
-        assert_eq!(state(&e), ChartHereState::On);
-        // Switched off: not drawn, listed as off, and saved.
+        // A counts as a chart beside it: either may go off, not both.
+        e.set_chart_on(&pa, false, here()).unwrap();
+        assert!(matches!(
+            e.set_chart_on(&po, false, here()),
+            Err(EngineError::InvalidInput(_))
+        ));
+        e.set_chart_on(&pa, true, here()).unwrap();
         e.set_chart_on(&po, false, here()).unwrap();
         assert!(!e.overlay_packs_on());
         assert_eq!(overlay_px(&e), None);
-        assert_eq!(state(&e), ChartHereState::OverlayOff);
-        // Not a Settings hide, and not a session switch.
-        assert!(e.hidden_charts().is_empty());
-        assert!(!e.any_chart_switched());
-        // "Switch all back on" is for session switches: overlays stay.
-        e.switch_all_back_on();
-        assert!(!e.overlay_packs_on());
-        // An overlay is not a chart under the centre: with it on, A is
-        // still the only chart here and cannot go off.
-        e.set_chart_on(&po, true, here()).unwrap();
-        let pa = f.a.join("pack.mbtiles");
-        assert!(matches!(
-            e.set_chart_on(&pa, false, here()),
-            Err(EngineError::InvalidInput(_))
-        ));
-        // Off, then a restart: still off.
-        e.set_chart_on(&po, false, here()).unwrap();
+        assert_eq!(state_of(&e, &po), ChartHereState::Off);
         drop(e);
         let e = open_fx(&f);
         assert!(!e.overlay_packs_on());
-        assert_eq!(state(&e), ChartHereState::OverlayOff);
-        // On again, then a restart: on.
-        e.set_chart_on(&po, true, here()).unwrap();
-        drop(e);
-        let e = open_fx(&f);
-        assert!(e.overlay_packs_on());
-        assert_eq!(overlay_px(&e), Some(GREEN));
-    }
-
-    #[test]
-    fn overlay_switch_that_cannot_be_saved_changes_nothing() {
-        let f = fixture();
-        make_overlay(&f.b);
-        let po = f.b.join("pack.mbtiles");
-        let e = open_fx(&f);
-        let rx = e.subscribe();
-        e.fail_store_writes(true);
-        assert!(e.set_chart_on(&po, false, here()).is_err());
-        assert!(e.overlay_packs_on(), "switched off though not saved");
-        assert!(drain(&rx).is_empty());
-        e.fail_store_writes(false);
-        e.set_chart_on(&po, false, here()).unwrap();
-        e.fail_store_writes(true);
-        assert!(e.show_overlay_packs(std::slice::from_ref(&po)).is_err());
-        assert!(!e.overlay_packs_on(), "shown though not saved");
-    }
-
-    #[test]
-    fn unreadable_saved_overlay_switch_falls_back_to_on() {
-        let f = fixture();
-        make_overlay(&f.b);
-        {
-            let e = open_fx(&f);
-            e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
-                .unwrap();
-        }
-        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
-        let n = db
-            .execute(
-                "UPDATE settings SET value = 'not json' WHERE key = 'overlay_packs_off'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(n, 1, "the switch is saved as overlay_packs_off");
-        drop(db);
-        let e = open_fx(&f);
-        assert!(e.overlay_packs_on());
-    }
-
-    #[test]
-    fn switched_off_pack_not_drawn_and_back_on() {
-        let f = fixture();
-        let e = open_fx(&f);
-        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
-        // Two equal packs: whichever draws on top is the one to switch off.
-        let top = centre_pixel(&e);
-        let (off, other) = if top == RED { (&pa, GREEN) } else { (&pb, RED) };
-        e.set_chart_on(off, false, here()).unwrap();
-        assert_eq!(centre_pixel(&e), other);
-        e.switch_all_back_on();
-        assert_eq!(centre_pixel(&e), top);
     }
 
     #[test]
@@ -2205,29 +2257,25 @@ mod groups {
         e.set_chart_on(&pa, false, here()).unwrap();
         assert!(!e.group_covers(Some("ga"), here()));
         assert!(e.group_covers(None, here()));
-        e.switch_all_back_on();
+        e.set_chart_on(&pa, true, here()).unwrap();
         assert!(e.group_covers(Some("ga"), here()));
     }
 
     #[test]
-    fn group_covers_counts_overlay_packs_that_are_on() {
+    fn group_covers_counts_on_top_packs() {
         let f = fixture();
         make_overlay(&f.b);
         let e = open_fx(&f);
-        let po = f.b.join("pack.mbtiles");
         e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
-        // The group holds only an overlay pack, and it shows.
         assert!(e.group_covers(Some("gb"), here()));
-        e.set_chart_on(&po, false, here()).unwrap();
+        e.set_folder_on(&f.b, false, nowhere()).unwrap();
         assert!(!e.group_covers(Some("gb"), here()));
-        // All charts still has the normal pack.
-        assert!(e.group_covers(None, here()));
     }
 
     // Why the map is empty (`view_coverage`).
 
     #[test]
-    fn view_coverage_shown_nothing_and_overlays_off() {
+    fn view_coverage_shown_nothing_and_off() {
         let f = fixture();
         make_overlay(&f.b);
         let e = open_fx(&f);
@@ -2236,55 +2284,36 @@ mod groups {
         e.set_active_chart_group(Some("gb")).unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
         assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
-        e.set_chart_on(&po, false, here()).unwrap();
+        e.rename_chart_folder(&f.b, "Satellite").unwrap();
+        e.set_chart_on(&po, false, nowhere()).unwrap();
         assert_eq!(
             e.view_coverage(here(), 0),
-            ViewCoverage::OverlaysOff(vec![po.clone()])
+            ViewCoverage::Off {
+                folders: vec![(f.b.clone(), "Satellite".to_string())]
+            }
         );
         assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
-        // Hidden in Settings is a choice "Show them" does not undo.
+        // Hidden in Settings is not "switched off".
         e.set_chart_hidden(&po, true).unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Nothing);
         e.set_chart_hidden(&po, false).unwrap();
-        // "Show them": one change, saved.
-        let rx = e.subscribe();
-        e.show_overlay_packs(std::slice::from_ref(&po)).unwrap();
-        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        // "Switch Satellite on".
+        e.set_folder_on(&f.b, true, here()).unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
-        e.show_overlay_packs(std::slice::from_ref(&po)).unwrap();
-        assert!(drain(&rx).is_empty(), "nothing changed, nothing sent");
-        drop(e);
-        let e = open_fx(&f);
-        assert!(e.overlay_packs_on());
-        // An unknown path is refused, and nothing changes.
-        e.set_chart_on(&po, false, here()).unwrap();
-        let bad = f.dir.path().join("nope.mbtiles");
-        assert!(matches!(
-            e.show_overlay_packs(&[po.clone(), bad]),
-            Err(EngineError::InvalidInput(_))
-        ));
-        assert!(!e.overlay_packs_on());
-        // A chart that is not an overlay pack is refused too.
-        assert!(matches!(
-            e.show_overlay_packs(&[f.a.join("pack.mbtiles")]),
-            Err(EngineError::InvalidInput(_))
-        ));
     }
 
     #[test]
-    fn view_coverage_with_charts_on_and_overlays_off_is_shown() {
+    fn view_coverage_with_other_charts_on_is_shown() {
         let f = fixture();
-        make_overlay(&f.b);
         let e = open_fx(&f);
         e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
             .unwrap();
-        // All charts: A is on and draws, so the screen is not empty.
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
     }
 
     /// A pack with tiles at zoom 16 only, of one colour, around `at`:
-    /// the shape many export tools write.
-    fn single_zoom_pack(path: &Path, at: LatLon, colour: [u8; 4], overlay: bool) {
+    /// the shape many export tools write. Returns its bounds.
+    fn single_zoom_pack(path: &Path, at: LatLon, colour: [u8; 4], overlay: bool) -> Bounds {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let db = Connection::open(path).unwrap();
         db.execute_batch(
@@ -2299,14 +2328,22 @@ mod groups {
             db.execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
                 .unwrap();
         }
-        let (px, py) = dhruva_core::lonlat_to_world_px(at, 16);
-        let (cx, cy) = ((px / 256.0) as u32, (py / 256.0) as u32);
+        let (cx, cy) = tile_at(at, 16);
         // 3 x 3 tiles around the point.
         let tb = |x, y| dhruva_core::tile_bounds(dhruva_core::TileId { z: 16, x, y });
         let (nw, se) = (tb(cx - 1, cy - 1), tb(cx + 1, cy + 1));
+        let bounds = Bounds {
+            south: se.south,
+            west: nw.west,
+            north: nw.north,
+            east: se.east,
+        };
         db.execute(
             "INSERT INTO metadata VALUES ('bounds', ?1)",
-            params![format!("{},{},{},{}", nw.west, se.south, se.east, nw.north)],
+            params![format!(
+                "{},{},{},{}",
+                bounds.west, bounds.south, bounds.east, bounds.north
+            )],
         )
         .unwrap();
         let mut png = Cursor::new(Vec::new());
@@ -2324,6 +2361,7 @@ mod groups {
                 .unwrap();
             }
         }
+        bounds
     }
 
     /// The tile holding `at` at zoom `z`.
@@ -2332,8 +2370,15 @@ mod groups {
         ((px / 256.0) as u32, (py / 256.0) as u32)
     }
 
+    fn near(a: Bounds, b: Bounds) -> bool {
+        (a.south - b.south).abs() < 1e-6
+            && (a.west - b.west).abs() < 1e-6
+            && (a.north - b.north).abs() < 1e-6
+            && (a.east - b.east).abs() < 1e-6
+    }
+
     #[test]
-    fn single_zoom_overlay_pack_shows_a_few_levels_out_then_says_zoom_in() {
+    fn single_zoom_on_top_pack_shows_a_few_levels_out_then_says_zoom_in() {
         let dir = TempDir::new().unwrap();
         let clock = FakeClock::new();
         let charts = dir.path().join("charts");
@@ -2341,8 +2386,9 @@ mod groups {
             lat: 12.3456,
             lon: -45.6789,
         };
-        let path = charts.join("sat").join("z16.mbtiles");
-        single_zoom_pack(&path, at, GREEN, true);
+        let folder = charts.join("sat");
+        let path = folder.join("z16.mbtiles");
+        let bounds = single_zoom_pack(&path, at, GREEN, true);
         let e = open(config(dir.path(), &clock));
         assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
         // Drawn at its own zoom and down to four levels out.
@@ -2358,25 +2404,40 @@ mod groups {
             assert_eq!(p, GREEN, "zoom {z}");
             assert_eq!(e.view_coverage(at, z), ViewCoverage::Shown, "zoom {z}");
         }
-        // Further out it keeps its limit, and the empty map says to zoom in.
+        // Further out it keeps its limit, and the empty map says to zoom in,
+        // with the folder and its area.
         let (x, y) = tile_at(at, 11);
         assert!(
             e.render_overlay_tile(11, x, y, ColourMode::Day)
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(e.view_coverage(at, 11), ViewCoverage::ZoomIn(12));
-        assert_eq!(e.view_coverage(at, 3), ViewCoverage::ZoomIn(12));
-        // Switched off, the reason is the switch, at any zoom.
-        e.set_chart_on(&path, false, at).unwrap();
-        assert_eq!(
-            e.view_coverage(at, 11),
-            ViewCoverage::OverlaysOff(vec![path.clone()])
-        );
-        assert_eq!(
-            e.view_coverage(at, 16),
-            ViewCoverage::OverlaysOff(vec![path.clone()])
-        );
+        for z in [11u8, 3] {
+            match e.view_coverage(at, z) {
+                ViewCoverage::ZoomIn {
+                    zoom,
+                    folder: f,
+                    folder_name,
+                    bounds: b,
+                } => {
+                    assert_eq!(zoom, 12);
+                    assert_eq!(f, folder);
+                    assert_eq!(folder_name, "sat");
+                    assert!(near(b, bounds), "{b:?} {bounds:?}");
+                }
+                other => panic!("zoom {z}: {other:?}"),
+            }
+        }
+        // The only chart here: it cannot go off from here.
+        assert!(e.set_chart_on(&path, false, at).is_err());
+        // Switched off (from elsewhere), the reason is the switch, at any
+        // zoom.
+        e.set_chart_on(&path, false, nowhere()).unwrap();
+        let off = ViewCoverage::Off {
+            folders: vec![(folder.clone(), "sat".to_string())],
+        };
+        assert_eq!(e.view_coverage(at, 11), off);
+        assert_eq!(e.view_coverage(at, 16), off);
     }
 
     #[test]
@@ -2392,7 +2453,10 @@ mod groups {
         let e = open(config(dir.path(), &clock));
         assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
         assert_eq!(e.view_coverage(at, 12), ViewCoverage::Shown);
-        assert_eq!(e.view_coverage(at, 8), ViewCoverage::ZoomIn(12));
+        assert!(matches!(
+            e.view_coverage(at, 8),
+            ViewCoverage::ZoomIn { zoom: 12, .. }
+        ));
     }
 
     #[test]
@@ -2402,7 +2466,6 @@ mod groups {
         let pa = f.a.join("pack.mbtiles");
         e.set_chart_on(&pa, false, here()).unwrap();
         assert!(e.any_chart_switched());
-        // Hidden in Settings, it is not a chart the sheet can switch back on.
         e.set_chart_hidden(&pa, true).unwrap();
         assert!(!e.any_chart_switched());
         e.set_chart_hidden(&pa, false).unwrap();
@@ -2412,28 +2475,22 @@ mod groups {
     #[test]
     fn unchanged_switch_sends_nothing() {
         let f = fixture();
-        make_overlay(&f.b);
         let e = open_fx(&f);
-        let (pa, po) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let pa = f.a.join("pack.mbtiles");
         let rx = e.subscribe();
-        // Already on / nothing off.
+        // Already on.
         e.set_chart_on(&pa, true, here()).unwrap();
-        e.switch_all_back_on();
-        // The overlay pack is already on.
-        e.set_chart_on(&po, true, here()).unwrap();
+        e.set_folder_on(&f.a, true, here()).unwrap();
         assert!(drain(&rx).is_empty());
         // A real change sends one, repeating it sends none.
         e.set_chart_on(&pa, false, nowhere()).unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
         e.set_chart_on(&pa, false, nowhere()).unwrap();
+        e.set_folder_on(&f.a, false, nowhere()).unwrap();
         assert!(drain(&rx).is_empty());
-        e.set_chart_on(&po, false, here()).unwrap();
+        e.rename_chart_folder(&f.a, "A").unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-        e.set_chart_on(&po, false, here()).unwrap();
-        assert!(drain(&rx).is_empty());
-        e.switch_all_back_on();
-        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-        e.switch_all_back_on();
+        e.rename_chart_folder(&f.a, "A").unwrap();
         assert!(drain(&rx).is_empty());
     }
 
@@ -3121,7 +3178,7 @@ mod vectors {
     #[test]
     fn charts_here_states_and_order() {
         use ChartHereState::*;
-        let (_f, e) = charts_here_fixture();
+        let (f, e) = charts_here_fixture();
         let s = |n: &str, st| (n.to_string(), st);
         // Most detailed first. At z15 the pack, the ENC and the KAP draw.
         assert_eq!(
@@ -3144,7 +3201,7 @@ mod vectors {
                 s("hid.kap", HiddenInSettings),
             ]
         );
-        // Off this session beats the zoom; Settings beats off this session.
+        // Off beats the zoom; Settings beats off.
         let path = |n: &str| {
             e.charts()
                 .into_iter()
@@ -3160,27 +3217,27 @@ mod vectors {
         assert_eq!(
             listed(&e, 15),
             [
-                s("sea.mbtiles", OffThisSession),
-                s("DH5TEST1.000", OffThisSession),
+                s("sea.mbtiles", Off),
+                s("DH5TEST1.000", Off),
                 s("coarse.kap", OnlyChartHere),
                 s("hid.kap", HiddenInSettings),
             ]
         );
         assert_eq!(
             listed(&e, 11)[0],
-            s("sea.mbtiles", OffThisSession),
+            s("sea.mbtiles", Off),
             "off beats not drawn"
         );
         assert!(matches!(
             e.set_chart_on(&path("coarse.kap"), false, at),
             Err(EngineError::InvalidInput(m)) if m == "only chart here"
         ));
-        e.switch_all_back_on();
-        assert!(listed(&e, 15).iter().all(|(_, st)| *st != OffThisSession));
+        e.set_folder_on(&f.charts, true, at).unwrap();
+        assert!(listed(&e, 15).iter().all(|(_, st)| *st != Off));
     }
 
     #[test]
-    fn switched_off_chart_is_dropped_from_the_session_when_it_leaves_the_catalog() {
+    fn switched_off_chart_stays_off_when_it_comes_back() {
         let (f, e) = charts_here_fixture();
         let at = here_at(15).centre;
         let pack = f.charts.join("sea.mbtiles");
@@ -3189,16 +3246,17 @@ mod vectors {
         std::fs::remove_file(&pack).unwrap();
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(errs.is_empty(), "{errs:?}");
+        // Not in the catalog: not counted.
         assert!(!e.any_chart_switched());
-        // It comes back on, not off, when the file returns.
+        // A card pulled and put back: the choice is kept with the path.
         write_pack(&pack, enc_tile_z15(), [255, 0, 255, 255]);
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(errs.is_empty(), "{errs:?}");
-        assert!(!e.any_chart_switched());
+        assert!(e.any_chart_switched());
         assert!(
             listed(&e, 15)
                 .iter()
-                .any(|(n, st)| n == "sea.mbtiles" && *st == ChartHereState::On)
+                .any(|(n, st)| n == "sea.mbtiles" && *st == ChartHereState::Off)
         );
     }
 
@@ -3264,7 +3322,7 @@ mod vectors {
             .unwrap();
         assert_eq!(
             listed_by_tiles(&e, 12),
-            [s("fine.kap", On), s("coarse.kap", OffThisSession)]
+            [s("fine.kap", On), s("coarse.kap", Off)]
         );
         assert!(centre_is_kap(&e, tile_at(here_at(12).centre, 12)));
     }
@@ -3284,12 +3342,12 @@ mod vectors {
             .unwrap();
         assert_eq!(
             listed_by_tiles(&e, 18),
-            [s("fine.kap", OffThisSession), s("coarse.kap", On)]
+            [s("fine.kap", Off), s("coarse.kap", On)]
         );
     }
 
     #[test]
-    fn overlay_pack_switched_off_stays_off_when_it_comes_back() {
+    fn on_top_pack_switched_off_stays_off_when_it_comes_back() {
         let f = fixture((0.0, 5.0));
         let e = open_fx(&f);
         let t = enc_tile();
@@ -3331,7 +3389,7 @@ mod vectors {
         // The KAP under it stays on, so the cell may go off.
         e.set_chart_on(&cell, false, at).unwrap();
         assert!(tile_bytes(&e, t).is_none(), "the switched-off cell drew");
-        e.switch_all_back_on();
+        e.set_chart_on(&cell, true, at).unwrap();
         assert!(tile_bytes(&e, t).is_some(), "the cell did not come back");
     }
 

@@ -34,6 +34,18 @@ class _Api extends FakeEngineApi {
   }
 
   @override
+  Future<void> setFolderOn(String folder, bool on, double lat, double lon) {
+    // The sheet's charts are in [base], not in the fake's lists.
+    final paths = base.where((c) => c.folder == folder).map((c) => c.info.path);
+    if (on) {
+      switchedOff.removeAll(paths);
+    } else {
+      switchedOff.addAll(paths);
+    }
+    return super.setFolderOn(folder, on, lat, lon);
+  }
+
+  @override
   List<ChartHereDto> chartsHere(
     double lat,
     double lon,
@@ -47,12 +59,21 @@ class _Api extends FakeEngineApi {
     super.chartsHere(lat, lon, south, west, north, east, z);
     return [
       for (final c in base)
-        sessionOff.contains(c.info.path)
+        switchedOff.contains(c.info.path)
             ? ChartHereDto(
                 info: c.info,
-                state: ChartHereStateDto.offThisSession,
+                state: ChartHereStateDto.off,
+                folder: c.folder,
+                folderName: folderNames[c.folder] ?? c.folderName,
+                onTop: c.onTop,
               )
-            : c,
+            : ChartHereDto(
+                info: c.info,
+                state: c.state,
+                folder: c.folder,
+                folderName: folderNames[c.folder] ?? c.folderName,
+                onTop: c.onTop,
+              ),
     ];
   }
 }
@@ -65,7 +86,11 @@ ChartHereDto here(
   ChartHereStateDto state, {
   ChartKindDto kind = ChartKindDto.bsb,
   int scale = 50000,
+  bool onTop = false,
 }) => ChartHereDto(
+  folder: path.substring(0, path.lastIndexOf('/')),
+  folderName: path.split('/')[path.split('/').length - 2],
+  onTop: onTop,
   info: ChartInfoDto(
     path: path,
     name: path.split('/').last,
@@ -163,7 +188,7 @@ void main() {
       expect(sheet, findsOneWidget);
       final groups = tester.getTopLeft(find.text('All charts').last).dy;
       final auto = tester.getTopLeft(find.text('From chart folders')).dy;
-      final overlays = tester.getTopLeft(find.text('Overlays')).dy;
+      final overlays = tester.getTopLeft(find.text('Layers')).dy;
       final tides = tester
           .getTopLeft(find.byKey(const Key('tidesLayerSwitch')))
           .dy;
@@ -181,7 +206,7 @@ void main() {
       expect(find.text('Charts here'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('Charts here')).dy,
-        greaterThan(tester.getTopLeft(find.text('Overlays')).dy),
+        greaterThan(tester.getTopLeft(find.text('Layers')).dy),
       );
     });
 
@@ -398,9 +423,76 @@ void main() {
       expect(prefs.value.layerOn, isFalse);
     });
 
-    testWidgets('charts_here_rows_states_${ui.name}', (tester) async {
+    testWidgets('one_row_per_folder_${ui.name}', (tester) async {
+      api.base = [
+        ...api.base,
+        here(
+          '/sat/x.mbtiles',
+          ChartHereStateDto.on_,
+          kind: ChartKindDto.mbTiles,
+          scale: 8000,
+          onTop: true,
+        ),
+        here(
+          '/sat/y.mbtiles',
+          ChartHereStateDto.on_,
+          kind: ChartKindDto.mbTiles,
+          scale: 9000,
+          onTop: true,
+        ),
+      ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
+      // Folders, not files: names, counts, the finest scale, on top.
+      expect(find.byKey(const Key('folderRow_/c')), findsOneWidget);
+      expect(find.text('4 charts · 1:22000'), findsOneWidget);
+      expect(find.byKey(const Key('folderRow_/sat')), findsOneWidget);
+      expect(find.text('2 charts · 1:8000 · on top'), findsOneWidget);
+      expect(find.text('x.mbtiles'), findsNothing);
+      expect(find.byKey(const Key('chartRow_/c/a.kap')), findsNothing);
+      // The folder holding the only chart here cannot go off.
+      final c = tester.widget<Switch>(find.byKey(const Key('folderSwitch_/c')));
+      expect(c.value, isTrue);
+      expect(c.onChanged, isNull);
+      final sat = tester.widget<Switch>(
+        find.byKey(const Key('folderSwitch_/sat')),
+      );
+      expect(sat.onChanged, isNotNull);
+    });
+
+    testWidgets('folder_switch_turns_the_folder_off_${ui.name}', (
+      tester,
+    ) async {
+      api.base = [
+        here('/c/a.kap', ChartHereStateDto.on_),
+        here('/sat/x.mbtiles', ChartHereStateDto.on_, onTop: true),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final sw = find.byKey(const Key('folderSwitch_/sat'));
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(api.folderCalls, [('/sat', false)]);
+      expect(tester.widget<Switch>(sw).value, isFalse);
+      // The group button's mark says charts are off.
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: button, matching: find.byType(Badge)),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('open_folder_lists_its_charts_with_states_${ui.name}', (
+      tester,
+    ) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('folderBack')), findsOneWidget);
+      // File names show here.
+      expect(find.text('a.kap'), findsOneWidget);
       expect(find.text('KAP · 1:50000'), findsOneWidget);
       expect(find.text('KAP · 1:50000 · Only chart here'), findsOneWidget);
       expect(find.text('pack · 1:250000 · Hidden in Settings'), findsOneWidget);
@@ -418,58 +510,47 @@ void main() {
       final on = tester.widget<SwitchListTile>(row('/c/a.kap'));
       expect(on.onChanged, isNotNull);
       expect(on.value, isTrue);
+      // Back to the folders.
+      await tester.tap(find.byKey(const Key('folderBack')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('folderRow_/c')), findsOneWidget);
     });
 
-    testWidgets('overlay_pack_switched_off_shows_off_and_turns_on_${ui.name}', (
+    testWidgets('on_top_pack_shows_tag_and_switches_${ui.name}', (
       tester,
     ) async {
       api.base = [
         here(
-          '/c/o.mbtiles',
-          ChartHereStateDto.overlayOff,
+          '/sat/o.mbtiles',
+          ChartHereStateDto.off,
           kind: ChartKindDto.mbTiles,
           scale: 100000,
+          onTop: true,
         ),
       ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
-      final row = find.byKey(const Key('chartRow_/c/o.mbtiles'));
+      await tester.tap(find.byKey(const Key('folderRow_/sat')));
+      await tester.pumpAndSettle();
+      final row = find.byKey(const Key('chartRow_/sat/o.mbtiles'));
       expect(tester.widget<SwitchListTile>(row).value, isFalse);
-      expect(find.text('pack · 1:100000 · Switched off'), findsOneWidget);
-      // A saved switch is not a session one: no "Switch all back on".
-      expect(find.text('Switch all back on'), findsNothing);
+      expect(
+        find.text('pack · 1:100000 · on top · Switched off'),
+        findsOneWidget,
+      );
       await tester.tap(row);
       await tester.pumpAndSettle();
-      expect(api.onCalls.single.$1, '/c/o.mbtiles');
+      expect(api.onCalls.single.$1, '/sat/o.mbtiles');
       expect(api.onCalls.single.$2, isTrue);
-    });
-
-    testWidgets('overlay_pack_on_by_default_turns_off_${ui.name}', (
-      tester,
-    ) async {
-      api.base = [
-        here(
-          '/c/o.mbtiles',
-          ChartHereStateDto.on_,
-          kind: ChartKindDto.mbTiles,
-          scale: 100000,
-        ),
-      ];
-      await pumpApp(tester, ui, size: const Size(800, 2400));
-      await openSheet(tester);
-      final row = find.byKey(const Key('chartRow_/c/o.mbtiles'));
-      expect(tester.widget<SwitchListTile>(row).value, isTrue);
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-      expect(api.onCalls.single.$2, isFalse);
     });
 
     testWidgets('toggle_refreshes_rows_${ui.name}', (tester) async {
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
+      await tester.pumpAndSettle();
       final row = find.byKey(const Key('chartRow_/c/a.kap'));
       expect(tester.widget<SwitchListTile>(row).value, isTrue);
-      expect(find.text('Switch all back on'), findsNothing);
       final before = api.hereArgs.length;
       await tester.tap(row);
       await tester.pumpAndSettle();
@@ -478,7 +559,37 @@ void main() {
       expect(api.hereArgs.length, greaterThan(before));
       expect(tester.widget<SwitchListTile>(row).value, isFalse);
       expect(find.text('KAP · 1:50000 · Switched off'), findsOneWidget);
-      expect(find.text('Switch all back on'), findsOneWidget);
+      expect(find.text('Switch all back on'), findsNothing);
+    });
+
+    testWidgets('rename_folder_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
+      await tester.pumpAndSettle();
+      final rename = find.byKey(const Key('folderRename'));
+      expect(
+        tester.getSize(rename).height,
+        greaterThanOrEqualTo(ui == UiSize.compact ? 40 : 48),
+      );
+      await tester.tap(rename);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('folderNameField')),
+        'Harbour',
+      );
+      await tester.tap(find.byKey(const Key('folderNameSave')));
+      await tester.pumpAndSettle();
+      expect(api.folderNames, {'/c': 'Harbour'});
+      // The open folder shows its new name.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('folderBack')),
+          matching: find.text('Harbour'),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('charts_changed_rereads_with_same_view_${ui.name}', (
@@ -492,38 +603,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(api.hereArgs.length, greaterThan(1));
       expect(api.hereArgs.last, first);
-    });
-
-    testWidgets('switch_all_back_on_shown_and_clears_mark_${ui.name}', (
-      tester,
-    ) async {
-      api.anySwitched = true;
-      await pumpApp(tester, ui, size: const Size(800, 2400));
-      expect(
-        find.descendant(of: button, matching: find.byType(Badge)),
-        findsOneWidget,
-      );
-      await openSheet(tester);
-      final back = find.byKey(const Key('switchAllBackOn'));
-      expect(back, findsOneWidget);
-      expect(find.text('Switch all back on'), findsOneWidget);
-      // It is the first row of Charts here.
-      expect(
-        tester.getTopLeft(back).dy,
-        lessThan(
-          tester.getTopLeft(find.byKey(const Key('chartRow_/c/a.kap'))).dy,
-        ),
-      );
-      await tester.tap(back);
-      await tester.pumpAndSettle();
-      expect(api.anySwitched, isFalse);
-      expect(find.text('Switch all back on'), findsNothing);
-      await tester.tapAt(const Offset(5, 5));
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: button, matching: find.byType(Badge)),
-        findsNothing,
-      );
     });
 
     testWidgets('mark_tooltip_${ui.name}', (tester) async {
@@ -568,10 +647,23 @@ void main() {
         tester.getSize(find.byKey(const Key('tidesLayerSwitch'))).height,
         greaterThanOrEqualTo(floor(ui)),
       );
-      expect(
-        tester.getSize(find.byKey(const Key('switchAllBackOn'))).height,
-        greaterThanOrEqualTo(floor(ui)),
-      );
+      final folderRow = find.byKey(const Key('folderRow_/c'));
+      expect(tester.getSize(folderRow).height, greaterThanOrEqualTo(floor(ui)));
+      final sw = tester.getSize(find.byKey(const Key('folderSwitch_/c')));
+      expect(sw.height, greaterThanOrEqualTo(ui == UiSize.compact ? 40 : 48));
+      // The rows of an open folder too.
+      await tester.tap(folderRow);
+      await tester.pumpAndSettle();
+      for (final e
+          in find
+              .descendant(of: sheet, matching: find.byType(ListTile))
+              .evaluate()) {
+        expect(
+          tester.getSize(find.byWidget(e.widget)).height,
+          greaterThanOrEqualTo(floor(ui)),
+          reason: '${(e.widget as ListTile).key}',
+        );
+      }
     });
 
     testWidgets('night_has_no_white_${ui.name}', (tester) async {

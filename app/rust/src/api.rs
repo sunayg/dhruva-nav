@@ -1471,9 +1471,8 @@ pub enum ChartHereStateDto {
     On,
     OnlyChartHere,
     NotDrawnAtThisZoom,
-    OffThisSession,
-    /// An overlay pack switched off (saved).
-    OverlayOff,
+    /// Switched off by the user (saved).
+    Off,
     HiddenInSettings,
 }
 
@@ -1481,6 +1480,11 @@ pub enum ChartHereStateDto {
 pub struct ChartHereDto {
     pub info: ChartInfoDto,
     pub state: ChartHereStateDto,
+    /// The folder the chart is in, and its name (the user's, or its own).
+    pub folder: String,
+    pub folder_name: String,
+    /// A `type=overlay` pack: drawn on top of the other charts.
+    pub on_top: bool,
 }
 
 impl From<ChartHere> for ChartHereDto {
@@ -1491,10 +1495,12 @@ impl From<ChartHere> for ChartHereDto {
                 ChartHereState::On => ChartHereStateDto::On,
                 ChartHereState::OnlyChartHere => ChartHereStateDto::OnlyChartHere,
                 ChartHereState::NotDrawnAtThisZoom => ChartHereStateDto::NotDrawnAtThisZoom,
-                ChartHereState::OffThisSession => ChartHereStateDto::OffThisSession,
-                ChartHereState::OverlayOff => ChartHereStateDto::OverlayOff,
+                ChartHereState::Off => ChartHereStateDto::Off,
                 ChartHereState::HiddenInSettings => ChartHereStateDto::HiddenInSettings,
             },
+            folder: c.folder.to_string_lossy().into_owned(),
+            folder_name: c.folder_name,
+            on_top: c.on_top,
         }
     }
 }
@@ -1502,41 +1508,77 @@ impl From<ChartHere> for ChartHereDto {
 /// Why the map may show no chart at a point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewCoverageKind {
-    /// A chart or overlay pack that is on draws there.
+    /// A chart that is on draws there.
     Shown,
     /// Charts cover the point but draw only from `zoom` in.
     ZoomIn,
-    /// Only overlay packs that are switched off cover the point.
-    OverlaysOff,
+    /// Only charts the user switched off cover the point.
+    Off,
     /// No chart of the active group covers the point.
     Nothing,
+}
+
+/// A chart folder and its name.
+#[derive(Debug, Clone)]
+pub struct ChartFolderDto {
+    pub path: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct ViewCoverageDto {
     pub kind: ViewCoverageKind,
-    /// For `ZoomIn`: the first zoom a chart draws at; else 0.
+    /// For `ZoomIn`: the first zoom a chart draws at, the folder of that
+    /// chart, and the area its charts that are on span. Else 0, empty.
     pub zoom: u8,
-    /// For `OverlaysOff`: the packs, for "Show them"; else empty.
-    pub overlay_paths: Vec<String>,
+    pub folder: Option<ChartFolderDto>,
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+    /// For `Off`: the folders of the charts switched off here.
+    pub off_folders: Vec<ChartFolderDto>,
 }
 
 impl From<ViewCoverage> for ViewCoverageDto {
     fn from(v: ViewCoverage) -> Self {
-        let (kind, zoom, paths) = match v {
-            ViewCoverage::Shown => (ViewCoverageKind::Shown, 0, Vec::new()),
-            ViewCoverage::ZoomIn(z) => (ViewCoverageKind::ZoomIn, z, Vec::new()),
-            ViewCoverage::OverlaysOff(p) => (ViewCoverageKind::OverlaysOff, 0, p),
-            ViewCoverage::Nothing => (ViewCoverageKind::Nothing, 0, Vec::new()),
+        let mut dto = ViewCoverageDto {
+            kind: ViewCoverageKind::Shown,
+            zoom: 0,
+            folder: None,
+            south: 0.0,
+            west: 0.0,
+            north: 0.0,
+            east: 0.0,
+            off_folders: Vec::new(),
         };
-        ViewCoverageDto {
-            kind,
-            zoom,
-            overlay_paths: paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
+        let folder = |p: std::path::PathBuf, name: String| ChartFolderDto {
+            path: p.to_string_lossy().into_owned(),
+            name,
+        };
+        match v {
+            ViewCoverage::Shown => {}
+            ViewCoverage::ZoomIn {
+                zoom,
+                folder: f,
+                folder_name,
+                bounds,
+            } => {
+                dto.kind = ViewCoverageKind::ZoomIn;
+                dto.zoom = zoom;
+                dto.folder = Some(folder(f, folder_name));
+                dto.south = bounds.south;
+                dto.west = bounds.west;
+                dto.north = bounds.north;
+                dto.east = bounds.east;
+            }
+            ViewCoverage::Off { folders } => {
+                dto.kind = ViewCoverageKind::Off;
+                dto.off_folders = folders.into_iter().map(|(p, n)| folder(p, n)).collect();
+            }
+            ViewCoverage::Nothing => dto.kind = ViewCoverageKind::Nothing,
         }
+        dto
     }
 }
 
@@ -1838,9 +1880,8 @@ impl DhruvaEngine {
         self.engine.take_group_notice().map(Into::into)
     }
 
-    /// Switch a chart on or off until the app closes; an overlay pack's
-    /// switch is saved. `lat`/`lon` is the map centre. Not sync: saving an
-    /// overlay switch writes the data file.
+    /// Switch a chart on or off, saved. `lat`/`lon` is the map centre.
+    /// Not sync: it writes the data file.
     pub fn set_chart_on(
         &self,
         path: String,
@@ -1853,9 +1894,25 @@ impl DhruvaEngine {
             .set_chart_on(std::path::Path::new(&path), on, LatLon { lat, lon })?)
     }
 
-    #[frb(sync)]
-    pub fn switch_all_back_on(&self) {
-        self.engine.switch_all_back_on();
+    /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
+    /// map centre.
+    pub fn set_folder_on(
+        &self,
+        folder: String,
+        on: bool,
+        lat: f64,
+        lon: f64,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .set_folder_on(std::path::Path::new(&folder), on, LatLon { lat, lon })?)
+    }
+
+    /// Name a chart folder, saved; a blank name goes back to its own.
+    pub fn rename_chart_folder(&self, folder: String, name: String) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .rename_chart_folder(std::path::Path::new(&folder), &name)?)
     }
 
     #[frb(sync)]
@@ -1927,12 +1984,6 @@ impl DhruvaEngine {
     /// active group.
     pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
         self.engine.view_coverage(LatLon { lat, lon }, z).into()
-    }
-
-    /// Switch these overlay packs on, saved ("Show them").
-    pub fn show_overlay_packs(&self, paths: Vec<String>) -> Result<(), BridgeError> {
-        let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
-        Ok(self.engine.show_overlay_packs(&paths)?)
     }
 
     // Position.
@@ -3111,7 +3162,6 @@ mod tests {
         call!("list_auto_chart_groups", e.list_auto_chart_groups());
         call!("auto_chart_groups_on", e.auto_chart_groups_on());
         call!("take_group_notice", e.take_group_notice());
-        call!("switch_all_back_on", e.switch_all_back_on());
         call!("any_chart_switched", e.any_chart_switched());
         call!(
             "charts_here",

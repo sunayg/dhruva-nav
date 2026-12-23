@@ -297,9 +297,13 @@ const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
 const KEY_DETAIL: &str = "chart_detail";
 const KEY_HIDDEN: &str = "hidden_charts";
-/// Overlay packs (`type=overlay`) the user switched off, as a JSON list of
-/// paths. Every other overlay pack shows.
-const KEY_OVERLAYS_OFF: &str = "overlay_packs_off";
+/// Charts and packs the user switched off ("Charts here"), as a JSON list
+/// of paths. Every other chart shows.
+const KEY_CHARTS_OFF: &str = "charts_off";
+/// Names the user gave chart folders, as a JSON object of folder path to
+/// name. Used in "Charts here", the empty-map messages and the folder's
+/// automatic group.
+const KEY_FOLDER_NAMES: &str = "chart_folder_names";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
@@ -617,6 +621,11 @@ pub struct ViewArea {
 pub struct ChartHere {
     pub info: ChartInfo,
     pub state: ChartHereState,
+    /// The folder the chart is in (its file's parent), and its name.
+    pub folder: PathBuf,
+    pub folder_name: String,
+    /// A `type=overlay` pack: drawn on top of the other charts.
+    pub on_top: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -624,24 +633,43 @@ pub enum ChartHereState {
     On,
     OnlyChartHere,
     NotDrawnAtThisZoom,
-    OffThisSession,
-    /// An overlay pack switched off: saved, so it stays off after a restart.
-    OverlayOff,
+    /// Switched off by the user (saved).
+    Off,
     HiddenInSettings,
 }
 
 /// Why the map may show no chart at a point: see [`Engine::view_coverage`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ViewCoverage {
-    /// A chart or an overlay pack that is on draws there at this zoom.
+    /// A chart that is on draws there at this zoom.
     Shown,
-    /// Charts that are on cover the point, but draw only from this zoom in.
-    ZoomIn(u8),
-    /// Only overlay packs that are switched off cover the point (in path
-    /// order).
-    OverlaysOff(Vec<PathBuf>),
+    /// Charts that are on cover the point, but draw only from `zoom` in:
+    /// the first chart drawn there is in `folder`, whose charts that are on
+    /// span `bounds`.
+    ZoomIn {
+        zoom: u8,
+        folder: PathBuf,
+        folder_name: String,
+        bounds: dhruva_core::Bounds,
+    },
+    /// Only charts the user switched off cover the point: their folders
+    /// and names, in path order.
+    Off { folders: Vec<(PathBuf, String)> },
     /// No chart of the active group covers the point.
     Nothing,
+}
+
+/// The folder a chart is in: its file's parent (a CM93 set's root's).
+fn folder_of(path: &Path) -> PathBuf {
+    path.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// A folder's own name: its last part.
+fn own_folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.to_string_lossy().into_owned())
 }
 
 struct Charts {
@@ -692,13 +720,12 @@ struct Charts {
     /// instead of an empty sea; listed in `errors`. Forgotten by the next
     /// scan. Bounded by the catalog.
     failed_cells: HashSet<PathBuf>,
-    /// Charts and normal packs switched off until the app closes. Never
-    /// saved. Bounded by the catalog (pruned on install).
-    session_off: HashSet<PathBuf>,
-    /// Overlay packs the user switched off, as saved (`KEY_OVERLAYS_OFF`).
-    /// Every other overlay pack shows. Kept for paths not in the catalog
-    /// (a card pulled), like `hidden`; bounded by what the user switched.
-    overlay_off: HashSet<PathBuf>,
+    /// Charts and packs the user switched off, as saved (`KEY_CHARTS_OFF`).
+    /// Every other chart shows. Kept for paths not in the catalog (a card
+    /// pulled), like `hidden`; bounded by what the user switched.
+    off: HashSet<PathBuf>,
+    /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
+    folder_names: HashMap<PathBuf, String>,
     /// The quilts "Charts here" picks with: only the charts hidden in
     /// Settings and the failed ones are out (not the ones switched off for
     /// the session, nor the overlay packs that are off). These are the
@@ -739,17 +766,41 @@ type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
 
 impl Charts {
     /// Charts the drawing leaves out: hidden in Settings, failed to load,
-    /// switched off for the session, and overlay packs switched off.
-    fn effective_hidden(&self, overlays: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+    /// and switched off.
+    fn effective_hidden(&self) -> HashSet<PathBuf> {
         let mut h: HashSet<PathBuf> = self.hidden.union(&self.failed_cells).cloned().collect();
-        h.extend(self.session_off.iter().cloned());
-        h.extend(
-            overlays
-                .iter()
-                .filter(|p| self.overlay_off.contains(*p))
-                .cloned(),
-        );
+        h.extend(self.off.iter().cloned());
         h
+    }
+
+    /// The automatic groups take the names the user gave their folders.
+    fn name_auto_groups(&mut self) {
+        let names = &self.folder_names;
+        let named = |g: &mut ChartGroup| {
+            if let Some(n) = g.elements.first().and_then(|e| names.get(&e.path)) {
+                g.name = n.clone();
+            } else if let Some(e) = g.elements.first() {
+                g.name = own_folder_name(&e.path);
+            }
+        };
+        self.auto.iter_mut().for_each(named);
+        if let Some(g) = self
+            .group
+            .as_mut()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+        {
+            named(g);
+        }
+    }
+
+    /// The catalog's charts (no base maps) in folder `folder`.
+    fn charts_in_folder(&self, folder: &Path) -> Vec<PathBuf> {
+        self.catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && folder_of(&i.path) == folder)
+            .map(|i| i.path.clone())
+            .collect()
     }
 
     /// Rebuild the renderer from the catalog and the current settings.
@@ -770,19 +821,19 @@ impl Charts {
         };
         let renderer = Arc::new(TileRenderer::new(
             self.catalog.clone(),
-            settings(self.effective_hidden(&overlays)),
+            settings(self.effective_hidden()),
         ));
         let settings_hidden: HashSet<PathBuf> =
             self.hidden.union(&self.failed_cells).cloned().collect();
         // The renderer's chart quilt hides the overlay packs and what is off.
-        self.listing_chart_quilt = if self.session_off.is_empty() {
+        self.listing_chart_quilt = if others.iter().all(|p| !self.off.contains(p)) {
             renderer.chart_quilt()
         } else {
             let hidden = settings_hidden.union(&overlays).cloned().collect();
             Arc::new(self.catalog.quilt(settings(hidden)))
         };
         // Its overlay quilt hides everything else, and the overlay packs off.
-        self.listing_overlay_quilt = if overlays.iter().all(|p| !self.overlay_off.contains(p)) {
+        self.listing_overlay_quilt = if overlays.iter().all(|p| !self.off.contains(p)) {
             renderer.overlay_quilt()
         } else {
             let hidden = settings_hidden.union(&others).cloned().collect();
@@ -792,17 +843,16 @@ impl Charts {
     }
 
     /// The charts that are on and under `centre`: in the active group, not
-    /// an overlay pack, not hidden, failed or switched off.
-    fn on_at(&self, centre: LatLon, overlays: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    /// hidden, failed or switched off. Packs drawn on top count.
+    fn on_at(&self, centre: LatLon) -> Vec<PathBuf> {
         self.catalog
             .charts()
             .into_iter()
             .filter(|i| {
                 i.kind != ChartKind::Basemap
-                    && !overlays.contains(&i.path)
                     && !self.hidden.contains(&i.path)
                     && !self.failed_cells.contains(&i.path)
-                    && !self.session_off.contains(&i.path)
+                    && !self.off.contains(&i.path)
                     && self
                         .group
                         .as_ref()
@@ -915,13 +965,6 @@ impl Charts {
         self.catalog = catalog;
         self.errors = errors;
         self.failed_cells.clear();
-        let known: HashSet<PathBuf> = self
-            .catalog
-            .charts()
-            .into_iter()
-            .map(|c| c.path.clone())
-            .collect();
-        self.session_off.retain(|p| known.contains(p));
         self.cm93_bad.clear();
         self.scanned = true;
         self.rebuild_auto();
@@ -1064,6 +1107,7 @@ impl Charts {
         } else {
             Vec::new()
         };
+        self.name_auto_groups();
     }
 }
 
@@ -1073,8 +1117,8 @@ struct HereSnapshot {
     hidden: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
-    overlay_off: HashSet<PathBuf>,
     overlays: HashSet<PathBuf>,
+    folder_names: HashMap<PathBuf, String>,
     only_here: Option<PathBuf>,
 }
 
@@ -1756,7 +1800,6 @@ impl Engine {
         let catalog = Arc::new(Catalog::default());
         let detail = 0;
         let hidden: HashSet<PathBuf> = HashSet::new();
-        let overlay_off: HashSet<PathBuf> = HashSet::new();
         let auto_on = true;
         let group: Option<ChartGroup> = None;
         let s52_restore_error: Option<String> = None;
@@ -1873,8 +1916,8 @@ impl Engine {
                 s52_restore_error,
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
                 failed_cells: HashSet::new(),
-                session_off: HashSet::new(),
-                overlay_off,
+                off: HashSet::new(),
+                folder_names: HashMap::new(),
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
                 cm93_bad: HashMap::new(),
@@ -2933,8 +2976,7 @@ impl Engine {
         };
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
-            let (overlays, _) = c.catalog.split_overlay_paths();
-            (c.catalog.clone(), c.effective_hidden(&overlays))
+            (c.catalog.clone(), c.effective_hidden())
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap
@@ -2946,20 +2988,17 @@ impl Engine {
         })
     }
 
-    /// Switch a chart or pack on or off. Charts and normal packs are
-    /// switched until the app closes (never saved). Overlay packs
-    /// (`type=overlay`) show unless switched off, and switching one is
-    /// saved (see [`Engine::show_overlay_packs`]); a store error is
-    /// returned and nothing changes.
-    /// `centre` is the middle of the map: the last chart that is on and
-    /// covers it cannot be switched off (`InvalidInput("only chart here")`,
-    /// so the group never leaves the map empty). That rule does not apply
-    /// to overlay packs, which do not count as a chart under the centre. An
-    /// unknown path (or a base map) is `InvalidInput`.
+    /// Switch a chart or pack on or off; saved, so it stays so after a
+    /// restart (every chart starts on). A store error is returned and
+    /// nothing changes. `centre` is the middle of the map: the last chart
+    /// that is on and covers it cannot be switched off
+    /// (`InvalidInput("only chart here")`, so the group never leaves the
+    /// map empty). Packs drawn on top count as charts. An unknown path (or
+    /// a base map) is `InvalidInput`.
     pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()> {
         let path = normalise(path);
         {
-            let mut c = lock(&self.inner.charts);
+            let c = lock(&self.inner.charts);
             let known = c
                 .catalog
                 .charts()
@@ -2971,65 +3010,80 @@ impl Engine {
                     path.display()
                 )));
             }
-            let (overlays, _) = c.catalog.split_overlay_paths();
-            if !overlays.contains(&path) {
-                let changed = if on {
-                    c.session_off.remove(&path)
-                } else if c.session_off.contains(&path) {
-                    false
-                } else {
-                    let here = c.on_at(centre, &overlays);
-                    if here.len() == 1 && here[0] == path {
-                        return Err(EngineError::InvalidInput("only chart here".into()));
-                    }
-                    c.session_off.insert(path)
-                };
-                // Nothing changed: nothing to redraw, nobody to tell.
-                if !changed {
-                    return Ok(());
-                }
-                c.rebuild();
-                drop(c);
-                self.inner.emit(EngineEvent::ChartsChanged);
-                return Ok(());
-            }
         }
-        self.save_overlays_off(&[path], !on)
+        self.save_switch(&[path], on, centre)
     }
 
-    /// Switch overlay packs `paths` on and save it, in one write: the
-    /// "Show them" of an empty map (see [`Engine::view_coverage`]). A path
-    /// that is not an overlay pack is `InvalidInput`, and nothing changes;
-    /// so does a store error.
-    pub fn show_overlay_packs(&self, paths: &[PathBuf]) -> Result<()> {
-        let paths: Vec<PathBuf> = paths.iter().map(|p| normalise(p)).collect();
+    /// Switch every chart in folder `folder` (charts whose file is right
+    /// in it) on or off, saved, as [`Engine::set_chart_on`]: the last
+    /// charts that are on at `centre` cannot all go off. A folder with no
+    /// chart is `InvalidInput`.
+    pub fn set_folder_on(&self, folder: &Path, on: bool, centre: LatLon) -> Result<()> {
+        let folder = normalise(folder);
+        let members = lock(&self.inner.charts).charts_in_folder(&folder);
+        if members.is_empty() {
+            return Err(EngineError::InvalidInput(format!(
+                "{} holds no chart",
+                folder.display()
+            )));
+        }
+        self.save_switch(&members, on, centre)
+    }
+
+    /// Give chart folder `folder` a name, saved: shown in "Charts here", in
+    /// the empty-map messages and as its automatic group's name. A blank
+    /// name goes back to the folder's own.
+    pub fn rename_chart_folder(&self, folder: &Path, name: &str) -> Result<()> {
+        let folder = normalise(folder);
+        let name = name.trim();
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.inner.data);
+        let mut names = lock(&self.inner.charts).folder_names.clone();
+        let changed = if name.is_empty() {
+            names.remove(&folder).is_some()
+        } else {
+            names.insert(folder, name.to_string()).as_deref() != Some(name)
+        };
+        if !changed {
+            return Ok(());
+        }
+        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
+        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
         {
-            let c = lock(&self.inner.charts);
-            let (overlays, _) = c.catalog.split_overlay_paths();
-            if let Some(p) = paths.iter().find(|p| !overlays.contains(*p)) {
-                return Err(EngineError::InvalidInput(format!(
-                    "{} is not an overlay pack",
-                    p.display()
-                )));
-            }
+            let mut c = lock(&self.inner.charts);
+            c.folder_names = names;
+            c.name_auto_groups();
         }
-        self.save_overlays_off(&paths, false)
+        drop(data);
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
     }
 
-    /// Mark overlay packs `paths` off (`off`) or on, save the list, then
-    /// redraw. Nothing is sent or redrawn when nothing changes, and nothing
+    /// Mark charts `paths` on or off, save the list, then redraw. Switching
+    /// off is refused when it would leave no chart on at `centre` where one
+    /// is now. Nothing is sent or redrawn when nothing changes, and nothing
     /// changes when the save fails.
-    fn save_overlays_off(&self, paths: &[PathBuf], off: bool) -> Result<()> {
+    fn save_switch(&self, paths: &[PathBuf], on: bool, centre: LatLon) -> Result<()> {
         // `data` before `charts`, as every setter: the saved list and the
         // one in use stay the same.
         let mut data = lock_data(&self.inner.data);
-        let mut set = lock(&self.inner.charts).overlay_off.clone();
+        let mut set = {
+            let c = lock(&self.inner.charts);
+            if !on {
+                let here = c.on_at(centre);
+                if !here.is_empty() && here.iter().all(|p| paths.contains(p)) {
+                    return Err(EngineError::InvalidInput("only chart here".into()));
+                }
+            }
+            c.off.clone()
+        };
         let mut changed = false;
         for p in paths {
-            changed |= if off {
-                set.insert(p.clone())
-            } else {
+            changed |= if on {
                 set.remove(p)
+            } else {
+                set.insert(p.clone())
             };
         }
         if !changed {
@@ -3038,10 +3092,10 @@ impl Engine {
         let mut list: Vec<&PathBuf> = set.iter().collect();
         list.sort();
         let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_OVERLAYS_OFF, &json)?;
+        data.store()?.set_setting(KEY_CHARTS_OFF, &json)?;
         {
             let mut c = lock(&self.inner.charts);
-            c.overlay_off = set;
+            c.off = set;
             c.rebuild();
         }
         drop(data);
@@ -3050,24 +3104,24 @@ impl Engine {
     }
 
     /// Why the map may show no chart at `at`, zoom `z`, in the active
-    /// group. Base maps do not count. [`ViewCoverage::Shown`] when a chart
-    /// or overlay pack that is on draws there; [`ViewCoverage::ZoomIn`]
-    /// with the first zoom it draws at, when charts that are on cover the
-    /// point but none draws at `z` (a pack is not drawn far out of its own
-    /// zoom levels); [`ViewCoverage::OverlaysOff`] when only overlay packs
-    /// switched off cover it (not those hidden in Settings or failed); else
+    /// group. Base maps do not count; packs drawn on top do.
+    /// [`ViewCoverage::Shown`] when a chart that is on draws there;
+    /// [`ViewCoverage::ZoomIn`] when charts that are on cover the point but
+    /// none draws at `z` (a pack is not drawn far out of its own zoom
+    /// levels); [`ViewCoverage::Off`] when only charts the user switched
+    /// off cover it (not those hidden in Settings or failed); else
     /// [`ViewCoverage::Nothing`].
     pub fn view_coverage(&self, at: LatLon, z: u8) -> ViewCoverage {
         let z = z.min(MAX_ZOOM);
-        let (catalog, quilts, on_here, mut off_here) = {
+        let (catalog, quilts, on_here, off_folders, on_charts, names) = {
             let c = lock(&self.inner.charts);
-            let (overlays, _) = c.catalog.split_overlay_paths();
-            let hidden = c.effective_hidden(&overlays);
+            let hidden = c.effective_hidden();
             let mut on_here = false;
-            let mut off_here = Vec::new();
+            let mut off_folders: Vec<PathBuf> = Vec::new();
+            // Every chart that is on in the group: (path, bounds).
+            let mut on_charts: Vec<(PathBuf, dhruva_core::Bounds)> = Vec::new();
             for i in c.catalog.charts() {
                 if i.kind == ChartKind::Basemap
-                    || !i.bounds.contains(at)
                     || !c
                         .group
                         .as_ref()
@@ -3075,33 +3129,48 @@ impl Engine {
                 {
                     continue;
                 }
+                let here = i.bounds.contains(at);
                 if !hidden.contains(&i.path) {
-                    on_here = true;
-                } else if overlays.contains(&i.path)
-                    && c.overlay_off.contains(&i.path)
+                    on_charts.push((i.path.clone(), i.bounds));
+                    on_here |= here;
+                } else if here
+                    && c.off.contains(&i.path)
                     && !c.hidden.contains(&i.path)
                     && !c.failed_cells.contains(&i.path)
                 {
-                    off_here.push(i.path.clone());
+                    off_folders.push(folder_of(&i.path));
                 }
             }
             (
                 c.catalog.clone(),
                 [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
                 on_here,
-                off_here,
+                off_folders,
+                on_charts,
+                c.folder_names.clone(),
             )
         };
+        let name = |f: &Path| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f));
         if !on_here {
-            off_here.sort();
-            return if off_here.is_empty() {
+            let mut folders = off_folders;
+            folders.sort();
+            folders.dedup();
+            return if folders.is_empty() {
                 ViewCoverage::Nothing
             } else {
-                ViewCoverage::OverlaysOff(off_here)
+                ViewCoverage::Off {
+                    folders: folders
+                        .into_iter()
+                        .map(|f| {
+                            let n = name(&f);
+                            (f, n)
+                        })
+                        .collect(),
+                }
             };
         }
-        // What the renderer would draw in the tile holding the point.
-        let drawn_at = |z: u8| {
+        // The charts the renderer would draw in the tile holding the point.
+        let drawn_at = |z: u8| -> Vec<PathBuf> {
             let (px, py) = lonlat_to_world_px(at, z);
             let last = (1u64 << z) - 1;
             let cell = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last) as u32;
@@ -3110,20 +3179,48 @@ impl Engine {
                 x: cell(px),
                 y: cell(py),
             };
-            quilts.iter().any(|q| {
-                catalog
-                    .charts_for(tile, q)
-                    .iter()
-                    .any(|c| c.info().kind != ChartKind::Basemap)
-            })
+            quilts
+                .iter()
+                .flat_map(|q| catalog.charts_for(tile, q))
+                .map(|c| c.info().clone())
+                .filter(|i| i.kind != ChartKind::Basemap)
+                .filter(|i| i.bounds.contains(at))
+                .map(|i| i.path)
+                .collect()
         };
-        if drawn_at(z) {
+        if !drawn_at(z).is_empty() {
             return ViewCoverage::Shown;
         }
         // Not drawn closer in either (only coarser): nothing to advise.
-        (z + 1..=MAX_ZOOM)
-            .find(|&n| drawn_at(n))
-            .map_or(ViewCoverage::Shown, ViewCoverage::ZoomIn)
+        let Some((zoom, first)) =
+            (z + 1..=MAX_ZOOM).find_map(|n| drawn_at(n).into_iter().min().map(|p| (n, p)))
+        else {
+            return ViewCoverage::Shown;
+        };
+        let folder = folder_of(&first);
+        let bounds = on_charts
+            .iter()
+            .filter(|(p, _)| folder_of(p) == folder)
+            .map(|(_, b)| *b)
+            .reduce(|a, b| dhruva_core::Bounds {
+                south: a.south.min(b.south),
+                west: a.west.min(b.west),
+                north: a.north.max(b.north),
+                east: a.east.max(b.east),
+            })
+            // `first` is drawn, so it is on: never empty.
+            .unwrap_or(dhruva_core::Bounds {
+                south: at.lat,
+                west: at.lon,
+                north: at.lat,
+                east: at.lon,
+            });
+        ViewCoverage::ZoomIn {
+            zoom,
+            folder_name: name(&folder),
+            folder,
+            bounds,
+        }
     }
 
     // CM93 offsets.
@@ -3233,28 +3330,15 @@ impl Engine {
         Ok(())
     }
 
-    /// Switch every chart and pack that was switched off for the session
-    /// back on. Overlay packs stay as they are (their switch is saved).
-    pub fn switch_all_back_on(&self) {
-        {
-            let mut c = lock(&self.inner.charts);
-            if c.session_off.is_empty() {
-                return;
-            }
-            c.session_off.clear();
-            c.rebuild();
-        }
-        self.inner.emit(EngineEvent::ChartsChanged);
-    }
-
-    /// Whether any chart or pack is switched off for the session. Overlay
-    /// packs (whose switch is saved), and charts hidden in Settings or failed to
-    /// load (which "Switch all back on" would not bring back), do not count.
+    /// Whether any chart or pack in the catalog is switched off. Charts
+    /// hidden in Settings or failed to load do not count.
     pub fn any_chart_switched(&self) -> bool {
         let c = lock(&self.inner.charts);
-        c.session_off
-            .iter()
-            .any(|p| !c.hidden.contains(p) && !c.failed_cells.contains(p))
+        c.catalog.charts().into_iter().any(|i| {
+            c.off.contains(&i.path)
+                && !c.hidden.contains(&i.path)
+                && !c.failed_cells.contains(&i.path)
+        })
     }
 
     /// The charts of the active group that cover `view.centre`, and every
@@ -3266,7 +3350,7 @@ impl Engine {
         let (catalog, chart_q, over_q, draw_q, snap) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
-            let only_here = match c.on_at(view.centre, &overlays).as_slice() {
+            let only_here = match c.on_at(view.centre).as_slice() {
                 [one] => Some(one.clone()),
                 _ => None,
             };
@@ -3279,9 +3363,9 @@ impl Engine {
                     group: c.group.clone(),
                     hidden: c.hidden.clone(),
                     failed: c.failed_cells.clone(),
-                    off: c.session_off.clone(),
-                    overlay_off: c.overlay_off.clone(),
+                    off: c.off.clone(),
                     overlays,
+                    folder_names: c.folder_names.clone(),
                     only_here,
                 },
             )
@@ -3329,10 +3413,8 @@ impl Engine {
                 let p = &i.path;
                 let state = if snap.hidden.contains(p) {
                     ChartHereState::HiddenInSettings
-                } else if snap.overlays.contains(p) && snap.overlay_off.contains(p) {
-                    ChartHereState::OverlayOff
                 } else if snap.off.contains(p) {
-                    ChartHereState::OffThisSession
+                    ChartHereState::Off
                 } else if snap.only_here.as_ref() == Some(p) {
                     ChartHereState::OnlyChartHere
                 } else if !drawn.contains(p) {
@@ -3340,9 +3422,17 @@ impl Engine {
                 } else {
                     ChartHereState::On
                 };
+                let folder = folder_of(p);
                 ChartHere {
                     info: i.clone(),
                     state,
+                    folder_name: snap
+                        .folder_names
+                        .get(&folder)
+                        .cloned()
+                        .unwrap_or_else(|| own_folder_name(&folder)),
+                    folder,
+                    on_top: snap.overlays.contains(p),
                 }
             })
             .collect();
@@ -4683,7 +4773,8 @@ struct MainSettings {
     dirs: Option<Vec<PathBuf>>,
     detail: i8,
     hidden: HashSet<PathBuf>,
-    overlay_off: HashSet<PathBuf>,
+    off: HashSet<PathBuf>,
+    folder_names: HashMap<PathBuf, String>,
     auto_on: bool,
     group: Option<ChartGroup>,
     s52: S52Settings,
@@ -4741,14 +4832,23 @@ fn read_main_settings(store: &Store) -> MainSettings {
             }),
         None => HashSet::new(),
     };
-    let overlay_off: HashSet<PathBuf> = match get(KEY_OVERLAYS_OFF) {
+    let off: HashSet<PathBuf> = match get(KEY_CHARTS_OFF) {
         Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
-                eprintln!("dhruva: stored overlay switches are unreadable ({e}): {json}");
+                eprintln!("dhruva: stored chart switches are unreadable ({e}): {json}");
                 HashSet::new()
             }),
         None => HashSet::new(),
+    };
+    let folder_names: HashMap<PathBuf, String> = match get(KEY_FOLDER_NAMES) {
+        Some(json) => serde_json::from_str::<HashMap<PathBuf, String>>(&json)
+            .map(|m| m.into_iter().map(|(k, v)| (normalise(&k), v)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: stored chart folder names are unreadable ({e}): {json}");
+                HashMap::new()
+            }),
+        None => HashMap::new(),
     };
     let auto_on = get(KEY_GROUPS_AUTO).as_deref() != Some("false");
     // A stored active group that no longer exists is no group. An automatic
@@ -4758,10 +4858,10 @@ fn read_main_settings(store: &Store) -> MainSettings {
         Some(id) if auto_group_ids::is_auto(&id) => {
             if auto_on {
                 auto_group_ids::auto_group_folder(&id).map(|folder| ChartGroup {
-                    name: folder
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+                    name: folder_names
+                        .get(&normalise(&folder))
+                        .cloned()
+                        .unwrap_or_else(|| own_folder_name(&folder)),
                     id,
                     elements: vec![GroupElement {
                         path: folder,
@@ -4814,7 +4914,8 @@ fn read_main_settings(store: &Store) -> MainSettings {
         dirs,
         detail,
         hidden,
-        overlay_off,
+        off,
+        folder_names,
         auto_on,
         group,
         s52,
@@ -4921,9 +5022,11 @@ impl Inner {
             let mut c = lock(&self.charts);
             c.detail = settings.detail;
             c.hidden = settings.hidden;
-            c.overlay_off = settings.overlay_off;
+            c.off = settings.off;
+            c.folder_names = settings.folder_names;
             c.auto_on = settings.auto_on;
             c.group = settings.group;
+            c.name_auto_groups();
             c.s52 = settings.s52;
             c.s52_restore_error = settings.s52_restore_error;
             if let Some(d) = &settings.dirs {

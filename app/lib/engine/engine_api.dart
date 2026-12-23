@@ -122,10 +122,18 @@ abstract class EngineApi {
   /// Why the active auto group was dropped; returned once.
   GroupNoticeDto? takeGroupNotice();
 
-  /// Switches a chart on or off until the app closes; an overlay pack's
-  /// switch is saved. lat/lon is the map centre.
+  /// Switches a chart on or off, saved; lat/lon is the map centre. The
+  /// last chart on at the centre cannot go off (invalidInput).
   Future<void> setChartOn(String path, bool on, double lat, double lon);
-  void switchAllBackOn();
+
+  /// Switches every chart in [folder] on or off, saved, as [setChartOn].
+  Future<void> setFolderOn(String folder, bool on, double lat, double lon);
+
+  /// Names a chart folder, saved; a blank name goes back to its own. The
+  /// name is used in the sheet, the messages and its automatic group.
+  Future<void> renameChartFolder(String folder, String name);
+
+  /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
   List<ChartHereDto> chartsHere(
     double lat,
@@ -156,9 +164,6 @@ abstract class EngineApi {
   /// Why the map may show no chart at the point, at tile zoom [z], in the
   /// active group.
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
-
-  /// Switches these overlay packs on, saved ("Show them").
-  Future<void> showOverlayPacks(List<String> paths);
 
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
@@ -489,7 +494,11 @@ class BridgeEngineApi extends EngineApi {
   Future<void> setChartOn(String path, bool on, double lat, double lon) =>
       _engine.setChartOn(path: path, on_: on, lat: lat, lon: lon);
   @override
-  void switchAllBackOn() => _engine.switchAllBackOn();
+  Future<void> setFolderOn(String folder, bool on, double lat, double lon) =>
+      _engine.setFolderOn(folder: folder, on_: on, lat: lat, lon: lon);
+  @override
+  Future<void> renameChartFolder(String folder, String name) =>
+      _engine.renameChartFolder(folder: folder, name: name);
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
   @override
@@ -545,9 +554,6 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
       _engine.viewCoverage(lat: lat, lon: lon, z: z);
-  @override
-  Future<void> showOverlayPacks(List<String> paths) =>
-      _engine.showOverlayPacks(paths: paths);
   @override
   String newChartGroupId() => rust.newChartGroupId();
 
