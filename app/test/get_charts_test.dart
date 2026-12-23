@@ -278,7 +278,7 @@ void main() {
               find.text('OpenSeaMap Baltic · downloading'),
               findsOneWidget,
             );
-            expect(find.text('342 MB of 815 MB'), findsOneWidget);
+            expect(find.text('342 of 815 MB'), findsOneWidget);
             await tester.tap(find.byKey(const Key('pausejob1')));
             await tester.pump();
             expect(api.downloadCalls, contains('pauseDownload job1'));
@@ -308,7 +308,7 @@ void main() {
             expect(find.byKey(const Key('cancelq')), findsOneWidget);
             expect(find.text('Remove'), findsOneWidget);
             expect(
-              find.text('342 MB of 815 MB · connection lost'),
+              find.text('342 of 815 MB · Connection lost'),
               findsOneWidget,
             );
             expect(find.text('Check failed.'), findsOneWidget);
@@ -776,7 +776,9 @@ void main() {
     }
 
     testWidgets('remove_a_queued_job_needs_no_question', (tester) async {
-      api.jobs = [job('q', JobPhaseDto.queued)];
+      // Nothing downloaded yet. (A queued job that was resumed has bytes
+      // on disk: Remove asks first, as Discard does.)
+      api.jobs = [job('q', JobPhaseDto.queued, done: 0)];
       await pumpDownloads(tester);
       await tester.tap(find.byKey(const Key('cancelq')));
       await tester.pumpAndSettle();

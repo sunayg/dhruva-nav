@@ -1077,7 +1077,7 @@ class DoneCountsDto {
   /// Files the scan could not read.
   final BigInt unreadable;
 
-  /// The first of those, as "<file>: <why>".
+  /// The first of those, as `file: why`.
   final List<String> unreadableFiles;
 
   /// Bytes of the pack on this device.

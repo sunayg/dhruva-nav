@@ -11,6 +11,7 @@ import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
 import '../downloads/get_charts_screen.dart';
 import '../downloads/network_state.dart';
+import '../downloads/updates_list.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
@@ -28,6 +29,9 @@ import 'vector_settings_section.dart';
 const appName = 'Dhruva: Marine Navigator';
 const licenceLine = 'Free software under the GNU GPL v3 or later';
 const notForNavigation = 'Not for primary navigation';
+
+/// The record source of a chart set a download made.
+const downloadSourcePrefix = 'download:';
 
 const boatGpsOffWhileArmed =
     'The anchor alarm is on. Turning this off will set off the GPS lost '
@@ -75,6 +79,7 @@ class SettingsScreen extends StatefulWidget {
     this.chartImport,
     this.downloads,
     this.network,
+    this.onShowOnChart,
   });
 
   final EngineApi api;
@@ -107,6 +112,9 @@ class SettingsScreen extends StatefulWidget {
   /// without [downloads].
   final DownloadsController? downloads;
   final NetworkState? network;
+
+  /// Move the chart to a pack's area (Get charts' "Show on chart").
+  final void Function(PackBoxDto area)? onShowOnChart;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -145,6 +153,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Android: the imported sets, and where a USB copy goes.
   List<LibrarySetDto> _sets = const [];
+
+  /// Source id to its publisher, for the sets a download made.
+  Map<String, String> _sourceNames = const {};
   String? _libraryDir;
   ChartImportState? _lastImportState;
 
@@ -205,9 +216,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadSets() async {
     try {
       final sets = await _api.librarySets();
+      // The source list is local: only read when a download made a set.
+      final names = sets.any((s) => _downloadSource(s) != null)
+          ? {for (final src in await _api.chartSources()) src.id: src.publisher}
+          : const <String, String>{};
       if (mounted) {
         setState(() {
           _sets = sets;
+          _sourceNames = names;
           _errors = _api.chartErrors();
           _chartCount = _countCharts();
         });
@@ -826,8 +842,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
       network: widget.network ?? const DefaultNetworkState(),
       mode: widget.mode,
       centre: widget.mapCentre(),
+      onShowOnChart: widget.onShowOnChart,
     ),
   );
+
+  /// The source id of a set a download made (`download:source/pack`).
+  static String? _downloadSource(LibrarySetDto set) {
+    final s = set.source;
+    if (s == null || !s.startsWith(downloadSourcePrefix)) return null;
+    return s.substring(downloadSourcePrefix.length).split('/').first;
+  }
+
+  /// A set's Update: a downloaded set opens Get charts' updates (never
+  /// the folder picker); an imported set imports its folder again.
+  Widget? _updateButton(int i) {
+    final set = _sets[i];
+    if (set.source == null) return null;
+    final downloaded = _downloadSource(set) != null;
+    if (downloaded && widget.downloads == null) return null;
+    return _smallButton(
+      key: Key('updateSet$i'),
+      label: 'Update',
+      onPressed: downloaded
+          ? () => openUpdates(
+              context,
+              api: _api,
+              downloads: widget.downloads!,
+              network: widget.network ?? const DefaultNetworkState(),
+            )
+          : () => _startImport(UpdateSet(set)),
+    );
+  }
 
   Widget _smallButton({
     required Key key,
@@ -932,17 +977,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       for (var i = 0; i < _sets.length; i++)
         row([
           Text(_sets[i].name, style: theme.textTheme.titleMedium),
+          if (_downloadSource(_sets[i]) case final src?)
+            Text(
+              'Downloaded · ${_sourceNames[src] ?? src}',
+              style: theme.textTheme.bodyLarge,
+            ),
           Text(
             formatBytes(_sets[i].bytes.toInt()),
             style: theme.textTheme.bodyLarge,
           ),
           buttons([
-            if (_sets[i].source != null)
-              _smallButton(
-                key: Key('updateSet$i'),
-                label: 'Update',
-                onPressed: () => _startImport(UpdateSet(_sets[i])),
-              ),
+            ?_updateButton(i),
             _smallButton(
               key: Key('removeSet$i'),
               label: 'Remove',

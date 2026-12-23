@@ -40,6 +40,7 @@ SourceDto source(
   bool planningOnly = true,
   String licence = 'CC BY-SA 2.0 · ODbL',
   String? warning,
+  String? attribution,
   bool needsReader = false,
   String home = 'https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/',
 }) => SourceDto(
@@ -52,10 +53,13 @@ SourceDto source(
   planningOnly: planningOnly,
   licence: licence,
   licenceUrl: 'https://example.org/licence',
+  attribution: attribution,
   warning: warning,
   needsReader: needsReader,
   packs: packs,
 );
+
+const osmCredit = '© OpenStreetMap contributors, © OpenSeaMap';
 
 const osmWarning =
     'OpenSeaMap is for use with other charts and cannot replace official '
@@ -65,75 +69,89 @@ const osmWarning =
 /// North Sea and Europa1 in both, Adria and Fiji in KAP only), NOAA and a
 /// source that needs a newer Dhruva.
 List<SourceDto> fixtureSources() => [
-  source('osm-kap', 'OpenSeaMap', SourceFormatDto.kap, [
-    pack(
-      'baltic-kap',
-      'Baltic',
-      size: 815,
-      unpacked: 1600,
-      region: 'baltic',
-      edition: '2026-05-25',
-      bbox: box(10, 53, 30, 66),
-    ),
-    pack(
-      'north-sea-kap',
-      'North Sea',
-      size: 829,
-      unpacked: 1700,
-      region: 'north-sea',
-      edition: '2026-03-02',
-      bbox: box(-5, 50, 10, 62),
-    ),
-    pack(
-      'europa1-kap',
-      'Europa1',
-      size: 2200,
-      unpacked: 4300,
-      region: 'europa1',
-      bbox: box(-30, 30, 45, 72),
-    ),
-    pack(
-      'adria-kap',
-      'Adria',
-      size: 358,
-      unpacked: 700,
-      region: 'adria',
-      edition: '2026-05-11',
-      bbox: box(12, 39, 20, 46),
-    ),
-    pack(
-      'fiji-kap',
-      'Fiji',
-      size: 120,
-      unpacked: 240,
-      region: 'fiji',
-      bbox: box(170, -20, -170, -10),
-    ),
-  ], warning: osmWarning),
-  source('osm-mbtiles', 'OpenSeaMap MBTiles', SourceFormatDto.mbtiles, [
-    pack(
-      'baltic-mbtiles',
-      'Baltic',
-      size: 1830,
-      region: 'baltic',
-      edition: '2026-05-25',
-      bbox: box(10, 53, 30, 66),
-    ),
-    pack(
-      'north-sea-mbtiles',
-      'North Sea',
-      size: 1900,
-      region: 'north-sea',
-      bbox: box(-5, 50, 10, 62),
-    ),
-    pack(
-      'europa1-mbtiles',
-      'Europa1',
-      size: 4800,
-      region: 'europa1',
-      bbox: box(-30, 30, 45, 72),
-    ),
-  ], warning: osmWarning),
+  source(
+    'osm-kap',
+    'OpenSeaMap',
+    SourceFormatDto.kap,
+    [
+      pack(
+        'baltic-kap',
+        'Baltic',
+        size: 815,
+        unpacked: 1600,
+        region: 'baltic',
+        edition: '2026-05-25',
+        bbox: box(10, 53, 30, 66),
+      ),
+      pack(
+        'north-sea-kap',
+        'North Sea',
+        size: 829,
+        unpacked: 1700,
+        region: 'north-sea',
+        edition: '2026-03-02',
+        bbox: box(-5, 50, 10, 62),
+      ),
+      pack(
+        'europa1-kap',
+        'Europa1',
+        size: 2200,
+        unpacked: 4300,
+        region: 'europa1',
+        bbox: box(-30, 30, 45, 72),
+      ),
+      pack(
+        'adria-kap',
+        'Adria',
+        size: 358,
+        unpacked: 700,
+        region: 'adria',
+        edition: '2026-05-11',
+        bbox: box(12, 39, 20, 46),
+      ),
+      pack(
+        'fiji-kap',
+        'Fiji',
+        size: 120,
+        unpacked: 240,
+        region: 'fiji',
+        bbox: box(170, -20, -170, -10),
+      ),
+    ],
+    warning: osmWarning,
+    attribution: osmCredit,
+  ),
+  source(
+    'osm-mbtiles',
+    'OpenSeaMap MBTiles',
+    SourceFormatDto.mbtiles,
+    [
+      pack(
+        'baltic-mbtiles',
+        'Baltic',
+        size: 1830,
+        region: 'baltic',
+        edition: '2026-05-25',
+        bbox: box(10, 53, 30, 66),
+      ),
+      pack(
+        'north-sea-mbtiles',
+        'North Sea',
+        size: 1900,
+        region: 'north-sea',
+        bbox: box(-5, 50, 10, 62),
+      ),
+      pack(
+        'europa1-mbtiles',
+        'Europa1',
+        size: 4800,
+        region: 'europa1',
+        bbox: box(-30, 30, 45, 72),
+      ),
+    ],
+    warning: osmWarning,
+    attribution: osmCredit,
+  ),
   source(
     'noaa-enc',
     'NOAA ENC',

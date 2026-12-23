@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The credit line of downloaded packs: CC BY-SA and ODbL charts need
+/// their credit shown while they are on screen. Worked out from data the
+/// chart screen already has (the installed packs and the chart list, read
+/// at start and when the charts change), so a map move costs no engine
+/// call.
+library;
+
+import 'package:flutter_map/flutter_map.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../settings/settings_screen.dart' show notForNavigation;
+import '../theme.dart';
+
+/// The charts of each downloaded pack that has a credit, by their boxes.
+class PackCredits {
+  const PackCredits._(this._packs);
+
+  static const empty = PackCredits._([]);
+
+  /// Each pack's credit, the box round all its charts and each chart box
+  /// as (south, west, north, east).
+  final List<_PackBoxes> _packs;
+
+  /// The packs of [installed] with a credit, and their charts in [charts]
+  /// (the charts below each pack's folder).
+  factory PackCredits.of(
+    List<InstalledPackDto> installed,
+    List<ChartInfoDto> charts,
+  ) {
+    final packs = <_PackBoxes>[];
+    for (final p in installed) {
+      final credit = p.attribution;
+      if (credit == null || credit.trim().isEmpty) continue;
+      final folder = p.folder.endsWith('/') ? p.folder : '${p.folder}/';
+      final boxes = <(double, double, double, double)>[];
+      for (final c in charts) {
+        if (c.path.startsWith(folder)) {
+          boxes.add((c.south, c.west, c.north, c.east));
+        }
+      }
+      if (boxes.isNotEmpty) packs.add(_PackBoxes(credit.trim(), boxes));
+    }
+    return PackCredits._(packs);
+  }
+
+  /// The credits of the packs with a chart in [view], once each and joined
+  /// with " · ", then "Not for primary navigation"; null when none.
+  String? at(LatLngBounds view) {
+    final credits = <String>[];
+    for (final p in _packs) {
+      if (credits.contains(p.credit)) continue;
+      if (p.boxes.any((b) => _overlaps(b, view))) credits.add(p.credit);
+    }
+    if (credits.isEmpty) return null;
+    return [...credits, notForNavigation].join(' · ');
+  }
+
+  /// A chart box (west > east crosses 180) against a view. flutter_map
+  /// cuts a view at ±180, so the view never crosses it.
+  static bool _overlaps((double, double, double, double) b, LatLngBounds v) {
+    final (south, west, north, east) = b;
+    if (north < v.south || south > v.north) return false;
+    bool hits(double w, double e) => e >= v.west && w <= v.east;
+    return west <= east
+        ? hits(west, east)
+        : hits(west, 180) || hits(-180, east);
+  }
+}
+
+class _PackBoxes {
+  const _PackBoxes(this.credit, this.boxes);
+
+  final String credit;
+  final List<(double, double, double, double)> boxes;
+}
+
+/// The small line at the chart's bottom left. Taps go through it.
+class CreditLine extends StatelessWidget {
+  const CreditLine({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return IgnorePointer(
+      child: DecoratedBox(
+        key: const Key('creditLine'),
+        decoration: BoxDecoration(
+          color: theme.scaffoldBackgroundColor.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(sizes.shortPad),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.gapSmall,
+            vertical: sizes.shortGap,
+          ),
+          child: Text(
+            text,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

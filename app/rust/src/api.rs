@@ -1999,7 +1999,7 @@ pub struct DoneCountsDto {
     pub skipped: u64,
     /// Files the scan could not read.
     pub unreadable: u64,
-    /// The first of those, as "<file>: <why>".
+    /// The first of those, as `file: why`.
     pub unreadable_files: Vec<String>,
     /// Bytes of the pack on this device.
     pub bytes: u64,

@@ -12,12 +12,18 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
+import '../settings/chart_import_controller.dart' show formatBytes;
 
 /// Jobs the engine has, kept up to date from its events.
 class DownloadsController extends ChangeNotifier {
-  DownloadsController({required this.api});
+  DownloadsController({required this.api, DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   final EngineApi api;
+  final DateTime Function() _now;
+
+  /// Per downloading job: the last progress seen and the speed so far.
+  final _rates = <String, _Rate>{};
 
   final _jobs = <DownloadJobDto>[];
   StreamSubscription<EngineEventDto>? _sub;
@@ -58,6 +64,7 @@ class DownloadsController extends ChangeNotifier {
       for (final j in list) {
         if (!_cancelled.contains(j.id) && !_jobs.any((o) => o.id == j.id)) {
           _jobs.add(j);
+          _measure(j);
         }
       }
       _loaded = true;
@@ -73,6 +80,7 @@ class DownloadsController extends ChangeNotifier {
     final job = e.download;
     if (e.kind != EngineEventKind.download || job == null) return;
     if (_cancelled.contains(job.id)) return;
+    _measure(job);
     final i = _jobs.indexWhere((j) => j.id == job.id);
     if (i < 0) {
       _jobs.add(job);
@@ -80,6 +88,44 @@ class DownloadsController extends ChangeNotifier {
       _jobs[i] = job;
     }
     if (!_disposed) notifyListeners();
+  }
+
+  /// How fast job [id] downloads, in bytes a second; null until two
+  /// progress reports came.
+  double? speedOf(String id) => _rates[id]?.bytesPerSecond;
+
+  /// About how long job [id] needs to finish downloading at [speedOf].
+  Duration? timeLeftOf(String id) {
+    final speed = speedOf(id);
+    final job = _jobs.where((j) => j.id == id).firstOrNull;
+    if (speed == null || speed <= 0 || job == null) return null;
+    final left = (job.totalBytes - job.doneBytes).toDouble();
+    if (left <= 0) return Duration.zero;
+    return Duration(milliseconds: (left / speed * 1000).round());
+  }
+
+  /// Note a job's progress. Only a downloading job has a speed; it starts
+  /// again after a pause.
+  void _measure(DownloadJobDto job) {
+    if (job.phase != JobPhaseDto.downloading) {
+      _rates.remove(job.id);
+      return;
+    }
+    final now = _now();
+    final done = job.doneBytes.toDouble();
+    final r = _rates[job.id];
+    if (r == null || done < r.bytes) {
+      _rates[job.id] = _Rate(now, done, null);
+      return;
+    }
+    final seconds = now.difference(r.at).inMilliseconds / 1000;
+    if (seconds <= 0) return;
+    final speed = (done - r.bytes) / seconds;
+    // Smoothed, so one slow second does not swing the time left.
+    final smooth = r.bytesPerSecond == null
+        ? speed
+        : r.bytesPerSecond! * 0.7 + speed * 0.3;
+    _rates[job.id] = _Rate(now, done, smooth);
   }
 
   /// Queue a pack's download; returns the job id. [metered]: the person
@@ -100,6 +146,7 @@ class DownloadsController extends ChangeNotifier {
   Future<void> cancel(String id) async {
     await api.cancelDownload(id);
     _cancelled.add(id);
+    _rates.remove(id);
     _jobs.removeWhere((j) => j.id == id);
     if (!_disposed) notifyListeners();
   }
@@ -110,6 +157,15 @@ class DownloadsController extends ChangeNotifier {
     unawaited(_sub?.cancel());
     super.dispose();
   }
+}
+
+/// The last progress of a downloading job and its speed (bytes/s).
+class _Rate {
+  const _Rate(this.at, this.bytes, this.bytesPerSecond);
+
+  final DateTime at;
+  final double bytes;
+  final double? bytesPerSecond;
 }
 
 /// One way to get a region: a pack of a source.
@@ -272,4 +328,36 @@ String formatEdition(String edition) {
   final month = int.parse(m[2]!);
   if (month < 1 || month > 12) return edition;
   return '${int.parse(m[3]!)} ${_months[month - 1]} ${m[1]}';
+}
+
+/// "342 of 815 MB": the unit once when both sizes share it.
+String bytesOf(num done, num total) {
+  final d = formatBytes(done);
+  final t = formatBytes(total);
+  final unit = t.split(' ').last;
+  if (d.endsWith(' $unit') && !d.startsWith('<')) {
+    return '${d.substring(0, d.length - unit.length - 1)} of $t';
+  }
+  return '$d of $t';
+}
+
+/// A speed in bytes a second as "4.1 MB/s".
+String formatSpeed(double bytesPerSecond) {
+  final mbs = bytesPerSecond / 1e6;
+  return mbs >= 10 ? '${mbs.round()} MB/s' : '${mbs.toStringAsFixed(1)} MB/s';
+}
+
+/// Find a pack of the list by its source and pack ids.
+({SourceDto source, PackDto pack})? findPack(
+  List<SourceDto> sources,
+  String sourceId,
+  String packId,
+) {
+  for (final s in sources) {
+    if (s.id != sourceId) continue;
+    for (final p in s.packs) {
+      if (p.id == packId) return (source: s, pack: p);
+    }
+  }
+  return null;
 }

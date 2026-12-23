@@ -249,9 +249,17 @@ class FakeEngineApi extends EngineApi {
     return installed;
   }
 
+  Completer<void>? _checkHold;
+
+  /// Make [checkUpdates] wait until [releaseCheckUpdates].
+  void holdCheckUpdates() => _checkHold = Completer<void>();
+  void releaseCheckUpdates() => _checkHold?.complete();
+
   @override
   Future<List<PackUpdateDto>> checkUpdates() async {
     await _download('checkUpdates', 'checkUpdates');
+    final hold = _checkHold;
+    if (hold != null) await hold.future;
     return updates;
   }
 

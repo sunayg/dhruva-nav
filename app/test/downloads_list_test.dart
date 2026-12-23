@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Downloads list, result and updates (mocks D, D2, E, F) and the Settings
+// row of a downloaded set. Compact and Comfortable, Day, Dusk and Night,
+// and as Linux.
+
+import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/anchor/anchor_watch.dart';
+import 'package:dhruva/downloads/download_result.dart';
+import 'package:dhruva/downloads/downloads_controller.dart';
+import 'package:dhruva/downloads/get_charts_screen.dart';
+import 'package:dhruva/downloads/updates_list.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/download_fixtures.dart';
+import 'fakes/fake_alarm.dart';
+import 'fakes/fake_chart_import_platform.dart';
+import 'fakes/fake_engine_api.dart';
+import 'fakes/fake_network_state.dart';
+import 'fakes/fake_settings_platform.dart';
+
+DownloadJobDto job(
+  String id,
+  JobPhaseDto phase, {
+  String name = 'OpenSeaMap Baltic',
+  String sourceId = 'osm-kap',
+  String packId = 'baltic-kap',
+  num done = 342,
+  num total = 815,
+  PauseWhyDto? why,
+  String? failed,
+  DoneCountsDto? counts,
+}) => DownloadJobDto(
+  id: id,
+  sourceId: sourceId,
+  packId: packId,
+  name: name,
+  phase: phase,
+  pauseWhy: why,
+  failedWhy: failed,
+  doneBytes: mb(done),
+  totalBytes: mb(total),
+  counts: counts,
+);
+
+DoneCountsDto counts({
+  int added = 300,
+  int skipped = 0,
+  List<String> unreadable = const ['L16-8-16_16.kap: bad header'],
+  num bytes = 1600,
+}) => DoneCountsDto(
+  added: BigInt.from(added),
+  skipped: BigInt.from(skipped),
+  unreadable: BigInt.from(unreadable.length),
+  unreadableFiles: unreadable,
+  bytes: mb(bytes),
+);
+
+InstalledPackDto installed(
+  String packId, {
+  String sourceId = 'osm-kap',
+  String folder = '/charts/OpenSeaMap Baltic',
+  String? edition = '2026-05-25',
+}) => InstalledPackDto(
+  folder: folder,
+  sourceId: sourceId,
+  packId: packId,
+  edition: edition,
+  attribution: '© OpenStreetMap contributors, © OpenSeaMap',
+  licence: 'CC BY-SA 2.0 · ODbL',
+);
+
+const credit = '© OpenStreetMap contributors, © OpenSeaMap';
+
+/// The two size variants: Comfortable on Android, Compact on Linux.
+const variants = [(UiDensity.comfortable, false), (UiDensity.compact, true)];
+
+void main() {
+  late FakeEngineApi api;
+  late DownloadsController controller;
+  late FakeNetworkState network;
+  late DateTime now;
+
+  setUp(() {
+    api = FakeEngineApi()..sources = fixtureSources();
+    now = DateTime(2026, 12, 24, 10);
+    controller = DownloadsController(api: api, now: () => now);
+    network = FakeNetworkState();
+  });
+  tearDown(() async {
+    debugDefaultTargetPlatformOverride = null;
+    controller.dispose();
+    await network.close();
+    await api.close();
+  });
+
+  void sizeView(WidgetTester tester, Size size) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
+  Future<void> pumpList(
+    WidgetTester tester, {
+    required ColourModeDto mode,
+    required UiDensity density,
+    required bool linux,
+    void Function(PackBoxDto)? onShow,
+  }) async {
+    linuxIf(linux);
+    sizeView(tester, const Size(500, 2000));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(mode, density: density),
+        home: GetChartsScreen(
+          api: api,
+          controller: controller,
+          network: network,
+          mode: ValueNotifier(mode),
+          centre: const LatLng(60, 20),
+          initialTab: GetChartsTab.downloads,
+          onShowOnChart: onShow,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> pumpUpdates(
+    WidgetTester tester, {
+    required ColourModeDto mode,
+    required UiDensity density,
+    required bool linux,
+  }) async {
+    linuxIf(linux);
+    sizeView(tester, const Size(500, 1400));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(mode, density: density),
+        home: UpdatesScreen(api: api, controller: controller, network: network),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> settle(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  /// Let a dialog open or close; a moving progress bar never settles.
+  Future<void> settleDialog(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  /// Every tappable widget is at least the floor of [density].
+  void expectTapFloor(WidgetTester tester, UiDensity density) {
+    final floor = DhruvaSizes.forDensity(density).tapFloor;
+    final tappable = find.byWidgetPredicate(
+      (w) =>
+          w is FilledButton ||
+          w is OutlinedButton ||
+          w is TextButton ||
+          (w is InkWell && w.onTap != null),
+    );
+    expect(tappable, findsWidgets);
+    for (final e in tappable.evaluate()) {
+      final size = tester.getSize(find.byWidget(e.widget));
+      expect(size.height, greaterThanOrEqualTo(floor), reason: '${e.widget}');
+      expect(size.width, greaterThanOrEqualTo(floor), reason: '${e.widget}');
+    }
+  }
+
+  for (final mode in ColourModeDto.values) {
+    for (final (density, linux) in variants) {
+      final where = '${mode.name}_${density.name}';
+
+      testWidgets('progress_and_pause_resume_$where', (tester) async {
+        api.jobs = [
+          job('a', JobPhaseDto.downloading, done: 100),
+          job(
+            'q',
+            JobPhaseDto.queued,
+            name: 'OpenSeaMap Gulf of Biscay',
+            done: 0,
+            total: 400,
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        expect(find.text('OpenSeaMap Baltic · downloading'), findsOneWidget);
+        // No speed until two progress reports came.
+        expect(find.text('100 of 815 MB'), findsOneWidget);
+        now = now.add(const Duration(seconds: 10));
+        api.emitDownload(job('a', JobPhaseDto.downloading, done: 141));
+        await settle(tester);
+        expect(find.text('141 of 815 MB · 4.1 MB/s'), findsOneWidget);
+        // 674 MB left at 4.1 MB/s: about 164 s.
+        expect(find.text('About 3 min left'), findsOneWidget);
+        expect(
+          find.text('Waiting · starts after OpenSeaMap Baltic'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('cancelq')), findsOneWidget);
+        expect(find.text('Remove'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('pausea')));
+        await settle(tester);
+        expect(api.downloadCalls, contains('pauseDownload a'));
+        api.emitDownload(
+          job('a', JobPhaseDto.paused, done: 141, why: PauseWhyDto.user),
+        );
+        await settle(tester);
+        expect(find.text('OpenSeaMap Baltic · paused'), findsOneWidget);
+        expect(find.text('141 of 815 MB · Paused'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('resumea')));
+        await settle(tester);
+        expect(api.downloadCalls, contains('resumeDownload a metered=false'));
+        expectTapFloor(tester, density);
+      });
+
+      testWidgets('cancel_asks_first_$where', (tester) async {
+        api.jobs = [
+          job('d', JobPhaseDto.downloading),
+          job('u', JobPhaseDto.unpacking),
+          job('c', JobPhaseDto.committing),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        for (final id in ['d', 'u']) {
+          await tester.tap(find.byKey(Key('cancel$id')));
+          await settleDialog(tester);
+          expect(find.text('Discard the download?'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('keepButton')));
+          await settleDialog(tester);
+          expect(api.downloadCalls, isNot(contains('cancelDownload $id')));
+          await tester.tap(find.byKey(Key('cancel$id')));
+          await settleDialog(tester);
+          await tester.tap(find.byKey(const Key('discardConfirmButton')));
+          await settleDialog(tester);
+          expect(api.downloadCalls, contains('cancelDownload $id'));
+          expect(find.byKey(Key('job_$id')), findsNothing);
+        }
+        // Checking (the move into place) cannot be cancelled.
+        expect(find.text('OpenSeaMap Baltic · checking'), findsOneWidget);
+        expect(find.byKey(const Key('cancelc')), findsNothing);
+      });
+
+      testWidgets('paused_reasons_shown_$where', (tester) async {
+        api.jobs = [
+          for (final w in PauseWhyDto.values)
+            job(w.name, JobPhaseDto.paused, done: 95, total: 316, why: w),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        for (final line in [
+          '95 of 316 MB · Connection lost',
+          '95 of 316 MB · Waiting for Wi-Fi',
+          '95 of 316 MB · Paused after restart',
+          '95 of 316 MB · This pack changed on the server. Starting again.',
+          '95 of 316 MB · Paused by Android after 6 hours. Tap Resume.',
+        ]) {
+          await tester.scrollUntilVisible(
+            find.text(line),
+            200,
+            scrollable: find.byType(Scrollable).last,
+          );
+          expect(find.text(line), findsOneWidget);
+        }
+        await tester.scrollUntilVisible(
+          find.text('OpenSeaMap Baltic · not enough space'),
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('The download is kept.'), findsOneWidget);
+      });
+
+      testWidgets('failed_names_file_$where', (tester) async {
+        api.jobs = [
+          // A damaged archive is deleted: nothing kept, download again.
+          job(
+            'x',
+            JobPhaseDto.failed,
+            name: 'OpenSeaMap Adria',
+            done: 0,
+            total: 358,
+            failed: 'Download damaged: L12-8-8_12.kap',
+          ),
+          // The archive is whole and kept: unpack again.
+          job(
+            'y',
+            JobPhaseDto.failed,
+            name: 'OpenSeaMap Saimaa',
+            done: 316,
+            total: 316,
+            failed: 'Could not unpack: disk error',
+          ),
+          job(
+            'z',
+            JobPhaseDto.paused,
+            done: 316,
+            total: 316,
+            why: PauseWhyDto.noRoom,
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        expect(find.text('OpenSeaMap Adria · failed'), findsOneWidget);
+        expect(find.text('Download damaged: L12-8-8_12.kap'), findsOneWidget);
+        expect(find.text('Download again'), findsOneWidget);
+        expect(find.text('Dismiss'), findsOneWidget);
+        expect(find.text('Unpack again'), findsNWidgets(2));
+        expect(find.byKey(const Key('cancely')), findsOneWidget);
+        // Nothing on disk: dismiss needs no question.
+        await tester.tap(find.byKey(const Key('cancelx')));
+        await tester.pumpAndSettle();
+        expect(find.text('Discard the download?'), findsNothing);
+        expect(api.downloadCalls, contains('cancelDownload x'));
+        await tester.tap(find.byKey(const Key('resumey')));
+        await settle(tester);
+        expect(api.downloadCalls, contains('resumeDownload y metered=false'));
+        // The kept archive: Discard asks.
+        await tester.tap(find.byKey(const Key('cancely')));
+        await tester.pumpAndSettle();
+        expect(find.text('Discard the download?'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('keepButton')));
+        await tester.pumpAndSettle();
+      });
+
+      testWidgets('done_shows_counts_$where', (tester) async {
+        PackBoxDto? shown;
+        api.jobs = [job('d', JobPhaseDto.done, counts: counts())];
+        await pumpList(
+          tester,
+          mode: mode,
+          density: density,
+          linux: linux,
+          onShow: (b) => shown = b,
+        );
+        expect(find.text('OpenSeaMap Baltic · done'), findsOneWidget);
+        expect(find.text('300 charts added'), findsOneWidget);
+        // Done jobs are not counted in the tab.
+        expect(find.text('Downloads'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('detailsd')));
+        await tester.pumpAndSettle();
+        expect(find.byType(DownloadResultScreen), findsOneWidget);
+        expect(find.text('OpenSeaMap Baltic: 300 charts added'), findsOne);
+        expect(find.text('1.6 GB'), findsOneWidget);
+        expect(find.text('Skipped (not chart files)'), findsOneWidget);
+        expect(find.text('0'), findsOneWidget);
+        expect(find.text('Could not be read'), findsOneWidget);
+        expect(find.text('1'), findsOneWidget);
+        expect(find.text('L16-8-16_16.kap: bad header'), findsOneWidget);
+        expect(find.text('Skipped; every other chart loads.'), findsOne);
+        expect(find.text(credit), findsOneWidget);
+        expectTapFloor(tester, density);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byType(DownloadResultScreen));
+        }
+        await tester.tap(find.byKey(const Key('showOnChartButton')));
+        await tester.pumpAndSettle();
+        expect(shown, box(10, 53, 30, 66));
+        expect(find.byType(DownloadResultScreen), findsNothing);
+      });
+
+      testWidgets('updates_wifi_only_$where', (tester) async {
+        api.installed = [
+          installed(
+            'north-sea-kap',
+            folder: '/c/OpenSeaMap North Sea',
+            edition: '2026-01-02',
+          ),
+          installed('baltic-kap'),
+          installed('gone', sourceId: 'old', folder: '/c/Old', edition: null),
+        ];
+        api.updates = [
+          PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
+          PackUpdateDto(pack: api.installed[1], newer: false, length: mb(815)),
+          PackUpdateDto(
+            pack: api.installed[2],
+            newer: false,
+            length: BigInt.zero,
+            error: 'Not listed',
+          ),
+        ];
+        network = FakeNetworkState(true);
+        await pumpUpdates(tester, mode: mode, density: density, linux: linux);
+        // Nothing is asked of the server until the tap.
+        expect(api.downloadCalls, isNot(contains('checkUpdates')));
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        expect(api.downloadCalls, contains('checkUpdates'));
+        expect(find.text('Checked just now · 3 downloaded packs'), findsOne);
+        expect(
+          find.text('Yours: 2026-01-02 · server: 2026-03-02 · 829 MB'),
+          findsOneWidget,
+        );
+        expect(find.text('Up to date · 2026-05-25'), findsOneWidget);
+        expect(find.text('Not listed'), findsOneWidget);
+        final button = tester.widget<FilledButton>(
+          find.byKey(const Key('update_north-sea-kap')),
+        );
+        expect(button.onPressed, isNull);
+        expect(find.text('Update on Wi-Fi'), findsOneWidget);
+        expect(
+          find.textContaining('Updates download on Wi-Fi only.'),
+          findsOneWidget,
+        );
+        expectTapFloor(tester, density);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byType(UpdatesScreen));
+        }
+        // On Wi-Fi the button starts the update.
+        network.set(false);
+        await settle(tester);
+        expect(find.text('Update · 829 MB'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('update_north-sea-kap')));
+        await settle(tester);
+        expect(
+          api.downloadCalls,
+          contains('downloadPack osm-kap north-sea-kap metered=false'),
+        );
+      });
+
+      testWidgets('updates_check_can_be_cancelled_$where', (tester) async {
+        api.installed = [installed('baltic-kap')];
+        api.updates = [
+          PackUpdateDto(pack: api.installed[0], newer: true, length: mb(815)),
+        ];
+        api.holdCheckUpdates();
+        await pumpUpdates(tester, mode: mode, density: density, linux: linux);
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        expect(find.byKey(const Key('checkingUpdates')), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(find.byKey(const Key('checkUpdatesButton')))
+              .onPressed,
+          isNull,
+        );
+        await tester.tap(find.byKey(const Key('cancelCheckButton')));
+        await settle(tester);
+        expect(find.byKey(const Key('checkingUpdates')), findsNothing);
+        api.releaseCheckUpdates();
+        await settle(tester);
+        // The late answer is dropped.
+        expect(find.byKey(const Key('update_baltic-kap')), findsNothing);
+      });
+
+      if (mode == ColourModeDto.night) {
+        testWidgets('night_has_no_white_$where', (tester) async {
+          api.jobs = [
+            job('a', JobPhaseDto.downloading),
+            job('q', JobPhaseDto.queued),
+            job('u', JobPhaseDto.unpacking),
+            job('p', JobPhaseDto.paused, why: PauseWhyDto.noRoom),
+            job('f', JobPhaseDto.failed, done: 0, failed: 'Check failed.'),
+            job('d', JobPhaseDto.done, counts: counts()),
+          ];
+          await pumpList(tester, mode: mode, density: density, linux: linux);
+          expectNoWhite(tester, find.byType(GetChartsScreen));
+        });
+      }
+    }
+  }
+
+  group('list', () {
+    for (final (density, linux) in variants) {
+      testWidgets('offline_line_dates_the_saved_list_${density.name}', (
+        tester,
+      ) async {
+        api.sources = [
+          for (final s in fixtureSources())
+            SourceDto(
+              id: s.id,
+              name: s.name,
+              publisher: s.publisher,
+              home: s.home,
+              format: s.format,
+              official: s.official,
+              planningOnly: s.planningOnly,
+              licence: s.licence,
+              licenceUrl: s.licenceUrl,
+              attribution: s.attribution,
+              warning: s.warning,
+              needsReader: s.needsReader,
+              listDate: '2026-12-23',
+              packs: [
+                for (final p in s.packs)
+                  s.id == 'noaa-enc'
+                      ? PackDto(
+                          id: p.id,
+                          name: p.name,
+                          bytes: p.bytes,
+                          unpackedBytes: p.unpackedBytes,
+                          edition: p.edition,
+                          bbox: p.bbox,
+                          bboxApprox: p.bboxApprox,
+                          region: p.region,
+                          kind: 'state pack',
+                        )
+                      : p,
+              ],
+            ),
+        ];
+        api.installed = [installed('baltic-kap')];
+        api.downloadErrors['refreshChartSources'] = const BridgeError(
+          kind: BridgeErrorKind.noInternet,
+          message: 'No internet.',
+        );
+        linuxIf(linux);
+        sizeView(tester, const Size(500, 2000));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+            home: GetChartsScreen(
+              api: api,
+              controller: controller,
+              network: network,
+              initialTab: GetChartsTab.list,
+            ),
+          ),
+        );
+        await settle(tester);
+        await tester.tap(find.byKey(const Key('refreshListButton')));
+        await settle(tester);
+        expect(
+          find.text(
+            'No internet. Showing the saved list (from 23 Dec 2026). Your '
+            'charts, alarms and routes work as usual.',
+          ),
+          findsOneWidget,
+        );
+        // A pack's kind in place of its edition (mock B).
+        await tester.scrollUntilVisible(
+          find.text('S-57 · state pack'),
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('S-57 · state pack'), findsOneWidget);
+        // With a downloaded pack the list offers the updates.
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('openUpdatesButton')),
+          -200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(find.byKey(const Key('openUpdatesButton')));
+        await tester.pumpAndSettle();
+        expect(find.byType(UpdatesScreen), findsOneWidget);
+        expect(api.downloadCalls, isNot(contains('checkUpdates')));
+      });
+    }
+  });
+
+  group('settings', () {
+    for (final mode in ColourModeDto.values) {
+      for (final (density, linux) in variants) {
+        testWidgets('downloaded_set_not_picker_update_'
+            '${mode.name}_${density.name}', (tester) async {
+          linuxIf(linux);
+          api.sets = [
+            LibrarySetDto(
+              path: '/charts/OpenSeaMap Baltic',
+              name: 'OpenSeaMap Baltic',
+              bytes: mb(1600),
+              source: 'download:osm-kap/baltic-kap',
+            ),
+            LibrarySetDto(
+              path: '/charts/My charts',
+              name: 'My charts',
+              bytes: mb(20),
+              source: 'content://tree/my',
+            ),
+          ];
+          final importPlatform = FakeChartImportPlatform();
+          final importer = ChartImportController(
+            api: api,
+            platform: importPlatform,
+          );
+          final watch = AnchorWatch(
+            api: api,
+            hub: AlarmHub(
+              service: FakeAlarmService(),
+              player: FakeAlarmPlayer(),
+            ),
+          )..start();
+          addTearDown(() {
+            watch.dispose();
+            importer.dispose();
+          });
+          sizeView(tester, const Size(800, 2400));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: density),
+              home: SettingsScreen(
+                api: api,
+                watch: watch,
+                mode: ValueNotifier(mode),
+                onModeChanged: (_) {},
+                size: ValueNotifier(UiSize.auto),
+                onSizeChanged: (_) {},
+                mapCentre: () => const LatLng(60, 20),
+                platform: FakeSettingsPlatform()..isAndroid = true,
+                chartImport: importer,
+                downloads: controller,
+                network: network,
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
+          final update = find.byKey(const Key('updateSet0'));
+          await tester.scrollUntilVisible(
+            update,
+            200,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(
+            tester.getSize(update).height,
+            greaterThanOrEqualTo(DhruvaSizes.forDensity(density).tapFloor),
+          );
+          await tester.tap(update);
+          await tester.pumpAndSettle();
+          expect(find.byType(UpdatesScreen), findsOneWidget);
+          expect(importPlatform.calls, isEmpty, reason: 'no picker');
+          // Opening the updates asks nothing of the server.
+          expect(api.downloadCalls, isNot(contains('checkUpdates')));
+          await tester.tap(find.byKey(const Key('backButton')).last);
+          await tester.pumpAndSettle();
+          // An imported set still opens the picker.
+          await tester.tap(find.byKey(const Key('updateSet1')));
+          await tester.pumpAndSettle();
+          expect(find.byType(UpdatesScreen), findsNothing);
+          expect(importPlatform.calls, isNotEmpty);
+        });
+      }
+    }
+  });
+}

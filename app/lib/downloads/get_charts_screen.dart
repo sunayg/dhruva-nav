@@ -17,15 +17,24 @@ import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'download_screen.dart';
 import 'download_widgets.dart';
+import 'downloads_list.dart';
 import 'downloads_controller.dart';
 import 'network_state.dart';
 import 'pack_map.dart';
+import 'updates_list.dart';
 
 enum GetChartsTab { map, list, downloads }
 
 const offlineLine =
     'No internet. Showing the saved list. Your charts, alarms and routes '
     'work as usual.';
+
+/// The offline line, with the saved list's date when the list has one.
+String offlineText(String? listDate) => listDate == null
+    ? offlineLine
+    : 'No internet. Showing the saved list (from '
+          '${formatEdition(listDate)}). Your charts, alarms and routes work '
+          'as usual.';
 
 /// Open Get charts over the current page.
 Future<void> openGetCharts(
@@ -35,6 +44,7 @@ Future<void> openGetCharts(
   required NetworkState network,
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
+  void Function(PackBoxDto area)? onShowOnChart,
 }) => Navigator.of(context).push(
   MaterialPageRoute<void>(
     builder: (_) => GetChartsScreen(
@@ -43,20 +53,10 @@ Future<void> openGetCharts(
       network: network,
       mode: mode,
       centre: centre,
+      onShowOnChart: onShowOnChart,
     ),
   ),
 );
-
-/// Why a job is paused, in a few words.
-String pauseWords(PauseWhyDto? why) => switch (why) {
-  PauseWhyDto.user || null => 'paused',
-  PauseWhyDto.noInternet => 'connection lost',
-  PauseWhyDto.metered => 'on mobile data',
-  PauseWhyDto.changed => 'the file changed on the server',
-  PauseWhyDto.restarted => 'Dhruva was restarted',
-  PauseWhyDto.timedOut => 'timed out',
-  PauseWhyDto.noRoom => 'not enough space',
-};
 
 class GetChartsScreen extends StatefulWidget {
   const GetChartsScreen({
@@ -67,6 +67,7 @@ class GetChartsScreen extends StatefulWidget {
     this.mode,
     this.centre,
     this.initialTab = GetChartsTab.map,
+    this.onShowOnChart,
   });
 
   final EngineApi api;
@@ -80,6 +81,10 @@ class GetChartsScreen extends StatefulWidget {
   final LatLng? centre;
   final GetChartsTab initialTab;
 
+  /// Move the chart to a pack's area ("Show on chart" of a finished
+  /// download). The chart screen closes the pages above it.
+  final void Function(PackBoxDto area)? onShowOnChart;
+
   @override
   State<GetChartsScreen> createState() => _GetChartsScreenState();
 }
@@ -92,6 +97,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       ? ValueNotifier(ColourModeDto.day)
       : null;
   ValueListenable<ColourModeDto> get _mode => widget.mode ?? _ownMode!;
+  List<SourceDto> _sources = const [];
   List<ChartRegion> _regions = const [];
   List<SourceDto> _unavailable = const [];
   final _installed = <String>{};
@@ -140,6 +146,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       if (!mounted) return;
       final r = regionsOf(sources);
       setState(() {
+        _sources = sources;
         _regions = r.regions;
         _unavailable = r.unavailable;
         _installed
@@ -239,9 +246,13 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           if (_offline)
             Padding(
               padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-              child: const Notice(
-                key: Key('offlineNotice'),
-                child: Text(offlineLine),
+              child: Notice(
+                key: const Key('offlineNotice'),
+                child: Text(
+                  offlineText(
+                    _sources.map((s) => s.listDate).nonNulls.firstOrNull,
+                  ),
+                ),
               ),
             ),
           if (_actionError != null)
@@ -344,7 +355,32 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   Widget _listTab(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final sections = <Widget>[];
+    final sections = <Widget>[
+      if (_installed.isNotEmpty)
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.pagePad,
+            sizes.gapSmall,
+            sizes.pagePad,
+            0,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: downloadButton(
+              context,
+              key: const Key('openUpdatesButton'),
+              label: 'Check for updates',
+              filled: false,
+              onPressed: () => openUpdates(
+                context,
+                api: widget.api,
+                downloads: widget.controller,
+                network: widget.network,
+              ),
+            ),
+          ),
+        ),
+    ];
     // One section per source; a region found in two sources is in the
     // first one only.
     final bySource = <String, List<ChartRegion>>{};
@@ -466,214 +502,14 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
   // ---- Downloads ----
 
-  Future<void> _run(Future<void> Function() call) async {
-    setState(() => _actionError = null);
-    try {
-      await call();
-    } on BridgeError catch (e) {
-      if (mounted) setState(() => _actionError = errorText(e));
-    }
-  }
-
-  /// Resume. On mobile data, ask first: nothing uses it unasked.
-  Future<void> _resume(DownloadJobDto j) async {
-    var useMobile = false;
-    if (_metered) {
-      final left = j.totalBytes - j.doneBytes;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: const Text('You are on mobile data.'),
-          content: Text('This uses ${formatBytes(left.toInt())} of data.'),
-          actions: [
-            TextButton(
-              key: const Key('waitForWifiButton'),
-              style: TextButton.styleFrom(
-                minimumSize: DhruvaSizes.of(dialog).dialogButton,
-              ),
-              onPressed: () => Navigator.of(dialog).pop(false),
-              child: const Text('Wait for Wi-Fi'),
-            ),
-            TextButton(
-              key: const Key('useMobileDataButton'),
-              style: TextButton.styleFrom(
-                minimumSize: DhruvaSizes.of(dialog).dialogButton,
-              ),
-              onPressed: () => Navigator.of(dialog).pop(true),
-              child: const Text('Use mobile data'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-      useMobile = true;
-    }
-    await _run(() => widget.controller.resume(j.id, metered: useMobile));
-  }
-
-  /// Cancel or Discard of a job with data on disk: ask first.
-  Future<void> _discard(DownloadJobDto j) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: const Text('Discard the download?'),
-        content: Text(
-          '${formatBytes(j.doneBytes.toInt())} downloaded so far is deleted.',
-        ),
-        actions: [
-          TextButton(
-            key: const Key('keepButton'),
-            style: TextButton.styleFrom(
-              minimumSize: DhruvaSizes.of(dialog).dialogButton,
-            ),
-            onPressed: () => Navigator.of(dialog).pop(false),
-            child: const Text('Keep'),
-          ),
-          TextButton(
-            key: const Key('discardConfirmButton'),
-            style: TextButton.styleFrom(
-              minimumSize: DhruvaSizes.of(dialog).dialogButton,
-            ),
-            onPressed: () => Navigator.of(dialog).pop(true),
-            child: const Text('Discard'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    await _run(() => widget.controller.cancel(j.id));
-  }
-
-  Widget _downloadsTab(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    final jobs = widget.controller.jobs;
-    if (jobs.isEmpty) {
-      return Padding(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Text(
-          'No downloads.',
-          key: const Key('noDownloads'),
-          style: theme.textTheme.bodyLarge,
-        ),
-      );
-    }
-    return ListView(
-      children: [
-        for (final j in jobs) _jobRow(context, j),
-        Padding(
-          padding: EdgeInsets.all(sizes.pagePad),
-          child: Text(
-            'You can leave this screen or the app. Paused downloads stay '
-            'until you resume or discard them.',
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _jobRow(BuildContext context, DownloadJobDto j) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    final total = j.totalBytes.toInt();
-    final done = j.doneBytes.toInt();
-    final word = switch (j.phase) {
-      JobPhaseDto.queued => 'waiting',
-      JobPhaseDto.downloading => 'downloading',
-      JobPhaseDto.unpacking => 'unpacking',
-      JobPhaseDto.committing => 'checking',
-      JobPhaseDto.paused => 'paused',
-      JobPhaseDto.done => 'done',
-      JobPhaseDto.failed => 'failed',
-    };
-    final showBar = switch (j.phase) {
-      JobPhaseDto.downloading ||
-      JobPhaseDto.unpacking ||
-      JobPhaseDto.paused => total > 0,
-      _ => false,
-    };
-    final detail = switch (j.phase) {
-      JobPhaseDto.paused =>
-        '${formatBytes(done)} of ${formatBytes(total)} · '
-            '${pauseWords(j.pauseWhy)}',
-      JobPhaseDto.downloading =>
-        '${formatBytes(done)} of ${formatBytes(total)}',
-      JobPhaseDto.failed => j.failedWhy ?? 'The download failed.',
-      _ => null,
-    };
-    Widget button(String key, String label, VoidCallback fn, bool filled) =>
-        downloadButton(
-          context,
-          key: Key('$key${j.id}'),
-          label: label,
-          onPressed: fn,
-          filled: filled,
-        );
-    final buttons = switch (j.phase) {
-      JobPhaseDto.queued => [
-        button(
-          'cancel',
-          'Remove',
-          () => _run(() => widget.controller.cancel(j.id)),
-          false,
-        ),
-      ],
-      JobPhaseDto.downloading => [
-        button(
-          'pause',
-          'Pause',
-          () => _run(() => widget.controller.pause(j.id)),
-          false,
-        ),
-        button('cancel', 'Cancel', () => _discard(j), false),
-      ],
-      JobPhaseDto.unpacking => [
-        button(
-          'cancel',
-          'Cancel',
-          () => _run(() => widget.controller.cancel(j.id)),
-          false,
-        ),
-      ],
-      JobPhaseDto.paused => [
-        button('resume', 'Resume', () => _resume(j), true),
-        button('cancel', 'Discard', () => _discard(j), false),
-      ],
-      _ => <Widget>[],
-    };
-    return Container(
-      key: Key('job_${j.id}'),
-      padding: EdgeInsets.symmetric(
-        horizontal: sizes.pagePad,
-        vertical: sizes.gap,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('${j.name} · $word', style: theme.textTheme.titleMedium),
-          if (showBar)
-            Padding(
-              padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
-              child: LinearProgressIndicator(
-                value: (done / total).clamp(0.0, 1.0),
-                minHeight: sizes.gapSmall,
-              ),
-            ),
-          if (detail != null) Text(detail, style: theme.textTheme.bodyMedium),
-          if (buttons.isNotEmpty)
-            Padding(
-              padding: EdgeInsets.only(top: sizes.gapSmall),
-              child: Wrap(
-                spacing: sizes.gapSmall,
-                runSpacing: sizes.gapSmall,
-                children: buttons,
-              ),
-            ),
-        ],
-      ),
-    );
-  }
+  Widget _downloadsTab(BuildContext context) => DownloadsList(
+    api: widget.api,
+    controller: widget.controller,
+    sources: _sources,
+    metered: _metered,
+    onError: (e) => setState(() => _actionError = e),
+    onShowOnChart: widget.onShowOnChart,
+  );
 }
 
 /// One region: its name, labels, edition or "Downloaded", and the size.
@@ -706,9 +542,16 @@ class _RegionRow extends StatelessWidget {
       SourceFormatDto.pmtiles => 'PMTiles',
       _ => null,
     };
+    // A pack with a kind ("state pack") says that in place of its edition.
+    final packKind = region.forms.first.pack.kind;
     final status = [
       ?kind,
-      if (downloaded) 'Downloaded' else ?edition,
+      if (downloaded)
+        'Downloaded'
+      else if (packKind != null)
+        packKind
+      else
+        ?edition,
     ].join(' · ');
     return InkWell(
       onTap: onTap,

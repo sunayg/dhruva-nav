@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -15,6 +16,7 @@ import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
 import '../downloads/get_charts_screen.dart';
 import '../downloads/network_state.dart';
+import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
@@ -234,6 +236,13 @@ class _ChartScreenState extends State<ChartScreen> {
       ? _activeRaw
       : null;
 
+  /// The credits of downloaded packs, by chart box. Read at start and on
+  /// each chartsChanged; a map move only checks the boxes.
+  PackCredits _credits = PackCredits.empty;
+
+  /// The credit line for the charts in view; null when none needs one.
+  final ValueNotifier<String?> _credit = ValueNotifier(null);
+
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
@@ -265,6 +274,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _readState() {
+    unawaited(_readCredits());
     _readOverlayPacks();
     _readGroups();
     _readS52RestoreError();
@@ -655,6 +665,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _cm93Outline.dispose();
     _folderOutline.dispose();
     _hover.dispose();
+    _credit.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -705,6 +716,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _chartsGeneration++;
           _readOverlayPacks();
           _readGroups();
+          unawaited(_readCredits());
           _readS52RestoreError();
         });
         _sayGroupNotice();
@@ -831,7 +843,38 @@ class _ChartScreenState extends State<ChartScreen> {
     if (f != null) _centreOn(f);
   }
 
+  /// The installed packs and the chart list, for the credit line. Local
+  /// reads only, at start and when the charts change.
+  Future<void> _readCredits() async {
+    final List<InstalledPackDto> packs;
+    try {
+      packs = await widget.api.installedPacks();
+    } on BridgeError {
+      return;
+    }
+    if (!mounted) return;
+    _credits = PackCredits.of(packs, widget.api.charts());
+    _updateCredit();
+  }
+
+  /// The credit line for the view: box checks only, no engine call.
+  void _updateCredit([MapCamera? camera]) {
+    if (camera == null && !_mapReady) return;
+    final text = _credits.at((camera ?? _map.camera).visibleBounds);
+    if (text == _credit.value) return;
+    // The map may move while it lays out: set the line after the frame.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateCredit();
+      });
+      return;
+    }
+    _credit.value = text;
+  }
+
   void _onMapMoved(MapCamera camera, bool hasGesture) {
+    _updateCredit(camera);
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
@@ -1356,9 +1399,20 @@ class _ChartScreenState extends State<ChartScreen> {
         network: widget.network ?? const DefaultNetworkState(),
         mode: widget.modeListenable,
         centre: centre,
+        onShowOnChart: _showPackArea,
       ),
     );
   }
+
+  /// "Show on chart" of a finished download: the pack's area.
+  void _showPackArea(PackBoxDto b) => _showBounds(
+    BoundsDto(
+      south: b.southDeg,
+      west: b.westDeg,
+      north: b.northDeg,
+      east: b.eastDeg,
+    ),
+  );
 
   void _openSettings() {
     Navigator.of(context).push(
@@ -1377,6 +1431,7 @@ class _ChartScreenState extends State<ChartScreen> {
           downloads: widget.downloads,
           network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
+          onShowOnChart: _showPackArea,
         ),
       ),
     );
@@ -1627,6 +1682,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                             onMapReady: () {
                               _mapReady = true;
+                              _updateCredit();
                               _tides.viewChanged(
                                 TideView.fromCamera(_map.camera),
                               );
@@ -1763,6 +1819,26 @@ class _ChartScreenState extends State<ChartScreen> {
                               ),
                             BoatLayer(fix: _fix),
                           ],
+                        ),
+                      ),
+                      Positioned(
+                        left: DhruvaSizes.of(context).gapSmall,
+                        bottom: DhruvaSizes.of(context).gapSmall,
+                        right:
+                            MapButtons.inset(context) +
+                            DhruvaSizes.of(context).fab,
+                        child: SafeArea(
+                          top: false,
+                          right: false,
+                          child: Align(
+                            alignment: Alignment.bottomLeft,
+                            child: ValueListenableBuilder<String?>(
+                              valueListenable: _credit,
+                              builder: (context, text, _) => text == null
+                                  ? const SizedBox.shrink()
+                                  : CreditLine(text: text),
+                            ),
+                          ),
                         ),
                       ),
                       if (_fix != null)
