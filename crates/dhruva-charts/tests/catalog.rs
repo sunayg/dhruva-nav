@@ -182,6 +182,56 @@ fn scan_finds_both_basemap_kinds_and_prefers_shapefile() {
 }
 
 #[test]
+fn catalog_skips_importing_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    solid_kap(
+        &d.path().join("good.kap"),
+        tile_bounds(tile),
+        [9, 9, 9],
+        500_000,
+    );
+    // A half-copied import: a valid chart and a cut-off one.
+    let staging = d.path().join(".importing-abc");
+    fs::create_dir_all(&staging).unwrap();
+    solid_kap(
+        &staging.join("other.kap"),
+        tile_bounds(tile),
+        [1, 2, 3],
+        500_000,
+    );
+    fs::write(staging.join("cut.kap"), [0u8, 5, 22, 7]).unwrap();
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+#[test]
+fn catalog_skips_import_record() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    let set = d.path().join("set");
+    fs::create_dir_all(&set).unwrap();
+    solid_kap(&set.join("good.kap"), tile_bounds(tile), [9, 9, 9], 500_000);
+    fs::write(
+        set.join(".dhruva-import"),
+        br#"{"source":"x","imported_ms":1}"#,
+    )
+    .unwrap();
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+#[test]
 fn scan_ignores_macos_resource_forks() {
     let d = tempfile::tempdir().unwrap();
     let tile = TileId {
