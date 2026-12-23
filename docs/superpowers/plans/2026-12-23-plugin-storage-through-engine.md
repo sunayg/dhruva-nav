@@ -74,7 +74,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
 
 ---
 
-### Task A: Engine storage service (no protocol yet)
+### Task 1: Engine storage service (no protocol yet)
 
 **Files:**
 - Create: `crates/dhruva-engine/src/plugins/storage.rs` (GPL)
@@ -111,7 +111,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   `O_DIRECTORY`, `fstat`) walking from a folder fd.
 - [ ] Commit `Plugins: the engine serves plugin storage by name`.
 
-### Task B: Protocol 4, WIT `storage`, host and engine wiring, handle passing removed
+### Task 2: Protocol 4, WIT `storage`, host and engine wiring, handle passing removed
 
 **Files:**
 - Modify: `crates/dhruva-plugin-api/wit/host.wit`, `world.wit` (add
@@ -173,7 +173,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
 - [ ] Implement; remove the dead code; protocol 4.
 - [ ] Commit `Plugins: storage and picked files go through the engine; no file handles reach the host`.
 
-### Task C: SDK, test kit, docs, perf test, emulator test, Test Lab build
+### Task 3: SDK, test kit, docs, perf test, emulator test, Test Lab build
 
 **Files:**
 - Modify: `crates/dhruva-plugin-sdk/` (a `storage` module with
