@@ -485,16 +485,41 @@ What that means (R2 §2–3):
 
 ### 7.2 Targets
 
-| Case | Time on the reference tablet | Plugin memory |
-|---|---|---|
-| Coastal, 60 nm, 1 day, step follows the water | under 15 s | under 64 MiB |
-| Passage, 300 nm, 3 days, step follows the water | under 90 s | under 128 MiB |
-| Ocean, 1,500 nm, 10 days, step follows the water (up to 3 h) | under 5 min | under 192 MiB |
+A run happens beside a plotter that stays fully usable (§7.4): the
+sailor keeps panning, zooming and navigating while the route is built.
+So the firm targets are about **never looking stuck and never getting in
+the way**, and the total times are soft goals, loose on purpose for a
+budget tablet. Research and sources: `docs/superpowers/routing-wait-targets.md`.
+
+**Firm, for every run, on the reference tablet:**
+
+| Rule | Limit |
+|---|---|
+| A stage line ("Loading weather…", "Checking charts…") after Compute | within 1 s |
+| The first isochrone on the chart | within 5 s (2 s for a short hop) |
+| Longest time with nothing changing on screen | 2 s |
+| Cancel takes effect | within 1 s |
+| A time-left estimate, once a run will pass 10 s | shown from then on |
+| The chart while a run is going | pans and zooms as smoothly as with no run (spike measures the frame rate both ways) |
+
+**Soft, total time on the reference tablet** (design review if over the
+second number; both are my call, guided by what sailors report for
+qtVlm and Expedition, not by a study):
+
+| Route | Goal | Review if over | Plugin memory |
+|---|---|---|---|
+| Short hop, under 20 nm | 20 s | 40 s | under 64 MiB |
+| Coastal day, 20–80 nm, step follows the water | 60 s | 2 min | under 64 MiB |
+| Passage, 80–500 nm, 3 days | 2 min | 4 min | under 128 MiB |
+| Ocean, 1,500 nm, 10 days (steps up to 3 h) | 3 min | 6 min | under 192 MiB |
+
+Until G19 is built, a run over about a minute is only safe while Dhruva
+stays on screen (§7.4).
 
 The first task of the plan is a **spike** (§16) that ports the merge and
-measures these on the reference tablet. If a target is missed by more
-than 2×, the design comes back for review before the port goes on (my
-call).
+measures these on the reference tablet. A firm rule missed, or a total
+over its review number, brings the design back for review before the
+port goes on (my call).
 
 ### 7.3 How the design stays inside them
 
@@ -537,6 +562,24 @@ call).
 - **Cancel** is checked between steps and every 2,000 candidates inside a
   step, so it acts in well under a second on the reference tablet. On
   cancel the isochrones so far stay on the chart, marked "cancelled".
+- **The plotter comes first.** The plugin host runs at low CPU priority
+  with at most cores − 1 workers (stage 4 §6.3), and routing uses one
+  worker, so the chart, alarms and route following never wait for it;
+  chart queries from the router go through the engine's CPU budget
+  (stage 4 §7.5). If the spike shows jerky panning on the reference
+  tablet, the router also yields between steps while the user is
+  touching the chart (my call).
+- **Minimisable.** The routing panel can be closed or shrunk while a run
+  goes on; the run keeps going and a small job chip stays on the chart
+  ("Routing · Wed 14:00 · 182 nm to go", with Cancel), never covering
+  the chart and never hiding a safety strip. Tapping it opens the panel
+  again. When the run ends the chip says "Route ready" (or why it
+  stopped) until tapped. This needs G21.
+- **Stage line and time left.** Before the first isochrone the progress
+  row says what is happening ("Loading weather…", "Checking charts…").
+  Once a run will pass 10 s it adds a time-left estimate, from the
+  distance still to go and the time per step so far, rounded ("about
+  2 min left").
 - **Android background:** when the app leaves the screen, Android 14 and
   later freeze a cached process about 10 seconds later (R2 §5), and the
   plugin host is bound so it never raises its own importance (stage 4
@@ -572,7 +615,8 @@ The routing panel (stage 4 widgets; both sizes):
   penalties and step above, with the classic defaults; the depth and
   clearance (§6).
 - **Compute** starts a job. A progress row shows the step, the time
-  reached ("Wed 14:00, 182 nm to go") and **Cancel**.
+  reached ("Wed 14:00, 182 nm to go"), the time left once known, and
+  **Cancel**. The panel can be closed while the job runs (§7.4).
 
 ### 8.2 On the chart while it runs and after
 
@@ -916,6 +960,7 @@ file is enough).
 | G11 | **One job on several instances** (departure-time optimisation, several routes at once), named in stage 4 §6.3 but not designed. | Host side; a `jobs.fan-out` call later. | After 1.0 |
 | G12 | **A plugin sets the chart time** ("Show arrival"). | `chart-time.set(utc-ms)` in a new interface; the time bar still says "not now". | After 1.0 |
 | G19 | **Long jobs while the app is in the background on Android.** A frozen host stops a run (§7.4). | The app holds a visible "Routing running · Cancel" notification while a job runs, which keeps the host out of the cached state. Engine and app only, no WIT change. | After 1.0, sooner if the spike shows runs over a minute are common |
+| G21 | **A job chip when the panel is closed.** Stage 4 shows a job's progress in the plugin's panel only (§6.3); closing the panel hides it. | The host shows a small chip on the chart for each running job, from the progress the job already reports: name, progress text, Cancel, tap to reopen the panel, "ready" or "stopped" at the end. Below the safety strips, never over them. Host and app only, no WIT change. | In 1.0 (the routing panel must be minimisable) |
 
 Not gaps (already there): user-picked files; job progress and cancel;
 layers replaced during a job; new-route drafts; `routes-read` for marks and
@@ -990,5 +1035,6 @@ reference tablet and targets (§7); 256 MiB memory (§7.3); one result kept
 
 - The exact WIT for G4, G17 and G18.
 - The spike (§7.2): the merge port's speed and memory on the reference
-  tablet, and the safety mask's cost near a coast with ENCs loaded.
+  tablet, and the safety mask's cost near a coast with ENCs loaded; the
+  chart's frame rate during a run, with and without the router yielding.
 - Scenario list and golden files (§9).
