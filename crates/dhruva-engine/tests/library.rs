@@ -564,3 +564,76 @@ fn stale_staging_cleaned_at_open() {
     assert!(f.lib.join("Keep/a.kap").is_file());
     assert_eq!(nc(&e), 1);
 }
+
+#[test]
+fn commit_right_after_open_is_not_lost_to_the_first_scan() {
+    let f = fx();
+    // No wait for the first scan: commit waits for it itself.
+    let e = Engine::open(f.cfg()).unwrap();
+    import_set(&e, &f, "NOAA", 2);
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert_eq!(nc(&e), 2);
+}
+
+#[test]
+fn abort_open_clears_an_open_import() {
+    let f = fx();
+    let e = open(f.cfg());
+    e.import_abort_open(); // nothing open: nothing happens
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
+    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
+        .unwrap();
+    assert!(p.staging.exists());
+    e.import_abort_open();
+    assert!(!p.staging.exists());
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn abort_open_cancels_a_running_copy() {
+    let f = fx();
+    let e = open(f.cfg());
+    let entries = vec![SourceEntry {
+        rel_path: "big.kap".into(),
+        size: 100,
+        modified_ms: 1,
+    }];
+    let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
+    let (mut tx, rx) = UnixStream::pair().unwrap();
+    let fd = File::from(OwnedFd::from(rx));
+    let staged = p.staging.join("big.kap");
+    std::thread::scope(|s| {
+        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
+        while !staged.exists() {
+            std::thread::yield_now();
+        }
+        e.import_abort_open();
+        tx.write_all(&[0u8; 16]).unwrap();
+        drop(tx);
+        assert!(matches!(
+            h.join().unwrap(),
+            Err(EngineError::Import(ImportError::Cancelled))
+        ));
+    });
+    e.import_abort_open();
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn a_refused_file_step_does_not_leave_the_import_busy() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "A", SRC, entries).unwrap();
+    // A bad index fails inside the step; the import must stay usable.
+    assert!(
+        e.import_file(&p.id, 9, File::open(src.join("c0.kap")).unwrap())
+            .is_err()
+    );
+    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
+        .unwrap();
+    e.import_commit(&p.id).unwrap();
+}

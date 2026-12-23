@@ -2783,7 +2783,10 @@ impl Engine {
     /// `ChartsChanged`. Returns the final folder. Refused while a file is
     /// copying. On error the import stays open for `import_abort`.
     pub fn import_commit(&self, id: &str) -> Result<PathBuf> {
-        let plan = self.inner.begin_step(id)?;
+        let (plan, _, _) = self.inner.begin_step(id)?;
+        // The first scan does not hold `rescan`: let it end, so it cannot
+        // walk an update that is moving files.
+        self.inner.wait_first_scan();
         let res = {
             let _rescan = lock(&self.inner.rescan);
             import::commit(&plan)
@@ -2819,10 +2822,11 @@ impl Engine {
             }
             drop(g);
             match self.inner.begin_step(id) {
-                Ok(p) => p,
+                Ok((p, _, _)) => p,
                 Err(_) => return,
             }
         };
+        self.inner.wait_first_scan();
         {
             let _rescan = lock(&self.inner.rescan);
             import::abort(&plan);
@@ -2830,6 +2834,17 @@ impl Engine {
         *lock(&self.inner.import) = None;
         if plan.update {
             self.inner.rescan_library();
+        }
+    }
+
+    /// Abort whatever import is open, if any (the app calls this when the
+    /// import screen opens, so a failed commit or a dead caller cannot
+    /// leave every later import refused). A running copy is cancelled and
+    /// the import stays open: call again once `import_file` has returned.
+    pub fn import_abort_open(&self) {
+        let id = lock(&self.inner.import).as_ref().map(|o| o.plan.id.clone());
+        if let Some(id) = id {
+            self.import_abort(&id);
         }
     }
 
@@ -2878,7 +2893,10 @@ impl Engine {
         if !in_library || name.starts_with(import::STAGING_PREFIX) {
             return Err(bad("not a chart set in the Charts folder"));
         }
-        // Held for the whole removal: no import can start meanwhile.
+        // Lock order: `rescan`, then `import`, so a long scan never makes
+        // `import_plan` or `import_cancel` wait. `import` is held for the
+        // whole removal: no import can start meanwhile.
+        let rescan = lock(&self.inner.rescan);
         let slot = lock(&self.inner.import);
         if slot.is_some() {
             return Err(EngineError::ImportBusy);
@@ -2888,16 +2906,14 @@ impl Engine {
             _ => return Err(bad("not a folder")),
         }
         let bytes = dir_bytes(path);
-        {
-            let _rescan = lock(&self.inner.rescan);
-            std::fs::remove_dir_all(path).map_err(|source| {
-                EngineError::Import(import::ImportError::Folder {
-                    what: path.display().to_string(),
-                    source,
-                })
-            })?;
-        }
+        std::fs::remove_dir_all(path).map_err(|source| {
+            EngineError::Import(import::ImportError::Folder {
+                what: path.display().to_string(),
+                source,
+            })
+        })?;
         drop(slot);
+        drop(rescan);
         self.inner.rescan_library();
         Ok(bytes)
     }
@@ -5731,7 +5747,7 @@ impl Inner {
 
     /// Mark import `id` busy (a copy, commit or abort is running) and give
     /// its plan. Refused while it is busy already.
-    fn begin_step(&self, id: &str) -> Result<Arc<ImportPlan>> {
+    fn begin_step(&self, id: &str) -> Result<(Arc<ImportPlan>, Arc<AtomicBool>, Arc<AtomicU64>)> {
         let mut g = lock(&self.import);
         let o = g
             .as_mut()
@@ -5743,7 +5759,17 @@ impl Inner {
             ));
         }
         o.busy = true;
-        Ok(o.plan.clone())
+        Ok((o.plan.clone(), o.cancel.clone(), o.done.clone()))
+    }
+
+    /// Wait until the first chart scan has ended.
+    fn wait_first_scan(&self) {
+        let c = lock(&self.charts);
+        drop(
+            self.first_scan
+                .wait_while(c, |c| !c.first_scan_done)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
     }
 
     fn end_step(&self, id: &str) {
@@ -5759,12 +5785,7 @@ impl Inner {
                 self.0.end_step(self.1);
             }
         }
-        let (plan, cancel, done) = {
-            let plan = self.begin_step(id)?;
-            let g = lock(&self.import);
-            let o = g.as_ref().ok_or(EngineError::NotFound)?;
-            (plan, o.cancel.clone(), o.done.clone())
-        };
+        let (plan, cancel, done) = self.begin_step(id)?;
         let _step = Step(self, id);
         let total = plan.bytes;
         let base = done.load(Ordering::Relaxed);
