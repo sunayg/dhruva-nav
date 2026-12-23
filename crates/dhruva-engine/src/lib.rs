@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod follow;
 pub mod gpx;
+pub mod import;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;

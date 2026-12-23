@@ -19,6 +19,9 @@ rusqlite.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
 image.workspace = true
