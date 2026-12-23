@@ -1501,6 +1501,22 @@ class FakeEngineApi extends EngineApi {
       <({String plugin, String panel, String node, UiActionDto action})>[];
   List<PluginLayerInfoDto> pluginLayerList = [];
 
+  /// Time-based layers: the features each shows and when, by (plugin,
+  /// layer). Set one and the fake reports the layer as timed, with the set
+  /// shown at [pluginNowMs], and logs the labels of the features each tile
+  /// request would draw.
+  final pluginTimed = <(String, String), List<FakeTimedFeature>>{};
+
+  /// The time the fake engine calls now, UTC milliseconds.
+  int pluginNowMs = 0;
+
+  /// How many times the app read the layer list.
+  int pluginLayersCalls = 0;
+
+  /// For each tile request of a time-based layer: its layer and the labels
+  /// of the features drawn at [pluginNowMs].
+  final pluginTileShown = <(String, List<String>)>[];
+
   /// What [pluginPanels] lists (the engine lists the panels of running
   /// plugins; set it and send a stateChanged event).
   List<PluginPanelInfoDto> pluginPanelList = [];
@@ -1693,8 +1709,33 @@ class FakeEngineApi extends EngineApi {
   List<PluginPanelInfoDto> pluginPanels() => List.of(pluginPanelList);
 
   @override
-  Future<List<PluginLayerInfoDto>> pluginLayers() async =>
-      List.of(pluginLayerList);
+  Future<List<PluginLayerInfoDto>> pluginLayers() async {
+    pluginLayersCalls++;
+    return [
+      for (final l in pluginLayerList)
+        if (pluginTimed[(l.plugin, l.layer)] case final f?)
+          PluginLayerInfoDto(
+            plugin: l.plugin,
+            layer: l.layer,
+            name: l.name,
+            on_: l.on_,
+            opacity: l.opacity,
+            stopped: l.stopped,
+            timed: true,
+            timeState: _timeState(f, pluginNowMs),
+          )
+        else
+          l,
+    ];
+  }
+
+  /// The number of range edges `nowMs` is past, as the engine counts them.
+  static int _timeState(List<FakeTimedFeature> f, int nowMs) {
+    final edges = <int>{
+      for (final t in f) ...[t.fromMs, t.toMs + 1],
+    };
+    return edges.where((e) => e <= nowMs).length;
+  }
 
   @override
   Future<Uint8List?> pluginLayerTile(
@@ -1712,6 +1753,15 @@ class FakeEngineApi extends EngineApi {
       );
     }
     pluginTileRequests.add((plugin, layer, z, x, y, pxPerMm));
+    if (pluginTimed[(plugin, layer)] case final f?) {
+      pluginTileShown.add((
+        layer,
+        [
+          for (final t in f)
+            if (t.fromMs <= pluginNowMs && pluginNowMs <= t.toMs) t.label,
+        ],
+      ));
+    }
     return pluginTileBytes;
   }
 
@@ -1758,6 +1808,8 @@ class FakeEngineApi extends EngineApi {
         on_: on,
         opacity: opacity,
         stopped: l.stopped,
+        timed: l.timed,
+        timeState: l.timeState,
       );
     emitPluginEvent(
       PluginEventDto(
@@ -1823,6 +1875,15 @@ class FakeEngineApi extends EngineApi {
 }
 
 /// One installed plugin of [FakeEngineApi].
+/// A feature of a time-based layer in the fake: a label (what a test sees
+/// drawn) and the time it shows, in UTC milliseconds, both ends included.
+class FakeTimedFeature {
+  const FakeTimedFeature(this.label, this.fromMs, this.toMs);
+  final String label;
+  final int fromMs;
+  final int toMs;
+}
+
 class _FakePlugin {
   _FakePlugin({
     required this.id,

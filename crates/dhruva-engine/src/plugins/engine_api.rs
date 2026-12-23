@@ -331,9 +331,24 @@ impl Engine {
     /// Every plugin layer: what the Overlays rows show. A plugin stopped by
     /// a fault keeps its layers, marked `stopped`; one turned off has none.
     pub fn plugin_layers(&self) -> Vec<PluginLayerInfo> {
+        self.plugin_layers_at(None)
+    }
+
+    /// The engine's wall clock in UTC milliseconds (a test's clock in
+    /// tests): the chart time when it is not moved.
+    fn plugin_now_ms(&self) -> i64 {
+        self.plugin_manager()
+            .map_or(0, |m| m.shared.drafts.now().timestamp_millis())
+    }
+
+    /// [`plugin_layers`](Self::plugin_layers) for a chart time: `None` is
+    /// now. A time-based layer's `time_state` is the one at that time. (The
+    /// chart time itself is stage 5's: the app passes `None` until then.)
+    pub fn plugin_layers_at(&self, chart_time_ms: Option<i64>) -> Vec<PluginLayerInfo> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
+        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
         let states = super::lock(&m.shared.states).clone();
         m.shared
             .layers
@@ -348,6 +363,7 @@ impl Engine {
                     states.get(&plugin),
                     Some(PluginState::Stopped { .. } | PluginState::TurnedOff { .. })
                 );
+                let (timed, time_state) = m.shared.layers.time_state(&plugin, &layer, at_ms);
                 PluginLayerInfo {
                     plugin,
                     layer,
@@ -355,6 +371,8 @@ impl Engine {
                     on: pref.on,
                     opacity: pref.opacity,
                     stopped,
+                    timed,
+                    time_state,
                 }
             })
             .collect()
@@ -375,10 +393,51 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
     ) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+        self.plugin_layer_tile_at(plugin, layer, z, x, y, px_per_mm, None)
+    }
+
+    /// [`plugin_layer_tile`](Self::plugin_layer_tile) at a chart time:
+    /// `None` is now. A time-based layer draws only the features whose
+    /// range holds that time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_layer_tile_at(
+        &self,
+        plugin: &str,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        chart_time_ms: Option<i64>,
+    ) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
         let night = self
             .plugin_manager()
             .is_some_and(|m| m.shared.layers.night());
-        self.plugin_layer_tile_mode(plugin, layer, z, x, y, px_per_mm, night)
+        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
+        self.plugin_layer_tile_mode(plugin, layer, z, x, y, px_per_mm, night, at_ms)
+    }
+
+    /// The times the time bar steps through for one time-based layer: its
+    /// distinct `from-ms` times, sorted, at most 500 (more are thinned
+    /// evenly, the first and the last kept). Empty for a plain layer.
+    pub fn plugin_layer_times(&self, plugin: &str, layer: &str) -> Vec<i64> {
+        self.plugin_manager()
+            .map(|m| m.shared.layers.times(plugin, layer))
+            .unwrap_or_default()
+    }
+
+    /// The steps of every plugin layer that is on, together: sorted,
+    /// without repeats, at most 500 (thinned evenly like one layer's).
+    pub fn plugin_time_steps(&self) -> Vec<i64> {
+        let mut all: Vec<i64> = self
+            .plugin_layers()
+            .into_iter()
+            .filter(|l| l.on && l.timed)
+            .flat_map(|l| self.plugin_layer_times(&l.plugin, &l.layer))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        super::layers::thin_steps(all)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -391,6 +450,7 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
         night: bool,
+        at_ms: i64,
     ) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
         let tile = crate::engine::checked_tile(z, x, y)?;
         let Some(m) = self.plugin_manager() else {
@@ -404,9 +464,16 @@ impl Engine {
             return Ok(None);
         }
         let log = |line: &str| m.log_line(line);
-        Ok(m.shared
-            .layers
-            .tile(plugin, layer, tile, px_per_mm, night, pref.opacity, &log))
+        Ok(m.shared.layers.tile(
+            plugin,
+            layer,
+            tile,
+            px_per_mm,
+            night,
+            pref.opacity,
+            at_ms,
+            &log,
+        ))
     }
 
     /// The colour of each plugin colour id in `mode`: 16 roles (primary,
@@ -462,9 +529,10 @@ impl Engine {
         let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
         let night = mode == dhruva_core::ColourMode::Night;
         let mut lists = Vec::new();
+        let at_ms = self.plugin_now_ms();
         for l in self.plugin_layers() {
             if let Some(b) =
-                self.plugin_layer_tile_mode(&l.plugin, &l.layer, z, x, y, px_per_mm, night)?
+                self.plugin_layer_tile_mode(&l.plugin, &l.layer, z, x, y, px_per_mm, night, at_ms)?
             {
                 lists.push(b);
             }

@@ -26,6 +26,13 @@ fn in_range(lat: f64, lon: f64) -> bool {
 pub fn check_layer(l: &LayerData) -> Vec<String> {
     let mut out = Vec::new();
     let mut ids = HashSet::new();
+    // A time-based layer: the engine leaves out a feature whose range is
+    // backwards or outside 1970 to 9999.
+    for (i, t) in l.times.iter().enumerate() {
+        if let Err(e) = dhruva_plugin_protocol::check_time_range(t) {
+            out.push(format!("layer {:?} feature {i}: {e}", l.layer));
+        }
+    }
     for (i, f) in l.features.iter().enumerate() {
         let name = || match &f.id {
             Some(id) => format!("layer {:?} feature {i} ({id})", l.layer),

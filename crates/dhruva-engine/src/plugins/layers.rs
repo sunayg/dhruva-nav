@@ -28,6 +28,19 @@
 //! because other plugins hold a lot is refused without one. In both cases
 //! the old layer stays.
 //!
+//! # Time-based layers
+//!
+//! A layer sent with a time range for each feature is a time-based layer. It
+//! is the same layer in every other way: the same caps (a time-based layer
+//! counts as a layer; its ranges count in its bytes and memory), parts and
+//! one-second rule. A tile holds the features whose range holds the chart
+//! time (`from <= time <= to`); a feature with a backwards range or a time
+//! outside 1970 to 9999 is left out and counted with the bad numbers. The
+//! cache key of a tile carries which of the layer's range edges the time is
+//! past, so a tile is built again only when the set of shown features
+//! changes. The distinct `from` times (at most [`MAX_TIME_STEPS`]) are kept
+//! for the time bar.
+//!
 //! # Tiling
 //!
 //! Coordinates are Web Mercator world pixels at the tile's zoom, then tile
@@ -49,7 +62,7 @@ use std::time::{Duration, Instant};
 use dhruva_core::{LatLon as Geo, TileId, lonlat_to_world_px, wrap_offsets};
 use dhruva_plugin_protocol::{
     ColourRole, Feature, Geometry, LatLon, LineStyle, MAX_FEATURES, MAX_LAYER_BYTES,
-    MAX_OFFER_ITEMS, PluginSymbol, Symbol,
+    MAX_OFFER_ITEMS, PluginSymbol, Symbol, TimeRange, check_time_range,
 };
 use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use dhruva_s52::{
@@ -73,6 +86,9 @@ pub const CACHE_BYTES: usize = 16 << 20;
 #[cfg(target_os = "android")]
 pub const CACHE_BYTES: usize = 8 << 20;
 
+/// Most steps a time-based layer gives the time bar (distinct `from-ms`
+/// times; more are thinned evenly, the first and the last kept).
+pub const MAX_TIME_STEPS: usize = 500;
 /// One tile may take this long to build.
 pub const TILE_BUDGET: Duration = Duration::from_millis(500);
 /// A layer is replaced at most this often.
@@ -105,12 +121,20 @@ pub struct PluginLayerInfo {
     pub opacity: f32,
     /// The plugin was stopped by a fault: its layer is kept, not updated.
     pub stopped: bool,
+    /// A time-based layer: the features shown depend on the chart time.
+    pub timed: bool,
+    /// Which set of features the chart time shows (equal numbers show the
+    /// same features; 0 for a plain layer). A change means the layer's
+    /// tiles are out of date.
+    pub time_state: u32,
 }
 
 /// What the engine holds of one layer. Test hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LayerStats {
     pub features: usize,
+    /// The layer has a time range for each feature.
+    pub timed: bool,
     /// Features of the last set that were left out (bad numbers).
     pub dropped: u32,
     pub bytes: usize,
@@ -141,7 +165,7 @@ impl LayerError {
             LayerError::Budget => HostError::Unavailable("plugin data is full".into()),
             LayerError::Order(t) => HostError::InvalidInput((*t).into()),
             LayerError::MostlyBad => {
-                HostError::InvalidInput("most of the layer has bad coordinates".into())
+                HostError::InvalidInput("most of the layer has bad coordinates or times".into())
             }
         }
     }
@@ -154,6 +178,16 @@ pub enum Outcome {
     Changed { dropped: u32 },
     /// Kept for later: the one-second rule, or a part of a bigger layer.
     Held,
+}
+
+/// A time-based layer has a range for each feature; a plain one has none.
+fn check_times_match(features: usize, times: usize) -> Result<(), LayerError> {
+    if times != 0 && times != features {
+        return Err(LayerError::Order(
+            "a time-based layer needs one range for each feature",
+        ));
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ features
@@ -242,13 +276,59 @@ fn feature_mem(f: &Feature) -> usize {
     size_of::<Feature>() + strings + geometry + index_entries(f) * INDEX_ENTRY_BYTES
 }
 
-fn clean_all(features: Vec<Feature>) -> (Vec<Feature>, u32, usize) {
+/// What a time range costs a time-based layer: the range itself and its
+/// share of the edges list the shown features are worked out from.
+const TIMED_EXTRA_BYTES: usize = size_of::<TimeRange>() + 2 * size_of::<i64>();
+
+/// The features and ranges of a layer (or a part), checked: a feature that
+/// cannot be drawn, or whose range is backwards or outside 1970 to 9999, is
+/// left out (with its range) and counted. `times` is empty or has one
+/// range for each feature.
+fn clean_all(
+    features: Vec<Feature>,
+    times: Vec<TimeRange>,
+) -> (Vec<Feature>, Vec<TimeRange>, u32, usize) {
     let total = features.len();
-    let mut kept: Vec<Feature> = features.into_iter().filter_map(clean_feature).collect();
+    let timed = !times.is_empty();
+    let (mut kept, mut kept_times): (Vec<Feature>, Vec<TimeRange>) = if timed {
+        features
+            .into_iter()
+            .zip(times)
+            .filter(|(_, t)| check_time_range(t).is_ok())
+            .filter_map(|(f, t)| clean_feature(f).map(|f| (f, t)))
+            .unzip()
+    } else {
+        (
+            features.into_iter().filter_map(clean_feature).collect(),
+            Vec::new(),
+        )
+    };
     kept.shrink_to_fit();
+    kept_times.shrink_to_fit();
     let dropped = u32::try_from(total - kept.len()).unwrap_or(u32::MAX);
-    let mem = kept.iter().map(feature_mem).sum();
-    (kept, dropped, mem)
+    let mem = kept.iter().map(feature_mem).sum::<usize>() + kept_times.len() * TIMED_EXTRA_BYTES;
+    (kept, kept_times, dropped, mem)
+}
+
+/// The distinct `from` times of a layer, sorted, at most [`MAX_TIME_STEPS`].
+fn time_steps(times: &[TimeRange]) -> Vec<i64> {
+    let mut v: Vec<i64> = times.iter().map(|t| t.from_ms).collect();
+    v.sort_unstable();
+    v.dedup();
+    thin_steps(v)
+}
+
+/// A sorted list without repeats cut to at most [`MAX_TIME_STEPS`]: more are
+/// thinned evenly, the first and the last kept.
+pub(crate) fn thin_steps(mut v: Vec<i64>) -> Vec<i64> {
+    if v.len() > MAX_TIME_STEPS {
+        let n = v.len();
+        v = (0..MAX_TIME_STEPS)
+            .map(|k| v[k * (n - 1) / (MAX_TIME_STEPS - 1)])
+            .collect();
+        v.dedup();
+    }
+    v
 }
 
 // -------------------------------------------------------------- storage
@@ -257,6 +337,14 @@ fn clean_all(features: Vec<Feature>) -> (Vec<Feature>, u32, usize) {
 struct Stored {
     version: u64,
     features: Vec<Feature>,
+    /// Empty (a plain layer) or one range for each feature.
+    times: Vec<TimeRange>,
+    /// The distinct `from` times of `times`, for the time bar.
+    steps: Vec<i64>,
+    /// Sorted edges of the ranges (`from`, and the moment after `to`): the
+    /// shown features change only when a time passes one. Made on first
+    /// use.
+    edges: OnceLock<Vec<i64>>,
     mem: usize,
     dropped: u32,
     /// Made once, at commit, on a worker (or by the first tile if that
@@ -296,6 +384,32 @@ impl Stored {
             .collect()
     }
 
+    /// Whether feature `i` is shown at `at_ms`: always, in a plain layer.
+    fn shows(&self, i: usize, at_ms: i64) -> bool {
+        self.times
+            .get(i)
+            .is_none_or(|t| t.from_ms <= at_ms && at_ms <= t.to_ms)
+    }
+
+    /// Which of the range edges `at_ms` is past: 0 for a plain layer. Two
+    /// times with the same number show the same features.
+    fn time_state(&self, at_ms: i64) -> u32 {
+        if self.times.is_empty() {
+            return 0;
+        }
+        let edges = self.edges.get_or_init(|| {
+            let mut e: Vec<i64> = self
+                .times
+                .iter()
+                .flat_map(|t| [t.from_ms, t.to_ms.saturating_add(1)])
+                .collect();
+            e.sort_unstable();
+            e.dedup();
+            e
+        });
+        u32::try_from(edges.partition_point(|&e| e <= at_ms)).unwrap_or(u32::MAX)
+    }
+
     fn prepared(&self) -> &Prepared {
         self.prepared.get_or_init(|| {
             self.hooks.prepared.fetch_add(1, Ordering::Relaxed);
@@ -308,6 +422,11 @@ impl Stored {
 struct Staging {
     next_seq: u32,
     features: Vec<Feature>,
+    /// Ranges of `features` (empty for a plain layer).
+    times: Vec<TimeRange>,
+    /// Whether the parts so far are time-based (none known before the first
+    /// part with a feature).
+    timed: Option<bool>,
     /// Features received, bad ones included.
     received: usize,
     dropped: u32,
@@ -466,6 +585,7 @@ impl Layers {
         let live = s.live.as_ref()?;
         Some(LayerStats {
             features: live.features.len(),
+            timed: !live.times.is_empty(),
             dropped: live.dropped,
             bytes: live.mem,
         })
@@ -476,6 +596,29 @@ impl Layers {
             .slots
             .get(&(plugin.to_string(), layer.to_string()))
             .is_some_and(|s| s.offered)
+    }
+
+    /// The distinct `from` times of a time-based layer (at most
+    /// [`MAX_TIME_STEPS`], sorted): what the time bar steps through. Empty
+    /// for a plain layer or one that is not there.
+    pub fn times(&self, plugin: &str, layer: &str) -> Vec<i64> {
+        lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .and_then(|s| s.live.as_ref())
+            .map(|l| l.steps.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the layer is time-based, and which shown set `at_ms` falls
+    /// in (equal numbers show the same features). `(false, 0)` for a plain
+    /// layer or one that is not there.
+    pub fn time_state(&self, plugin: &str, layer: &str, at_ms: i64) -> (bool, u32) {
+        let live = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .and_then(|s| s.live.clone());
+        live.map_or((false, 0), |l| (!l.times.is_empty(), l.time_state(at_ms)))
     }
 
     /// Make the index and the crossing counts on a worker, now, so a tile
@@ -510,11 +653,20 @@ impl Layers {
         Some((charged, prepared.index.held_bytes()))
     }
 
-    fn new_stored(&self, features: Vec<Feature>, dropped: u32, mem: usize) -> Arc<Stored> {
+    fn new_stored(
+        &self,
+        features: Vec<Feature>,
+        times: Vec<TimeRange>,
+        dropped: u32,
+        mem: usize,
+    ) -> Arc<Stored> {
         self.hooks.alive.fetch_add(1, Ordering::Relaxed);
         Arc::new(Stored {
             version: self.version.fetch_add(1, Ordering::Relaxed),
+            steps: time_steps(&times),
+            edges: OnceLock::new(),
             features,
+            times,
             mem,
             dropped,
             prepared: OnceLock::new(),
@@ -556,7 +708,9 @@ impl Layers {
         layer: &str,
         seq: u32,
         features: Vec<Feature>,
+        times: Vec<TimeRange>,
     ) -> Result<Outcome, LayerError> {
+        check_times_match(features.len(), times.len())?;
         let mut g = lock(&self.inner);
         let key = (plugin.to_string(), layer.to_string());
         let max = self.data_max.load(Ordering::Relaxed);
@@ -577,9 +731,36 @@ impl Layers {
                 return Err(LayerError::Order("parts of a layer must come in order"));
             }
         }
-        let wire = postcard::experimental::serialized_size(&features).unwrap_or(usize::MAX);
+        let wire = postcard::experimental::serialized_size(&features)
+            .unwrap_or(usize::MAX)
+            .saturating_add(postcard::experimental::serialized_size(&times).unwrap_or(usize::MAX));
         let received = features.len();
-        let (kept, dropped, mem) = clean_all(features);
+        let timed = !times.is_empty();
+        let (kept, kept_times, dropped, mem) = clean_all(features, times);
+        let mixed = {
+            let st = g
+                .slots
+                .get_mut(&key)
+                .and_then(|s| s.staged.as_mut())
+                .expect("staging was just made or checked");
+            if received == 0 {
+                false
+            } else {
+                match st.timed {
+                    None => {
+                        st.timed = Some(timed);
+                        false
+                    }
+                    Some(t) => t != timed,
+                }
+            }
+        };
+        if mixed {
+            Self::free_staging(&mut g, &key);
+            return Err(LayerError::Order(
+                "the parts of a layer must be all plain or all time-based",
+            ));
+        }
         let over = {
             let st = g
                 .slots
@@ -602,10 +783,13 @@ impl Layers {
         if let Some(st) = g.slots.get_mut(&key).and_then(|s| s.staged.as_mut()) {
             st.features.reserve(kept.len());
             st.features.extend(kept);
+            st.times.reserve(kept_times.len());
+            st.times.extend(kept_times);
             st.dropped = st.dropped.saturating_add(dropped);
             st.next_seq += 1;
             // The room left over counts too: capacity, not length.
-            let slack = (st.features.capacity() - st.features.len()) * size_of::<Feature>();
+            let slack = (st.features.capacity() - st.features.len()) * size_of::<Feature>()
+                + (st.times.capacity() - st.times.len()) * size_of::<TimeRange>();
             grown = mem + slack;
             let before = st.mem;
             st.mem = st.mem - st.slack + grown;
@@ -642,9 +826,11 @@ impl Layers {
         if st.next_seq != parts {
             return Err(LayerError::Order("the number of parts is wrong"));
         }
-        let (mut features, dropped, received) = (st.features, st.dropped, st.received);
+        let (mut features, mut times, dropped, received) =
+            (st.features, st.times, st.dropped, st.received);
         features.shrink_to_fit();
-        self.finish(&mut g, &key, features, dropped, received, now)
+        times.shrink_to_fit();
+        self.finish(&mut g, &key, features, times, dropped, received, now)
     }
 
     /// The commit of a layer in parts came during init: what was staged
@@ -672,8 +858,10 @@ impl Layers {
         plugin: &str,
         layer: &str,
         features: Vec<Feature>,
+        times: Vec<TimeRange>,
         now: Duration,
     ) -> Result<Outcome, LayerError> {
+        check_times_match(features.len(), times.len())?;
         let mut g = lock(&self.inner);
         let key = (plugin.to_string(), layer.to_string());
         Self::slot_for(&mut g, plugin, layer)?;
@@ -681,16 +869,18 @@ impl Layers {
         // data, committed on their own (a held `set` replayed at `Loaded`
         // must not take what came after it).
         let received = features.len();
-        let (kept, dropped, _) = clean_all(features);
-        self.finish(&mut g, &key, kept, dropped, received, now)
+        let (kept, kept_times, dropped, _) = clean_all(features, times);
+        self.finish(&mut g, &key, kept, kept_times, dropped, received, now)
     }
 
     /// Checked features become the layer, now or when the second is over.
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         g: &mut Inner,
         key: &(String, String),
         features: Vec<Feature>,
+        times: Vec<TimeRange>,
         dropped: u32,
         received: usize,
         now: Duration,
@@ -698,7 +888,8 @@ impl Layers {
         if received > 0 && u64::from(dropped) * 2 > received as u64 {
             return Err(LayerError::MostlyBad);
         }
-        let mem: usize = features.iter().map(feature_mem).sum();
+        let mem: usize =
+            features.iter().map(feature_mem).sum::<usize>() + times.len() * TIMED_EXTRA_BYTES;
         let max = self.data_max.load(Ordering::Relaxed);
         let used = g.used;
         let slot = g
@@ -718,7 +909,7 @@ impl Layers {
         if used - freed + mem > max {
             return Err(LayerError::Budget);
         }
-        let stored = self.new_stored(features, dropped, mem);
+        let stored = self.new_stored(features, times, dropped, mem);
         let outcome = if now_ok {
             slot.pending = None;
             self.prebuild(&stored);
@@ -859,6 +1050,7 @@ impl Layers {
         px_per_mm: f32,
         night: bool,
         opacity: f32,
+        at_ms: i64,
         log: &dyn Fn(&str),
     ) -> Option<Arc<Vec<u8>>> {
         let stored = lock(&self.inner)
@@ -866,9 +1058,15 @@ impl Layers {
             .get(&(plugin.to_string(), layer.to_string()))?
             .live
             .clone()?;
+        // A time-based layer's tile depends on which features are shown at
+        // the chart time: the number of range edges passed says it, so the
+        // same tile is not built twice for two times between the same edges.
+        let state = stored.time_state(at_ms);
         let key = CacheKey {
             tile,
-            settings_hash: u64::from(night) | (u64::from(opacity.to_bits()) << 1),
+            settings_hash: u64::from(night)
+                | (u64::from(opacity.to_bits()) << 1)
+                | (u64::from(state) << 34),
             px_per_mm_bits: ppm(px_per_mm).to_bits(),
             generation: stored.version,
         };
@@ -889,6 +1087,7 @@ impl Layers {
                     f64::from(ppm(px_per_mm)),
                     night,
                     opacity,
+                    at_ms,
                     budget,
                     &hooks,
                 )
@@ -1448,6 +1647,7 @@ fn build_tile(
     ppm: f64,
     night: bool,
     opacity: f32,
+    at_ms: i64,
     budget: Duration,
     hooks: &Hooks,
 ) -> Result<Vec<u8>, Over> {
@@ -1480,6 +1680,9 @@ fn build_tile(
         let Some(f) = st.features.get(i as usize) else {
             continue;
         };
+        if !st.shows(i as usize, at_ms) {
+            continue;
+        }
         let (ni, nl) = (items.len(), labels.len());
         let overran = lock(&st.slow).iter().any(|&(k, n)| k == i && n >= 2);
         let fill = if overran || prepared.no_fill.binary_search(&i).is_ok() {

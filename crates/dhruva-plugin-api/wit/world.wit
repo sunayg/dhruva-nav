@@ -19,6 +19,7 @@ world plugin {
     import nav;
     import routes;
     import layers;
+    import timed-layers;
     import ui;
     import notices;
     import drafts;

@@ -83,6 +83,8 @@ pub fn is_load(m: &ToHost) -> bool {
 pub struct Rig {
     pub dir: TempDir,
     pub time: PluginTime,
+    /// The engine's wall clock (UTC): what "now" is for a time-based layer.
+    pub clock: FakeClock,
     pub hosts: Receiver<FakeHost>,
     pub launcher: FakeLauncher,
     pub engine: Engine,
@@ -123,6 +125,7 @@ impl Rig {
         Rig {
             dir,
             time,
+            clock,
             hosts,
             launcher,
             engine,
@@ -214,6 +217,7 @@ impl Rig {
             h,
             plugin,
             Request::SetLayer(LayerData {
+                times: Vec::new(),
                 layer: layer.into(),
                 features,
             }),
@@ -232,6 +236,7 @@ impl Rig {
             h,
             plugin,
             Request::LayerPart(LayerPart {
+                times: Vec::new(),
                 layer: layer.into(),
                 seq,
                 features,
@@ -256,6 +261,69 @@ impl Rig {
         )
     }
 
+    /// A time-based layer in one message.
+    pub fn set_timed_layer(
+        &self,
+        h: &FakeHost,
+        plugin: &str,
+        layer: &str,
+        features: Vec<(Feature, i64, i64)>,
+    ) -> Result<Reply, HostError> {
+        let (features, times) = split_timed(features);
+        self.ask(
+            h,
+            plugin,
+            Request::SetLayer(LayerData {
+                layer: layer.into(),
+                features,
+                times,
+            }),
+        )
+    }
+
+    /// One part of a time-based layer.
+    pub fn timed_part(
+        &self,
+        h: &FakeHost,
+        plugin: &str,
+        layer: &str,
+        seq: u32,
+        features: Vec<(Feature, i64, i64)>,
+    ) -> Result<Reply, HostError> {
+        let (features, times) = split_timed(features);
+        self.ask(
+            h,
+            plugin,
+            Request::LayerPart(LayerPart {
+                layer: layer.into(),
+                seq,
+                features,
+                times,
+            }),
+        )
+    }
+
+    /// The engine's "now", in UTC milliseconds.
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now().timestamp_millis()
+    }
+
+    /// A tile at a chart time (`None`: now).
+    pub fn tile_time(
+        &self,
+        plugin: &str,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        chart_time_ms: Option<i64>,
+    ) -> Option<DrawList> {
+        self.engine
+            .plugin_layer_tile_at(plugin, layer, z, x, y, PPM, chart_time_ms)
+            .expect("tile")
+            .map(|b| DrawList::decode(&b).expect("a valid draw list"))
+    }
+
     pub fn layer(&self, plugin: &str, layer: &str) -> Option<PluginLayerInfo> {
         self.engine
             .plugin_layers()
@@ -275,6 +343,14 @@ impl Rig {
             .expect("tile")
             .map(|b| DrawList::decode(&b).expect("a valid draw list"))
     }
+}
+
+/// A feature and its range, as the tests give them.
+pub fn split_timed(features: Vec<(Feature, i64, i64)>) -> (Vec<Feature>, Vec<TimeRange>) {
+    features
+        .into_iter()
+        .map(|(f, from_ms, to_ms)| (f, TimeRange { from_ms, to_ms }))
+        .unzip()
 }
 
 pub fn pt(lat: f64, lon: f64) -> LatLon {

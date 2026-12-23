@@ -172,8 +172,15 @@ pub fn request_data(request: &Request) -> R {
             }
             Ok(())
         }
-        Request::SetLayer(d) => p::check_id(&d.layer, "layer").map_err(Invalid),
-        Request::LayerPart(d) => p::check_id(&d.layer, "layer").map_err(Invalid),
+        // A time-based layer has a range for each feature. A bad range is
+        // not refused here: that feature is left out and counted (as one
+        // with a bad coordinate is), and the rest of the layer is kept.
+        Request::SetLayer(d) => p::check_id(&d.layer, "layer")
+            .and_then(|()| p::check_layer_times(d.features.len(), d.times.len()))
+            .map_err(Invalid),
+        Request::LayerPart(d) => p::check_id(&d.layer, "layer")
+            .and_then(|()| p::check_layer_times(d.features.len(), d.times.len()))
+            .map_err(Invalid),
         Request::LayerCommit { layer, .. } | Request::RemoveLayer(layer) => {
             p::check_id(layer, "layer").map_err(Invalid)
         }
@@ -248,6 +255,7 @@ mod tests {
     }
     fn layer(geometry: Geometry) -> Request {
         Request::SetLayer(LayerData {
+            times: Vec::new(),
             layer: "ring".into(),
             features: vec![Feature {
                 id: None,
@@ -388,6 +396,7 @@ mod tests {
     fn ids_and_labels_have_limits() {
         let bad_layer = |id: &str| {
             req(Request::SetLayer(LayerData {
+                times: Vec::new(),
                 layer: id.into(),
                 features: vec![],
             }))
@@ -405,6 +414,7 @@ mod tests {
                 parts: 1
             })));
             assert!(data_refused(&req(Request::LayerPart(LayerPart {
+                times: Vec::new(),
                 layer: id.into(),
                 seq: 0,
                 features: vec![]

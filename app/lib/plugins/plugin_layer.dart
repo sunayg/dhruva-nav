@@ -6,6 +6,12 @@
 /// The engine bakes the layer's opacity and the Night fill cap into the draw
 /// list, so a change of either asks for fresh tiles, and nothing is dimmed
 /// twice here. Drawn above the charts and packs and below the track.
+///
+/// A time-based layer is drawn the same way: the engine draws only the
+/// features whose time holds now, and says which set that is
+/// ([PluginLayerInfoDto.timeState]). The widget asks again once a minute,
+/// only while a layer that is on is time-based, and asks that layer's tiles
+/// again only when the set changed. Nothing runs for plain layers.
 library;
 
 import 'dart:async';
@@ -22,12 +28,20 @@ class PluginLayers extends StatefulWidget {
   final EngineApi api;
   final ColourModeDto mode;
 
+  /// The clock the minute timer reads (a test sets it).
+  @visibleForTesting
+  static DateTime Function() now = DateTime.now;
+
   @override
   State<PluginLayers> createState() => _PluginLayersState();
 }
 
 class _PluginLayersState extends State<PluginLayers> {
   List<PluginLayerInfoDto> _layers = const [];
+
+  /// Fires at the start of the next minute while a layer that is on is
+  /// time-based; none otherwise.
+  Timer? _minute;
 
   /// Raised by each change event of a layer; part of its tiles' key.
   final _versions = <(String, String), int>{};
@@ -59,7 +73,27 @@ class _PluginLayersState extends State<PluginLayers> {
   @override
   void dispose() {
     _sub?.cancel();
+    _minute?.cancel();
     super.dispose();
+  }
+
+  /// Keeps the minute timer for as long as a layer that is on is time-based.
+  void _syncMinute() {
+    final timed = _layers.any((l) => l.on_ && l.timed);
+    if (!timed) {
+      _minute?.cancel();
+      _minute = null;
+      return;
+    }
+    if (_minute != null) return;
+    // To the start of the next minute (and a moment past it, so the engine
+    // is already in it).
+    final ms = PluginLayers.now().millisecondsSinceEpoch;
+    final wait = 60000 - ms % 60000 + 20;
+    _minute = Timer(Duration(milliseconds: wait), () {
+      _minute = null;
+      if (mounted) _load();
+    });
   }
 
   void _tellMode() {
@@ -95,6 +129,7 @@ class _PluginLayersState extends State<PluginLayers> {
       final list = await widget.api.pluginLayers();
       if (!mounted || gen != _loadGen) return;
       setState(() => _layers = list);
+      _syncMinute();
     } catch (e) {
       // Keep what is shown; the chart is unaffected.
       debugPrint('Could not read the plugin layers: $e');
@@ -120,6 +155,7 @@ class _PluginLayersState extends State<PluginLayers> {
             mode: widget.mode,
             opacity: l.opacity,
             version: _versions[(l.plugin, l.layer)] ?? 0,
+            timeState: l.timeState,
           ),
       ],
     );
@@ -136,6 +172,7 @@ class PluginLayer extends StatelessWidget {
     required this.mode,
     required this.opacity,
     required this.version,
+    this.timeState = 0,
   });
 
   final EngineApi api;
@@ -148,6 +185,10 @@ class PluginLayer extends StatelessWidget {
 
   /// Raised when the plugin changed the layer's data.
   final int version;
+
+  /// Which set of features a time-based layer shows now (the engine's
+  /// number; 0 for a plain layer). A new one asks for fresh tiles.
+  final int timeState;
 
   /// How long to wait before each new try when the engine says its plugin
   /// tile pool is busy. After the last the tile is left for the layer to ask
@@ -179,10 +220,12 @@ class PluginLayer extends StatelessWidget {
     }
   }
 
-  /// The tiles' key: data version, opacity (in whole percent) and colour
-  /// mode, since the engine draws them in.
+  /// The tiles' key: data version, the time-based set shown, opacity (in
+  /// whole percent) and colour mode, since the engine draws them in.
   int get _generation =>
-      version * 1024 + (opacity * 100).round().clamp(0, 100) * 4 + mode.index;
+      (version * 1000003 + timeState) * 1024 +
+      (opacity * 100).round().clamp(0, 100) * 4 +
+      mode.index;
 
   @override
   Widget build(BuildContext context) {

@@ -3168,12 +3168,18 @@ impl Sup {
         let (layer, result) = match request {
             Request::SetLayer(d) => {
                 check(&d.layer, false)?;
-                let r = self.shared.layers.set(id, &d.layer, d.features, now);
+                let r = self
+                    .shared
+                    .layers
+                    .set(id, &d.layer, d.features, d.times, now);
                 (d.layer, r)
             }
             Request::LayerPart(d) => {
                 check(&d.layer, true)?;
-                let r = self.shared.layers.part(id, &d.layer, d.seq, d.features);
+                let r = self
+                    .shared
+                    .layers
+                    .part(id, &d.layer, d.seq, d.features, d.times);
                 (d.layer, r)
             }
             Request::LayerCommit { layer, parts } => {
@@ -3197,7 +3203,7 @@ impl Sup {
             Ok(super::layers::Outcome::Changed { dropped }) => {
                 if dropped > 0 {
                     self.log_line(&format!(
-                        "dhruva: plugin {id}: layer {layer:?}: {dropped} features with bad numbers left out"
+                        "dhruva: plugin {id}: layer {layer:?}: {dropped} features with bad numbers or times left out"
                     ));
                 }
                 self.emit(PluginEvent::LayerChanged {
@@ -3777,6 +3783,7 @@ mod tests {
             plugin: PluginId("org.a".into()),
             req: ReqId(1),
             request: Request::SetLayer(LayerData {
+                times: Vec::new(),
                 layer: "ring".into(),
                 features,
             }),

@@ -556,6 +556,7 @@ fn turning_off_drops_drafts_layers_and_late_messages() {
             &h,
             A,
             Request::SetLayer(LayerData {
+                times: Vec::new(),
                 layer: "ring".into(),
                 features: vec![feature.clone()],
             }),
@@ -640,6 +641,7 @@ fn turning_off_drops_drafts_layers_and_late_messages() {
             note: None,
         }),
         Request::SetLayer(LayerData {
+            times: Vec::new(),
             layer: "ring".into(),
             features: vec![],
         }),

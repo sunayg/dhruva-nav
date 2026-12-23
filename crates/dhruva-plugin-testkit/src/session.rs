@@ -113,7 +113,14 @@ impl std::error::Error for KitError {}
 struct Published {
     layers: BTreeMap<String, dhruva_plugin_protocol::LayerData>,
     layer_sets: HashMap<String, u32>,
-    parts: HashMap<String, (u32, Vec<dhruva_plugin_protocol::Feature>)>,
+    parts: HashMap<
+        String,
+        (
+            u32,
+            Vec<dhruva_plugin_protocol::Feature>,
+            Vec<dhruva_plugin_protocol::TimeRange>,
+        ),
+    >,
     panels: BTreeMap<String, UiNode>,
     notices: Vec<Stamped<Notice>>,
     drafts: Vec<PublishedDraft>,
@@ -184,13 +191,15 @@ impl Shared {
             Request::LayerPart(part) => {
                 let mut p = lock(&self.published);
                 if part.seq == 0 {
-                    p.parts.insert(part.layer.clone(), (1, part.features));
+                    p.parts
+                        .insert(part.layer.clone(), (1, part.features, part.times));
                     return done(Ok(()));
                 }
                 match p.parts.get_mut(&part.layer) {
-                    Some((next, feats)) if *next == part.seq => {
+                    Some((next, feats, times)) if *next == part.seq => {
                         *next += 1;
                         feats.extend(part.features);
+                        times.extend(part.times);
                         done(Ok(()))
                     }
                     _ => done(Err(HostError::InvalidInput(
@@ -201,10 +210,11 @@ impl Shared {
             Request::LayerCommit { layer, parts } => {
                 let mut p = lock(&self.published);
                 match p.parts.remove(&layer) {
-                    Some((n, features)) if n == parts => {
+                    Some((n, features, times)) if n == parts => {
                         let data = dhruva_plugin_protocol::LayerData {
                             layer: layer.clone(),
                             features,
+                            times,
                         };
                         p.problems.extend(checks::check_layer(&data));
                         *p.layer_sets.entry(layer.clone()).or_default() += 1;

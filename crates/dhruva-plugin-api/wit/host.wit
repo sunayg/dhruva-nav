@@ -69,6 +69,44 @@ interface layers {
     remove-layer: func(layer: string) -> result<_, host-error>;
 }
 
+/// Time-based vector layers (spec §9.2, §9.4). No permission. A new interface
+/// for 1.0 (the package is 0.1.0 until the freeze, so it is marked as the
+/// others are): `layers` is unchanged. A layer the plugin offers in `init` is drawn from
+/// plain features (`set-layer`) or from features with a time range
+/// (`set-timed-layer`); a later call of either replaces the layer.
+///
+/// The engine draws the features whose range holds the chart time (now,
+/// when the chart time is not moved): `from-ms <= time <= to-ms`. A timed
+/// layer counts as a layer and shares every limit of `set-layer`: replaced
+/// at most once a second; at most 200,000 features, 10,000 points per
+/// feature and 32 MiB in all, and a big layer is sent in parts by the host
+/// as `set-layer` is. A feature with `to-ms` below `from-ms`, or a time
+/// outside 1970 to 9999, is left out (the rest of the layer is kept) and
+/// counted in the engine's log, as a feature with a bad coordinate is. The
+/// distinct `from-ms` times (at most 500) are the steps of the time bar.
+@since(version = 0.1.0)
+interface timed-layers {
+    use types.{feature, host-error};
+
+    /// A feature and the time it is shown, in UTC milliseconds.
+    record timed-feature {
+        feature: feature,
+        /// First moment the feature is shown.
+        from-ms: s64,
+        /// Last moment the feature is shown (not before `from-ms`).
+        to-ms: s64,
+    }
+
+    record timed-layer-data {
+        layer: string,
+        features: list<timed-feature>,
+    }
+
+    /// Replaces the whole layer. Over the limits: refused with `too-large`
+    /// or `invalid-input` and never sent, as `set-layer`.
+    set-timed-layer: func(data: timed-layer-data) -> result<_, host-error>;
+}
+
 /// Panels (spec §9.7). No permission.
 @since(version = 0.1.0)
 interface ui {

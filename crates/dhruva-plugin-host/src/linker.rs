@@ -42,7 +42,8 @@ pub mod unstable_bindings {
 }
 
 use bindings::dhruva::plugin::{
-    drafts, files, jobs, layers, log, nav, net, notices, routes, settings, types as w, ui,
+    drafts, files, jobs, layers, log, nav, net, notices, routes, settings, timed_layers,
+    types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -451,10 +452,21 @@ impl layers::Host for PluginState {
         let layer = p::LayerData {
             layer: data.layer,
             features: data.features.into_iter().map(Into::into).collect(),
+            times: Vec::new(),
         };
-        // One message if it fits, else numbered parts and a commit (the
-        // plugin still makes one call). The sizes are all checked before
-        // the first part goes, so a refusal sends nothing.
+        self.send_layer(layer)
+    }
+
+    fn remove_layer(&mut self, layer: String) -> Hosted<()> {
+        self.ask_done(p::Request::RemoveLayer(layer))
+    }
+}
+
+impl PluginState {
+    /// A layer to the engine: one message if it fits, else numbered parts
+    /// and a commit (the plugin still makes one call). The sizes are all
+    /// checked before the first part goes, so a refusal sends nothing.
+    fn send_layer(&mut self, layer: p::LayerData) -> Hosted<()> {
         let requests = match caps::layer_requests(layer) {
             Ok(r) => r,
             Err(e) => return Ok(Err(e.into())),
@@ -467,9 +479,35 @@ impl layers::Host for PluginState {
         }
         Ok(Ok(()))
     }
+}
 
-    fn remove_layer(&mut self, layer: String) -> Hosted<()> {
-        self.ask_done(p::Request::RemoveLayer(layer))
+impl timed_layers::Host for PluginState {
+    fn set_timed_layer(&mut self, data: timed_layers::TimedLayerData) -> Hosted<()> {
+        // Split into the plain layer the checks and the parts know, and the
+        // ranges that travel with its features. The count limits are checked
+        // on the plugin's own data first, as for a plain layer.
+        let mut times = Vec::with_capacity(data.features.len());
+        let mut features = Vec::with_capacity(data.features.len());
+        for t in data.features {
+            times.push(p::TimeRange {
+                from_ms: t.from_ms,
+                to_ms: t.to_ms,
+            });
+            features.push(t.feature);
+        }
+        let plain = w::LayerData {
+            layer: data.layer,
+            features,
+        };
+        if let Err(e) = caps::check_layer(&plain) {
+            return Ok(Err(e.into()));
+        }
+        let layer = p::LayerData {
+            layer: plain.layer,
+            features: plain.features.into_iter().map(Into::into).collect(),
+            times,
+        };
+        self.send_layer(layer)
     }
 }
 

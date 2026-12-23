@@ -262,6 +262,30 @@ fn time_f64(x: f64, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The time range of a feature of a time-based layer: both ends in 1970 to
+/// 9999 and `to_ms` not before `from_ms`. The same rule in the host and the
+/// engine. The engine leaves a feature that fails it out of the layer and
+/// counts it, as it does a feature with a bad coordinate.
+pub fn check_time_range(r: &crate::msg::TimeRange) -> Result<(), String> {
+    time_ms(r.from_ms, "from-ms")?;
+    time_ms(r.to_ms, "to-ms")?;
+    if r.to_ms < r.from_ms {
+        return Err("to-ms is before from-ms".into());
+    }
+    Ok(())
+}
+
+/// The ranges of a layer or a part: none (a plain layer) or one for each
+/// of `features`. Anything else is one message the engine refuses.
+pub fn check_layer_times(features: usize, times: usize) -> Result<(), String> {
+    if times != 0 && times != features {
+        return Err(format!(
+            "a time-based layer needs one time range for each feature ({times} ranges, {features} features)"
+        ));
+    }
+    Ok(())
+}
+
 /// Times inside one widget: a `time-utc` value, a time cell, a date-time,
 /// and the x axis of a time chart (every value must be in 1970 to 9999).
 pub fn kind_times(k: &UiKind) -> Result<(), String> {
@@ -344,6 +368,28 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_time_range_is_in_1970_to_9999_and_not_backwards() {
+        let r = |from_ms, to_ms| crate::msg::TimeRange { from_ms, to_ms };
+        assert!(check_time_range(&r(0, 0)).is_ok());
+        assert!(check_time_range(&r(1_000, 2_000)).is_ok());
+        assert!(check_time_range(&r(0, MAX_PANEL_TIME_MS)).is_ok());
+        assert!(check_time_range(&r(2_000, 1_000)).is_err());
+        assert!(check_time_range(&r(-1, 5)).is_err());
+        assert!(check_time_range(&r(5, MAX_PANEL_TIME_MS + 1)).is_err());
+        assert!(check_time_range(&r(i64::MIN, i64::MAX)).is_err());
+    }
+
+    #[test]
+    fn layer_times_are_none_or_one_for_each_feature() {
+        assert!(check_layer_times(5, 0).is_ok());
+        assert!(check_layer_times(5, 5).is_ok());
+        assert!(check_layer_times(0, 0).is_ok());
+        assert!(check_layer_times(5, 4).is_err());
+        assert!(check_layer_times(5, 6).is_err());
+        assert!(check_layer_times(0, 1).is_err());
     }
 
     #[test]

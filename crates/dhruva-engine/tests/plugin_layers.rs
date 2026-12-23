@@ -1185,3 +1185,386 @@ fn skipped_fill_lines_are_rate_limited() {
         "{n} lines"
     );
 }
+
+// ------------------------------------------------- time-based layers (Task 25)
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// A dot with a label, so a tile says which features it holds.
+fn named(label: &str, lat: f64, lon: f64) -> Feature {
+    labelled(lat, lon, label)
+}
+
+/// The labels in the whole-world tile, sorted.
+fn world_labels(r: &Rig, chart_time_ms: Option<i64>) -> Vec<String> {
+    let mut v = r
+        .tile_time(A, RING, 0, 0, 0, chart_time_ms)
+        .map(|l| texts(&l))
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn timed_layer_shows_only_features_at_chart_time() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let now = r.now_ms();
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            (named("past", 10.0, 10.0), now - 2 * HOUR_MS, now - HOUR_MS),
+            (named("now", 20.0, 20.0), now - HOUR_MS, now + HOUR_MS),
+            (named("later", 30.0, 30.0), now + HOUR_MS, now + 2 * HOUR_MS),
+        ],
+    )
+    .unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped, s.timed), (3, 0, true));
+    // Chart time off: now. Only the feature whose range holds now.
+    assert_eq!(world_labels(&r, None), ["now"]);
+    // A chart time given: the engine takes it as it is (stage 5 passes it).
+    assert_eq!(world_labels(&r, Some(now - 90 * 60_000)), ["past"]);
+    assert_eq!(world_labels(&r, Some(now + 90 * 60_000)), ["later"]);
+    // Both ends of a range are inside it.
+    assert_eq!(world_labels(&r, Some(now + HOUR_MS)), ["later", "now"]);
+    assert_eq!(world_labels(&r, Some(now - HOUR_MS)), ["now", "past"]);
+    // Outside every range: nothing.
+    assert_eq!(
+        world_labels(&r, Some(now + 3 * HOUR_MS)),
+        Vec::<String>::new()
+    );
+    // The engine clock moves on: "now" is a later time, and the tile follows
+    // (the key of the cached tile carries the time).
+    r.clock.advance(90 * 60);
+    assert_eq!(world_labels(&r, None), ["later"]);
+    r.clock.advance(60 * 60);
+    assert_eq!(world_labels(&r, None), Vec::<String>::new());
+    // The Overlays row says the layer is time-based and which set shows.
+    let (a, b) = (
+        r.engine.plugin_layers_at(Some(now)),
+        r.engine.plugin_layers_at(Some(now + 90 * 60_000)),
+    );
+    let (a, b) = (&a[0], &b[0]);
+    assert!(a.timed && b.timed);
+    assert_ne!(a.time_state, b.time_state);
+    // Two times between the same edges are the same set.
+    let c = r.engine.plugin_layers_at(Some(now + 30 * 60_000));
+    assert_eq!(c[0].time_state, a.time_state);
+    // No strike, no host trouble.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn a_plain_layer_ignores_the_chart_time() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![named("a", 10.0, 10.0), named("b", 20.0, 20.0)],
+    )
+    .unwrap();
+    assert_eq!(world_labels(&r, None), ["a", "b"]);
+    assert_eq!(world_labels(&r, Some(0)), ["a", "b"]);
+    assert_eq!(world_labels(&r, Some(i64::MAX)), ["a", "b"]);
+    let l = r.layer(A, RING).unwrap();
+    assert!(!l.timed);
+    assert_eq!(l.time_state, 0);
+    assert!(r.engine.plugin_layer_times(A, RING).is_empty());
+    // A plain set replaces a timed one, and the other way round.
+    r.advance_ms(1000);
+    let now = r.now_ms();
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![(named("t", 5.0, 5.0), now + HOUR_MS, now + 2 * HOUR_MS)],
+    )
+    .unwrap();
+    assert_eq!(world_labels(&r, None), Vec::<String>::new());
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, vec![named("p", 5.0, 5.0)])
+        .unwrap();
+    assert_eq!(world_labels(&r, None), ["p"]);
+    assert!(!r.layer(A, RING).unwrap().timed);
+}
+
+#[test]
+fn timed_layer_times_join_the_time_bar() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring"), ("two", "Two")]);
+    let now = r.now_ms();
+    // Out of order and repeated: the steps are sorted, each once.
+    let at = |k: i64| now + k * HOUR_MS;
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            (dot(1.0, 1.0), at(3), at(4)),
+            (dot(2.0, 2.0), at(1), at(2)),
+            (dot(3.0, 3.0), at(3), at(5)),
+            (dot(4.0, 4.0), at(2), at(2)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        r.engine.plugin_layer_times(A, RING),
+        [at(1), at(2), at(3)],
+        "the distinct from-ms times, sorted"
+    );
+    // A second layer joins them in the bar; a layer that is off does not.
+    r.set_timed_layer(&h, A, "two", vec![(dot(1.0, 1.0), at(2) + 1, at(9))])
+        .unwrap();
+    assert_eq!(
+        r.engine.plugin_time_steps(),
+        [at(1), at(2), at(2) + 1, at(3)]
+    );
+    r.engine.set_plugin_layer(A, "two", false, 1.0).unwrap();
+    assert_eq!(r.engine.plugin_time_steps(), [at(1), at(2), at(3)]);
+    r.engine.set_plugin_layer(A, "two", true, 1.0).unwrap();
+    // A plain layer adds no step.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, "two", vec![dot(1.0, 1.0)]).unwrap();
+    assert_eq!(r.engine.plugin_time_steps(), [at(1), at(2), at(3)]);
+    // Capped at 500: 800 distinct times give 500, ascending, the first and
+    // the last kept.
+    r.advance_ms(1000);
+    let many: Vec<_> = (0..800i64)
+        .map(|k| (dot(1.0, 1.0), now + k * 60_000, now + k * 60_000 + 1))
+        .collect();
+    r.set_timed_layer(&h, A, RING, many).unwrap();
+    let steps = r.engine.plugin_layer_times(A, RING);
+    assert_eq!(steps.len(), 500);
+    assert_eq!((steps[0], steps[499]), (now, now + 799 * 60_000));
+    assert!(steps.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(r.engine.plugin_time_steps().len(), 500);
+    // Exactly 500 is kept whole.
+    r.advance_ms(1000);
+    let exact: Vec<_> = (0..500i64)
+        .map(|k| (dot(1.0, 1.0), now + k * 60_000, now + k * 60_000))
+        .collect();
+    r.set_timed_layer(&h, A, RING, exact).unwrap();
+    assert_eq!(r.engine.plugin_layer_times(A, RING).len(), 500);
+    assert_eq!(r.engine.plugin_layer_times(A, RING)[1], now + 60_000);
+}
+
+#[test]
+fn timed_layer_in_parts_counts_against_caps() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = r.up(&[A, B], &[(RING, "Ring")]);
+    let now = r.now_ms();
+    let timed_dots = |n: usize, k0: i64| -> Vec<(Feature, i64, i64)> {
+        dots(n, 0.0)
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, now + (k0 + i as i64) * 1000, now + HOUR_MS))
+            .collect()
+    };
+    // Parts and a commit make one timed layer, shown only at the commit.
+    assert_eq!(
+        r.timed_part(&h, A, RING, 0, timed_dots(10, 0)),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        r.timed_part(&h, A, RING, 1, timed_dots(5, 10)),
+        Ok(Reply::Done)
+    );
+    assert!(
+        r.engine.plugin_layer_bytes() > 0,
+        "staged parts are counted"
+    );
+    assert_eq!(r.features(A, RING), None);
+    assert_eq!(r.commit(&h, A, RING, 2), Ok(Reply::Done));
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.timed), (15, true));
+    assert_eq!(r.engine.plugin_layer_times(A, RING).len(), 15);
+    // A timed layer costs more memory than the same features plain: its
+    // ranges are counted.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, dots(15, 0.0)).unwrap();
+    let plain = r.engine.plugin_layer_bytes();
+    r.advance_ms(1000);
+    r.set_timed_layer(&h, A, RING, timed_dots(15, 0)).unwrap();
+    assert!(r.engine.plugin_layer_bytes() > plain);
+    // Plain parts and timed parts do not mix in one layer.
+    r.advance_ms(1000);
+    r.timed_part(&h, A, RING, 0, timed_dots(3, 0)).unwrap();
+    assert!(matches!(
+        r.part(&h, A, RING, 1, dots(3, 0.0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(r.commit(&h, A, RING, 2).is_err(), "the staging is gone");
+    r.part(&h, A, RING, 0, dots(3, 0.0)).unwrap();
+    assert!(matches!(
+        r.timed_part(&h, A, RING, 1, timed_dots(3, 0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert_eq!(r.strikes(A), 0, "mixing is a mistake, not a fault");
+    // The 200,000-feature cap holds for a timed layer: refused at the part
+    // that goes past it, the plugin is struck, the old layer stays.
+    r.advance_ms(1000);
+    r.set_timed_layer(&h, A, RING, timed_dots(2, 0)).unwrap();
+    let mut refused = None;
+    for seq in 0..15u32 {
+        match r.timed_part(&h, A, RING, seq, timed_dots(20_000, 0)) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused");
+    assert_eq!((seq, e), (10, HostError::TooLarge));
+    assert_eq!(r.strikes(A), 1);
+    assert_eq!(r.launcher.kills(), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(2), "the old layer stays");
+    // The 32 MiB cap too: ranges count in the bytes.
+    let long = || {
+        line(
+            (0..10_000)
+                .map(|i| pt(f64::from(i % 80), f64::from(i % 170)))
+                .collect(),
+            0.3,
+        )
+    };
+    let mut refused = None;
+    for seq in 0..40u32 {
+        let part: Vec<_> = (0..6).map(|_| (long(), now, now + HOUR_MS)).collect();
+        match r.timed_part(&h, A, RING, seq, part) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused before 40 parts");
+    assert!((30..=36).contains(&seq), "refused at part {seq}");
+    assert_eq!(e, HostError::TooLarge);
+    assert_eq!(r.strikes(A), 2);
+    // The engine's plugin data (all plugins together) holds a timed layer
+    // too: no room is an error without a strike.
+    r.advance_ms(1000);
+    let held = r.engine.plugin_layer_bytes();
+    r.engine.plugin_set_data_cap(held + 1000);
+    let e = r
+        .set_timed_layer(&h, B, RING, timed_dots(1000, 0))
+        .unwrap_err();
+    assert!(matches!(e, HostError::Unavailable(_)), "{e:?}");
+    assert_eq!(r.strikes(B), 0);
+    assert_eq!(r.features(B, RING), None);
+}
+
+#[test]
+fn bad_time_range_dropped_and_counted() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let now = r.now_ms();
+    let max = 253_402_300_799_999i64;
+    let feats = vec![
+        (named("ok1", 10.0, 10.0), now, now + HOUR_MS),
+        (named("ok2", 11.0, 11.0), 0, max),
+        (named("ok3", 12.0, 12.0), now, now),
+        (named("ok4", 13.0, 13.0), now - HOUR_MS, now + HOUR_MS),
+        // Bad: backwards, before 1970, after 9999, the extremes.
+        (named("b1", 1.0, 1.0), now + HOUR_MS, now),
+        (named("b2", 2.0, 2.0), -1, now),
+        (named("b3", 3.0, 3.0), now, max + 1),
+        (named("b4", 4.0, 4.0), i64::MIN, i64::MAX),
+    ];
+    assert_eq!(r.set_timed_layer(&h, A, RING, feats), Ok(Reply::Done));
+    // Only those features are left out; the layer is kept.
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped, s.timed), (4, 4, true));
+    assert_eq!(world_labels(&r, None), ["ok1", "ok2", "ok3", "ok4"]);
+    // The steps hold no time of a feature that was left out.
+    assert_eq!(
+        r.engine.plugin_layer_times(A, RING),
+        [0, now - HOUR_MS, now]
+    );
+    // It is said in the log (with the count) and nobody is punished.
+    let log = sink.lock().unwrap().join("\n");
+    assert!(
+        log.contains("4 features") && log.contains("left out"),
+        "{log}"
+    );
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    // Also in parts: the counts add up, and good ones are kept.
+    r.advance_ms(1000);
+    r.timed_part(
+        &h,
+        A,
+        RING,
+        0,
+        vec![(dot(1.0, 1.0), now, now + 1), (dot(2.0, 2.0), 5, 4)],
+    )
+    .unwrap();
+    r.timed_part(
+        &h,
+        A,
+        RING,
+        1,
+        vec![(dot(3.0, 3.0), now, now + 1), (dot(4.0, 4.0), -5, 4)],
+    )
+    .unwrap();
+    r.timed_part(&h, A, RING, 2, vec![(dot(5.0, 5.0), now, now + 1)])
+        .unwrap();
+    r.commit(&h, A, RING, 3).unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (3, 2));
+    // A layer of mostly bad ranges is refused like one of mostly bad
+    // coordinates: no strike, the old layer stays.
+    r.advance_ms(1000);
+    let e = r
+        .set_timed_layer(
+            &h,
+            A,
+            RING,
+            vec![
+                (dot(1.0, 1.0), now, now + 1),
+                (dot(2.0, 2.0), 9, 3),
+                (dot(3.0, 3.0), 9, 3),
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(e, HostError::InvalidInput(_)), "{e:?}");
+    assert_eq!(r.strikes(A), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(3));
+    // A message whose ranges do not match its features is refused as that
+    // one message; the host is not stopped and the layer stays.
+    let e = r
+        .ask(
+            &h,
+            A,
+            Request::SetLayer(LayerData {
+                layer: RING.into(),
+                features: vec![dot(1.0, 1.0), dot(2.0, 2.0)],
+                times: vec![TimeRange {
+                    from_ms: 1,
+                    to_ms: 2,
+                }],
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(e, HostError::InvalidInput(_)), "{e:?}");
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(3));
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}

@@ -1386,6 +1386,7 @@ fn big_layer() -> Request {
         },
     };
     Request::SetLayer(LayerData {
+        times: Vec::new(),
         layer: "ring".into(),
         features: vec![feature(), feature(), feature(), feature()],
     })

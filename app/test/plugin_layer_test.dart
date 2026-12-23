@@ -24,6 +24,8 @@ PluginLayerInfoDto layerInfo({
   bool on = true,
   double opacity = 1,
   bool stopped = false,
+  bool timed = false,
+  int timeState = 0,
 }) => PluginLayerInfoDto(
   plugin: ringsId,
   layer: layer,
@@ -31,6 +33,8 @@ PluginLayerInfoDto layerInfo({
   on_: on,
   opacity: opacity,
   stopped: stopped,
+  timed: timed,
+  timeState: timeState,
 );
 
 /// The fake, with a few "busy" answers first.
@@ -70,6 +74,7 @@ void main() {
   });
   tearDown(() {
     PluginLayer.backoff = PluginLayer.defaultBackoff;
+    PluginLayers.now = DateTime.now;
     api.close();
   });
 
@@ -217,6 +222,118 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
     expect(api.foreground, isTrue);
+  });
+
+  group('time-based layers', () {
+    const ring = (ringsId, 'ring');
+    // Three features: over, holding the time now, and not yet.
+    const over = FakeTimedFeature('over', 0, 9999);
+    const current = FakeTimedFeature('current', 10000, 20000);
+    const coming = FakeTimedFeature('coming', 20001, 30000);
+
+    Future<void> pumpVariant(WidgetTester tester, Variant v) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          initialSize: v.density == UiDensity.compact
+              ? UiSize.compact
+              : UiSize.comfortable,
+          initialMode: v.mode,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    eachVariant('a timed layer draws only the features that hold now', (
+      tester,
+      v,
+    ) async {
+      api.pluginNowMs = 15000;
+      api.pluginTimed[ring] = [over, current, coming];
+      // The wall clock of the app is half way into a minute.
+      PluginLayers.now = () => DateTime.fromMillisecondsSinceEpoch(30000);
+      await pumpVariant(tester, v);
+      // The same widget path as a plain layer: tiles of this layer, and the
+      // engine draws only what holds now.
+      expect(api.pluginTileRequests, isNotEmpty);
+      expect(api.pluginTileShown, isNotEmpty);
+      for (final shown in api.pluginTileShown) {
+        expect(shown.$2, ['current']);
+      }
+      expect(
+        find.descendant(
+          of: find.byType(PluginLayers),
+          matching: find.byType(VectorChartLayer),
+        ),
+        findsOneWidget,
+      );
+      // The minute turns and the engine's now has moved: the layer is read
+      // again, and its tiles are asked again for what holds now.
+      api.pluginNowMs = 25000;
+      final before = api.pluginTileShown.length;
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+      final later = api.pluginTileShown.skip(before).toList();
+      expect(later, isNotEmpty);
+      for (final shown in later) {
+        expect(shown.$2, ['coming']);
+      }
+    });
+
+    eachVariant('a minute that changes nothing asks for no new tiles', (
+      tester,
+      v,
+    ) async {
+      api.pluginNowMs = 15000;
+      api.pluginTimed[ring] = [over, current, coming];
+      PluginLayers.now = () => DateTime.fromMillisecondsSinceEpoch(30000);
+      await pumpVariant(tester, v);
+      final tiles = api.pluginTileRequests.length;
+      final reads = api.pluginLayersCalls;
+      // Another minute, still between the same edges.
+      api.pluginNowMs = 16000;
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.pluginLayersCalls, greaterThan(reads), reason: 'it looked');
+      expect(api.pluginTileRequests.length, tiles, reason: 'nothing changed');
+    });
+
+    testWidgets('a plain layer starts no minute timer', (tester) async {
+      await pumpApp(tester);
+      final reads = api.pluginLayersCalls;
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(minutes: 1));
+      }
+      expect(api.pluginLayersCalls, reads, reason: 'nothing is read again');
+    });
+
+    testWidgets('the minute timer stops with the last timed layer on', (
+      tester,
+    ) async {
+      api.pluginNowMs = 15000;
+      api.pluginTimed[ring] = [over, current, coming];
+      PluginLayers.now = () => DateTime.fromMillisecondsSinceEpoch(30000);
+      await pumpApp(tester);
+      var reads = api.pluginLayersCalls;
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.pluginLayersCalls, greaterThan(reads), reason: 'it ticks');
+      // The person switches the layer off: the next read finds none that is
+      // on, and the timer is let go.
+      api.pluginLayerList = [layerInfo(on: false)];
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump(const Duration(milliseconds: 100));
+      reads = api.pluginLayersCalls;
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(minutes: 1));
+      }
+      expect(api.pluginLayersCalls, reads);
+    });
   });
 
   group('Overlays rows', () {

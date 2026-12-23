@@ -253,6 +253,7 @@ fn round_trips_every_message_kind() {
     }
 
     let layer = LayerData {
+        times: Vec::new(),
         layer: "rings".into(),
         features: vec![
             Feature {
@@ -284,7 +285,36 @@ fn round_trips_every_message_kind() {
             level: LogLevel::Info,
             text: "x".into(),
         }),
-        Request::SetLayer(layer),
+        Request::SetLayer(layer.clone()),
+        // A time-based layer, whole and in a part.
+        Request::SetLayer(LayerData {
+            times: vec![
+                TimeRange {
+                    from_ms: 0,
+                    to_ms: 1_000,
+                },
+                TimeRange {
+                    from_ms: -5,
+                    to_ms: i64::MAX,
+                },
+            ],
+            ..layer.clone()
+        }),
+        Request::LayerPart(LayerPart {
+            layer: "rings".into(),
+            seq: 3,
+            features: layer.features.clone(),
+            times: vec![
+                TimeRange {
+                    from_ms: 7,
+                    to_ms: 8,
+                },
+                TimeRange {
+                    from_ms: 9,
+                    to_ms: 9,
+                },
+            ],
+        }),
         Request::RemoveLayer("rings".into()),
         Request::SetPanel {
             panel: "main".into(),
@@ -688,6 +718,7 @@ fn measured_read_counts_what_the_decoder_charged() {
         plugin: id("org.a"),
         req: ReqId(1),
         request: Request::SetLayer(LayerData {
+            times: Vec::new(),
             layer: "ring".into(),
             features,
         }),
@@ -725,6 +756,7 @@ fn measured_read_refuses_what_would_cost_more_than_the_cap() {
         plugin: id("org.a"),
         req: ReqId(1),
         request: Request::SetLayer(LayerData {
+            times: Vec::new(),
             layer: "ring".into(),
             features,
         }),

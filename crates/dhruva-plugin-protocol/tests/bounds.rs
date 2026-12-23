@@ -163,6 +163,7 @@ fn request(r: Request) -> FromHost {
 }
 fn layer(features: Vec<Feature>) -> Request {
     Request::SetLayer(LayerData {
+        times: Vec::new(),
         layer: s(),
         features,
     })
@@ -387,7 +388,19 @@ fn run_cases(only: Option<String>) -> Vec<String> {
     case!(
         "layer_features",
         K::From,
-        craft(&request(layer(vec![])), 0, &text_feature())
+        craft(&request(layer(vec![])), 1, &text_feature())
+    );
+    case!(
+        "layer_times",
+        K::From,
+        craft(
+            &request(layer(vec![])),
+            0,
+            &TimeRange {
+                from_ms: 0,
+                to_ms: 1
+            }
+        )
     );
     case!(
         "feature_points",
@@ -404,7 +417,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                     label: None,
                 },
             }])),
-            6,
+            7,
             &pt(),
         ),
     );
@@ -674,11 +687,44 @@ fn stated_limits_hold() {
     );
     limit_pair(
         |n| LayerData {
+            times: Vec::new(),
             layer: s(),
             features: vec![text_feature(); n],
         },
         MAX_FEATURES,
         "features",
+    );
+    // The ranges of a time-based layer are capped like its features.
+    limit_pair(
+        |n| LayerData {
+            times: vec![
+                TimeRange {
+                    from_ms: 0,
+                    to_ms: 1
+                };
+                n
+            ],
+            layer: s(),
+            features: Vec::new(),
+        },
+        MAX_FEATURES,
+        "layer time ranges",
+    );
+    limit_pair(
+        |n| LayerPart {
+            times: vec![
+                TimeRange {
+                    from_ms: 0,
+                    to_ms: 1
+                };
+                n
+            ],
+            layer: s(),
+            seq: 0,
+            features: Vec::new(),
+        },
+        MAX_FEATURES,
+        "layer part time ranges",
     );
     limit_pair(
         |n| Geometry::Polyline {

@@ -3510,6 +3510,11 @@ pub struct PluginLayerInfoDto {
     pub opacity: f32,
     /// The plugin was stopped by a fault: the layer is kept, not updated.
     pub stopped: bool,
+    /// A time-based layer: which features show depends on the time.
+    pub timed: bool,
+    /// Which set of features shows now (0 for a plain layer). A new number
+    /// means the layer's tiles are out of date: ask for them again.
+    pub time_state: u32,
 }
 
 impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
@@ -3521,6 +3526,8 @@ impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
             on: l.on,
             opacity: l.opacity,
             stopped: l.stopped,
+            timed: l.timed,
+            time_state: l.time_state,
         }
     }
 }

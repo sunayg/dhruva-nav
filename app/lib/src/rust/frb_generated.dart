@@ -6957,8 +6957,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginLayerInfoDto dco_decode_plugin_layer_info_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return PluginLayerInfoDto(
       plugin: dco_decode_String(arr[0]),
       layer: dco_decode_String(arr[1]),
@@ -6966,6 +6966,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       on_: dco_decode_bool(arr[3]),
       opacity: dco_decode_f_32(arr[4]),
       stopped: dco_decode_bool(arr[5]),
+      timed: dco_decode_bool(arr[6]),
+      timeState: dco_decode_u_32(arr[7]),
     );
   }
 
@@ -9654,6 +9656,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_on_ = sse_decode_bool(deserializer);
     var var_opacity = sse_decode_f_32(deserializer);
     var var_stopped = sse_decode_bool(deserializer);
+    var var_timed = sse_decode_bool(deserializer);
+    var var_timeState = sse_decode_u_32(deserializer);
     return PluginLayerInfoDto(
       plugin: var_plugin,
       layer: var_layer,
@@ -9661,6 +9665,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       on_: var_on_,
       opacity: var_opacity,
       stopped: var_stopped,
+      timed: var_timed,
+      timeState: var_timeState,
     );
   }
 
@@ -12278,6 +12284,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.on_, serializer);
     sse_encode_f_32(self.opacity, serializer);
     sse_encode_bool(self.stopped, serializer);
+    sse_encode_bool(self.timed, serializer);
+    sse_encode_u_32(self.timeState, serializer);
   }
 
   @protected

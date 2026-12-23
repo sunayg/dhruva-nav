@@ -65,19 +65,41 @@ pub fn check_layer(l: &w::LayerData) -> Result<(), HostError> {
 /// The requests that carry one layer: a single `SetLayer` if it fits in one
 /// message, else `LayerPart`s in order and a `LayerCommit`. Refused as
 /// `too-large` if the layer is over 32 MiB encoded, or one feature is too
-/// big for a part. Nothing is sent here; the caller sends them in order.
+/// big for a part. A time-based layer (one range for each feature) is cut
+/// the same way, each range travelling with its feature and counted in the
+/// sizes; a layer whose ranges do not match its features is refused as
+/// `invalid-input`. Nothing is sent here; the caller sends them in order.
 pub fn layer_requests(data: p::LayerData) -> Result<Vec<p::Request>, HostError> {
     // Room in each part for the envelope (plugin id, request id, layer id,
     // counts).
     const HEADROOM: usize = 1024;
-    let p::LayerData { layer, features } = data;
+    let p::LayerData {
+        layer,
+        features,
+        times,
+    } = data;
+    p::check_layer_times(features.len(), times.len()).map_err(HostError::InvalidInput)?;
     let wire = |f: &p::Feature| postcard::experimental::serialized_size(f).map_err(|_| too_large());
-    let mut parts: Vec<Vec<p::Feature>> = Vec::new();
-    let mut cur: Vec<p::Feature> = Vec::new();
+    let time_wire = |t: &p::TimeRange| {
+        postcard::experimental::serialized_size(t)
+            .map(|n| (n, n + std::mem::size_of::<p::TimeRange>()))
+            .map_err(|_| too_large())
+    };
+    // The features of the part being filled, and their ranges.
+    type Part = (Vec<p::Feature>, Vec<p::TimeRange>);
+    let mut parts: Vec<Part> = Vec::new();
+    let mut cur: Part = (Vec::new(), Vec::new());
     let (mut cur_wire, mut cur_cost, mut total) = (0usize, 0usize, 0usize);
+    let mut times = times.into_iter();
     for f in features {
-        let w = wire(&f)?;
-        let c = p::feature_cost(&f, w);
+        let t = times.next();
+        let mut w = wire(&f)?;
+        let mut c = p::feature_cost(&f, w);
+        if let Some(t) = &t {
+            let (tw, tc) = time_wire(t)?;
+            w += tw;
+            c += tc;
+        }
         if w > p::MAX_LAYER_PART_WIRE - HEADROOM || c > p::MAX_LAYER_PART_COST - HEADROOM {
             return Err(too_large());
         }
@@ -94,12 +116,14 @@ pub fn layer_requests(data: p::LayerData) -> Result<Vec<p::Request>, HostError> 
         }
         cur_wire += w;
         cur_cost += c;
-        cur.push(f);
+        cur.0.push(f);
+        cur.1.extend(t);
     }
     if parts.is_empty() {
         return Ok(vec![p::Request::SetLayer(p::LayerData {
             layer,
-            features: cur,
+            features: cur.0,
+            times: cur.1,
         })]);
     }
     parts.push(cur);
@@ -107,11 +131,12 @@ pub fn layer_requests(data: p::LayerData) -> Result<Vec<p::Request>, HostError> 
     let mut out: Vec<p::Request> = parts
         .into_iter()
         .zip(0u32..)
-        .map(|(features, seq)| {
+        .map(|((features, times), seq)| {
             p::Request::LayerPart(p::LayerPart {
                 layer: layer.clone(),
                 seq,
                 features,
+                times,
             })
         })
         .collect();
@@ -258,9 +283,13 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         // `invalid-input` too; the host says so before anything is sent.
         p::Request::SetLayer(d) => {
             p::check_id(&d.layer, "layer").map_err(HostError::InvalidInput)?;
+            p::check_layer_times(d.features.len(), d.times.len())
+                .map_err(HostError::InvalidInput)?;
         }
         p::Request::LayerPart(d) => {
             p::check_id(&d.layer, "layer").map_err(HostError::InvalidInput)?;
+            p::check_layer_times(d.features.len(), d.times.len())
+                .map_err(HostError::InvalidInput)?;
         }
         p::Request::LayerCommit { layer, .. } | p::Request::RemoveLayer(layer) => {
             p::check_id(layer, "layer").map_err(HostError::InvalidInput)?;
@@ -723,6 +752,7 @@ mod tests {
     fn bad_ids_and_strings_in_requests_are_invalid_input() {
         let feature_layer = |id: &str| {
             p::Request::SetLayer(p::LayerData {
+                times: Vec::new(),
                 layer: id.into(),
                 features: vec![],
             })
@@ -737,6 +767,7 @@ mod tests {
                     parts: 1,
                 },
                 p::Request::LayerPart(p::LayerPart {
+                    times: Vec::new(),
                     layer: bad.into(),
                     seq: 0,
                     features: vec![],
@@ -1027,11 +1058,13 @@ mod tests {
         // One message holds under 2 MiB: a layer with the most features is
         // too large for one (big layers come in parts, plan Task 14).
         let mut l = p::Request::SetLayer(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: vec![feature.clone(); p::MAX_FEATURES],
         });
         assert!(check_request(&mut l).is_err());
         let mut l = p::Request::SetLayer(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: vec![feature; 5_000],
         });
@@ -1098,6 +1131,7 @@ mod tests {
     #[test]
     fn a_layer_that_fits_goes_in_one_message() {
         let r = layer_requests(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: (0..100).map(dot).collect(),
         })
@@ -1109,6 +1143,7 @@ mod tests {
     fn a_big_layer_goes_in_parts_each_of_which_the_engine_reads() {
         // The most features: 200,000, which no single message can hold.
         let r = layer_requests(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: (0..p::MAX_FEATURES).map(dot).collect(),
         })
@@ -1137,6 +1172,7 @@ mod tests {
         for f in [polyline(0), polyline(2), polyline(10_000)] {
             let n = if f == polyline(10_000) { 150 } else { 200_000 };
             let r = layer_requests(p::LayerData {
+                times: Vec::new(),
                 layer: "l".into(),
                 features: vec![f; n],
             })
@@ -1151,6 +1187,7 @@ mod tests {
     fn over_32_mib_or_one_feature_too_big_for_a_part_is_too_large() {
         // 220 features of 10,000 points are about 35 MB.
         let r = layer_requests(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: vec![polyline(10_000); 220],
         });
@@ -1158,10 +1195,123 @@ mod tests {
         let mut big = dot(0);
         big.details = Some("x".repeat(p::MAX_LAYER_PART_WIRE));
         let r = layer_requests(p::LayerData {
+            times: Vec::new(),
             layer: "l".into(),
             features: vec![big],
         });
         assert_eq!(r, Err(HostError::TooLarge));
+    }
+
+    fn range(k: usize) -> p::TimeRange {
+        p::TimeRange {
+            from_ms: k as i64,
+            to_ms: k as i64 + 5,
+        }
+    }
+
+    #[test]
+    fn a_timed_layer_in_parts_keeps_each_range_with_its_feature() {
+        // The most features, each with a range: the parts are cut by the
+        // size of both, every part reaches the engine, and the ranges follow
+        // their features in order.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: (0..p::MAX_FEATURES).map(dot).collect(),
+            times: (0..p::MAX_FEATURES).map(range).collect(),
+        })
+        .unwrap();
+        let Some((p::Request::LayerCommit { parts, .. }, body)) = r.split_last() else {
+            panic!("no commit")
+        };
+        assert_eq!(*parts as usize, body.len());
+        assert!(body.len() > 1);
+        let mut n = 0;
+        for (i, q) in body.iter().enumerate() {
+            let p::Request::LayerPart(part) = q else {
+                panic!("not a part")
+            };
+            assert_eq!(part.features.len(), part.times.len(), "part {i}");
+            for (k, t) in part.times.iter().enumerate() {
+                assert_eq!(*t, range(n + k));
+            }
+            n += part.features.len();
+            assert!(reaches_the_engine(q), "part {i}");
+        }
+        assert_eq!(n, p::MAX_FEATURES, "nothing lost");
+        // A small one stays in one message, ranges and all.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: (0..10).map(dot).collect(),
+            times: (0..10).map(range).collect(),
+        })
+        .unwrap();
+        assert!(
+            matches!(r.as_slice(), [p::Request::SetLayer(l)] if l.times.len() == 10 && l.features.len() == 10)
+        );
+    }
+
+    #[test]
+    fn a_timed_layer_is_held_to_the_same_32_mib_cap() {
+        // 220 features of 10,000 points are about 35 MB, as in the plain test.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: vec![polyline(10_000); 220],
+            times: (0..220).map(range).collect(),
+        });
+        assert_eq!(r, Err(HostError::TooLarge));
+        // One that is under it goes, in parts, each of which the engine reads.
+        let r = layer_requests(p::LayerData {
+            layer: "l".into(),
+            features: vec![polyline(10_000); 150],
+            times: (0..150).map(range).collect(),
+        })
+        .unwrap();
+        for q in &r {
+            assert!(reaches_the_engine(q), "{} requests", r.len());
+        }
+    }
+
+    #[test]
+    fn ranges_that_do_not_match_the_features_are_refused_and_nothing_is_sent() {
+        for (features, times) in [(5usize, 4usize), (5, 6), (0, 1)] {
+            let r = layer_requests(p::LayerData {
+                layer: "l".into(),
+                features: (0..features).map(dot).collect(),
+                times: (0..times).map(range).collect(),
+            });
+            assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
+        }
+        // The same wall for a request that is ready to send.
+        let mut req = p::Request::SetLayer(p::LayerData {
+            layer: "l".into(),
+            features: vec![dot(1), dot(2)],
+            times: vec![range(1)],
+        });
+        assert!(matches!(
+            check_request(&mut req),
+            Err(HostError::InvalidInput(_))
+        ));
+        let mut req = p::Request::LayerPart(p::LayerPart {
+            layer: "l".into(),
+            seq: 0,
+            features: vec![dot(1)],
+            times: vec![range(1), range(2)],
+        });
+        assert!(matches!(
+            check_request(&mut req),
+            Err(HostError::InvalidInput(_))
+        ));
+        // A bad range itself goes to the engine, which leaves that feature
+        // out and keeps the layer (as it does for a bad coordinate).
+        let mut req = p::Request::SetLayer(p::LayerData {
+            layer: "l".into(),
+            features: vec![dot(1)],
+            times: vec![p::TimeRange {
+                from_ms: 9,
+                to_ms: 3,
+            }],
+        });
+        assert!(check_request(&mut req).is_ok());
     }
 
     fn offers() -> p::Offers {

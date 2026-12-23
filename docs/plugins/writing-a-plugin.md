@@ -134,7 +134,8 @@ deadlines (see Limits).
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
-marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`),
+marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
+(`set_timed_layer`),
 `ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
 (`propose`), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
@@ -176,6 +177,29 @@ that offers a bad id or name in `init` is stopped at load (no strike). For
 `time` cells, a `time-utc` quantity, a date-time widget, and the x values of
 a chart whose `x` axis is `time`. The app shows them in the user's time zone.
 On a `distance-nm` axis the x values are nautical miles.
+
+**Layers that change with time.** `set_layer` draws features all the time.
+`timed_layers::set_timed_layer` takes the same layer id (offer it in `init`
+as any layer) and a list of `TimedFeature { feature, from_ms, to_ms }`: the
+feature is drawn from `from_ms` to `to_ms`, both included, in UTC
+milliseconds. Use it for a forecast, a tide stream or a route with its
+times. The chart shows the features whose time holds now. Rules:
+
+- It is a layer like any other. Each call replaces the whole layer, at most
+  once a second; it counts as one of your layers, and the same limits hold
+  (200,000 features, 10,000 points in a feature, 32 MiB). The host sends a
+  big layer in parts for you; the times count in its size.
+- A feature whose `to_ms` is before its `from_ms`, or with a time outside
+  1970 to 9999, is left out; the rest of the layer is shown, and the engine
+  log says how many were left out, as it does for a bad coordinate. If more
+  than half the layer is bad, the call returns `invalid-input` and the old
+  layer stays.
+- The distinct `from_ms` times (at most 500) will be the steps of the time
+  bar that comes with the chart time (stage 5). Until then the layer follows
+  the clock: the chart redraws it as the time moves past the start or the
+  end of a feature, at most once a minute.
+- Mixing is fine across calls: a later `set_layer` replaces a timed layer
+  and the other way round.
 
 **Coming in a later version.** Two interfaces are written down but not
 released: `fields` (gridded data such as wind and waves, published by one

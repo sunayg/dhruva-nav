@@ -782,8 +782,11 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
   and packs and below the track, route, tide stations, marks, anchor ring
   and boat** (`chart_screen.dart` order, R4.1), matching the chart sheet
   design's rule that overlays never cover those.
-- A layer may be **time-based** (stage 5, with the chart time): features
-  carry a time range, and the engine shows those at the chart time.
+- A layer may be **time-based**: features carry a time range, and the
+  engine shows those at the chart time. The plugin call (`timed-layers`,
+  `set-timed-layer`) is in 1.0 and shares the caps of plain layers; until
+  stage 5 brings the chart time, the engine shows the features that hold
+  now, and keeps the distinct `from` times (at most 500) for the time bar.
 - A feature may carry an id and short details; tapping it shows them in the
   chart's existing object sheet (my call).
 

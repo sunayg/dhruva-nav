@@ -655,6 +655,8 @@ void main() {
         on_: false,
         opacity: 1,
         stopped: false,
+        timed: false,
+        timeState: 0,
       ),
     ];
     await api.setPluginLayer('org.example.rings', 'ring', true, 0.5);

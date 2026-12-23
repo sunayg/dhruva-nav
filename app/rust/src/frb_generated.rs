@@ -8706,6 +8706,8 @@ impl SseDecode for crate::api::PluginLayerInfoDto {
         let mut var_on_ = <bool>::sse_decode(deserializer);
         let mut var_opacity = <f32>::sse_decode(deserializer);
         let mut var_stopped = <bool>::sse_decode(deserializer);
+        let mut var_timed = <bool>::sse_decode(deserializer);
+        let mut var_timeState = <u32>::sse_decode(deserializer);
         return crate::api::PluginLayerInfoDto {
             plugin: var_plugin,
             layer: var_layer,
@@ -8713,6 +8715,8 @@ impl SseDecode for crate::api::PluginLayerInfoDto {
             on: var_on_,
             opacity: var_opacity,
             stopped: var_stopped,
+            timed: var_timed,
+            time_state: var_timeState,
         };
     }
 }
@@ -10991,6 +10995,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginLayerInfoDto {
             self.on.into_into_dart().into_dart(),
             self.opacity.into_into_dart().into_dart(),
             self.stopped.into_into_dart().into_dart(),
+            self.timed.into_into_dart().into_dart(),
+            self.time_state.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -13485,6 +13491,8 @@ impl SseEncode for crate::api::PluginLayerInfoDto {
         <bool>::sse_encode(self.on, serializer);
         <f32>::sse_encode(self.opacity, serializer);
         <bool>::sse_encode(self.stopped, serializer);
+        <bool>::sse_encode(self.timed, serializer);
+        <u32>::sse_encode(self.time_state, serializer);
     }
 }
 

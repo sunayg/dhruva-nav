@@ -697,11 +697,23 @@ pub struct Feature {
     pub geometry: Geometry,
 }
 
+/// The time a feature of a time-based layer is shown, in UTC milliseconds:
+/// from `from_ms` to `to_ms`, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeRange {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerData {
     pub layer: String,
     #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
     pub features: Vec<Feature>,
+    /// Empty for a plain layer. For a time-based layer one range for each
+    /// feature, in the same order (a different count is refused).
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
+    pub times: Vec<TimeRange>,
 }
 
 /// One part of a layer sent in parts (see [`Request::LayerPart`]).
@@ -712,6 +724,10 @@ pub struct LayerPart {
     pub seq: u32,
     #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
     pub features: Vec<Feature>,
+    /// As [`LayerData::times`], for the features of this part. Every part
+    /// of one layer is plain or every part is timed.
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_FEATURES>")]
+    pub times: Vec<TimeRange>,
 }
 
 /// What a feature costs the engine's reader of one message: its wire size

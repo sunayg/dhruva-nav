@@ -2181,6 +2181,13 @@ class PluginLayerInfoDto {
   /// The plugin was stopped by a fault: the layer is kept, not updated.
   final bool stopped;
 
+  /// A time-based layer: which features show depends on the time.
+  final bool timed;
+
+  /// Which set of features shows now (0 for a plain layer). A new number
+  /// means the layer's tiles are out of date: ask for them again.
+  final int timeState;
+
   const PluginLayerInfoDto({
     required this.plugin,
     required this.layer,
@@ -2188,6 +2195,8 @@ class PluginLayerInfoDto {
     required this.on_,
     required this.opacity,
     required this.stopped,
+    required this.timed,
+    required this.timeState,
   });
 
   @override
@@ -2197,7 +2206,9 @@ class PluginLayerInfoDto {
       name.hashCode ^
       on_.hashCode ^
       opacity.hashCode ^
-      stopped.hashCode;
+      stopped.hashCode ^
+      timed.hashCode ^
+      timeState.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2209,7 +2220,9 @@ class PluginLayerInfoDto {
           name == other.name &&
           on_ == other.on_ &&
           opacity == other.opacity &&
-          stopped == other.stopped;
+          stopped == other.stopped &&
+          timed == other.timed &&
+          timeState == other.timeState;
 }
 
 enum PluginLevelDto { info, warning }

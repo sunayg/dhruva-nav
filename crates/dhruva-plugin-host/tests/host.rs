@@ -320,6 +320,56 @@ fn over_cap_layer_is_refused_in_the_host() {
 }
 
 #[test]
+fn a_timed_layer_reaches_the_engine_with_its_ranges() {
+    let mut h = Harness::start();
+    h.load("org.test.timed", "timed-layer").expect("loads");
+    h.call(1, "org.test.timed", go());
+    h.wait_done(1, S(20))
+        .expect("call finished")
+        .expect("the plugin got no error");
+    let reqs = h.requests();
+    let layer = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::SetLayer(l) if l.layer == "timed" => Some(l),
+            _ => None,
+        })
+        .expect("a layer");
+    assert_eq!(layer.features.len(), 3);
+    // Each range travels with its feature, in order. The backwards range is
+    // the engine's to leave out (as a bad coordinate is); the host keeps the
+    // layer whole and the plugin is not told off.
+    let ranges: Vec<(i64, i64)> = layer.times.iter().map(|t| (t.from_ms, t.to_ms)).collect();
+    assert_eq!(ranges, [(1_000, 2_000), (2_000, 3_000), (9_000, 4_000)]);
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+#[test]
+fn over_cap_timed_layer_is_refused_in_the_host() {
+    let mut h = Harness::start();
+    h.load("org.test.timed", "timed-layer").expect("loads");
+    h.call(
+        1,
+        "org.test.timed",
+        Call::Command {
+            name: "big".into(),
+            args: vec![],
+        },
+    );
+    let r = h.wait_done(1, S(20)).expect("call finished");
+    let text = r.expect_err("the plugin got an error");
+    assert!(text.contains("TooLarge"), "{text}");
+    assert!(
+        !h.requests().iter().any(|r| matches!(
+            r,
+            Request::SetLayer(_) | Request::LayerPart(_) | Request::LayerCommit { .. }
+        )),
+        "nothing went on the wire"
+    );
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+#[test]
 fn over_cap_panel_is_refused_in_the_host() {
     let mut h = Harness::start();
     h.load("org.test.deep", "deep-panel").expect("loads");
