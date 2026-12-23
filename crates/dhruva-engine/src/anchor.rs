@@ -36,17 +36,17 @@
 //!
 //! # Precedence
 //! 1. `Disarmed` (not armed).
-//! 1a. `NotOnThisDevice`: a saved watch restored on a device whose own GPS
+//! 2. `NotOnThisDevice`: a saved watch restored on a device whose own GPS
 //!    is carried (a phone or tablet), which never runs the anchor watch.
 //!    It stays until `disarm`; fixes and time do not change it.
-//! 2. `Dragging` (latched): an active alarm is never replaced by another
+//! 3. `Dragging` (latched): an active alarm is never replaced by another
 //!    state, so a later `GpsLost` or good fix back inside the radius does not
 //!    change it. Its distance keeps following the latest good fix.
-//! 3. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition), as
+//! 4. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition), as
 //!    the timers find them now.
-//! 4. The held `GpsLost` or `PoorAccuracy` (the latest one raised), until a
+//! 5. The held `GpsLost` or `PoorAccuracy` (the latest one raised), until a
 //!    good fix inside the radius.
-//! 5. `Watching`.
+//! 6. `Watching`.
 //!
 //! Only the config is persisted by the engine. After a restart the engine
 //! re-arms with it; a drag latch is not persisted, but a boat that is still
