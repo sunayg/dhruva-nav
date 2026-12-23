@@ -1299,6 +1299,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * in route edit mode, leave edit mode;
   /// * while the alarm screen is up, do nothing (only Stop silences it);
   /// * while armed, go to the background and keep watching;
+  /// * while a download needs the service, go to the background so it
+  ///   goes on;
   /// * otherwise leave the app.
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
@@ -1309,6 +1311,8 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     } else if (widget.watch.armed) {
       widget.watch.moveToBackground();
+    } else if (widget.downloads?.moveToBack case final toBack?) {
+      unawaited(toBack());
     } else {
       SystemNavigator.pop();
     }

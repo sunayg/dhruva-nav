@@ -78,6 +78,12 @@ abstract class EngineApi {
     required bool metered,
   });
   Future<void> pauseDownload(String id);
+
+  /// Pause a job because Android's time limit for the service ran out.
+  Future<void> pauseForTimeout(String id);
+
+  /// Pause a job because Android refused the background service.
+  Future<void> pauseForServiceRefused(String id);
   Future<void> resumeDownload(String id, {required bool metered});
   Future<void> cancelDownload(String id);
 
@@ -519,6 +525,13 @@ class BridgeEngineApi extends EngineApi {
   );
   @override
   Future<void> pauseDownload(String id) => _engine.pauseDownload(id: id);
+
+  @override
+  Future<void> pauseForTimeout(String id) => _engine.pauseForTimeout(id: id);
+
+  @override
+  Future<void> pauseForServiceRefused(String id) =>
+      _engine.pauseForServiceRefused(id: id);
   @override
   Future<void> resumeDownload(String id, {required bool metered}) =>
       _engine.resumeDownload(id: id, metered: metered);

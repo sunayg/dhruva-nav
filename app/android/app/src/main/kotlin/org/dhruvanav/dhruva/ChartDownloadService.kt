@@ -15,6 +15,28 @@ import android.os.Build
 import android.os.IBinder
 
 /**
+ * Run [start] (a `startForeground` call) and say so instead of crashing when
+ * Android refuses it: `ForegroundServiceStartNotAllowedException` (API 31,
+ * an [IllegalStateException]), [SecurityException] (a missing permission or
+ * type) or any other [IllegalStateException]. A crash here would take the
+ * whole process down, and with it an armed anchor watch. Returns true when
+ * it started; on a refusal calls [onRefused] with a message and returns
+ * false. Pure Kotlin so a plain JUnit test can run it.
+ */
+fun startForegroundGuarded(start: () -> Unit, onRefused: (String) -> Unit): Boolean {
+    return try {
+        start()
+        true
+    } catch (e: SecurityException) {
+        onRefused("Android refused the download service: ${e.message ?: e.javaClass.simpleName}")
+        false
+    } catch (e: IllegalStateException) {
+        onRefused("Android refused the download service: ${e.message ?: e.javaClass.simpleName}")
+        false
+    }
+}
+
+/**
  * Keeps the app process alive while a chart download runs (foreground
  * service type dataSync). The download itself runs in the Rust engine; this
  * only shows the notification, with Pause and Cancel. It is started by a
@@ -78,12 +100,18 @@ class ChartDownloadService : Service() {
         )
         // Within seconds of startForegroundService, or Android stops the app.
         val n = build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // The type form: API 29. API 34 needs it to match the manifest.
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, n)
-        }
+        val started = startForegroundGuarded(
+            start = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // The type form: API 29. API 34 needs it to match the manifest.
+                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    startForeground(NOTIFICATION_ID, n)
+                }
+            },
+            onRefused = { why -> listener?.invoke("refused", why) },
+        )
+        if (!started) stopSelf()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -100,7 +128,7 @@ class ChartDownloadService : Service() {
         timedOut()
     }
 
-    /** API 34: the same limit, without the type. */
+    /** API 34: Android's time limit, called without the service type (API 35 calls the two-argument form instead). */
     override fun onTimeout(startId: Int) {
         timedOut()
     }

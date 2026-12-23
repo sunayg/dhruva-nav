@@ -230,6 +230,14 @@ class FakeEngineApi extends EngineApi {
       _download('pauseDownload $id', 'pauseDownload');
 
   @override
+  Future<void> pauseForTimeout(String id) =>
+      _download('pauseForTimeout $id', 'pauseForTimeout');
+
+  @override
+  Future<void> pauseForServiceRefused(String id) =>
+      _download('pauseForServiceRefused $id', 'pauseForServiceRefused');
+
+  @override
   Future<void> resumeDownload(String id, {required bool metered}) =>
       _download('resumeDownload $id metered=$metered', 'resumeDownload');
 

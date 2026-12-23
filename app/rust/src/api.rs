@@ -1955,6 +1955,8 @@ pub enum PauseWhyDto {
     TimedOut,
     /// Not enough free space; the archive is kept and Resume unpacks it.
     NoRoom,
+    /// Android refused to keep the app running in the background.
+    ServiceRefused,
 }
 
 impl From<PauseWhy> for PauseWhyDto {
@@ -1967,6 +1969,7 @@ impl From<PauseWhy> for PauseWhyDto {
             PauseWhy::Restarted => PauseWhyDto::Restarted,
             PauseWhy::TimedOut => PauseWhyDto::TimedOut,
             PauseWhy::NoRoom => PauseWhyDto::NoRoom,
+            PauseWhy::ServiceRefused => PauseWhyDto::ServiceRefused,
         }
     }
 }
@@ -2929,6 +2932,17 @@ impl DhruvaEngine {
 
     pub fn pause_download(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.pause_download(&id)?)
+    }
+
+    /// Pause a job because Android's time limit for the background
+    /// service ran out: it shows "Paused by Android after 6 hours".
+    pub fn pause_for_timeout(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.pause_for_timeout(&id)?)
+    }
+
+    /// Pause a job because Android refused the background service.
+    pub fn pause_for_service_refused(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.pause_for_service_refused(&id)?)
     }
 
     /// `metered`: the user agreed to use mobile data.
@@ -4658,6 +4672,7 @@ mod tests {
             (PauseWhy::Restarted, PauseWhyDto::Restarted),
             (PauseWhy::TimedOut, PauseWhyDto::TimedOut),
             (PauseWhy::NoRoom, PauseWhyDto::NoRoom),
+            (PauseWhy::ServiceRefused, PauseWhyDto::ServiceRefused),
         ] {
             let j = DownloadJobDto::from(job(JobPhase::Paused(w)));
             assert_eq!(j.pause_why, Some(want));

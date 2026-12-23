@@ -326,6 +326,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   Future<void> pauseDownload({required String id});
 
+  /// Pause a job because Android refused the background service.
+  Future<void> pauseForServiceRefused({required String id});
+
+  /// Pause a job because Android's time limit for the background
+  /// service ran out: it shows "Paused by Android after 6 hours".
+  Future<void> pauseForTimeout({required String id});
+
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
   void pushFix({required PositionFixDto fix});
@@ -2402,6 +2409,9 @@ enum PauseWhyDto {
 
   /// Not enough free space; the archive is kept and Resume unpacks it.
   noRoom,
+
+  /// Android refused to keep the app running in the background.
+  serviceRefused,
 }
 
 class PositionFixDto {

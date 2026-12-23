@@ -319,6 +319,74 @@ fn start_keeps_download_removes_staging() {
     assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Restarted));
 }
 
+/// Pause two jobs (one running, one queued) with `pause`, and check the
+/// reason both end with, that a paused job keeps it, and that an unknown
+/// id is refused. Resume still finishes the job.
+fn paused_with_reason(
+    pause: fn(&dhruva_engine::Engine, &str) -> Result<(), dhruva_engine::EngineError>,
+    why: PauseWhy,
+) {
+    let f = fx();
+    let (b1, _) = kap_bundle(f.dir.path(), ArchiveKind::SevenZ);
+    let (b2, _) = kap_bundle(f.dir.path(), ArchiveKind::Zip);
+    let s = Server::start(vec![("/one.7z", b1), ("/two.zip", b2)]);
+    let l = list(vec![
+        source(
+            "osm-kap",
+            Format::Kap,
+            ArchiveKind::SevenZ,
+            &["*.kap", "info.txt"],
+            vec![pack("one", "One", s.url("/one.7z"))],
+        ),
+        source(
+            "zips",
+            Format::Kap,
+            ArchiveKind::Zip,
+            &["*.kap"],
+            vec![pack("two", "Two", s.url("/two.zip"))],
+        ),
+    ]);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.hold_plain_get_after(3000);
+    let one = e.download_pack("osm-kap", "one", false).unwrap();
+    wait_job(&rx, &mut seen, &one, "progress", |j| j.done_bytes > 0);
+    let two = e.download_pack("zips", "two", false).unwrap();
+    assert_eq!(job(&e, &two).phase, JobPhase::Queued);
+    // The queued job pauses at once.
+    pause(&e, &two).unwrap();
+    assert_eq!(job(&e, &two).phase, JobPhase::Paused(why));
+    // The running one stops soon after.
+    pause(&e, &one).unwrap();
+    s.release();
+    let j = wait_job(&rx, &mut seen, &one, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    assert_eq!(j.phase, JobPhase::Paused(why));
+    pause(&e, &one).unwrap();
+    assert_eq!(job(&e, &one).phase, JobPhase::Paused(why));
+    assert!(matches!(
+        pause(&e, "no-such-job"),
+        Err(dhruva_engine::EngineError::NotFound)
+    ));
+    e.resume_download(&one, false).unwrap();
+    wait_job(&rx, &mut seen, &one, "Done", is_done);
+}
+
+#[test]
+fn timeout_pauses_running_and_queued_jobs() {
+    paused_with_reason(|e, id| e.pause_for_timeout(id), PauseWhy::TimedOut);
+}
+
+#[test]
+fn service_refused_pauses_running_and_queued_jobs() {
+    paused_with_reason(
+        |e, id| e.pause_for_service_refused(id),
+        PauseWhy::ServiceRefused,
+    );
+}
+
 #[test]
 fn pause_and_resume_across_restart() {
     let f = fx();

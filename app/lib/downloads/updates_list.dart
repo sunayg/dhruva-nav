@@ -22,8 +22,8 @@ const wifiOnlyLine =
     'charts keep working.';
 
 const unknownLine =
-    'Dhruva cannot tell if this network uses mobile data, so updates wait '
-    'for one it knows is Wi-Fi. Your current charts keep working.';
+    "Updates need Wi-Fi. Dhruva can't tell the network type. Your current "
+    'charts keep working.';
 
 /// Open the updates of downloaded packs over the current page.
 Future<void> openUpdates(

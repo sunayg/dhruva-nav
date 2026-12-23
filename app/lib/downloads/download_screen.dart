@@ -126,6 +126,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         _chosen.source.id,
         _chosen.pack.id,
         metered: metered,
+        service: !wait,
       );
       if (mounted) Navigator.of(context).pop(id);
     } on BridgeError catch (e) {

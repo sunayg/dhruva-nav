@@ -5,14 +5,18 @@
 
 import 'dart:io';
 
+import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/download_service.dart';
+import 'package:dhruva/downloads/downloads_list.dart' show pauseLine;
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/network_state.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:material_ui/material_ui.dart' show Key, Size;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/download_fixtures.dart';
+import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_network_state.dart';
 
@@ -41,6 +45,7 @@ DownloadJobDto job(
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late FakeEngineApi api;
+  late int asked;
   late DownloadsController controller;
   late DownloadChannel channel;
   late DownloadService service;
@@ -72,12 +77,14 @@ void main() {
       },
     );
     api = FakeEngineApi();
+    asked = 0;
     controller = DownloadsController(api: api);
     channel = DownloadChannel();
     service = DownloadService(
       controller: controller,
       api: api,
       channel: channel,
+      askNotifications: () async => asked++,
     );
     await controller.load();
   });
@@ -184,8 +191,25 @@ void main() {
     api.emitDownload(job('job2', JobPhaseDto.queued, name: 'Second'));
     await settle();
     await fromNative('timeout');
-    expect(api.downloadCalls, contains('pauseDownload job1'));
-    expect(api.downloadCalls, contains('pauseDownload job2'));
+    // Both pause with the timeout reason, not as a user pause.
+    expect(api.downloadCalls, contains('pauseForTimeout job1'));
+    expect(api.downloadCalls, contains('pauseForTimeout job2'));
+    expect(
+      api.downloadCalls.where((c) => c.startsWith('pauseDownload')),
+      isEmpty,
+    );
+    // The service has ended: Back no longer waits on it, and the next tap
+    // starts it again.
+    expect(controller.moveToBack, isNull);
+    api.emitDownload(
+      job('job1', JobPhaseDto.paused, why: PauseWhyDto.timedOut),
+    );
+    await settle();
+    expect(names().where((n) => n == 'stop'), isEmpty);
+    calls.clear();
+    await controller.resume('job1', metered: false);
+    await settle();
+    expect(names().first, 'start');
   });
 
   test('notification_pause_and_cancel', () async {
@@ -196,6 +220,216 @@ void main() {
     expect(api.downloadCalls, contains('pauseDownload job1'));
     await fromNative('action', 'cancel');
     expect(api.downloadCalls, contains('cancelDownload job1'));
+  });
+
+  test('notification_cancel_cancels_only_the_shown_job', () async {
+    await controller.start('osm-kap', 'job1', metered: false);
+    api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+    api.emitDownload(job('job2', JobPhaseDto.queued, name: 'Second'));
+    api.emitDownload(job('job3', JobPhaseDto.queued, name: 'Third'));
+    await settle();
+    await fromNative('action', 'cancel');
+    expect(api.downloadCalls.where((c) => c.startsWith('cancelDownload')), [
+      'cancelDownload job1',
+    ]);
+    // Pause still pauses every job.
+    await fromNative('action', 'pause');
+    expect(api.downloadCalls.where((c) => c.startsWith('pauseDownload')), [
+      'pauseDownload job2',
+      'pauseDownload job3',
+    ]);
+  });
+
+  test('wait_for_wifi_does_not_start_the_service', () async {
+    await controller.start('osm-kap', 'job1', metered: false, service: false);
+    await settle();
+    expect(names(), isEmpty);
+    expect(asked, 0);
+  });
+
+  test('notification_permission_asked_once_and_never_blocks', () async {
+    service.dispose();
+    service = DownloadService(
+      controller: controller,
+      api: api,
+      channel: channel,
+      askNotifications: () async {
+        asked++;
+        throw StateError('refused');
+      },
+    );
+    await controller.start('osm-kap', 'job1', metered: false);
+    await settle();
+    expect(asked, 1);
+    expect(names(), ['start'], reason: 'the download goes on');
+    await controller.start('osm-kap', 'job2', metered: false);
+    await settle();
+    expect(asked, 1);
+  });
+
+  group('service refused', () {
+    DownloadJobDto paused(String id) =>
+        job(id, JobPhaseDto.paused, why: PauseWhyDto.serviceRefused);
+
+    test('kotlin_reports_refusal_pauses_every_active_job', () async {
+      await controller.start('osm-kap', 'job1', metered: false);
+      api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      api.emitDownload(job('job2', JobPhaseDto.queued, name: 'Second'));
+      await settle();
+      await fromNative('refused', 'not allowed');
+      expect(api.downloadCalls, contains('pauseForServiceRefused job1'));
+      expect(api.downloadCalls, contains('pauseForServiceRefused job2'));
+      expect(controller.moveToBack, isNull);
+      // The engine's answer: the rows say why.
+      api.emitDownload(paused('job1'));
+      await settle();
+      expect(
+        pauseLine(controller.jobs.first.pauseWhy),
+        'Android stopped the download in the background. Tap Resume.',
+      );
+    });
+
+    test('a_failing_start_call_pauses_the_job_it_made', () async {
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(_channelName),
+        (call) async {
+          calls.add(call);
+          if (call.method == 'start') {
+            throw PlatformException(code: 'downloads', message: 'not allowed');
+          }
+          return null;
+        },
+      );
+      // The app keeps running: nothing throws to the caller.
+      final id = await controller.start('osm-kap', 'job1', metered: false);
+      expect(id, 'job1');
+      await settle();
+      expect(api.downloadCalls, contains('pauseForServiceRefused job1'));
+      expect(names(), ['start']);
+    });
+
+    test('a_refused_job_that_is_gone_does_not_throw', () async {
+      api.downloadErrors['pauseForServiceRefused'] = const BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'gone',
+      );
+      await controller.start('osm-kap', 'job1', metered: false);
+      api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      await settle();
+      await fromNative('refused', 'x');
+      expect(controller.jobs, isNotEmpty);
+    });
+
+    testWidgets('anchor_and_mob_state_untouched', (tester) async {
+      final alarm = FakeAlarmService();
+      final player = FakeAlarmPlayer();
+      final app = FakeEngineApi();
+      addTearDown(app.close);
+      final ctl = DownloadsController(api: app);
+      final svc = DownloadService(controller: ctl, api: app, channel: channel);
+      addTearDown(() {
+        svc.dispose();
+        ctl.dispose();
+      });
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: app,
+          alarmService: alarm,
+          alarmPlayer: player,
+          downloads: ctl,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      String snap() =>
+          '${alarm.events}|${alarm.stops}|${alarm.permissionRequests}|'
+          '${alarm.backgrounds}|${player.plays}|${player.playing}';
+      final before = snap();
+      final callsBefore = List.of(app.downloadCalls);
+      await ctl.start('osm-kap', 'job1', metered: false);
+      app.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      await tester.pump(const Duration(milliseconds: 50));
+      // Real async: the fake-async zone never finishes a platform message.
+      await tester.runAsync(
+        () =>
+            fromNative('refused', 'ForegroundServiceStartNotAllowedException'),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        app.downloadCalls.skip(callsBefore.length),
+        contains('pauseForServiceRefused job1'),
+      );
+      expect(snap(), before);
+      // The app is still up, the chart is on screen, no alarm is showing.
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('back while a download runs', () {
+    late List<String> platformCalls;
+
+    Future<void> pumpApp(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: FakeAlarmPlayer(),
+          downloads: controller,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      platformCalls = [];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          platformCalls.add(call.method);
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+    }
+
+    testWidgets('moves_to_back_instead_of_leaving', (tester) async {
+      await pumpApp(tester);
+      await controller.start('osm-kap', 'job1', metered: false);
+      api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(names(), contains('moveToBack'));
+      expect(platformCalls, isNot(contains('SystemNavigator.pop')));
+    });
+
+    testWidgets('leaves_when_nothing_runs', (tester) async {
+      await pumpApp(tester);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(names(), isNot(contains('moveToBack')));
+      expect(platformCalls, contains('SystemNavigator.pop'));
+    });
+
+    testWidgets('leaves_after_the_last_job_ends', (tester) async {
+      await pumpApp(tester);
+      await controller.start('osm-kap', 'job1', metered: false);
+      api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+      api.emitDownload(job('job1', JobPhaseDto.done, done: 100));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(names(), isNot(contains('moveToBack')));
+      expect(platformCalls, contains('SystemNavigator.pop'));
+    });
   });
 
   test('metered_changes_reach_engine', () async {
@@ -245,12 +479,60 @@ void main() {
     });
     test('uses_the_networkmanager_answer', () async {
       var answer = true;
-      final net = LinuxNetworkState(read: () async => answer);
+      final net = LinuxNetworkState(
+        read: () async => answer,
+        cache: Duration.zero,
+      );
       expect(await net.metered(), isTrue);
       expect(await net.unknown(), isFalse);
       answer = false;
       expect(await net.metered(), isFalse);
     });
+    test('fresh_reads_that_differ_reach_the_engine', () async {
+      // Wait for Wi-Fi told the engine "metered"; a later fresh read that
+      // finds an unmetered network must clear it again.
+      var answer = true;
+      final net = LinuxNetworkState(
+        read: () async => answer,
+        cache: Duration.zero,
+      );
+      final link = NetworkEngineLink(network: net, api: api)..start();
+      await settle();
+      expect(api.metered, isTrue);
+      await api.setMetered(true); // the screen's Wait for Wi-Fi
+      answer = false;
+      expect(await net.metered(), isFalse); // a screen reads again
+      await settle();
+      expect(api.metered, isFalse);
+      // The same answer again changes nothing.
+      final n = api.downloadCalls.where((c) => c.startsWith('setMetered'));
+      await net.metered();
+      await settle();
+      expect(
+        api.downloadCalls.where((c) => c.startsWith('setMetered')),
+        hasLength(n.length),
+      );
+      link.dispose();
+    });
+
+    test('one_read_serves_one_screen', () async {
+      var reads = 0;
+      var t = DateTime(2026, 12, 24, 10);
+      final net = LinuxNetworkState(
+        read: () async {
+          reads++;
+          return false;
+        },
+        now: () => t,
+      );
+      await net.metered();
+      await net.unknown();
+      expect(reads, 1);
+      t = t.add(const Duration(seconds: 3));
+      await net.metered();
+      expect(reads, 2);
+    });
+
     test('a_failing_read_is_unknown', () async {
       final net = LinuxNetworkState(read: () async => throw 'no nmcli');
       expect(await net.metered(), isFalse);

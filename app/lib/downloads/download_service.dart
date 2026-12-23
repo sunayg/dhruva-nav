@@ -24,8 +24,9 @@ import 'network_state.dart';
 /// The platform channel to the Kotlin service and network code.
 ///
 /// Methods to Kotlin: `start(title)`, `update(title, text, percent)`,
-/// `stop()`, `isMetered()`. Calls from Kotlin: `action` (`"pause"` or
-/// `"cancel"`), `timeout`, `meteredChanged(bool)`. One object owns the
+/// `stop()`, `isMetered()`, `moveToBack()`. Calls from Kotlin: `action`
+/// (`"pause"` or `"cancel"`), `timeout`, `refused(message)` (Android did not
+/// let the service start), `meteredChanged(bool)`. One object owns the
 /// channel's handler.
 class DownloadChannel {
   DownloadChannel([MethodChannel? channel])
@@ -38,6 +39,10 @@ class DownloadChannel {
   final _actions = StreamController<String>.broadcast();
   final _timeouts = StreamController<void>.broadcast();
   final _metered = StreamController<bool>.broadcast();
+  final _refusals = StreamController<String>.broadcast();
+
+  /// Android refused to start the service; the text says why.
+  Stream<String> get refusals => _refusals.stream;
 
   /// `"pause"` or `"cancel"`, from the notification's buttons.
   Stream<String> get actions => _actions.stream;
@@ -55,6 +60,8 @@ class DownloadChannel {
         if (a is String) _actions.add(a);
       case 'timeout':
         _timeouts.add(null);
+      case 'refused':
+        _refusals.add('${call.arguments ?? 'refused'}');
       case 'meteredChanged':
         final m = call.arguments;
         if (m is bool) _metered.add(m);
@@ -73,6 +80,9 @@ class DownloadChannel {
       });
 
   Future<void> stop() => _channel.invokeMethod<void>('stop');
+
+  /// Send the app to the background (Android's `moveTaskToBack`).
+  Future<void> moveToBack() => _channel.invokeMethod<void>('moveToBack');
 
   Future<bool> isMetered() async =>
       await _channel.invokeMethod<bool>('isMetered') ?? true;
@@ -118,13 +128,14 @@ bool? parseNmMetered(String out) {
 }
 
 Future<bool?> _readNetworkManager() async {
+  // A stuck nmcli counts as "cannot tell".
   final r = await Process.run('nmcli', [
     '-t',
     '-g',
     'GENERAL.METERED',
     'device',
     'show',
-  ]);
+  ]).timeout(const Duration(seconds: 3));
   if (r.exitCode != 0) return null;
   return parseNmMetered('${r.stdout}');
 }
@@ -133,19 +144,50 @@ Future<bool?> _readNetworkManager() async {
 /// Unknown does not block a first download ([metered] is false) but
 /// updates wait ([unknown] is true; the engine refuses an update that is
 /// asked for as metered). Read when a screen asks, never on a timer.
+///
+/// One read serves the questions of one screen (they come together): it
+/// is kept for [cache]. Each fresh read that differs from the one before
+/// goes out on [meteredChanges], so the engine's flag follows what the
+/// screens see.
 class LinuxNetworkState implements NetworkState {
-  LinuxNetworkState({Future<bool?> Function()? read})
-    : _read = read ?? _readNetworkManager;
+  LinuxNetworkState({
+    Future<bool?> Function()? read,
+    this.cache = const Duration(seconds: 2),
+    DateTime Function()? now,
+  }) : _read = read ?? _readNetworkManager,
+       _now = now ?? DateTime.now;
 
   final Future<bool?> Function() _read;
+  final Duration cache;
+  final DateTime Function() _now;
+  final _changes = StreamController<bool>.broadcast();
+  Future<bool?>? _last;
+  DateTime? _lastAt;
+  bool? _lastMetered;
 
-  Future<bool?> _answer() async {
+  Future<bool?> _answer() {
+    final at = _lastAt;
+    final last = _last;
+    if (last != null && at != null && _now().difference(at) < cache) {
+      return last;
+    }
+    _lastAt = _now();
+    return _last = _fresh();
+  }
+
+  Future<bool?> _fresh() async {
+    bool? v;
     try {
-      return await _read();
+      v = await _read();
     } catch (e) {
       debugPrint('Dhruva: no network state: $e');
-      return null;
     }
+    final metered = v ?? false;
+    if (_lastMetered != metered) {
+      _lastMetered = metered;
+      _changes.add(metered);
+    }
+    return v;
   }
 
   @override
@@ -155,7 +197,7 @@ class LinuxNetworkState implements NetworkState {
   Future<bool> unknown() async => await _answer() == null;
 
   @override
-  Stream<bool> get meteredChanges => const Stream.empty();
+  Stream<bool> get meteredChanges => _changes.stream;
 }
 
 /// Passes the network's metered flag to the engine: once when started,
@@ -213,23 +255,33 @@ class DownloadService {
     required this.controller,
     required this.api,
     required DownloadChannel? channel,
+    this.askNotifications,
   }) : _channel = channel {
     if (channel == null) return;
-    controller
-      ..onUserStart = _userStart
-      ..addListener(_evaluate);
+    controller.onUserStart = _userStart;
+    controller.addListener(_evaluate);
     _subs = [
       channel.actions.listen(_onAction),
-      channel.timeouts.listen((_) => _pauseAll()),
+      channel.timeouts.listen((_) => _onTimeout()),
+      channel.refusals.listen(_refuse),
     ];
   }
 
   final DownloadsController controller;
   final EngineApi api;
   final DownloadChannel? _channel;
+
+  /// Asks for the notification permission when it is not granted. A
+  /// refusal does not stop a download. Asked once, at the first start.
+  final Future<void> Function()? askNotifications;
   List<StreamSubscription<Object?>> _subs = const [];
 
   bool _running = false;
+  bool _asked = false;
+
+  /// Android refused the service for the action now in flight: jobs it
+  /// makes are paused, not left running with no service.
+  bool _refused = false;
 
   /// User actions whose answer has not come, and the jobs they made that
   /// the list has not shown yet: the service stays up for them.
@@ -239,17 +291,36 @@ class DownloadService {
   /// What was last sent to the notification, so it is sent once.
   String? _lastNote;
 
+  void _setRunning(bool on) {
+    _running = on;
+    // Back moves the app to the background only while the service runs.
+    controller.moveToBack = on ? () => _channel!.moveToBack() : null;
+  }
+
   void _userStart(Future<String> pending) {
     final channel = _channel;
     if (channel == null) return;
     _awaiting++;
     if (!_running) {
-      _running = true;
+      _refused = false;
+      _setRunning(true);
       _lastNote = null;
       unawaited(
-        channel.start('Chart downloads').catchError((Object e) {
-          debugPrint('Dhruva: download service did not start: $e');
-          _running = false;
+        channel
+            .start('Chart downloads')
+            .then(
+              (_) {},
+              onError: (Object e) {
+                _refuse('$e');
+              },
+            ),
+      );
+    }
+    if (!_asked && askNotifications != null) {
+      _asked = true;
+      unawaited(
+        askNotifications!().catchError((Object e) {
+          debugPrint('Dhruva: notification permission: $e');
         }),
       );
     }
@@ -258,7 +329,11 @@ class DownloadService {
     pending.then(
       (id) {
         _awaiting--;
-        _expected.add(id);
+        if (_refused) {
+          unawaited(_pause([id], api.pauseForServiceRefused));
+        } else {
+          _expected.add(id);
+        }
         _evaluate();
       },
       onError: (Object _) {
@@ -273,6 +348,16 @@ class DownloadService {
       if (_needsService(j)) j,
   ];
 
+  /// The job the notification shows: the one working, else the first
+  /// waiting; null when none needs the service.
+  DownloadJobDto? _shown(List<DownloadJobDto> active) {
+    if (active.isEmpty) return null;
+    return active.firstWhere(
+      (j) => j.phase != JobPhaseDto.queued,
+      orElse: () => active.first,
+    );
+  }
+
   void _evaluate() {
     final channel = _channel;
     if (channel == null || !_running) return;
@@ -280,17 +365,13 @@ class DownloadService {
     _expected.removeWhere((id) => jobs.any((j) => j.id == id));
     final active = _active;
     if (active.isEmpty && _awaiting == 0 && _expected.isEmpty) {
-      _running = false;
+      _setRunning(false);
       _lastNote = null;
       unawaited(channel.stop().catchError((Object _) {}));
       return;
     }
-    if (active.isEmpty) return;
-    // The job shown: the one working, else the first waiting.
-    final j = active.firstWhere(
-      (j) => j.phase != JobPhaseDto.queued,
-      orElse: () => active.first,
-    );
+    final j = _shown(active);
+    if (j == null) return;
     final waiting = active.length - 1;
     final more = waiting > 0 ? ' · $waiting more waiting' : '';
     final (text, percent) = switch (j.phase) {
@@ -316,24 +397,51 @@ class DownloadService {
   Future<void> _onAction(String action) async {
     switch (action) {
       case 'pause':
-        await _pauseAll();
+        await _pause([for (final j in _active) j.id], api.pauseDownload);
       case 'cancel':
-        for (final j in _active) {
-          try {
-            await controller.cancel(j.id);
-          } on BridgeError {
-            // Busy while it commits: the notification stays.
-          }
+        // Only the job the notification shows.
+        final j = _shown(_active);
+        if (j == null) return;
+        try {
+          await controller.cancel(j.id);
+        } on BridgeError {
+          // Busy while it commits: the notification stays.
         }
     }
   }
 
-  /// Pause every job that can be: Pause on the notification, and the
-  /// time out. A job that is committing cannot pause; it ends soon.
-  Future<void> _pauseAll() async {
-    for (final j in _active) {
+  /// Android's time limit ran out: the service has ended (Kotlin stops
+  /// it), and every job that can pause is paused with that reason.
+  Future<void> _onTimeout() async {
+    final ids = [for (final j in _active) j.id];
+    _setRunning(false);
+    _lastNote = null;
+    await _pause(ids, api.pauseForTimeout);
+  }
+
+  /// Android did not let the service start (or it ended at once): no
+  /// download may run on without it, so every active job is paused with
+  /// that reason. Nothing else in the app is touched.
+  Future<void> _refuse(String why) async {
+    debugPrint('Dhruva: download service refused: $why');
+    _refused = true;
+    // The jobs shown, and those made but not shown yet.
+    final ids = {for (final j in _active) j.id, ..._expected}.toList();
+    _expected.clear();
+    _setRunning(false);
+    _lastNote = null;
+    await _pause(ids, api.pauseForServiceRefused);
+  }
+
+  /// Pause the jobs [ids] with [pause]. A job that is committing cannot
+  /// pause; it ends soon.
+  Future<void> _pause(
+    List<String> ids,
+    Future<void> Function(String) pause,
+  ) async {
+    for (final id in ids) {
       try {
-        await api.pauseDownload(j.id);
+        await pause(id);
       } on BridgeError {
         // Not running any more, or committing: nothing to pause.
       }
@@ -344,6 +452,7 @@ class DownloadService {
     if (_channel == null) return;
     controller
       ..onUserStart = null
+      ..moveToBack = null
       ..removeListener(_evaluate);
     for (final s in _subs) {
       unawaited(s.cancel());

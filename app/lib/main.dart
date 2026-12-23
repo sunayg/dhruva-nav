@@ -11,6 +11,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'anchor/alarm_service.dart' show AndroidAlarmService;
 import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
@@ -165,7 +166,16 @@ Future<_Started> _openEngine() async {
       : const DefaultNetworkState();
   final downloads = DownloadsController(api: api);
   // Lives as long as the app; it listens to the controller.
-  DownloadService(controller: downloads, api: api, channel: channel);
+  DownloadService(
+    controller: downloads,
+    api: api,
+    channel: channel,
+    // Android 13+: ask for notifications at the first download (the app's
+    // own request path). A refusal does not stop the download.
+    askNotifications: channel == null
+        ? null
+        : AndroidAlarmService().requestNotificationPermission,
+  );
   NetworkEngineLink(network: network, api: api).start();
   return (
     api: api,

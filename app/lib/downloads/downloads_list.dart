@@ -25,6 +25,8 @@ String pauseLine(PauseWhyDto? why) => switch (why) {
   PauseWhyDto.restarted => 'Paused after restart',
   PauseWhyDto.timedOut => 'Paused by Android after 6 hours. Tap Resume.',
   PauseWhyDto.noRoom => 'Not enough space',
+  PauseWhyDto.serviceRefused =>
+    'Android stopped the download in the background. Tap Resume.',
 };
 
 /// A job paused for room: how much more space it needs (the need less

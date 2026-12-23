@@ -150,6 +150,8 @@ pub enum PauseWhy {
     TimedOut,
     /// Not enough free space; the archive is kept and Resume unpacks it.
     NoRoom,
+    /// Android refused to keep the app running in the background.
+    ServiceRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +271,10 @@ impl JobFile {
 enum StopFor {
     Pause,
     Cancel,
+    /// The platform ended the background service (Android's time limit).
+    TimedOut,
+    /// The platform refused to start the background service.
+    ServiceRefused,
     /// The network became metered.
     Metered,
 }
@@ -1241,6 +1247,23 @@ impl Engine {
     /// Pause a job. A queued job leaves the queue; a running one stops
     /// soon after (its part file is kept). Pausing a paused job is fine.
     pub fn pause_download(&self, job_id: &str) -> Result<()> {
+        self.pause_for(job_id, StopFor::Pause, PauseWhy::User)
+    }
+
+    /// Pause a job because the platform ended the background service (the
+    /// Android time limit). As `pause_download`, but the job shows
+    /// `Paused(TimedOut)`. A job already paused keeps its reason.
+    pub fn pause_for_timeout(&self, job_id: &str) -> Result<()> {
+        self.pause_for(job_id, StopFor::TimedOut, PauseWhy::TimedOut)
+    }
+
+    /// Pause a job because Android refused the background service. As
+    /// `pause_download`, but the job shows `Paused(ServiceRefused)`.
+    pub fn pause_for_service_refused(&self, job_id: &str) -> Result<()> {
+        self.pause_for(job_id, StopFor::ServiceRefused, PauseWhy::ServiceRefused)
+    }
+
+    fn pause_for(&self, job_id: &str, stop: StopFor, why: PauseWhy) -> Result<()> {
         let d = &self.inner.downloads;
         {
             let mut st = lock(&d.state);
@@ -1250,7 +1273,7 @@ impl Engine {
                 return Err(EngineError::Busy(INSTALLING.into()));
             }
             if running {
-                j.stop_for = Some(StopFor::Pause);
+                j.stop_for = Some(stop);
                 j.stop.store(true, Ordering::SeqCst);
                 drop(st);
                 d.cv.notify_all();
@@ -1268,7 +1291,7 @@ impl Engine {
             let Some(f) = j.file.as_mut() else {
                 return Err(EngineError::InvalidInput("this download cannot run".into()));
             };
-            f.phase = JobPhase::Paused(PauseWhy::User);
+            f.phase = JobPhase::Paused(why);
             f.allow_metered = false;
             let _ = save(&j.dir, f);
             st.queue.retain(|q| q != job_id);
@@ -1667,6 +1690,10 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
     let why = lock(&d.state).job(id).and_then(|j| j.stop_for);
     match why {
         Some(StopFor::Pause) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::User)),
+        Some(StopFor::TimedOut) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::TimedOut)),
+        Some(StopFor::ServiceRefused) => {
+            d.set_phase(inner, id, JobPhase::Paused(PauseWhy::ServiceRefused))
+        }
         Some(StopFor::Metered) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::Metered)),
         Some(StopFor::Cancel) => {
             remove_dir(&run.dir);

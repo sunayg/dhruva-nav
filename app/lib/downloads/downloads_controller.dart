@@ -27,6 +27,10 @@ class DownloadsController extends ChangeNotifier {
   /// nothing else.
   void Function(Future<String> id)? onUserStart;
 
+  /// Set while the Android service runs: Back then moves the app to the
+  /// background instead of leaving it, which would end the downloads.
+  Future<void> Function()? moveToBack;
+
   /// Per downloading job: the last progress seen and the speed so far.
   final _rates = <String, _Rate>{};
 
@@ -156,9 +160,11 @@ class DownloadsController extends ChangeNotifier {
     String sourceId,
     String packId, {
     required bool metered,
+    bool service = true,
   }) {
     final f = api.downloadPack(sourceId, packId, metered: metered);
-    onUserStart?.call(f);
+    // [service] false: queued to wait for Wi-Fi; nothing runs yet.
+    if (service) onUserStart?.call(f);
     return f;
   }
 

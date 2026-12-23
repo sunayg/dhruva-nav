@@ -309,6 +309,11 @@ class MainActivity : FlutterActivity() {
                         ChartDownloadService.stop(this)
                         result.success(null)
                     }
+                    // Back while a download runs: keep the process, hide the app.
+                    "moveToBack" -> {
+                        moveTaskToBack(true)
+                        result.success(null)
+                    }
                     "isMetered" -> result.success(net.isMetered())
                     else -> result.notImplemented()
                 }
