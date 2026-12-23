@@ -152,6 +152,16 @@ void main() {
       expect(find.byType(ChartImportCheckScreen), findsOneWidget);
     });
 
+    testWidgets('imported_files_row_has_no_update $tag', (tester) async {
+      // Single files have no folder to update from: the engine gives no
+      // source, so the row has Remove only.
+      api.sets = [aSet('Imported files')];
+      await pump(tester, d, m);
+      expect(find.text('Imported files'), findsOneWidget);
+      expect(find.byKey(const Key('updateSet0')), findsNothing);
+      expect(find.byKey(const Key('removeSet0')), findsOneWidget);
+    });
+
     testWidgets('old_folder_named_with_import_and_remove $tag', (tester) async {
       api.dirs = ['/storage/emulated/0/Charts', '/storage/AAAA-BBBB/Maps'];
       api.chartErrorList = const [

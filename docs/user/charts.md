@@ -48,18 +48,21 @@ Dhruva reads charts only from its own **Charts** folder. It never asks for
 
 - **Import a folder**: pick a folder in the system picker. Dhruva copies
   the charts in it, and in the folders inside it.
-- **Import files**: pick one or more chart files.
+- **Import files**: pick one or more chart files. They go into a folder
+  called **Imported files**; later picks add to it.
 - **USB**: copy the charts to the path shown in **Settings → Chart
   folders**, then tap **Rescan charts**.
 
 Before an import copies anything, Dhruva shows the size of the charts and
-the free space on the phone, and needs that much free space. **Cancel**
-adds nothing.
+the free space on the phone. It needs free space for the charts plus a
+margin (5% of their size or 200 MB, whichever is more). **Cancel** adds
+nothing.
 
 Importing copies. It never changes or deletes your original files.
 
 To pick up new or changed files from the same folder later, tap **Update**
-on its row. **Remove** deletes Dhruva's copy; your originals stay.
+on its row; the picker opens at that folder again. Imported files has no
+Update, because single files have no folder to read again. **Remove** deletes Dhruva's copy; your originals stay.
 
 **Uninstalling Dhruva deletes the imported charts.** Keep your originals.
 

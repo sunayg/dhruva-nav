@@ -10,16 +10,9 @@ import 'package:flutter/services.dart'
 
 /// A folder the user picked.
 class PickedTree {
-  const PickedTree({
-    required this.uri,
-    required this.name,
-    this.persisted = false,
-  });
+  const PickedTree({required this.uri, required this.name});
   final String uri;
   final String name;
-
-  /// The grant was kept, so "update" can open the folder again.
-  final bool persisted;
 }
 
 /// One file below a picked folder, or one picked file. [size] is -1 when
@@ -65,9 +58,6 @@ abstract class ChartImportPlatform {
   /// A read-only file descriptor for the document. The caller must hand
   /// it to the engine's `importFile`, which closes it.
   Future<int> openFd(String docUri);
-
-  /// Give back the permission to read a folder.
-  Future<void> releaseGrant(String uri);
 }
 
 /// The real channel.
@@ -114,11 +104,7 @@ class DefaultChartImportPlatform implements ChartImportPlatform {
       'initialUri': initialUri,
     });
     if (m == null) return null;
-    return PickedTree(
-      uri: m['uri']! as String,
-      name: m['name']! as String,
-      persisted: m['persisted'] == true,
-    );
+    return PickedTree(uri: m['uri']! as String, name: m['name']! as String);
   }
 
   @override
@@ -143,10 +129,5 @@ class DefaultChartImportPlatform implements ChartImportPlatform {
       );
     }
     return fd;
-  }
-
-  @override
-  Future<void> releaseGrant(String uri) async {
-    await _call<Object?>('releaseGrant', {'uri': uri});
   }
 }

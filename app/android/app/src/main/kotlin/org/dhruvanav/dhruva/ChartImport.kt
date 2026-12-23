@@ -81,11 +81,6 @@ class ChartImport(
                 if (uri == null) result.error("bad_args", "no file given", null)
                 else openFd(uri, result)
             }
-            "releaseGrant" -> {
-                val uri = call.argument<String>("uri")
-                if (uri == null) result.error("bad_args", "no folder given", null)
-                else releaseGrant(uri, result)
-            }
             else -> result.notImplemented()
         }
     }
@@ -123,10 +118,8 @@ class ChartImport(
 
     private fun pickTree(initialUri: String?, result: MethodChannel.Result) {
         if (!claimPicker(result)) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
-        )
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (initialUri != null) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(initialUri))
         }
@@ -138,15 +131,6 @@ class ChartImport(
         if (uri == null) {
             result.success(null)
             return
-        }
-        // A read grant that survives a restart, for "Update". The system
-        // limits how many an app may hold: if it refuses, the import still
-        // works and Dart marks Update unavailable.
-        val persisted = try {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            true
-        } catch (_: Exception) {
-            false
         }
         pool.execute {
             val name = try {
@@ -161,7 +145,7 @@ class ChartImport(
                 null
             } ?: uri.lastPathSegment?.substringAfterLast(':') ?: "Charts"
             reply {
-                result.success(mapOf("uri" to uri.toString(), "name" to name, "persisted" to persisted))
+                result.success(mapOf("uri" to uri.toString(), "name" to name))
             }
         }
     }
@@ -337,19 +321,6 @@ class ChartImport(
                 reply { result.error("open_failed", "$name: ${e.message}", null) }
             }
         }
-    }
-
-    // --- releaseGrant ---
-
-    private fun releaseGrant(uri: String, result: MethodChannel.Result) {
-        try {
-            resolver.releasePersistableUriPermission(
-                Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (_: Exception) {
-            // Already gone: that is what Remove wanted.
-        }
-        result.success(null)
     }
 
     // --- helpers ---

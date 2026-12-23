@@ -182,15 +182,14 @@ opens:
 **After an import** the catalog reloads, so no chart holds an old file
 handle into a replaced file.
 
-**Update from source.** Dhruva keeps the folder grant (persisted) and
-writes the source in `Charts/<folder>/.dhruva-import`. "Update" stages
-only new or changed files the same way, then moves them in with one
-rename per file while the catalog is paused, and reloads it. That move
-takes well under a second; if the app dies inside it, the next start
-finishes or rolls back the move from the staging folder's list before
-the scan. The charts never depend
-on the grant: if it is lost, only Update stops working, with a message
-naming the folder.
+**Update from source.** Dhruva writes the source in
+`Charts/<folder>/.dhruva-import`. "Update" opens the folder picker again
+at that folder; Dhruva keeps no lasting access to the user's folders.
+It then stages only new or changed files the same way, then moves them
+in with one rename per file while the catalog is paused, and reloads it.
+That move takes well under a second; if the app dies inside it, the next
+start finishes or rolls back the move from the staging folder's list
+before the scan.
 
 **Remove.** "Remove from Dhruva" deletes the copy in the Charts folder,
 after a confirm that says how much space it frees. Dhruva never deletes,
@@ -239,7 +238,7 @@ work as before.
 | Source permission revoked or source deleted during import | Import stops; the file and folder named | Charts already in the library |
 | Disk full during import | Import stops; space needed is shown | Charts already in the library |
 | App killed during import | Staging folder removed at next start; nothing from it shown | All charts; Import can run again |
-| Grant lost before Update | "Cannot reach <folder> to update" | The imported charts |
+| Update picker cancelled | Nothing changes | The imported charts |
 
 No alarm, route following or the anchor watch depends on any of this.
 
@@ -284,8 +283,7 @@ Android (by hand on a device, then on the internal Play test track):
   `file_picker` returns cached copies for GPX and WMM.
 - Copy files over USB into the library; rescan finds them (OpenCPN users
   reported this failing; check on Android 13–15).
-- Revoke the folder grant in system settings; Update reports it, charts
-  still draw.
+- Cancel the picker that Update opens; nothing changes, charts still draw.
 - Remove the SD card holding a library; that folder is named, the rest
   load, no crash.
 - Kill the app mid-import; restart cleans up and charts load.

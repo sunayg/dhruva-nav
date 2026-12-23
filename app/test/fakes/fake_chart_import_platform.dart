@@ -54,7 +54,4 @@ class FakeChartImportPlatform implements ChartImportPlatform {
     fdsOpened.add(fd);
     return fd;
   }
-
-  @override
-  Future<void> releaseGrant(String uri) async => calls.add('releaseGrant $uri');
 }
