@@ -4,7 +4,7 @@
 //! out so that a change to one side is a compile error here, not a silent
 //! mismatch.
 
-use crate::linker::bindings::dhruva::plugin::types as w;
+use crate::linker::bindings::dhruva::plugin::{route_drafts, types as w};
 use dhruva_plugin_protocol as p;
 
 /// Both directions for an enum whose cases carry nothing.
@@ -362,6 +362,17 @@ impl From<w::TrackData> for p::TrackData {
         p::TrackData {
             name: x.name,
             points: x.points.into_iter().map(|(t, l)| (t, l.into())).collect(),
+        }
+    }
+}
+
+impl From<route_drafts::RoutePoint> for p::RoutePoint {
+    fn from(x: route_drafts::RoutePoint) -> Self {
+        p::RoutePoint {
+            at: x.at.into(),
+            name: x.name,
+            note: x.note,
+            eta_ms: x.eta_ms,
         }
     }
 }

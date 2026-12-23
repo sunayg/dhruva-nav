@@ -292,6 +292,33 @@ fn track(name: &str, n: usize) -> ProposedData {
     })
 }
 
+fn rp(lat: f64, name: Option<&str>, note: Option<&str>, eta_ms: Option<i64>) -> RoutePoint {
+    RoutePoint {
+        at: ll(lat, -20.0),
+        name: name.map(str::to_string),
+        note: note.map(str::to_string),
+        eta_ms,
+    }
+}
+
+/// A trip with a start, a via point, a stop and an end (route-drafts).
+fn trip() -> ProposedData {
+    ProposedData::NewNamedRoute(NamedRouteData {
+        name: "Atlantic".into(),
+        points: vec![
+            rp(40.0, Some("Start"), None, Some(1_800_000_000_000)),
+            rp(41.0, None, None, None),
+            rp(
+                42.0,
+                Some("Horta"),
+                Some("Horta, stop 12 h, leave Wed 07:00"),
+                Some(1_800_086_400_000),
+            ),
+            rp(43.0, Some("Finish"), None, Some(1_800_172_800_000)),
+        ],
+    })
+}
+
 fn events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> Vec<PluginEvent> {
     rx.try_iter()
         .filter_map(|e| match e {
@@ -361,6 +388,242 @@ fn approve_saves_route_like_a_tap() {
     assert!(r.engine.drafts().is_empty());
     let (draft, approved) = r.next_result(&h);
     assert_eq!(draft, d.id.to_string());
+    assert!(approved);
+}
+
+#[test]
+fn route_draft_keeps_point_names_notes_and_etas() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, trip(), Some("4 days, 2 stops"));
+    let DraftData::NewRoute(shown) = d.data.clone() else {
+        panic!("a route")
+    };
+    assert_eq!(shown.name, "Atlantic");
+    let names: Vec<&str> = shown.points.iter().map(|p| p.name.as_str()).collect();
+    // A via point with no name gets its number, as in a plain route.
+    assert_eq!(names, ["Start", "002", "Horta", "Finish"]);
+    assert_eq!(
+        shown.points[2].note.as_deref(),
+        Some("Horta, stop 12 h, leave Wed 07:00")
+    );
+    assert_eq!(shown.points[1].note, None);
+    let etas: Vec<Option<i64>> = shown
+        .points
+        .iter()
+        .map(|p| p.eta.map(|t| t.timestamp_millis()))
+        .collect();
+    assert_eq!(
+        etas,
+        [
+            Some(1_800_000_000_000),
+            None,
+            Some(1_800_086_400_000),
+            Some(1_800_172_800_000)
+        ]
+    );
+    assert_eq!(d.note.as_deref(), Some("4 days, 2 stops"));
+    assert!(d.summary.starts_with("New route \"Atlantic\", 3 legs"));
+    // One route for the whole trip, saved with every point, name, note and
+    // ETA, and nothing before a yes.
+    assert!(r.engine.list_routes().unwrap().is_empty());
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    let saved = r.engine.get_route(shown.id).unwrap();
+    assert_eq!(saved, shown, "exactly what the person saw");
+    assert_eq!(r.engine.list_routes().unwrap().len(), 1);
+    assert!(r.engine.active_route_id().is_none(), "saved, not activated");
+    // Saved with fresh point ids too, and not the same as another draft's.
+    let d2 = r.made(&h, A, trip(), None);
+    let DraftData::NewRoute(other) = d2.data else {
+        panic!("a route")
+    };
+    assert_ne!(other.id, shown.id);
+    assert!(
+        other
+            .points
+            .iter()
+            .all(|p| shown.points.iter().all(|q| q.id != p.id))
+    );
+}
+
+#[test]
+fn route_draft_point_text_is_cleaned_and_cut() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let long = format!("x{}\u{202E}\nline\u{0}", "y".repeat(500));
+    let d = r.made(
+        &h,
+        A,
+        ProposedData::NewNamedRoute(NamedRouteData {
+            name: "t".into(),
+            points: vec![
+                rp(1.0, Some("Say \"yes\"\u{202E}"), Some(&long), None),
+                rp(2.0, Some("\u{0}  \u{202E}"), Some("\u{0}\u{202E}"), None),
+            ],
+        }),
+        None,
+    );
+    let DraftData::NewRoute(rt) = &d.data else {
+        panic!("a route")
+    };
+    let first = &rt.points[0];
+    assert!(!first.name.contains('"'), "{}", first.name);
+    assert!(
+        !first
+            .name
+            .chars()
+            .any(|c| c.is_control() || c == '\u{202E}')
+    );
+    let note = first.note.clone().unwrap();
+    assert_eq!(note.chars().count(), 120, "a point note is cut at 120");
+    assert!(!note.chars().any(|c| c.is_control() || c == '\u{202E}'));
+    // Noise is no name (the number is used) and no note.
+    assert_eq!(rt.points[1].name, "002");
+    assert_eq!(rt.points[1].note, None);
+}
+
+#[test]
+fn route_draft_eta_out_of_range_refused() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    for bad in [-1, MAX_PANEL_TIME_MS + 1, i64::MIN, i64::MAX] {
+        let res = r.propose(
+            &h,
+            A,
+            ProposedData::NewNamedRoute(NamedRouteData {
+                name: "t".into(),
+                points: vec![rp(1.0, None, None, None), rp(2.0, None, None, Some(bad))],
+            }),
+            None,
+        );
+        assert!(
+            matches!(res, Err(HostError::InvalidInput(_))),
+            "{bad}: {res:?}"
+        );
+    }
+    // A position off the globe is refused the same way, one message only.
+    let res = r.propose(
+        &h,
+        A,
+        ProposedData::NewNamedRoute(NamedRouteData {
+            name: "t".into(),
+            points: vec![rp(1.0, None, None, None), rp(95.0, None, None, None)],
+        }),
+        None,
+    );
+    assert!(matches!(res, Err(HostError::InvalidInput(_))), "{res:?}");
+    assert!(r.engine.drafts().is_empty());
+    assert_eq!(r.strikes(A), 0, "not a strike");
+    assert_eq!(r.launcher.launches(), 1, "the host was not killed");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // The edges of the range are fine, and a later good draft works.
+    let edge = r.propose(
+        &h,
+        A,
+        ProposedData::NewNamedRoute(NamedRouteData {
+            name: "t".into(),
+            points: vec![
+                rp(1.0, None, None, Some(0)),
+                rp(2.0, None, None, Some(MAX_PANEL_TIME_MS)),
+            ],
+        }),
+        None,
+    );
+    assert!(matches!(edge, Ok(Reply::Proposed { .. })), "{edge:?}");
+    r.made(&h, A, trip(), None);
+}
+
+#[test]
+fn a_long_trip_fits_the_point_cap() {
+    // A 30 day passage thinned to one point per 6 h or per turn of more than
+    // 10 degrees is some hundreds of points: far under the cap.
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let points: Vec<RoutePoint> = (0..2_000)
+        .map(|i| {
+            rp(
+                (i as f64 * 0.01).min(80.0),
+                None,
+                None,
+                Some(1_800_000_000_000 + i as i64 * 21_600_000),
+            )
+        })
+        .collect();
+    let d = r.made(
+        &h,
+        A,
+        ProposedData::NewNamedRoute(NamedRouteData {
+            name: "long".into(),
+            points,
+        }),
+        None,
+    );
+    let DraftData::NewRoute(rt) = d.data else {
+        panic!("a route")
+    };
+    assert_eq!(rt.points.len(), 2_000);
+}
+
+#[test]
+fn route_draft_hash_covers_names_notes_and_etas() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, trip(), None);
+    assert_eq!(d.compute_hash(), d.hash, "untouched, it hashes to its hash");
+    let change = |f: &dyn Fn(&mut dhruva_engine::Route)| {
+        let mut x = d.clone();
+        let DraftData::NewRoute(rt) = &mut x.data else {
+            panic!("a route")
+        };
+        f(rt);
+        x.compute_hash()
+    };
+    let name = change(&|rt| rt.points[2].name = "Faial".into());
+    let note = change(&|rt| rt.points[2].note = Some("Horta, stop 24 h".into()));
+    let note_gone = change(&|rt| rt.points[2].note = None);
+    let eta =
+        change(&|rt| rt.points[2].eta = Some(chrono::DateTime::from_timestamp_millis(5).unwrap()));
+    let eta_gone = change(&|rt| rt.points[2].eta = None);
+    let eta_one_ms = change(&|rt| {
+        let t = rt.points[0].eta.unwrap();
+        rt.points[0].eta = Some(t + chrono::Duration::milliseconds(1));
+    });
+    let all = [name, note, note_gone, eta, eta_gone, eta_one_ms];
+    for (i, x) in all.iter().enumerate() {
+        assert_ne!(*x, d.hash, "change {i} changes the hash");
+        for y in &all[i + 1..] {
+            assert_ne!(x, y);
+        }
+    }
+    // And the engine refuses an approval with the hash of the changed draft.
+    let mut wrong = d.hash;
+    wrong[3] ^= 1;
+    assert!(matches!(
+        r.engine.approve_draft(d.id, wrong),
+        Err(EngineError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn old_route_data_draft_still_works() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 4), Some("old way"));
+    let DraftData::NewRoute(shown) = d.data.clone() else {
+        panic!("a route")
+    };
+    let names: Vec<&str> = shown.points.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["001", "002", "003", "004"]);
+    assert!(
+        shown
+            .points
+            .iter()
+            .all(|p| p.note.is_none() && p.eta.is_none())
+    );
+    assert!(d.summary.starts_with("New route \"Passage\", 3 legs"));
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    assert_eq!(r.engine.get_route(shown.id).unwrap(), shown);
+    let (_, approved) = r.next_result(&h);
     assert!(approved);
 }
 
@@ -519,7 +782,7 @@ fn no_way_to_activate_or_arm_in_stage_4() {
     }
     fn proposed(d: &ProposedData) -> &'static str {
         match d {
-            ProposedData::NewRoute(_) => "route",
+            ProposedData::NewRoute(_) | ProposedData::NewNamedRoute(_) => "route",
             ProposedData::NewMarks(_) => "marks",
             ProposedData::NewTrack(_) => "track",
         }
@@ -783,6 +1046,7 @@ fn approve_never_overwrites_an_existing_id() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     r.engine.save_waypoint(&mine).unwrap();
     // The plugin names the id of that mark as its own.

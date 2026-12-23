@@ -24,7 +24,8 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 use dhruva_core::{LatLon, distance_nm};
 use dhruva_plugin_protocol::{
-    DraftProposal, MAX_FEATURE_POINTS, MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, ProposedData,
+    DraftProposal, MAX_FEATURE_POINTS, MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, MAX_POINT_NOTE_CHARS,
+    ProposedData, check_eta_ms,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -149,7 +150,17 @@ fn summary_name(s: &str) -> String {
 }
 
 fn clean_note(s: &Option<String>) -> Option<String> {
-    let n = cut_chars(&strip_text(s.as_deref()?), MAX_NOTE_CHARS);
+    clean_text_to(s.as_deref()?, MAX_NOTE_CHARS)
+}
+
+/// A note on one route point: cleaned as the draft's note is, cut at
+/// [`MAX_POINT_NOTE_CHARS`].
+fn clean_point_note(s: &Option<String>) -> Option<String> {
+    clean_text_to(s.as_deref()?, MAX_POINT_NOTE_CHARS)
+}
+
+fn clean_text_to(s: &str, max: usize) -> Option<String> {
+    let n = cut_chars(&strip_text(s), max);
     if n.trim().is_empty() { None } else { Some(n) }
 }
 
@@ -203,7 +214,13 @@ pub fn check(data: &DraftData) -> std::result::Result<(), String> {
             if r.points.len() > MAX_POINTS {
                 return Err(format!("a route may have at most {MAX_POINTS} points"));
             }
-            r.points.iter().try_for_each(|p| pos(&p.pos))
+            r.points.iter().try_for_each(|p| {
+                pos(&p.pos)?;
+                match p.eta {
+                    Some(t) => check_eta_ms(t.timestamp_millis(), "a route point time"),
+                    None => Ok(()),
+                }
+            })
         }
         DraftData::NewMarks(m) => {
             if m.is_empty() {
@@ -247,6 +264,39 @@ pub(crate) fn build(
                     sym: None,
                     note: None,
                     created: None,
+                    eta: None,
+                });
+            }
+            DraftData::NewRoute(Route {
+                id: Uuid::new_v4(),
+                name: clean_name(&r.name, "Route"),
+                points,
+            })
+        }
+        ProposedData::NewNamedRoute(r) => {
+            if r.points.len() > MAX_POINTS {
+                return Err(format!("a route may have at most {MAX_POINTS} points"));
+            }
+            let mut points = Vec::with_capacity(r.points.len());
+            for (i, q) in r.points.iter().enumerate() {
+                let number = format!("{:03}", i + 1);
+                points.push(Waypoint {
+                    id: Uuid::new_v4(),
+                    name: match &q.name {
+                        Some(n) => clean_name(n, &number),
+                        None => number,
+                    },
+                    pos: core_pos(&q.at)?,
+                    sym: None,
+                    note: clean_point_note(&q.note),
+                    created: None,
+                    eta: match q.eta_ms {
+                        Some(ms) => Some(
+                            DateTime::from_timestamp_millis(ms)
+                                .ok_or("a route point time is out of range")?,
+                        ),
+                        None => None,
+                    },
                 });
             }
             DraftData::NewRoute(Route {
@@ -269,6 +319,7 @@ pub(crate) fn build(
                     sym: None,
                     note: None,
                     created: Some(now),
+                    eta: None,
                 });
             }
             DraftData::NewMarks(out)
@@ -316,7 +367,20 @@ fn put_waypoint(h: &mut Sha256, w: &Waypoint) {
     put(h, w.name.as_bytes());
     put_pos(h, w.pos);
     put(h, w.sym.as_deref().unwrap_or("").as_bytes());
-    put(h, w.note.as_deref().unwrap_or("").as_bytes());
+    // A note and an ETA of a route point are shown: a missing one and an
+    // empty one must not hash alike, so each says whether it is there.
+    match &w.note {
+        Some(n) => {
+            put(h, b"note");
+            put(h, n.as_bytes());
+        }
+        None => put(h, b"no note"),
+    }
+    h.update(
+        w.eta
+            .map_or(i64::MIN, |t| t.timestamp_millis())
+            .to_le_bytes(),
+    );
     h.update(
         w.created
             .map_or(i64::MIN, |t| t.timestamp_millis())

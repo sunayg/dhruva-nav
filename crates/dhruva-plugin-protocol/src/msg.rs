@@ -569,6 +569,30 @@ pub enum ProposedData {
     NewRoute(RouteData),
     NewMarks(#[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED>")] Vec<MarkData>),
     NewTrack(TrackData),
+    /// One route for a whole trip, every stop and via point a route point
+    /// with its own name, note and time (`route-drafts`). Last: postcard
+    /// numbers the cases, so the older ones keep their numbers.
+    NewNamedRoute(NamedRouteData),
+}
+
+/// A point of a route draft: a stop or a via point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoutePoint {
+    pub at: LatLon,
+    /// A stop's name; none for a via point (the engine numbers it).
+    pub name: Option<String>,
+    /// Plain text about this point, at most [`MAX_POINT_NOTE_CHARS`] chars
+    /// (the engine cuts a longer one).
+    pub note: Option<String>,
+    /// When the boat is expected there, UTC ms, 1970 to 9999.
+    pub eta_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NamedRouteData {
+    pub name: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROUTE_POINTS>")]
+    pub points: Vec<RoutePoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

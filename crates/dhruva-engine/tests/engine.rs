@@ -379,6 +379,7 @@ fn route_follow_status_and_events() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     let r = Route {
         id: uuid::Uuid::new_v4(),
@@ -429,6 +430,7 @@ fn active_route_id_follows_activate_and_deactivate() {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }],
     };
     e.save_route(&r).unwrap();
@@ -458,6 +460,7 @@ fn deleting_the_followed_route_stops_following_it() {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }],
     };
     let (followed, other) = (route("North"), route("South"));
@@ -604,6 +607,7 @@ fn waypoint_passthroughs() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     e.save_waypoint(&w).unwrap();
     assert_eq!(e.list_waypoints().unwrap(), vec![w.clone()]);

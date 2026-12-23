@@ -17,9 +17,14 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/dhruva_sheet.dart';
+import 'panel_units.dart';
 
-/// How many points the sheet lists before "and n more".
-const _listedPoints = 8;
+/// Up to this many points the sheet lists them all in its own column; more
+/// go in a list that scrolls, so Approve and Dismiss stay in reach.
+const _plainPoints = 8;
+
+/// How much of the screen's height the scrolling list of points may take.
+const _listHeightShare = 0.4;
 
 String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.route => 'Route',
@@ -36,9 +41,13 @@ class DraftSheetBody extends StatelessWidget {
     required this.error,
     required this.onApprove,
     required this.onDismiss,
+    this.units = const PanelUnits(),
   });
 
   final DraftDto draft;
+
+  /// The user's time zone, for the times of a route's points.
+  final PanelUnits units;
 
   /// Approve is in flight.
   final bool busy;
@@ -53,9 +62,8 @@ class DraftSheetBody extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final sizes = DhruvaSizes.of(context);
-    final shown = draft.points.take(_listedPoints).toList();
-    final rest = draft.points.length - shown.length;
     final name = draft.name;
+    final points = draft.points;
     return Padding(
       padding: EdgeInsets.all(sizes.pagePad),
       child: Column(
@@ -89,16 +97,23 @@ class DraftSheetBody extends StatelessWidget {
             ),
           ],
           SizedBox(height: sizes.gap),
-          for (final p in shown)
-            Text(
-              [
-                if (p.name.isNotEmpty) p.name,
-                '${p.at.lat.toStringAsFixed(4)}, ${p.at.lon.toStringAsFixed(4)}',
-              ].join('  '),
-              style: theme.textTheme.bodySmall,
+          if (points.length <= _plainPoints)
+            Column(
+              key: const Key('draftPoints'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [for (final p in points) _PointRow(p, units)],
+            )
+          else
+            // A long trip: the list scrolls, and builds only what is on
+            // screen. The buttons below it stay where they are.
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * _listHeightShare,
+              child: ListView.builder(
+                key: const Key('draftPoints'),
+                itemCount: points.length,
+                itemBuilder: (_, i) => _PointRow(points[i], units),
+              ),
             ),
-          if (rest > 0)
-            Text('and $rest more', style: theme.textTheme.bodySmall),
           if (error case final why?) ...[
             SizedBox(height: sizes.gap),
             Text(
@@ -142,6 +157,69 @@ class DraftSheetBody extends StatelessWidget {
   }
 }
 
+/// One point of the draft: its name (and time, in the user's zone, if it has
+/// one), where it is, and its note. A time that cannot be shown is "—".
+class _PointRow extends StatelessWidget {
+  const _PointRow(this.point, this.units);
+
+  final DraftPointDto point;
+  final PanelUnits units;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final p = point;
+    final eta = p.etaMs;
+    final note = p.note;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: sizes.gapSmall / 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  p.name.isEmpty
+                      ? '${p.at.lat.toStringAsFixed(4)}, '
+                            '${p.at.lon.toStringAsFixed(4)}'
+                      : p.name,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (eta != null) ...[
+                SizedBox(width: sizes.gapSmall),
+                Text(
+                  units.dateTime(eta),
+                  key: const Key('draftPointEta'),
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ],
+            ],
+          ),
+          if (p.name.isNotEmpty)
+            Text(
+              '${p.at.lat.toStringAsFixed(4)}, ${p.at.lon.toStringAsFixed(4)}',
+              style: theme.textTheme.bodySmall,
+            ),
+          if (note != null && note.isNotEmpty)
+            Text(
+              note,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontStyle: FontStyle.italic,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Open the sheet for [draft]. [onChart] is told the draft to draw while
 /// the sheet is open, and null when it closes. [say] shows a short message
 /// on the chart page. Completes when the sheet is closed.
@@ -151,6 +229,7 @@ Future<void> showDraftSheet(
   required DraftDto draft,
   required ValueChanged<DraftDto?> onChart,
   required void Function(String message) say,
+  PanelUnits units = const PanelUnits(),
 }) {
   onChart(draft);
   return showDhruvaSheet<void>(
@@ -160,6 +239,7 @@ Future<void> showDraftSheet(
       api: api,
       draft: draft,
       say: say,
+      units: units,
       close: () {
         if (sheet.mounted) Navigator.of(sheet).pop();
       },
@@ -173,10 +253,12 @@ class _DraftSheet extends StatefulWidget {
     required this.draft,
     required this.say,
     required this.close,
+    required this.units,
   });
 
   final EngineApi api;
   final DraftDto draft;
+  final PanelUnits units;
   final void Function(String message) say;
   final VoidCallback close;
 
@@ -263,6 +345,7 @@ class _DraftSheetState extends State<_DraftSheet> {
       draft: widget.draft,
       busy: _busy,
       error: _error,
+      units: widget.units,
       onApprove: _approve,
       onDismiss: _dismiss,
     ),

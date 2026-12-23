@@ -7191,10 +7191,14 @@ impl SseDecode for crate::api::DraftPointDto {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_at = <crate::api::LatLonDto>::sse_decode(deserializer);
         let mut var_timeMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_note = <Option<String>>::sse_decode(deserializer);
+        let mut var_etaMs = <Option<i64>>::sse_decode(deserializer);
         return crate::api::DraftPointDto {
             name: var_name,
             at: var_at,
             time_ms: var_timeMs,
+            note: var_note,
+            eta_ms: var_etaMs,
         };
     }
 }
@@ -10285,6 +10289,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::DraftPointDto {
             self.name.into_into_dart().into_dart(),
             self.at.into_into_dart().into_dart(),
             self.time_ms.into_into_dart().into_dart(),
+            self.note.into_into_dart().into_dart(),
+            self.eta_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12258,6 +12264,8 @@ impl SseEncode for crate::api::DraftPointDto {
         <String>::sse_encode(self.name, serializer);
         <crate::api::LatLonDto>::sse_encode(self.at, serializer);
         <Option<i64>>::sse_encode(self.time_ms, serializer);
+        <Option<String>>::sse_encode(self.note, serializer);
+        <Option<i64>>::sse_encode(self.eta_ms, serializer);
     }
 }
 

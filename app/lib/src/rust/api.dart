@@ -1083,10 +1083,28 @@ class DraftPointDto {
   /// A track point's time, when it has one.
   final PlatformInt64? timeMs;
 
-  const DraftPointDto({required this.name, required this.at, this.timeMs});
+  /// A route point's note (a route draft from a routing plugin), plain
+  /// text.
+  final String? note;
+
+  /// When the boat is expected at a route point, UTC ms.
+  final PlatformInt64? etaMs;
+
+  const DraftPointDto({
+    required this.name,
+    required this.at,
+    this.timeMs,
+    this.note,
+    this.etaMs,
+  });
 
   @override
-  int get hashCode => name.hashCode ^ at.hashCode ^ timeMs.hashCode;
+  int get hashCode =>
+      name.hashCode ^
+      at.hashCode ^
+      timeMs.hashCode ^
+      note.hashCode ^
+      etaMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1095,7 +1113,9 @@ class DraftPointDto {
           runtimeType == other.runtimeType &&
           name == other.name &&
           at == other.at &&
-          timeMs == other.timeMs;
+          timeMs == other.timeMs &&
+          note == other.note &&
+          etaMs == other.etaMs;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`

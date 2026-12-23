@@ -42,8 +42,8 @@ pub mod unstable_bindings {
 }
 
 use bindings::dhruva::plugin::{
-    drafts, files, jobs, layers, log, nav, net, notices, routes, settings, timed_layers,
-    types as w, ui,
+    drafts, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings,
+    timed_layers, types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -539,6 +539,27 @@ impl drafts::Host for PluginState {
             p::Reply::Proposed { draft } => Some(draft),
             _ => None,
         })
+    }
+}
+
+impl route_drafts::Host for PluginState {
+    fn propose_route(
+        &mut self,
+        name: String,
+        points: Vec<route_drafts::RoutePoint>,
+        note: Option<String>,
+    ) -> Hosted<String> {
+        let data = p::ProposedData::NewNamedRoute(p::NamedRouteData {
+            name,
+            points: points.into_iter().map(Into::into).collect(),
+        });
+        self.ask_with(
+            p::Request::Propose(p::DraftProposal { data, note }),
+            |r, _| match r {
+                p::Reply::Proposed { draft } => Some(draft),
+                _ => None,
+            },
+        )
     }
 }
 

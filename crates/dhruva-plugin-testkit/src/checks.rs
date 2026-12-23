@@ -157,6 +157,30 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
                 out.push("draft route: a position is not on Earth".to_string());
             }
         }
+        ProposedData::NewNamedRoute(r) => {
+            if r.name.trim().is_empty() {
+                out.push("draft route: the name is empty".to_string());
+            }
+            if r.points.len() < 2 {
+                out.push("draft route: a route needs at least 2 points".to_string());
+            }
+            // Positions and ETAs: the host refuses a bad one, so a plugin
+            // that sends one gets an error; the kit says so in its report.
+            if let Err(e) = dhruva_plugin_protocol::check_named_route(r) {
+                out.push(format!("draft route: {e}"));
+            }
+            for (i, p) in r.points.iter().enumerate() {
+                if p.note.as_ref().is_some_and(|n| {
+                    n.chars().count() > dhruva_plugin_protocol::MAX_POINT_NOTE_CHARS
+                }) {
+                    out.push(format!(
+                        "draft route: the note of point {} is longer than {} characters (it is cut)",
+                        i + 1,
+                        dhruva_plugin_protocol::MAX_POINT_NOTE_CHARS
+                    ));
+                }
+            }
+        }
         ProposedData::NewMarks(ms) => {
             if ms.is_empty() {
                 out.push("draft marks: the list is empty".to_string());

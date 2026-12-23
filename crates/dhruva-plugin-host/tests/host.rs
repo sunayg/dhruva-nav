@@ -370,6 +370,86 @@ fn over_cap_timed_layer_is_refused_in_the_host() {
 }
 
 #[test]
+fn a_route_draft_reaches_the_engine_with_named_points_and_etas() {
+    let mut h = Harness::start();
+    h.load("org.test.routedraft", "route-draft").expect("loads");
+    h.call(1, "org.test.routedraft", go());
+    h.wait_done(1, S(20))
+        .expect("call finished")
+        .expect("the plugin got no error");
+    let reqs = h.requests();
+    let draft = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::Propose(d) => Some(d),
+            _ => None,
+        })
+        .expect("a proposal");
+    assert_eq!(draft.note.as_deref(), Some("2 days, 1 stop"));
+    let ProposedData::NewNamedRoute(route) = &draft.data else {
+        panic!("a route with named points: {:?}", draft.data)
+    };
+    assert_eq!(route.name, "Atlantic");
+    let seen: Vec<(Option<&str>, Option<&str>, Option<i64>)> = route
+        .points
+        .iter()
+        .map(|p| (p.name.as_deref(), p.note.as_deref(), p.eta_ms))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Some("Start"), None, Some(1_800_000_000_000)),
+            (None, None, None),
+            (
+                Some("Horta"),
+                Some("Horta, stop 12 h, leave Wed 07:00"),
+                Some(1_800_086_400_000)
+            ),
+            (Some("Finish"), None, Some(1_800_172_800_000)),
+        ]
+    );
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+#[test]
+fn bad_eta_route_draft_is_refused_in_the_host() {
+    let mut h = Harness::start();
+    h.load("org.test.routedraft", "route-draft").expect("loads");
+    let mut id = 0;
+    for cmd in ["eta-before-1970", "eta-after-9999", "off-globe"] {
+        id += 1;
+        h.call(
+            id,
+            "org.test.routedraft",
+            Call::Command {
+                name: cmd.into(),
+                args: vec![],
+            },
+        );
+        let r = h.wait_done(id, S(20)).expect("call finished");
+        let text = r.expect_err(cmd);
+        assert!(text.contains("InvalidInput"), "{cmd}: {text}");
+    }
+    assert!(
+        !h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Propose(_))),
+        "no bad draft went on the wire"
+    );
+    // No strike, no fault: the same plugin may send a good one, and the host
+    // is fine.
+    id += 1;
+    h.call(id, "org.test.routedraft", go());
+    assert!(h.wait_done(id, S(20)).expect("call finished").is_ok());
+    assert!(
+        h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Propose(_)))
+    );
+    h.ping_pong(1, S(2)).expect("host fine");
+}
+
+#[test]
 fn over_cap_panel_is_refused_in_the_host() {
     let mut h = Harness::start();
     h.load("org.test.deep", "deep-panel").expect("loads");

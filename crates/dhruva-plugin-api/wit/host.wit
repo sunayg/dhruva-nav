@@ -133,6 +133,44 @@ interface drafts {
     propose: func(p: draft-proposal) -> result<string, host-error>;
 }
 
+/// Route drafts with named points (spec §9.5). Permission `propose`. A new
+/// interface for 1.0 (the package is 0.1.0 until the freeze, so it is marked
+/// as the others are): `drafts` and its `route-data` are unchanged.
+///
+/// One draft is one route for the whole trip. Every stop and via point is a
+/// route point of that route, with its own name, note and time. It is a draft
+/// like any other: it waits in the engine's queue (20 for each plugin, 24
+/// hours), the engine writes the summary the person reads, and nothing is
+/// saved until a person says yes; then the route is saved with new ids and
+/// the names, notes and times kept.
+///
+/// Limits: at least 2 points and at most 10,000. A name is cleaned (plain
+/// text, one line) and cut at 200 characters; without one (or with only
+/// noise) the point is numbered ("002"). A point's `note` is cleaned the same
+/// way and cut at 120 characters; the draft's `note` is cut at 300. An
+/// `eta-ms` is UTC milliseconds from 1970 to 9999 and may be left out.
+/// A position that is not on the globe, or a time out of range, is refused
+/// by the host with `invalid-input` and nothing is sent; the plugin is not
+/// struck.
+@since(version = 0.1.0)
+interface route-drafts {
+    use types.{lat-lon, host-error};
+
+    record route-point {
+        at: lat-lon,
+        /// A stop's name, for example "Horta". Leave it out for a via point.
+        name: option<string>,
+        /// A line about this point, for example "Horta, stop 12 h, leave
+        /// Wed 07:00".
+        note: option<string>,
+        /// When the boat is expected there, UTC milliseconds.
+        eta-ms: option<s64>,
+    }
+
+    /// Returns the id the engine gave the draft.
+    propose-route: func(name: string, points: list<route-point>, note: option<string>) -> result<string, host-error>;
+}
+
 /// Files the user picks. Permission `files`.
 @since(version = 0.1.0)
 interface files {

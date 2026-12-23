@@ -23,6 +23,7 @@ world plugin {
     import ui;
     import notices;
     import drafts;
+    import route-drafts;
     import files;
     import net;
     import jobs;

@@ -195,6 +195,7 @@ mod tests {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }
     }
     fn route(pts: &[(&str, LatLon)]) -> Route {

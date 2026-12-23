@@ -316,9 +316,17 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
                 p::ProposedData::NewRoute(r) => r.points.len().saturating_sub(p::MAX_ROUTE_POINTS),
                 p::ProposedData::NewMarks(m) => m.len().saturating_sub(p::MAX_LISTED),
                 p::ProposedData::NewTrack(t) => t.points.len().saturating_sub(p::MAX_ROUTE_POINTS),
+                p::ProposedData::NewNamedRoute(r) => {
+                    r.points.len().saturating_sub(p::MAX_ROUTE_POINTS)
+                }
             };
             if n > 0 {
                 return Err(too_large());
+            }
+            // A bad time or position in a route draft with named points is
+            // the plugin's mistake: refused here, nothing is sent.
+            if let p::ProposedData::NewNamedRoute(r) = &d.data {
+                p::check_named_route(r).map_err(HostError::InvalidInput)?;
             }
         }
         _ => {}

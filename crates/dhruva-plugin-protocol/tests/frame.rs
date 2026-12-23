@@ -344,6 +344,26 @@ fn round_trips_every_message_kind() {
             }),
             note: None,
         }),
+        Request::Propose(DraftProposal {
+            data: ProposedData::NewNamedRoute(NamedRouteData {
+                name: "Atlantic".into(),
+                points: vec![
+                    RoutePoint {
+                        at: pt(1.0, 1.0),
+                        name: Some("Start".into()),
+                        note: None,
+                        eta_ms: Some(1_800_000_000_000),
+                    },
+                    RoutePoint {
+                        at: pt(2.0, 2.0),
+                        name: None,
+                        note: Some("Horta, stop 12 h".into()),
+                        eta_ms: None,
+                    },
+                ],
+            }),
+            note: Some("2 days".into()),
+        }),
         Request::ReadFix,
         Request::ReadRoutes,
         Request::ReadRoute("r".into()),

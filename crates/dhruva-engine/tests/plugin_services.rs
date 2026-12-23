@@ -760,6 +760,7 @@ fn wp(name: &str, lat: f64, lon: f64) -> Waypoint {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     }
 }
 

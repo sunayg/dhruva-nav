@@ -152,8 +152,10 @@ fn check_kind(k: &UiKind) -> R {
 /// a variation, marks-in-box or progress request with such a value. Run
 /// after `check`. The plugin that made it is told `invalid-input`; nobody is
 /// struck and the host is not stopped (the host refuses such data first;
-/// this is the second wall for a host that did not). Times are left to the
-/// app, which shows "—" for one it cannot show.
+/// this is the second wall for a host that did not). Times in a panel are
+/// left to the app, which shows "—" for one it cannot show; the ETAs of a
+/// route draft with named points must be in 1970 to 9999, as they are saved
+/// and shown as a person's arrival times.
 pub fn request_data(request: &Request) -> R {
     use dhruva_plugin_protocol as p;
     match request {
@@ -185,6 +187,13 @@ pub fn request_data(request: &Request) -> R {
             p::check_id(layer, "layer").map_err(Invalid)
         }
         Request::ReadRoute(s) | Request::ReadMark(s) => p::check_short_id(s, "id").map_err(Invalid),
+        // The other kinds of proposal are checked when the draft is built
+        // (`drafts::build`); a route with named points has times, and a bad
+        // one refuses that message only.
+        Request::Propose(d) => match &d.data {
+            p::ProposedData::NewNamedRoute(r) => p::check_named_route(r).map_err(Invalid),
+            _ => Ok(()),
+        },
         Request::ReadTrack { id, .. } => p::check_short_id(id, "track id").map_err(Invalid),
         Request::Fetch(f) => p::check_fetch(f).map_err(Invalid),
         Request::PickFile { title, extensions } => {

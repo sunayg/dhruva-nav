@@ -697,6 +697,7 @@ class _ChartScreenState extends State<ChartScreen> {
         draft: d,
         onChart: (d) => _draftOnChart.value = d,
         say: _say,
+        units: PanelUnits.fromPrefs(_tidePrefs.value),
       ),
     );
   }

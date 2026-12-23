@@ -5911,6 +5911,7 @@ impl Inner {
                 sym: Some("mob".into()),
                 note,
                 created: Some(m.pressed_at),
+                eta: None,
             });
         }
         // With no copy of an unreadable MOB yet, it goes in with the clear.

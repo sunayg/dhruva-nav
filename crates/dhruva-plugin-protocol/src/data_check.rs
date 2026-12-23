@@ -275,6 +275,27 @@ pub fn check_time_range(r: &crate::msg::TimeRange) -> Result<(), String> {
     Ok(())
 }
 
+/// A time a plugin gives for a point of a route draft: UTC ms in 1970 to
+/// 9999, as every time a plugin sends.
+pub fn check_eta_ms(ms: i64, what: &str) -> Result<(), String> {
+    time_ms(ms, what)
+}
+
+/// The values of a route draft with named points: each position on the
+/// globe, each ETA in 1970 to 9999. The same rule in the host (which
+/// refuses with `invalid-input` and sends nothing) and the engine (which
+/// refuses that one message). Texts are not refused: the engine cleans and
+/// cuts them.
+pub fn check_named_route(r: &crate::msg::NamedRouteData) -> Result<(), String> {
+    for (i, p) in r.points.iter().enumerate() {
+        check_position(&p.at, &format!("route point {}", i + 1))?;
+        if let Some(ms) = p.eta_ms {
+            check_eta_ms(ms, &format!("route point {} time", i + 1))?;
+        }
+    }
+    Ok(())
+}
+
 /// The ranges of a layer or a part: none (a plain layer) or one for each
 /// of `features`. Anything else is one message the engine refuses.
 pub fn check_layer_times(features: usize, times: usize) -> Result<(), String> {
@@ -380,6 +401,36 @@ mod tests {
         assert!(check_time_range(&r(-1, 5)).is_err());
         assert!(check_time_range(&r(5, MAX_PANEL_TIME_MS + 1)).is_err());
         assert!(check_time_range(&r(i64::MIN, i64::MAX)).is_err());
+    }
+
+    #[test]
+    fn a_named_route_has_etas_in_range_and_positions_on_the_globe() {
+        let pt = |lat, eta_ms| crate::msg::RoutePoint {
+            at: LatLon {
+                lat_deg: lat,
+                lon_deg: 1.0,
+            },
+            name: None,
+            note: None,
+            eta_ms,
+        };
+        let route = |points| crate::msg::NamedRouteData {
+            name: "r".into(),
+            points,
+        };
+        assert!(check_named_route(&route(vec![pt(1.0, None), pt(2.0, Some(0))])).is_ok());
+        assert!(
+            check_named_route(&route(vec![
+                pt(1.0, Some(MAX_PANEL_TIME_MS)),
+                pt(2.0, None)
+            ]))
+            .is_ok()
+        );
+        let e = check_named_route(&route(vec![pt(1.0, None), pt(2.0, Some(-1))])).unwrap_err();
+        assert!(e.contains("1970 to 9999"), "{e}");
+        assert!(check_named_route(&route(vec![pt(1.0, Some(MAX_PANEL_TIME_MS + 1))])).is_err());
+        assert!(check_named_route(&route(vec![pt(91.0, None)])).is_err());
+        assert!(check_named_route(&route(vec![pt(f64::NAN, None)])).is_err());
     }
 
     #[test]

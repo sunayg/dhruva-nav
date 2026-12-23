@@ -5998,12 +5998,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DraftPointDto dco_decode_draft_point_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return DraftPointDto(
       name: dco_decode_String(arr[0]),
       at: dco_decode_lat_lon_dto(arr[1]),
       timeMs: dco_decode_opt_box_autoadd_i_64(arr[2]),
+      note: dco_decode_opt_String(arr[3]),
+      etaMs: dco_decode_opt_box_autoadd_i_64(arr[4]),
     );
   }
 
@@ -8156,7 +8158,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_at = sse_decode_lat_lon_dto(deserializer);
     var var_timeMs = sse_decode_opt_box_autoadd_i_64(deserializer);
-    return DraftPointDto(name: var_name, at: var_at, timeMs: var_timeMs);
+    var var_note = sse_decode_opt_String(deserializer);
+    var var_etaMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    return DraftPointDto(
+      name: var_name,
+      at: var_at,
+      timeMs: var_timeMs,
+      note: var_note,
+      etaMs: var_etaMs,
+    );
   }
 
   @protected
@@ -10954,6 +10964,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_lat_lon_dto(self.at, serializer);
     sse_encode_opt_box_autoadd_i_64(self.timeMs, serializer);
+    sse_encode_opt_String(self.note, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.etaMs, serializer);
   }
 
   @protected

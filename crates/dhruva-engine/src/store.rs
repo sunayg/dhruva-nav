@@ -117,6 +117,24 @@ CREATE INDEX idx_tracks_import ON tracks (import_id);
 CREATE INDEX idx_waypoints_pos ON waypoints (lat, lon);
 ";
 
+/// Give `route_points` its `note` and `eta_ms` columns if it has none.
+fn add_route_point_details(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(route_points)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for r in rows {
+            have.push(r?);
+        }
+    }
+    for (name, ty) in [("note", "TEXT"), ("eta_ms", "INTEGER")] {
+        if !have.iter().any(|h| h == name) {
+            c.execute_batch(&format!("ALTER TABLE route_points ADD COLUMN {name} {ty}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn bad(what: &str, e: impl std::fmt::Display) -> EngineError {
     EngineError::Store(format!("bad {what} in database: {e}"))
 }
@@ -258,6 +276,7 @@ impl WaypointRow {
             sym: self.4,
             note: self.5,
             created: self.6.as_deref().map(parse_time).transpose()?,
+            eta: None,
         })
     }
 }
@@ -622,6 +641,11 @@ impl Store {
             tx.pragma_update(None, "user_version", TABLES_VERSION)
                 .map_err(classify_main)?;
         }
+        // Route points keep a note and an ETA (route drafts from a routing
+        // plugin). Two nullable columns, added once; no version moves, so an
+        // older build still opens the file (it names its columns, and
+        // ignores these).
+        add_route_point_details(&tx).map_err(classify_main)?;
         tx.commit().map_err(classify_main)?;
         Ok(())
     }
@@ -790,6 +814,7 @@ impl Store {
                 sym,
                 note,
                 created: created.as_deref().map(parse_time).transpose()?,
+                eta: None,
             });
         }
         Ok(out)
@@ -1042,8 +1067,8 @@ impl Store {
         tx.execute("DELETE FROM route_points WHERE route_id = ?1", [&id])?;
         {
             let mut ins = tx.prepare(
-                "INSERT INTO route_points (route_id, idx, wp_id, name, lat, lon)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO route_points (route_id, idx, wp_id, name, lat, lon, note, eta_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (i, p) in r.points.iter().enumerate() {
                 ins.execute(params![
@@ -1052,7 +1077,9 @@ impl Store {
                     p.id.to_string(),
                     p.name,
                     p.pos.lat,
-                    p.pos.lon
+                    p.pos.lon,
+                    p.note,
+                    p.eta.map(|t| t.timestamp_millis())
                 ])?;
             }
         }
@@ -1062,7 +1089,7 @@ impl Store {
 
     fn route_points(&self, id: &str) -> Result<Vec<Waypoint>> {
         let mut stmt = self.conn.prepare(
-            "SELECT wp_id, name, lat, lon FROM route_points
+            "SELECT wp_id, name, lat, lon, note, eta_ms FROM route_points
              WHERE route_id = ?1 ORDER BY idx",
         )?;
         let rows = stmt.query_map([id], |r| {
@@ -1071,18 +1098,21 @@ impl Store {
                 r.get::<_, String>(1)?,
                 r.get::<_, f64>(2)?,
                 r.get::<_, f64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (wp_id, name, lat, lon) = row?;
+            let (wp_id, name, lat, lon, note, eta_ms) = row?;
             out.push(Waypoint {
                 id: parse_uuid(&wp_id)?,
                 name,
                 pos: LatLon { lat, lon },
                 sym: None,
-                note: None,
+                note,
                 created: None,
+                eta: eta_ms.and_then(chrono::DateTime::from_timestamp_millis),
             });
         }
         Ok(out)
@@ -1941,6 +1971,7 @@ mod tests {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }
     }
 
@@ -2167,6 +2198,7 @@ mod tests {
             sym: None,
             note: None,
             created: None,
+            eta: None,
             ..w
         };
         s.save_waypoint(&plain).unwrap();
@@ -2495,6 +2527,85 @@ mod tests {
         drop(c);
         let s = Store::open(&path).unwrap();
         assert_eq!(s.schema_version().unwrap(), 5);
+    }
+
+    // Route points with a note and an ETA (route drafts).
+
+    #[test]
+    fn route_points_keep_note_and_eta() {
+        let (_d, mut s) = open();
+        let mut a = wp("Start", 40.0, -20.0);
+        let mut b = wp("Horta", 38.5, -28.6);
+        a.eta = Some(Utc.timestamp_millis_opt(1_800_000_000_000).unwrap());
+        b.note = Some("Horta, stop 12 h, leave Wed 07:00".into());
+        b.eta = Some(Utc.timestamp_millis_opt(1_800_086_400_123).unwrap());
+        let r = Route {
+            id: Uuid::new_v4(),
+            name: "Trip".into(),
+            points: vec![a, wp("via", 39.0, -25.0), b],
+        };
+        s.save_route(&r).unwrap();
+        assert_eq!(s.get_route(r.id).unwrap(), r);
+        // Saving again replaces the points and their details; none are left
+        // over for a point that no longer has them.
+        let mut r2 = r.clone();
+        r2.points[2].note = None;
+        r2.points[2].eta = None;
+        r2.points.remove(0);
+        s.save_route(&r2).unwrap();
+        assert_eq!(s.get_route(r.id).unwrap(), r2);
+        // The route list does not need the details.
+        assert_eq!(s.list_routes().unwrap()[0].points, 2);
+    }
+
+    /// A file from before route points had a note and an ETA: the table has
+    /// no such columns. It opens, the route loads with no note and no ETA,
+    /// the same file is still version 4, and a new save works.
+    #[test]
+    fn old_route_without_note_and_eta_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let route = Uuid::new_v4();
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute_batch(SCHEMA_V2).unwrap();
+            c.execute_batch(SCHEMA_V3).unwrap();
+            c.execute_batch(SCHEMA_V4).unwrap();
+            c.execute(
+                "INSERT INTO routes (id, name) VALUES (?1, 'Old')",
+                [route.to_string()],
+            )
+            .unwrap();
+            for (i, lat) in [10.0, 11.0].into_iter().enumerate() {
+                c.execute(
+                    "INSERT INTO route_points (route_id, idx, wp_id, name, lat, lon)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                    params![
+                        route.to_string(),
+                        i as i64,
+                        Uuid::new_v4().to_string(),
+                        format!("P{i}"),
+                        lat
+                    ],
+                )
+                .unwrap();
+            }
+            c.pragma_update(None, "user_version", 4).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4, "the version is not moved");
+        let r = s.get_route(route).unwrap();
+        assert_eq!(r.points.len(), 2);
+        assert!(r.points.iter().all(|p| p.note.is_none() && p.eta.is_none()));
+        assert_eq!(r.points[1].name, "P1");
+        // A second open does not trip over the columns it added.
+        drop(s);
+        let mut s = Store::open(&path).unwrap();
+        let mut r = s.get_route(route).unwrap();
+        r.points[0].note = Some("n".into());
+        s.save_route(&r).unwrap();
+        assert_eq!(s.get_route(route).unwrap(), r);
     }
 
     #[test]

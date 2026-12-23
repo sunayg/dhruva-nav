@@ -27,7 +27,8 @@ pub use exports::dhruva::plugin::guest::Guest;
 pub mod prelude {
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
-        drafts, files, jobs, layers, log, nav, net, notices, routes, settings, timed_layers, ui,
+        drafts, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings,
+        timed_layers, ui,
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::{Node, empty_offers};

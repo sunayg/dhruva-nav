@@ -38,6 +38,11 @@ pub const MAX_HOST_MSG_BODY: usize = 2 * 1024 * 1024 - 64 * 1024;
 pub const MAX_ID_BYTES: usize = 128;
 /// Longest label, name or title, in chars.
 pub const MAX_LABEL_CHARS: usize = 200;
+/// Longest note on one point of a route draft, in chars. The engine cuts a
+/// longer one. A stop's note ("Horta, stop 12 h, leave Wed 07:00") is under
+/// 50; 120 keeps two short lines on the review sheet, and a long trip's
+/// sheet readable, where the draft's own note may be 300.
+pub const MAX_POINT_NOTE_CHARS: usize = 120;
 /// Most file handles one frame may carry.
 pub const MAX_FDS_PER_FRAME: usize = 4;
 /// Most nodes a decoded panel tree may have (spec §6.6).

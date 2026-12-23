@@ -137,7 +137,7 @@ What the plugin calls (modules in the SDK prelude): `log`, `settings`
 marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
 (`set_timed_layer`),
 `ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
-(`propose`), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
+(`propose`), `route_drafts` (`propose_route`), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
 each call. A call that breaks a permission or a limit returns a `HostError`;
 check it.
@@ -200,6 +200,41 @@ times. The chart shows the features whose time holds now. Rules:
   end of a feature, at most once a minute.
 - Mixing is fine across calls: a later `set_layer` replaces a timed layer
   and the other way round.
+
+**Proposing a trip.** `drafts::propose` can propose a route as a plain list
+of positions. For a trip with stops, use `route_drafts::propose_route(name,
+points, note)` (permission `propose`). It makes one draft: one route for the
+whole trip, with every stop and via point kept as a route point. Each
+`RoutePoint` has an `at` position and, all optional, a `name`, a `note` and
+an `eta_ms`:
+
+```rust
+RoutePoint {
+    at: LatLon { lat_deg: 38.53, lon_deg: -28.63 },
+    name: Some("Horta".into()),
+    note: Some("Horta, stop 12 h, leave Wed 07:00".into()),
+    eta_ms: Some(1_800_086_400_000), // UTC milliseconds
+}
+```
+
+- It is a draft like any other: it waits in the engine's queue (20 for each
+  plugin, 24 hours), the engine writes the summary the person reads, and
+  nothing is saved until a person taps Approve. Then the route is saved with
+  new ids; the names, notes and times are kept.
+- At least 2 points, at most 10,000. A trip over several days needs far
+  fewer: one point for each course change of more than 10 degrees, or every
+  6 hours, is a few hundred for a month at sea.
+- Names are plain text on one line, cut at 200 characters. A point with no
+  name (a via point) is numbered by the engine ("002").
+- A point's `note` is plain text, cut at 120 characters; put the stop's facts
+  there. The draft's own `note` (at most 300 characters) is the place for
+  the times summary ("4 days, 2 stops, in Horta Wed"). Both are shown in
+  quotes, as yours.
+- `eta_ms` is UTC milliseconds from 1970 to 9999. The app shows it in the
+  user's time zone, the one the tide times use. A time outside that range, or
+  a position that is not on the globe, makes the host return `invalid-input`
+  and send nothing; it is not a strike, and your next call works.
+- `drafts::propose` with a route is unchanged and still works.
 
 **Coming in a later version.** Two interfaces are written down but not
 released: `fields` (gridded data such as wind and waves, published by one

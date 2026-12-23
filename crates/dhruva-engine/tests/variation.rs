@@ -195,6 +195,7 @@ fn follow_status_carries_var() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     let r = Route {
         id: uuid::Uuid::new_v4(),

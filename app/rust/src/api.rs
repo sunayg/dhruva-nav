@@ -800,6 +800,7 @@ impl TryFrom<WaypointDto> for Waypoint {
             sym: w.sym,
             note: w.note,
             created: w.created_ms.map(from_ms).transpose()?,
+            eta: None,
         })
     }
 }
@@ -3663,6 +3664,11 @@ pub struct DraftPointDto {
     pub at: LatLonDto,
     /// A track point's time, when it has one.
     pub time_ms: Option<i64>,
+    /// A route point's note (a route draft from a routing plugin), plain
+    /// text.
+    pub note: Option<String>,
+    /// When the boat is expected at a route point, UTC ms.
+    pub eta_ms: Option<i64>,
 }
 
 /// A proposal waiting for a yes. The app shows `summary` (the engine wrote
@@ -3699,6 +3705,8 @@ impl From<dhruva_engine::Draft> for DraftDto {
                         name: w.name,
                         at: w.pos.into(),
                         time_ms: None,
+                        note: w.note,
+                        eta_ms: w.eta.map(|t| t.timestamp_millis()),
                     })
                     .collect(),
             ),
@@ -3711,6 +3719,8 @@ impl From<dhruva_engine::Draft> for DraftDto {
                         name: w.name,
                         at: w.pos.into(),
                         time_ms: None,
+                        note: None,
+                        eta_ms: None,
                     })
                     .collect(),
             ),
@@ -3723,6 +3733,8 @@ impl From<dhruva_engine::Draft> for DraftDto {
                         name: String::new(),
                         at: p.pos.into(),
                         time_ms: p.time.map(|t| t.timestamp_millis()),
+                        note: None,
+                        eta_ms: None,
                     })
                     .collect(),
             ),

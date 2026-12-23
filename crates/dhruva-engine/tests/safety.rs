@@ -838,6 +838,7 @@ fn core_never_waits_on_main_body(check: Check) {
                 sym: None,
                 note: None,
                 created: None,
+                eta: None,
             })
             .collect(),
     };
@@ -1223,6 +1224,7 @@ fn route_of(name: &str) -> dhruva_engine::Route {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     dhruva_engine::Route {
         id: uuid::Uuid::new_v4(),
@@ -1289,6 +1291,7 @@ fn trip(name: &str) -> dhruva_engine::Route {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     dhruva_engine::Route {
         id: uuid::Uuid::new_v4(),

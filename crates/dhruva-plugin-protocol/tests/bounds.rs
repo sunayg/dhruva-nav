@@ -427,6 +427,23 @@ fn run_cases(only: Option<String>) -> Vec<String> {
         craft(&draft(ProposedData::NewRoute(route(vec![]))), 1, &pt())
     );
     case!(
+        "draft_named_route_points",
+        K::From,
+        craft(
+            &draft(ProposedData::NewNamedRoute(NamedRouteData {
+                name: s(),
+                points: vec![],
+            })),
+            1,
+            &RoutePoint {
+                at: pt(),
+                name: None,
+                note: None,
+                eta_ms: None,
+            },
+        )
+    );
+    case!(
         "draft_marks",
         K::From,
         craft(
