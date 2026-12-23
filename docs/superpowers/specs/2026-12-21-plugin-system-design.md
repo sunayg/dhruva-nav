@@ -250,8 +250,10 @@ binary for Rust-heavy work like routing nor a typed API.
 - **Linux:** a small executable, `dhruva-plugin-host`, shipped inside the
   one release tarball next to the app's executable (the release workflow
   expects exactly one tarball), and with `dhruvad` later. The engine starts
-  it at low CPU priority (`setpriority`). After opening what it was handed,
-  the host drops network and filesystem access where the kernel allows it
+  it at low CPU priority (`setpriority`). The host is handed only its
+  socket to the engine: it opens no file and no network connection of its
+  own. Once it holds the socket, it drops network and filesystem access
+  where the kernel allows it
   (landlock, seccomp; left to the builder, best effort: Linux desktop users
   run what they install, and the threat model here is a buggy plugin or a
   Wasmtime escape, not a hostile user).
@@ -447,7 +449,7 @@ in the host.
 | Plugin memory (Wasmtime store) | 128 MiB default, ≤ 1 GiB Linux, ≤ 512 MiB Android; a multi-instance job (stage 5) counts instances × cap |
 | Whole host process | sum of caps + 256 MiB, never more than half the RAM on Linux or a quarter on Android (on Android the host reports its own figure, §6.2: a check on an honest host, with the low-memory killer as the backstop) |
 | Engine-side plugin data (all plugins together) | 128 MiB on Linux, 64 MiB on Android in stage 4 (layers and panels); the field store's own budget is set in stage 5, and on Android it should be on disk |
-| Plugin data folder | 64 MiB default, ≤ 1 GiB; files count their bytes plus 4 KiB each |
+| Plugin data folder | 64 MiB default, ≤ 1 GiB; files count their bytes plus 4 KiB each; at most 10,000 files and folders together (a write or download that would make one more is refused: storage says "no room", a download says too large) |
 | Storage and picked-file parts | ≤ 1 MiB a read or a write; up to 4 picked files open per plugin |
 | Layer data per plugin | 32 MiB encoded, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Plugin draw lists | **a cache of their own**, byte-bounded (16 MiB, 8 MiB on Android), never the chart's |
@@ -457,7 +459,7 @@ in the host.
 | Drafts waiting | 20 per source and 4 MiB of them (estimated) per source, gone after 24 h |
 | Notices | 1 per minute per plugin shown, more are folded into a count |
 | Network | per plugin: 4 requests at once, 30 s to connect, downloads counted against the data folder |
-| Calls from the host to the engine | rate-limited per plugin (100 a second) and per host |
+| Calls from the host to the engine | rate-limited per plugin (100 a second) and per host; storage and picked-file calls are exempt, the file pool bounds them (§10.3) |
 
 ### 6.7 The engine does not trust the host
 
@@ -1053,7 +1055,18 @@ unload stop the wait.
   link (each part opened with `O_NOFOLLOW` from the folder down), and
   refuses anything that is not a plain file or folder. The engine counts
   the quota (bytes plus 4 KiB a file) and refuses a write before it goes
-  over; quota 0 means no storage. When the disk is low (under 512 MiB
+  over; quota 0 means no storage. The folder may also hold at most
+  **10,000 files and folders together**. The engine keeps a count of them
+  next to the byte count (set when the folder is measured, kept up to date on
+  every create, remove and rename) and refuses a write, a rename or a
+  download that would make an entry past it: storage says `unavailable("no
+  room")`, a download says "too large", as it does for bytes. `list` never
+  cuts, as the cap and the list are one number. Every measuring of the
+  folder (the 5-second scan, the count when it opens, a download's first
+  count) looks at up to 20,000 entries, twice the cap, so a folder that got
+  past it another way (a restored copy) is measured whole and is not stopped
+  for it; it can make no new entries until it is under the cap again. Only a
+  folder past 20,000 counts as over its storage. When the disk is low (under 512 MiB
   free) every write fails, and plugins with storage stop until there is
   768 MiB free again (§14). Downloads to a file (`net`) land in the same
   folder and count the same.
@@ -1318,7 +1331,7 @@ CI of our own runs the host's tests on an emulator from stage 4 on.
 | A core alarm sounds while plugins are busy or broken | No effect: alarms are in the engine process and never wait on plugins |
 | Plugin floods notices, drafts, events or layers | Bounded (§6.6); extra are folded, dropped or refused with an error to the plugin |
 | Network off, host not listed, or permission off | The call fails with a clear error the plugin can show |
-| Plugin's folder full | Writes fail inside the plugin; Settings shows the folder full |
+| Plugin's folder full (bytes, or 10,000 files and folders) | Writes fail inside the plugin ("no room"; a download says too large); Settings shows the folder full |
 | Plugin names a file outside its folder (`..`, a link, a bad name) | Refused with an error to the plugin; nothing outside is touched |
 | Disk full or nearly full | Writes fail with "no room"; plugins with storage stop until there is room (§10.3) |
 | Host dies during a file read or write | The engine closes that host's picked files; the quota is counted again from the disk; a half-written part stays as written |

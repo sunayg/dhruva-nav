@@ -184,9 +184,9 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   `app/integration_test/plugins_test.dart`, `.github/workflows/flutter.yml`
 - Create: a perf test guest plugin under `plugins/` and
   `crates/dhruva-engine/tests/perf_storage.rs` (or next to the existing real
-  host tests), a branch-only workflow
-  `.github/workflows/android-testlab.yml` (`workflow_dispatch` only), and
-  `scripts/plugins_testlab.sh` (GPL).
+  host tests), a dispatch-only job `android-testlab-apks` in
+  `.github/workflows/flutter.yml` (see the Test Lab item below for why it is
+  in that file), and `scripts/plugins_testlab.sh` (GPL).
 
 - [ ] SDK and test kit tests first: `StorageFile` round trip over several
   parts, seek, short reads; the test kit refuses the same bad names and
@@ -203,12 +203,19 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   error); the test waits for that text.
   Fix the 10-minute teardown hang after a failure (find what never
   completes: the event subscription, the engine, or the temp folder).
-- [ ] Android Test Lab build: `android-testlab.yml` builds
-  `flutter build apk --profile --target-platform android-arm64
+- [ ] Android Test Lab build: the `android-testlab-apks` job in
+  `.github/workflows/flutter.yml` (runs only on `workflow_dispatch`) builds
+  `flutter build apk --debug --target-platform android-arm64
   --target=integration_test/plugins_test.dart` and
   `./gradlew app:assembleAndroidTest -Ptarget=integration_test/plugins_test.dart
   -Ptarget-platform=android-arm64`, uploads both as artifact
   `plugins-testlab`. `scripts/plugins_testlab.sh <artifact dir> MODEL:API...`
-  runs them on Test Lab (model as in the spike script) and prints the
-  outcome.
+  runs them on Test Lab (model as in the spike script; API 29 or later) and
+  prints the outcome. Why a debug build: the test hooks in
+  `PluginTestChannel.kt` (`killForTest`) exist only in a debuggable build,
+  and a profile build has none. Why a job in `flutter.yml` and not a
+  workflow of its own: GitHub can dispatch a workflow only if the file is on
+  the default branch, and a workflow file that exists only on this branch
+  cannot be dispatched; `flutter.yml` is already there, so the job can be
+  run on this branch (Actions > Flutter > Run workflow).
 - [ ] Commit `Plugins: storage in the SDK, test kit and guide; perf and device tests`.

@@ -11,7 +11,8 @@
 # workflow "Flutter", job android-testlab-apks: it holds app-debug.apk and
 # app-androidTest.apk). A target is MODEL:API, for example
 #   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab MediumPhone.arm:29 MediumPhone.arm:36
-#   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab SH-01L:28 a10:29
+#   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab redfin:30 MediumPhone.arm:29
+# A target below API 29 (Android 10, the app's minimum) is refused.
 # The outcome of each target is printed at the end, and gcloud's own log is
 # in build/plugins_testlab/<model>-api<N>/gcloud.log. A model must list the
 # API (read-only gcloud calls check it first); if not, the target is skipped.
@@ -22,13 +23,29 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 art="${1:-}"
 [ -n "$art" ] && [ -f "$art/app-debug.apk" ] && [ -f "$art/app-androidTest.apk" ] || {
-  sed -n 4,18p "$0"
+  sed -n 4,19p "$0"
   exit 2
 }
 shift
-[ $# -gt 0 ] || { echo "Give at least one MODEL:API" >&2; sed -n 4,18p "$0"; exit 2; }
+[ $# -gt 0 ] || { echo "Give at least one MODEL:API" >&2; sed -n 4,19p "$0"; exit 2; }
 out="$root/build/plugins_testlab"
 summary=()
+
+# The app needs Android 10 (API 29) or later: refuse anything lower, and
+# anything that is not MODEL:API, before a single test is started.
+for t in "$@"; do
+  case "$t" in
+    *:*) ;;
+    *) echo "A target is MODEL:API, not '$t'" >&2; exit 2 ;;
+  esac
+  case "${t##*:}" in
+    ''|*[!0-9]*) echo "The API in '$t' is not a number" >&2; exit 2 ;;
+  esac
+  if [ "${t##*:}" -lt 29 ]; then
+    echo "'$t': API ${t##*:} is below the app's minimum (29, Android 10): refused" >&2
+    exit 2
+  fi
+done
 
 run_one() {
   local model="$1" api="$2"

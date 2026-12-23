@@ -198,8 +198,10 @@ interface files {
 /// end in `.part`. No permission: every plugin with a storage quota has its
 /// own folder. A quota of 0 means no storage: every call is refused with
 /// `not-allowed`. A write that would pass the quota (bytes plus 4 KiB a
-/// file) or a full disk is refused with `unavailable("no room")`, and
-/// nothing is written.
+/// file), or make more than 10,000 files and folders together, is refused
+/// with `unavailable("no room")` and writes nothing. A full disk is refused
+/// the same way, but it may leave part of the write: write to a temporary
+/// name, then rename it.
 @since(version = 0.1.0)
 interface storage {
     use types.{host-error};

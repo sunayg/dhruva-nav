@@ -352,6 +352,13 @@ Exact host names; a `*.` wildcard only as the leftmost label of a name that
 is not a public suffix (never `*.com`). HTTPS only, port 443. At most 50
 hosts.
 
+**Downloads to a file.** A `fetch` with `to-file` writes the body into your
+data folder, in the engine, and counts against the folder's quota and its
+10,000 entries. If the body does not fit, the call returns `too-large` and
+no file is left. (A `storage` write over the same room returns
+`unavailable("no room")`: storage says "no room", a download says too
+large.)
+
 ### Files: your data folder and picked files
 
 **`std::fs` finds no folder.** A plugin has no file system. `File::open`,
@@ -394,11 +401,17 @@ How it works:
 - **A write** may start anywhere up to the end of the file, not past it.
   `set_size` cuts a file or fills it with zeros.
 - **Room.** The quota is `storage_mib` from the manifest. It counts the
-  bytes plus 4 KiB for each file. A write that would pass it, or that meets
-  a full disk, writes nothing and returns `unavailable("no room")`
-  (`ErrorKind::StorageFull` from `StorageFile`). With `storage_mib = 0`
-  every call is refused with `not-allowed`. Downloads (`fetch` with
-  `to-file`) count against the same quota.
+  bytes plus 4 KiB for each file. The folder also holds at most 10,000
+  files and folders together. A write that would pass the quota, or make an
+  entry past that number, writes nothing and returns `unavailable("no room")`
+  (`ErrorKind::StorageFull` from `StorageFile`). A full disk gives the same
+  answer but may leave part of the write, so to replace a file safely write a
+  temporary name (`state.tmp`), then `rename` it over the old one. With
+  `storage_mib = 0` every call is refused with `not-allowed`. Downloads
+  (`fetch` with `to-file`) count against the same quota and the same 10,000
+  entries, but they answer differently: **storage says "no room"; a
+  download over the room says `too-large`.** A download that replaces a file
+  that is already there makes no new entry.
 - **Busy.** If the engine's file queue is full it returns `busy`. That
   passes. `StorageFile` tries again a few times (after 10, 20, 40, 80 and
   160 ms) and then gives up with `ErrorKind::WouldBlock`. With the raw
@@ -408,8 +421,9 @@ How it works:
   works on one of your file calls at a time and keeps 8 waiting; past that
   it returns `busy`.
 - **Time.** Each call goes through the engine, so it is slower than a local
-  file. A 100 MB file is read in about 100 parts (a few hundred milliseconds on a laptop). Read a file once, keep
-  what you need, and do not read a byte at a time.
+  file. A 100 MB file is read in about 100 parts (a few hundred
+  milliseconds on a laptop). Read a file once, keep what you need, and do
+  not read a byte at a time.
 
 **Picked files** (permission `files`). `files::pick_file(title, extensions)`
 asks the person. You get a `PickedFile` with `name()`, `size_bytes()` and
@@ -421,8 +435,9 @@ the parts to your data folder.
 ### Memory and storage
 
 Optional: `memory_mib` (1 to 1024, default 128) and `storage_mib` (0 to
-1024, default 64, the size of the plugin's data folder). Ask for more only when you need it. An update never gets more than the
-user agreed to without asking: a **new permission, a new network host, a
+1024, default 64, the size of the plugin's data folder). Ask for more only
+when you need it. An update never gets more than the user agreed to without
+asking: a **new permission, a new network host, a
 higher `memory_mib` or a higher `storage_mib`** makes the user press Install
 again, and the install screen lists only what is new, each item in plain
 words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
@@ -516,13 +531,16 @@ fn draws_three_rings() {
   wrote or put files there first. `.data_dir(path)` uses your folder instead
   (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
   folder has the engine's rules: the same names, parts of at most 1 MiB,
-  the same quota (bytes plus 4 KiB a file), "no room". A download's `to-file`
-  name is one plain name of at most 128 bytes, as in the engine. One
-  difference: a download that replaces a file needs room only for what the
-  file grows by in the kit; the engine needs room for the whole new body. `.picked_file(name,
-  bytes)` queues a file the person picks, held in memory; each `pick_file` of
-  the plugin takes the next one, and when none is left the picker is
-  cancelled. It needs the `files` permission and holds at most 4 open.
+  the same quota (bytes plus 4 KiB a file), the same cap of 10,000 files and
+  folders, and "no room" for a write over either. A download's `to-file`
+  name is one plain name of at most 128 bytes, as in the engine, and a
+  download over the room is `too-large`, as in the engine. One difference: a
+  download that replaces a file needs room only for what the file grows by
+  in the kit; the engine needs room for the whole new body.
+  `.picked_file(name, bytes)` queues a file the person picks, held in
+  memory; each `pick_file` of the plugin takes the next one, and when none
+  is left the picker is cancelled. It needs the `files` permission and
+  holds at most 4 open.
 
 **What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
 `kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
@@ -612,7 +630,7 @@ The engine and the plugin host enforce these. Plan for them.
 | What | Limit |
 |---|---|
 | Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android). The host holds each plugin's memory to what its manifest asks, and never above that platform cap, on Android the same way as on Linux |
-| Data folder | 64 MiB default, up to 1 GiB; bytes plus 4 KiB a file; names of 1 to 255 bytes, 8 parts; no `std::fs`, files only through `storage` |
+| Data folder | 64 MiB default, up to 1 GiB; bytes plus 4 KiB a file; at most 10,000 files and folders together; names of 1 to 255 bytes, 8 parts; no `std::fs`, files only through `storage` |
 | File part | 1 MiB a `storage` or picked-file read or write |
 | Picked files | 4 open at once |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
@@ -622,7 +640,7 @@ The engine and the plugin host enforce these. Plan for them.
 | Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |
 | Notices | 1 a minute shown per plugin; more are folded into a count |
 | Network | 4 requests at once, 30 s to connect; 30 s with no bytes ends a request; a reply kept in memory takes 2 minutes at most, a download to a file 60 minutes; downloads count against the data folder |
-| Calls to the engine | 100 a second per plugin |
+| Calls to the engine | 100 a second per plugin; storage and picked-file calls are exempt, the file pool bounds them |
 | Plugin code | 12 MiB |
 
 Deadlines: `init` gets 10 s the first time after an install or update, 5 s
