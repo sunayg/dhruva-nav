@@ -10,9 +10,20 @@ class FakeNetworkState implements NetworkState {
 
   bool _metered;
   final _changes = StreamController<bool>.broadcast();
+  Completer<bool>? _held;
 
   @override
-  Future<bool> metered() async => _metered;
+  Future<bool> metered() async => _held == null ? _metered : _held!.future;
+
+  /// Hold the next answers to [metered] until [release].
+  void hold() => _held = Completer<bool>();
+
+  /// Answer the held [metered] calls with [metered].
+  void release(bool metered) {
+    _metered = metered;
+    _held?.complete(metered);
+    _held = null;
+  }
 
   @override
   Stream<bool> get meteredChanges => _changes.stream;

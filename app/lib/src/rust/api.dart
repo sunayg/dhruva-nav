@@ -1136,6 +1136,9 @@ class DownloadJobDto {
   /// space at the pause.
   final NoRoomDto? noRoom;
 
+  /// It replaces an installed edition: it never uses mobile data.
+  final bool isUpdate;
+
   const DownloadJobDto({
     required this.id,
     required this.sourceId,
@@ -1148,6 +1151,7 @@ class DownloadJobDto {
     required this.totalBytes,
     this.counts,
     this.noRoom,
+    required this.isUpdate,
   });
 
   @override
@@ -1162,7 +1166,8 @@ class DownloadJobDto {
       doneBytes.hashCode ^
       totalBytes.hashCode ^
       counts.hashCode ^
-      noRoom.hashCode;
+      noRoom.hashCode ^
+      isUpdate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1179,7 +1184,8 @@ class DownloadJobDto {
           doneBytes == other.doneBytes &&
           totalBytes == other.totalBytes &&
           counts == other.counts &&
-          noRoom == other.noRoom;
+          noRoom == other.noRoom &&
+          isUpdate == other.isUpdate;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`

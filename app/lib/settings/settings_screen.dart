@@ -16,6 +16,7 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
+import '../widgets/app_text.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
 import 'chart_import_controller.dart';
@@ -28,7 +29,6 @@ import 'vector_settings_section.dart';
 
 const appName = 'Dhruva: Marine Navigator';
 const licenceLine = 'Free software under the GNU GPL v3 or later';
-const notForNavigation = 'Not for primary navigation';
 
 /// The record source of a chart set a download made.
 const downloadSourcePrefix = 'download:';

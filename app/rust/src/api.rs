@@ -1991,6 +1991,8 @@ pub struct DownloadJobDto {
     /// Set when the job is paused for room: what it needs and the free
     /// space at the pause.
     pub no_room: Option<NoRoomDto>,
+    /// It replaces an installed edition: it never uses mobile data.
+    pub is_update: bool,
 }
 
 /// How much room a job paused for space needs: bytes left to download,
@@ -2054,6 +2056,7 @@ impl From<DownloadJob> for DownloadJobDto {
                 need_bytes: r.need_bytes,
                 free_bytes: r.free_bytes,
             }),
+            is_update: j.is_update,
         }
     }
 }
@@ -4575,6 +4578,7 @@ mod tests {
             total_bytes: 100,
             counts: None,
             no_room: None,
+            is_update: false,
         }
     }
 
@@ -4603,6 +4607,10 @@ mod tests {
 
         assert_eq!(j.counts, None);
         assert_eq!(j.no_room, None);
+        assert!(!j.is_update);
+        let mut upd = job(JobPhase::Paused(PauseWhy::Metered));
+        upd.is_update = true;
+        assert!(DownloadJobDto::from(upd).is_update);
         let mut full = job(JobPhase::Paused(PauseWhy::NoRoom));
         full.no_room = Some(dhruva_engine::NoRoom {
             need_bytes: 2_000,

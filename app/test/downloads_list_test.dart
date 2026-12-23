@@ -38,6 +38,7 @@ DownloadJobDto job(
   num total = 815,
   PauseWhyDto? why,
   String? failed,
+  bool isUpdate = false,
   DoneCountsDto? counts,
   NoRoomDto? noRoom,
 }) => DownloadJobDto(
@@ -52,6 +53,7 @@ DownloadJobDto job(
   totalBytes: mb(total),
   counts: counts,
   noRoom: noRoom,
+  isUpdate: isUpdate,
 );
 
 DoneCountsDto counts({
@@ -72,12 +74,13 @@ InstalledPackDto installed(
   String sourceId = 'osm-kap',
   String folder = '/charts/OpenSeaMap Baltic',
   String? edition = '2026-05-25',
+  String attribution = '© OpenStreetMap contributors, © OpenSeaMap',
 }) => InstalledPackDto(
   folder: folder,
   sourceId: sourceId,
   packId: packId,
   edition: edition,
-  attribution: '© OpenStreetMap contributors, © OpenSeaMap',
+  attribution: attribution,
   licence: 'CC BY-SA 2.0 · ODbL',
 );
 
@@ -183,6 +186,32 @@ void main() {
       expect(size.width, greaterThanOrEqualTo(floor), reason: '${e.widget}');
     }
   }
+
+  test('charts_box_covers_the_pack_folder', () {
+    ChartInfoDto c(String path, double w, double s, double e, double n) =>
+        ChartInfoDto(
+          path: path,
+          name: path,
+          kind: ChartKindDto.enc,
+          west: w,
+          south: s,
+          east: e,
+          north: n,
+          scale: 50000,
+        );
+    final charts = [
+      c('/c/NOAA California/a.000', -124, 33, -120, 36),
+      c('/c/NOAA California/b/b.000', -122, 35, -117, 41),
+      // Same start, other folder: not in the pack.
+      c('/c/NOAA California North/x.000', -130, 45, -128, 48),
+    ];
+    final b = chartsBox(charts, '/c/NOAA California')!;
+    expect(
+      (b.westDeg, b.southDeg, b.eastDeg, b.northDeg),
+      (-124.0, 33.0, -117.0, 41.0),
+    );
+    expect(chartsBox(charts, '/c/Elsewhere'), isNull);
+  });
 
   test('no_room_line_is_the_shortfall', () {
     NoRoomDto r(num need, num free) =>
@@ -416,6 +445,103 @@ void main() {
         expect(find.byType(DownloadResultScreen), findsNothing);
       });
 
+      testWidgets('paused_update_waits_for_wifi_$where', (tester) async {
+        network.set(true);
+        api.jobs = [
+          job(
+            'u',
+            JobPhaseDto.paused,
+            why: PauseWhyDto.noInternet,
+            isUpdate: true,
+          ),
+          job(
+            'f',
+            JobPhaseDto.paused,
+            why: PauseWhyDto.noInternet,
+            name: 'Adria',
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        await settle(tester);
+        // An update never uses mobile data: it waits, and Resume is off.
+        expect(find.text('342 of 815 MB · Waiting for Wi-Fi'), findsOneWidget);
+        final resume = find.byKey(const Key('resumeu'));
+        expect(resume, findsOneWidget);
+        await tester.tap(resume, warnIfMissed: false);
+        await settleDialog(tester);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(api.downloadCalls.where((c) => c.startsWith('resume')), isEmpty);
+        // A first download still offers mobile data.
+        await tester.tap(find.byKey(const Key('resumef')));
+        await settleDialog(tester);
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expectTapFloor(tester, density);
+      });
+
+      testWidgets('result_area_and_credit_from_installed_$where', (
+        tester,
+      ) async {
+        PackBoxDto? shown;
+        api.sources = [
+          for (final s in fixtureSources())
+            s.id != 'noaa-enc'
+                ? s
+                : source(
+                    'noaa-enc',
+                    'NOAA ENC',
+                    SourceFormatDto.s57,
+                    [pack('california', 'California', size: 50)],
+                    publisher: 'NOAA',
+                    licence: 'Public domain',
+                  ),
+        ];
+        api.installed = [
+          installed(
+            'california',
+            sourceId: 'noaa-enc',
+            folder: '/c/NOAA California',
+            attribution: 'NOAA Office of Coast Survey',
+          ),
+        ];
+        api.chartList = [
+          ChartInfoDto(
+            path: '/c/NOAA California/a.000',
+            name: 'a',
+            kind: ChartKindDto.enc,
+            west: -124,
+            south: 33,
+            east: -117,
+            north: 41,
+            scale: 50000,
+          ),
+        ];
+        api.jobs = [
+          job(
+            'd',
+            JobPhaseDto.done,
+            name: 'NOAA California',
+            sourceId: 'noaa-enc',
+            packId: 'california',
+            counts: counts(),
+          ),
+        ];
+        await pumpList(
+          tester,
+          mode: mode,
+          density: density,
+          linux: linux,
+          onShow: (b) => shown = b,
+        );
+        await tester.tap(find.byKey(const Key('detailsd')));
+        await tester.pumpAndSettle();
+        expect(find.byType(DownloadResultScreen), findsOneWidget);
+        expect(find.textContaining('NOAA Office of Coast Survey'), findsOne);
+        // No area in the list: the installed charts' box.
+        await tester.tap(find.byKey(const Key('showOnChartButton')));
+        await tester.pumpAndSettle();
+        expect(shown, box(-124, 33, -117, 41));
+      });
+
       testWidgets('updates_wifi_only_$where', (tester) async {
         api.installed = [
           installed(
@@ -484,6 +610,37 @@ void main() {
           api.downloadCalls,
           contains('downloadPack osm-kap north-sea-kap metered=false'),
         );
+      });
+
+      testWidgets('update_off_until_network_answers_$where', (tester) async {
+        api.installed = [
+          installed(
+            'north-sea-kap',
+            folder: '/c/OpenSeaMap North Sea',
+            edition: '2026-01-02',
+          ),
+        ];
+        api.updates = [
+          PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
+        ];
+        network.hold();
+        await pumpUpdates(tester, mode: mode, density: density, linux: linux);
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        // Not yet known whether this is mobile data: no Update yet.
+        final key = find.byKey(const Key('update_north-sea-kap'));
+        expect(tester.widget<FilledButton>(key).onPressed, isNull);
+        await tester.tap(key, warnIfMissed: false);
+        await settle(tester);
+        expect(
+          api.downloadCalls.where((c) => c.startsWith('downloadPack')),
+          isEmpty,
+        );
+        expectTapFloor(tester, density);
+        network.release(false);
+        await settle(tester);
+        expect(tester.widget<FilledButton>(key).onPressed, isNotNull);
+        expect(find.text('Update · 829 MB'), findsOneWidget);
       });
 
       testWidgets('updates_check_can_be_cancelled_$where', (tester) async {
@@ -567,7 +724,8 @@ void main() {
               ],
             ),
         ];
-        api.installed = [installed('baltic-kap')];
+        // Nothing installed yet: the list tab's bar offers Refresh list.
+        api.installed = [];
         api.downloadErrors['refreshChartSources'] = const BridgeError(
           kind: BridgeErrorKind.noInternet,
           message: 'No internet.',
@@ -616,20 +774,40 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('region_OpenSeaMap|adria')),
-            matching: find.text('Downloaded'),
+            matching: find.text('Downloaded · 2026-05-25'),
           ),
           findsOneWidget,
         );
-        // With a downloaded pack the list offers the updates.
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('openUpdatesButton')),
-          -200,
-          scrollable: find.byType(Scrollable).last,
+        // With a downloaded pack the bar offers the updates (mock B).
+        expect(find.byKey(const Key('refreshListButton')), findsNothing);
+        final open = find.byKey(const Key('openUpdatesButton'));
+        // In the header, beside the title, above the tabs.
+        expect(
+          tester.getCenter(open).dy,
+          closeTo(tester.getCenter(find.text('Get charts')).dy, 2),
         );
-        await tester.tap(find.byKey(const Key('openUpdatesButton')));
+        expect(tester.getSize(open).height, greaterThanOrEqualTo(40));
+        await tester.tap(open);
         await tester.pumpAndSettle();
         expect(find.byType(UpdatesScreen), findsOneWidget);
         expect(api.downloadCalls, isNot(contains('checkUpdates')));
+        // A check that finds a newer Adria marks its row (mock F).
+        api.updates = [
+          PackUpdateDto(
+            pack: installed('adria-kap'),
+            newer: true,
+            length: mb(358),
+          ),
+        ];
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        await tester.pageBack();
+        await settle(tester);
+        final adria = find.descendant(
+          of: find.byKey(const Key('region_OpenSeaMap|adria')),
+          matching: find.text('Downloaded · newer on server'),
+        );
+        expect(adria, findsOneWidget);
       });
     }
   });

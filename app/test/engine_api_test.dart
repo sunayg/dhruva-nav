@@ -561,6 +561,7 @@ void main() {
       pauseWhy: why,
       doneBytes: BigInt.from(10),
       totalBytes: BigInt.from(100),
+      isUpdate: false,
     );
     final pack = PackDto(
       id: 'fiji-kap',

@@ -43,6 +43,7 @@ DownloadJobDto job(
   int total = 815,
   PauseWhyDto? why,
   String? failed,
+  bool isUpdate = false,
 }) => DownloadJobDto(
   id: id,
   sourceId: 'osm-kap',
@@ -53,6 +54,7 @@ DownloadJobDto job(
   failedWhy: failed,
   doneBytes: mb(done),
   totalBytes: mb(total),
+  isUpdate: isUpdate,
 );
 
 void main() {

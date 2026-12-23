@@ -84,7 +84,8 @@ class _DownloadsListState extends State<DownloadsList> {
   Future<void> _resume(DownloadJobDto j) async {
     var useMobile = false;
     final left = j.totalBytes - j.doneBytes;
-    if (widget.metered && left > BigInt.zero) {
+    // An update never uses mobile data: nothing to offer.
+    if (widget.metered && left > BigInt.zero && !j.isUpdate) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
@@ -149,14 +150,29 @@ class _DownloadsListState extends State<DownloadsList> {
 
   Future<void> _openResult(DownloadJobDto j) async {
     final found = _packOf(j);
+    // The installed pack's own record: its credit, and its folder for a
+    // pack the list gives no area (NOAA). Local reads only.
+    InstalledPackDto? installed;
+    try {
+      installed = (await widget.api.installedPacks())
+          .where((p) => p.sourceId == j.sourceId && p.packId == j.packId)
+          .firstOrNull;
+    } on BridgeError {
+      installed = null;
+    }
+    if (!mounted) return;
+    final area =
+        found?.pack.bbox ??
+        (installed == null
+            ? null
+            : chartsBox(widget.api.charts(), installed.folder));
     final show = widget.onShowOnChart;
-    final area = found?.pack.bbox;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (page) => DownloadResultScreen(
           api: widget.api,
           job: j,
-          attribution: found?.source.attribution,
+          attribution: installed?.attribution ?? found?.source.attribution,
           onShowOnChart: show == null || area == null
               ? null
               : () {
@@ -220,6 +236,10 @@ class _DownloadsListState extends State<DownloadsList> {
     final noRoom =
         j.phase == JobPhaseDto.paused && j.pauseWhy == PauseWhyDto.noRoom;
     final failed = j.phase == JobPhaseDto.failed;
+    // An update on mobile data waits for Wi-Fi (unless only the unpack is
+    // left): Resume is off and nothing offers mobile data.
+    final waitsForWifi = j.isUpdate && widget.metered && !whole;
+    final resume = waitsForWifi ? null : () => _resume(j);
 
     final word = switch (j.phase) {
       JobPhaseDto.queued => null,
@@ -262,7 +282,8 @@ class _DownloadsListState extends State<DownloadsList> {
       case JobPhaseDto.paused:
         left = noRoom
             ? noRoomLine(j.noRoom)
-            : '${bytesOf(done, total)} · ${pauseLine(j.pauseWhy)}';
+            : '${bytesOf(done, total)} · '
+                  '${waitsForWifi ? pauseLine(PauseWhyDto.metered) : pauseLine(j.pauseWhy)}';
       case JobPhaseDto.failed:
         left = j.failedWhy ?? 'The download failed.';
       case JobPhaseDto.done:
@@ -275,7 +296,7 @@ class _DownloadsListState extends State<DownloadsList> {
         break;
     }
 
-    Widget button(String key, String label, VoidCallback fn, bool filled) =>
+    Widget button(String key, String label, VoidCallback? fn, bool filled) =>
         downloadButton(
           context,
           key: Key('$key${j.id}'),
@@ -302,13 +323,13 @@ class _DownloadsListState extends State<DownloadsList> {
         button(
           'resume',
           noRoom && whole ? 'Unpack again' : 'Resume',
-          () => _resume(j),
+          resume,
           true,
         ),
         button('cancel', 'Discard', () => _discard(j), false),
       ],
       JobPhaseDto.failed => [
-        button('resume', again, () => _resume(j), true),
+        button('resume', again, resume, true),
         button(
           'cancel',
           done > 0 ? 'Discard' : 'Dismiss',

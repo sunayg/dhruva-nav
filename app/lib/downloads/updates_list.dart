@@ -60,7 +60,9 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   /// dropped.
   int _generation = 0;
   String? _error;
-  bool _metered = false;
+
+  /// Null until the network has answered: no Update until then.
+  bool? _metered;
   StreamSubscription<bool>? _netSub;
 
   /// Packs whose update was queued here.
@@ -112,6 +114,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     try {
       final found = await widget.api.checkUpdates();
       if (!mounted || gen != _generation) return;
+      widget.controller.noteUpdates(found);
       setState(() {
         _found = found;
         _checking = false;
@@ -211,7 +214,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
           _row(context, p, p.edition == null ? null : 'Yours: ${p.edition}')
       else
         for (final u in found) _updateRow(context, u),
-      if (_metered && (found?.any((u) => u.newer) ?? false))
+      if (_metered == true && (found?.any((u) => u.newer) ?? false))
         const Notice(key: Key('wifiOnlyNotice'), child: Text(wifiOnlyLine)),
       Padding(
         padding: EdgeInsets.only(top: sizes.gapSmall),
@@ -265,8 +268,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       action = downloadButton(
         context,
         key: Key('update_${p.packId}'),
-        label: _metered ? 'Update on Wi-Fi' : 'Update · $size',
-        onPressed: _metered ? null : () => _update(p),
+        label: _metered == true ? 'Update on Wi-Fi' : 'Update · $size',
+        onPressed: _metered == false ? () => _update(p) : null,
       );
     }
     return _row(context, p, line, action: action);

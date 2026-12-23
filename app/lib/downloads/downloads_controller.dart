@@ -39,6 +39,23 @@ class DownloadsController extends ChangeNotifier {
   /// Every job: queued, running, paused, failed and recently finished.
   List<DownloadJobDto> get jobs => List.unmodifiable(_jobs);
 
+  final _newer = <String>{};
+
+  /// Packs ("source/pack") the last "Check for updates" found newer on
+  /// the server.
+  Set<String> get newerOnServer => Set.unmodifiable(_newer);
+
+  /// Keep what a "Check for updates" found, for the list's rows.
+  void noteUpdates(List<PackUpdateDto> found) {
+    _newer
+      ..clear()
+      ..addAll([
+        for (final u in found)
+          if (u.newer && u.error == null) '${u.pack.sourceId}/${u.pack.packId}',
+      ]);
+    if (!_disposed) notifyListeners();
+  }
+
   /// Jobs that are not finished: the number in "Downloads (n)".
   int get activeCount => _jobs.where((j) => j.phase != JobPhaseDto.done).length;
 
@@ -360,4 +377,27 @@ String formatSpeed(double bytesPerSecond) {
     }
   }
   return null;
+}
+
+/// The box round the charts below [folder]; null when it holds none.
+PackBoxDto? chartsBox(List<ChartInfoDto> charts, String folder) {
+  final dir = folder.endsWith('/') ? folder : '$folder/';
+  PackBoxDto? box;
+  for (final c in charts) {
+    if (!c.path.startsWith(dir)) continue;
+    box = box == null
+        ? PackBoxDto(
+            westDeg: c.west,
+            southDeg: c.south,
+            eastDeg: c.east,
+            northDeg: c.north,
+          )
+        : PackBoxDto(
+            westDeg: c.west < box.westDeg ? c.west : box.westDeg,
+            southDeg: c.south < box.southDeg ? c.south : box.southDeg,
+            eastDeg: c.east > box.eastDeg ? c.east : box.eastDeg,
+            northDeg: c.north > box.northDeg ? c.north : box.northDeg,
+          );
+  }
+  return box;
 }

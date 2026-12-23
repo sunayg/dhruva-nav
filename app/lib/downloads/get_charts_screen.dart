@@ -100,7 +100,9 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   List<SourceDto> _sources = const [];
   List<ChartRegion> _regions = const [];
   List<SourceDto> _unavailable = const [];
-  final _installed = <String>{};
+
+  /// Installed packs (source/pack) and their editions.
+  final _installed = <String, String?>{};
   late LatLng _centre = widget.centre ?? const LatLng(30, -30);
   bool _offline = false;
   bool _refreshing = false;
@@ -162,7 +164,9 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         _unavailable = r.unavailable;
         _installed
           ..clear()
-          ..addAll([for (final p in installed) '${p.sourceId}/${p.packId}']);
+          ..addAll({
+            for (final p in installed) '${p.sourceId}/${p.packId}': p.edition,
+          });
       });
     } on BridgeError catch (e) {
       if (mounted) setState(() => _actionError = errorText(e));
@@ -223,14 +227,31 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       api: widget.api,
       title: 'Get charts',
       actions: [
-        TextButton(
-          key: const Key('refreshListButton'),
-          style: TextButton.styleFrom(
-            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+        // The list of downloaded packs checks for updates (mock B); the
+        // other tabs refresh the source list (mock A).
+        if (_tab == GetChartsTab.list && _installed.isNotEmpty)
+          TextButton(
+            key: const Key('openUpdatesButton'),
+            style: TextButton.styleFrom(
+              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+            ),
+            onPressed: () => openUpdates(
+              context,
+              api: widget.api,
+              downloads: widget.controller,
+              network: widget.network,
+            ),
+            child: const Text('Check for updates'),
+          )
+        else
+          TextButton(
+            key: const Key('refreshListButton'),
+            style: TextButton.styleFrom(
+              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+            ),
+            onPressed: _refreshing ? null : _refresh,
+            child: const Text('Refresh list'),
           ),
-          onPressed: _refreshing ? null : _refresh,
-          child: const Text('Refresh list'),
-        ),
       ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -346,9 +367,8 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
                           _RegionRow(
                             key: Key('here_${r.key}'),
                             region: r,
-                            downloaded: r.forms.any(
-                              (f) => _installed.contains(f.key),
-                            ),
+                            downloaded: _downloadedLine(r),
+                            newer: _newer(r),
                             chips: true,
                             onTap: () => _open(r),
                           ),
@@ -363,35 +383,24 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
   // ---- List ----
 
+  /// The last "Check for updates" found a newer file for this region.
+  bool _newer(ChartRegion r) =>
+      r.forms.any((f) => widget.controller.newerOnServer.contains(f.key));
+
+  /// "Downloaded · edition", "Downloaded · newer on server", or null when
+  /// no form of the region is installed.
+  String? _downloadedLine(ChartRegion r) {
+    final form = r.forms.where((f) => _installed.containsKey(f.key));
+    if (form.isEmpty) return null;
+    if (_newer(r)) return 'Downloaded · newer on server';
+    final edition = _installed[form.first.key];
+    return edition == null ? 'Downloaded' : 'Downloaded · $edition';
+  }
+
   Widget _listTab(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final sections = <Widget>[
-      if (_installed.isNotEmpty)
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            sizes.pagePad,
-            sizes.gapSmall,
-            sizes.pagePad,
-            0,
-          ),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: downloadButton(
-              context,
-              key: const Key('openUpdatesButton'),
-              label: 'Check for updates',
-              filled: false,
-              onPressed: () => openUpdates(
-                context,
-                api: widget.api,
-                downloads: widget.controller,
-                network: widget.network,
-              ),
-            ),
-          ),
-        ),
-    ];
+    final sections = <Widget>[];
     // One section per source; a region found in two sources is in the
     // first one only.
     final bySource = <String, List<ChartRegion>>{};
@@ -438,7 +447,8 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           _RegionRow(
             key: Key('region_${r.key}'),
             region: r,
-            downloaded: r.forms.any((f) => _installed.contains(f.key)),
+            downloaded: _downloadedLine(r),
+            newer: _newer(r),
             onTap: () => _open(r),
           ),
         );
@@ -530,11 +540,17 @@ class _RegionRow extends StatelessWidget {
     required this.region,
     required this.downloaded,
     required this.onTap,
+    this.newer = false,
     this.chips = false,
   });
 
   final ChartRegion region;
-  final bool downloaded;
+
+  /// "Downloaded · …" when a form is installed; null otherwise.
+  final String? downloaded;
+
+  /// The server has a newer file: the line is drawn as a caution.
+  final bool newer;
   final VoidCallback onTap;
 
   /// Show the source's labels (the map list; the list tab has them in
@@ -557,13 +573,15 @@ class _RegionRow extends StatelessWidget {
     final packKind = region.forms.first.pack.kind;
     final status = [
       ?kind,
-      if (downloaded)
-        'Downloaded'
+      if (downloaded != null)
+        downloaded!
       else if (packKind != null)
         packKind
       else
         ?edition,
     ].join(' · ');
+    final warning =
+        theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
     return InkWell(
       onTap: onTap,
       child: ConstrainedBox(
@@ -590,7 +608,15 @@ class _RegionRow extends StatelessWidget {
                           if (chips && s.planningOnly)
                             const ChartChip('Planning only', caution: true),
                           if (status.isNotEmpty)
-                            Text(status, style: theme.textTheme.bodyMedium),
+                            Text(
+                              status,
+                              style: newer
+                                  ? theme.textTheme.bodyMedium?.copyWith(
+                                      color: warning,
+                                      fontWeight: FontWeight.w600,
+                                    )
+                                  : theme.textTheme.bodyMedium,
+                            ),
                         ],
                       ),
                   ],

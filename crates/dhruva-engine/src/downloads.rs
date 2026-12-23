@@ -167,6 +167,8 @@ pub struct DownloadJob {
     pub counts: Option<DoneCounts>,
     /// Set when the job is paused for room (`Paused(NoRoom)`).
     pub no_room: Option<NoRoom>,
+    /// It replaces an installed edition: it never uses mobile data.
+    pub is_update: bool,
 }
 
 /// How much room a job paused for space needs, as the size check counts
@@ -303,6 +305,7 @@ impl Job {
                 } else {
                     None
                 },
+                is_update: f.record.update_of.is_some(),
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -317,6 +320,7 @@ impl Job {
                 total_bytes: 0,
                 counts: None,
                 no_room: None,
+                is_update: false,
             },
         }
     }

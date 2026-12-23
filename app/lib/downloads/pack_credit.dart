@@ -11,7 +11,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../settings/settings_screen.dart' show notForNavigation;
+import '../widgets/app_text.dart';
 import '../theme.dart';
 
 /// The charts of each downloaded pack that has a credit, by their boxes.

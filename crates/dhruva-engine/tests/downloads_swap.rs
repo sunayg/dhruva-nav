@@ -448,7 +448,9 @@ fn metered_update_refused() {
     ));
     assert!(e.downloads().is_empty());
     e.set_metered(false);
-    install(&e, "osm-kap", "baltic-kap");
+    let id = install(&e, "osm-kap", "baltic-kap");
+    // A job says whether it is an update.
+    assert!(job(&e, &id).is_update);
     assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
 }
 
@@ -460,6 +462,7 @@ fn metered_first_download_allowed() {
     e.set_metered(true);
     let rx = e.subscribe();
     let id = e.download_pack("osm-kap", "baltic-kap", true).unwrap();
+    assert!(!job(&e, &id).is_update, "a first download is no update");
     wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
 }
 

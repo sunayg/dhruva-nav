@@ -5769,8 +5769,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -5783,6 +5783,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalBytes: dco_decode_u_64(arr[8]),
       counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[9]),
       noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[10]),
+      isUpdate: dco_decode_bool(arr[11]),
     );
   }
 
@@ -7712,6 +7713,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_totalBytes = sse_decode_u_64(deserializer);
     var var_counts = sse_decode_opt_box_autoadd_done_counts_dto(deserializer);
     var var_noRoom = sse_decode_opt_box_autoadd_no_room_dto(deserializer);
+    var var_isUpdate = sse_decode_bool(deserializer);
     return DownloadJobDto(
       id: var_id,
       sourceId: var_sourceId,
@@ -7724,6 +7726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalBytes: var_totalBytes,
       counts: var_counts,
       noRoom: var_noRoom,
+      isUpdate: var_isUpdate,
     );
   }
 
@@ -10198,6 +10201,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_opt_box_autoadd_done_counts_dto(self.counts, serializer);
     sse_encode_opt_box_autoadd_no_room_dto(self.noRoom, serializer);
+    sse_encode_bool(self.isUpdate, serializer);
   }
 
   @protected
