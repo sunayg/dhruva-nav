@@ -1419,6 +1419,206 @@ fn a_plugin_still_starting_is_measured_and_stopped_over_its_quota() {
     });
 }
 
+// ------------------------------------------------- the entry cap
+
+/// A data folder for `id` with `n` empty files, made before the engine starts.
+fn with_files(n: usize) -> impl FnOnce(&std::path::Path) {
+    move |data| {
+        let folder = data.join("plugins").join(A).join("data");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..n {
+            std::fs::File::create(folder.join(format!("f{i}"))).unwrap();
+        }
+    }
+}
+
+fn no_room() -> HostError {
+    HostError::Unavailable("no room".into())
+}
+
+/// `steps` plugin-clock steps of 2 s (one ping each), each waited out until
+/// the host's pong is in: a healthy host that stays up while scans (every 5
+/// s) run. (`Rig::advance_alive` is for a plugin that stops within a step.)
+fn steady(r: &Rig, h: &FakeHost, steps: u32) {
+    for _ in 0..steps {
+        let k = h.count(|m| matches!(m, ToHost::Ping { .. })) + 1;
+        r.advance(2);
+        wait_until("the ping is answered", || {
+            h.count(|m| matches!(m, ToHost::Ping { .. })) >= k
+                && r.engine.plugin_pongs() >= k as u64
+        });
+    }
+}
+
+#[test]
+fn a_write_that_would_make_entry_10001_is_refused_and_the_plugin_runs_on() {
+    let r = Rig::prepared(vec![plug(A, &[])], with_files(10_000));
+    let h = r.up(&[A]);
+    // A new file would be entry 10,001: "no room" (the plugin's quota has
+    // plenty left), and the plugin goes on.
+    assert_eq!(r.ask(&h, A, write_op("new.bin", b"x")), Err(no_room()));
+    assert_eq!(r.ask(&h, A, write_op("d/new.bin", b"x")), Err(no_room()));
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // What makes no entry still works, and a remove frees a place.
+    assert_eq!(r.ask(&h, A, write_op("f1", b"abc")), Ok(Reply::Done));
+    assert_eq!(
+        r.ask(
+            &h,
+            A,
+            Request::Storage(StorageOp::Remove { name: "f2".into() })
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(r.ask(&h, A, write_op("new.bin", b"x")), Ok(Reply::Done));
+    // The scan does not stop it: it is at the cap, not over its quota.
+    steady(&r, &h, 9);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // `list` holds every one of them (the cap and the list are one number).
+    let Ok(Reply::Stored(all)) = r.ask(&h, A, Request::Storage(StorageOp::List)) else {
+        panic!("a list")
+    };
+    assert_eq!(all.len(), 10_000);
+}
+
+#[test]
+fn a_folder_over_the_cap_made_outside_is_not_stopped_by_the_scan() {
+    // 12,000 files got in another way (a restored copy): over the cap, under
+    // what a measuring looks at (20,000), under the quota.
+    let r = Rig::prepared(vec![plug(A, &[])], with_files(12_000));
+    let h = r.up(&[A]);
+    steady(&r, &h, 9);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // It can make no more, though.
+    assert_eq!(r.ask(&h, A, write_op("new.bin", b"x")), Err(no_room()));
+    // The scan does work: a real excess still stops it, so the quiet above
+    // was a scan that found nothing wrong.
+    let folder = r.data().join("plugins").join(A).join("data");
+    std::fs::write(folder.join("big.bin"), vec![7u8; 20 << 20]).unwrap();
+    wait_until("stopped for its storage", || {
+        r.advance_alive(&h, 5);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+}
+
+// ---------------------------------------- file calls that cannot be served
+
+#[test]
+fn a_storage_call_for_a_plugin_that_is_off_or_stopped_is_not_allowed() {
+    let mut small = plug(A, &[Permission::Files]);
+    small.storage_bytes = 1000;
+    let r = Rig::new(vec![small, plug(B, &[])]);
+    let h = r.up(&[A, B]);
+    let read_picked = Request::PickedRead {
+        pick: 1,
+        offset: 0,
+        len: 10,
+    };
+    // Stopped (over its storage).
+    let folder = r.data().join("plugins").join(A).join("data");
+    std::fs::write(folder.join("big.bin"), vec![7u8; 4096]).unwrap();
+    wait_until("stopped for its storage", || {
+        r.advance_alive(&h, 5);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(
+        r.ask(&h, A, write_op("late.bin", b"x")),
+        Err(HostError::NotAllowed)
+    );
+    assert_eq!(
+        r.ask(&h, A, read_picked.clone()),
+        Err(HostError::NotAllowed)
+    );
+    assert!(!folder.join("late.bin").exists());
+    // Off.
+    r.engine.plugin_set_on(B, false).unwrap();
+    r.wait_state(B, |s| *s == PluginState::Off);
+    assert_eq!(
+        r.ask(&h, B, read_op("a.bin", 10)),
+        Err(HostError::NotAllowed)
+    );
+    assert_eq!(r.ask(&h, B, read_picked), Err(HostError::NotAllowed));
+}
+
+/// Opens a picked file for `plugin` the way the app does: the plugin asks,
+/// the app is told, the person chooses `path`.
+fn pick_file(r: &Rig, h: &FakeHost, plugin: &str, path: &std::path::Path) -> u64 {
+    let rx = r.engine.subscribe();
+    let n = 7_000;
+    h.send(&FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(n),
+        request: Request::PickFile {
+            title: "t".into(),
+            extensions: vec![],
+        },
+    });
+    let end = Instant::now() + WAIT;
+    let req = loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(dhruva_engine::EngineEvent::Plugins(
+                dhruva_engine::plugins::PluginEvent::PickFile { req, .. },
+            )) => break req,
+            Ok(_) => {}
+            Err(_) => panic!("the app was never asked"),
+        }
+    };
+    r.engine.plugin_file_picked(req, Some(path.to_path_buf()));
+    let Some(ToHost::Reply {
+        result: Ok(Reply::Picked { pick, .. }),
+        ..
+    }) = h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req, .. } if req.0 == n),
+    )
+    else {
+        panic!("not picked")
+    };
+    pick
+}
+
+#[test]
+fn picked_file_reads_are_not_held_to_the_100_calls_a_second_limit() {
+    let r = Rig::new(vec![plug(A, &[Permission::Files, Permission::Notices])]);
+    let h = r.up(&[A]);
+    let file = r.dir.path().join("pick.bin");
+    std::fs::write(&file, b"hello").unwrap();
+    let pick = pick_file(&r, &h, A, &file);
+    // 300 reads in a row, far over 100 in a second: none is rate limited.
+    for _ in 0..300 {
+        let res = r.ask(
+            &h,
+            A,
+            Request::PickedRead {
+                pick,
+                offset: 0,
+                len: 100,
+            },
+        );
+        assert_eq!(res, Ok(Reply::Bytes(b"hello".to_vec())));
+    }
+    // And they did not use up the 100 of the other calls (the pick itself
+    // was one of them).
+    let (mut ok, mut limited) = (0, 0);
+    for i in 0..150 {
+        let res = r.ask(
+            &h,
+            A,
+            Request::Notice(Notice {
+                title: format!("Notice {i}"),
+                text: "x".into(),
+                level: Level::Info,
+                sound: false,
+            }),
+        );
+        match res {
+            Ok(Reply::Done) => ok += 1,
+            Err(HostError::RateLimited) => limited += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((ok, limited), (99, 51));
+}
+
 // ------------------------------------------------- the disk (fix round 1)
 
 fn unloads(h: &FakeHost, id: &str) -> usize {

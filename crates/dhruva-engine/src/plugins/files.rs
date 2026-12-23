@@ -44,19 +44,41 @@ pub struct Reservation {
     cell: Arc<QuotaCell>,
     limit: u64,
     held: u64,
+    /// A place for the new file is held in the cell's entry count.
+    entry_held: bool,
 }
 
 impl Reservation {
-    /// Reserves the 4 KiB the new file costs. The folder has been counted
-    /// (`QuotaCell::ensure_counted`). `TooLarge`: not even that is left.
+    /// Reserves the 4 KiB the new file costs, and its place among the files
+    /// the folder may hold. The folder has been counted
+    /// (`QuotaCell::ensure_counted`). `TooLarge`: not even that is left (a
+    /// download says so for a full folder of entries too, as it does for
+    /// bytes; storage says "no room").
     pub fn new(cell: Arc<QuotaCell>, limit: u64) -> Result<Self, HostError> {
+        Self::make(cell, limit, true)
+    }
+
+    /// [`new`](Self::new) for a download that replaces a file already there:
+    /// it makes no new entry, so a full folder can still take it.
+    pub fn replacing(cell: Arc<QuotaCell>, limit: u64) -> Result<Self, HostError> {
+        Self::make(cell, limit, false)
+    }
+
+    fn make(cell: Arc<QuotaCell>, limit: u64, new_entry: bool) -> Result<Self, HostError> {
+        if new_entry && !cell.try_add_entries(1) {
+            return Err(HostError::TooLarge);
+        }
         if !cell.reserve(ENTRY_BYTES, limit) {
+            if new_entry {
+                cell.entries_delta(-1);
+            }
             return Err(HostError::TooLarge);
         }
         Ok(Reservation {
             cell,
             limit,
             held: ENTRY_BYTES,
+            entry_held: new_entry,
         })
     }
 
@@ -80,12 +102,22 @@ impl Reservation {
     fn land(&mut self, size: u64, replaced: Option<u64>) {
         self.cell.settle(self.held, replaced, Some(size));
         self.held = 0;
+        // A new name is one more entry; the place held for it (if any) is
+        // that one. A file that replaced another adds none.
+        let delta = i64::from(replaced.is_none()) - i64::from(self.entry_held);
+        if delta != 0 {
+            self.cell.entries_delta(delta);
+        }
+        self.entry_held = false;
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
         self.cell.release(self.held);
+        if self.entry_held {
+            self.cell.entries_delta(-1);
+        }
     }
 }
 
@@ -221,6 +253,41 @@ impl Drop for Download {
 
 // ---------------------------------------------------------------- picked files
 
+/// Most files waiting to be closed.
+const CLOSER_QUEUE: usize = 256;
+
+/// Lets go of a picked file without closing it on the calling thread. A
+/// close can block (a file on a network share or a stuck card), and the
+/// supervisor, which calls this, must never wait on a disk. The file goes to
+/// a small thread of its own that does nothing else (not the file pool: a
+/// pool whose workers all wait on a stuck disk would hold the closes up too).
+/// The queue is bounded ([`CLOSER_QUEUE`]); if it is full, or the thread is
+/// gone, the file is closed right here: the last resort, kept so that a
+/// closed file never stays open (a plugin can hold at most four picked
+/// files, so the queue is full only if a hundred plugins stop at once while
+/// the closer is stuck).
+pub fn close_off_thread(file: Arc<File>) {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+    static CLOSER: OnceLock<Option<SyncSender<Arc<File>>>> = OnceLock::new();
+    let tx = CLOSER.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Arc<File>>(CLOSER_QUEUE);
+        std::thread::Builder::new()
+            .name("dhruva-plugin-closer".into())
+            .spawn(move || while rx.recv().is_ok() {})
+            .ok()
+            .map(|_| tx)
+    });
+    match tx {
+        Some(tx) => match tx.try_send(file) {
+            Ok(()) => {}
+            // Last resort: close it here.
+            Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) => drop(f),
+        },
+        None => drop(file),
+    }
+}
+
 /// Why a picked file was not handed over.
 pub fn pick_error(why: impl Into<String>) -> HostError {
     HostError::Failed(why.into())
@@ -322,6 +389,31 @@ fn check_picked_fd(fd: OwnedFd) -> Result<(OwnedFd, u64), HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Does any open file of this process resolve to `path`?
+    fn is_open(path: &Path) -> bool {
+        let want = path.canonicalize().unwrap();
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l == want))
+    }
+
+    #[test]
+    fn a_picked_file_is_closed_by_the_closer_thread() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("picked.bin");
+        std::fs::write(&p, b"x").unwrap();
+        // The last holder goes through the closer: it is closed, off this
+        // thread, soon.
+        let f = Arc::new(File::open(&p).unwrap());
+        close_off_thread(f);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while is_open(&p) {
+            assert!(std::time::Instant::now() < end, "never closed");
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn names() {

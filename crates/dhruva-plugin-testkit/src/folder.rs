@@ -4,7 +4,9 @@
 //! A real folder on disk (the author's, or a temp one the kit makes and
 //! removes) with the engine's rules (spec §10.3): the same names, the same
 //! parts of at most 1 MiB, the same quota (bytes plus 4 KiB a file, refused
-//! before anything is written, "no room"). The engine's own code is GPL and
+//! before anything is written, "no room") and the same cap on entries (10,000
+//! files and folders together, "no room" too). A download that passes the
+//! quota or the cap is `TooLarge`, as in the engine. The engine's own code is GPL and
 //! the kit is not, so the rules are written out again here; the tests in
 //! `tests/storage.rs` hold the two together by name and by number.
 //!
@@ -22,7 +24,10 @@ const MAX_NAME_BYTES: usize = 255;
 const MAX_NAME_PARTS: usize = 8;
 /// What each file costs besides its bytes.
 const ENTRY_BYTES: u64 = 4096;
-const MAX_LIST: usize = 10_000;
+/// Most files and folders together in the data folder (the engine's
+/// `MAX_ENTRIES`); `list` therefore never cuts.
+const MAX_ENTRIES: usize = 10_000;
+const MAX_LIST: usize = MAX_ENTRIES;
 /// Longest name in a download's `to-file` (the engine's `safe_file_name`).
 const MAX_DOWNLOAD_NAME_BYTES: usize = 128;
 
@@ -122,6 +127,30 @@ impl KitFolder {
         &self.root
     }
 
+    /// Files and folders in the folder now, what the entry cap counts.
+    pub fn entries(&self) -> usize {
+        count_entries(&self.root)
+    }
+
+    /// How many folders above `p` (up to the root) are not there yet.
+    fn missing_dirs(&self, p: &Path) -> usize {
+        let mut n = 0;
+        let mut dir = p.parent();
+        while let Some(d) = dir {
+            if d == self.root || d.symlink_metadata().is_ok() {
+                break;
+            }
+            n += 1;
+            dir = d.parent();
+        }
+        n
+    }
+
+    /// Would `places` more files and folders pass the cap?
+    fn past_cap(&self, places: usize) -> bool {
+        places > 0 && self.entries() + places > MAX_ENTRIES
+    }
+
     /// Bytes plus 4 KiB a file, what the quota counts now.
     pub fn used_bytes(&self) -> u64 {
         let mut total = 0;
@@ -212,6 +241,9 @@ impl KitFolder {
         if self.used_bytes() + grow > self.limit_bytes {
             return Err(no_room());
         }
+        if self.past_cap(self.missing_dirs(&p) + usize::from(before.is_none())) {
+            return Err(no_room());
+        }
         self.put(&p, offset, data)
     }
 
@@ -266,6 +298,9 @@ impl KitFolder {
         if b.exists() && plain_len(&b).is_none() {
             return Err(bad("not a plain file or folder"));
         }
+        if self.past_cap(self.missing_dirs(&b)) {
+            return Err(no_room());
+        }
         if let Some(dir) = b.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
@@ -286,7 +321,9 @@ impl KitFolder {
     }
 
     /// A finished download: the whole body, under the same rules, with the
-    /// name rule of `to-file` ([`safe_file_name`]). One difference from the
+    /// name rule of `to-file` ([`safe_file_name`]). Over the quota or the cap
+    /// on entries it is `TooLarge`, as in the engine (storage says "no
+    /// room"; a download says too large). One difference from the
     /// engine: the engine writes a download beside the old file and swaps, so
     /// it needs room for the whole new body while the old file is still there;
     /// the kit counts only what the file grows by, so a replacing download
@@ -300,8 +337,9 @@ impl KitFolder {
         let old = plain_len(&p);
         let grow = (body.len() as u64).saturating_sub(old.unwrap_or(0))
             + if old.is_none() { ENTRY_BYTES } else { 0 };
-        if self.used_bytes() + grow > self.limit_bytes {
-            return Err(no_room());
+        if self.used_bytes() + grow > self.limit_bytes || self.past_cap(usize::from(old.is_none()))
+        {
+            return Err(HostError::TooLarge);
         }
         self.put(&p, 0, body)?;
         // A shorter body replaces a longer old file.
@@ -325,6 +363,25 @@ impl Drop for KitFolder {
 fn plain_len(p: &Path) -> Option<u64> {
     let m = std::fs::symlink_metadata(p).ok()?;
     m.is_file().then_some(m.len())
+}
+
+/// Files and folders under `dir` (links and other things are not counted).
+fn count_entries(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        if m.is_file() {
+            n += 1;
+        } else if m.is_dir() {
+            n += 1 + count_entries(&e.path());
+        }
+    }
+    n
 }
 
 /// Calls `f(name, size)` for every plain file under `dir`.
@@ -441,6 +498,60 @@ mod tests {
             assert!(f.write_whole(bad, b"x").is_err(), "{bad:?}");
         }
         assert!(!f.path().join("forecasts").exists());
+    }
+
+    fn fill(dir: &Path, n: usize) {
+        for i in 0..n {
+            std::fs::File::create(dir.join(format!("f{i}"))).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_cap_on_entries_is_the_engines_and_refuses_the_same_way() {
+        let f = KitFolder::temp(1 << 30).unwrap();
+        fill(f.path(), MAX_ENTRIES);
+        assert_eq!(f.entries(), 10_000);
+        let no_room_err = |r: Result<(), HostError>| matches!(r, Err(HostError::Unavailable(ref m)) if m == "no room");
+        // A new file, a new file in a new folder, a move into a new folder.
+        assert!(no_room_err(f.write("new", 0, b"x")));
+        assert!(no_room_err(f.write("dir/new", 0, b"x")));
+        assert!(no_room_err(f.rename("f0", "dir/f0")));
+        assert!(!f.path().join("new").exists() && !f.path().join("dir").exists());
+        // What makes no entry is fine.
+        f.write("f1", 0, b"abc").unwrap();
+        f.rename("f2", "f3").unwrap();
+        // One place is free: a file takes it, a file with a folder does not.
+        assert!(no_room_err(f.write("dir/new", 0, b"x")));
+        f.write("new", 0, b"x").unwrap();
+        assert!(no_room_err(f.write("other", 0, b"x")));
+        f.remove("new").unwrap();
+        f.write("other", 0, b"x").unwrap();
+        // `list` has them all.
+        let Ok(Reply::Stored(all)) = f.serve(StorageOp::List) else {
+            panic!("a list")
+        };
+        assert_eq!(all.len(), 10_000);
+    }
+
+    #[test]
+    fn a_download_over_the_room_is_too_large_as_in_the_engine() {
+        // The quota: a body that does not fit.
+        let f = KitFolder::temp(4096 + 100).unwrap();
+        assert_eq!(
+            f.write_whole("a.bin", &[0u8; 101]),
+            Err(HostError::TooLarge)
+        );
+        assert!(!f.path().join("a.bin").exists());
+        f.write_whole("a.bin", &[0u8; 100]).unwrap();
+        // Storage, for the same shortage, says "no room".
+        assert_eq!(f.write("b", 0, b"x"), Err(no_room()));
+        // The cap on entries: a new name is too large; a replacing one is not.
+        let f = KitFolder::temp(1 << 30).unwrap();
+        fill(f.path(), MAX_ENTRIES);
+        assert_eq!(f.write_whole("new.bin", b"x"), Err(HostError::TooLarge));
+        assert!(!f.path().join("new.bin").exists());
+        f.write_whole("f5", b"xyz").unwrap();
+        assert_eq!(std::fs::read(f.path().join("f5")).unwrap(), b"xyz");
     }
 
     #[test]

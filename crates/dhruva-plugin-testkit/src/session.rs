@@ -602,7 +602,8 @@ impl KitBuilder {
     /// with `storage_mib = 0`. Without [`KitBuilder::data_dir`] the kit makes
     /// a folder in the temp folder and removes it at the end
     /// ([`Kit::data_path`] says where it is). The quota counts the bytes and
-    /// 4 KiB for each file, as the engine does.
+    /// 4 KiB for each file, as the engine does, and the folder holds at most
+    /// 10,000 files and folders together ("no room" past either).
     pub fn storage_bytes(mut self, n: u64) -> KitBuilder {
         self.storage_bytes = Some(n);
         self

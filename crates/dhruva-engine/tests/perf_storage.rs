@@ -188,14 +188,14 @@ fn a_20_mb_and_a_100_mb_file_are_read_in_parts_through_storage() {
         assert_eq!(field(line, "sum"), format!("{want:016x}"), "{line}");
         let read_us: f64 = field(line, "read_us").parse().unwrap();
         let total_us: f64 = field(line, "total_us").parse().unwrap();
-        let waited_us: f64 = field(line, "waited_us").parse().unwrap();
-        let waits = field(line, "waits");
+        let slow_us: f64 = field(line, "slow_us").parse().unwrap();
+        let slow = field(line, "slow");
         println!(
-            "{mb:>5} MB: read calls {:>6.0} ms = {:>7.1} MB/s (with {waits} waits for the rate limit, {:.0} ms); \
-             whole pass with waits and checksum {:>6.0} ms = {:>6.1} MB/s; checksum ok",
+            "{mb:>5} MB: read calls {:>6.0} ms = {:>7.1} MB/s ({slow} slow reads of 200 ms or more, {:.0} ms); \
+             whole pass with the slow reads and checksum {:>6.0} ms = {:>6.1} MB/s; checksum ok",
             read_us / 1e3,
             mb / (read_us / 1e6),
-            waited_us / 1e3,
+            slow_us / 1e3,
             total_us / 1e3,
             mb / (total_us / 1e6),
         );

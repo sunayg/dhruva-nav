@@ -34,13 +34,20 @@ pub const MAX_PICKED_OPEN: usize = 4;
 pub const MAX_NAME_BYTES: usize = 255;
 /// Most parts in a name (so most folders deep, plus the file).
 pub const MAX_NAME_PARTS: usize = 8;
-/// Most files `list` gives back.
-pub const MAX_LIST: usize = 10_000;
+/// Most files and folders together a plugin's data folder holds. A change
+/// that would make an entry past this is refused ("no room"), a storage
+/// write and a download alike.
+pub const MAX_ENTRIES: usize = 10_000;
+/// Most files `list` gives back: all of them, as the cap is the same.
+pub const MAX_LIST: usize = MAX_ENTRIES;
 /// What each file costs besides its bytes.
 pub const ENTRY_BYTES: u64 = 4096;
-/// Entries the start-up count looks at before it gives up (and counts the
-/// folder as full).
-const MAX_WALK_ENTRIES: usize = 100_000;
+/// Entries every measuring of a data folder looks at before it gives up (and
+/// counts the folder as over): the start-up count, `list`, the 5-second
+/// scan, a download's first count and the size on the plugin's page. Twice
+/// [`MAX_ENTRIES`], for a folder that got past the cap another way (a
+/// restored copy): it is measured whole, and is not stopped for it.
+pub const MEASURE_MAX_ENTRIES: usize = 2 * MAX_ENTRIES;
 const MAX_WALK_DEPTH: usize = 16;
 
 /// A file name of a plugin: 1–255 bytes, parts joined by `/`, at most 8
@@ -84,6 +91,10 @@ fn bad(m: &'static str) -> HostError {
 
 fn no_room() -> HostError {
     HostError::Unavailable("no room on the disk".into())
+}
+
+fn too_many() -> HostError {
+    HostError::Unavailable("no room: the folder holds as many files and folders as it may".into())
 }
 
 fn errno(e: Errno) -> HostError {
@@ -238,21 +249,23 @@ impl Folder {
         // `QuotaCell::count_with`).
         cell.count_folder(|| {
             let mut found = Vec::new();
-            let mut budget = MAX_WALK_ENTRIES;
-            if !walk(fd.as_fd(), "", 0, &mut found, &mut budget) {
+            let mut dirs = 0u64;
+            let mut budget = MEASURE_MAX_ENTRIES;
+            if !walk(fd.as_fd(), "", 0, &mut found, &mut dirs, &mut budget) {
                 return None;
             }
             // A `.part` file in the top folder is a download's: it counts
             // itself in the cell while it runs (a name in storage never
             // ends in `.part`).
-            Some(
-                found
-                    .iter()
-                    .filter(|e| !e.name.ends_with(".part"))
-                    .fold(0u64, |a, e| {
-                        a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
-                    }),
-            )
+            let mut files = 0u64;
+            let bytes = found
+                .iter()
+                .filter(|e| !e.name.ends_with(".part"))
+                .fold(0u64, |a, e| {
+                    files += 1;
+                    a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
+                });
+            Some((bytes, files + dirs))
         });
         Ok(folder(Some(fd), limit_bytes, true))
     }
@@ -331,8 +344,10 @@ impl Folder {
     /// Removes folders `parts[upto - count..upto]`, deepest first, stopping
     /// at the first that is not empty. `chain` holds the folders opened
     /// above them.
-    fn rmdirs(&self, parts: &[&str], chain: &[OwnedFd], upto: usize, count: usize) {
-        let Ok(root) = self.root() else { return };
+    /// Returns how many it removed.
+    fn rmdirs(&self, parts: &[&str], chain: &[OwnedFd], upto: usize, count: usize) -> usize {
+        let Ok(root) = self.root() else { return 0 };
+        let mut removed = 0;
         for i in 0..count.min(upto) {
             let level = upto - 1 - i;
             let parent = if level == 0 {
@@ -343,12 +358,37 @@ impl Folder {
             if rustix::fs::unlinkat(parent, parts[level], AtFlags::REMOVEDIR).is_err() {
                 break;
             }
+            removed += 1;
         }
+        removed
     }
 
-    /// The folders `o` made, taken back.
+    /// The folders `o` made, taken back (and out of the entry count, which
+    /// had them in).
     fn unmake(&self, parts: &[&str], o: &Opened) {
         self.rmdirs(parts, &o.chain, o.chain.len(), o.made);
+    }
+
+    /// [`unmake`](Self::unmake) for folders that were counted in.
+    fn unmake_counted(&self, parts: &[&str], o: &Opened) {
+        let n = self.rmdirs(parts, &o.chain, o.chain.len(), o.made);
+        self.cell.entries_delta(-(n as i64));
+    }
+
+    /// How many of the folders above the last part of `parts` are not there.
+    fn missing_dirs(&self, parts: &[&str]) -> Result<u64, HostError> {
+        let root = self.root()?;
+        let dirs = &parts[..parts.len() - 1];
+        let mut cur: Option<OwnedFd> = None;
+        for (i, part) in dirs.iter().enumerate() {
+            let parent = cur.as_ref().map(|f| f.as_fd()).unwrap_or(root);
+            match open_dir_at(parent, part) {
+                Ok(f) => cur = Some(f),
+                Err(Errno::NOENT) => return Ok((dirs.len() - i) as u64),
+                Err(e) => return Err(errno(e)),
+            }
+        }
+        Ok(0)
     }
 
     fn stat_leaf(&self, parent: BorrowedFd<'_>, leaf: &str) -> Result<Option<Stat>, HostError> {
@@ -437,6 +477,7 @@ impl Folder {
         let _g = self.lock();
         let leaf = parts[parts.len() - 1];
         // What is there now, without making anything.
+        let mut missing = 0u64;
         let before = match self.walk_dirs(&parts, false) {
             Ok(o) => {
                 let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
@@ -448,7 +489,10 @@ impl Folder {
                     None => None,
                 }
             }
-            Err(Fail::Missing) => None,
+            Err(Fail::Missing) => {
+                missing = self.missing_dirs(&parts)?;
+                None
+            }
             Err(Fail::Host(e)) => return Err(e),
         };
         let old = before.unwrap_or(0);
@@ -457,18 +501,31 @@ impl Folder {
         }
         let end = offset.saturating_add(data.len() as u64);
         let grow = end.saturating_sub(old) + if before.is_none() { ENTRY_BYTES } else { 0 };
+        // The places this write may take: the file and the folders above it
+        // that are not there. Refused before anything is touched.
+        let places = missing + u64::from(before.is_none());
+        if places > 0 && !self.cell.try_add_entries(places) {
+            return Err(too_many());
+        }
         if !self.cell.reserve(grow, self.limit) {
+            self.cell.entries_delta(-(places as i64));
             return Err(HostError::TooLarge);
         }
         let mut after = before;
-        let r = self.write_held(&parts, before, offset, data, &mut after);
+        let mut kept_dirs = 0u64;
+        let r = self.write_held(&parts, before, offset, data, &mut after, &mut kept_dirs);
         // What the disk says now, whatever happened.
         self.cell.settle(grow, before, after);
+        let took = kept_dirs + u64::from(before.is_none() && after.is_some());
+        if took != places {
+            self.cell.entries_delta(took as i64 - places as i64);
+        }
         r
     }
 
     /// The write itself, with the room held. `after` is left as the file's
-    /// size on disk at the end.
+    /// size on disk at the end, `kept_dirs` as the folders this call made
+    /// and left.
     fn write_held(
         &self,
         parts: &[&str],
@@ -476,6 +533,7 @@ impl Folder {
         offset: u64,
         data: &[u8],
         after: &mut Option<u64>,
+        kept_dirs: &mut u64,
     ) -> Result<(), HostError> {
         let root = self.root()?;
         let leaf = parts[parts.len() - 1];
@@ -496,6 +554,8 @@ impl Folder {
             drop(fd);
             self.unmake(parts, &o);
             *after = None;
+        } else {
+            *kept_dirs = o.made as u64;
         }
         res
     }
@@ -533,15 +593,17 @@ impl Folder {
         res
     }
 
-    /// Every plain file, with its size, by name (at most 10,000). Links and
+    /// Every plain file, with its size, by name (at most [`MAX_LIST`], the
+    /// same as the most entries a folder may hold). Links and
     /// other things are not listed and not followed.
     pub fn list(&self) -> Vec<(String, u64)> {
         let Ok(root) = self.root() else {
             return Vec::new();
         };
         let mut found = Vec::new();
-        let mut budget = MAX_WALK_ENTRIES;
-        walk(root, "", 0, &mut found, &mut budget);
+        let mut dirs = 0u64;
+        let mut budget = MEASURE_MAX_ENTRIES;
+        walk(root, "", 0, &mut found, &mut dirs, &mut budget);
         let mut out: Vec<(String, u64)> = found
             .into_iter()
             .filter(|e| check_name(&e.name).is_ok())
@@ -565,7 +627,8 @@ impl Folder {
         };
         rustix::fs::unlinkat(parent, leaf, AtFlags::empty()).map_err(errno)?;
         self.cell.settle(0, Some(st.st_size.max(0) as u64), None);
-        self.rmdirs(&parts, &o.chain, o.chain.len(), o.chain.len());
+        let gone = 1 + self.rmdirs(&parts, &o.chain, o.chain.len(), o.chain.len());
+        self.cell.entries_delta(-(gone as i64));
         Ok(())
     }
 
@@ -587,12 +650,19 @@ impl Folder {
             return Ok(());
         }
         let to_o = self.walk_dirs(&tp, true)?;
+        // The folders made for the new name take places; the file itself
+        // only moves.
+        let made = to_o.made as u64;
+        if made > 0 && !self.cell.try_add_entries(made) {
+            self.unmake(&tp, &to_o);
+            return Err(too_many());
+        }
         let tparent = to_o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let tleaf = tp[tp.len() - 1];
         let replaced = match self.stat_leaf(tparent, tleaf) {
             Ok(r) => r,
             Err(e) => {
-                self.unmake(&tp, &to_o);
+                self.unmake_counted(&tp, &to_o);
                 return Err(e);
             }
         };
@@ -601,17 +671,23 @@ impl Folder {
             .is_some_and(|r| r.st_ino == src.st_ino && r.st_dev == src.st_dev)
         {
             // The same file: nothing moves, nothing changes.
-            self.unmake(&tp, &to_o);
+            self.unmake_counted(&tp, &to_o);
             return Ok(());
         }
         if let Err(e) = rustix::fs::renameat(fparent, fleaf, tparent, tleaf) {
-            self.unmake(&tp, &to_o);
+            self.unmake_counted(&tp, &to_o);
             return Err(errno(e));
         }
+        let mut gone = 0usize;
         if let Some(r) = replaced {
             self.cell.settle(0, Some(r.st_size.max(0) as u64), None);
+            // The file that was there is gone; the moved one stands in.
+            gone += 1;
         }
-        self.rmdirs(&fp, &fo.chain, fo.chain.len(), fo.chain.len());
+        gone += self.rmdirs(&fp, &fo.chain, fo.chain.len(), fo.chain.len());
+        if gone > 0 {
+            self.cell.entries_delta(-(gone as i64));
+        }
         Ok(())
     }
 }
@@ -676,6 +752,7 @@ fn walk(
     prefix: &str,
     depth: usize,
     out: &mut Vec<Found>,
+    dirs: &mut u64,
     budget: &mut usize,
 ) -> bool {
     if depth >= MAX_WALK_DEPTH {
@@ -724,7 +801,8 @@ fn walk(
             }),
             FileType::Directory => match open_dir_at(dir, leaf) {
                 Ok(sub) => {
-                    if !walk(sub.as_fd(), &full, depth + 1, out, budget) {
+                    *dirs += 1;
+                    if !walk(sub.as_fd(), &full, depth + 1, out, dirs, budget) {
                         complete = false;
                     }
                 }

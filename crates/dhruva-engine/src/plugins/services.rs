@@ -559,8 +559,12 @@ impl LogGate {
 
 // ---------------------------------------------------------------- quota
 
-/// Most directory entries one scan looks at.
-pub const SCAN_MAX_ENTRIES: usize = 20_000;
+/// Most directory entries a measuring of a data folder looks at (the 5-second
+/// scan, the count when a folder opens, a download's first count, the size
+/// shown on the plugin's page): twice [`MAX_ENTRIES`](super::storage::MAX_ENTRIES),
+/// so a folder that got past the cap another way (a restore, a copy) is still
+/// measured whole. Only a folder past this counts as over.
+pub use super::storage::MEASURE_MAX_ENTRIES as SCAN_MAX_ENTRIES;
 /// Deepest folder a scan enters.
 pub const SCAN_MAX_DEPTH: usize = 16;
 /// How often the data folder is measured.
@@ -570,6 +574,8 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scan {
     pub bytes: u64,
+    /// Files and folders seen (a running download's `.part` left out).
+    pub entries: u64,
     /// False if a limit stopped it, or something could not be read.
     pub complete: bool,
 }
@@ -594,6 +600,7 @@ pub fn scan_folder_skipping(
 ) -> Scan {
     let mut bytes = 0u64;
     let mut seen = 0usize;
+    let mut entries = 0u64;
     let mut complete = true;
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((d, level)) = stack.pop() {
@@ -611,6 +618,7 @@ pub fn scan_folder_skipping(
             if seen > max_entries {
                 return Scan {
                     bytes,
+                    entries,
                     complete: false,
                 };
             }
@@ -623,6 +631,7 @@ pub fn scan_folder_skipping(
                 continue;
             };
             if md.is_dir() {
+                entries += 1;
                 if level + 1 < max_depth {
                     stack.push((e.path(), level + 1));
                 } else {
@@ -631,13 +640,18 @@ pub fn scan_folder_skipping(
             } else if level == 0 && skip.iter().any(|n| e.file_name() == n.as_str()) {
                 // A running download's own file: it is counted as it grows.
             } else if md.is_file() {
+                entries += 1;
                 bytes = bytes
                     .saturating_add(md.len())
                     .saturating_add(super::storage::ENTRY_BYTES);
             }
         }
     }
-    Scan { bytes, complete }
+    Scan {
+        bytes,
+        entries,
+        complete,
+    }
 }
 
 /// One plugin's quota: what the last scan said (`over`) and the one count
@@ -673,6 +687,10 @@ impl std::fmt::Debug for MidScan {
 struct Hold {
     /// What the files hold; `None` until counted.
     stored: Option<u64>,
+    /// Files and folders in the data folder (what the entry cap counts);
+    /// `None` until counted. A download in flight holds one entry here from
+    /// its start, so two cannot take the last place together.
+    entries: Option<u64>,
     /// Bytes held back for writes and downloads in flight.
     reserved: u64,
     /// How many `storage::Folder`s are open on this count. One keeps `stored`
@@ -751,7 +769,11 @@ impl QuotaCell {
     /// larger of the last measure and the count is kept. `attach`: a
     /// `Folder` is open, which keeps the count right from now on.
     /// `Ok` also when the count is right already and nothing was measured.
-    fn count_with(&self, attach: bool, mut measure: impl FnMut() -> Option<u64>) -> Result<(), ()> {
+    fn count_with(
+        &self,
+        attach: bool,
+        mut measure: impl FnMut() -> Option<(u64, u64)>,
+    ) -> Result<(), ()> {
         for try_no in 0..3 {
             let seen = {
                 let h = self.hold();
@@ -772,12 +794,16 @@ impl QuotaCell {
                 let Some(n) = n else { return Err(()) };
                 // After the last try, a change may have gone in unseen by
                 // the measure: never count less than we hold.
-                let n = if h.version == seen {
+                let (n, entries) = if h.version == seen {
                     n
                 } else {
-                    n.max(h.stored.unwrap_or(0))
+                    (
+                        n.0.max(h.stored.unwrap_or(0)),
+                        n.1.max(h.entries.unwrap_or(0)),
+                    )
                 };
                 h.stored = Some(n);
+                h.entries = Some(entries);
                 if attach {
                     h.folders += 1;
                 }
@@ -790,10 +816,14 @@ impl QuotaCell {
 
     /// A `Folder` opened: `measure` counts the folder, and from now on the
     /// `Folder` keeps the count.
-    pub fn count_folder(&self, measure: impl FnMut() -> Option<u64>) {
+    ///
+    /// `measure` gives the bytes and the entries (files plus folders).
+    pub fn count_folder(&self, measure: impl FnMut() -> Option<(u64, u64)>) {
         // Not measurable: full, fail safe.
         let mut measure = measure;
-        let _ = self.count_with(true, || Some(measure().unwrap_or(u64::MAX / 2)));
+        let _ = self.count_with(true, || {
+            Some(measure().unwrap_or((u64::MAX / 2, u64::MAX / 2)))
+        });
     }
 
     /// A `Folder` is gone: once none is left open the count is measured
@@ -811,9 +841,50 @@ impl QuotaCell {
     pub fn ensure_counted(&self, dir: &Path, skip: &[String]) -> Result<(), HostError> {
         self.count_with(false, || {
             let scan = scan_folder_skipping(dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, skip);
-            scan.complete.then_some(scan.bytes)
+            scan.complete.then_some((scan.bytes, scan.entries))
         })
         .map_err(|()| HostError::TooLarge)
+    }
+
+    /// Files and folders in the data folder now, as counted (0 until
+    /// counted).
+    pub fn entries(&self) -> u64 {
+        self.hold().entries.unwrap_or(0)
+    }
+
+    /// The most files and folders a data folder may hold.
+    pub fn max_entries(&self) -> u64 {
+        super::storage::MAX_ENTRIES as u64
+    }
+
+    /// Takes `n` more places in the data folder for a change about to be
+    /// made: false (nothing taken) if that would pass [`max_entries`]
+    /// (`Self::max_entries`). Give back what was not used with
+    /// [`entries_delta`](Self::entries_delta).
+    pub fn try_add_entries(&self, n: u64) -> bool {
+        let cap = self.max_entries();
+        let mut h = self.hold();
+        let now = h.entries.unwrap_or(0);
+        if now.saturating_add(n) > cap {
+            return false;
+        }
+        h.entries = Some(now + n);
+        h.version += 1;
+        true
+    }
+
+    /// The count of entries moves by `d` (a change made, or a place taken
+    /// that was not needed).
+    pub fn entries_delta(&self, d: i64) {
+        let mut h = self.hold();
+        if let Some(n) = h.entries {
+            h.entries = Some(if d < 0 {
+                n.saturating_sub(d.unsigned_abs())
+            } else {
+                n.saturating_add(d as u64)
+            });
+        }
+        h.version += 1;
     }
 
     /// What the files hold and what is held, read together.
@@ -1402,6 +1473,7 @@ mod tests {
             s,
             Scan {
                 bytes: 500 + 50 * 4096,
+                entries: 50,
                 complete: true
             }
         );
@@ -1426,6 +1498,7 @@ mod tests {
             scan_folder(&d.path().join("none"), 10, 3),
             Scan {
                 bytes: 0,
+                entries: 0,
                 complete: true
             }
         );
@@ -1434,6 +1507,7 @@ mod tests {
         cell.finish(
             Scan {
                 bytes: 5,
+                entries: 0,
                 complete: false,
             },
             1000,
@@ -1443,6 +1517,7 @@ mod tests {
         cell.finish(
             Scan {
                 bytes: 5,
+                entries: 0,
                 complete: true,
             },
             1000,

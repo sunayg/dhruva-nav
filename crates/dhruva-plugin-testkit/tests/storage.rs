@@ -203,6 +203,43 @@ fn a_write_that_passes_the_quota_writes_nothing_and_says_no_room() {
 }
 
 #[test]
+fn the_tenth_thousandth_entry_is_the_last_and_the_next_says_no_room() {
+    // 10,000 files and folders together (the engine's cap), whatever the
+    // quota: here 100 MiB, which 10,000 files of 4 KiB do not fill.
+    let mut kit = started(100 << 20);
+    let dir = kit.data_path().unwrap().to_path_buf();
+    for n in 0..10_000 {
+        std::fs::File::create(dir.join(format!("f{n}"))).unwrap();
+    }
+    let r = go(
+        &mut kit,
+        &[("op", t("write")), ("name", t("new")), ("data", t("x"))],
+    );
+    assert_eq!(r, "err HostError::Unavailable(\"no room\")");
+    assert!(!dir.join("new").exists());
+    // A file that is there takes more bytes.
+    assert_eq!(
+        go(
+            &mut kit,
+            &[("op", t("write")), ("name", t("f1")), ("data", t("x"))]
+        ),
+        "ok"
+    );
+    // A remove gives the place back.
+    assert_eq!(
+        go(&mut kit, &[("op", t("remove")), ("name", t("f2"))]),
+        "ok"
+    );
+    assert_eq!(
+        go(
+            &mut kit,
+            &[("op", t("write")), ("name", t("new")), ("data", t("x"))]
+        ),
+        "ok"
+    );
+}
+
+#[test]
 fn with_no_quota_there_is_no_storage() {
     let mut kit = plugin("storage-ops").start().unwrap();
     let r = go(

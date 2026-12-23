@@ -1775,3 +1775,44 @@ fn an_answer_from_a_stopped_run_is_never_sent() {
         "no answer to a stopped run"
     );
 }
+
+/// A plugin that starts while the file pool is full (here: its own share of
+/// it is taken by calls of the run before, stuck on a slow disk) is not
+/// stopped for good. It stays `Starting`, tries again, and loads when there
+/// is room.
+#[test]
+fn a_full_file_pool_keeps_a_plugin_starting_until_its_folder_opens() {
+    let disk = Disk::stuck();
+    let r = Rig::with_storage_hook(vec![plug(A, &[])], false, disk.hook_for(A));
+    let h = r.up(&[A]);
+    // One call on the worker and eight waiting: the plugin's whole share.
+    for n in 0..12 {
+        h.send(&storage_write(A, 100 + n, b"x".to_vec()));
+    }
+    wait_until("its share of the pool is full", || {
+        r.engine.plugin_file_counts(A) == (1, 8)
+    });
+    // Off and on: the new run needs the pool to open its folder.
+    r.engine.plugin_set_on(A, false).unwrap();
+    r.wait_state(A, |s| *s == PluginState::Off);
+    r.engine.plugin_set_on(A, true).unwrap();
+    r.wait_state(A, |s| *s == PluginState::Starting);
+    // However often it tries, it is not stopped, and no `Load` goes out.
+    let loads = h.count(is_load);
+    for _ in 0..20 {
+        r.advance(1);
+        assert_eq!(r.state(A), Some(PluginState::Starting));
+    }
+    assert_eq!(h.count(is_load), loads, "no load while its folder is shut");
+    // The disk answers; the pool drains; the next try opens the folder.
+    disk.open();
+    wait_until("the plugin is loaded again", || {
+        r.advance(1);
+        h.count(is_load) > loads
+    });
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    h.send(&loaded(&plugin.0));
+    r.wait_state(A, |s| *s == PluginState::Running);
+}

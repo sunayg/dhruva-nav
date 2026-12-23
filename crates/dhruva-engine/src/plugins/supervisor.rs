@@ -98,6 +98,9 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// A data folder that has not opened after this long (the disk does not
 /// answer) stops its plugin, with the reason.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a plugin that found the file pool full waits to try opening its
+/// folder again.
+const OPEN_RETRY: Duration = Duration::from_millis(250);
 const STRIKE_WINDOW: Duration = Duration::from_secs(600);
 const STRIKES_TO_TURN_OFF: usize = 3;
 const UNCLEAR_TO_TURN_ALL_OFF: usize = 5;
@@ -420,10 +423,13 @@ struct Plug {
     /// When (supervisor time) the opening began: a disk that does not
     /// answer in [`OPEN_TIMEOUT`] stops the plugin with a reason.
     open_since: Option<Duration>,
+    /// The file pool was full when the folder was to open: try again then
+    /// (the plugin stays `Starting`).
+    open_retry_at: Option<Duration>,
     /// The files the person picked for this run, by the number the plugin
     /// has (at most [`MAX_PICKED_OPEN`]). Closed when the run ends: the
     /// plugin is unloaded or stopped, or its host dies.
-    picked: BTreeMap<u64, Arc<std::fs::File>>,
+    picked: PickedSet,
     last_scan: Option<Duration>,
     /// An update came while the old version was loading: wait for its
     /// answer, throw it away, then load the new one. (One load at a time
@@ -487,7 +493,8 @@ impl Plug {
             folder: None,
             opening: None,
             open_since: None,
-            picked: BTreeMap::new(),
+            open_retry_at: None,
+            picked: PickedSet::default(),
             last_scan: None,
             reload_pending: false,
             wasm_sha: None,
@@ -568,6 +575,7 @@ impl Plug {
         self.folder = None;
         self.opening = None;
         self.open_since = None;
+        self.open_retry_at = None;
         self.picked.clear();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(j) = self.job.take() {
@@ -579,6 +587,49 @@ impl Plug {
     fn clear_halt(&mut self) {
         self.halt = None;
         self.quota.clear();
+    }
+}
+
+/// The picked files a plugin has open. A file let go of is closed on the
+/// closer thread (`files::close_off_thread`), never on the supervisor.
+#[derive(Default)]
+struct PickedSet(BTreeMap<u64, Arc<std::fs::File>>);
+
+impl PickedSet {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn get(&self, pick: &u64) -> Option<&Arc<std::fs::File>> {
+        self.0.get(pick)
+    }
+
+    fn insert(&mut self, pick: u64, file: Arc<std::fs::File>) {
+        self.0.insert(pick, file);
+    }
+
+    fn remove(&mut self, pick: &u64) {
+        if let Some(f) = self.0.remove(pick) {
+            super::files::close_off_thread(f);
+        }
+    }
+
+    fn clear(&mut self) {
+        for f in std::mem::take(&mut self.0).into_values() {
+            super::files::close_off_thread(f);
+        }
+    }
+}
+
+impl Drop for PickedSet {
+    fn drop(&mut self) {
+        // A plugin struck from the list.
+        self.clear();
     }
 }
 
@@ -1123,6 +1174,9 @@ impl Sup {
                 {
                     due(t + OPEN_TIMEOUT);
                 }
+                if let Some(t) = p.open_retry_at {
+                    due(t);
+                }
             }
         }
         if let Some(t) = self.last_disk
@@ -1155,6 +1209,7 @@ impl Sup {
             self.maybe_launch(k, now);
         }
         self.folders_ready(now);
+        self.retry_opens(now);
         #[cfg(feature = "test-hooks")]
         self.publish_test_state();
         self.dispatch_snapshot();
@@ -1945,6 +2000,38 @@ impl Sup {
                 }
                 self.set_state(id, PluginState::Starting);
             }
+            Err(HostError::Busy) => {
+                // The pool is full (its tasks wait on a slow disk, maybe an
+                // earlier run's): not the plugin's fault and not for good.
+                // It stays `Starting` and tries again soon; the disk that
+                // never answers still stops it, after [`OPEN_TIMEOUT`].
+                let now = self.now();
+                let since = match self.plugs.get_mut(id) {
+                    Some(p) => *p.open_since.get_or_insert(now),
+                    None => return,
+                };
+                if now.saturating_sub(since) >= OPEN_TIMEOUT {
+                    eprintln!(
+                        "dhruva: plugin {id}: its data folder did not open (the file pool stayed full)"
+                    );
+                    if let Some(p) = self.plugs.get_mut(id) {
+                        p.open_since = None;
+                    }
+                    self.set_state(
+                        id,
+                        PluginState::Stopped {
+                            reason:
+                                "The plugin's data folder did not open: the disk is not answering"
+                                    .into(),
+                        },
+                    );
+                } else {
+                    if let Some(p) = self.plugs.get_mut(id) {
+                        p.open_retry_at = Some(now + OPEN_RETRY);
+                    }
+                    self.set_state(id, PluginState::Starting);
+                }
+            }
             Err(e) => {
                 eprintln!("dhruva: plugin {id}: cannot open its data folder: {e:?}");
                 self.set_state(
@@ -1953,6 +2040,36 @@ impl Sup {
                         reason: "The plugin's data folder could not be opened".into(),
                     },
                 );
+            }
+        }
+    }
+
+    /// A plugin that found the file pool full tries to open its folder
+    /// again once its wait is over.
+    fn retry_opens(&mut self, now: Duration) {
+        let due: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| p.open_retry_at.is_some_and(|t| now >= t))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let Some(p) = self.plugs.get_mut(&id) else {
+                continue;
+            };
+            p.open_retry_at = None;
+            let kind = p.kind();
+            let waiting = p.state == PluginState::Starting
+                && p.load_sent_at.is_none()
+                && p.folder.is_none()
+                && p.opening.is_none()
+                && p.wanted()
+                && self.slots[si(kind)].hello
+                && !self.slots[si(kind)].closing;
+            if waiting {
+                self.send_load(&id, now);
+            } else {
+                p.open_since = None;
             }
         }
     }

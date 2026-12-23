@@ -939,7 +939,13 @@ fn download(
     if let Some(hook) = ctx.shared.net_knobs.after_scan.clone() {
         hook(name);
     }
-    let res = Reservation::new(ctx.quota.clone(), ctx.storage_bytes)?;
+    // A name that is a plain file already is replaced: no new entry.
+    let replaces = std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_file());
+    let res = if replaces {
+        Reservation::replacing(ctx.quota.clone(), ctx.storage_bytes)?
+    } else {
+        Reservation::new(ctx.quota.clone(), ctx.storage_bytes)?
+    };
     if len.is_some_and(|l| l > res.left()) {
         return Err(HostError::TooLarge.into());
     }

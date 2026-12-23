@@ -40,6 +40,16 @@ fn open_fds() -> usize {
     std::fs::read_dir("/proc/self/fd").unwrap().count()
 }
 
+/// Every open file of this process that is `target` or lies under it.
+fn open_under(targets: &[&std::path::Path]) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_link(e.path()).ok())
+        .filter(|l| targets.iter().any(|t| l.starts_with(t)))
+        .collect()
+}
+
 #[test]
 fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
     let dir = TempDir::new().unwrap();
@@ -148,6 +158,24 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
     }
     assert_eq!(engine.plugin_picked_open(A), 3);
     assert!(open_fds() >= base + 3, "the engine holds the files now");
+    // What must be gone when the host dies: the picked file, and anything
+    // under the plugin's data folder (the folder itself is held open too).
+    // The paths are the real ones, as /proc shows them.
+    let picked = f.canonicalize().unwrap();
+    let folder = dir
+        .path()
+        .join("data/plugins")
+        .join(A)
+        .join("data")
+        .canonicalize()
+        .unwrap();
+    let watched = [picked.as_path(), folder.as_path()];
+    // The check can see them while they are open (else it proves nothing).
+    let held = open_under(&watched);
+    assert!(
+        held.contains(&picked) && held.contains(&folder),
+        "the check sees the open files: {held:?}"
+    );
     for n in 10..14u64 {
         h.send(&FromHost::Request {
             plugin: PluginId(A.into()),
@@ -174,6 +202,13 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
     wait_until("the file workers are idle", || {
         engine.plugin_file_pool_idle()
     });
+    // Not one link left to the picked file or to anything in the plugin's
+    // folder (the count below could hide a leak behind a file closed
+    // elsewhere).
+    wait_until(
+        "no open file is the picked one or in the plugin's folder",
+        || open_under(&watched).is_empty(),
+    );
     wait_until("the engine's open files are back", || open_fds() <= base);
     // The quota count is what the disk holds.
     let folder = dir.path().join("data/plugins").join(A).join("data");

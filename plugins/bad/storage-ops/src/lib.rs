@@ -267,11 +267,12 @@ impl Guest for StorageOps {
             "read-big" => {
                 // The perf test: two files read through with the SDK's
                 // `StorageFile`, 1 MiB at a time (one part in memory).
-                // A read that took 200 ms or more waited for the engine's
-                // limit of 100 calls a second (the SDK waits 250 ms, then
-                // asks again): `waits` counts those and `waited_us` is their
+                // Storage calls are not rate limited (the file pool bounds
+                // them), so a read that took 200 ms or more was slow on its
+                // own (a busy disk or a busy machine, or a `busy` that the
+                // SDK waited out): `slow` counts those and `slow_us` is their
                 // time. `read_us` is the time in the other reads, `total_us`
-                // the whole pass (with the sum and the waits).
+                // the whole pass (with the sum and the slow reads).
                 use std::io::Read;
                 for file in ["big20.bin", "big100.bin"] {
                     let line = match StorageFile::open(file) {
@@ -280,24 +281,24 @@ impl Guest for StorageOps {
                             let mut buf = vec![0u8; 1 << 20];
                             let (mut off, mut sum) = (0u64, FNV_START);
                             let all = std::time::Instant::now();
-                            let (mut read, mut waited, mut waits) =
+                            let (mut read, mut slow_time, mut slow) =
                                 (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
                             loop {
                                 let t = std::time::Instant::now();
                                 let got = f.read(&mut buf);
                                 let took = t.elapsed();
                                 if took >= std::time::Duration::from_millis(200) {
-                                    waited += took;
-                                    waits += 1;
+                                    slow_time += took;
+                                    slow += 1;
                                 } else {
                                     read += took;
                                 }
                                 match got {
                                     Ok(0) => {
                                         break format!(
-                                            "total={off} sum={sum:016x} read_us={} waits={waits} waited_us={} total_us={}",
+                                            "total={off} sum={sum:016x} read_us={} slow={slow} slow_us={} total_us={}",
                                             read.as_micros(),
-                                            waited.as_micros(),
+                                            slow_time.as_micros(),
                                             all.elapsed().as_micros()
                                         );
                                     }

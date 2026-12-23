@@ -615,3 +615,138 @@ fn old_folders_closing_do_not_switch_off_the_new_ones_count() {
     let again = Folder::open(d.path(), cell, LIMIT).unwrap();
     assert_eq!(again.size("a.bin"), Some(1000));
 }
+
+// ------------------------------------------------------------ entry cap
+
+use dhruva_engine::plugins::storage::{MAX_ENTRIES, MAX_LIST, MEASURE_MAX_ENTRIES};
+
+/// `n` empty files in a folder, made the quick way (outside the plugin).
+fn fill_flat(dir: &Path, n: usize) {
+    for i in 0..n {
+        std::fs::File::create(dir.join(format!("f{i}"))).unwrap();
+    }
+}
+
+fn no_room(r: Result<(), HostError>) -> bool {
+    matches!(&r, Err(HostError::Unavailable(m)) if m.starts_with("no room"))
+}
+
+#[test]
+fn the_entry_numbers_are_one_set() {
+    assert_eq!(MAX_ENTRIES, 10_000);
+    // `list` never cuts a folder that is within the cap.
+    assert_eq!(MAX_LIST, MAX_ENTRIES);
+    // What lands another way is still measured whole: twice the cap.
+    assert_eq!(MEASURE_MAX_ENTRIES, 2 * MAX_ENTRIES);
+    assert_eq!(dhruva_engine::plugins::services::SCAN_MAX_ENTRIES, 20_000);
+}
+
+#[test]
+fn an_entry_past_the_cap_is_refused_and_a_change_that_makes_none_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    fill_flat(d.path(), MAX_ENTRIES);
+    let (f, cell) = open(d.path(), LIMIT * 10);
+    assert_eq!(cell.entries(), MAX_ENTRIES as u64);
+    // A new file, a new file in a new folder, a rename into a new folder:
+    // each would be entry 10,001 and is refused, nothing made.
+    assert!(no_room(f.write("new", 0, b"x")));
+    assert!(no_room(f.write("dir/new", 0, b"x")));
+    assert!(no_room(f.rename("f0", "dir/f0")));
+    assert!(!d.path().join("new").exists());
+    assert!(!d.path().join("dir").exists());
+    assert_eq!(f.size("f0"), Some(0));
+    // Writing into a file that is there, a cut, and a move over a file make
+    // no entry.
+    f.write("f1", 0, b"abc").unwrap();
+    f.set_size("f1", 1).unwrap();
+    f.rename("f2", "f3").unwrap();
+    assert_eq!(cell.entries(), MAX_ENTRIES as u64 - 1);
+    // One place is free now (f2 is gone): a file takes it, a file and a
+    // folder do not.
+    assert!(no_room(f.write("dir/new", 0, b"x")));
+    assert!(!d.path().join("dir").exists());
+    f.write("new", 0, b"x").unwrap();
+    assert_eq!(cell.entries(), MAX_ENTRIES as u64);
+    assert!(no_room(f.write("other", 0, b"x")));
+    // A remove gives a place back, and the count is what is on the disk.
+    f.remove("new").unwrap();
+    f.write("other", 0, b"x").unwrap();
+    assert_eq!(cell.entries(), scan_folder(d.path(), 100_000, 16).entries);
+}
+
+#[test]
+fn the_entry_count_follows_every_kind_of_change() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), LIMIT);
+    let on_disk = || scan_folder(d.path(), 100_000, 16).entries;
+    f.write("a/b/c", 0, b"x").unwrap();
+    assert_eq!((cell.entries(), on_disk()), (3, 3));
+    f.write("a/b/d", 0, b"x").unwrap();
+    f.write("a/b/c", 1, b"y").unwrap();
+    assert_eq!((cell.entries(), on_disk()), (4, 4));
+    f.rename("a/b/c", "e/f/g").unwrap();
+    // The file moved; its two new folders are two more.
+    assert_eq!((cell.entries(), on_disk()), (6, 6));
+    // A move over a file: one fewer, and the emptied folders go.
+    f.rename("a/b/d", "e/f/g").unwrap();
+    assert_eq!((cell.entries(), on_disk()), (3, 3));
+    f.remove("e/f/g").unwrap();
+    assert_eq!((cell.entries(), on_disk()), (0, 0));
+    // A write that fails leaves nothing counted.
+    f.fail_next_write_full();
+    assert!(f.write("x/y/z", 0, &[1u8; 9000]).is_err());
+    assert_eq!((cell.entries(), on_disk()), (0, 0));
+    // A refused one too (over the byte quota).
+    let small = tempfile::tempdir().unwrap();
+    let (g, gcell) = open(small.path(), ENTRY + 10);
+    assert!(g.write("p/q", 0, &[1u8; 100]).is_err());
+    assert_eq!(gcell.entries(), 0);
+    // A download adds its file, a replacing one adds none, one that stops
+    // adds none.
+    download(d.path(), &cell, LIMIT, "dl.bin", 100).unwrap();
+    assert_eq!((cell.entries(), on_disk()), (1, 1));
+    download(d.path(), &cell, LIMIT, "dl.bin", 50).unwrap();
+    assert_eq!((cell.entries(), on_disk()), (1, 1));
+    let res = Reservation::new(cell.clone(), LIMIT).unwrap();
+    assert_eq!(cell.entries(), 2, "its place is held while it runs");
+    drop(res);
+    assert_eq!((cell.entries(), on_disk()), (1, 1));
+}
+
+#[test]
+fn a_download_past_the_cap_is_too_large_but_one_that_replaces_is_taken() {
+    let d = tempfile::tempdir().unwrap();
+    fill_flat(d.path(), MAX_ENTRIES);
+    let (_f, cell) = open(d.path(), LIMIT * 10);
+    // Downloads say "too large", as they do for bytes (storage says "no
+    // room").
+    assert!(matches!(
+        download(d.path(), &cell, LIMIT * 10, "new.bin", 10),
+        Err(HostError::TooLarge)
+    ));
+    assert!(!d.path().join("new.bin").exists());
+    let res = Reservation::replacing(cell.clone(), LIMIT * 10).unwrap();
+    let mut dl = Download::create(d.path(), "f5", res).unwrap();
+    dl.write(&[7u8; 10]).unwrap();
+    dl.commit().unwrap();
+    assert_eq!(cell.entries(), MAX_ENTRIES as u64);
+    assert_eq!(std::fs::metadata(d.path().join("f5")).unwrap().len(), 10);
+}
+
+#[test]
+fn a_folder_that_holds_more_than_the_cap_is_counted_whole_and_makes_no_more() {
+    let d = tempfile::tempdir().unwrap();
+    // Got there another way (a restored copy): under what a measuring looks
+    // at, so it is counted, not called full.
+    fill_flat(d.path(), MAX_ENTRIES + 500);
+    let (f, cell) = open(d.path(), LIMIT * 10);
+    assert_eq!(cell.entries(), MAX_ENTRIES as u64 + 500);
+    assert!(no_room(f.write("new", 0, b"x")));
+    // It can still be worked down.
+    for i in 0..501 {
+        f.remove(&format!("f{i}")).unwrap();
+    }
+    f.write("new", 0, b"x").unwrap();
+    // Not a "full" folder: its bytes are the files' bytes.
+    assert_eq!(cell.stored(), on_disk(d.path()));
+}

@@ -581,7 +581,7 @@ pub(crate) fn clear_compiled(m: &PluginManager) {
 /// bounded so a million files cannot stall the screen), so the number on the
 /// screen is the number the plugin is held to.
 fn folder_bytes(dir: &Path) -> u64 {
-    super::services::scan_folder(dir, 100_000, 16).bytes
+    super::services::scan_folder(dir, super::services::SCAN_MAX_ENTRIES, 16).bytes
 }
 
 impl InstallOffer {
