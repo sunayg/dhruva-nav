@@ -188,10 +188,11 @@ fn range_416_restarts() {
     let c = Client::for_tests();
     s.drop_after_bytes(5000);
     let _ = c.download(&mut j, &part, &stop, &mut |_, _| {});
-    // No validators saved, so no If-Range: the server answers 416.
-    j.etag = None;
-    j.last_modified = None;
+    // The file shrank, and If-Range matches its new validator (a server
+    // that does not tie its ETag to the content): the server answers 416.
     s.replace_file("/a.bin", data(100));
+    let now = c.head(&s.url("/a.bin")).unwrap();
+    j.etag = now.etag;
     let e = c
         .download(&mut j, &part, &stop, &mut |_, _| {})
         .unwrap_err();
@@ -248,4 +249,141 @@ fn bad_uri_is_not_a_file_error() {
         matches!(e, NetError::Secure(_) | NetError::NotHttps(_)),
         "{e:?}"
     );
+}
+
+#[test]
+fn stalled_head_times_out() {
+    let s = Server::start(vec![("/a.bin", data(1000))]);
+    s.stall_next(None);
+    let t = std::time::Instant::now();
+    let r = Client::for_tests().head(&s.url("/a.bin"));
+    assert!(matches!(r, Err(NetError::NoInternet)), "{r:?}");
+    // The tests' bound is 3 s; well under the per-read 60 s.
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn range_read_stalled_mid_body_times_out() {
+    let s = Server::start(vec![("/a.bin", data(100_000))]);
+    s.stall_next(Some(1000));
+    let t = std::time::Instant::now();
+    let r = Client::for_tests().fetch_range(&s.url("/a.bin"), 0, 50_000);
+    assert!(r.is_err(), "{r:?}");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn stalled_text_fetch_times_out() {
+    let s = Server::start(vec![("/list.json", b"{}".to_vec())]);
+    s.stall_next(None);
+    let t = std::time::Instant::now();
+    let r = Client::for_tests().get_text(&s.url("/list.json"), 1000);
+    assert!(r.is_err(), "{r:?}");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn download_body_is_not_bound_by_the_quick_timeout() {
+    // A body held longer than the 3 s bound still completes.
+    let d = data(200_000);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    s.hold_plain_get_after(10_000);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let c = Client::for_tests();
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| c.download(&mut j, &part, &stop, &mut |_, _| {}));
+        // Wait past the bound, then let the body go on.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        s.release();
+        h.join().unwrap().unwrap();
+    });
+    assert_eq!(std::fs::read(&part).unwrap(), d);
+}
+
+#[test]
+fn weak_etag_is_not_sent_in_if_range() {
+    let d = data(1 << 20);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    s.weak_etag("/a.bin");
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let c = Client::for_tests();
+    s.drop_after_bytes(300_000);
+    assert!(matches!(
+        c.download(&mut j, &part, &stop, &mut |_, _| {}),
+        Err(NetError::NoInternet)
+    ));
+    assert!(j.etag.as_deref().is_some_and(|t| t.starts_with("W/")));
+    assert!(j.done_bytes > 0);
+    c.download(&mut j, &part, &stop, &mut |_, _| {}).unwrap();
+    assert_eq!(s.last_if_range(), j.last_modified);
+    assert_eq!(std::fs::read(&part).unwrap(), d);
+}
+
+#[test]
+fn no_strong_validator_starts_again() {
+    let d = data(1 << 20);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    std::fs::write(&part, &d[..1000]).unwrap();
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    j.done_bytes = 1000;
+    j.etag = Some("W/\"x\"".into());
+    let stop = AtomicBool::new(false);
+    Client::for_tests()
+        .download(&mut j, &part, &stop, &mut |_, _| {})
+        .unwrap();
+    assert_eq!(s.last_if_range(), None);
+    assert_eq!(std::fs::read(&part).unwrap(), d);
+}
+
+#[test]
+fn no_content_length_stops_at_the_checked_length() {
+    let d = data(100_000);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    s.no_length_with_extra("/a.bin", 5000);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let r = Client::for_tests().download(&mut j, &part, &stop, &mut |_, _| {});
+    assert!(matches!(r, Err(NetError::Changed)), "{r:?}");
+    assert_eq!(j.done_bytes, 0);
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 0);
+}
+
+#[test]
+fn no_content_length_of_the_right_size_completes() {
+    let d = data(100_000);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    s.no_length_with_extra("/a.bin", 0);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    Client::for_tests()
+        .download(&mut j, &part, &stop, &mut |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&part).unwrap(), d);
 }

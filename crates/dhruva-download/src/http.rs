@@ -14,6 +14,15 @@ use std::time::{Duration, Instant};
 
 const CHUNK_BYTES: usize = 64 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Longest a HEAD, a ranged read or a small text fetch may take, from the
+/// name lookup to the last body byte. These run while a person waits for
+/// an answer, on a thread the app shares with chart drawing, so a server
+/// that stalls must not hold that thread for long. The download body has
+/// no such bound (it may take hours); a stalled read there ends after
+/// `timeout_per_read`.
+pub const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same bound for `Client::for_tests`, so a stall test ends soon.
+const QUICK_TIMEOUT_TESTS: Duration = Duration::from_secs(3);
 
 /// A download job as saved between runs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -60,6 +69,8 @@ pub enum NetError {
 pub struct Client {
     agent: ureq::Agent,
     allow_local_http: bool,
+    /// See [`QUICK_TIMEOUT`].
+    quick: Duration,
 }
 
 impl Default for Client {
@@ -106,7 +117,20 @@ impl Client {
         Client {
             agent,
             allow_local_http,
+            quick: if allow_local_http {
+                QUICK_TIMEOUT_TESTS
+            } else {
+                QUICK_TIMEOUT
+            },
         }
+    }
+
+    /// A GET or HEAD request bounded by [`QUICK_TIMEOUT`] as a whole.
+    fn quick(
+        &self,
+        req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        req.config().timeout_global(Some(self.quick)).build()
     }
 
     fn check_url(&self, url: &str) -> Result<(), NetError> {
@@ -128,7 +152,10 @@ impl Client {
     /// Size and validators of the file at `url`.
     pub fn head(&self, url: &str) -> Result<Remote, NetError> {
         self.check_url(url)?;
-        let resp = self.agent.head(url).call().map_err(|e| map_err(url, e))?;
+        let resp = self
+            .quick(self.agent.head(url))
+            .call()
+            .map_err(|e| map_err(url, e))?;
         check_status(url, resp.status().as_u16(), &[200])?;
         let length = header(&resp, "content-length")
             .and_then(|v| v.parse::<u64>().ok())
@@ -147,8 +174,7 @@ impl Client {
             return Ok(Vec::new());
         }
         let resp = self
-            .agent
-            .get(url)
+            .quick(self.agent.get(url))
             .header("Range", format!("bytes={}-{}", start, start + len - 1))
             .call()
             .map_err(|e| map_err(url, e))?;
@@ -177,7 +203,10 @@ impl Client {
     /// A small text file, at most `max_bytes` long.
     pub fn get_text(&self, url: &str, max_bytes: u64) -> Result<String, NetError> {
         self.check_url(url)?;
-        let resp = self.agent.get(url).call().map_err(|e| map_err(url, e))?;
+        let resp = self
+            .quick(self.agent.get(url))
+            .call()
+            .map_err(|e| map_err(url, e))?;
         check_status(url, resp.status().as_u16(), &[200])?;
         let mut out = Vec::new();
         resp.into_body()
@@ -227,13 +256,26 @@ impl Client {
             return Ok(());
         }
 
+        // If-Range needs a strong validator: a weak ETag (`W/"..."`) never
+        // matches there, so Last-Modified is used instead. With neither,
+        // a resume could join two different files: start again.
+        let validator = job
+            .etag
+            .as_ref()
+            .filter(|t| !t.starts_with("W/"))
+            .or(job.last_modified.as_ref())
+            .cloned();
+        if job.done_bytes > 0 && validator.is_none() {
+            job.done_bytes = 0;
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
+        }
         let resuming = job.done_bytes > 0;
         let mut req = self.agent.get(&job.url);
-        if resuming {
-            req = req.header("Range", format!("bytes={}-", job.done_bytes));
-            if let Some(v) = job.etag.as_ref().or(job.last_modified.as_ref()) {
-                req = req.header("If-Range", v.as_str());
-            }
+        if let (true, Some(v)) = (resuming, validator) {
+            req = req
+                .header("Range", format!("bytes={}-", job.done_bytes))
+                .header("If-Range", v);
         }
         let resp = req.call().map_err(|e| map_err(&job.url, e))?;
         let status = resp.status().as_u16();
@@ -278,6 +320,11 @@ impl Client {
                     return Err(NetError::NoInternet);
                 }
             };
+            if job.length > 0 && job.done_bytes + n as u64 > job.length {
+                // More than the file we checked (a server that sent no
+                // Content-Length): not the same file any more.
+                return restart(&mut file, job);
+            }
             file.write_all(&buf[..n])?;
             job.done_bytes += n as u64;
             if last_progress.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {

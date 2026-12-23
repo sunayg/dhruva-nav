@@ -4,7 +4,9 @@
 //! Serves HEAD and GET, `Range`, `If-Range` and `ETag`. Every response
 //! closes the connection. Knobs: [`Server::drop_after_bytes`],
 //! [`Server::cut_plain_get_after`], [`Server::hold_plain_get_after`],
-//! [`Server::replace_file`], [`Server::status`].
+//! [`Server::stall_next`], [`Server::weak_etag`],
+//! [`Server::no_length_with_extra`], [`Server::replace_file`],
+//! [`Server::status`].
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +33,17 @@ struct State {
     /// until [`Server::release`].
     hold_plain_after: Option<u64>,
     bad_range: Vec<String>,
+    /// The next request of any kind stalls until [`Server::release`]:
+    /// `Some(None)` before the status line, `Some(Some(n))` after the
+    /// headers and `n` body bytes.
+    stall: Option<Option<u64>>,
+    /// Paths whose ETag is sent weak (`W/"..."`).
+    weak: Vec<String>,
+    /// Paths whose plain GET has no Content-Length and this many extra
+    /// bytes after the file, the end marked by closing the connection.
+    extra: HashMap<String, u64>,
+    /// The `If-Range` header of the last request that had one.
+    if_range: Option<String>,
     version: u64,
 }
 
@@ -38,6 +51,8 @@ pub struct Server {
     addr: String,
     state: Arc<Mutex<State>>,
     served: Arc<AtomicU64>,
+    /// Requests whose headers were read.
+    requests: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     /// True once a held response may go on.
     gate: Arc<(Mutex<bool>, Condvar)>,
@@ -65,19 +80,29 @@ impl Server {
         }
         let state = Arc::new(Mutex::new(state));
         let served = Arc::new(AtomicU64::new(0));
+        let requests = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let gate = Arc::new((Mutex::new(true), Condvar::new()));
         let thread = {
-            let (state, served, stop, gate) =
-                (state.clone(), served.clone(), stop.clone(), gate.clone());
+            let (state, served, requests, stop, gate) = (
+                state.clone(),
+                served.clone(),
+                requests.clone(),
+                stop.clone(),
+                gate.clone(),
+            );
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((conn, _)) => {
-                            let (state, served, gate) =
-                                (state.clone(), served.clone(), gate.clone());
+                            let (state, served, requests, gate) = (
+                                state.clone(),
+                                served.clone(),
+                                requests.clone(),
+                                gate.clone(),
+                            );
                             std::thread::spawn(move || {
-                                let _ = handle(conn, &state, &served, &gate);
+                                let _ = handle(conn, &state, &served, &requests, &gate);
                             });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(5)),
@@ -89,6 +114,7 @@ impl Server {
             addr,
             state,
             served,
+            requests,
             stop,
             gate,
             thread: Some(thread),
@@ -118,6 +144,40 @@ impl Server {
     pub fn hold_plain_get_after(&self, n: u64) {
         *self.gate.0.lock().unwrap() = false;
         self.state.lock().unwrap().hold_plain_after = Some(n);
+    }
+
+    /// Stall until [`Server::release`]. `None`: the next request (HEAD or
+    /// GET) waits before anything is sent. `Some(n)`: the next GET sends
+    /// its headers and `n` body bytes, then waits. One-shot.
+    pub fn stall_next(&self, after_body_bytes: Option<u64>) {
+        *self.gate.0.lock().unwrap() = false;
+        self.state.lock().unwrap().stall = Some(after_body_bytes);
+    }
+
+    /// Send the ETag of `path` as a weak one (`W/"..."`).
+    pub fn weak_etag(&self, path: &str) {
+        self.state.lock().unwrap().weak.push(path.to_string());
+    }
+
+    /// A GET of `path` without a `Range` header gets no Content-Length,
+    /// and `extra` bytes after the file; the connection is closed to end
+    /// the body. HEAD still says the file's real length.
+    pub fn no_length_with_extra(&self, path: &str, extra: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .extra
+            .insert(path.to_string(), extra);
+    }
+
+    /// The `If-Range` header of the last request that sent one.
+    pub fn last_if_range(&self) -> Option<String> {
+        self.state.lock().unwrap().if_range.clone()
+    }
+
+    /// Requests that reached the server (their headers were read).
+    pub fn requests(&self) -> u64 {
+        self.requests.load(Ordering::SeqCst)
     }
 
     /// Let a held response go on.
@@ -196,8 +256,14 @@ fn handle(
     conn: TcpStream,
     state: &Mutex<State>,
     served: &AtomicU64,
+    requests: &AtomicU64,
     gate: &(Mutex<bool>, Condvar),
 ) -> std::io::Result<()> {
+    let wait_gate = || {
+        let (open, cv) = gate;
+        let g = open.lock().unwrap();
+        drop(cv.wait_while(g, |open| !*open).unwrap());
+    };
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut out = conn;
@@ -219,13 +285,26 @@ fn handle(
         }
     }
 
-    let (forced, file, drop_after, hold_after, bad_range) = {
+    requests.fetch_add(1, Ordering::SeqCst);
+    let (forced, file, drop_after, hold_after, bad_range, stall, extra) = {
         let mut s = state.lock().unwrap();
+        if let Some(v) = headers.get("if-range") {
+            s.if_range = Some(v.clone());
+        }
+        let stall = match s.stall {
+            Some(Some(_)) if method != "GET" => None,
+            _ => s.stall.take(),
+        };
         let forced = s.status.get(&path).copied();
-        let file = s
-            .files
-            .get(&path)
-            .map(|f| (f.bytes.clone(), f.etag.clone(), f.last_modified.clone()));
+        let weak = s.weak.contains(&path);
+        let file = s.files.get(&path).map(|f| {
+            let etag = if weak {
+                format!("W/{}", f.etag)
+            } else {
+                f.etag.clone()
+            };
+            (f.bytes.clone(), etag, f.last_modified.clone())
+        });
         let bad_range = s.bad_range.contains(&path);
         let get = method == "GET" && forced.is_none() && file.is_some();
         let plain = get && !headers.contains_key("range");
@@ -238,8 +317,18 @@ fn handle(
         } else {
             None
         };
-        (forced, file, drop_after, hold_after, bad_range)
+        let extra = if plain {
+            s.extra.get(&path).copied()
+        } else {
+            None
+        };
+        (
+            forced, file, drop_after, hold_after, bad_range, stall, extra,
+        )
     };
+    if stall == Some(None) {
+        wait_gate();
+    }
 
     if let Some(code) = forced {
         write!(
@@ -256,6 +345,10 @@ fn handle(
         return Ok(());
     };
     let total = bytes.len() as u64;
+    let mut with_extra = bytes.clone();
+    if let Some(n) = extra {
+        with_extra.extend(std::iter::repeat_n(0x5a_u8, n as usize));
+    }
     let common = format!(
         "ETag: {etag}\r\nLast-Modified: {last_modified}\r\n\
          Accept-Ranges: bytes\r\nConnection: close\r\n"
@@ -300,6 +393,10 @@ fn handle(
             )?;
             return Ok(());
         }
+        None if extra.is_some() => {
+            write!(out, "HTTP/1.1 200 OK\r\n{common}\r\n")?;
+            &with_extra
+        }
         None => {
             write!(
                 out,
@@ -309,7 +406,10 @@ fn handle(
         }
     };
     let limit = drop_after.map_or(body.len(), |n| (n as usize).min(body.len()));
-    let held = hold_after.map_or(limit, |n| (n as usize).min(limit));
+    let held = match (hold_after, stall) {
+        (Some(n), _) | (None, Some(Some(n))) => (n as usize).min(limit),
+        _ => limit,
+    };
     let mut send = |part: &[u8]| -> std::io::Result<()> {
         for chunk in part.chunks(16 * 1024) {
             out.write_all(chunk)?;
@@ -318,13 +418,11 @@ fn handle(
         out.flush()
     };
     send(&body[..held])?;
-    if hold_after.is_some() {
-        let (open, cv) = gate;
-        let g = open.lock().unwrap();
-        drop(cv.wait_while(g, |open| !*open).unwrap());
+    if hold_after.is_some() || matches!(stall, Some(Some(_))) {
+        wait_gate();
     }
     send(&body[held..limit])?;
-    if drop_after.is_some() {
+    if drop_after.is_some() || extra.is_some() {
         let _ = out.shutdown(Shutdown::Both);
     }
     Ok(())
