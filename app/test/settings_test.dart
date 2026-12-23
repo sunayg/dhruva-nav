@@ -65,13 +65,16 @@ void main() {
   Future<void> pumpSettings(
     WidgetTester tester, {
     ColourModeDto theme = ColourModeDto.day,
+    UiDensity? density,
   }) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
-        theme: DhruvaTheme.of(theme),
+        theme: density == null
+            ? DhruvaTheme.of(theme)
+            : DhruvaTheme.of(theme, density: density),
         home: SettingsScreen(
           api: api,
           watch: watch,
@@ -179,6 +182,37 @@ void main() {
     expect(find.text('/c/odd.mbtiles'), findsOneWidget);
     expect(find.text('not a database'), findsOneWidget);
   });
+
+  for (final density in [UiDensity.compact, UiDensity.comfortable]) {
+    testWidgets('rebuild_chart_list_asks_then_rebuilds_${density.name}', (
+      tester,
+    ) async {
+      api.dirs = ['/a'];
+      api.chartErrorList = [
+        const ChartErrorDto(path: '/a/bad.kap', message: 'bad header'),
+      ];
+      await pumpSettings(tester, density: density);
+      final button = find.byKey(const Key('rebuildChartListButton'));
+      await tester.ensureVisible(button);
+      final floor = density == UiDensity.compact ? 40.0 : 48.0;
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(floor));
+
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('Rebuild chart list?'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('confirmCancel')));
+      await tester.pumpAndSettle();
+      expect(api.rebuildChartListCalls, 0, reason: 'cancelled');
+
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('rebuildChartListOk')));
+      await tester.pumpAndSettle();
+      expect(api.rebuildChartListCalls, 1);
+      expect(api.setChartDirsCalls, isEmpty, reason: 'folders unchanged');
+      expect(find.text('/a/bad.kap'), findsOneWidget);
+    });
+  }
 
   testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (tester) async {
     api.dirs = ['/a', '/b'];

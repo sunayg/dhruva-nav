@@ -17,7 +17,6 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$root/app"
-kap_dir="${KAP_DIR:?set KAP_DIR to a folder of KAP files}"
 enc_dir="${ENC_DIR:-$HOME/Documents/Charts/ENC-test}"
 assets="$app/android/app/src/profile/assets/flutter_assets/start-test"
 out="$root/build/start_perf"
@@ -25,6 +24,7 @@ pkg=org.dhruvanav.dhruva
 target="$app/integration_test/start_perf_test.dart"
 
 build() {
+  local kap_dir="${KAP_DIR:?set KAP_DIR to a folder of KAP files}"
   rm -rf "$assets"
   mkdir -p "$assets/kap" "$assets/enc"
   find "$kap_dir" -maxdepth 1 -iname '*.kap' -printf '%s %p\n' | sort -n | sed -n '1,300p' \

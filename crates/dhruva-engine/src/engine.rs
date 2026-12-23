@@ -2769,7 +2769,17 @@ impl Engine {
     /// that failed. A failure to save the setting is returned in the list too
     /// (against the database path).
     pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
-        self.inner.set_chart_dirs(dirs, true)
+        self.inner.set_chart_dirs(dirs, true, false)
+    }
+
+    /// Open every chart in the chart folders again and save a new chart
+    /// list, as OpenCPN's forced chart database rebuild does; prepared ENC
+    /// cells are made again too. The check at each start trusts a chart
+    /// file whose size and time are unchanged; this is for the rare file
+    /// changed without either. Returns every file or folder that failed.
+    pub fn rebuild_chart_list(&self) -> Vec<(PathBuf, String)> {
+        let dirs = lock(&self.inner.charts).dirs.clone();
+        self.inner.set_chart_dirs(dirs, false, true)
     }
 
     pub fn charts(&self) -> Vec<ChartInfo> {
@@ -5257,7 +5267,7 @@ impl Inner {
                 .name("dhruva-rescan".into())
                 .spawn(move || {
                     if let Some(inner) = weak.upgrade() {
-                        inner.set_chart_dirs(dirs, false);
+                        inner.set_chart_dirs(dirs, false, false);
                     }
                 });
         }
@@ -5807,7 +5817,13 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 impl Inner {
     /// `Engine::set_chart_dirs`. With `save` off the folders are not saved
     /// (they came from the saved setting).
-    fn set_chart_dirs(&self, dirs: Vec<PathBuf>, save: bool) -> Vec<(PathBuf, String)> {
+    /// `rebuild`: ignore the saved chart list and open every chart.
+    fn set_chart_dirs(
+        &self,
+        dirs: Vec<PathBuf>,
+        save: bool,
+        rebuild: bool,
+    ) -> Vec<(PathBuf, String)> {
         let _rescan = lock(&self.rescan);
         let mut errors = Vec::new();
         let saved = if save {
@@ -5827,7 +5843,20 @@ impl Inner {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let scanned = scan(&dirs, &self.scan_options, &self.builtin_dir);
+        let rebuilt;
+        let options = if rebuild {
+            // Prepared cells trust size and time as the list does: make
+            // them again too. `rescan` is held, so no scan is writing them.
+            prune_prepared(&self.scan_options.prepared_dir, &[]);
+            rebuilt = ScanOptions {
+                rebuild_list: true,
+                ..self.scan_options.clone()
+            };
+            &rebuilt
+        } else {
+            &self.scan_options
+        };
+        let scanned = scan(&dirs, options, &self.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();

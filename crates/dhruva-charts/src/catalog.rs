@@ -77,6 +77,10 @@ pub struct ScanOptions {
     pub list_file: Option<PathBuf>,
     /// Most charts the list holds; a scan with more saves none.
     pub list_max_entries: usize,
+    /// Ignore the saved list and open every chart again, then save a new
+    /// list: the forced rebuild, for files changed without a new size or
+    /// time.
+    pub rebuild_list: bool,
 }
 
 impl ScanOptions {
@@ -88,6 +92,7 @@ impl ScanOptions {
             cell_cache_bytes: PREPARED_CACHE_BYTES,
             list_file: None,
             list_max_entries: LIST_MAX_ENTRIES,
+            rebuild_list: false,
         }
     }
 }
@@ -159,7 +164,7 @@ impl Catalog {
     pub fn scan_with_options(dirs: &[PathBuf], opts: &ScanOptions) -> ScanReport {
         let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
         match &opts.list_file {
-            Some(list) => Self::scan_with_list(dirs, cache, list, opts.list_max_entries),
+            Some(list) => Self::scan_with_list(dirs, cache, list, opts),
             None => Self::scan_with_cache(dirs, cache),
         }
     }
@@ -181,9 +186,14 @@ impl Catalog {
         dirs: &[PathBuf],
         cache: Arc<PreparedCache>,
         list: &Path,
-        max_entries: usize,
+        opts: &ScanOptions,
     ) -> ScanReport {
-        let saved = ListFile::read(list);
+        let max_entries = opts.list_max_entries;
+        let saved = if opts.rebuild_list {
+            None
+        } else {
+            ListFile::read(list)
+        };
         let records: Arc<HashMap<PathBuf, Arc<Record>>> = Arc::new(
             saved
                 .iter()

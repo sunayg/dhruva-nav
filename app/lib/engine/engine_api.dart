@@ -28,6 +28,10 @@ abstract class EngineApi {
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
   List<String> chartDirs();
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
+
+  /// Open every chart again and save a new chart list (the rare forced
+  /// rebuild); returns every file or folder that failed.
+  Future<List<ChartErrorDto>> rebuildChartList();
   List<ChartInfoDto> charts();
   List<ChartErrorDto> chartErrors();
 
@@ -385,6 +389,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs) =>
       _engine.setChartDirs(dirs: dirs);
+  @override
+  Future<List<ChartErrorDto>> rebuildChartList() => _engine.rebuildChartList();
   @override
   List<ChartInfoDto> charts() => _engine.charts();
   @override

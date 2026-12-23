@@ -6,6 +6,8 @@
 
 #[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
 mod bsb_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -275,5 +277,80 @@ fn an_unchanged_set_keeps_the_charts_shown() {
         e.chart_generation(),
         generation,
         "nothing changed: no redraw"
+    );
+}
+
+#[test]
+fn rebuild_chart_list_opens_every_chart_again() {
+    let f = fixture();
+    let e = Engine::open(config(&f.data(), &f.clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    // b.kap rewritten with its old size and time: the list cannot see it.
+    let b = f.charts.join("b.kap");
+    let old = std::fs::metadata(&b).unwrap();
+    let mut bytes = std::fs::read(&b).unwrap();
+    let at = bytes
+        .windows(8)
+        .position(|w| w == b"SC=12000")
+        .expect("the scale is in the header");
+    bytes[at..at + 8].copy_from_slice(b"SC=24000");
+    std::fs::write(&b, &bytes).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&b).unwrap();
+    file.set_modified(old.modified().unwrap()).unwrap();
+    drop(file);
+    let scale = |e: &Engine| {
+        e.charts()
+            .into_iter()
+            .find(|c| c.path.ends_with("b.kap"))
+            .unwrap()
+            .scale
+    };
+
+    let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(scale(&e), 12_000, "a plain check keeps the listed chart");
+
+    let rx = e.subscribe();
+    let errs = e.rebuild_chart_list();
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(scale(&e), 24_000);
+    assert_eq!(e.chart_dirs(), vec![f.charts.clone()]);
+    assert!(
+        rx.try_iter()
+            .any(|ev| matches!(ev, EngineEvent::ChartsChanged))
+    );
+}
+
+#[test]
+fn rebuild_chart_list_prepares_enc_cells_again() {
+    use std::os::unix::fs::MetadataExt;
+    let f = fixture();
+    s57_writer::write_cell(
+        &f.charts.join("DH5TEST1.000"),
+        s57_writer::CellSpec::default(),
+    );
+    let e = Engine::open(config(&f.data(), &f.clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
+    let prepared = f.data().join("prepared");
+    let dpc = |dir: &Path| -> Vec<(PathBuf, u64)> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|d| d.path().extension().is_some_and(|x| x == "dpc"))
+            .map(|d| (d.path(), d.metadata().unwrap().ino()))
+            .collect()
+    };
+    let before = dpc(&prepared);
+    assert_eq!(before.len(), 1, "the cell was prepared");
+
+    let errs = e.rebuild_chart_list();
+    assert!(errs.is_empty(), "{errs:?}");
+    let after = dpc(&prepared);
+    assert_eq!(after.len(), 1, "the cell was prepared again");
+    assert_ne!(
+        before[0].1, after[0].1,
+        "a new prepared file, not the old one"
     );
 }

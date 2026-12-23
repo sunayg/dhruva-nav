@@ -1779,6 +1779,11 @@ impl DhruvaEngine {
         )
     }
 
+    /// Open every chart again and save a new chart list.
+    pub fn rebuild_chart_list(&self) -> Vec<ChartErrorDto> {
+        chart_errors(self.engine.rebuild_chart_list())
+    }
+
     #[frb(sync)]
     pub fn charts(&self) -> Vec<ChartInfoDto> {
         self.engine

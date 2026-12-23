@@ -449,3 +449,50 @@ fn overlay_packs_and_scales_come_from_the_list() {
         full.catalog.split_overlay_paths()
     );
 }
+
+#[test]
+fn a_rebuild_ignores_the_list_and_opens_every_chart() {
+    let s = set();
+    Catalog::scan_with_options(&s.dirs(), &s.opts);
+    // A chart rewritten with its old size and time looks unchanged to the
+    // list; only a rebuild sees the new scale.
+    let fine = s.charts.join("kap/fine.kap");
+    let old = fs::metadata(&fine).unwrap();
+    let mut bytes = fs::read(&fine).unwrap();
+    let at = bytes
+        .windows(8)
+        .position(|w| w == b"SC=20000")
+        .expect("the scale is in the header");
+    bytes[at..at + 8].copy_from_slice(b"SC=40000");
+    fs::write(&fine, &bytes).unwrap();
+    let f = fs::OpenOptions::new().write(true).open(&fine).unwrap();
+    f.set_modified(old.modified().unwrap()).unwrap();
+    drop(f);
+
+    let kept = Catalog::scan_with_options(&s.dirs(), &s.opts);
+    assert_eq!(kept.opened, 0);
+
+    let rebuild = ScanOptions {
+        rebuild_list: true,
+        ..s.opts.clone()
+    };
+    let rep = Catalog::scan_with_options(&s.dirs(), &rebuild);
+    assert_eq!(rep.opened, 5, "every chart opened again");
+    assert!(!rep.same_as_list);
+    let charts = rep.catalog.charts();
+    let c = charts
+        .iter()
+        .find(|c| c.path.ends_with("fine.kap"))
+        .unwrap();
+    assert_eq!(c.scale, 40_000);
+
+    // The rebuilt list is used next time.
+    let next = Catalog::scan_with_options(&s.dirs(), &s.opts);
+    assert_eq!(next.opened, 0);
+    let charts = next.catalog.charts();
+    let c = charts
+        .iter()
+        .find(|c| c.path.ends_with("fine.kap"))
+        .unwrap();
+    assert_eq!(c.scale, 40_000);
+}
