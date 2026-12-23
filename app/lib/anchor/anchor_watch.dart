@@ -379,6 +379,8 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.importProgress:
       // The MOB alarm is not the anchor watch's; the MOB screens use it.
       case EngineEventKind.mob:
+      // Chart downloads never touch the anchor watch.
+      case EngineEventKind.download:
         break;
     }
   }

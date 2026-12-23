@@ -550,4 +550,111 @@ void main() {
       (1, 0, 0, ColourModeDto.night),
     ]);
   });
+
+  test('fake_records_download_calls', () async {
+    DownloadJobDto job(JobPhaseDto phase, {PauseWhyDto? why}) => DownloadJobDto(
+      id: 'job1',
+      sourceId: 'openseamap',
+      packId: 'fiji-kap',
+      name: 'OpenSeaMap Fiji',
+      phase: phase,
+      pauseWhy: why,
+      doneBytes: BigInt.from(10),
+      totalBytes: BigInt.from(100),
+    );
+    final pack = PackDto(
+      id: 'fiji-kap',
+      name: 'Fiji',
+      bytes: BigInt.from(100),
+      unpackedBytes: BigInt.from(300),
+      bbox: const PackBoxDto(
+        westDeg: 170,
+        southDeg: -20,
+        eastDeg: -170,
+        northDeg: -10,
+      ),
+      bboxApprox: false,
+      region: 'fiji',
+    );
+    api.sources = [
+      SourceDto(
+        id: 'openseamap',
+        name: 'OpenSeaMap',
+        publisher: 'OpenSeaMap',
+        home: 'https://openseamap.org',
+        format: SourceFormatDto.kap,
+        official: false,
+        planningOnly: true,
+        licence: 'CC BY-SA 2.0',
+        licenceUrl: 'https://example.org/licence',
+        needsReader: false,
+        packs: [pack],
+      ),
+    ];
+    api.refreshResult = true;
+    api.nextJobId = 'job1';
+
+    expect((await api.chartSources()).single.packs.single.id, 'fiji-kap');
+    expect(await api.refreshChartSources(), isTrue);
+    expect((await api.checkPack('openseamap', 'fiji-kap')).fits, isTrue);
+    expect(
+      await api.downloadPack('openseamap', 'fiji-kap', metered: true),
+      'job1',
+    );
+    await api.pauseDownload('job1');
+    await api.resumeDownload('job1', metered: false);
+    await api.cancelDownload('job1');
+    await api.setMetered(true);
+    expect(await api.installedPacks(), isEmpty);
+    expect(await api.checkUpdates(), isEmpty);
+    expect(api.downloadCalls, [
+      'chartSources',
+      'refreshChartSources',
+      'checkPack openseamap fiji-kap',
+      'downloadPack openseamap fiji-kap metered=true',
+      'pauseDownload job1',
+      'resumeDownload job1 metered=false',
+      'cancelDownload job1',
+      'setMetered true',
+      'installedPacks',
+      'checkUpdates',
+    ]);
+    expect(api.metered, isTrue);
+
+    // A scripted error is thrown by that call only.
+    api.downloadErrors['checkPack'] = const BridgeError(
+      kind: BridgeErrorKind.noInternet,
+      message: 'No internet connection.',
+    );
+    await expectLater(
+      api.checkPack('openseamap', 'fiji-kap'),
+      throwsA(
+        isA<BridgeError>().having(
+          (e) => e.kind,
+          'kind',
+          BridgeErrorKind.noInternet,
+        ),
+      ),
+    );
+    expect(await api.refreshChartSources(), isTrue);
+
+    // emitDownload sends a Download event with the job and keeps
+    // downloads() in step.
+    final seen = <DownloadJobDto?>[];
+    final sub = api.events().listen((e) {
+      if (e.kind == EngineEventKind.download) seen.add(e.download);
+    });
+    api.emitDownload(job(JobPhaseDto.downloading));
+    api.emitDownload(job(JobPhaseDto.paused, why: PauseWhyDto.metered));
+    await Future<void>.delayed(Duration.zero);
+    expect(seen.map((j) => j?.phase), [
+      JobPhaseDto.downloading,
+      JobPhaseDto.paused,
+    ]);
+    expect(seen.last?.pauseWhy, PauseWhyDto.metered);
+    final listed = await api.downloads();
+    expect(listed.single.phase, JobPhaseDto.paused);
+    expect(kinds, contains(EngineEventKind.download));
+    await sub.cancel();
+  });
 }

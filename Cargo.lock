@@ -601,6 +601,7 @@ dependencies = [
  "chrono",
  "dhruva-charts",
  "dhruva-core",
+ "dhruva-download",
  "dhruva-engine",
  "dhruva-s52",
  "dhruva-tides",

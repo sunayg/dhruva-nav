@@ -164,6 +164,115 @@ class FakeEngineApi extends EngineApi {
     return 0;
   }
 
+  // Chart downloads. Script [sources], [refreshResult], [nextCheck],
+  // [nextJobId], [jobs], [installed] and [updates]; [downloadErrors] makes
+  // the named call (e.g. 'checkPack') throw. Every call is recorded in
+  // [downloadCalls].
+  final downloadCalls = <String>[];
+  final downloadErrors = <String, BridgeError>{};
+  List<SourceDto> sources = [];
+  bool refreshResult = false;
+  PackCheckDto nextCheck = PackCheckDto(
+    length: BigInt.from(100000000),
+    unpackedBytes: BigInt.from(300000000),
+    freeBytes: BigInt.from(8000000000),
+    needBytes: BigInt.from(600000000),
+    fits: true,
+    destName: 'OpenSeaMap Pack',
+  );
+  String nextJobId = 'job1';
+  List<DownloadJobDto> jobs = [];
+  List<InstalledPackDto> installed = [];
+  List<PackUpdateDto> updates = [];
+
+  /// The last value given to [setMetered]; null until then.
+  bool? metered;
+
+  Future<void> _download(String call, String name) async {
+    downloadCalls.add(call);
+    final e = downloadErrors[name];
+    if (e != null) throw e;
+  }
+
+  @override
+  Future<List<SourceDto>> chartSources() async {
+    await _download('chartSources', 'chartSources');
+    return sources;
+  }
+
+  @override
+  Future<bool> refreshChartSources() async {
+    await _download('refreshChartSources', 'refreshChartSources');
+    return refreshResult;
+  }
+
+  @override
+  Future<PackCheckDto> checkPack(String sourceId, String packId) async {
+    await _download('checkPack $sourceId $packId', 'checkPack');
+    return nextCheck;
+  }
+
+  @override
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+  }) async {
+    await _download(
+      'downloadPack $sourceId $packId metered=$metered',
+      'downloadPack',
+    );
+    return nextJobId;
+  }
+
+  @override
+  Future<void> pauseDownload(String id) =>
+      _download('pauseDownload $id', 'pauseDownload');
+
+  @override
+  Future<void> resumeDownload(String id, {required bool metered}) =>
+      _download('resumeDownload $id metered=$metered', 'resumeDownload');
+
+  @override
+  Future<void> cancelDownload(String id) =>
+      _download('cancelDownload $id', 'cancelDownload');
+
+  @override
+  Future<List<DownloadJobDto>> downloads() async {
+    await _download('downloads', 'downloads');
+    return List.of(jobs);
+  }
+
+  @override
+  Future<List<InstalledPackDto>> installedPacks() async {
+    await _download('installedPacks', 'installedPacks');
+    return installed;
+  }
+
+  @override
+  Future<List<PackUpdateDto>> checkUpdates() async {
+    await _download('checkUpdates', 'checkUpdates');
+    return updates;
+  }
+
+  @override
+  Future<void> setMetered(bool metered) async {
+    await _download('setMetered $metered', 'setMetered');
+    this.metered = metered;
+  }
+
+  /// A `download` event for [job]; [jobs] keeps it (by id), as the
+  /// engine's list would.
+  void emitDownload(DownloadJobDto job) {
+    final i = jobs.indexWhere((j) => j.id == job.id);
+    if (i < 0) {
+      jobs = [...jobs, job];
+    } else {
+      jobs = [...jobs]..[i] = job;
+    }
+    emit(EngineEventDto(kind: EngineEventKind.download, download: job));
+  }
+
   /// An engine progress event for import [id].
   void emitImportProgress(String id, int done, int total) => emit(
     EngineEventDto(

@@ -53,6 +53,48 @@ abstract class EngineApi {
   Future<List<LibrarySetDto>> librarySets();
   Future<int> removeLibrarySet(String path);
 
+  // Chart downloads (issue #36). All logic is in the engine. Only
+  // [refreshChartSources], [checkPack], [downloadPack], [resumeDownload]
+  // and [checkUpdates] use the network, and only when a person tapped.
+  // Errors are [BridgeError]s: noInternet, serverError, noRoom,
+  // badArchive, meteredUpdate, busy (the message is shown as it is).
+
+  /// The chart sources: the newer list from "Refresh list", else the
+  /// built-in one. No network.
+  Future<List<SourceDto>> chartSources();
+
+  /// Fetch the newest source list. True when it was newer and is now
+  /// used; a broken list is badFile and the old list stays.
+  Future<bool> refreshChartSources();
+
+  /// The size check before a download.
+  Future<PackCheckDto> checkPack(String sourceId, String packId);
+
+  /// Queue a pack's download; returns the job id at once. [metered]: the
+  /// user agreed to use mobile data.
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+  });
+  Future<void> pauseDownload(String id);
+  Future<void> resumeDownload(String id, {required bool metered});
+  Future<void> cancelDownload(String id);
+
+  /// Every job: queued, running, paused, failed and recently finished.
+  /// Changes arrive as `download` events.
+  Future<List<DownloadJobDto>> downloads();
+
+  /// Pack folders a download made.
+  Future<List<InstalledPackDto>> installedPacks();
+
+  /// "Check for updates": one result per installed pack. Downloads
+  /// nothing.
+  Future<List<PackUpdateDto>> checkUpdates();
+
+  /// Tell the engine whether the network is metered (mobile data).
+  Future<void> setMetered(bool metered);
+
   // Charts.
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
   List<String> chartDirs();
@@ -457,6 +499,39 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<int> removeLibrarySet(String path) async =>
       (await _engine.removeLibrarySet(path: path)).toInt();
+
+  @override
+  Future<List<SourceDto>> chartSources() => _engine.chartSources();
+  @override
+  Future<bool> refreshChartSources() => _engine.refreshChartSources();
+  @override
+  Future<PackCheckDto> checkPack(String sourceId, String packId) =>
+      _engine.checkPack(sourceId: sourceId, packId: packId);
+  @override
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+  }) => _engine.downloadPack(
+    sourceId: sourceId,
+    packId: packId,
+    metered: metered,
+  );
+  @override
+  Future<void> pauseDownload(String id) => _engine.pauseDownload(id: id);
+  @override
+  Future<void> resumeDownload(String id, {required bool metered}) =>
+      _engine.resumeDownload(id: id, metered: metered);
+  @override
+  Future<void> cancelDownload(String id) => _engine.cancelDownload(id: id);
+  @override
+  Future<List<DownloadJobDto>> downloads() => _engine.downloads();
+  @override
+  Future<List<InstalledPackDto>> installedPacks() => _engine.installedPacks();
+  @override
+  Future<List<PackUpdateDto>> checkUpdates() => _engine.checkUpdates();
+  @override
+  Future<void> setMetered(bool metered) => _engine.setMetered(metered: metered);
 
   @override
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
