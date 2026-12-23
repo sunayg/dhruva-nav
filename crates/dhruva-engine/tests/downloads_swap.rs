@@ -490,6 +490,10 @@ fn metered_consent_ends_at_pause() {
 /// An update whose move in fails, and whose old edition then cannot be
 /// put back either: the old edition waits at `.replaced-<id>`.
 fn update_failed_both_renames(f: &Fx, l: &SourceList) -> (Engine, String) {
+    update_failed_both_renames_with(f, l, OpenHooks::default())
+}
+
+fn update_failed_both_renames_with(f: &Fx, l: &SourceList, hooks: OpenHooks) -> (Engine, String) {
     let fails = Arc::new(AtomicUsize::new(0));
     let n = fails.clone();
     let hooks = OpenHooks {
@@ -500,7 +504,7 @@ fn update_failed_both_renames(f: &Fx, l: &SourceList) -> (Engine, String) {
             }
             _ => StepAction::Go,
         })),
-        ..Default::default()
+        ..hooks
     };
     let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
     assert!(e.wait_for_first_chart_scan(WAIT));
@@ -527,6 +531,7 @@ fn failed_swap_puts_old_edition_back_in_session() {
     let (_s, l) = first_then_second(&f);
     let (e, id) = update_failed_both_renames(&f, &l);
     e.cancel_download(&id).unwrap();
+    e.wait_for_download_discards_for_tests();
     assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
     drop(e);
@@ -540,6 +545,68 @@ fn failed_swap_puts_old_edition_back_in_session() {
     wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
     assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}
+
+#[test]
+fn discard_moves_folders_off_the_calling_thread() {
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let (held_tx, held) = channel::<()>();
+    let held_tx = Mutex::new(held_tx);
+    let hooks = OpenHooks {
+        before_download_discard: Some(Arc::new(move || {
+            let _ = held_tx.lock().unwrap().send(());
+            // Bounded: a cancel that waited for this would fail, not hang.
+            let _ = wait.lock().unwrap().recv_timeout(WAIT);
+        })),
+        ..Default::default()
+    };
+    let (e, id) = update_failed_both_renames_with(&f, &l, hooks);
+    let replaced = f.lib.join(format!(".replaced-{id}"));
+    let job_dir = f.lib.join(format!(".download-{id}"));
+    let trash = f.lib.join(format!(".download-{id}.gone"));
+    let staging = f.lib.join(format!(".importing-{id}"));
+    fs::create_dir_all(staging.join("x")).unwrap();
+    // Returns at once; the folders are dealt with on another thread.
+    e.cancel_download(&id).unwrap();
+    assert!(e.downloads().iter().all(|j| j.id != id));
+    held.recv_timeout(WAIT).expect("the discard started");
+    // Held: only the job folder was renamed, so no start shows it again.
+    assert!(replaced.is_dir());
+    assert!(staging.is_dir());
+    assert!(trash.join("job.json").is_file());
+    assert!(!job_dir.exists());
+    assert!(!f.lib.join(BALTIC).exists());
+    assert!(e.charts().iter().all(|c| !c.path.starts_with(&trash)));
+    drop(go);
+    e.wait_for_download_discards_for_tests();
+    assert!(!replaced.exists());
+    assert!(!staging.exists());
+    assert!(!trash.exists());
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}
+
+#[test]
+fn discard_stopped_by_a_kill_finishes_at_start() {
+    let f = fx();
+    let (_s, l) = first_then_second(&f);
+    let id = {
+        let (_e, id) = update_failed_both_renames(&f, &l);
+        id
+    };
+    // As a kill right after Discard's rename would leave it.
+    let trash = f.lib.join(format!(".download-{id}.gone"));
+    fs::rename(f.lib.join(format!(".download-{id}")), &trash).unwrap();
+    let e = f.open(&l);
+    // The job is not shown again; the old edition is back.
+    assert!(e.downloads().is_empty(), "{:?}", e.downloads());
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+    assert!(!trash.exists(), "deleted by the first scan");
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    assert_eq!(charts_under(&e, &f.lib.join(BALTIC), ChartKind::Bsb), 2);
 }
 
 #[test]

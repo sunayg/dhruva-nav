@@ -362,7 +362,7 @@ fn cancel_removes_everything() {
     assert!(e.downloads().is_empty(), "{:?}", e.downloads());
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 
-    // While paused: removed at once.
+    // While paused: gone from the list at once, its folders soon after.
     s.cut_plain_get_after(2000);
     let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
     wait_job(&rx, &mut seen, &id, "Paused", |j| {
@@ -371,6 +371,7 @@ fn cancel_removes_everything() {
     fs::create_dir_all(f.lib.join(format!(".importing-{id}"))).unwrap();
     e.cancel_download(&id).unwrap();
     assert!(e.downloads().is_empty());
+    e.wait_for_download_discards_for_tests();
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
     assert!(e.charts().iter().all(|c| !c.path.starts_with(&f.lib)));
     assert!(matches!(e.cancel_download(&id), Err(EngineError::NotFound)));
@@ -525,6 +526,7 @@ fn damaged_archive_fails_and_deletes() {
     // The job stays in the list until it is discarded.
     assert!(matches!(job(&e, &id).phase, JobPhase::Failed(_)));
     e.cancel_download(&id).unwrap();
+    e.wait_for_download_discards_for_tests();
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 }
 

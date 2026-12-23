@@ -28,7 +28,7 @@ use dhruva_download::range_reader::RangeReader;
 use dhruva_download::sources::{self, ArchiveKind, ListError, Pack, Source, SourceList};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Engine, EngineEvent, Inner, InstallPause, lock};
+use crate::engine::{Engine, EngineEvent, Inner, InstallPause, OpenHooks, lock};
 use crate::error::EngineError;
 use crate::import::{self, Record, margin_bytes};
 
@@ -61,6 +61,10 @@ const INSTALLING: &str = "Already installing";
 const INTERNAL_ERROR: &str = "Internal error";
 /// A job stopped inside its swap: the old edition was put back at start.
 const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
+/// Ending of a discarded job's folder (`.download-<id>.gone`) waiting to
+/// be deleted. It keeps the `.download-` prefix, so the catalog and the
+/// library list skip it, but it is never shown as a job again.
+const GONE_SUFFIX: &str = ".gone";
 /// "Check for updates" on a pack the source list no longer has.
 const NOT_LISTED: &str = "Not listed";
 /// The record source of a folder a download made starts with this.
@@ -335,6 +339,11 @@ pub(crate) struct Downloads {
     /// Work folders recovery at open left for the first scan thread to
     /// delete: each group in order, stopping at a folder that stays.
     later: Mutex<Vec<Vec<PathBuf>>>,
+    /// Test hook: `OpenHooks::before_download_discard`.
+    before_discard: Option<InstallPause>,
+    /// The threads that deal with discarded jobs' folders (finished ones
+    /// are dropped as new ones start).
+    discards: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Downloads {
@@ -349,8 +358,7 @@ impl Downloads {
         data_dir: &Path,
         free: fn(&Path) -> io::Result<u64>,
         local_http: bool,
-        before_commit: Option<InstallPause>,
-        commit_step: Option<CommitHook>,
+        hooks: &OpenHooks,
     ) -> Downloads {
         let mut jobs = Vec::new();
         let mut keep = Vec::new();
@@ -376,10 +384,12 @@ impl Downloads {
             sources_override: Mutex::new(None),
             list_url: Mutex::new(sources::REMOTE_URL.to_string()),
             panic_next: AtomicBool::new(false),
-            before_commit,
-            commit_step,
+            before_commit: hooks.before_download_commit.clone(),
+            commit_step: hooks.download_commit_step.clone(),
             metered: AtomicBool::new(false),
             later: Mutex::new(later),
+            before_discard: hooks.before_download_discard.clone(),
+            discards: Mutex::new(Vec::new()),
         }
     }
 
@@ -689,7 +699,16 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
         let Some(id) = name.to_str().and_then(|n| n.strip_prefix(DOWNLOAD_PREFIX)) else {
             continue;
         };
-        if !ent.file_type().is_ok_and(|t| t.is_dir()) || !part_ok(id) {
+        if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if let Some(id) = id.strip_suffix(GONE_SUFFIX) {
+            if part_ok(id) {
+                recover_gone(lib, id, &ent.path(), keep, later);
+            }
+            continue;
+        }
+        if !part_ok(id) {
             continue;
         }
         let dir = ent.path();
@@ -797,6 +816,38 @@ fn recover_commit(
     None
 }
 
+/// A discarded job's folder (`.download-<id>.gone`) whose delete a kill
+/// stopped. An old edition it left aside is renamed back first (as for a
+/// job); then the folder is deleted on the first scan thread, unless the
+/// old edition still needs it.
+fn recover_gone(
+    lib: &Path,
+    id: &str,
+    gone: &Path,
+    keep: &mut Vec<PathBuf>,
+    later: &mut Vec<Vec<PathBuf>>,
+) {
+    let file = fs::read(gone.join(JOB_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok());
+    let Some(f) = file else {
+        later.push(vec![gone.to_path_buf()]);
+        return;
+    };
+    if recover_commit(lib, id, gone, &f, keep, later) == Some(JobPhase::Done) {
+        // `later` has the old edition, then this folder.
+        return;
+    }
+    let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
+    let dest_missing =
+        !part_ok(&f.dest_name) || fs::symlink_metadata(lib.join(&f.dest_name)).is_err();
+    if fs::symlink_metadata(&replaced).is_ok() && dest_missing {
+        // Could not be put back: keep the record for the next start.
+        return;
+    }
+    later.push(vec![gone.to_path_buf()]);
+}
+
 /// The pack folder's record names job `id`: that job put it there.
 fn is_ours(dest: &Path, id: &str) -> bool {
     import::read_record(dest).and_then(|r| r.job).as_deref() == Some(id)
@@ -805,28 +856,33 @@ fn is_ours(dest: &Path, id: &str) -> bool {
 /// An old edition left at `.replaced-<id>` by a failed move: renamed back
 /// when its pack folder is missing, deleted when this job's edition is in
 /// place. Never called from `open` (the delete may be long).
-fn put_back_old(inner: &Inner, lib: &Path, dest_name: &str, id: &str) {
+///
+/// Returns false when the old edition still needs the job's record: it
+/// could not be put back or deleted (the next start tries again).
+fn put_back_old(inner: &Inner, lib: &Path, dest_name: &str, id: &str) -> bool {
     if !part_ok(dest_name) || dest_name.starts_with('.') {
-        return;
+        return true;
     }
     let dest = lib.join(dest_name);
     let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
     if fs::symlink_metadata(&replaced).is_err() {
-        return;
+        return true;
     }
-    let ours = inner.with_library_locked(|_| {
+    let (back, ours) = inner.with_library_locked(|_| {
         if fs::symlink_metadata(&dest).is_err() {
-            if fs::rename(&replaced, &dest).is_ok() {
+            let back = fs::rename(&replaced, &dest).is_ok();
+            if back {
                 sync_dir(lib);
             }
-            false
+            (back, false)
         } else {
-            is_ours(&dest, id)
+            (true, is_ours(&dest, id))
         }
     });
     if ours {
-        remove_dir(&replaced);
+        return remove_dir(&replaced);
     }
+    back
 }
 
 /// A sink that refuses to write more than `budget` bytes in all: the free
@@ -1182,18 +1238,73 @@ impl Engine {
                 .position(|j| j.id == job_id)
                 .ok_or(EngineError::NotFound)?;
             st.queue.retain(|q| q != job_id);
-            st.jobs.remove(i)
+            let mut gone = st.jobs.remove(i);
+            // One rename, so a restart never shows the job again.
+            let trash = gone
+                .lib
+                .join(format!("{DOWNLOAD_PREFIX}{}{GONE_SUFFIX}", gone.id));
+            if fs::rename(&gone.dir, &trash).is_ok() {
+                gone.dir = trash;
+            }
+            gone
         };
-        // Not the worker's job: no one else touches these folders.
-        if let Some(f) = &gone.file {
-            put_back_old(&self.inner, &gone.lib, &f.dest_name, &gone.id);
-        }
-        remove_dir(&gone.staging());
-        remove_dir(&gone.dir);
+        // Not the worker's job: no one else touches these folders. They
+        // may hold whole editions, so they are dealt with on a thread.
+        self.discard_folders(&gone);
         let mut view = gone.view();
         view.phase = JobPhase::Failed(CANCELLED.into());
         self.inner.emit(EngineEvent::Download(view));
         Ok(())
+    }
+
+    /// Deal with a discarded job's folders on a short background thread,
+    /// so the caller never waits on a big delete or on the library lock:
+    /// an old edition at `.replaced-<id>` goes back (or, when the job's
+    /// own edition is in place, is deleted), then staging goes, and the job
+    /// folder last. If the thread cannot start, the folders stay and the
+    /// next start deals with them.
+    fn discard_folders(&self, gone: &Job) {
+        let d = &self.inner.downloads;
+        let weak = Arc::downgrade(&self.inner);
+        let hook = d.before_discard.clone();
+        let lib = gone.lib.clone();
+        let id = gone.id.clone();
+        let dest_name = gone.file.as_ref().map(|f| f.dest_name.clone());
+        let staging = gone.staging();
+        let dir = gone.dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dhruva-download-discard".into())
+            .spawn(move || {
+                if let Some(h) = hook {
+                    h();
+                }
+                let replaced = lib.join(format!("{REPLACED_PREFIX}{id}"));
+                let old_done = match (&dest_name, weak.upgrade()) {
+                    (Some(n), Some(inner)) => put_back_old(&inner, &lib, n, &id),
+                    _ => fs::symlink_metadata(&replaced).is_err(),
+                };
+                remove_dir(&staging);
+                if old_done {
+                    remove_dir(&dir);
+                }
+            });
+        match spawned {
+            Ok(h) => {
+                let mut v = lock(&d.discards);
+                v.retain(|h| !h.is_finished());
+                v.push(h);
+            }
+            Err(e) => eprintln!("dhruva: cannot start a discard thread: {e}"),
+        }
+    }
+
+    /// Test hook: wait until every discard thread has ended.
+    #[doc(hidden)]
+    pub fn wait_for_download_discards_for_tests(&self) {
+        let v = std::mem::take(&mut *lock(&self.inner.downloads.discards));
+        for h in v {
+            let _ = h.join();
+        }
     }
 
     /// The app reports whether the network is metered (mobile data). Going
@@ -1727,6 +1838,8 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     // The first scan does not hold `rescan`; a commit must not race it.
     inner.wait_first_scan();
     // An old edition a failed try left aside goes back first.
+    // The worker is a background thread: a delete here holds up only the
+    // download queue, never a caller.
     put_back_old(inner, &run.lib, &f.dest_name, id);
     let dest = run.lib.join(&f.dest_name);
     let replaced = run.lib.join(format!("{REPLACED_PREFIX}{id}"));

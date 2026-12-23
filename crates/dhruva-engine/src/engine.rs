@@ -511,6 +511,10 @@ pub struct OpenHooks {
     /// as a kill at that point would.
     #[doc(hidden)]
     pub download_commit_step: Option<crate::downloads::CommitHook>,
+    /// Called on the background thread that deals with a discarded job's
+    /// folders, before it touches them.
+    #[doc(hidden)]
+    pub before_download_discard: Option<InstallPause>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -2013,8 +2017,7 @@ impl Engine {
             &cfg.data_dir,
             cfg.free_bytes_for_tests.unwrap_or(import::free_bytes),
             cfg.download_http_for_tests,
-            hooks.before_download_commit.clone(),
-            hooks.download_commit_step.clone(),
+            &hooks,
         ));
         let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.
