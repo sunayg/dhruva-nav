@@ -42,7 +42,7 @@ the engine's existing draw-list format and painters, Flutter 3.50.3 and
   - tap targets are ≥ 40 px (≥ 48 px in Comfortable);
   - Night has no white;
   - safety strips, the SIMULATOR banner and the alarm screen are never covered.
-- **Create the `dhruva-weather` repo locally only**, at `~/code/dhruva-weather`, with no GitHub remote. Creating the GitHub repo and pushing wait for the user.
+- **The `dhruva-weather` repo** is at `~/code/dhruva-weather`, with its GitHub remote at `sunayg/dhruva-weather` (public, made 2026-12-23). Work there goes on branches, with PRs into `main`, as in dhruva-nav.
 - **Nothing a plugin does can delay an alarm.**
   - Field store and renderer work runs on the engine's plugin worker pool.
   - It never runs under the `core` lock.
@@ -522,7 +522,7 @@ The SDK and test kit are pinned to the git commit of the Part B branch (spec §7
 
 ## Build ledger (Part A, 2026-12-22/23)
 
-Small decisions taken while building, in `~/code/dhruva-weather` (local, no remote).
+Small decisions taken while building, in `~/code/dhruva-weather` (Part A was built locally; the repo went to GitHub on 2026-12-23).
 
 - **A2:** `RawMessage` gained `index`. `quantity()` ignores the level; A6 filters wind to 10 m.
 - **A3:** no `wgrib2` here. Values are checked by hand calculation and, from A4 on, against GDAL (`gdallocationinfo`, installed) as an independent decoder.
