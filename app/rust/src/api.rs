@@ -15,7 +15,7 @@ use dhruva_engine::{
     DataStoreError, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
     GroupNotice, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
     ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
-    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, Waypoint,
+    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -1472,6 +1472,8 @@ pub enum ChartHereStateDto {
     OnlyChartHere,
     NotDrawnAtThisZoom,
     OffThisSession,
+    /// An overlay pack switched off (saved).
+    OverlayOff,
     HiddenInSettings,
 }
 
@@ -1490,8 +1492,50 @@ impl From<ChartHere> for ChartHereDto {
                 ChartHereState::OnlyChartHere => ChartHereStateDto::OnlyChartHere,
                 ChartHereState::NotDrawnAtThisZoom => ChartHereStateDto::NotDrawnAtThisZoom,
                 ChartHereState::OffThisSession => ChartHereStateDto::OffThisSession,
+                ChartHereState::OverlayOff => ChartHereStateDto::OverlayOff,
                 ChartHereState::HiddenInSettings => ChartHereStateDto::HiddenInSettings,
             },
+        }
+    }
+}
+
+/// Why the map may show no chart at a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewCoverageKind {
+    /// A chart or overlay pack that is on draws there.
+    Shown,
+    /// Charts cover the point but draw only from `zoom` in.
+    ZoomIn,
+    /// Only overlay packs that are switched off cover the point.
+    OverlaysOff,
+    /// No chart of the active group covers the point.
+    Nothing,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewCoverageDto {
+    pub kind: ViewCoverageKind,
+    /// For `ZoomIn`: the first zoom a chart draws at; else 0.
+    pub zoom: u8,
+    /// For `OverlaysOff`: the packs, for "Show them"; else empty.
+    pub overlay_paths: Vec<String>,
+}
+
+impl From<ViewCoverage> for ViewCoverageDto {
+    fn from(v: ViewCoverage) -> Self {
+        let (kind, zoom, paths) = match v {
+            ViewCoverage::Shown => (ViewCoverageKind::Shown, 0, Vec::new()),
+            ViewCoverage::ZoomIn(z) => (ViewCoverageKind::ZoomIn, z, Vec::new()),
+            ViewCoverage::OverlaysOff(p) => (ViewCoverageKind::OverlaysOff, 0, p),
+            ViewCoverage::Nothing => (ViewCoverageKind::Nothing, 0, Vec::new()),
+        };
+        ViewCoverageDto {
+            kind,
+            zoom,
+            overlay_paths: paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
         }
     }
 }
@@ -1794,9 +1838,9 @@ impl DhruvaEngine {
         self.engine.take_group_notice().map(Into::into)
     }
 
-    /// Switch a chart on or off until the app closes. `lat`/`lon` is the
-    /// map centre.
-    #[frb(sync)]
+    /// Switch a chart on or off until the app closes; an overlay pack's
+    /// switch is saved. `lat`/`lon` is the map centre. Not sync: saving an
+    /// overlay switch writes the data file.
     pub fn set_chart_on(
         &self,
         path: String,
@@ -1877,6 +1921,18 @@ impl DhruvaEngine {
     /// covering the point; an unknown id covers nothing.
     pub fn group_covers(&self, id: Option<String>, lat: f64, lon: f64) -> bool {
         self.engine.group_covers(id.as_deref(), LatLon { lat, lon })
+    }
+
+    /// Why the map may show no chart at the point, at tile zoom `z`, in the
+    /// active group.
+    pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
+        self.engine.view_coverage(LatLon { lat, lon }, z).into()
+    }
+
+    /// Switch these overlay packs on, saved ("Show them").
+    pub fn show_overlay_packs(&self, paths: Vec<String>) -> Result<(), BridgeError> {
+        let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+        Ok(self.engine.show_overlay_packs(&paths)?)
     }
 
     // Position.
@@ -3055,10 +3111,6 @@ mod tests {
         call!("list_auto_chart_groups", e.list_auto_chart_groups());
         call!("auto_chart_groups_on", e.auto_chart_groups_on());
         call!("take_group_notice", e.take_group_notice());
-        call!(
-            "set_chart_on",
-            e.set_chart_on("/no/such/chart".into(), true, 10.0, 20.0)
-        );
         call!("switch_all_back_on", e.switch_all_back_on());
         call!("any_chart_switched", e.any_chart_switched());
         call!(

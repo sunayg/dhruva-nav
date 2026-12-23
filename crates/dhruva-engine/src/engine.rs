@@ -297,6 +297,9 @@ const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
 const KEY_DETAIL: &str = "chart_detail";
 const KEY_HIDDEN: &str = "hidden_charts";
+/// Overlay packs (`type=overlay`) the user switched off, as a JSON list of
+/// paths. Every other overlay pack shows.
+const KEY_OVERLAYS_OFF: &str = "overlay_packs_off";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
@@ -622,7 +625,23 @@ pub enum ChartHereState {
     OnlyChartHere,
     NotDrawnAtThisZoom,
     OffThisSession,
+    /// An overlay pack switched off: saved, so it stays off after a restart.
+    OverlayOff,
     HiddenInSettings,
+}
+
+/// Why the map may show no chart at a point: see [`Engine::view_coverage`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewCoverage {
+    /// A chart or an overlay pack that is on draws there at this zoom.
+    Shown,
+    /// Charts that are on cover the point, but draw only from this zoom in.
+    ZoomIn(u8),
+    /// Only overlay packs that are switched off cover the point (in path
+    /// order).
+    OverlaysOff(Vec<PathBuf>),
+    /// No chart of the active group covers the point.
+    Nothing,
 }
 
 struct Charts {
@@ -676,9 +695,10 @@ struct Charts {
     /// Charts and normal packs switched off until the app closes. Never
     /// saved. Bounded by the catalog (pruned on install).
     session_off: HashSet<PathBuf>,
-    /// Overlay packs switched on until the app closes: every overlay pack
-    /// starts off. Never saved. Bounded by the catalog.
-    overlay_on: HashSet<PathBuf>,
+    /// Overlay packs the user switched off, as saved (`KEY_OVERLAYS_OFF`).
+    /// Every other overlay pack shows. Kept for paths not in the catalog
+    /// (a card pulled), like `hidden`; bounded by what the user switched.
+    overlay_off: HashSet<PathBuf>,
     /// The quilts "Charts here" picks with: only the charts hidden in
     /// Settings and the failed ones are out (not the ones switched off for
     /// the session, nor the overlay packs that are off). These are the
@@ -719,14 +739,14 @@ type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
 
 impl Charts {
     /// Charts the drawing leaves out: hidden in Settings, failed to load,
-    /// switched off for the session, and overlay packs not switched on.
+    /// switched off for the session, and overlay packs switched off.
     fn effective_hidden(&self, overlays: &HashSet<PathBuf>) -> HashSet<PathBuf> {
         let mut h: HashSet<PathBuf> = self.hidden.union(&self.failed_cells).cloned().collect();
         h.extend(self.session_off.iter().cloned());
         h.extend(
             overlays
                 .iter()
-                .filter(|p| !self.overlay_on.contains(*p))
+                .filter(|p| self.overlay_off.contains(*p))
                 .cloned(),
         );
         h
@@ -762,7 +782,7 @@ impl Charts {
             Arc::new(self.catalog.quilt(settings(hidden)))
         };
         // Its overlay quilt hides everything else, and the overlay packs off.
-        self.listing_overlay_quilt = if overlays.iter().all(|p| self.overlay_on.contains(p)) {
+        self.listing_overlay_quilt = if overlays.iter().all(|p| !self.overlay_off.contains(p)) {
             renderer.overlay_quilt()
         } else {
             let hidden = settings_hidden.union(&others).cloned().collect();
@@ -902,7 +922,6 @@ impl Charts {
             .map(|c| c.path.clone())
             .collect();
         self.session_off.retain(|p| known.contains(p));
-        self.overlay_on.retain(|p| known.contains(p));
         self.cm93_bad.clear();
         self.scanned = true;
         self.rebuild_auto();
@@ -1054,7 +1073,7 @@ struct HereSnapshot {
     hidden: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
-    overlay_on: HashSet<PathBuf>,
+    overlay_off: HashSet<PathBuf>,
     overlays: HashSet<PathBuf>,
     only_here: Option<PathBuf>,
 }
@@ -1737,6 +1756,7 @@ impl Engine {
         let catalog = Arc::new(Catalog::default());
         let detail = 0;
         let hidden: HashSet<PathBuf> = HashSet::new();
+        let overlay_off: HashSet<PathBuf> = HashSet::new();
         let auto_on = true;
         let group: Option<ChartGroup> = None;
         let s52_restore_error: Option<String> = None;
@@ -1854,7 +1874,7 @@ impl Engine {
                 vectors: DrawListCache::new(DRAW_LIST_CACHE_BYTES),
                 failed_cells: HashSet::new(),
                 session_off: HashSet::new(),
-                overlay_on: HashSet::new(),
+                overlay_off,
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
                 cm93_bad: HashMap::new(),
@@ -2891,9 +2911,9 @@ impl Engine {
     }
 
     /// Whether any chart (other than a base map) of group `id` (all charts
-    /// for `None`) that is not hidden or switched off, and not an overlay
-    /// pack, has bounds containing `at`. An unknown
-    /// id covers nothing.
+    /// for `None`) that is not hidden or switched off has bounds containing
+    /// `at`. An overlay pack that is on counts: many tools mark full maps
+    /// `type=overlay`. An unknown id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
             Some(id) if auto_group_ids::is_auto(id) => {
@@ -2914,10 +2934,7 @@ impl Engine {
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
-            let mut hidden = c.effective_hidden(&overlays);
-            // A see-through overlay is not a chart: it never covers.
-            hidden.extend(overlays);
-            (c.catalog.clone(), hidden)
+            (c.catalog.clone(), c.effective_hidden(&overlays))
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap
@@ -2929,8 +2946,11 @@ impl Engine {
         })
     }
 
-    /// Switch a chart or pack on or off until the app closes (never
-    /// saved). Overlay packs start off; switching one on shows it.
+    /// Switch a chart or pack on or off. Charts and normal packs are
+    /// switched until the app closes (never saved). Overlay packs
+    /// (`type=overlay`) show unless switched off, and switching one is
+    /// saved (see [`Engine::show_overlay_packs`]); a store error is
+    /// returned and nothing changes.
     /// `centre` is the middle of the map: the last chart that is on and
     /// covers it cannot be switched off (`InvalidInput("only chart here")`,
     /// so the group never leaves the map empty). That rule does not apply
@@ -2952,31 +2972,158 @@ impl Engine {
                 )));
             }
             let (overlays, _) = c.catalog.split_overlay_paths();
-            let changed = if overlays.contains(&path) {
-                if on {
-                    c.overlay_on.insert(path)
+            if !overlays.contains(&path) {
+                let changed = if on {
+                    c.session_off.remove(&path)
+                } else if c.session_off.contains(&path) {
+                    false
                 } else {
-                    c.overlay_on.remove(&path)
+                    let here = c.on_at(centre, &overlays);
+                    if here.len() == 1 && here[0] == path {
+                        return Err(EngineError::InvalidInput("only chart here".into()));
+                    }
+                    c.session_off.insert(path)
+                };
+                // Nothing changed: nothing to redraw, nobody to tell.
+                if !changed {
+                    return Ok(());
                 }
-            } else if on {
-                c.session_off.remove(&path)
-            } else if c.session_off.contains(&path) {
-                false
-            } else {
-                let here = c.on_at(centre, &overlays);
-                if here.len() == 1 && here[0] == path {
-                    return Err(EngineError::InvalidInput("only chart here".into()));
-                }
-                c.session_off.insert(path)
-            };
-            // Nothing changed: nothing to redraw, nobody to tell.
-            if !changed {
+                c.rebuild();
+                drop(c);
+                self.inner.emit(EngineEvent::ChartsChanged);
                 return Ok(());
             }
+        }
+        self.save_overlays_off(&[path], !on)
+    }
+
+    /// Switch overlay packs `paths` on and save it, in one write: the
+    /// "Show them" of an empty map (see [`Engine::view_coverage`]). A path
+    /// that is not an overlay pack is `InvalidInput`, and nothing changes;
+    /// so does a store error.
+    pub fn show_overlay_packs(&self, paths: &[PathBuf]) -> Result<()> {
+        let paths: Vec<PathBuf> = paths.iter().map(|p| normalise(p)).collect();
+        {
+            let c = lock(&self.inner.charts);
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            if let Some(p) = paths.iter().find(|p| !overlays.contains(*p)) {
+                return Err(EngineError::InvalidInput(format!(
+                    "{} is not an overlay pack",
+                    p.display()
+                )));
+            }
+        }
+        self.save_overlays_off(&paths, false)
+    }
+
+    /// Mark overlay packs `paths` off (`off`) or on, save the list, then
+    /// redraw. Nothing is sent or redrawn when nothing changes, and nothing
+    /// changes when the save fails.
+    fn save_overlays_off(&self, paths: &[PathBuf], off: bool) -> Result<()> {
+        // `data` before `charts`, as every setter: the saved list and the
+        // one in use stay the same.
+        let mut data = lock_data(&self.inner.data);
+        let mut set = lock(&self.inner.charts).overlay_off.clone();
+        let mut changed = false;
+        for p in paths {
+            changed |= if off {
+                set.insert(p.clone())
+            } else {
+                set.remove(p)
+            };
+        }
+        if !changed {
+            return Ok(());
+        }
+        let mut list: Vec<&PathBuf> = set.iter().collect();
+        list.sort();
+        let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_OVERLAYS_OFF, &json)?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.overlay_off = set;
             c.rebuild();
         }
+        drop(data);
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
+    }
+
+    /// Why the map may show no chart at `at`, zoom `z`, in the active
+    /// group. Base maps do not count. [`ViewCoverage::Shown`] when a chart
+    /// or overlay pack that is on draws there; [`ViewCoverage::ZoomIn`]
+    /// with the first zoom it draws at, when charts that are on cover the
+    /// point but none draws at `z` (a pack is not drawn far out of its own
+    /// zoom levels); [`ViewCoverage::OverlaysOff`] when only overlay packs
+    /// switched off cover it (not those hidden in Settings or failed); else
+    /// [`ViewCoverage::Nothing`].
+    pub fn view_coverage(&self, at: LatLon, z: u8) -> ViewCoverage {
+        let z = z.min(MAX_ZOOM);
+        let (catalog, quilts, on_here, mut off_here) = {
+            let c = lock(&self.inner.charts);
+            let (overlays, _) = c.catalog.split_overlay_paths();
+            let hidden = c.effective_hidden(&overlays);
+            let mut on_here = false;
+            let mut off_here = Vec::new();
+            for i in c.catalog.charts() {
+                if i.kind == ChartKind::Basemap
+                    || !i.bounds.contains(at)
+                    || !c
+                        .group
+                        .as_ref()
+                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+                {
+                    continue;
+                }
+                if !hidden.contains(&i.path) {
+                    on_here = true;
+                } else if overlays.contains(&i.path)
+                    && c.overlay_off.contains(&i.path)
+                    && !c.hidden.contains(&i.path)
+                    && !c.failed_cells.contains(&i.path)
+                {
+                    off_here.push(i.path.clone());
+                }
+            }
+            (
+                c.catalog.clone(),
+                [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
+                on_here,
+                off_here,
+            )
+        };
+        if !on_here {
+            off_here.sort();
+            return if off_here.is_empty() {
+                ViewCoverage::Nothing
+            } else {
+                ViewCoverage::OverlaysOff(off_here)
+            };
+        }
+        // What the renderer would draw in the tile holding the point.
+        let drawn_at = |z: u8| {
+            let (px, py) = lonlat_to_world_px(at, z);
+            let last = (1u64 << z) - 1;
+            let cell = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last) as u32;
+            let tile = TileId {
+                z,
+                x: cell(px),
+                y: cell(py),
+            };
+            quilts.iter().any(|q| {
+                catalog
+                    .charts_for(tile, q)
+                    .iter()
+                    .any(|c| c.info().kind != ChartKind::Basemap)
+            })
+        };
+        if drawn_at(z) {
+            return ViewCoverage::Shown;
+        }
+        // Not drawn closer in either (only coarser): nothing to advise.
+        (z + 1..=MAX_ZOOM)
+            .find(|&n| drawn_at(n))
+            .map_or(ViewCoverage::Shown, ViewCoverage::ZoomIn)
     }
 
     // CM93 offsets.
@@ -3087,7 +3234,7 @@ impl Engine {
     }
 
     /// Switch every chart and pack that was switched off for the session
-    /// back on. Overlay packs stay as they are.
+    /// back on. Overlay packs stay as they are (their switch is saved).
     pub fn switch_all_back_on(&self) {
         {
             let mut c = lock(&self.inner.charts);
@@ -3101,7 +3248,7 @@ impl Engine {
     }
 
     /// Whether any chart or pack is switched off for the session. Overlay
-    /// packs (which start off), and charts hidden in Settings or failed to
+    /// packs (whose switch is saved), and charts hidden in Settings or failed to
     /// load (which "Switch all back on" would not bring back), do not count.
     pub fn any_chart_switched(&self) -> bool {
         let c = lock(&self.inner.charts);
@@ -3133,7 +3280,7 @@ impl Engine {
                     hidden: c.hidden.clone(),
                     failed: c.failed_cells.clone(),
                     off: c.session_off.clone(),
-                    overlay_on: c.overlay_on.clone(),
+                    overlay_off: c.overlay_off.clone(),
                     overlays,
                     only_here,
                 },
@@ -3180,11 +3327,11 @@ impl Engine {
             })
             .map(|i| {
                 let p = &i.path;
-                let off = snap.off.contains(p)
-                    || (snap.overlays.contains(p) && !snap.overlay_on.contains(p));
                 let state = if snap.hidden.contains(p) {
                     ChartHereState::HiddenInSettings
-                } else if off {
+                } else if snap.overlays.contains(p) && snap.overlay_off.contains(p) {
+                    ChartHereState::OverlayOff
+                } else if snap.off.contains(p) {
                     ChartHereState::OffThisSession
                 } else if snap.only_here.as_ref() == Some(p) {
                     ChartHereState::OnlyChartHere
@@ -4536,6 +4683,7 @@ struct MainSettings {
     dirs: Option<Vec<PathBuf>>,
     detail: i8,
     hidden: HashSet<PathBuf>,
+    overlay_off: HashSet<PathBuf>,
     auto_on: bool,
     group: Option<ChartGroup>,
     s52: S52Settings,
@@ -4589,6 +4737,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
+                HashSet::new()
+            }),
+        None => HashSet::new(),
+    };
+    let overlay_off: HashSet<PathBuf> = match get(KEY_OVERLAYS_OFF) {
+        Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
+            .map(|v| v.iter().map(|p| normalise(p)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: stored overlay switches are unreadable ({e}): {json}");
                 HashSet::new()
             }),
         None => HashSet::new(),
@@ -4657,6 +4814,7 @@ fn read_main_settings(store: &Store) -> MainSettings {
         dirs,
         detail,
         hidden,
+        overlay_off,
         auto_on,
         group,
         s52,
@@ -4763,6 +4921,7 @@ impl Inner {
             let mut c = lock(&self.charts);
             c.detail = settings.detail;
             c.hidden = settings.hidden;
+            c.overlay_off = settings.overlay_off;
             c.auto_on = settings.auto_on;
             c.group = settings.group;
             c.s52 = settings.s52;

@@ -437,16 +437,22 @@ My calls (2026-12-21, after the layer order changed; each can be undone):
   in more than 4 times past its scale, so vector charts show through
   (`gui/src/gl_chart_canvas.cpp:4565-4574`). The charts are already on
   top here, so the cut would only drop to the base map in a chart's gaps.
-- **`type=overlay` packs go on top of the official charts and start off**
-  (decided by the user, 2026-12-21). They are see-through by design, so
+- **`type=overlay` packs go on top of the official charts** (decided by
+  the user, 2026-12-21). They started off until issue #83 (2026-12-23):
+  many export tools write `type=overlay` into full maps, so a folder of
+  them showed nothing. Now they show, and switching one off is saved. They are see-through by design, so
   drawn on top they add marks without hiding the chart. Within the
   overlay packs the most detailed is drawn last, on top, as in OpenCPN
   (`gui/src/gl_chart_canvas.cpp:4674-4683`). Normal packs are drawn coarse
   to fine as well, under the charts.
-- An overlay pack's switch is in "Charts here", like any chart, and lasts
-  until the app closes. At each start it is off again. (My call: the
-  group button's mark means "some charts switched off"; an overlay pack
-  that is off, or switched on, does not set it.)
+- An overlay pack's switch is in "Charts here", like any chart. It is
+  saved (`overlay_packs_off`), so a pack switched off stays off after a
+  restart, and every other one shows (issue #83). (My call: the group
+  button's mark means "some charts switched off this session"; an
+  overlay pack's saved switch does not set it.)
+- After a group switch, an empty map says why: only switched-off overlay
+  packs here (with "Show them"), charts that draw only closer in ("zoom
+  in"), or no chart here (issue #83).
 - Overlay packs are picked on their own: they never limit or cut another
   chart's range, and normal charts never limit them. (My call: a
   see-through layer must not change which charts are drawn.)
@@ -564,7 +570,7 @@ Rust, `dhruva-charts`:
   - with vectors painted (`render_tile_with_vectors`), an ENC pixel hides
     a pack pixel;
   - the most detailed pack is drawn last among packs;
-  - every normal pack starts on; every overlay pack starts off;
+  - every pack starts on; an overlay pack switched off stays off;
   - an overlay pack is not in the chart tile; it is in the overlay tile,
     which is transparent where it has no data and "no tile" where no
     overlay pack is picked; with vectors painted, an overlay pixel is
@@ -658,7 +664,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
     packs; CM93 when it comes; the base map. "Official charts on top."
     This differs from OpenCPN and keeps ruling R22.
 12. `type=overlay` packs (see-through, like OpenSeaMap seamarks) go on top
-    of the official charts, and start off at each start.
+    of the official charts. Since #83 they start on and their switch is
+    saved.
 
 ## Review
 

@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, PositionFix, SimConfig, ViewArea,
+    FixSource, PositionFix, SimConfig, ViewArea, ViewCoverage,
 };
 use tempfile::TempDir;
 
@@ -2079,42 +2079,46 @@ mod groups {
     }
 
     #[test]
-    fn overlay_pack_off_at_start_then_on() {
+    fn overlay_pack_on_at_start_and_switch_off_is_saved() {
         let f = fixture();
         make_overlay(&f.b);
         let po = f.b.join("pack.mbtiles");
         let e = open_fx(&f);
-        assert!(!e.overlay_packs_on());
-        assert!(
+        // A pack the user added shows: drawn over the charts.
+        assert!(e.overlay_packs_on());
+        let overlay_px = |e: &Engine| {
             e.render_overlay_tile(0, 0, 0, ColourMode::Day)
                 .unwrap()
-                .is_none()
-        );
-        // The chart tile has only A; the overlay is listed, off.
+                .map(|t| {
+                    image::load_from_memory(&t)
+                        .unwrap()
+                        .to_rgba8()
+                        .get_pixel(128, 128)
+                        .0
+                })
+        };
+        assert_eq!(overlay_px(&e), Some(GREEN));
+        // The chart tile has only A.
         assert_eq!(centre_pixel(&e), RED);
-        let listed = e.charts_here(view_at(here(), 0));
-        let o = listed.iter().find(|c| c.info.path == po).unwrap();
-        assert_eq!(o.state, ChartHereState::OffThisSession);
-        e.set_chart_on(&po, true, here()).unwrap();
-        assert!(e.overlay_packs_on());
-        let tile = e
-            .render_overlay_tile(0, 0, 0, ColourMode::Day)
-            .unwrap()
-            .expect("an overlay tile");
-        let img = image::load_from_memory(&tile).unwrap().to_rgba8();
-        assert_eq!(img.get_pixel(128, 128).0, GREEN);
-        // Still not in the chart tile.
-        assert_eq!(centre_pixel(&e), RED);
-        // "Switch all back on" leaves overlays alone, and an overlay is not
-        // a switched-off chart.
-        assert!(!e.any_chart_switched());
-        e.switch_all_back_on();
-        assert!(e.overlay_packs_on());
-        assert!(!e.any_chart_switched());
-        // Off again.
+        let state = |e: &Engine| {
+            e.charts_here(view_at(here(), 0))
+                .into_iter()
+                .find(|c| c.info.path == po)
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(&e), ChartHereState::On);
+        // Switched off: not drawn, listed as off, and saved.
         e.set_chart_on(&po, false, here()).unwrap();
         assert!(!e.overlay_packs_on());
+        assert_eq!(overlay_px(&e), None);
+        assert_eq!(state(&e), ChartHereState::OverlayOff);
+        // Not a Settings hide, and not a session switch.
+        assert!(e.hidden_charts().is_empty());
         assert!(!e.any_chart_switched());
+        // "Switch all back on" is for session switches: overlays stay.
+        e.switch_all_back_on();
+        assert!(!e.overlay_packs_on());
         // An overlay is not a chart under the centre: with it on, A is
         // still the only chart here and cannot go off.
         e.set_chart_on(&po, true, here()).unwrap();
@@ -2123,10 +2127,58 @@ mod groups {
             e.set_chart_on(&pa, false, here()),
             Err(EngineError::InvalidInput(_))
         ));
-        // After a restart it is off again.
+        // Off, then a restart: still off.
+        e.set_chart_on(&po, false, here()).unwrap();
         drop(e);
         let e = open_fx(&f);
         assert!(!e.overlay_packs_on());
+        assert_eq!(state(&e), ChartHereState::OverlayOff);
+        // On again, then a restart: on.
+        e.set_chart_on(&po, true, here()).unwrap();
+        drop(e);
+        let e = open_fx(&f);
+        assert!(e.overlay_packs_on());
+        assert_eq!(overlay_px(&e), Some(GREEN));
+    }
+
+    #[test]
+    fn overlay_switch_that_cannot_be_saved_changes_nothing() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let po = f.b.join("pack.mbtiles");
+        let e = open_fx(&f);
+        let rx = e.subscribe();
+        e.fail_store_writes(true);
+        assert!(e.set_chart_on(&po, false, here()).is_err());
+        assert!(e.overlay_packs_on(), "switched off though not saved");
+        assert!(drain(&rx).is_empty());
+        e.fail_store_writes(false);
+        e.set_chart_on(&po, false, here()).unwrap();
+        e.fail_store_writes(true);
+        assert!(e.show_overlay_packs(std::slice::from_ref(&po)).is_err());
+        assert!(!e.overlay_packs_on(), "shown though not saved");
+    }
+
+    #[test]
+    fn unreadable_saved_overlay_switch_falls_back_to_on() {
+        let f = fixture();
+        make_overlay(&f.b);
+        {
+            let e = open_fx(&f);
+            e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
+                .unwrap();
+        }
+        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
+        let n = db
+            .execute(
+                "UPDATE settings SET value = 'not json' WHERE key = 'overlay_packs_off'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(n, 1, "the switch is saved as overlay_packs_off");
+        drop(db);
+        let e = open_fx(&f);
+        assert!(e.overlay_packs_on());
     }
 
     #[test]
@@ -2158,18 +2210,189 @@ mod groups {
     }
 
     #[test]
-    fn group_covers_ignores_overlay_packs() {
+    fn group_covers_counts_overlay_packs_that_are_on() {
         let f = fixture();
         make_overlay(&f.b);
         let e = open_fx(&f);
         let po = f.b.join("pack.mbtiles");
         e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
-        e.set_chart_on(&po, true, here()).unwrap();
-        assert!(e.overlay_packs_on());
-        // The group holds only a see-through overlay: it covers nothing.
+        // The group holds only an overlay pack, and it shows.
+        assert!(e.group_covers(Some("gb"), here()));
+        e.set_chart_on(&po, false, here()).unwrap();
         assert!(!e.group_covers(Some("gb"), here()));
         // All charts still has the normal pack.
         assert!(e.group_covers(None, here()));
+    }
+
+    // Why the map is empty (`view_coverage`).
+
+    #[test]
+    fn view_coverage_shown_nothing_and_overlays_off() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let e = open_fx(&f);
+        let po = f.b.join("pack.mbtiles");
+        e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
+        e.set_active_chart_group(Some("gb")).unwrap();
+        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+        assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
+        e.set_chart_on(&po, false, here()).unwrap();
+        assert_eq!(
+            e.view_coverage(here(), 0),
+            ViewCoverage::OverlaysOff(vec![po.clone()])
+        );
+        assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
+        // Hidden in Settings is a choice "Show them" does not undo.
+        e.set_chart_hidden(&po, true).unwrap();
+        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Nothing);
+        e.set_chart_hidden(&po, false).unwrap();
+        // "Show them": one change, saved.
+        let rx = e.subscribe();
+        e.show_overlay_packs(std::slice::from_ref(&po)).unwrap();
+        assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
+        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+        e.show_overlay_packs(std::slice::from_ref(&po)).unwrap();
+        assert!(drain(&rx).is_empty(), "nothing changed, nothing sent");
+        drop(e);
+        let e = open_fx(&f);
+        assert!(e.overlay_packs_on());
+        // An unknown path is refused, and nothing changes.
+        e.set_chart_on(&po, false, here()).unwrap();
+        let bad = f.dir.path().join("nope.mbtiles");
+        assert!(matches!(
+            e.show_overlay_packs(&[po.clone(), bad]),
+            Err(EngineError::InvalidInput(_))
+        ));
+        assert!(!e.overlay_packs_on());
+        // A chart that is not an overlay pack is refused too.
+        assert!(matches!(
+            e.show_overlay_packs(&[f.a.join("pack.mbtiles")]),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn view_coverage_with_charts_on_and_overlays_off_is_shown() {
+        let f = fixture();
+        make_overlay(&f.b);
+        let e = open_fx(&f);
+        e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
+            .unwrap();
+        // All charts: A is on and draws, so the screen is not empty.
+        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+    }
+
+    /// A pack with tiles at zoom 16 only, of one colour, around `at`:
+    /// the shape many export tools write.
+    fn single_zoom_pack(path: &Path, at: LatLon, colour: [u8; 4], overlay: bool) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE metadata (name TEXT, value TEXT);
+             CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+             INSERT INTO metadata VALUES ('minzoom', '16');
+             INSERT INTO metadata VALUES ('maxzoom', '16');
+             INSERT INTO metadata VALUES ('format', 'png');",
+        )
+        .unwrap();
+        if overlay {
+            db.execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
+                .unwrap();
+        }
+        let (px, py) = dhruva_core::lonlat_to_world_px(at, 16);
+        let (cx, cy) = ((px / 256.0) as u32, (py / 256.0) as u32);
+        // 3 x 3 tiles around the point.
+        let tb = |x, y| dhruva_core::tile_bounds(dhruva_core::TileId { z: 16, x, y });
+        let (nw, se) = (tb(cx - 1, cy - 1), tb(cx + 1, cy + 1));
+        db.execute(
+            "INSERT INTO metadata VALUES ('bounds', ?1)",
+            params![format!("{},{},{},{}", nw.west, se.south, se.east, nw.north)],
+        )
+        .unwrap();
+        let mut png = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(256, 256, Rgba(colour))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        for x in cx - 1..=cx + 1 {
+            for y in cy - 1..=cy + 1 {
+                let row = (1u32 << 16) - 1 - y;
+                db.execute(
+                    "INSERT INTO tiles VALUES (16, ?1, ?2, ?3)",
+                    params![x, row, png],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    /// The tile holding `at` at zoom `z`.
+    fn tile_at(at: LatLon, z: u8) -> (u32, u32) {
+        let (px, py) = dhruva_core::lonlat_to_world_px(at, z);
+        ((px / 256.0) as u32, (py / 256.0) as u32)
+    }
+
+    #[test]
+    fn single_zoom_overlay_pack_shows_a_few_levels_out_then_says_zoom_in() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        let at = LatLon {
+            lat: 12.3456,
+            lon: -45.6789,
+        };
+        let path = charts.join("sat").join("z16.mbtiles");
+        single_zoom_pack(&path, at, GREEN, true);
+        let e = open(config(dir.path(), &clock));
+        assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
+        // Drawn at its own zoom and down to four levels out.
+        for z in [16u8, 14, 12] {
+            let (x, y) = tile_at(at, z);
+            let tile = e
+                .render_overlay_tile(z, x, y, ColourMode::Day)
+                .unwrap()
+                .unwrap_or_else(|| panic!("no overlay tile at zoom {z}"));
+            let img = image::load_from_memory(&tile).unwrap().to_rgba8();
+            let (px, py) = dhruva_core::lonlat_to_world_px(at, z);
+            let p = img.get_pixel((px % 256.0) as u32, (py % 256.0) as u32).0;
+            assert_eq!(p, GREEN, "zoom {z}");
+            assert_eq!(e.view_coverage(at, z), ViewCoverage::Shown, "zoom {z}");
+        }
+        // Further out it keeps its limit, and the empty map says to zoom in.
+        let (x, y) = tile_at(at, 11);
+        assert!(
+            e.render_overlay_tile(11, x, y, ColourMode::Day)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(e.view_coverage(at, 11), ViewCoverage::ZoomIn(12));
+        assert_eq!(e.view_coverage(at, 3), ViewCoverage::ZoomIn(12));
+        // Switched off, the reason is the switch, at any zoom.
+        e.set_chart_on(&path, false, at).unwrap();
+        assert_eq!(
+            e.view_coverage(at, 11),
+            ViewCoverage::OverlaysOff(vec![path.clone()])
+        );
+        assert_eq!(
+            e.view_coverage(at, 16),
+            ViewCoverage::OverlaysOff(vec![path.clone()])
+        );
+    }
+
+    #[test]
+    fn single_zoom_base_pack_says_zoom_in_too() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let charts = dir.path().join("charts");
+        let at = LatLon {
+            lat: -33.21,
+            lon: 151.43,
+        };
+        single_zoom_pack(&charts.join("z16.mbtiles"), at, RED, false);
+        let e = open(config(dir.path(), &clock));
+        assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
+        assert_eq!(e.view_coverage(at, 12), ViewCoverage::Shown);
+        assert_eq!(e.view_coverage(at, 8), ViewCoverage::ZoomIn(12));
     }
 
     #[test]
@@ -2196,17 +2419,17 @@ mod groups {
         // Already on / nothing off.
         e.set_chart_on(&pa, true, here()).unwrap();
         e.switch_all_back_on();
-        // The overlay pack is already off.
-        e.set_chart_on(&po, false, here()).unwrap();
+        // The overlay pack is already on.
+        e.set_chart_on(&po, true, here()).unwrap();
         assert!(drain(&rx).is_empty());
         // A real change sends one, repeating it sends none.
         e.set_chart_on(&pa, false, nowhere()).unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
         e.set_chart_on(&pa, false, nowhere()).unwrap();
         assert!(drain(&rx).is_empty());
-        e.set_chart_on(&po, true, here()).unwrap();
+        e.set_chart_on(&po, false, here()).unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-        e.set_chart_on(&po, true, here()).unwrap();
+        e.set_chart_on(&po, false, here()).unwrap();
         assert!(drain(&rx).is_empty());
         e.switch_all_back_on();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
@@ -2831,17 +3054,7 @@ mod vectors {
             .unwrap();
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(errs.is_empty(), "{errs:?}");
-        // An overlay pack starts off.
-        assert!(!e.overlay_packs_on());
-        e.set_chart_on(
-            &path,
-            true,
-            LatLon {
-                lat: 40.03,
-                lon: -73.98,
-            },
-        )
-        .unwrap();
+        // A pack the user added shows.
         assert!(e.overlay_packs_on());
         // Not in the chart tile ...
         let under = decode(&e.render_tile(t.z, t.x, t.y, ColourMode::Day).unwrap());
@@ -3076,7 +3289,7 @@ mod vectors {
     }
 
     #[test]
-    fn overlay_pack_switched_on_starts_off_when_it_comes_back() {
+    fn overlay_pack_switched_off_stays_off_when_it_comes_back() {
         let f = fixture((0.0, 5.0));
         let e = open_fx(&f);
         let t = enc_tile();
@@ -3094,14 +3307,14 @@ mod vectors {
         };
         put();
         assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        e.set_chart_on(&path, true, at).unwrap();
         assert!(e.overlay_packs_on());
+        e.set_chart_on(&path, false, at).unwrap();
+        assert!(!e.overlay_packs_on());
+        // A card pulled and put back: the choice is kept with the path.
         std::fs::remove_file(&path).unwrap();
         assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        assert!(!e.overlay_packs_on());
         put();
         assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        // Back, but off again: the switch went with the file.
         assert!(!e.overlay_packs_on());
     }
 

@@ -403,7 +403,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  void setChartOn(String path, bool on, double lat, double lon) {
+  Future<void> setChartOn(String path, bool on, double lat, double lon) async {
     final p = _norm(path);
     if (on) {
       sessionOff.remove(p);
@@ -499,6 +499,40 @@ class FakeEngineApi extends EngineApi {
           lon >= c.west &&
           lon <= c.east;
     });
+  }
+
+  /// What [viewCoverage] answers; when null, shown or nothing from
+  /// [groupCovers] of the active group. Every request is kept (lat, lon, z).
+  ViewCoverageDto? coverage;
+  final coverageRequests = <(double, double, int)>[];
+
+  @override
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) async {
+    coverageRequests.add((lat, lon, z));
+    final set = coverage;
+    if (set != null) return set;
+    final covered = await groupCovers(activeGroup, lat, lon);
+    return ViewCoverageDto(
+      kind: covered ? ViewCoverageKind.shown : ViewCoverageKind.nothing,
+      zoom: 0,
+      overlayPaths: const [],
+    );
+  }
+
+  /// Every [showOverlayPacks] call; when set, the next call throws it.
+  final shownOverlays = <List<String>>[];
+  BridgeError? failShowOverlays;
+
+  @override
+  Future<void> showOverlayPacks(List<String> paths) async {
+    final fail = failShowOverlays;
+    if (fail != null) {
+      failShowOverlays = null;
+      throw fail;
+    }
+    shownOverlays.add(List.of(paths));
+    coverage = null;
+    _chartsChanged();
   }
 
   @override

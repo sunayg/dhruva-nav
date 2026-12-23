@@ -122,9 +122,9 @@ abstract class EngineApi {
   /// Why the active auto group was dropped; returned once.
   GroupNoticeDto? takeGroupNotice();
 
-  /// Switches a chart on or off until the app closes; lat/lon is the map
-  /// centre.
-  void setChartOn(String path, bool on, double lat, double lon);
+  /// Switches a chart on or off until the app closes; an overlay pack's
+  /// switch is saved. lat/lon is the map centre.
+  Future<void> setChartOn(String path, bool on, double lat, double lon);
   void switchAllBackOn();
   bool anyChartSwitched();
   List<ChartHereDto> chartsHere(
@@ -152,6 +152,13 @@ abstract class EngineApi {
   /// Whether a visible chart of the group (all charts for null) covers the
   /// point; an unknown id covers nothing.
   Future<bool> groupCovers(String? id, double lat, double lon);
+
+  /// Why the map may show no chart at the point, at tile zoom [z], in the
+  /// active group.
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
+
+  /// Switches these overlay packs on, saved ("Show them").
+  Future<void> showOverlayPacks(List<String> paths);
 
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
@@ -479,7 +486,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   GroupNoticeDto? takeGroupNotice() => _engine.takeGroupNotice();
   @override
-  void setChartOn(String path, bool on, double lat, double lon) =>
+  Future<void> setChartOn(String path, bool on, double lat, double lon) =>
       _engine.setChartOn(path: path, on_: on, lat: lat, lon: lon);
   @override
   void switchAllBackOn() => _engine.switchAllBackOn();
@@ -535,6 +542,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<bool> groupCovers(String? id, double lat, double lon) =>
       _engine.groupCovers(id: id, lat: lat, lon: lon);
+  @override
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
+      _engine.viewCoverage(lat: lat, lon: lon, z: z);
+  @override
+  Future<void> showOverlayPacks(List<String> paths) =>
+      _engine.showOverlayPacks(paths: paths);
   @override
   String newChartGroupId() => rust.newChartGroupId();
 

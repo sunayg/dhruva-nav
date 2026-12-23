@@ -510,6 +510,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto dco_decode_variation_dto(dynamic raw);
 
   @protected
+  ViewCoverageDto dco_decode_view_coverage_dto(dynamic raw);
+
+  @protected
+  ViewCoverageKind dco_decode_view_coverage_kind(dynamic raw);
+
+  @protected
   WaypointDto dco_decode_waypoint_dto(dynamic raw);
 
   @protected
@@ -1113,6 +1119,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VariationDto sse_decode_variation_dto(SseDeserializer deserializer);
+
+  @protected
+  ViewCoverageDto sse_decode_view_coverage_dto(SseDeserializer deserializer);
+
+  @protected
+  ViewCoverageKind sse_decode_view_coverage_kind(SseDeserializer deserializer);
 
   @protected
   WaypointDto sse_decode_waypoint_dto(SseDeserializer deserializer);
@@ -1902,6 +1914,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_variation_dto(VariationDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_view_coverage_dto(
+    ViewCoverageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_view_coverage_kind(
+    ViewCoverageKind self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_waypoint_dto(WaypointDto self, SseSerializer serializer);

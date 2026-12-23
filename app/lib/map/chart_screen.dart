@@ -396,17 +396,50 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return;
     setState(_readGroups);
+    await _sayWhyEmpty();
+  }
+
+  /// When the map shows no chart of the active group, say why: overlay
+  /// packs switched off (with "Show them"), charts drawn only closer in,
+  /// or no chart here at all.
+  Future<void> _sayWhyEmpty() async {
     final at = _mapReady ? _map.camera.center : _startCentre;
-    bool covered;
+    final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    final ViewCoverageDto why;
     try {
-      covered = await widget.api.groupCovers(id, at.latitude, at.longitude);
+      why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
     } on BridgeError {
       return;
     }
-    if (!covered && mounted) {
+    if (!mounted) return;
+    final group = _groupName;
+    switch (why.kind) {
+      case ViewCoverageKind.shown:
+        return;
+      case ViewCoverageKind.zoomIn:
+        _say('Charts in $group show here when you zoom in');
+      case ViewCoverageKind.nothing:
+        _say('No charts in $group cover this area');
+      case ViewCoverageKind.overlaysOff:
+        _say(
+          'Overlay packs in $group cover this area but are off',
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+            label: 'Show them',
+            onPressed: () => _showOverlays(why.overlayPaths),
+          ),
+        );
+    }
+  }
+
+  Future<void> _showOverlays(List<String> paths) async {
+    try {
+      await widget.api.showOverlayPacks(paths);
+    } on BridgeError catch (e) {
+      if (!mounted) return;
       _say(
-        'No charts in $_groupName cover this area',
-        duration: const Duration(seconds: 4),
+        'Could not show the overlay packs: '
+        '${e.message.isEmpty ? e.kind.name : e.message}',
       );
     }
   }
@@ -461,13 +494,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The marks may have changed: the marks layer asks the engine again.
   void _reloadMarks() => setState(() => _marksVersion++);
 
-  void _say(String message, {Duration? duration}) {
+  void _say(String message, {Duration? duration, SnackBarAction? action}) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(message),
           duration: duration ?? const Duration(seconds: 4),
+          action: action,
         ),
       );
   }

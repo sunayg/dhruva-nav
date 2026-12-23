@@ -151,9 +151,10 @@ class _ChartSheetState extends State<_ChartSheet> {
 
   bool _covered(String? id) => _covers[id] ?? true;
 
-  void _toggle(String path, bool on) {
+  /// Not on the UI isolate: an overlay pack's switch is saved.
+  Future<void> _toggle(String path, bool on) async {
     try {
-      widget.api.setChartOn(
+      await widget.api.setChartOn(
         path,
         on,
         widget.centre.latitude,
@@ -162,7 +163,7 @@ class _ChartSheetState extends State<_ChartSheet> {
     } on BridgeError {
       // Show what the engine has.
     }
-    setState(_read);
+    if (mounted) setState(_read);
   }
 
   void _allBack() {
@@ -186,6 +187,7 @@ class _ChartSheetState extends State<_ChartSheet> {
     ChartHereStateDto.onlyChartHere => 'Only chart here',
     ChartHereStateDto.notDrawnAtThisZoom => 'Not drawn at this zoom',
     ChartHereStateDto.offThisSession => 'Switched off',
+    ChartHereStateDto.overlayOff => 'Switched off',
     ChartHereStateDto.hiddenInSettings => 'Hidden in Settings',
   };
 
@@ -277,7 +279,9 @@ class _ChartSheetState extends State<_ChartSheet> {
           key: Key('chartRow_${c.info.path}'),
           title: Text(c.info.name),
           subtitle: Text(subtitle),
-          value: c.state != ChartHereStateDto.offThisSession,
+          value:
+              c.state != ChartHereStateDto.offThisSession &&
+              c.state != ChartHereStateDto.overlayOff,
           onChanged: c.state == ChartHereStateDto.onlyChartHere
               ? null
               : (on) => _toggle(c.info.path, on),

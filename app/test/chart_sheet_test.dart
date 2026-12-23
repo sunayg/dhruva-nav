@@ -28,9 +28,9 @@ class _Api extends FakeEngineApi {
   }
 
   @override
-  void setChartOn(String path, bool on, double lat, double lon) {
+  Future<void> setChartOn(String path, bool on, double lat, double lon) {
     onCalls.add((path, on, lat, lon));
-    super.setChartOn(path, on, lat, lon);
+    return super.setChartOn(path, on, lat, lon);
   }
 
   @override
@@ -420,13 +420,13 @@ void main() {
       expect(on.value, isTrue);
     });
 
-    testWidgets('overlay_pack_starts_off_and_turns_on_${ui.name}', (
+    testWidgets('overlay_pack_switched_off_shows_off_and_turns_on_${ui.name}', (
       tester,
     ) async {
       api.base = [
         here(
           '/c/o.mbtiles',
-          ChartHereStateDto.offThisSession,
+          ChartHereStateDto.overlayOff,
           kind: ChartKindDto.mbTiles,
           scale: 100000,
         ),
@@ -435,10 +435,33 @@ void main() {
       await openSheet(tester);
       final row = find.byKey(const Key('chartRow_/c/o.mbtiles'));
       expect(tester.widget<SwitchListTile>(row).value, isFalse);
+      expect(find.text('pack · 1:100000 · Switched off'), findsOneWidget);
+      // A saved switch is not a session one: no "Switch all back on".
+      expect(find.text('Switch all back on'), findsNothing);
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(api.onCalls.single.$1, '/c/o.mbtiles');
       expect(api.onCalls.single.$2, isTrue);
+    });
+
+    testWidgets('overlay_pack_on_by_default_turns_off_${ui.name}', (
+      tester,
+    ) async {
+      api.base = [
+        here(
+          '/c/o.mbtiles',
+          ChartHereStateDto.on_,
+          kind: ChartKindDto.mbTiles,
+          scale: 100000,
+        ),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final row = find.byKey(const Key('chartRow_/c/o.mbtiles'));
+      expect(tester.widget<SwitchListTile>(row).value, isTrue);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(api.onCalls.single.$2, isFalse);
     });
 
     testWidgets('toggle_refreshes_rows_${ui.name}', (tester) async {

@@ -508,12 +508,12 @@ void main() {
   test('session switches: on and off, all back on', () async {
     seed();
     expect(api.anyChartSwitched(), isFalse);
-    api.setChartOn('/c/KAP/a.kap', false, 1, 2);
+    await api.setChartOn('/c/KAP/a.kap', false, 1, 2);
     expect(api.sessionOff, {'/c/KAP/a.kap'});
     expect(api.anyChartSwitched(), isTrue);
-    api.setChartOn('/c/KAP/a.kap', true, 1, 2);
+    await api.setChartOn('/c/KAP/a.kap', true, 1, 2);
     expect(api.anyChartSwitched(), isFalse);
-    api.setChartOn('/c/own.kap', false, 1, 2);
+    await api.setChartOn('/c/own.kap', false, 1, 2);
     api.switchAllBackOn();
     expect(api.sessionOff, isEmpty);
     expect(api.anyChartSwitched(), isFalse);
