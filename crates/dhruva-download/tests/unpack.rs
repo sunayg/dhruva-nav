@@ -574,17 +574,17 @@ fn mbtiles_good_and_junk() {
         )
         .unwrap();
     }
-    check_mbtiles(&good, &AtomicBool::new(false)).unwrap();
+    check_mbtiles(&good, &Arc::new(AtomicBool::new(false))).unwrap();
 
     let junk = dir.path().join("junk.mbtiles");
     std::fs::write(&junk, random_bytes(1, 5000)).unwrap();
     assert!(
-        matches!(check_mbtiles(&junk, &AtomicBool::new(false)), Err(ArchiveError::Damaged(n)) if n == "junk.mbtiles")
+        matches!(check_mbtiles(&junk, &Arc::new(AtomicBool::new(false))), Err(ArchiveError::Damaged(n)) if n == "junk.mbtiles")
     );
 
     let missing = dir.path().join("missing.mbtiles");
     assert!(matches!(
-        check_mbtiles(&missing, &AtomicBool::new(false)),
+        check_mbtiles(&missing, &Arc::new(AtomicBool::new(false))),
         Err(ArchiveError::Damaged(_))
     ));
     assert!(!missing.exists(), "a check must not create the file");
@@ -599,7 +599,7 @@ fn mbtiles_good_and_junk() {
         .unwrap();
     }
     assert!(matches!(
-        check_mbtiles(&empty, &AtomicBool::new(false)),
+        check_mbtiles(&empty, &Arc::new(AtomicBool::new(false))),
         Err(ArchiveError::Damaged(_))
     ));
 
@@ -613,7 +613,7 @@ fn mbtiles_good_and_junk() {
         .unwrap();
     }
     assert!(matches!(
-        check_mbtiles(&no_meta, &AtomicBool::new(false)),
+        check_mbtiles(&no_meta, &Arc::new(AtomicBool::new(false))),
         Err(ArchiveError::Damaged(_))
     ));
 }

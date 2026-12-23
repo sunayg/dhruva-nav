@@ -6,13 +6,14 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Open the file read-only and check it: SQLite's quick check passes, a
 /// `metadata` table exists, and the first tile has data. Anything else is
 /// `Damaged(<file name>)`. The file is untrusted: its schema is not trusted
 /// and the connection is defensive. `stop` aborts the check (`Stopped`).
-pub fn check_mbtiles(path: &Path, stop: &AtomicBool) -> Result<(), ArchiveError> {
+pub fn check_mbtiles(path: &Path, stop: &Arc<AtomicBool>) -> Result<(), ArchiveError> {
     let name = path.file_name().map_or_else(
         || "mbtiles".to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -27,7 +28,7 @@ pub fn check_mbtiles(path: &Path, stop: &AtomicBool) -> Result<(), ArchiveError>
     }
 }
 
-fn check(path: &Path, stop: &AtomicBool) -> bool {
+fn check(path: &Path, stop: &Arc<AtomicBool>) -> bool {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let Ok(mut db) = Connection::open_with_flags(path, flags) else {
         return false;
@@ -39,13 +40,8 @@ fn check(path: &Path, stop: &AtomicBool) -> bool {
     {
         return false;
     }
-    // The handler must be 'static, but `db` is dropped before this function
-    // returns (the handler goes with it), so `stop` outlives every call.
-    let stop_at = stop as *const AtomicBool as usize;
-    let handler = move || {
-        // SAFETY: see above; AtomicBool is Sync.
-        unsafe { &*(stop_at as *const AtomicBool) }.load(Ordering::Relaxed)
-    };
+    let flag = Arc::clone(stop);
+    let handler = move || flag.load(Ordering::Relaxed);
     if db.progress_handler(1000, Some(handler)).is_err() {
         return false;
     }
