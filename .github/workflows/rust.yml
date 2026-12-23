@@ -55,6 +55,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
+      # The network rule (chart downloader design): only dhruva-download
+      # may use the HTTP client.
+      - name: Only dhruva-download uses the HTTP client
+        run: |
+          users="$(cargo tree -i ureq -e normal --workspace --depth 1 --prefix none \
+            | tail -n +2 | awk '{print $1}' | sort -u)"
+          echo "Direct users of ureq: ${users:-none}"
+          if [ "$users" != "dhruva-download" ]; then
+            echo "::error::Only dhruva-download may depend on ureq (found: ${users:-none})"
+            exit 1
+          fi
 
   # `cargo test` runs one test binary after another. The engine's tests
   # (the GPX suite alone takes about 90 s) get their own job so the rest

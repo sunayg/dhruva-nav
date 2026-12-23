@@ -387,19 +387,22 @@ list and honours the phone's trust store.
 A 2 GB download takes minutes to hours; the user will switch apps or lock
 the phone. Two ways; option 1 is chosen (decision 4):
 
-1. **Rust download inside a foreground service** (chosen). The app
-   already runs `flutter_foreground_task` as a `location` service for the
-   anchor watch. The download adds the `dataSync` type (and the
-   `FOREGROUND_SERVICE_DATA_SYNC` permission) while a job runs, with a
-   notification "Downloading OpenSeaMap Baltic · 42%" and Pause / Cancel.
-   The service's types are worked out from what is running: `location`
-   when the anchor watch is on, `dataSync` when a job runs, both when
-   both; it stops when neither. Unpacking runs in the same service.
-   One code path on Linux and Android; all logic and tests in Rust.
-   Limits: Android 15 caps `dataSync` services at 6 hours in 24; on that
-   timeout the job pauses and the notification says "Paused: tap to
-   resume". Play asks for a short declaration of the `dataSync` use
-   (user-started download).
+1. **Rust download inside a foreground service** (chosen). The Rust
+   engine downloads and unpacks; a small Kotlin service of type
+   `dataSync` (`ChartDownloadService`, with the
+   `FOREGROUND_SERVICE_DATA_SYNC` permission) keeps the process alive
+   while any job is queued, downloading, unpacking or committing. It is
+   its own service, not an extra type on the anchor watch's
+   `flutter_foreground_task` service, so download code stays away from
+   alarm code (see "Changes made while building"). Its notification
+   reads "Downloading OpenSeaMap Baltic · 42%", with Pause and Cancel.
+   It is started only by a tap (Download, Resume) and stopped when no
+   job is left. One code path on Linux and Android; all logic and tests
+   in Rust. Limits: Android 15 caps `dataSync` services at 6 hours in
+   24. On that timeout the jobs pause and the service stops at once,
+   which also takes its notification down; the Downloads row says
+   "Paused by Android after 6 hours. Tap Resume." Play asks for a short
+   declaration of the `dataSync` use (user-started download).
 2. **Android's DownloadManager.** The system fetches the file into the
    app's storage, survives the app being killed, resumes on its own and
    can be told "Wi-Fi only". Rust then checks and unpacks it. But the
@@ -410,6 +413,22 @@ the phone. Two ways; option 1 is chosen (decision 4):
 
 If Android kills the process anyway, the job is paused, not lost: the part
 file and `job.json` are on disk, and the Downloads list offers Resume.
+
+**Android refuses the service.** Android 12 and later can refuse to start
+a foreground service (`ForegroundServiceStartNotAllowedException`, or a
+`SecurityException`). The service catches the refusal instead of letting
+it crash the process, which would also end an armed anchor watch. The
+jobs pause with their own reason (`PauseWhy::ServiceRefused`); the row
+says "Android stopped the download in the background. Tap Resume." The
+service then stops cleanly: it tries `startForeground` once more (Android
+crashes an app whose service started with `startForegroundService`
+stops before any `startForeground` call), ignores a second refusal,
+removes the notification and stops. A device test on Firebase Test Lab
+checks this (`ChartDownloadServiceTest`).
+
+**Back.** While a download runs, Back on the chart screen sends Dhruva
+to the background (`moveTaskToBack`) instead of closing it, so the
+download goes on. With no download, Back works as before.
 
 ## Screens
 
@@ -527,6 +546,49 @@ Dart (Compact and Comfortable, Day, Dusk and Night, also as Linux):
 By hand (Android device, then the Play test track): a 300 MB pack over
 Wi-Fi with the phone locked; kill the app mid-download and resume; switch
 Wi-Fi off mid-update; fill the disk during unpack.
+
+## Changes made while building
+
+The plan (`docs/superpowers/plans/2026-12-23-chart-downloader.md`) and
+the build changed these points of the design:
+
+- **Own download service.** The Android service is a small `dataSync`
+  service of its own, not an extra type on the anchor watch's
+  `flutter_foreground_task` service: download code stays away from alarm
+  code. See "Android: surviving the background".
+- **No "Paused: tap to resume" notification.** On Android's 6-hour
+  timeout the service stops, which removes its notification; the
+  Downloads row says why instead.
+- **Refused service and Back.** New pause reason `ServiceRefused`, and
+  Back sends the app to the background while a download runs (same
+  section).
+- **Linux has no "Change" target folder** in Release 0:
+  `<data dir>/Charts` is always one of its library folders.
+- **Linux metered state.** The plan said Linux counts as unmetered; the
+  build kept this design's rule instead: NetworkManager's flag when it
+  answers (`nmcli`, with a time limit), else unknown, and unknown counts
+  as metered for updates (the Updates screen says why). A first download
+  is not held up by an unknown network.
+- **TLS roots are bundled** (`webpki-roots`, CDLA-Permissive-2.0, a
+  permissive data licence) instead of read from the system store: no
+  Android JNI set-up. Its notice belongs on the app's licences page;
+  that is not added yet (follow-up).
+- **GSHHG files are renamed** on unpack to the OpenCPN base-map names the
+  shapefile reader already knows.
+- **Name rules moved** to `dhruva-core::names`, shared by the download
+  crate and #81's import.
+- **Paused downloads that wait for Wi-Fi** end when the app closes; the
+  row says "Starts when you open Dhruva on Wi-Fi."
+- **A pause for space says how much more is needed** ("Needs 1.6 GB
+  more. The download is kept."), from the engine's `need_bytes`.
+- **An import during a download's commit waits** for that one rename,
+  instead of being refused with "busy".
+- **Pack folders are named "<publisher> <region>"** ("OpenSeaMap
+  Baltic"), and Downloads rows use the same name.
+- **Refresh list stays beside Check for updates** in the Get charts
+  header (this design's screens section wins over mock B).
+- **Done rows count the charts added**; the "Full text" warning link and
+  `info.txt` links are left out of Release 0 (no link opener in the app).
 
 ## Not in this design
 

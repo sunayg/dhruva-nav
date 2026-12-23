@@ -3,8 +3,9 @@
 # Charts: adding them and what shows
 
 On Linux, Dhruva reads chart files where you keep them. On Android it
-reads them from its own Charts folder; see [On Android](#on-android). It
-never downloads charts. For free chart sources, see the
+reads them from its own Charts folder; see [On Android](#on-android).
+Dhruva can also download free charts for you: see
+[Get charts](#get-charts). For other free chart sources, see the
 [README](../../README.md#getting-charts).
 
 ## Chart kinds Dhruva reads
@@ -21,6 +22,70 @@ A low-detail GSHHG world base map is built in. It is drawn only where no
 other base map is found.
 
 CM93 sets are not official charts; Dhruva says so wherever it names them.
+
+## Get charts
+
+**Get charts** downloads free charts into Dhruva's own **Charts** folder.
+Open it from **Menu → Settings → Chart folders → Get charts**, or from
+the chart sheet's **Get charts** button when no chart covers the map.
+
+Dhruva uses the internet only here, and only when you tap: **Refresh
+list**, opening a pack (to check its size), **Download**, **Resume** and
+**Check for updates**. Nothing downloads at start-up or on its own.
+Alarms, the anchor watch, MOB, route following and the chart all work
+with no internet.
+
+**Sources.** The list of sources is built in; **Refresh list** fetches a
+newer one from the Dhruva project. Release 0 offers:
+
+- **OpenSeaMap** raster charts, by region, as KAP bundles or as one
+  MBTiles file.
+- **NOAA** electronic navigational charts (S-57), by US state or
+  district.
+- **GSHHG world coastline**: a finer world base map than the built-in
+  one.
+
+**Labels.** Every pack shows **Official** or **Not official**, and
+**Planning only** where the source says so. Charts that are not official
+cannot replace official charts. The Download screen also shows the
+licence and the publisher's credit; the credit shows on the chart while
+those charts are on screen.
+
+**Downloading.**
+
+1. In **Get charts**, pick a region on the **Map** tab or in the
+   **List** tab.
+2. Its Download screen shows the download size, the size on the device
+   after unpacking, the free space, the licence and where it is saved
+   (**Saved to**). It needs room for the download and the unpacked charts
+   at once, plus a margin.
+3. Tap **Download**. The **Downloads** tab shows progress, with
+   **Pause** and **Cancel**. One download runs at a time; others wait
+   their turn.
+
+When it ends, the charts are checked, unpacked and shown on the chart at
+once. A paused download keeps what it has: tap **Resume** to go on, or
+**Discard** to delete it. After a restart, paused downloads wait for
+your tap.
+
+On Android a notification shows while a download runs, so it keeps going
+with the screen off. Back on the chart screen sends Dhruva to the
+background instead of closing it while a download runs.
+
+**Mobile data.** On mobile data Dhruva says how much data a first
+download uses; pick **Use mobile data** or **Wait for Wi-Fi**. A
+download waiting for Wi-Fi starts when you open Dhruva on Wi-Fi. Updates
+never use mobile data: their button reads **Update on Wi-Fi**. On Linux
+Dhruva asks NetworkManager; if it cannot tell, updates wait as if on
+mobile data.
+
+**Updates.** Tap **Check for updates** to compare your packs with the
+server. A newer pack downloads beside the old one and replaces it in one
+step; your old charts stay in use until then.
+
+**Where they go.** Each pack gets its own folder in the Charts folder,
+for example `OpenSeaMap Baltic`. **On Android, uninstalling Dhruva
+deletes downloaded charts**, as it does imported ones.
 
 ## Adding a chart folder (Linux)
 

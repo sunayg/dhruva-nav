@@ -82,8 +82,12 @@ on the device. Export your marks, routes and tracks as GPX first.
 
 ## Getting charts
 
-Dhruva reads chart files you already have; it does not download charts.
-Free sources include:
+**Get charts** in Dhruva downloads free charts for you: OpenSeaMap,
+NOAA ENC and a finer world base map. It uses the internet only when you
+tap a button there; the alarms, MOB, route following and the chart all
+work offline. See [Get charts](docs/user/charts.md#get-charts).
+
+Dhruva also reads chart files you already have. Free sources include:
 
 - **NOAA ENC** (United States waters, S-57 vector charts):
   [charts.noaa.gov/ENCs](https://charts.noaa.gov/ENCs/ENCs.shtml).

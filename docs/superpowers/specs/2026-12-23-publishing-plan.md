@@ -161,7 +161,12 @@ Play-only build flavour while GitHub and F-Droid keep All files access.
 
 **Data safety and privacy policy.** The data safety form is required even
 when an app collects nothing. Location used only on the device is not
-"collected". This holds only while the app has no `INTERNET` permission.
+"collected". The chart downloader (#36) adds the `INTERNET` permission;
+the answer stays "no data collected", because Dhruva sends nothing about
+the user: the chart servers see only the device's IP address and the
+file asked for, as any download does. The privacy policy
+(`docs/privacy.md`) says so, names the servers, and says Dhruva contacts
+them only when the user taps a download button.
 [answer/10787469](https://support.google.com/googleplay/android-developer/answer/10787469)
 A privacy policy is required anyway, on a public HTTPS page (not a PDF).
 [answer/10144311](https://support.google.com/googleplay/android-developer/answer/10144311)
@@ -231,7 +236,7 @@ question; finding 12 testers who stay opted in for 14 days.
     [removable-media](https://snapcraft.io/docs/reference/interfaces/removable-media-interface/),
     [auto-connect process](https://snapcraft.io/docs/reference/administration/process-for-aliases-auto-connections-and-tracks/),
     [publisher vetting](https://forum.snapcraft.io/t/process-for-performing-snap-publisher-vetting/43531)
-  - No `network` plug: the app is offline.
+  - `network` plug, for the chart downloader (#36) only.
 - Plugs NMEA will need later (on hold until there is a boat with NMEA):
   - `serial-port` does not connect automatically, and its slot comes from
     a gadget snap or from experimental hotplug
@@ -400,7 +405,8 @@ repo); the GitHub Pages size limit as versions pile up.
   [linter](https://docs.flathub.org/docs/for-app-authors/linter),
   [review](https://docs.flathub.org/docs/for-team-members/review)
 - Permissions: Wayland with X11 fallback, `--device=dri`,
-  `--socket=pulseaudio`, and portals before broad file access. If the
+  `--socket=pulseaudio`, `--share=network` for the chart downloader
+  (#36) only, and portals before broad file access. If the
   folder picker does not keep access to chart folders after a restart, we
   need `--filesystem=home:ro` (or similar) with a stated reason. Serial
   ports for NMEA later will probably need `--device=all` (our reading;
