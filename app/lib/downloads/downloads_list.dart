@@ -17,7 +17,7 @@ import 'download_widgets.dart';
 import 'downloads_controller.dart';
 
 /// Under a job that waits for Wi-Fi.
-const waitingForWifiLine = 'Starts when you open Dhruva on Wi-Fi.';
+const waitingForWifiLine = 'Tap Resume when you are on Wi-Fi.';
 
 /// Why a job is paused, in the words the list shows.
 String pauseLine(PauseWhyDto? why) => switch (why) {
@@ -384,7 +384,8 @@ class _DownloadsListState extends State<DownloadsList> {
                 ],
               ],
             ),
-          // Waiting jobs end when the app closes: say when they go on.
+          // Nothing resumes by itself (that would use the network with no
+          // tap): say what to do.
           if (j.phase == JobPhaseDto.paused &&
               (waitsForWifi || j.pauseWhy == PauseWhyDto.metered))
             Padding(

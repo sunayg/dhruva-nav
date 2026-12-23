@@ -571,14 +571,14 @@ the build changed these points of the design:
   is not held up by an unknown network.
 - **TLS roots are bundled** (`webpki-roots`, CDLA-Permissive-2.0, a
   permissive data licence) instead of read from the system store: no
-  Android JNI set-up. Its notice belongs on the app's licences page;
-  that is not added yet (follow-up).
+  Android JNI set-up. Its notice is on the app's licences page.
 - **GSHHG files are renamed** on unpack to the OpenCPN base-map names the
   shapefile reader already knows.
 - **Name rules moved** to `dhruva-core::names`, shared by the download
   crate and #81's import.
-- **Paused downloads that wait for Wi-Fi** end when the app closes; the
-  row says "Starts when you open Dhruva on Wi-Fi."
+- **Paused downloads that wait for Wi-Fi** stay paused for Wi-Fi, also
+  across a restart, and never start by themselves (that would use the
+  network with no tap). The row says "Tap Resume when you are on Wi-Fi."
 - **A pause for space says how much more is needed** ("Needs 1.6 GB
   more. The download is kept."), from the engine's `need_bytes`.
 - **An import during a download's commit waits** for that one rename,

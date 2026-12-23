@@ -74,7 +74,8 @@ background instead of closing it while a download runs.
 
 **Mobile data.** On mobile data Dhruva says how much data a first
 download uses; pick **Use mobile data** or **Wait for Wi-Fi**. A
-download waiting for Wi-Fi starts when you open Dhruva on Wi-Fi. Updates
+download waiting for Wi-Fi stays paused, also after a restart: tap
+**Resume** when you are on Wi-Fi. Dhruva never starts it by itself. Updates
 never use mobile data: their button reads **Update on Wi-Fi**. On Linux
 Dhruva asks NetworkManager; if it cannot tell, updates wait as if on
 mobile data.
