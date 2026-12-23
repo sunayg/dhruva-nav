@@ -84,6 +84,9 @@ class FakeEngineApi extends EngineApi {
   );
   BridgeError? planError;
 
+  /// Holds every plan call open until it completes.
+  Future<void>? planGate;
+
   /// Fail `importFile` for this index with this error.
   final importFileErrors = <int, BridgeError>{};
   BridgeError? commitError;
@@ -97,6 +100,7 @@ class FakeEngineApi extends EngineApi {
   Future<ImportPlanDto> _plan(String call, List<SourceEntryDto> entries) async {
     importCalls.add(call);
     planCalls.add((call, entries));
+    await planGate;
     if (planError != null) throw planError!;
     return nextPlan;
   }

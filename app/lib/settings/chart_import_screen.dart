@@ -48,7 +48,10 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
   }
 
   Future<void> _prepare() async {
+    // Owned from the start: leaving while it plans drops the plan too.
+    _ownsPlan = true;
     final r = await _c.prepare(widget.request);
+    if (r == ChartImportPrepare.busy) _ownsPlan = false;
     if (!mounted) return;
     switch (r) {
       case ChartImportPrepare.pickerCancelled:
@@ -65,7 +68,7 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
         );
       case ChartImportPrepare.ready:
       case ChartImportPrepare.failed:
-        _ownsPlan = true;
+        break;
     }
   }
 

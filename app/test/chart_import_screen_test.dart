@@ -81,8 +81,9 @@ void main() {
     WidgetTester tester,
     UiDensity density,
     ColourModeDto mode,
-    Widget Function(BuildContext) page,
-  ) async {
+    Widget Function(BuildContext) page, {
+    bool settle = true,
+  }) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -103,20 +104,29 @@ void main() {
       ),
     );
     await tester.tap(find.byKey(const Key('open')));
-    await tester.pumpAndSettle();
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump(const Duration(milliseconds: 400));
+    }
   }
 
-  Future<void> pumpCheck(WidgetTester tester, UiDensity d, ColourModeDto m) =>
-      pumpHome(
-        tester,
-        d,
-        m,
-        (_) => ChartImportCheckScreen(
-          api: api,
-          controller: controller,
-          request: const ImportFolder(),
-        ),
-      );
+  Future<void> pumpCheck(
+    WidgetTester tester,
+    UiDensity d,
+    ColourModeDto m, {
+    bool settle = true,
+  }) => pumpHome(
+    tester,
+    d,
+    m,
+    (_) => ChartImportCheckScreen(
+      api: api,
+      controller: controller,
+      request: const ImportFolder(),
+    ),
+    settle: settle,
+  );
 
   Future<void> pumpProgress(
     WidgetTester tester,
@@ -358,6 +368,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.state, ChartImportState.checking);
     expect(controller.plan, isNotNull);
+  });
+
+  testWidgets('Back while planning drops the plan when it arrives', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    api.planGate = gate.future;
+    await pumpCheck(
+      tester,
+      UiDensity.comfortable,
+      ColourModeDto.day,
+      settle: false,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(find.byKey(const Key('backButton')));
+    await tester.pump(const Duration(milliseconds: 400));
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(controller.state, ChartImportState.idle);
+    expect(controller.plan, isNull);
+    expect(api.importCalls, contains('importAbort'));
+    api.planGate = null;
+    expect(
+      await controller.prepare(const ImportFolder()),
+      ChartImportPrepare.ready,
+    );
   });
 
   testWidgets('done shows count and size', (tester) async {

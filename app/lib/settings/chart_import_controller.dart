@@ -231,7 +231,14 @@ class ChartImportController extends ChangeNotifier {
           _picked = await platform.listTree(tree.uri);
       }
       if (mine != _generation) return ChartImportPrepare.pickerCancelled;
-      await _makePlan();
+      final plan = await _makePlan();
+      if (mine != _generation) {
+        // Left while planning: nobody wants this plan.
+        await _abort(plan.id);
+        return ChartImportPrepare.pickerCancelled;
+      }
+      _plan = plan;
+      _bytesTotal = plan.bytes.toInt();
       notifyListeners();
       return ChartImportPrepare.ready;
     } catch (e) {
@@ -249,7 +256,7 @@ class ChartImportController extends ChangeNotifier {
     return ChartImportPrepare.pickerCancelled;
   }
 
-  Future<void> _makePlan() async {
+  Future<ImportPlanDto> _makePlan() async {
     final entries = [
       for (final f in _picked)
         SourceEntryDto(
@@ -275,8 +282,7 @@ class ChartImportController extends ChangeNotifier {
         entries,
       ),
     };
-    _plan = plan;
-    _bytesTotal = plan.bytes.toInt();
+    return plan;
   }
 
   /// Leave the check without importing. The plan is thrown away.
@@ -377,7 +383,9 @@ class ChartImportController extends ChangeNotifier {
           _samples.clear();
           _bytesDone = 0;
           try {
-            await _makePlan();
+            final fresh = await _makePlan();
+            _plan = fresh;
+            _bytesTotal = fresh.bytes.toInt();
             _set(ChartImportState.checking);
           } catch (e2) {
             _fail(_words(e2));
