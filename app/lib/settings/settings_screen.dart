@@ -14,6 +14,7 @@ import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_groups_screen.dart';
+import 'chart_import_controller.dart';
 import 'charts_list_screen.dart';
 import 'magnetic_section.dart';
 import 'settings_platform.dart';
@@ -52,6 +53,7 @@ class SettingsScreen extends StatefulWidget {
     required this.mapCentre,
     this.platform,
     this.tidePrefs,
+    this.chartImport,
   });
 
   final EngineApi api;
@@ -76,6 +78,9 @@ class SettingsScreen extends StatefulWidget {
 
   /// The tide height unit and time zone; the Tide data page edits them.
   final TidePrefsController? tidePrefs;
+
+  /// The app's one chart import (Android); null elsewhere.
+  final ChartImportController? chartImport;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();

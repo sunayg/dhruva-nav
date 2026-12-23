@@ -20,6 +20,7 @@ import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
 import 'mob/mob_strip.dart';
 import 'mob/mob_watch.dart';
+import 'settings/chart_import_controller.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
 import 'settings/ui_prefs.dart';
@@ -47,6 +48,7 @@ class DhruvaApp extends StatefulWidget {
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
+    this.chartImport,
   });
 
   /// The files GPX needs (picker, cache); the real ones when null.
@@ -55,6 +57,10 @@ class DhruvaApp extends StatefulWidget {
   /// Paths of GPX files opened from outside ("Open with"), already copied
   /// to the cache. Each opens the import preview.
   final Stream<OpenedFile>? openedGpx;
+
+  /// The one chart import (Android), made once above the routes so it
+  /// goes on when its screen is left.
+  final ChartImportController? chartImport;
 
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;
@@ -343,6 +349,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
         tidePrefs: widget.tidePrefs,
         gpxFiles: widget.gpxFiles,
         openedGpx: widget.openedGpx,
+        chartImport: widget.chartImport,
       ),
     ),
   );

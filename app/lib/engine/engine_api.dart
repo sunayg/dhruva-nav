@@ -24,6 +24,35 @@ abstract class EngineApi {
 
   Stream<EngineEventDto> events();
 
+  // Chart import (issue #81). Plans write nothing; `importFile` takes a
+  // descriptor from the Android picker and closes it.
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  );
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  );
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  );
+  Future<void> importFile(String id, int index, int fd);
+  Future<void> importCancel(String id);
+
+  /// Moves the copied files into place and rescans. Returns the set's
+  /// folder.
+  Future<String> importCommit(String id);
+  Future<void> importAbort(String id);
+  Future<void> importAbortOpen();
+  Future<List<LibrarySetDto>> librarySets();
+  Future<int> removeLibrarySet(String path);
+
   // Charts.
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
   List<String> chartDirs();
@@ -351,12 +380,13 @@ class BridgeEngineApi extends EngineApi {
     required String dataDir,
     required List<String> chartDirs,
     bool storageLimited = false,
+    List<String> libraryDirs = const [],
   }) async => BridgeEngineApi._(
     await DhruvaEngine.open(
       dataDir: dataDir,
       chartDirs: chartDirs,
       storageLimited: storageLimited,
-      libraryDirs: const [],
+      libraryDirs: libraryDirs,
     ),
   );
 
@@ -377,6 +407,52 @@ class BridgeEngineApi extends EngineApi {
       return const Stream.empty();
     }
   }
+
+  @override
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _engine.importPlan(
+    root: root,
+    name: name,
+    source: source,
+    entries: entries,
+  );
+  @override
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _engine.importUpdatePlan(
+    root: root,
+    folder: folder,
+    source: source,
+    entries: entries,
+  );
+  @override
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  ) => _engine.importFilesPlan(root: root, entries: entries);
+  @override
+  Future<void> importFile(String id, int index, int fd) =>
+      _engine.importFile(id: id, index: index, fd: fd);
+  @override
+  Future<void> importCancel(String id) => _engine.importCancel(id: id);
+  @override
+  Future<String> importCommit(String id) => _engine.importCommit(id: id);
+  @override
+  Future<void> importAbort(String id) => _engine.importAbort(id: id);
+  @override
+  Future<void> importAbortOpen() => _engine.importAbortOpen();
+  @override
+  Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
+  @override
+  Future<int> removeLibrarySet(String path) async =>
+      (await _engine.removeLibrarySet(path: path)).toInt();
 
   @override
   Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
