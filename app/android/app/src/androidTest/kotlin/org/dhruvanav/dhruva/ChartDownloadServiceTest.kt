@@ -144,4 +144,35 @@ class ChartDownloadServiceTest {
         assertFalse("the service is still running", serviceRunning())
         assertEquals(listOf("started", "stopped-when-started", "destroyed"), events.toList())
     }
+
+    /**
+     * start, stop, start, stop back to back on the main thread. The first
+     * stop is held for the pending start; the second start must not let
+     * the first instance's onDestroy (or the first start's
+     * onStartCommand) release the second stop early. The service ends
+     * destroyed, without a crash.
+     */
+    @Test fun startStopStartStopBackToBackStopsWithoutCrashing() {
+        var refused: IllegalStateException? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            try {
+                ChartDownloadService.start(context, "Chart downloads")
+                ChartDownloadService.stop(context)
+                ChartDownloadService.start(context, "Chart downloads")
+            } catch (e: IllegalStateException) {
+                // The test's own set-up, not the service.
+                refused = e
+            }
+            ChartDownloadService.stop(context)
+        }
+        refused?.let { fail("Android would not let the test start the service: $it") }
+        await("destroyed", 10)
+        // Past Android's deadline for startForeground, bounded. A crash
+        // ends the test run here; a second "started" would mean the
+        // service came back.
+        CountDownLatch(1).await(15, TimeUnit.SECONDS)
+        assertEquals(context.packageName, context.applicationContext.packageName)
+        assertFalse("the service is still running", serviceRunning())
+        assertEquals(listOf("started", "stopped-when-started", "destroyed"), events.toList())
+    }
 }

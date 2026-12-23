@@ -54,6 +54,9 @@ class ChartDownloadService : Service() {
         private const val ACTION_PAUSE = "org.dhruvanav.dhruva.DOWNLOAD_PAUSE"
         private const val ACTION_CANCEL = "org.dhruvanav.dhruva.DOWNLOAD_CANCEL"
 
+        /** Marks a start from [start], so only those are counted in [pending]. */
+        private const val EXTRA_COUNTED = "org.dhruvanav.dhruva.DOWNLOAD_COUNTED_START"
+
         /** Set by MainActivity: (method, argument) to Dart, on the main thread. */
         @Volatile var listener: ((String, Any?) -> Unit)? = null
 
@@ -65,18 +68,25 @@ class ChartDownloadService : Service() {
         @Volatile private var text = "Starting"
         @Volatile private var percent = -1
 
-        /** Guards [starting] and [stopWhenStarted]. */
+        /** Guards [pending] and [stopWhenStarted]. */
         private val lock = Any()
 
         /**
-         * A start was asked and its [onStartCommand] has not run yet: the
-         * service may not have called startForeground. Stopping it now
-         * would make Android crash the whole process ("did not then call
-         * Service.startForeground"), and with it an armed anchor watch.
+         * Starts asked through [start] whose [onStartCommand] has not run
+         * yet. While any is pending the service may not have called
+         * startForeground for it. Stopping it then would make Android crash
+         * the whole process ("did not then call Service.startForeground"),
+         * and with it an armed anchor watch.
+         *
+         * A count, not a flag: in start, stop, start, stop back to back the
+         * first instance's onDestroy can come after the second start, and
+         * must not clear it. So only [start] (and its failure) and the
+         * plain-start branch of [onStartCommand] change it; onDestroy never
+         * does.
          */
-        private var starting = false
+        private var pending = 0
 
-        /** [stop] came while [starting]: stop once the start has run. */
+        /** [stop] came while [pending] > 0: stop once every start has run. */
         private var stopWhenStarted = false
 
         /** Start the service. Call only from a user action in the app. */
@@ -85,8 +95,10 @@ class ChartDownloadService : Service() {
             text = "Starting"
             percent = -1
             val intent = Intent(context, ChartDownloadService::class.java)
+                .putExtra(EXTRA_COUNTED, true)
             synchronized(lock) {
-                starting = true
+                pending += 1
+                // A start after a held stop wins over it.
                 stopWhenStarted = false
             }
             try {
@@ -94,8 +106,8 @@ class ChartDownloadService : Service() {
                 context.applicationContext.startForegroundService(intent)
             } catch (e: RuntimeException) {
                 // Refused (e.g. ForegroundServiceStartNotAllowedException):
-                // no service is coming, so nothing to wait for.
-                synchronized(lock) { starting = false }
+                // this start is not coming, so nothing to wait for.
+                synchronized(lock) { pending = maxOf(0, pending - 1) }
                 throw e
             }
         }
@@ -123,12 +135,12 @@ class ChartDownloadService : Service() {
         @Volatile internal var testEvents: ((String) -> Unit)? = null
 
         /**
-         * Stop the service. If its start has not run yet, it stops as soon
-         * as it has gone foreground instead (see [starting]).
+         * Stop the service. If a start has not run yet, it stops as soon as
+         * the last one has gone foreground instead (see [pending]).
          */
         fun stop(context: Context) {
             synchronized(lock) {
-                if (starting) {
+                if (pending > 0) {
                     stopWhenStarted = true
                     return
                 }
@@ -138,10 +150,14 @@ class ChartDownloadService : Service() {
             )
         }
 
-        /** The start has run: true when a [stop] waited for it. */
+        /**
+         * A counted start has run: true when it was the last pending one and
+         * a [stop] waited for it.
+         */
         private fun startDone(): Boolean = synchronized(lock) {
+            pending = maxOf(0, pending - 1)
+            if (pending > 0) return@synchronized false
             val stop = stopWhenStarted
-            starting = false
             stopWhenStarted = false
             stop
         }
@@ -210,24 +226,26 @@ class ChartDownloadService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> listener?.invoke("action", "pause")
             ACTION_CANCEL -> listener?.invoke("action", "cancel")
-            else -> started()
+            else -> started(intent?.getBooleanExtra(EXTRA_COUNTED, false) == true)
         }
         // A killed service is not brought back: Dart (a person) starts it.
         return START_NOT_STICKY
     }
 
     /**
-     * A start from [start] has reached the service. A second start of a
-     * running service asks for startForeground again too, so it is
-     * repeated (with the notification as it is now). Then a [stop] that
-     * came meanwhile is done: the service is foreground by now, so
-     * stopping cannot crash the app.
+     * A start has reached the service. A second start of a running service
+     * asks for startForeground again too, so it is repeated (with the
+     * notification as it is now). Then, if it was the last start from
+     * [start] ([counted]), a [stop] that came meanwhile is done: the
+     * service is foreground by now, so stopping cannot crash the app. A
+     * start not made by [start] (a test's raw start) is not counted.
      */
-    private fun started() {
+    private fun started(counted: Boolean) {
         if (foreground) {
             startForegroundGuarded(start = { goForeground(build()) }, onRefused = {})
         }
-        if (startDone() && foreground) {
+        val stopNow = counted && startDone()
+        if (stopNow && foreground) {
             testEvents?.invoke("stopped-when-started")
             // STOP_FOREGROUND_REMOVE: API 24.
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -254,9 +272,8 @@ class ChartDownloadService : Service() {
 
     override fun onDestroy() {
         instance = null
-        // A start that never reached onStartCommand must not hold back
-        // the next stop.
-        startDone()
+        // [pending] is left alone: a newer start may be on its way to a new
+        // instance (see [pending]).
         testEvents?.invoke("destroyed")
         super.onDestroy()
     }
