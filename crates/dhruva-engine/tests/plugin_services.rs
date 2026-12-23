@@ -1043,6 +1043,36 @@ fn variation_is_read_from_the_engine() {
 }
 
 #[test]
+fn a_stored_manual_variation_is_what_plugins_read_after_a_restart() {
+    // The person set Manual -2.5 in an earlier run; this run starts with it
+    // already stored. Plugins must read the same value the app shows, not the
+    // model's, until the setting is changed again.
+    let r = Rig::prepared(vec![plug(A, &nav_perms())], |data| {
+        let store = dhruva_engine::Store::open(&data.join("dhruva.sqlite")).unwrap();
+        let json = serde_json::to_string(&dhruva_engine::VariationSource::Manual { var_deg: -2.5 })
+            .unwrap();
+        store.set_setting("variation", &json).unwrap();
+    });
+    assert_eq!(
+        r.engine.variation_source(),
+        dhruva_engine::VariationSource::Manual { var_deg: -2.5 },
+        "the app side reads it back"
+    );
+    let h = r.up(&[A]);
+    let Ok(Reply::Variation { deg_east }) = r.ask(
+        &h,
+        A,
+        Request::ReadVariation(LatLon {
+            lat_deg: 15.0,
+            lon_deg: 73.0,
+        }),
+    ) else {
+        panic!()
+    };
+    assert!((deg_east + 2.5).abs() < 1e-9, "{deg_east}");
+}
+
+#[test]
 fn nav_reads_need_routes_read_and_position() {
     let r = Rig::new(vec![plug(A, &[Permission::Position])]);
     let h = r.up(&[A]);

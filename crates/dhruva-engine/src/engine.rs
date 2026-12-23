@@ -4885,6 +4885,9 @@ impl Inner {
         {
             let mut core = lock_core(&self.core);
             core.variation_source = settings.variation_source;
+            // Plugins read the variation from `nav_pub`, not from `core`:
+            // they must see the stored setting, as the app does.
+            self.nav_pub.set_variation_source(settings.variation_source);
             if let Some(id) = settings.recording {
                 if core.recording.is_none() {
                     core.recording = Some(Recording { id, last: None });
