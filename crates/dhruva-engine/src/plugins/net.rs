@@ -195,8 +195,43 @@ impl Resolver for SystemResolver {
 /// A test's function, called with a download's file name.
 pub type ScanHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// What tests change about the broker (`PluginHooks::net`). Not for the
-/// app: it builds no hooks.
+/// What tests change about the broker, as the broker reads it. In a build
+/// without the `test-hooks` feature nothing can set it: every field keeps
+/// its default, which is the real behaviour.
+#[derive(Clone, Default)]
+pub(crate) struct Knobs {
+    pub resolver: Option<Arc<dyn Resolver>>,
+    pub allow: Vec<IpAddr>,
+    pub roots: Vec<Vec<u8>>,
+    pub any_port: bool,
+    pub interfaces: Option<Vec<(IpAddr, u8)>>,
+    pub idle_timeout: Option<Duration>,
+    pub total_timeout: Option<Duration>,
+    pub limit_divisor: Option<u32>,
+    pub after_scan: Option<ScanHook>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl From<NetTest> for Knobs {
+    fn from(t: NetTest) -> Self {
+        Knobs {
+            resolver: t.resolver,
+            allow: t.allow,
+            roots: t.roots,
+            any_port: t.any_port,
+            interfaces: t.interfaces,
+            idle_timeout: t.idle_timeout,
+            total_timeout: t.total_timeout,
+            limit_divisor: t.limit_divisor,
+            after_scan: t.after_scan,
+        }
+    }
+}
+
+/// What tests change about the broker (`PluginHooks::net`). Compiled only
+/// with the `test-hooks` feature; the app and release builds have no such
+/// type.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct NetTest {
@@ -531,7 +566,7 @@ impl Ctx {
             .map_err(|_| HostError::Unavailable("the manifest cannot be read".into()))?;
         Ok(Policy {
             hosts: m.hosts,
-            any_port: self.shared.net_test.as_ref().is_some_and(|t| t.any_port),
+            any_port: self.shared.net_knobs.any_port,
         })
     }
 
@@ -621,7 +656,7 @@ fn map_error(e: ureq::Error, refused: bool, out_of_time: bool) -> Stop {
 }
 
 fn agent(
-    test: Option<&NetTest>,
+    test: &Knobs,
     left: Duration,
     refused: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ureq::Agent, HostError> {
@@ -630,23 +665,22 @@ fn agent(
     // fetch does not need.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let roots = match test {
-        Some(t) if !t.roots.is_empty() => {
-            let certs: Vec<_> = t
-                .roots
-                .iter()
-                .map(|d| ureq::tls::Certificate::from_der(d).to_owned())
-                .collect();
-            ureq::tls::RootCerts::new_with_certs(&certs)
-        }
-        _ => ureq::tls::RootCerts::WebPki,
+    let roots = if test.roots.is_empty() {
+        ureq::tls::RootCerts::WebPki
+    } else {
+        let certs: Vec<_> = test
+            .roots
+            .iter()
+            .map(|d| ureq::tls::Certificate::from_der(d).to_owned())
+            .collect();
+        ureq::tls::RootCerts::new_with_certs(&certs)
     };
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(provider)
         .root_certs(roots)
         .build();
-    let idle = test.and_then(|t| t.idle_timeout).unwrap_or(IDLE_TIMEOUT);
+    let idle = test.idle_timeout.unwrap_or(IDLE_TIMEOUT);
     let config = ureq::config::Config::builder()
         // The answer is looked at here, redirects included.
         .max_redirects(0)
@@ -664,10 +698,11 @@ fn agent(
         .timeout_per_read(Some(idle))
         .build();
     let inner: Arc<dyn Resolver> = test
-        .and_then(|t| t.resolver.clone())
+        .resolver
+        .clone()
         .unwrap_or_else(|| Arc::new(SystemResolver));
-    let allow = test.map(|t| t.allow.clone()).unwrap_or_default();
-    let interfaces = test.and_then(|t| t.interfaces.clone());
+    let allow = test.allow.clone();
+    let interfaces = test.interfaces.clone();
     Ok(ureq::Agent::with_parts(
         config,
         ureq::unversioned::transport::DefaultConnector::default(),
@@ -687,7 +722,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     precheck(f, ctx.storage_bytes, ctx.quota.over())?;
     let policy = ctx.policy()?;
     let mut target = check_url(&f.url, &policy)?;
-    let test = ctx.shared.net_test.as_ref();
+    let test = &ctx.shared.net_knobs;
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One deadline for all of it, redirects included.
     let standard = if used_by_fetch {
@@ -696,10 +731,8 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
         MEMORY_TIMEOUT
     };
     let total = test
-        .and_then(|t| {
-            t.total_timeout
-                .or(t.limit_divisor.map(|d| standard / d.max(1)))
-        })
+        .total_timeout
+        .or(test.limit_divisor.map(|d| standard / d.max(1)))
         .unwrap_or(standard);
     let deadline = Instant::now() + total;
 
@@ -910,12 +943,7 @@ fn download(
     if !scan.complete {
         return Err(HostError::TooLarge.into());
     }
-    if let Some(hook) = ctx
-        .shared
-        .net_test
-        .as_ref()
-        .and_then(|t| t.after_scan.clone())
-    {
+    if let Some(hook) = ctx.shared.net_knobs.after_scan.clone() {
         hook(name);
     }
     let res = Reservation::new(ctx.quota.clone(), running, scan.bytes, ctx.storage_bytes);

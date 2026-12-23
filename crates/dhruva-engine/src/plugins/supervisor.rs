@@ -720,7 +720,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         drafts,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
-    let net_test = hooks.net;
+    #[cfg(feature = "test-hooks")]
+    let net_knobs = hooks.net.map(net::Knobs::from).unwrap_or_default();
+    #[cfg(not(feature = "test-hooks"))]
+    let net_knobs = net::Knobs::default();
+    #[cfg(feature = "test-hooks")]
     let project_keys = hooks.project_keys;
     let mut status = PluginsStatus::default();
     let mut store = None;
@@ -766,7 +770,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
         disk_low: AtomicBool::new(false),
-        net_test,
+        net_knobs,
+        #[cfg(feature = "test-hooks")]
         project_keys,
     });
     {

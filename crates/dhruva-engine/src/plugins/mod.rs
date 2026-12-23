@@ -255,10 +255,14 @@ pub struct PluginHooks {
     pub time: Option<PluginTime>,
     pub code: Option<Arc<dyn PluginCode>>,
     /// The network broker's test settings (a resolver, one address let
-    /// through, a certificate trusted).
+    /// through, a certificate trusted). Compiled only with the `test-hooks`
+    /// feature.
+    #[cfg(feature = "test-hooks")]
     pub net: Option<net::NetTest>,
     /// Project keys instead of the ones the app ships (none are shipped
-    /// yet; tests make their own).
+    /// yet; tests make their own). Compiled only with the `test-hooks`
+    /// feature.
+    #[cfg(feature = "test-hooks")]
     pub project_keys: Option<package::ProjectKeys>,
 }
 
@@ -378,18 +382,23 @@ pub(crate) struct Shared {
     pub fetches: Arc<net::FetchPool>,
     /// The disk is nearly full (set by the supervisor, read by downloads).
     pub disk_low: AtomicBool,
-    /// Test settings of the broker.
-    pub net_test: Option<net::NetTest>,
-    /// The project keys that may sign reserved ids.
+    /// What tests changed about the broker (all defaults in a build
+    /// without the `test-hooks` feature).
+    pub net_knobs: net::Knobs,
+    /// The project keys a test put in place of the shipped ones.
+    #[cfg(feature = "test-hooks")]
     pub project_keys: Option<package::ProjectKeys>,
 }
 
 impl Shared {
     /// The project keys in force: the test hook's, else the shipped ones.
+    /// Without the `test-hooks` feature only the shipped ones exist.
     pub(crate) fn project_keys(&self) -> &package::ProjectKeys {
-        self.project_keys
-            .as_ref()
-            .unwrap_or_else(|| package::ProjectKeys::shipped())
+        #[cfg(feature = "test-hooks")]
+        if let Some(k) = self.project_keys.as_ref() {
+            return k;
+        }
+        package::ProjectKeys::shipped()
     }
 }
 

@@ -44,6 +44,7 @@ jobs:
               - 'plugins/**'
               - 'scripts/build-plugins.sh'
               - 'scripts/*plugin*'
+              - 'scripts/check-test-hooks-absent.sh'
               - 'deny.toml'
 
   lint:
@@ -65,6 +66,13 @@ jobs:
             crates/dhruva-plugin-testkit
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
+      # The engine as a release build has it: no `test-hooks` feature (the
+      # workspace run above has it on, through the engine's own tests).
+      - run: cargo clippy -p dhruva-engine --release -- -D warnings
+      # Release builds hold none of the engine's test hooks (trust and
+      # network): the app's graph never turns the feature on, and the
+      # hooks-check crate's `compile_fail` examples prove the hooks are gone.
+      - run: scripts/check-test-hooks-absent.sh
       - uses: taiki-e/install-action@v2.91.6
         with:
           tool: wasm-tools@1.264.0,cargo-deny@0.22.3

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Checks that a release build has none of the engine's test hooks (the
+# `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net, NetTest,
+# ProjectKeys::with_key) and no in-process plugin host.
+#  1. No normal dependency path of the app's Rust crate (dhruva_bridge) turns
+#     `test-hooks` or `in-process-host` on for dhruva-engine (`cargo tree`,
+#     dev-dependencies left out).
+#  2. The engine builds in release without the feature, and
+#     crates/dhruva-engine/hooks-check (outside the root workspace, so the
+#     engine's own test features do not reach it) holds `compile_fail`
+#     examples: each hook, used the way a test uses it, must not compile.
+# Needs: cargo.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# 1. Features of dhruva-engine in the app's graph (normal edges only).
+tree=$(cargo tree -p dhruva_bridge -e normal,features -i dhruva-engine --prefix none)
+echo "$tree"
+if grep -E 'dhruva-engine feature "(test-hooks|in-process-host)"' <<<"$tree"; then
+  echo "error: the app's graph turns on a test-only feature of dhruva-engine" >&2
+  exit 1
+fi
+
+# 2. The release build, and the hooks are not there.
+cargo build --release -p dhruva-engine
+cargo test --manifest-path crates/dhruva-engine/hooks-check/Cargo.toml --doc
+echo "ok: no test hooks in the release configuration"

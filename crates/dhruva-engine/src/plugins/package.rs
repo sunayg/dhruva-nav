@@ -910,7 +910,8 @@ impl ProjectKeys {
         Self::default()
     }
 
-    /// Add a key (tests, and [`shipped`](Self::shipped)).
+    /// Add a key (tests only).
+    #[cfg(feature = "test-hooks")]
     pub fn with_key(mut self, key: [u8; 32], revoked: bool) -> Self {
         self.keys.push((key, revoked));
         self

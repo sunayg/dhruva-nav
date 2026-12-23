@@ -23,3 +23,4 @@
 /build/
 /plugins/target/
 /crates/dhruva-plugin-testkit/target/
+/crates/dhruva-engine/hooks-check/target/

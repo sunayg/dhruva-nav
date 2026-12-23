@@ -8,6 +8,11 @@ license.workspace = true
 # Runs the plugin host on threads inside the engine's process. For tests
 # only (spec §6.1, ruling of 2026-12-22): production uses `ProcessLauncher`.
 in-process-host = ["dep:dhruva-plugin-host"]
+# Test hooks that change trust (the project keys) or the network broker
+# (`PluginHooks::project_keys`, `PluginHooks::net`). For tests only: the
+# self dev-dependency below turns it on for this crate's own tests; the app
+# and release builds never do (`scripts/check-test-hooks-absent.sh`).
+test-hooks = []
 
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
@@ -49,5 +54,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tempfile.workspace = true
 image.workspace = true
 dhruva-cm93 = { path = "../dhruva-cm93" }
-dhruva-engine = { path = ".", features = ["in-process-host"] }
+dhruva-engine = { path = ".", features = ["in-process-host", "test-hooks"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
