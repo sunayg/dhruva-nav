@@ -129,8 +129,19 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     super.dispose();
   }
 
+  /// Jobs seen done, so a finished download reads the packs again once.
+  final _doneSeen = <String>{};
+
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    // A download finished: the list's "Downloaded" marks and the updates
+    // entry follow. A local read only.
+    final done = [
+      for (final j in widget.controller.jobs)
+        if (j.phase == JobPhaseDto.done && _doneSeen.add(j.id)) j,
+    ];
+    if (done.isNotEmpty) unawaited(_loadLocal());
   }
 
   Future<void> _readNetwork() async {

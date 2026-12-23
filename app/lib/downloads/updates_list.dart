@@ -245,9 +245,13 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     }
     final server = findPack(_sources, p.sourceId, p.packId)?.pack.edition;
     final size = formatBytes(u.length.toInt());
+    // The list may still name the edition you have while the file on the
+    // server changed: then it is only "newer on server".
     final line = [
       if (p.edition != null) 'Yours: ${p.edition}',
-      server == null ? 'newer on server' : 'server: $server',
+      server == null || server == p.edition
+          ? 'newer on server'
+          : 'server: $server',
       size,
     ].join(' · ');
     final key = '${p.sourceId}/${p.packId}';

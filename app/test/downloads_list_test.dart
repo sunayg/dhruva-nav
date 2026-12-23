@@ -377,6 +377,12 @@ void main() {
           ),
           installed('baltic-kap'),
           installed('gone', sourceId: 'old', folder: '/c/Old', edition: null),
+          // The server's file changed but the list has the same edition.
+          installed(
+            'adria-kap',
+            folder: '/c/OpenSeaMap Adria',
+            edition: '2026-05-11',
+          ),
         ];
         api.updates = [
           PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
@@ -387,6 +393,7 @@ void main() {
             length: BigInt.zero,
             error: 'Not listed',
           ),
+          PackUpdateDto(pack: api.installed[3], newer: true, length: mb(358)),
         ];
         network = FakeNetworkState(true);
         await pumpUpdates(tester, mode: mode, density: density, linux: linux);
@@ -395,7 +402,11 @@ void main() {
         await tester.tap(find.byKey(const Key('checkUpdatesButton')));
         await settle(tester);
         expect(api.downloadCalls, contains('checkUpdates'));
-        expect(find.text('Checked just now · 3 downloaded packs'), findsOne);
+        expect(find.text('Checked just now · 4 downloaded packs'), findsOne);
+        expect(
+          find.text('Yours: 2026-05-11 · newer on server · 358 MB'),
+          findsOneWidget,
+        );
         expect(
           find.text('Yours: 2026-01-02 · server: 2026-03-02 · 829 MB'),
           findsOneWidget,
@@ -406,7 +417,7 @@ void main() {
           find.byKey(const Key('update_north-sea-kap')),
         );
         expect(button.onPressed, isNull);
-        expect(find.text('Update on Wi-Fi'), findsOneWidget);
+        expect(find.text('Update on Wi-Fi'), findsNWidgets(2));
         expect(
           find.textContaining('Updates download on Wi-Fi only.'),
           findsOneWidget,
@@ -543,6 +554,24 @@ void main() {
           scrollable: find.byType(Scrollable).last,
         );
         expect(find.text('S-57 · state pack'), findsOneWidget);
+        // A download that finishes while the list is open marks its row.
+        api.installed = [installed('baltic-kap'), installed('adria-kap')];
+        api.emitDownload(
+          job('n', JobPhaseDto.done, packId: 'adria-kap', name: 'Adria'),
+        );
+        await settle(tester);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('region_OpenSeaMap|adria')),
+          -200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('region_OpenSeaMap|adria')),
+            matching: find.text('Downloaded'),
+          ),
+          findsOneWidget,
+        );
         // With a downloaded pack the list offers the updates.
         await tester.scrollUntilVisible(
           find.byKey(const Key('openUpdatesButton')),
