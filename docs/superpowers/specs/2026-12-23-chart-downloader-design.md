@@ -2,7 +2,7 @@
 
 # Chart downloader: design
 
-Status: draft for approval, 2026-12-23. Issue #36, milestone Release 0.
+Status: approved 2026-12-23, with the decisions below. Issue #36, milestone Release 0.
 
 ## Decisions (user, 2026-12-23)
 
@@ -12,7 +12,8 @@ Status: draft for approval, 2026-12-23. Issue #36, milestone Release 0.
    with a bundled copy.
 3. **Release 0 presets:** OpenSeaMap as KAP 7z bundles *and* as MBTiles
    files, NOAA ENC state and district zips, and a finer world base map.
-4. **Android background:** open (Q1 below).
+4. **Android background:** Rust downloads and unpacks inside a
+   foreground service (`dataSync`), option 1 below.
 
 Sources were read on 2026-12-23. Where a line is our own reading and not
 the source's words, it says "our reading".
@@ -384,9 +385,9 @@ list and honours the phone's trust store.
 ## Android: surviving the background
 
 A 2 GB download takes minutes to hours; the user will switch apps or lock
-the phone. **(ask: Q1.)** Two ways:
+the phone. Two ways; option 1 is chosen (decision 4):
 
-1. **Rust download inside a foreground service** (proposed). The app
+1. **Rust download inside a foreground service** (chosen). The app
    already runs `flutter_foreground_task` as a `location` service for the
    anchor watch. The download adds the `dataSync` type (and the
    `FOREGROUND_SERVICE_DATA_SYNC` permission) while a job runs, with a
@@ -526,12 +527,6 @@ Dart (Compact and Comfortable, Day, Dusk and Night, also as Linux):
 By hand (Android device, then the Play test track): a 300 MB pack over
 Wi-Fi with the phone locked; kill the app mid-download and resume; switch
 Wi-Fi off mid-update; fill the disk during unpack.
-
-## Questions for the user
-
-- **Q1. Android background:** foreground service with Rust download
-  (proposed), or Android's DownloadManager? See "Android: surviving the
-  background" for both.
 
 ## Not in this design
 
