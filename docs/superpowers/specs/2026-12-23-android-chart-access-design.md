@@ -2,7 +2,19 @@
 
 # Charts on Android without All files access: design
 
-Status: design, waiting for approval. No code yet. Issue #81.
+Status: approved 2026-12-23, with the decisions below. Plan:
+`docs/superpowers/plans/2026-12-23-android-chart-access.md`. Issue #81.
+
+## Decisions
+
+1. **One storage path for every Android build** (GitHub, Play, F-Droid):
+   the app's Charts folder, filled by Import or a USB copy. No build keeps
+   All files access. v0.1.0 users import their charts once; the chart list
+   names any folder it can no longer read and offers Import.
+2. **Uninstalling deletes imported charts.** This is accepted. The user
+   guide says so and suggests keeping the originals.
+3. **Importing never deletes the user's files.** Before copying, Dhruva
+   shows the size and the free space.
 
 Sources were read on 2026-12-23. Where a line is our own reading and not
 the page's words, it says "our reading".
@@ -129,7 +141,7 @@ system picker. They all copy into their own folder.
    over USB, plus (later, only if disk use is a real complaint) MBTiles
    read in place through a VFS.
 
-## Recommendation: approach 2, with USB drop-in (the core of 3)
+## Chosen: approach 2, with USB drop-in (the core of 3)
 
 **One library folder.** On each storage volume Android gives us
 (`getExternalFilesDirs`, so an SD card too), Dhruva has
@@ -180,12 +192,15 @@ the scan. The charts never depend
 on the grant: if it is lost, only Update stops working, with a message
 naming the folder.
 
-**Remove.** "Remove from Dhruva" deletes the copy, after a confirm that
-says how much space it frees. Dhruva never deletes the user's originals.
+**Remove.** "Remove from Dhruva" deletes the copy in the Charts folder,
+after a confirm that says how much space it frees. Dhruva never deletes,
+moves or changes the user's own files: it only reads them.
 
-**Uninstall.** Set `android:hasFragileUserData="true"` and say on the
-import screen that uninstalling deletes imported charts unless "Keep app
-data" is chosen.
+**Uninstall.** Uninstalling deletes the Charts folder with everything
+imported into it (decision 2). The import screen says so in one line, and
+the user guide says it and suggests keeping the originals. No
+`hasFragileUserData`: "Keep app data" is not offered from the Play
+store, and one report says it can break uninstall on some devices.
 
 **Expected speed** (our estimate, measured in the spike): phone storage
 copies at roughly 50–150 MB/s through the picker, so a 2 GB MBTiles pack
@@ -196,27 +211,23 @@ then reads plain paths, as fast as today.
 **Disk use.** Import doubles the disk use until the user deletes the
 original. Copy over USB does not.
 
-## Build flavours
+## One Android build
 
-Two Android flavours, same app id and key:
-- **play**: no `MANAGE_EXTERNAL_STORAGE`, no `READ_EXTERNAL_STORAGE`,
-  no `requestLegacyExternalStorage`. Library and Import only.
-- **full** (GitHub Releases, F-Droid): library and Import as well, and it
-  keeps "Use a folder in place" with All files access, as in v0.1.0.
-
-The Rust engine is the same in both; only the manifest and one settings
-button differ.
+Every Android build drops `MANAGE_EXTERNAL_STORAGE`,
+`READ_EXTERNAL_STORAGE` and `requestLegacyExternalStorage`. The app no
+longer asks for All files access, and "Type a path instead" goes away on
+Android (a typed path outside the Charts folder could not be read). Linux
+is unchanged: chart folders are still picked or typed there.
 
 ## Users already on v0.1.0
 
-- On the **full** build nothing changes; their folders keep working.
-- If they move to the **play** build (same key, so it installs as an
-  update), Android drops All files access. Each saved folder outside the
-  library then reads as unreadable. The chart list shows it by name: "No
-  access to <folder>. Import it to keep using these charts." The
-  Import button opens the picker at that folder where Android allows it
-  (`EXTRA_INITIAL_URI`). Every other chart, the anchor watch, routes and
-  tracks work as before.
+The update drops All files access. Each saved folder outside the Charts
+folder then reads as unreadable. The chart list names it: "No access to
+<folder>. Import it to keep using these charts." Its Import button opens
+the picker at that folder where Android allows it (`EXTRA_INITIAL_URI`).
+The saved folder stays in the list until the user removes it, so nothing
+is lost silently. Every other chart, the anchor watch, routes and tracks
+work as before.
 
 ## Where it fails safe
 
@@ -280,7 +291,7 @@ Android (by hand on a device, then on the internal Play test track):
 - Kill the app mid-import; restart cleans up and charts load.
 - Install the play build over v0.1.0 with saved folders; each is named,
   nothing else breaks.
-- Uninstall with "Keep app data"; reinstall finds the charts.
+- Uninstall: the Charts folder is gone; the user's originals are untouched.
 
 ## Open questions for the spike
 
