@@ -136,11 +136,15 @@ system picker. They all copy into their own folder.
 `<app files>/Charts`. It is always a chart folder on Android, scanned as
 today. Nothing in the readers changes.
 
-**Two ways in.**
-- **Import charts** (Settings → Charts). The user picks a folder with the
-  system picker. Dhruva copies it to `Charts/<folder name>` with a
+**Three ways in.**
+- **Import a folder** (Settings → Charts). The user picks a folder with
+  the system picker. Dhruva copies it to `Charts/<folder name>` with a
   progress bar and a Cancel button. Before it starts, it shows the size
   and the free space, and refuses if there is not enough.
+- **Import files.** The user picks one or more files
+  (`ACTION_OPEN_DOCUMENT`, several at once), for example an `.mbtiles`
+  pack a browser saved in Download, which the folder picker cannot open.
+  Same copy path, into `Charts/Imported files`.
 - **Copy over USB.** The settings screen shows the library path and says
   a PC can copy charts there. Dhruva rescans on "Rescan charts" and at
   start.
@@ -152,17 +156,27 @@ opens:
   returns a detached file descriptor.
 - Rust: plans the copy (skips a file whose size and time match the copy
   already there), checks free space (keeps a margin of 5% or 200 MB,
-  whichever is bigger), copies each descriptor to `name.part`, syncs, and
-  renames. It removes leftover `.part` files at start; the catalog never
-  opens a `.part` file. It sends progress events and stops on Cancel.
+  whichever is bigger), and copies every file into a staging folder,
+  `Charts/.importing-<id>/`, syncing each file. Only when every file is
+  done does it rename the staging folder into place (same volume, so the
+  rename is atomic). It sends progress events.
+- On Cancel, a kill, a full disk or a lost source, the staging folder is
+  deleted (at once, or at the next start). The catalog never walks a
+  folder whose name starts with `.importing`. So a half-done import shows
+  nothing: an S-57 cell can never appear without the update files that
+  came with it.
 - Dart: shows the picker, the plan, the progress and the result.
 
 **After an import** the catalog reloads, so no chart holds an old file
 handle into a replaced file.
 
 **Update from source.** Dhruva keeps the folder grant (persisted) and
-writes the source in `Charts/<folder>/.dhruva-import`. "Update" re-runs
-the import and copies only new or changed files. The charts never depend
+writes the source in `Charts/<folder>/.dhruva-import`. "Update" stages
+only new or changed files the same way, then moves them in with one
+rename per file while the catalog is paused, and reloads it. That move
+takes well under a second; if the app dies inside it, the next start
+finishes or rolls back the move from the staging folder's list before
+the scan. The charts never depend
 on the grant: if it is lost, only Update stops working, with a message
 naming the folder.
 
@@ -213,7 +227,7 @@ button differ.
 | A bad chart inside an import | Copied; reported by name at scan, skipped | All other charts |
 | Source permission revoked or source deleted during import | Import stops; the file and folder named | Charts already in the library |
 | Disk full during import | Import stops; space needed is shown | Charts already in the library |
-| App killed during import | `.part` files removed at next start | All charts; Import can resume |
+| App killed during import | Staging folder removed at next start; nothing from it shown | All charts; Import can run again |
 | Grant lost before Update | "Cannot reach <folder> to update" | The imported charts |
 
 No alarm, route following or the anchor watch depends on any of this.
@@ -226,14 +240,22 @@ Rust (`dhruva-charts` or a new `import` module in `dhruva-engine`):
 - Plan: skips files with the same size and time; copies new and changed
   ones; total bytes are right.
 - Free space below need plus margin: refused before any copy.
-- Copy from a file descriptor to `.part`, then rename; contents match.
-- A read error mid-file (a descriptor closed under it): that file named,
-  `.part` removed, files copied before it kept.
+- Copy from file descriptors into the staging folder, then one rename;
+  contents match.
+- A read error mid-file (a descriptor closed under it): import stops,
+  that file named, staging folder removed, library unchanged.
 - Write error mid-file (disk full, simulated with a writer that
-  fails after N bytes): stops, `.part` removed, named.
-- Cancel halfway: stops after the current file, no `.part` left.
-- Leftover `.part` at start: removed; never offered to the readers.
-- Catalog skips `*.part`.
+  fails after N bytes): same.
+- Cancel halfway: staging folder removed; nothing from that import is
+  catalogued.
+- An ENC set cancelled between a cell's `.000` and its `.001`: that cell
+  does not show.
+- Leftover `.importing-*` folder at start: removed before the scan.
+- Catalog skips folders named `.importing-*`.
+- Update killed inside the move: the next start leaves the folder either
+  all old or all new.
+- Import files: two `.mbtiles` picked together land in
+  `Charts/Imported files` and load.
 - Import a folder holding a corrupt KAP and a junk `.mbtiles`: both
   copied, both reported by name, the good charts load.
 - `storage_limited` with a saved folder that cannot be read: named as
