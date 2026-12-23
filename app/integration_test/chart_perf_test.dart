@@ -21,10 +21,13 @@ import 'dart:math' as math;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/vector/draw_list.dart' show logicalPxPerMm;
+import 'package:dhruva/map/vector/vector_layer.dart';
 import 'package:dhruva/src/rust/frb_generated.dart';
-import 'package:flutter/foundation.dart' show kProfileMode, kReleaseMode;
+import 'package:flutter/foundation.dart'
+    show FlutterError, kProfileMode, kReleaseMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/widgets.dart' show StatefulElement;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -42,6 +45,12 @@ void _log(String m) {
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+  // A failing test is printed at once, with its stack.
+  final report = reportTestException;
+  reportTestException = (details, description) {
+    _log('TEST FAILED: ${details.exceptionAsString()}\n${details.stack}');
+    report(details, description);
+  };
 
   testWidgets('pan_zoom_setting_and_open_timings', (tester) async {
     final results = <String, Object?>{
@@ -108,10 +117,79 @@ void main() {
     results['first_vector_tile_bytes'] = first?.length ?? 0;
     _log('first vector tile');
 
+    Future<void> writeResults() async {
+      final json = const JsonEncoder.withIndent('  ').convert(results);
+      for (final line in json.split('\n')) {
+        // ignore: avoid_print
+        print('DHRUVA_PERF $line');
+      }
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) {
+        File('${ext.path}/dhruva_perf.json').writeAsStringSync(json);
+      }
+    }
+
+    // Frame errors print at once: the live binding holds them until the
+    // test ends, which a stalled test never does.
+    final oldOnError = FlutterError.onError;
+    FlutterError.onError = (d) {
+      _log('FlutterError ${d.exceptionAsString()}\n${d.stack}');
+      oldOnError?.call(d);
+    };
+    addTearDown(() => FlutterError.onError = oldOnError);
+
+    // Frames begun (Dart side) and frames rastered (engine side), for the
+    // whole test.
+    var begun = 0, rastered = 0;
+    SchedulerBinding.instance.addPersistentFrameCallback((_) => begun++);
+    void countRaster(List<FrameTiming> t) => rastered += t.length;
+    SchedulerBinding.instance.addTimingsCallback(countRaster);
+    addTearDown(
+      () => SchedulerBinding.instance.removeTimingsCallback(countRaster),
+    );
+    String diag() {
+      final s = SchedulerBinding.instance;
+      var images = '';
+      // Not tester.state: that is guarded, and a pump may be pending.
+      final f = find.byType(VectorChartLayer).evaluate();
+      if (f.isNotEmpty) {
+        final st = (f.first as StatefulElement).state as VectorChartLayerState;
+        images =
+            ' images=${st.debugImages.length} bytes=${st.debugImages.bytes}'
+            ' renders=${st.debugImages.debugRenders}';
+      }
+      return 'begun=$begun rastered=$rastered'
+          ' scheduled=${s.hasScheduledFrame} phase=${s.schedulerPhase}'
+          ' framesEnabled=${s.framesEnabled}'
+          ' lifecycle=${s.lifecycleState}$images';
+    }
+
+    // One frame, or a stall: if no frame comes within 8 s, the results so
+    // far are written and the test fails at once, instead of waiting for
+    // the run's time limit with nothing written.
+    Future<void> pumpWatched(String step) async {
+      final dog = Completer<bool>();
+      final timer = Timer(
+        const Duration(seconds: 8),
+        () => dog.complete(false),
+      );
+      final ok = await Future.any([
+        tester.pump(const Duration(milliseconds: 16)).then((_) => true),
+        dog.future,
+      ]);
+      timer.cancel();
+      if (ok) return;
+      results['stalled_at'] = step;
+      results['stalled_diag'] = diag();
+      _log('STALL at $step: ${diag()}');
+      await writeResults();
+      fail('No frame for 8 s at $step: ${diag()}');
+    }
+
     // A heartbeat every 2 s: if the UI isolate is blocked, it stops.
     final beat = Timer.periodic(
       const Duration(seconds: 2),
-      (_) => _log('heartbeat'),
+      (_) => _log('heartbeat ${diag()}'),
     );
     addTearDown(beat.cancel);
 
@@ -210,7 +288,7 @@ void main() {
     // Poll with frames instead of awaiting a timer-backed future: the
     // chart screen repaints on the event, as it would for a person.
     while (!changed.isCompleted && setWatch.elapsedMilliseconds < 10000) {
-      await tester.pump(const Duration(milliseconds: 16));
+      await pumpWatched('setting wait');
     }
     results['setting_event_ms'] = changed.isCompleted
         ? setWatch.elapsedMilliseconds
@@ -227,23 +305,17 @@ void main() {
     }
     _log('setting: tile ${results['setting_tile_rebuilt_ms']} ms');
     for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
+      await pumpWatched('setting paint $i');
     }
     results['setting_painted_ms'] = setWatch.elapsedMilliseconds;
-    await sub2.cancel();
-    await sub.cancel();
+    // Not awaited: the bridge's event stream finishes a cancel only when
+    // the engine sends its next event, and on a device with no position
+    // source none may come. Awaiting it hung this test (issue #12).
+    unawaited(sub2.cancel());
+    unawaited(sub.cancel());
 
     _log('setting done');
-    // Output.
-    final json = const JsonEncoder.withIndent('  ').convert(results);
-    for (final line in json.split('\n')) {
-      // ignore: avoid_print
-      print('DHRUVA_PERF $line');
-    }
-    final ext = await getExternalStorageDirectory();
-    if (ext != null) {
-      File('${ext.path}/dhruva_perf.json').writeAsStringSync(json);
-    }
+    await writeResults();
     expect(results['charts'], greaterThan(0));
     expect((results['all'] as Map)['frame_count'], greaterThan(50));
   }, timeout: Timeout.none);
