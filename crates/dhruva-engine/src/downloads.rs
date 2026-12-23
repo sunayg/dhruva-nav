@@ -28,7 +28,7 @@ use dhruva_download::range_reader::RangeReader;
 use dhruva_download::sources::{self, ArchiveKind, ListError, Pack, Source, SourceList};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Engine, EngineEvent, Inner, lock};
+use crate::engine::{Engine, EngineEvent, Inner, InstallPause, lock};
 use crate::error::EngineError;
 use crate::import::{self, Record, margin_bytes};
 
@@ -259,6 +259,8 @@ pub(crate) struct Downloads {
     list_url: Mutex<String>,
     /// Test hook: the next job's run panics.
     panic_next: AtomicBool,
+    /// Test hook: `OpenHooks::before_download_commit`.
+    before_commit: Option<InstallPause>,
 }
 
 impl Downloads {
@@ -269,6 +271,7 @@ impl Downloads {
         data_dir: &Path,
         free: fn(&Path) -> io::Result<u64>,
         local_http: bool,
+        before_commit: Option<InstallPause>,
     ) -> Downloads {
         let mut jobs = Vec::new();
         for lib in libs {
@@ -291,6 +294,7 @@ impl Downloads {
             sources_override: Mutex::new(None),
             list_url: Mutex::new(sources::REMOTE_URL.to_string()),
             panic_next: AtomicBool::new(false),
+            before_commit,
         }
     }
 
@@ -1371,6 +1375,8 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     inner.wait_first_scan();
     let dest = run.lib.join(&f.dest_name);
     let started = Instant::now();
+    // The test hook runs once, at the first try.
+    let mut hook = d.before_commit.clone();
     let installing = |on: bool| {
         if let Some(j) = lock(&d.state).job(id) {
             j.installing = on;
@@ -1392,6 +1398,9 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
                 remove_dir(&run.staging);
                 return Err(Stop::Stopped);
             }
+        }
+        if let Some(hook) = hook.take() {
+            hook();
         }
         let res = inner.with_library_locked(|import_open| {
             if import_open {

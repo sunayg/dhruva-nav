@@ -501,6 +501,11 @@ pub struct OpenHooks {
     /// Called on the first scan's thread after the saved chart list and
     /// the base map are shown, before the chart folders are checked.
     pub before_chart_scan: Option<InstallPause>,
+    /// Called on the download thread when a job starts its move into the
+    /// Charts folder (cancel and pause are refused from here on), before
+    /// the rename.
+    #[doc(hidden)]
+    pub before_download_commit: Option<InstallPause>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -2002,6 +2007,7 @@ impl Engine {
             &cfg.data_dir,
             cfg.free_bytes_for_tests.unwrap_or(import::free_bytes),
             cfg.download_http_for_tests,
+            hooks.before_download_commit.clone(),
         ));
         let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.

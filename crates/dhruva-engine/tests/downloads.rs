@@ -1073,3 +1073,96 @@ fn drop_mid_transfer_then_resume() {
         2
     );
 }
+
+/// Open with a hook that holds each job at the start of its final move:
+/// it says "reached", then waits for "go".
+fn open_held(f: &Fx, l: &SourceList) -> (Engine, Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let reached_tx = Mutex::new(reached_tx);
+    let hooks = dhruva_engine::OpenHooks {
+        before_download_commit: Some(std::sync::Arc::new(move || {
+            let _ = reached_tx.lock().unwrap().send(());
+            let _ = go_rx.lock().unwrap().recv_timeout(WAIT);
+        })),
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    e.set_chart_sources_for_tests(Some(l.clone()));
+    (e, reached_rx, go_tx)
+}
+
+/// Download `pack`, hold it at the move, check that cancel and pause are
+/// refused, let it go, and check the folder holds exactly `files`.
+fn installing_is_refused(
+    f: &Fx,
+    l: &SourceList,
+    source_id: &str,
+    pack_id: &str,
+    files: &[(&str, u64)],
+) {
+    let (e, reached, go) = open_held(f, l);
+    let rx = e.subscribe();
+    let id = e.download_pack(source_id, pack_id, false).unwrap();
+    reached
+        .recv_timeout(WAIT)
+        .expect("the job never reached its move");
+    assert_eq!(job(&e, &id).phase, JobPhase::Committing);
+    for r in [e.cancel_download(&id), e.pause_download(&id)] {
+        match r {
+            Err(EngineError::Busy(m)) => assert_eq!(m, "Already installing"),
+            other => panic!("{other:?}"),
+        }
+    }
+    go.send(()).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    let folder = f.lib.join("OpenSeaMap Baltic");
+    for (rel, size) in files {
+        let m = fs::metadata(folder.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        assert_eq!(m.len(), *size, "{rel}");
+    }
+    let r = record(&folder);
+    assert_eq!(r["source"], format!("download:{source_id}/{pack_id}"));
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    assert_eq!(job(&e, &id).phase, JobPhase::Done);
+}
+
+#[test]
+fn cancel_and_pause_refused_while_installing_7z() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let a = kap_bytes(f.dir.path(), "a.kap", 70.0).len() as u64;
+    let b = kap_bytes(f.dir.path(), "b.kap", 72.0).len() as u64;
+    installing_is_refused(
+        &f,
+        &l,
+        "osm-kap",
+        "baltic-kap",
+        &[("a.kap", a), ("sub/b.kap", b), ("info.txt", 20_000)],
+    );
+    assert!(!f.lib.join("OpenSeaMap Baltic/readme.html").exists());
+}
+
+#[test]
+fn cancel_and_pause_refused_while_installing_mbtiles() {
+    let f = fx();
+    let bytes = mbtiles_bytes(f.dir.path());
+    let len = bytes.len() as u64;
+    let s = Server::start(vec![("/baltic.mbtiles", bytes)]);
+    let l = list(vec![source(
+        "osm-mbtiles",
+        Format::Mbtiles,
+        ArchiveKind::None,
+        &["*.mbtiles"],
+        vec![pack("baltic-mbtiles", "Baltic", s.url("/baltic.mbtiles"))],
+    )]);
+    installing_is_refused(
+        &f,
+        &l,
+        "osm-mbtiles",
+        "baltic-mbtiles",
+        &[("baltic-mbtiles.mbtiles", len)],
+    );
+}
