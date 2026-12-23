@@ -600,7 +600,7 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         }
         // An import in progress (never shown until it is moved into place)
         // and the record an import leaves in a chart folder.
-        if name.starts_with(".importing-") || name == ".dhruva-import" {
+        if dhruva_core::names::is_work_dir(&name) || name == dhruva_core::names::RECORD_NAME {
             continue;
         }
         // `metadata` follows symlinks; a dangling link is simply skipped.

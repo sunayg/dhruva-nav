@@ -17,10 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Prefix of a staging folder.
-pub const STAGING_PREFIX: &str = ".importing-";
-/// Name of the record an import leaves in its folder.
-pub const RECORD_NAME: &str = ".dhruva-import";
+pub use dhruva_core::names::{RECORD_NAME, STAGING_PREFIX};
+use dhruva_core::names::{is_work_dir, part_ok};
 /// Folder that single files (not a picked folder) are imported into.
 pub const FILES_FOLDER: &str = "Imported files";
 /// The list of moves in a staging folder; complete once it exists.
@@ -133,26 +131,10 @@ pub fn free_bytes(_path: &Path) -> io::Result<u64> {
     ))
 }
 
-/// One of our own names: the record or a staging folder.
-fn is_own(p: &str) -> bool {
-    p == RECORD_NAME || p.starts_with(STAGING_PREFIX)
-}
-
-/// A path part that is safe to use: not empty, not `.` or `..`, no `/` or
-/// NUL, at most 255 bytes.
-fn part_safe(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 255 && p != "." && p != ".." && !p.contains(['/', '\0'])
-}
-
-/// A part safe to use for a folder we make: also not one of our own names.
-fn part_ok(p: &str) -> bool {
-    part_safe(p) && !is_own(p)
-}
-
 /// Every part of a source path is safe to use (own names allowed: those
 /// files are skipped, not refused).
 fn rel_ok(rel: &str) -> bool {
-    rel.split('/').all(part_safe)
+    dhruva_core::names::rel_ok(rel)
         // Our own files at the top of a staging folder.
         && rel != MOVES_NAME
         && rel != MOVES_TMP_NAME
@@ -265,7 +247,10 @@ fn check_entries(entries: Vec<SourceEntry>) -> Result<(Vec<SourceEntry>, usize),
         if !rel_ok(&e.rel_path) || !seen.insert(e.rel_path.clone()) {
             return Err(ImportError::BadName(e.rel_path));
         }
-        if e.rel_path.split('/').any(is_own) {
+        if e.rel_path
+            .split('/')
+            .any(|p| p == RECORD_NAME || is_work_dir(p))
+        {
             own += 1;
         } else {
             keep.push(e);

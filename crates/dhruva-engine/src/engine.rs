@@ -3044,9 +3044,7 @@ impl Engine {
             };
             for ent in rd.flatten() {
                 let name = ent.file_name();
-                let staging = name
-                    .to_str()
-                    .is_none_or(|n| n.starts_with(import::STAGING_PREFIX));
+                let staging = name.to_str().is_none_or(dhruva_core::names::is_work_dir);
                 if staging || !ent.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
@@ -3075,7 +3073,7 @@ impl Engine {
             .library_dirs
             .iter()
             .any(|l| normalise(l) == normalise(parent));
-        if !in_library || name.starts_with(import::STAGING_PREFIX) {
+        if !in_library || dhruva_core::names::is_work_dir(name) {
             return Err(bad("not a chart set in the Charts folder"));
         }
         // Lock order: `rescan`, then `import`, so a long scan never makes

@@ -894,3 +894,32 @@ fn symlinked_set_with_dictionary_inside_opens() {
     assert_eq!(rep.catalog.charts().len(), 1);
     assert_eq!(rep.catalog.cm93_sets().len(), 1);
 }
+
+#[test]
+fn catalog_skips_download_and_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    solid_kap(
+        &d.path().join("good.kap"),
+        tile_bounds(tile),
+        [9, 9, 9],
+        500_000,
+    );
+    for work in [".download-1", ".replaced-1"] {
+        let dir = d.path().join(work);
+        fs::create_dir_all(&dir).unwrap();
+        solid_kap(
+            &dir.join("other.kap"),
+            tile_bounds(tile),
+            [1, 2, 3],
+            500_000,
+        );
+    }
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}

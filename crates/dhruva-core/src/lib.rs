@@ -2,6 +2,7 @@
 
 pub mod geo;
 pub mod mode;
+pub mod names;
 pub mod tiles;
 pub mod wmm;
 

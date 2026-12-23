@@ -487,6 +487,23 @@ fn library_sets_lists_folders_with_size_and_source() {
 }
 
 #[test]
+fn library_sets_skip_work_dirs() {
+    let f = fx();
+    let e = open(f.cfg());
+    for work in [".importing-a", ".download-b", ".replaced-c"] {
+        fs::create_dir_all(f.lib.join(work)).unwrap();
+        fs::write(f.lib.join(work).join("x.kap"), b"x").unwrap();
+    }
+    fs::create_dir_all(f.lib.join("Real")).unwrap();
+    let names: Vec<_> = e.library_sets().into_iter().map(|s| s.0).collect();
+    assert_eq!(names, vec![f.lib.join("Real")]);
+    for work in [".download-b", ".replaced-c"] {
+        assert!(e.remove_library_set(&f.lib.join(work)).is_err());
+        assert!(f.lib.join(work).exists());
+    }
+}
+
+#[test]
 fn remove_deletes_the_set_and_rescans() {
     let f = fx();
     let e = open(f.cfg());
