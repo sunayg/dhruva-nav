@@ -41,6 +41,7 @@ DownloadJobDto job(
   totalBytes: mb(total),
   isUpdate: false,
   onlyUnpackLeft: false,
+  keptAfterCancel: false,
 );
 
 void main() {

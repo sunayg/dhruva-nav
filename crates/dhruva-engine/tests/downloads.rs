@@ -470,6 +470,7 @@ fn cancel_removes_everything() {
         matches!(j.phase, JobPhase::Paused(_) | JobPhase::Failed(_))
     });
     assert_eq!(j.phase, JobPhase::Failed("Cancelled".into()));
+    assert!(!j.kept_after_cancel, "a dropped job is not kept");
     assert!(e.downloads().is_empty(), "{:?}", e.downloads());
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
 

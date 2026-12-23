@@ -848,6 +848,7 @@ fn cancel_during_a_retry_keeps_the_old_edition() {
         matches!(j.phase, JobPhase::Failed(_))
     });
     assert_eq!(j.phase, JobPhase::Failed("Cancelled".into()));
+    assert!(!j.kept_after_cancel, "a dropped job is not kept");
     assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
     assert_old_charts_listed(&e, &f);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
@@ -871,5 +872,15 @@ fn cancel_keeps_the_job_while_the_old_edition_cannot_go_back() {
     assert_eq!(files_in(&f.lib.join(format!(".replaced-{id}"))), OLD_FILES);
     assert!(f.lib.join(format!(".download-{id}/job.json")).is_file());
     assert_eq!(files_in(&f.lib.join(BALTIC)), ["mine.txt"]);
-    assert!(e.downloads().iter().any(|j| j.id == id));
+    // The app tells this from a dropped job by the flag, not the text.
+    assert!(j.kept_after_cancel, "{j:?}");
+    let listed = e.downloads().into_iter().find(|j| j.id == id).unwrap();
+    assert!(listed.kept_after_cancel, "{listed:?}");
+    // Discarding it then drops it: that answer is not "kept".
+    e.cancel_download(&id).unwrap();
+    let gone = wait_job(&rx, &mut Vec::new(), &id, "dropped", |j| {
+        j.phase == JobPhase::Failed("Cancelled".into())
+    });
+    assert!(!gone.kept_after_cancel, "{gone:?}");
+    assert!(e.downloads().iter().all(|j| j.id != id));
 }

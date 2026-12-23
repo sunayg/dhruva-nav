@@ -45,6 +45,7 @@ DownloadJobDto job(
   String? failed,
   bool isUpdate = false,
   bool? onlyUnpackLeft,
+  bool keptAfterCancel = false,
 }) => DownloadJobDto(
   id: id,
   sourceId: 'osm-kap',
@@ -58,6 +59,7 @@ DownloadJobDto job(
   isUpdate: isUpdate,
   // As the engine says it for a whole, checked archive.
   onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
+  keptAfterCancel: keptAfterCancel,
 );
 
 void main() {
@@ -815,13 +817,36 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(controller.jobs, isEmpty);
       // It could not put the old charts back: the job is kept, and shown.
-      const kept =
-          'Cancelled, but the old charts could not be put back: a folder '
-          'with their name is in the way. Move it, then discard this '
-          'download.';
-      api.emitDownload(job('a', JobPhaseDto.failed, failed: kept));
+      // The engine says so with the flag; the text is only shown.
+      const kept = 'The old charts could not be put back.';
+      api.emitDownload(
+        job('a', JobPhaseDto.failed, failed: kept, keptAfterCancel: true),
+      );
       await Future<void>.delayed(Duration.zero);
       expect(controller.jobs.single.failedWhy, kept);
+    });
+
+    test('a_dropped_job_stays_hidden_whatever_its_text', () async {
+      api.jobs = [job('a', JobPhaseDto.downloading)];
+      await controller.load();
+      await controller.cancel('a');
+      // Not kept: hidden even when the text is not "Cancelled".
+      api.emitDownload(job('a', JobPhaseDto.failed, failed: 'Annulé'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.jobs, isEmpty);
+    });
+
+    test('a_kept_job_in_the_list_shows_after_cancel', () async {
+      api.jobs = [job('a', JobPhaseDto.downloading)];
+      await controller.load();
+      await controller.cancel('a');
+      api.jobs = [
+        job('a', JobPhaseDto.failed, failed: 'x', keptAfterCancel: true),
+      ];
+      await api.close();
+      await Future<void>.delayed(Duration.zero);
+      await controller.load();
+      expect(controller.jobs.map((j) => j.id), ['a']);
     });
 
     test('discarding_a_failed_job_hides_it', () async {

@@ -55,7 +55,8 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 const MAX_DONE_JOBS: usize = 20;
 /// Largest source list "Refresh list" accepts.
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
-/// The text of the last event of a cancelled job.
+/// The text of the last event of a cancelled job that was dropped. The app
+/// does not read it: it tells a kept job by `kept_after_cancel`.
 const CANCELLED: &str = "Cancelled";
 /// A user-started network call while another is still running.
 const ONE_AT_A_TIME: &str =
@@ -185,6 +186,12 @@ pub struct DownloadJob {
     /// The archive is whole and checked: Resume only unpacks, with no
     /// network, so mobile data does not matter.
     pub only_unpack_left: bool,
+    /// The user cancelled the job but the engine kept it, failed (for
+    /// example its old charts could not be put back), so it must still be
+    /// shown. False for a cancelled job that was dropped (its last event,
+    /// `Failed("Cancelled")`) and for every job not cancelled. Not saved:
+    /// after a restart a kept job is simply failed.
+    pub kept_after_cancel: bool,
 }
 
 /// How much room a job paused for space needs, as the size check counts
@@ -312,6 +319,8 @@ struct Job {
     unpacked: Option<(u64, u64)>,
     /// Set when the job is done in this run.
     counts: Option<DoneCounts>,
+    /// See `DownloadJob::kept_after_cancel`.
+    kept_after_cancel: bool,
 }
 
 impl Job {
@@ -333,6 +342,7 @@ impl Job {
                 },
                 is_update: f.record.update_of.is_some(),
                 only_unpack_left: f.only_unpack_left(),
+                kept_after_cancel: self.kept_after_cancel,
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -349,6 +359,7 @@ impl Job {
                 no_room: None,
                 is_update: false,
                 only_unpack_left: false,
+                kept_after_cancel: self.kept_after_cancel,
             },
         }
     }
@@ -614,6 +625,9 @@ impl Downloads {
             // Consent to mobile data ends when a job stops.
             f.allow_metered = false;
         }
+        // A job asked to cancel that ends failed here is kept, not dropped.
+        j.kept_after_cancel =
+            matches!(phase, JobPhase::Failed(_)) && j.stop_for == Some(StopFor::Cancel);
         f.phase = phase;
         let _ = save(&j.dir, f);
         // The worker is done with a job that ended: from now on a cancel
@@ -861,6 +875,7 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
             phase: JobPhase::Failed("This download's record cannot be read.".into()),
             stop: Arc::new(AtomicBool::new(false)),
             stop_for: None,
+            kept_after_cancel: false,
             last_progress: None,
             saved_bytes,
             installing: false,
@@ -1280,6 +1295,7 @@ impl Engine {
                 phase: JobPhase::Queued,
                 stop: Arc::new(AtomicBool::new(false)),
                 stop_for: None,
+                kept_after_cancel: false,
                 last_progress: None,
                 saved_bytes: 0,
                 installing: false,
@@ -1383,6 +1399,7 @@ impl Engine {
             f.allow_metered = metered;
             f.no_room = None;
             f.phase = JobPhase::Queued;
+            j.kept_after_cancel = false;
             let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
             d.emit_now(&self.inner, &mut st, job_id);
@@ -1432,6 +1449,7 @@ impl Engine {
         self.discard_folders(&gone);
         let mut view = gone.view();
         view.phase = JobPhase::Failed(CANCELLED.into());
+        view.kept_after_cancel = false;
         self.inner.emit(EngineEvent::Download(view));
         Ok(())
     }
@@ -1773,6 +1791,7 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
             if let Some(g) = gone {
                 let mut view = g.view();
                 view.phase = JobPhase::Failed(CANCELLED.into());
+                view.kept_after_cancel = false;
                 inner.emit(EngineEvent::Download(view));
             }
         }

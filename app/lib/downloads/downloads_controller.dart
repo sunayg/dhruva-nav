@@ -39,20 +39,16 @@ class DownloadsController extends ChangeNotifier {
   bool _loaded = false;
   bool _loading = false;
 
-  /// Jobs the person cancelled. The engine drops a cancelled job and says
-  /// Failed("Cancelled"); that is not a failure to show, so later events
-  /// for these ids are ignored. A job the engine had to keep (it failed
-  /// with another reason, e.g. its old charts could not be put back) is
-  /// shown again: see [_keptAfterCancel].
+  /// Jobs the person cancelled. The engine drops a cancelled job and ends
+  /// it failed; that is not a failure to show, so later events for these
+  /// ids are ignored. A job the engine had to keep (e.g. its old charts
+  /// could not be put back) is shown again: see [_keptAfterCancel].
   final _cancelled = <String>{};
 
-  /// The engine's words for a job it dropped on Cancel.
-  static const _cancelledText = 'Cancelled';
-
-  /// A cancelled job that the engine kept: it ended failed for another
-  /// reason, which the person must see.
+  /// A cancelled job that the engine kept, failed, which the person must
+  /// see. The engine sets the flag; its failure text is only shown.
   static bool _keptAfterCancel(DownloadJobDto j) =>
-      j.phase == JobPhaseDto.failed && j.failedWhy != _cancelledText;
+      j.phase == JobPhaseDto.failed && j.keptAfterCancel;
   bool _disposed = false;
 
   /// Every job: queued, running, paused, failed and recently finished.

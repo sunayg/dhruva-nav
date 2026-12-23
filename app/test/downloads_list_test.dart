@@ -57,6 +57,7 @@ DownloadJobDto job(
   isUpdate: isUpdate,
   // As the engine says it for a whole, checked archive.
   onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
+  keptAfterCancel: false,
 );
 
 DoneCountsDto counts({

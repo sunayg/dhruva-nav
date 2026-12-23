@@ -1166,6 +1166,11 @@ class DownloadJobDto {
   /// network. The engine decides; the app never works it out.
   final bool onlyUnpackLeft;
 
+  /// The user cancelled it but the engine kept it, failed, so it must
+  /// still be shown. False for a cancelled job that was dropped. The app
+  /// reads this flag, never the failure text.
+  final bool keptAfterCancel;
+
   const DownloadJobDto({
     required this.id,
     required this.sourceId,
@@ -1180,6 +1185,7 @@ class DownloadJobDto {
     this.noRoom,
     required this.isUpdate,
     required this.onlyUnpackLeft,
+    required this.keptAfterCancel,
   });
 
   @override
@@ -1196,7 +1202,8 @@ class DownloadJobDto {
       counts.hashCode ^
       noRoom.hashCode ^
       isUpdate.hashCode ^
-      onlyUnpackLeft.hashCode;
+      onlyUnpackLeft.hashCode ^
+      keptAfterCancel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1215,7 +1222,8 @@ class DownloadJobDto {
           counts == other.counts &&
           noRoom == other.noRoom &&
           isUpdate == other.isUpdate &&
-          onlyUnpackLeft == other.onlyUnpackLeft;
+          onlyUnpackLeft == other.onlyUnpackLeft &&
+          keptAfterCancel == other.keptAfterCancel;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`

@@ -2004,6 +2004,10 @@ pub struct DownloadJobDto {
     /// The archive is whole and checked: Resume only unpacks, with no
     /// network. The engine decides; the app never works it out.
     pub only_unpack_left: bool,
+    /// The user cancelled it but the engine kept it, failed, so it must
+    /// still be shown. False for a cancelled job that was dropped. The app
+    /// reads this flag, never the failure text.
+    pub kept_after_cancel: bool,
 }
 
 /// How much room a job paused for space needs: bytes left to download,
@@ -2069,6 +2073,7 @@ impl From<DownloadJob> for DownloadJobDto {
             }),
             is_update: j.is_update,
             only_unpack_left: j.only_unpack_left,
+            kept_after_cancel: j.kept_after_cancel,
         }
     }
 }
@@ -4614,6 +4619,7 @@ mod tests {
             no_room: None,
             is_update: false,
             only_unpack_left: false,
+            kept_after_cancel: false,
         }
     }
 
@@ -4649,6 +4655,10 @@ mod tests {
         let mut whole = job(JobPhase::Paused(PauseWhy::NoRoom));
         whole.only_unpack_left = true;
         assert!(DownloadJobDto::from(whole).only_unpack_left);
+        assert!(!DownloadJobDto::from(job(JobPhase::Failed("Cancelled".into()))).kept_after_cancel);
+        let mut kept = job(JobPhase::Failed("Cancelled, but...".into()));
+        kept.kept_after_cancel = true;
+        assert!(DownloadJobDto::from(kept).kept_after_cancel);
         let mut full = job(JobPhase::Paused(PauseWhy::NoRoom));
         full.no_room = Some(dhruva_engine::NoRoom {
             need_bytes: 2_000,
