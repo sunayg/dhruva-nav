@@ -7,8 +7,8 @@ mod bsb_writer;
 use dhruva_charts::Catalog;
 use dhruva_core::{Bounds, TileId, tile_bounds};
 use dhruva_engine::import::{
-    ImportError, ImportPlan, SourceEntry, abort, clean_stale, commit, copy_file, copy_stream,
-    free_bytes, margin_bytes, plan,
+    FILES_FOLDER, ImportError, ImportPlan, SourceEntry, abort, clean_stale, commit,
+    commit_update_partial, copy_file, copy_stream, free_bytes, margin_bytes, plan, plan_update,
 };
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
@@ -691,4 +691,221 @@ fn abort_ignores_a_path_that_is_not_staging() {
     p.staging = keep.clone();
     abort(&p);
     assert!(keep.join("a.kap").exists());
+}
+
+/// Copy every file of a plan from memory.
+fn copy_all(p: &ImportPlan, files: &[(&str, Vec<u8>)]) {
+    let cancel = AtomicBool::new(false);
+    for (i, e) in p.copy.iter().enumerate() {
+        let bytes = &files.iter().find(|(r, _)| *r == e.rel_path).unwrap().1;
+        copy_file(p, i, Cursor::new(bytes.clone()), &cancel, &mut |_| {}).unwrap();
+    }
+}
+
+fn entries_of(files: &[(&str, Vec<u8>)], ms: i64) -> Vec<SourceEntry> {
+    files
+        .iter()
+        .map(|(r, b)| entry(r, b.len() as u64, ms))
+        .collect()
+}
+
+const T0: i64 = 1_700_000_000_000;
+
+#[test]
+fn update_copies_only_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(
+        d.path(),
+        "Set",
+        &[("a.kap", vec![1u8; 10]), ("sub/b.kap", vec![2u8; 20])],
+    );
+    let rec_before = fs::read(dest.join(".dhruva-import")).unwrap();
+    let new = [
+        ("a.kap", vec![1u8; 10]),
+        ("sub/b.kap", vec![7u8; 25]),
+        ("sub/deeper/c.kap", vec![3u8; 5]),
+    ];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    assert_eq!(p.dest, dest);
+    assert_eq!(p.skipped, 1);
+    assert_eq!(p.copy.len(), 2);
+    assert_eq!(p.bytes, 30);
+    // Planning changed nothing.
+    assert_eq!(fs::read(dest.join("sub/b.kap")).unwrap(), vec![2u8; 20]);
+    copy_all(&p, &new);
+    // Still the old files until the commit.
+    assert_eq!(fs::read(dest.join("sub/b.kap")).unwrap(), vec![2u8; 20]);
+    assert!(!dest.join("sub/deeper").exists());
+    assert_eq!(commit(&p).unwrap(), dest);
+    for (rel, bytes) in &new {
+        assert_eq!(&fs::read(dest.join(rel)).unwrap(), bytes, "{rel}");
+    }
+    assert_eq!(fs::read(dest.join(".dhruva-import")).unwrap(), rec_before);
+    assert!(!p.staging.exists());
+    assert_eq!(names(d.path()), ["Set"]);
+    // Updating again with nothing changed copies nothing.
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    assert_eq!((p.copy.len(), p.skipped), (0, 3));
+    commit(&p).unwrap();
+    assert_eq!(names(d.path()), ["Set"]);
+}
+
+#[test]
+fn update_killed_mid_move_is_all_old_or_all_new() {
+    let d = tempfile::tempdir().unwrap();
+    let old = [
+        ("a.kap", vec![1u8; 10]),
+        ("b.kap", vec![1u8; 10]),
+        ("c.kap", vec![1u8; 10]),
+    ];
+    let (_, dest) = import_all(d.path(), "Set", &old);
+    let new = [
+        ("a.kap", vec![2u8; 11]),
+        ("b.kap", vec![2u8; 11]),
+        ("c.kap", vec![2u8; 11]),
+        ("d.kap", vec![2u8; 11]),
+    ];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0 + 5), plenty).unwrap();
+    assert_eq!(p.copy.len(), 4);
+    copy_all(&p, &new);
+    // Killed after half the renames: mixed now...
+    commit_update_partial(&p, 2).unwrap();
+    let on_disk = |f: &str| fs::read(dest.join(f)).ok();
+    let n_new = new
+        .iter()
+        .filter(|(r, b)| on_disk(r).as_ref() == Some(b))
+        .count();
+    assert_eq!(n_new, 2);
+    assert!(p.staging.exists());
+    // ...and the next start finishes the move: all new.
+    let done = clean_stale(d.path());
+    assert_eq!(done, std::slice::from_ref(&p.staging));
+    for (rel, bytes) in &new {
+        assert_eq!(&fs::read(dest.join(rel)).unwrap(), bytes, "{rel}");
+    }
+    assert!(!p.staging.exists());
+    assert_eq!(names(d.path()), ["Set"]);
+    // Running it again changes nothing.
+    assert!(clean_stale(d.path()).is_empty());
+}
+
+#[test]
+fn killed_before_any_move_is_all_new_after_recovery() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![9u8; 12])];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    commit_update_partial(&p, 0).unwrap();
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    clean_stale(d.path());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
+}
+
+#[test]
+fn staging_without_moves_is_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![9u8; 12])];
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    // Killed while copying: no list yet. A half-written list (MOVES.tmp)
+    // does not count either.
+    fs::write(p.staging.join("MOVES.tmp"), b"{\"dest\":\"Set\"}\n\"a.k").unwrap();
+    assert_eq!(clean_stale(d.path()), std::slice::from_ref(&p.staging));
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    assert_eq!(names(d.path()), ["Set"]);
+}
+
+#[test]
+fn bad_moves_list_is_not_followed() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("Charts");
+    let st = root.join(".importing-evil");
+    for header in [r#"{"dest":".."}"#, r#"{"dest":"a/b"}"#, "not json"] {
+        fs::create_dir_all(&st).unwrap();
+        fs::write(st.join("x"), b"x").unwrap();
+        fs::write(st.join("MOVES"), format!("{header}\n\"x\"\n")).unwrap();
+        clean_stale(&root);
+        assert!(!outer.path().join("x").exists(), "{header}");
+        assert!(!root.join("x").exists(), "{header}");
+    }
+    // An entry that climbs out is not followed either.
+    fs::create_dir_all(root.join("Set")).unwrap();
+    fs::create_dir_all(&st).unwrap();
+    fs::write(st.join("x"), b"x").unwrap();
+    fs::write(st.join("MOVES"), "{\"dest\":\"Set\"}\n\"../x\"\n").unwrap();
+    clean_stale(&root);
+    assert!(!root.join("x").exists());
+    assert_eq!(names(&root), ["Set"]);
+}
+
+#[test]
+fn commit_sends_update_plans_to_the_update_path() {
+    let d = tempfile::tempdir().unwrap();
+    import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [("a.kap", vec![5u8; 11])];
+    let p = plan(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    assert!(p.update);
+    copy_all(&p, &new);
+    commit(&p).unwrap();
+    assert_eq!(fs::read(d.path().join("Set/a.kap")).unwrap(), vec![5u8; 11]);
+}
+
+#[test]
+fn files_import_lands_in_imported_files() {
+    let d = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let t1 = tile();
+    let t2 = TileId { x: 141, ..t1 };
+    solid_kap(&src.path().join("one.kap"), tile_bounds(t1));
+    solid_kap(&src.path().join("two.kap"), tile_bounds(t2));
+    let one = fs::read(src.path().join("one.kap")).unwrap();
+    let two = fs::read(src.path().join("two.kap")).unwrap();
+    // The folder does not exist yet.
+    let files = [("one.kap", one), ("two.kap", two.clone())];
+    let p = plan_update(
+        d.path(),
+        FILES_FOLDER,
+        "files",
+        entries_of(&files, T0),
+        plenty,
+    )
+    .unwrap();
+    assert_eq!(p.dest, d.path().join("Imported files"));
+    copy_all(&p, &files);
+    let dest = commit(&p).unwrap();
+    assert_eq!(dest, d.path().join("Imported files"));
+    let rep = Catalog::scan(&[d.path().to_path_buf()]);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 2);
+    // A later pick adds to the folder and keeps what is there.
+    let more = [("three.mbtiles", b"junk".to_vec())];
+    let p = plan_update(
+        d.path(),
+        FILES_FOLDER,
+        "files",
+        entries_of(&more, T0),
+        plenty,
+    )
+    .unwrap();
+    assert_eq!(p.skipped, 0);
+    copy_all(&p, &more);
+    commit(&p).unwrap();
+    assert_eq!(
+        names(&dest),
+        [".dhruva-import", "one.kap", "three.mbtiles", "two.kap"]
+    );
+    assert_eq!(fs::read(dest.join("two.kap")).unwrap(), two);
+    assert_eq!(names(d.path()), ["Imported files"]);
+}
+
+#[test]
+fn update_refuses_bad_folder_names() {
+    let d = tempfile::tempdir().unwrap();
+    for bad in ["..", "a/b", "", ".importing-x"] {
+        let r = plan_update(d.path(), bad, SRC, vec![], plenty);
+        assert!(matches!(r, Err(ImportError::BadName(_))), "{bad:?}: {r:?}");
+    }
 }
