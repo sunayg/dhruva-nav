@@ -21,3 +21,6 @@
 
 # Results of the tablet and desktop performance runs
 /build/
+
+# Kotlin compiler session files
+/app/android/.kotlin/

@@ -45,10 +45,9 @@ safety file. You can turn the backup off in your phone's settings.
 Dhruva can download free charts. This is the only time the app uses the
 internet. It happens only when you tap for it: Refresh list, opening a
 chart pack (to check its size), Download, Resume, or Check for updates.
-Dhruva does not use the internet
-at start-up, on a timer or in the background on its own. Alarms, the
-anchor watch, MOB, route following and the chart work with no internet at
-all.
+Dhruva does not use the internet at start-up, on a timer or in the
+background on its own. Alarms, the anchor watch, MOB, route following and
+the chart work with no internet at all.
 
 When you use it, Dhruva contacts these servers:
 

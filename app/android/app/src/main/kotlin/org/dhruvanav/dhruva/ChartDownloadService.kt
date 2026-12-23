@@ -88,10 +88,10 @@ class ChartDownloadService : Service() {
          * `ForegroundServiceStartNotAllowedException` would). Ignored in a
          * release build.
          */
-        @Volatile var refuseNextStartForTest = false
+        @Volatile internal var refuseNextStartForTest = false
 
         /** Debug builds only, for the device test: told "started", "refused" and "destroyed". */
-        @Volatile var testEvents: ((String) -> Unit)? = null
+        @Volatile internal var testEvents: ((String) -> Unit)? = null
 
         fun stop(context: Context) {
             context.applicationContext.stopService(
