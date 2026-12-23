@@ -6,6 +6,7 @@
 use crate::chart::ChartSet;
 use crate::checks;
 use crate::clock::FakeClock;
+use crate::folder::{KitFolder, PickedFiles};
 use crate::replies::RecordedReplies;
 use crate::services::Services;
 use crate::world::World;
@@ -137,9 +138,9 @@ struct Shared {
     world: Mutex<World>,
     published: Mutex<Published>,
     replies: RecordedReplies,
-    data_dir: Option<PathBuf>,
-    #[allow(dead_code)] // served again in Task 3 (picked files held in memory)
-    picked_file: Option<PathBuf>,
+    /// The plugin's data folder; none when its quota is 0.
+    folder: Option<KitFolder>,
+    picked: Mutex<PickedFiles>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -357,16 +358,23 @@ impl Shared {
                     Ok(Ok(other)) => reply(Ok(other)),
                 }
             }
-            // Task 3 of the storage plan gives the kit a folder of its own
-            // and picked files held in memory; until then they say so.
-            Request::PickFile { .. } => reply(Err(HostError::Unavailable(
-                "picked files are not in the test kit yet".into(),
-            ))),
-            Request::Storage(_) | Request::PickedRead { .. } => reply(Err(HostError::Unavailable(
-                "storage is not in the test kit yet".into(),
-            ))),
-            // A drop gets no answer; nothing is held, so nothing to do.
-            Request::PickedClose { .. } => done(Ok(())),
+            Request::PickFile { .. } => reply(
+                self.allowed(Permission::Files)
+                    .and_then(|()| lock(&self.picked).pick()),
+            ),
+            Request::Storage(op) => match &self.folder {
+                Some(f) => reply(f.serve(op)),
+                None => reply(Err(HostError::NotAllowed)),
+            },
+            Request::PickedRead { pick, offset, len } => reply(
+                self.allowed(Permission::Files)
+                    .and_then(|()| lock(&self.picked).read(pick, offset, len)),
+            ),
+            // A drop gets no answer.
+            Request::PickedClose { pick } => {
+                lock(&self.picked).close(pick);
+                done(Ok(()))
+            }
             Request::Progress {
                 job,
                 fraction,
@@ -388,16 +396,10 @@ impl Shared {
         headers: Vec<(String, String)>,
         body: &[u8],
     ) -> Result<Reply, HostError> {
-        let Some(dir) = &self.data_dir else {
+        let Some(folder) = &self.folder else {
             return Err(HostError::Failed("the plugin has no data folder".into()));
         };
-        if name.is_empty() || name.contains('/') || name.contains("..") {
-            return Err(HostError::InvalidInput(
-                "a file name in the data folder has no '/' or '..'".into(),
-            ));
-        }
-        std::fs::write(dir.join(name), body)
-            .map_err(|e| HostError::Failed(format!("cannot write {name}: {e}")))?;
+        folder.write_whole(name, body)?;
         Ok(Reply::Fetched {
             status,
             headers,
@@ -425,7 +427,8 @@ pub struct KitBuilder {
     charts: Result<ChartSet, String>,
     replies: Result<RecordedReplies, String>,
     data_dir: Option<PathBuf>,
-    picked_file: Option<PathBuf>,
+    storage_bytes: Option<u64>,
+    picked: PickedFiles,
     workers: usize,
     call_timeout: Duration,
 }
@@ -448,7 +451,8 @@ impl KitBuilder {
             charts: Ok(ChartSet::empty()),
             replies: Ok(RecordedReplies::none()),
             data_dir: None,
-            picked_file: None,
+            storage_bytes: None,
+            picked: PickedFiles::default(),
             workers: 3,
             call_timeout: Duration::from_secs(120),
         }
@@ -584,18 +588,31 @@ impl KitBuilder {
         self
     }
 
-    /// A data folder for the plugin (a quota of 64 MiB), and where fetches
-    /// with `to-file` write.
+    /// A data folder for the plugin: this folder (made if it is not there,
+    /// and left alone when the kit ends), with a quota of 64 MiB unless
+    /// [`KitBuilder::storage_bytes`] says another. Files in it are the
+    /// plugin's, and fetches with `to-file` write there.
     pub fn data_dir(mut self, dir: &Path) -> KitBuilder {
         self.data_dir = Some(dir.to_path_buf());
-        self.limits.storage_bytes = 64 << 20;
         self
     }
 
-    /// The file `files.pick-file` hands the plugin (the user's pick). Without
-    /// it the picker is cancelled.
-    pub fn picked_file(mut self, path: &Path) -> KitBuilder {
-        self.picked_file = Some(path.to_path_buf());
+    /// The plugin's storage quota, in bytes (the manifest's `storage_mib`).
+    /// The default is none: every `storage` call is refused, as for a plugin
+    /// with `storage_mib = 0`. Without [`KitBuilder::data_dir`] the kit makes
+    /// a folder in the temp folder and removes it at the end
+    /// ([`Kit::data_path`] says where it is). The quota counts the bytes and
+    /// 4 KiB for each file, as the engine does.
+    pub fn storage_bytes(mut self, n: u64) -> KitBuilder {
+        self.storage_bytes = Some(n);
+        self
+    }
+
+    /// A file the person will pick, in memory. Each `pick-file` of the plugin
+    /// takes the next one queued; when none is left the picker is cancelled.
+    /// The plugin needs the `files` permission, and holds at most 4 open.
+    pub fn picked_file(mut self, name: &str, bytes: Vec<u8>) -> KitBuilder {
+        self.picked.queue(name, bytes);
         self
     }
 
@@ -614,6 +631,24 @@ impl KitBuilder {
         let replies = self
             .replies
             .map_err(|e| KitError::Setup(format!("recorded replies: {e}")))?;
+        let quota = match (self.storage_bytes, &self.data_dir) {
+            (Some(n), _) => n,
+            (None, Some(_)) => 64 << 20,
+            (None, None) => 0,
+        };
+        let folder = if quota == 0 {
+            None
+        } else {
+            Some(
+                match &self.data_dir {
+                    Some(d) => KitFolder::at(d, quota),
+                    None => KitFolder::temp(quota),
+                }
+                .map_err(KitError::Setup)?,
+            )
+        };
+        let mut limits = self.limits;
+        limits.storage_bytes = quota;
         let services = Services::new(&self.plugin_id, charts, &self.permissions);
         let shared = Arc::new(Shared {
             plugin: PluginId(self.plugin_id.clone()),
@@ -622,8 +657,8 @@ impl KitBuilder {
             world: Mutex::new(self.world),
             published: Mutex::new(Published::default()),
             replies,
-            data_dir: self.data_dir.clone(),
-            picked_file: self.picked_file,
+            folder,
+            picked: Mutex::new(self.picked),
         });
         let (engine_end, host_end) =
             UnixStream::pair().map_err(|e| KitError::Setup(format!("socket pair: {e}")))?;
@@ -668,12 +703,7 @@ impl KitBuilder {
             },
             call_timeout: self.call_timeout,
         };
-        kit.load(
-            &self.wasm,
-            self.limits,
-            &self.settings_json,
-            self.data_dir.as_deref(),
-        )?;
+        kit.load(&self.wasm, limits, &self.settings_json)?;
         Ok(kit)
     }
 }
@@ -739,15 +769,7 @@ impl Kit {
             .map_err(|e| KitError::Setup(format!("cannot read {}: {e}", path.display())))
     }
 
-    fn load(
-        &mut self,
-        wasm: &[u8],
-        limits: Limits,
-        settings_json: &str,
-        // The folder is the kit's own to serve from Task 3 on; the host gets
-        // no handle (it never does).
-        _data_dir: Option<&Path>,
-    ) -> Result<(), KitError> {
+    fn load(&mut self, wasm: &[u8], limits: Limits, settings_json: &str) -> Result<(), KitError> {
         let msg = ToHost::Load {
             plugin: self.shared.plugin.clone(),
             wasm: wasm.to_vec(),
@@ -814,6 +836,13 @@ impl Kit {
     }
 
     // ---------------------------------------------------------- calls
+
+    /// The plugin's data folder on disk, if it has a quota (see
+    /// [`KitBuilder::storage_bytes`]). A test may read what the plugin wrote,
+    /// or put files there before the plugin asks for them.
+    pub fn data_path(&self) -> Option<&Path> {
+        self.shared.folder.as_ref().map(|f| f.path())
+    }
 
     /// What the plugin returned from `init`.
     pub fn offers(&self) -> &Offers {

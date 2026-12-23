@@ -310,6 +310,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "storage-probe"
+version = "0.1.0"
+dependencies = [
+ "dhruva-plugin-sdk",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

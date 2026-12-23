@@ -17,6 +17,7 @@ A plugin can:
 - raise **notices** (a banner with the plugin's name; never an alarm);
 - read position, saved routes, marks and tracks (with permission);
 - use the network, only to hosts it names (with permission);
+- keep its own files in a data folder of its own (no permission);
 - read a file the user picks (with permission);
 - **propose** routes, marks and tracks as drafts (with permission). A person
   must say yes. A plugin never changes the active route, an alarm or a
@@ -143,7 +144,7 @@ What the plugin calls (modules in the SDK prelude): `log`, `settings`
 marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
 (`set_timed_layer`),
 `ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
-(`propose`), `route_drafts` (`propose_route`), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
+(`propose`), `route_drafts` (`propose_route`), `storage` (your data folder), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
 each call. A call that breaks a permission or a limit returns a `HostError`;
 check it.
@@ -329,7 +330,8 @@ call then fails with "not allowed".
 | `fields_read` | read data that other plugins publish, such as wind (not built yet: calls answer "unavailable") |
 | `chart_query` | ask whether a line crosses land or shallow water (not built yet: calls answer "unavailable") |
 
-Layers, panels, the settings page, logging and jobs need no permission.
+Layers, panels, the settings page, logging, jobs and your data folder
+(`storage`) need no permission.
 
 A plugin with both `position` and `network` is shown with the plain line "It
 can send your boat's position to: ...". Ask only for what you use.
@@ -349,6 +351,69 @@ hosts = ["api.example.org", "*.noaa.gov"]
 Exact host names; a `*.` wildcard only as the leftmost label of a name that
 is not a public suffix (never `*.com`). HTTPS only, port 443. At most 50
 hosts.
+
+### Files: your data folder and picked files
+
+**`std::fs` finds no folder.** A plugin has no file system. `File::open`,
+`read_dir` and the rest of `std::fs` fail, whatever path you give. The
+engine keeps your files and you ask for them by name, through the `storage`
+interface. The engine does the file work, so the plugin host holds no file
+handle.
+
+In Rust, use `StorageFile` from the SDK. It is `Read`, `Write` and `Seek`:
+
+```rust
+use dhruva_plugin_sdk::storage::StorageFile;
+use std::io::{Read, Seek, SeekFrom, Write};
+
+let mut f = StorageFile::create("forecast/today.bin")?; // new, or cut to nothing
+f.write_all(&bytes)?;
+f.seek(SeekFrom::Start(0))?;
+let mut back = Vec::new();
+f.read_to_end(&mut back)?;
+let same = StorageFile::open("forecast/today.bin")?; // must be there
+```
+
+`StorageFile::create_in` and `open_in` take the folder as an argument, so
+you can test your own code on the desk with a fake. The raw calls are in
+the prelude as `storage`: `read`, `write`, `set_size`, `size`, `list`,
+`remove`, `rename`.
+
+How it works:
+
+- **Names.** 1 to 255 bytes. Parts joined by `/`, at most 8. A part is
+  letters, digits, `.`, `_` or `-`; it does not start with `.`, and does
+  not end in `.part`. Anything else (`..`, `/abs`, `a\b`, an empty part)
+  is refused with `invalid-input`. Folders are made when you write, and
+  go when their last file goes.
+- **Parts.** One call moves at most 1 MiB. A read gives fewer bytes at the
+  end of the file, and none past it. `StorageFile` loops for you; with the
+  raw calls, read on from where the last part stopped. Never read a big file
+  in one piece: the plugin's memory cap (128 MiB by default) holds the whole
+  plugin, and the engine will not give more than a part at a time.
+- **A write** may start anywhere up to the end of the file, not past it.
+  `set_size` cuts a file or fills it with zeros.
+- **Room.** The quota is `storage_mib` from the manifest. It counts the
+  bytes plus 4 KiB for each file. A write that would pass it, or that meets
+  a full disk, writes nothing and returns `unavailable("no room")`
+  (`ErrorKind::StorageFull` from `StorageFile`). With `storage_mib = 0`
+  every call is refused with `not-allowed`. Downloads (`fetch` with
+  `to-file`) count against the same quota.
+- **Busy.** If the engine's file queue is full it returns `busy`. That
+  passes. `StorageFile` tries again a few times (after 10, 20, 40, 80 and
+  160 ms) and then gives up with `ErrorKind::WouldBlock`. With the raw
+  calls, wait a little and try again; do not loop without waiting.
+- **Time.** Each call goes through the engine, so it is slower than a local
+  file. A 100 MB file is read in about 100 parts. Read a file once, keep
+  what you need, and do not read a byte at a time.
+
+**Picked files** (permission `files`). `files::pick_file(title, extensions)`
+asks the person. You get a `PickedFile` with `name()`, `size_bytes()` and
+`read(offset, len)`, which gives at most 1 MiB a call, like `storage`. The
+engine holds the file; you may have at most 4 open, and drop one to free a
+slot. Pick files stay closed to everything else: you cannot write to them,
+and you cannot copy one into your data folder except by reading and writing
+it in parts.
 
 ### Memory and storage
 
@@ -441,8 +506,17 @@ fn draws_three_rings() {
   place near early. Charts that touch must share their exact corner
   coordinates.
   The module notes of `chart::` list the file format in full.
-- **Files.** `.picked_file(path)` is what the picker hands the plugin (else
-  it is cancelled); `.data_dir(path)` is its data folder.
+- **Files.** `.storage_bytes(n)` gives the plugin a data folder with that
+  quota (without it the plugin has no storage, as with `storage_mib = 0`).
+  The kit makes a real folder in the temp folder and removes it at the end;
+  `kit.data_path()` says where it is, so a test can read what the plugin
+  wrote or put files there first. `.data_dir(path)` uses your folder instead
+  (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
+  folder has the engine's rules: the same names, parts of at most 1 MiB,
+  the same quota (bytes plus 4 KiB a file), "no room". `.picked_file(name,
+  bytes)` queues a file the person picks, held in memory; each `pick_file` of
+  the plugin takes the next one, and when none is left the picker is
+  cancelled. It needs the `files` permission and holds at most 4 open.
 
 **What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
 `kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
@@ -532,7 +606,9 @@ The engine and the plugin host enforce these. Plan for them.
 | What | Limit |
 |---|---|
 | Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android). The host holds each plugin's memory to what its manifest asks, and never above that platform cap, on Android the same way as on Linux |
-| Data folder | 64 MiB default, up to 1 GiB |
+| Data folder | 64 MiB default, up to 1 GiB; bytes plus 4 KiB a file; names of 1 to 255 bytes, 8 parts; no `std::fs`, files only through `storage` |
+| File part | 1 MiB a `storage` or picked-file read or write |
+| Picked files | 4 open at once |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
 | Settings schema | 64 KiB, 200 fields |

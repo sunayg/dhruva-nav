@@ -26,6 +26,7 @@ pub mod chart;
 pub mod checks;
 pub mod clock;
 pub mod fields;
+pub mod folder;
 pub mod geo;
 pub mod replies;
 mod services;

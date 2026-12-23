@@ -20,6 +20,14 @@ Rust with a unit test that runs on the host:
 
     cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
 
+## `storage-probe`: the device-test plugin
+
+`init` writes `probe/data.bin` (2.5 MiB, in three writes) with the SDK's
+`StorageFile`, reads it back, and shows "storage ok" (or the error) as the
+panel text. `scripts/pack-test-plugin.sh` packs it for
+`app/integration_test/plugins_test.dart`. Its id is `org.example.storage-probe`
+(`org.dhruva.*` and `org.dhruvanav.*` are reserved and refused unsigned).
+
 ## `bad/*`: plugins that misbehave on purpose
 
 For the host's tests. Each does one thing, and nothing else.

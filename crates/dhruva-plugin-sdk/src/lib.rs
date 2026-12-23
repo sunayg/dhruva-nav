@@ -23,6 +23,8 @@ wit_bindgen::generate!({
 
 pub use exports::dhruva::plugin::guest::Guest;
 
+pub mod storage;
+
 /// Everything a plugin usually needs.
 pub mod prelude {
     pub use crate::dhruva::plugin::types::*;
@@ -31,6 +33,7 @@ pub mod prelude {
         storage, timed_layers, ui,
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
+    pub use crate::storage::StorageFile;
     pub use crate::{Node, empty_offers};
 }
 
