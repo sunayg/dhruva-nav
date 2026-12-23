@@ -123,9 +123,10 @@ void main() {
     WidgetTester tester, {
     required ColourModeDto mode,
     required UiSize ui,
+    Size size = const Size(800, 1200),
   }) async {
     final controller = MapController();
-    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -141,6 +142,66 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
     return controller;
+  }
+
+  // CC BY-SA and ODbL need the credit seen: no map button may cover it,
+  // also when the buttons wrap into a second column on a short screen
+  // (640 x 360, a phone on its side); 360 x 560 and 412 x 915 are phones
+  // upright.
+  for (final (w, h) in [(360.0, 560.0), (640.0, 360.0), (412.0, 915.0)]) {
+    for (final linux in [false, true]) {
+      for (final ui in [UiSize.comfortable, UiSize.compact]) {
+        final where =
+            '${w.toInt()}x${h.toInt()}_${ui.name}_'
+            '${linux ? 'linux' : 'default'}';
+        testWidgets('credit_line_clear_of_buttons_$where', (tester) async {
+          linuxIf(linux);
+          api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+          api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+          await pumpApp(
+            tester,
+            mode: ColourModeDto.day,
+            ui: ui,
+            size: Size(w, h),
+          );
+          final line = find.text('$osm · Not for primary navigation');
+          expect(line, findsOneWidget);
+          final text = tester.getRect(line);
+          final box = tester.getRect(find.byKey(const Key('creditLine')));
+          final screen = Offset.zero & Size(w, h);
+          for (final r in [text, box]) {
+            expect(screen.contains(r.topLeft), isTrue, reason: '$r');
+            expect(
+              screen.contains(r.bottomRight - const Offset(0.1, 0.1)),
+              isTrue,
+              reason: '$r',
+            );
+          }
+          final keys = [
+            'mobButton',
+            'groupButton',
+            'menuButton',
+            'colourModeButton',
+            'centreButton',
+          ];
+          for (final k in keys) {
+            final b = find.byKey(Key(k));
+            expect(b, findsOneWidget, reason: k);
+            final r = tester.getRect(b);
+            expect(r.overlaps(box), isFalse, reason: '$k $r covers $box');
+          }
+          if (h == 360 && ui == UiSize.comfortable) {
+            // The short screen (a phone on its side) wraps the buttons
+            // into a second column.
+            final mob = tester.getRect(find.byKey(const Key('mobButton')));
+            final centre = tester.getRect(
+              find.byKey(const Key('centreButton')),
+            );
+            expect(centre.right, lessThanOrEqualTo(mob.left));
+          }
+        });
+      }
+    }
   }
 
   for (final mode in ColourModeDto.values) {

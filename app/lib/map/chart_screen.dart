@@ -243,6 +243,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The credit line for the charts in view; null when none needs one.
   final ValueNotifier<String?> _credit = ValueNotifier(null);
 
+  /// The map buttons' laid-out width (all columns); null until measured.
+  final ValueNotifier<double?> _buttonsWidth = ValueNotifier(null);
+
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
@@ -666,6 +669,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _folderOutline.dispose();
     _hover.dispose();
     _credit.dispose();
+    _buttonsWidth.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -1821,12 +1825,27 @@ class _ChartScreenState extends State<ChartScreen> {
                           ],
                         ),
                       ),
-                      Positioned(
-                        left: DhruvaSizes.of(context).gapSmall,
-                        bottom: DhruvaSizes.of(context).gapSmall,
-                        right:
-                            MapButtons.inset(context) +
-                            DhruvaSizes.of(context).fab,
+                      // The credit line, bottom-left. Licences (CC BY-SA,
+                      // ODbL) need it seen: it ends short of the map
+                      // buttons' real width, every column included.
+                      ValueListenableBuilder<double?>(
+                        valueListenable: _buttonsWidth,
+                        builder: (context, measured, line) {
+                          final sizes = DhruvaSizes.of(context);
+                          final buttons = _edit != null
+                              ? sizes.mobButton
+                              : measured ?? sizes.mobButton;
+                          return Positioned(
+                            left: sizes.gapSmall,
+                            bottom: sizes.gapSmall,
+                            right:
+                                MapButtons.inset(context) +
+                                MediaQuery.paddingOf(context).right +
+                                buttons +
+                                sizes.gapSmall,
+                            child: line!,
+                          );
+                        },
                         child: SafeArea(
                           top: false,
                           right: false,
@@ -1885,6 +1904,9 @@ class _ChartScreenState extends State<ChartScreen> {
                               onCycleMode: widget.onCycleMode,
                               onCentre: _onCentrePressed,
                               onMob: widget.mob.press,
+                              onWidth: (w) {
+                                if (mounted) _buttonsWidth.value = w;
+                              },
                             ),
                           ),
                         )

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
+import '../widgets/side_strips.dart' show MeasureProbe;
 import 'group_button.dart';
 
 /// The MOB button first, the chart group button, then Menu, Colour and Centre over the chart: big
@@ -28,6 +29,7 @@ class MapButtons extends StatelessWidget {
     required this.onCycleMode,
     required this.onCentre,
     required this.onMob,
+    this.onWidth,
   });
 
   final ColourModeDto mode;
@@ -48,6 +50,18 @@ class MapButtons extends StatelessWidget {
   /// The MOB button was held long enough. The button is first, outside
   /// anything that folds, and never hidden.
   final VoidCallback onMob;
+
+  /// Told the width the buttons take once laid out, all columns
+  /// included, so the credit line can keep clear of them.
+  final ValueChanged<double>? onWidth;
+
+  Widget _measured(Widget child) => onWidth == null
+      ? child
+      : MeasureProbe(
+          measure: (box) => box.size.width,
+          onMeasured: onWidth!,
+          child: child,
+        );
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
@@ -228,22 +242,24 @@ class MapButtons extends StatelessWidget {
         width < _columnsWidth(sizes, height, spacing, runGap, buttons.length)) {
       return Align(
         alignment: Alignment.topRight,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            mob,
-            SizedBox(height: spacing),
-            Flexible(
-              child: _ScrollColumn(spacing: spacing, children: rest),
-            ),
-          ],
+        child: _measured(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              mob,
+              SizedBox(height: spacing),
+              Flexible(
+                child: _ScrollColumn(spacing: spacing, children: rest),
+              ),
+            ],
+          ),
         ),
       );
     }
     return Align(
       alignment: Alignment.bottomRight,
-      child: column(sizes.isCompact ? gap : spacing, [mob, ...rest]),
+      child: _measured(column(sizes.isCompact ? gap : spacing, [mob, ...rest])),
     );
   }
 }
