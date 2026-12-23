@@ -85,6 +85,11 @@ void main() {
     expect(find.byKey(const Key('groupChoice_all')), findsOneWidget);
     expect(find.byKey(const Key('groupCurrent_all')), findsOneWidget);
 
+    // With no chart here, "All charts" also shows a "Get charts" button, so
+    // the rows below it start off the 800 x 600 test screen: scroll first,
+    // as a person would.
+    await tester.ensureVisible(find.byKey(const Key('groupChoice_g2')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('groupChoice_g2')));
     await tester.pumpAndSettle();
     expect(api.setCalls, ['g2']);
